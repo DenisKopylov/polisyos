@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from itertools import chain, product
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from polisyos.common.logger import get_logger
 from polisyos.core.artifacts import ArtifactRef
@@ -38,8 +38,10 @@ from polisyos.scientist.methods.search.strategies._deps import (
 )
 from polisyos.scientist.methods.search.strategies.base import BaseSearchStrategy
 from polisyos.scientist.methods.search.strategies.errors import (
+    BayesianProposalExhaustedError as BayesianProposalExhaustedError,
+)
+from polisyos.scientist.methods.search.strategies.errors import (
     OptionalDependencyUnavailableError,
-    StrategyError,
 )
 from polisyos.scientist.methods.search.strategies.resource_arbiter import (
     ResourceArbiter,
@@ -121,22 +123,13 @@ class BayesianConfig:
     refit_interval: int = 5
     warm_start_noise_factor: float = 0.1
 
+    def __post_init__(self) -> None:
+        if type(self.max_train_size) is not int or self.max_train_size <= 0:
+            raise ValueError("max_train_size must be a positive integer")
+
 
 _PROPOSAL_ATTEMPT_LIMIT = 20
 _COMPLETE_DISCRETE_ACTION_LIMIT = 64
-
-
-class BayesianProposalExhaustedError(StrategyError):
-    """Expose an exhausted proposal search and any valid prefix of a requested batch."""
-
-    def __init__(
-        self,
-        reason: Literal["finite_domain_exhausted", "proposal_search_budget_exhausted"],
-        partial_candidates: tuple[PolicyCandidate, ...] = (),
-    ) -> None:
-        super().__init__(reason)
-        self.reason = reason
-        self.partial_candidates = partial_candidates
 
 
 _WARM_START_ADMISSION_SEAL = object()
@@ -508,7 +501,9 @@ class BayesianOptimizer(BaseSearchStrategy):
 
     def _fitted_model_state_fingerprint(self) -> str | None:
         """Fingerprint the complete fitted state, including structural constraint infinities."""
-        model = self._model
+        return self._gp_model_state_fingerprint(self._model)
+
+    def _gp_model_state_fingerprint(self, model: Any) -> str | None:
         if model is None or not self._botorch_ready or self._torch is None:
             return None
         try:
@@ -1087,6 +1082,8 @@ class BayesianOptimizer(BaseSearchStrategy):
         Legacy model snapshots lack enough information for append continuation;
         reject them explicitly rather than invent the missing fitting history.
         """
+        if not isinstance(state.metadata, Mapping) or not isinstance(state.rng_state, Mapping):
+            raise ValueError("GP continuation metadata and RNG state must be objects")
         score_state_present = state.model_state is not None or any(
             field in state.metadata for field in ("train_X", "train_y_bo", "gp_continuation")
         )
@@ -1121,77 +1118,105 @@ class BayesianOptimizer(BaseSearchStrategy):
             rejection_records = deepcopy(rejection_history["records"])
             rejection_history_complete = rejection_history["complete"]
         continuation = state.metadata.get("gp_continuation")
+        last_refit_iteration, last_train_size = -1, 0
         if state.model_state is not None:
             if not isinstance(continuation, Mapping) or continuation.get("version") != "1.0":
                 raise ValueError("GP continuation basis/refit history not established in snapshot")
             if continuation.get("space_fingerprint") != self._space.sobol_space_fingerprint():
                 raise ValueError("GP continuation search space differs from the snapshot")
-            last_iteration = continuation.get("last_refit_iteration")
-            last_size = continuation.get("last_train_size")
+            last_refit_iteration = continuation.get("last_refit_iteration")
+            last_train_size = continuation.get("last_train_size")
             if (
-                type(last_iteration) is not int
-                or type(last_size) is not int
-                or last_iteration < 0
-                or last_iteration > state.iteration
-                or last_size < 1
+                type(last_refit_iteration) is not int
+                or type(last_train_size) is not int
+                or last_refit_iteration < 0
+                or last_refit_iteration > state.iteration
+                or last_train_size < 1
             ):
                 raise ValueError("GP continuation has invalid full-refit counters")
+            if not self._botorch_ready:
+                raise ValueError("GP continuation requires the configured backend")
+            if state.rng_state.get("torch") is None:
+                raise ValueError("GP continuation Torch random state is missing")
+        elif continuation is not None:
+            raise ValueError("GP continuation model state is missing from snapshot")
+
+        # The Base owner stages and validates its own RNG + sampler atomically.
+        # Complete every fallible GP operation before entering that boundary.
+        staged_rng = self._stage_torch_rng(state.rng_state.get("torch"))
+        train_X = train_y = fitted_X = fitted_y = model = None
+        if self._botorch_ready:
+            raw_X, raw_y = state.metadata.get("train_X"), state.metadata.get("train_y_bo")
+            if raw_X is not None or raw_y is not None or state.model_state is not None:
+                train_X, train_y = self._checkpoint_corpus(raw_X, raw_y, role="requested")
+            if state.model_state is not None:
+                fitted_X, fitted_y = self._checkpoint_corpus(
+                    continuation.get("fitted_train_X"),
+                    continuation.get("fitted_train_y_bo"),
+                    role="fitted",
+                    min_rows=last_train_size,
+                )
+                model = SingleTaskGP(
+                    train_X=fitted_X,
+                    train_Y=fitted_y,
+                    input_transform=Normalize(d=fitted_X.shape[-1]),
+                    outcome_transform=Standardize(m=1),
+                )
+                buffer = io.BytesIO(state.model_state)
+                model.load_state_dict(
+                    self._torch.load(buffer, map_location=self._device, weights_only=True)
+                )
+                if (
+                    self._gp_model_state_fingerprint(model) is None
+                    or not self._torch.isfinite(model.train_targets).all()
+                ):
+                    raise ValueError("GP continuation fitted model state is invalid")
+
         super().set_state(state)
+        self._torch_rng = staged_rng
         self._warm_start_rejections = rejection_records
         self._warm_start_rejection_history_complete = rejection_history_complete
-        self._model = None
-        self._train_X = self._train_y_bo = None
-        self._fitted_train_X = self._fitted_train_y_bo = None
+        self._model = model
+        self._train_X, self._train_y_bo = train_X, train_y
+        self._fitted_train_X, self._fitted_train_y_bo = fitted_X, fitted_y
+        self._last_refit_iteration, self._last_train_size = last_refit_iteration, last_train_size
+        self._last_fitted_training_corpus_fingerprint = None
+        self._last_fitted_training_observation_count = None
         self._last_fitted_training_evaluation_refs = None
-        self._last_refit_iteration, self._last_train_size = -1, 0
-        if not self._botorch_ready:
-            return
-        torch_rng_state = state.rng_state.get("torch")
-        if self._torch_rng is not None and torch_rng_state is not None:
-            self._torch_rng.set_state(self._torch.tensor(torch_rng_state, dtype=self._torch.uint8))
+        self._last_acquisition_training_observation_count = None
+        self._last_acquisition_training_evaluation_refs = None
 
-        train_X_list = state.metadata.get("train_X")
-        train_y_list = state.metadata.get("train_y_bo")
-        if train_X_list is None or train_y_list is None:
-            if state.model_state is not None:
-                raise ValueError("GP continuation requested corpus is missing from snapshot")
-            return
-        self._train_X = self._torch.tensor(train_X_list, dtype=self._torch.float64)
-        self._train_y_bo = self._torch.tensor(train_y_list, dtype=self._torch.float64)
-        if self._device != "cpu":
-            self._train_X = self._train_X.to(self._device)
-            self._train_y_bo = self._train_y_bo.to(self._device)
-        if state.model_state is None:
-            return
-        if not isinstance(continuation.get("fitted_train_X"), (list, tuple)) or not isinstance(
-            continuation.get("fitted_train_y_bo"), (list, tuple)
-        ):
-            raise ValueError("GP continuation fitted corpus is missing from snapshot")
-        fitted_X = self._torch.tensor(continuation.get("fitted_train_X"), dtype=self._torch.float64)
-        fitted_y = self._torch.tensor(
-            continuation.get("fitted_train_y_bo"), dtype=self._torch.float64
-        )
+    def _stage_torch_rng(self, raw: object) -> Any:
+        if not self._botorch_ready or self._torch_rng is None or raw is None:
+            return self._torch_rng
+        staged = self._torch.Generator()
+        try:
+            staged.set_state(self._torch.tensor(raw, dtype=self._torch.uint8))
+        except (TypeError, ValueError, RuntimeError, OverflowError) as exc:
+            raise ValueError("Torch random state is incompatible") from exc
+        return staged
+
+    def _checkpoint_corpus(
+        self, raw_X: object, raw_y: object, *, role: str, min_rows: int = 1
+    ) -> tuple[Any, Any]:
+        if not isinstance(raw_X, (list, tuple)) or not isinstance(raw_y, (list, tuple)):
+            raise ValueError(f"GP continuation {role} corpus is missing from snapshot")
+        malformed = f"GP continuation {role} corpus has invalid shape or values"
+        try:
+            X = self._torch.tensor(raw_X, dtype=self._torch.float64, device=self._device)
+            y = self._torch.tensor(raw_y, dtype=self._torch.float64, device=self._device)
+        except (TypeError, ValueError, RuntimeError, OverflowError) as exc:
+            raise ValueError(malformed) from exc
         if (
-            fitted_X.ndim != 2
-            or fitted_X.shape[1] != self._space.dim
-            or fitted_y.shape != (fitted_X.shape[0], 1)
-            or fitted_X.shape[0] < last_size
-            or not self._torch.isfinite(fitted_X).all()
-            or not self._torch.isfinite(fitted_y).all()
+            X.ndim != 2
+            or X.shape[1] != self._space.dim
+            or y.shape != (X.shape[0], 1)
+            or X.shape[0] < min_rows
+            or not self._torch.isfinite(X).all()
+            or not self._torch.isfinite(y).all()
         ):
-            raise ValueError("GP continuation fitted corpus has invalid shape or values")
-        self._fitted_train_X = fitted_X.to(self._device)
-        self._fitted_train_y_bo = fitted_y.to(self._device)
-        self._model = SingleTaskGP(
-            train_X=self._fitted_train_X,
-            train_Y=self._fitted_train_y_bo,
-            input_transform=Normalize(d=self._fitted_train_X.shape[-1]),
-            outcome_transform=Standardize(m=1),
-        )
-        buffer = io.BytesIO(state.model_state)
-        self._model.load_state_dict(self._torch.load(buffer, map_location=self._device))
-        self._last_refit_iteration = last_iteration
-        self._last_train_size = last_size
+            raise ValueError(malformed)
+        return X, y
 
     def _select_training_subset(self, evaluations: list[Evaluation]) -> list[Evaluation]:
         filtered = self._effective_training_corpus(evaluations)
@@ -1199,8 +1224,8 @@ class BayesianOptimizer(BaseSearchStrategy):
             return filtered
         # Keep recent half + uniformly sampled remainder for diversity.
         recent_n = self._config.max_train_size // 2
-        recent = filtered[-recent_n:]
-        older = filtered[:-recent_n]
+        recent = filtered[-recent_n:] if recent_n else []
+        older = filtered[:-recent_n] if recent_n else filtered
         step = max(1, len(older) // max(1, self._config.max_train_size - recent_n))
         sampled = older[::step][: self._config.max_train_size - recent_n]
         return sampled + recent

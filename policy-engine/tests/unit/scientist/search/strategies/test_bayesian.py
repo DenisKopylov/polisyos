@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import json
 import math
-from dataclasses import asdict
+from copy import deepcopy
+from dataclasses import asdict, replace
 
 import pytest
 
@@ -30,6 +32,216 @@ from polisyos.scientist.methods.search.strategies.types import (
 )
 
 from .conftest import make_evaluation
+
+
+@pytest.mark.parametrize("cap", [0, -1, True, False, 1.5, 1.0])
+def test_bayesian_rejects_invalid_training_cap(cap) -> None:
+    with pytest.raises(ValueError, match="max_train_size must be a positive integer"):
+        BayesianConfig(max_train_size=cap)
+
+
+@pytest.mark.skipif(fit_gpytorch_mll is None, reason="BoTorch stack not installed")
+@pytest.mark.parametrize("cap", [1, 2, 4, 512])
+def test_bayesian_training_cap_is_applied_after_warm_origin_deduplication(
+    simple_space: SearchSpace, cap: int
+) -> None:
+    config = BayesianConfig(
+        n_initial=1, max_train_size=cap, num_restarts=2, raw_samples=16, seed=62
+    )
+    strategy = BayesianOptimizer(simple_space, config)
+    compatibility = {
+        "search_space_fingerprint": simple_space.sobol_space_fingerprint(),
+        "input_transform_fingerprint": "Normalize[0,1]",
+        "outcome_transform_fingerprint": "Standardize[m=1]",
+        "noise_model_fingerprint": "GaussianLikelihood[inferred]",
+        "objective_fingerprint": "scalar_score[minimize]",
+        "context_fingerprint": "context/training-cap",
+    }
+    observations = [
+        make_evaluation(
+            candidate_id=f"cap-{index}",
+            params={"x": float(index - 4)},
+            score=float((index - 3) ** 2),
+            space=simple_space,
+        )
+        for index in range(8)
+    ]
+    for index, row in enumerate(observations):
+        row.provenance_ref = f"origin/training-cap/{index}"
+        row.metadata["warm_start_compatibility"] = dict(compatibility)
+    strategy.warm_start(observations[:4])
+    current = [*observations[4:], replace(observations[0], candidate_id="duplicate-origin")]
+    corpus = strategy._effective_training_corpus(current)
+    assert [row.provenance_ref for row in corpus] == [row.provenance_ref for row in observations]
+    selected = strategy._select_training_subset(current)
+    assert len(selected) == min(cap, 8)
+    if cap == 1:
+        assert selected == observations[:1]
+    if cap == 4:
+        assert selected == [observations[index] for index in (0, 3, 6, 7)]
+
+    torch = strategy._torch
+    assert torch is not None
+    with torch.random.fork_rng():
+        torch.manual_seed(19)
+        candidate = strategy.suggest(current)
+    if cap < 3:
+        assert candidate.source_strategy == "random_insufficient_data"
+        assert strategy._model is None
+    else:
+        assert candidate.source_strategy == "bayesian_acquisition"
+        assert strategy._fitted_train_X.shape[0] == len(selected)
+
+
+@pytest.mark.skipif(fit_gpytorch_mll is None, reason="BoTorch stack not installed")
+def test_bayesian_refused_restore_preserves_live_posterior_and_rng(
+    simple_space: SearchSpace,
+) -> None:
+    config = BayesianConfig(
+        n_initial=1,
+        refit_interval=50,
+        num_restarts=2,
+        raw_samples=16,
+        seed=31,
+        fallback_on_failure=False,
+    )
+    strategy = BayesianOptimizer(simple_space, config)
+    corpus = [
+        make_evaluation(
+            candidate_id=f"checkpoint-row-{index}",
+            params={"x": float(index - 4)},
+            score=float((index - 2) ** 2),
+            space=simple_space,
+        )
+        for index in range(8)
+    ]
+    torch = strategy._torch
+    assert torch is not None
+    with torch.random.fork_rng():
+        torch.manual_seed(51)
+        assert strategy.suggest(corpus).source_strategy == "bayesian_acquisition"
+    original = strategy.get_state()
+    model = strategy._model
+    query = torch.tensor([[0.18], [0.68]], dtype=torch.float64, device=strategy._device)
+    with torch.no_grad():
+        prior = model.posterior(query)
+        expected_mean = prior.mean.detach().clone()
+        expected_covariance = prior.mvn.covariance_matrix.detach().clone()
+    model_parameters = {name: param.detach().clone() for name, param in model.named_parameters()}
+    assert original.model_state is not None
+    alternate_python_rng = (
+        BayesianOptimizer(simple_space, BayesianConfig(seed=987)).get_state().rng_state["python"]
+    )
+    assert alternate_python_rng != original.rng_state["python"]
+
+    def changed_record() -> StrategyState:
+        metadata = deepcopy(original.metadata)
+        metadata["warm_start_rejections"]["complete"] = False
+        rng_state = deepcopy(original.rng_state)
+        rng_state["python"] = alternate_python_rng
+        rng_state["torch"] = torch.Generator().manual_seed(987).get_state().tolist()
+        return replace(original, iteration=12, rng_state=rng_state, metadata=metadata)
+
+    missing = changed_record()
+    del missing.metadata["gp_continuation"]["fitted_train_X"]
+    malformed = changed_record()
+    malformed.metadata["gp_continuation"]["fitted_train_y_bo"][0].append(1.0)
+    requested = changed_record()
+    requested.metadata["train_X"][0][0] = float("nan")
+    foreign = changed_record()
+    foreign.metadata["gp_continuation"]["space_fingerprint"] = "foreign"
+    live_parameters = model.state_dict()
+    del live_parameters["mean_module.raw_constant"]
+    unsupported = io.BytesIO()
+    torch.save(live_parameters, unsupported)
+    failing_load = replace(changed_record(), model_state=unsupported.getvalue())
+    bad_rng = changed_record()
+    bad_rng.rng_state["torch"] = [0, 1]
+    missing_rng = changed_record()
+    del missing_rng.rng_state["torch"]
+    null_rng = changed_record()
+    null_rng.rng_state["torch"] = None
+
+    def nonfinite_checkpoint(name: str) -> StrategyState:
+        payload = model.state_dict()
+        payload[name] = torch.full_like(payload[name], float("nan"))
+        buffer = io.BytesIO()
+        torch.save(payload, buffer)
+        return replace(changed_record(), model_state=buffer.getvalue())
+
+    nonfinite_model = nonfinite_checkpoint("mean_module.raw_constant")
+    nonfinite_transform = nonfinite_checkpoint("outcome_transform.means")
+
+    cases = (
+        (missing, "fitted corpus is missing"),
+        (malformed, "fitted corpus has invalid shape or values"),
+        (requested, "requested corpus has invalid shape or values"),
+        (foreign, "search space differs"),
+        (failing_load, "state_dict"),
+        (nonfinite_model, "fitted model state is invalid"),
+        (nonfinite_transform, "fitted model state is invalid"),
+        (bad_rng, "Torch random state is incompatible"),
+        (missing_rng, "Torch random state is missing"),
+        (null_rng, "Torch random state is missing"),
+    )
+    for bad_state, reason in cases:
+        with pytest.raises((ValueError, RuntimeError), match=reason):
+            strategy.set_state(bad_state)
+        current = strategy.get_state()
+        assert (current.iteration, current.rng_state, current.metadata) == (
+            original.iteration,
+            original.rng_state,
+            original.metadata,
+        )
+        assert strategy._model is model
+        assert all(
+            torch.equal(param, model_parameters[name])
+            for name, param in strategy._model.named_parameters()
+        )
+        with torch.no_grad():
+            posterior = strategy._model.posterior(query)
+            assert torch.equal(posterior.mean, expected_mean)
+            assert torch.equal(posterior.mvn.covariance_matrix, expected_covariance)
+
+    # A successful restore swaps the complete staged model/RNG and retains
+    # the recorded full-refit boundary for the next actual suggestion.
+    accepted = changed_record()
+    strategy.set_state(accepted)
+    assert strategy._model is not model
+    assert strategy.get_state().rng_state == accepted.rng_state
+    assert strategy._last_refit_iteration == original.iteration
+    assert strategy._last_train_size == 8
+    with torch.random.fork_rng():
+        torch.manual_seed(101)
+        proposal = strategy.suggest(corpus, attempted_count=13)
+    assert proposal.source_strategy == "bayesian_acquisition"
+    assert strategy._last_refit_iteration == original.iteration
+
+    additional = [
+        make_evaluation(
+            candidate_id=f"continued-{index}",
+            params={"x": x},
+            score=float(index + 1),
+            space=simple_space,
+        )
+        for index, x in enumerate((3.5, 4.0, 4.3, 4.7))
+    ]
+    with torch.random.fork_rng():
+        torch.manual_seed(103)
+        assert strategy.suggest([*corpus, additional[0]], attempted_count=14).source_strategy == (
+            "bayesian_acquisition"
+        )
+    assert strategy._fitted_train_X.shape[0] == 9
+    assert strategy._last_train_size == 8
+    assert strategy._last_refit_iteration == original.iteration
+
+    with torch.random.fork_rng():
+        torch.manual_seed(107)
+        assert strategy.suggest([*corpus, *additional], attempted_count=20).source_strategy == (
+            "bayesian_acquisition"
+        )
+    assert strategy._last_train_size == 12
+    assert strategy._last_refit_iteration == 20
 
 
 def test_bayesian_cold_start_uses_sobol(simple_space: SearchSpace) -> None:

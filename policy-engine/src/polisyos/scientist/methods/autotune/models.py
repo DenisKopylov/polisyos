@@ -604,6 +604,19 @@ class SearchGPProposalUncertainty(_PydanticBaseModel):
         return self
 
 
+class SearchSentinelRole(_PydanticBaseModel):
+    """Carry a control role separately from the mutation evaluated by a benchmark."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    sentinel_id: str = Field(min_length=1, strict=True)
+    sentinel_kind: Literal["calibration", "regression"]
+    candidate_hash: str = Field(min_length=1, strict=True)
+    expected_stage_a_pass: bool = Field(strict=True)
+    expected_stage_b_approve: bool = Field(strict=True)
+    expected_min_level: int = Field(ge=0, strict=True)
+
+
 class BenchmarkEvaluation(_PydanticBaseModel):
     """Benchmark evaluation public type."""
 
@@ -629,6 +642,9 @@ class BenchmarkEvaluation(_PydanticBaseModel):
     notes: list[str] = Field(default_factory=list)
     runtime_split_type: BenchmarkSplit | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    sentinel_role: SearchSentinelRole | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_execution_work_packet(self) -> BenchmarkEvaluation:

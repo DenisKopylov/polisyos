@@ -1,24 +1,69 @@
 """Real Runtime-owner source-selection witness; full E02 replay remains separate."""
 
+import logging
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from _helpers.completed_ex_ante_runtime import launch_completed_ex_ante_source
 from _helpers.control_worker import stop_embedded_control_worker
 
+from polisyos.core.artifacts import load_core_json_artifact
+from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.ir import UncertaintyType
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
 from polisyos.runtime.http.security import build_fixture_identity_claims
+from polisyos.scientist.methods.search.funnel.level3_medium import Level3MediumFidelity
+from polisyos.scientist.methods.search.funnel.level4_full import Level4FullFidelity
+from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
+from polisyos.scientist.methods.search.funnel.types import (
+    FunnelExecutedWorkPacket,
+    UncertaintyEnvelope,
+    UncertaintyEstimate,
+)
+from polisyos.scientist.methods.search.objective import ObjectiveScoreStatus
 from polisyos.scientist.nodes.builtins.decide import policy_runtime_support
+from polisyos.scientist.nodes.builtins.decide.build_policy_output_bundle import (
+    BuildPolicyOutputBundleNode,
+)
+from polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_engine import (
+    _method_metric_projection_cache_identity,
+)
+from polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_reporting import (
+    _serialize_funnel_outcome,
+)
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
     read_completed_admitted_method_metric_projection,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
     persist_policy_evaluation_vector_to_store,
 )
+from polisyos.scientist.nodes.builtins.decide.run_policy_blueprint_runtime import (
+    _PolicyRuntimeWorkflowEngine,
+)
+from polisyos.scientist.nodes.builtins.state_keys import (
+    ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF,
+    ARTIFACT_POLICY_OUTPUT_BUNDLE_REF,
+    ARTIFACT_VALIDATION_REPORT_REF,
+    ARTIFACT_WELFARE_BUNDLE_REF,
+)
+from polisyos.scientist.orchestration.engine.context import ExecutionContext
+from polisyos.scientist.orchestration.engine.state import ExperimentState
+from polisyos.scientist.policy_design.output import (
+    load_policy_artifact_bundle,
+    load_replayable_audit_bundle,
+)
+from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 from tests.unit.scientist.nodes.builtins.decide.test_policy_runtime_method_metrics import (
     _exercise_public_execute_method_metric_source,
+)
+from tests.unit.scientist.nodes.test_build_policy_output_bundle import (
+    _claim_capable_context,
+    _phase3_ready_refs,
 )
 
 
@@ -80,3 +125,268 @@ def test_real_completed_owner_is_reselected_for_current_vector_write(
             "completed_projection_source_state",
             "completed_projection_vector",
         } <= roles
+
+
+def test_measured_zero_is_not_an_empty_or_partial_funnel_approval(
+    runtime_api_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = runtime_api_env["app"].state._control_service
+    stop_embedded_control_worker(service)
+    store = service._artifact_store
+    tenant, cell = runtime_api_env["tenant_a"], runtime_api_env["cell_a"]
+    principal = RuntimePrincipal.from_user_claims(build_fixture_identity_claims())
+    baseline = (10.0, 20.0)
+    # Nonidentical rows with offsets +2 and -2. The numerical owner has to
+    # compute a zero mean of real changes rather than inherit a zero input.
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        prepared = _exercise_public_execute_method_metric_source(
+            tmp_path / "zero-source",
+            monkeypatch,
+            artifact_store=store,
+            prepare_only=True,
+            baseline_values=baseline,
+            scenario_values=(12.0, 18.0),
+        )
+    completed = launch_completed_ex_ante_source(service, prepared, principal)
+    source_run_id = completed["launch"].run_id
+    candidate, candidate_ref = prepared["candidate"], prepared["candidate_ref"]
+    _assert_zero_funnel_projection(
+        service, candidate, candidate_ref, source_run_id, tenant, cell, monkeypatch
+    )
+
+
+def _assert_zero_funnel_projection(
+    service: Any,
+    candidate: PolicyCandidateSchema,
+    candidate_ref: ArtifactRef,
+    source_run_id: str,
+    tenant: str,
+    cell: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = service._artifact_store
+    monkeypatch.setattr(
+        policy_runtime_support,
+        "_production_policy_evaluation_safety_blockers",
+        lambda **_: (),
+    )
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        projection = read_completed_admitted_method_metric_projection(
+            store,
+            owner=service,
+            source_run_id=source_run_id,
+            candidate_ref=candidate_ref,
+            tenant_id=tenant,
+            cell_id=cell,
+        )
+        assert projection.status == "selected" and projection.basis is not None, (
+            projection.limitations
+        )
+        (observation,) = projection.basis.observations
+        assert observation.value == 0.0
+        assert observation.metric_unit_id == "value"
+        assert observation.output_ref is not None
+        selected_vector_ref = projection.basis.projection_vector_ref.materialize()
+        missing = read_completed_admitted_method_metric_projection(
+            store,
+            owner=service,
+            source_run_id=source_run_id + "-missing",
+            candidate_ref=candidate_ref,
+            tenant_id=tenant,
+            cell_id=cell,
+        )
+        assert missing.status == "verification_missing" and missing.basis is None
+
+        backend = policy_runtime_support.ProductionPolicyEvaluationBackend()
+        backend.with_method_metric_projection_basis(
+            basis=projection.basis, candidate_ref=candidate_ref
+        )
+        context = {
+            "store": store,
+            "policy_candidate_schema": candidate,
+            "policy_candidate_ref": candidate_ref,
+            "run_id": "fun-02-measured-zero",
+            "pinned_input_signature": "fun-02-measured-zero",
+            "simulation_metrics": {"policy_value": 0.2},
+            "uncertainty_envelope": UncertaintyEnvelope.from_partial(
+                {
+                    risk: UncertaintyEstimate(
+                        level=0.2,
+                        source="controlled candidate routing context",
+                        quantification_method="fixture_routing_proxy",
+                        is_reducible=False,
+                    )
+                    for risk in (UncertaintyType.STATISTICAL, UncertaintyType.TRANSPORT)
+                }
+            ),
+            "_funnel_method_metric_projection_basis": projection.basis,
+            "_funnel_method_metric_projection_identity": _method_metric_projection_cache_identity(
+                projection,
+                requested_source_run_id=source_run_id,
+                tenant_id=tenant,
+                cell_id=cell,
+                request_status="requested",
+            ),
+            "_funnel_method_metric_source_request_status": "requested",
+            "_funnel_method_metric_score_required": True,
+        }
+        medium = Level3MediumFidelity(
+            workflow_engine=_PolicyRuntimeWorkflowEngine(fidelity="medium", backend=backend)
+        )
+        full = Level4FullFidelity(
+            workflow_engine=_PolicyRuntimeWorkflowEngine(fidelity="full", backend=backend)
+        )
+        payload = {
+            "candidate_id": candidate.candidate_id,
+            "semantic": {"objectives": [{"name": observation.objective_id}]},
+        }
+        zero = FunnelOrchestrator([full]).as_stage_b_callable()(payload, context)
+        empty = FunnelOrchestrator([full], max_level=3).as_stage_b_callable()(payload, context)
+        partial = FunnelOrchestrator([medium, full], max_level=3).as_stage_b_callable()(
+            payload, context
+        )
+        unbound = FunnelOrchestrator(
+            [
+                Level4FullFidelity(
+                    workflow_engine=_PolicyRuntimeWorkflowEngine(
+                        fidelity="full",
+                        backend=policy_runtime_support.ProductionPolicyEvaluationBackend(),
+                    )
+                )
+            ]
+        ).as_stage_b_callable()(
+            payload,
+            {
+                **context,
+                "simulation_metrics": {"policy_value": 0.0, "gdp_change": 0.0},
+                "_funnel_method_metric_projection_basis": None,
+                "_funnel_method_metric_projection_identity": _method_metric_projection_cache_identity(
+                    missing,
+                    requested_source_run_id=source_run_id + "-missing",
+                    tenant_id=tenant,
+                    cell_id=cell,
+                    request_status="requested",
+                ),
+            },
+        )
+        assert unbound["objective_value"] is None
+        assert not unbound["is_promising"]
+        assert unbound["_funnel_result"].score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+
+        cases = (
+            (zero, "complete", "evaluated", "APPROVE", 0.0),
+            (empty, "defer", "not_evaluated", "NOT_EVALUATED", None),
+            (partial, "defer", "partial", "DEFER", 0.0),
+        )
+        for output, action, status, verdict, value in cases:
+            assert output["feedback"]["verdict"] == verdict, {
+                "score": output["objective_value"],
+                "blocking_reasons": output["feedback"].get("blocking_reasons"),
+                "issues": output["feedback"].get("issues"),
+                "selected_objective_admission": output["feedback"].get(
+                    "selected_objective_admission"
+                ),
+            }
+            assert output["feedback"]["funnel_evaluation_status"] == status
+            assert output["feedback"]["funnel_action"] == action
+            assert output["objective_value"] == value
+            assert output["is_promising"] is (verdict == "APPROVE")
+
+        assert empty["_funnel_outcome"].trace == []
+        assert partial["feedback"]["stage_verdict"] == "APPROVE"
+        assert set(partial["_funnel_outcome"].stage_results) == {3}
+        for output in (zero, partial):
+            stage = output["_funnel_result"]
+            assert stage.score_status is ObjectiveScoreStatus.AVAILABLE
+            assert stage.score_admission.recomputed_assessment.source_unit_bindings == (
+                (observation.objective_id, "value"),
+            )
+            assert stage.feedback["verdict"] == "APPROVE"
+            # The live source admits this candidate score. The supported scalar
+            # VOI work-packet reader still withholds the v1.3 method vector.
+            assert stage.executed_work_packet_status == "rejected"
+            assert stage.feedback["policy_runtime_work_packet_rejection_reason"] == (
+                "work_packet_binding_mismatch"
+            )
+            assert stage.executed_work_packet_ref is not None
+            fresh_store = FileSystemCAS.open_existing_read_only(store.root)
+            packet = FunnelExecutedWorkPacket.model_validate(
+                load_core_json_artifact(fresh_store, stage.executed_work_packet_ref)
+            )
+            result_manifest = fresh_store.get_manifest(packet.source_result_ref)
+            assert any(
+                edge.role == "completed_projection_vector"
+                and edge.artifact_id == selected_vector_ref.artifact_id
+                and edge.manifest_profile_sha256 == selected_vector_ref.manifest_profile_sha256
+                for edge in result_manifest.inputs
+            )
+        (registry_edge,) = [
+            edge
+            for edge in store.get_manifest(candidate_ref).inputs
+            if edge.role == "world_model_registry"
+        ]
+        registry_manifest = store.get_manifest_by_profile(
+            registry_edge.artifact_id, registry_edge.manifest_profile_sha256
+        )
+        registry_ref = ArtifactRef(
+            artifact_id=registry_edge.artifact_id,
+            kind=registry_manifest.kind,
+            media_type=registry_manifest.media_type,
+            manifest_profile_sha256=registry_edge.manifest_profile_sha256,
+        )
+        welfare_ref, ambiguity_ref = _phase3_ready_refs(store)
+        for output, action, status, _, value in cases:
+            wire = _serialize_funnel_outcome(output["_funnel_outcome"])
+            assert wire["final_action"] == action
+            assert wire["evaluation_status"] == status
+            run_id = f"fun02-actual-audit-{status}-{uuid4().hex}"
+            ctx = _claim_capable_context(
+                ExecutionContext(
+                    store=store,
+                    run=RunContext.start(store=store, registry_bundle=registry_ref, run_id=run_id),
+                    logger=logging.getLogger(__name__),
+                )
+            )
+            state = ExperimentState(
+                run_id=run_id,
+                params={
+                    "policy_mode": True,
+                    "policy_candidate_ref": candidate_ref.model_dump(mode="json"),
+                    "policy_evaluation": zero["feedback"]["policy_evaluation"],
+                    "funnel_outcome": wire,
+                },
+                artifacts_index={
+                    ARTIFACT_WELFARE_BUNDLE_REF: welfare_ref,
+                    ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF: ambiguity_ref,
+                },
+            )
+            built = BuildPolicyOutputBundleNode().execute(
+                ctx, ExperimentState.model_validate_json(state.model_dump_json())
+            )
+            # Candidate scope retains audit evidence when the independent
+            # analyst-facing publication gate refuses this incomplete case.
+            assert built.status == "fail" and built.error.code == "phase5_validation_failed"
+            assert ARTIFACT_POLICY_OUTPUT_BUNDLE_REF not in built.state.artifacts_index
+            validation_ref = built.state.artifacts_index[ARTIFACT_VALIDATION_REPORT_REF]
+            (bundle_edge,) = [
+                edge
+                for edge in fresh_store.get_manifest(validation_ref).inputs
+                if edge.role == "artifact"
+            ]
+            assert bundle_edge.manifest_profile_sha256
+            bundle_ref = ArtifactRef(
+                artifact_id=bundle_edge.artifact_id,
+                kind="scientist.policy_artifact_bundle",
+                media_type="application/json",
+                manifest_profile_sha256=bundle_edge.manifest_profile_sha256,
+            )
+            bundle = load_policy_artifact_bundle(fresh_store, bundle_ref)
+            audit = load_replayable_audit_bundle(fresh_store, bundle.replayable_audit_bundle_ref)
+            recorded = audit.runtime_params_snapshot["funnel_outcome"]
+            assert recorded == wire
+            assert recorded["final_action"] == action
+            assert recorded["evaluation_status"] == status
+            assert (
+                recorded["trace"][-1]["objective_value"] if recorded["trace"] else None
+            ) == value
+            assert "policy_promotion_result" not in audit.runtime_params_snapshot

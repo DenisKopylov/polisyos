@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +15,7 @@ import pytest
 from polisyos.core.artifacts import input_ref_from_artifact_ref, load_core_json_artifact
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
-from polisyos.core.canon import CanonSpec
+from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts.foundry import (
     ExecPlanRef,
     Metrics,
@@ -32,6 +33,7 @@ from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
 from polisyos.ir.model_layer.model_spec import ModelSpec
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.evidence.sources import EvidenceSourcesConfig
+from polisyos.scientist.methods.search.funnel.level3_medium import Level3MediumFidelity
 from polisyos.scientist.methods.search.funnel.level4_full import Level4FullFidelity
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
 from polisyos.scientist.methods.search.funnel.types import (
@@ -151,6 +153,120 @@ def _run_production_workflow(
     ticket = orchestrator.submit(_candidate_payload(candidate), context)
     outcome = orchestrator.advance(ticket, target_level=4)
     return orchestrator, ticket, outcome
+
+
+@pytest.mark.integration
+def test_production_reduced_and_full_invocations_bind_effective_draw_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qualify real runtime evaluation effort without inferring bootstrap execution."""
+    monkeypatch.setattr(
+        policy_runtime_support,
+        "_production_policy_evaluation_safety_blockers",
+        lambda **_: (),
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    candidate = _policy_candidate()
+    candidate_ref = persist_policy_candidate_schema(store, candidate, return_selected_profile=True)
+    dataset_handle, model_handle = object(), object()
+    context = {
+        **deepcopy(_CONFIG),
+        "store": store,
+        "policy_candidate_schema": candidate,
+        "policy_candidate_ref": candidate_ref,
+        "run_id": "fun-02-production-work",
+        "pinned_input_signature": "one full input for two histories",
+        "simulation_metrics": {"policy_value": 0.25, "gdp_change": 0.125},
+    }
+    context["data_config"]["dataset"] = dataset_handle
+    context["model_config"]["model"] = model_handle
+    owned_config = {key: dict(context[key]) for key in _CONFIG}
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class ObservedWorkflow(_PolicyRuntimeWorkflowEngine):
+        def run(self, initial_state: dict[str, Any]) -> dict[str, Any]:
+            calls.append((self.current_node, initial_state))
+            return super().run(initial_state)
+
+    backend = ProductionPolicyEvaluationBackend()
+    full_stage = Level4FullFidelity(
+        workflow_engine=ObservedWorkflow(fidelity="full", backend=backend),
+        estimated_cost_usd=0.2,
+    )
+    medium_stage = Level3MediumFidelity(
+        workflow_engine=ObservedWorkflow(fidelity="medium", backend=backend)
+    )
+    direct = FunnelOrchestrator([full_stage]).as_stage_b_callable()
+    chain = FunnelOrchestrator([medium_stage, full_stage]).as_stage_b_callable()
+    direct_outcome = direct(_candidate_payload(candidate), context)["_funnel_outcome"]
+    chain_outcome = chain(_candidate_payload(candidate), context)["_funnel_outcome"]
+
+    assert [label for label, _ in calls] == [
+        "policy_runtime_full",
+        "policy_runtime_medium",
+        "policy_runtime_full",
+    ]
+    direct_state, medium_state, chain_state = [state for _, state in calls]
+    assert {key: context[key] for key in _CONFIG} == owned_config
+    for key in _CONFIG:
+        assert direct_state[key] == chain_state[key] == owned_config[key]
+        assert medium_state[key] is not context[key]
+    for state in (direct_state, medium_state, chain_state):
+        assert state["data_config"]["dataset"] is dataset_handle
+        assert state["model_config"]["model"] is model_handle
+        assert state["store"] is store
+    assert medium_state["data_config"]["subsample_fraction"] == 0.2
+    assert medium_state["estimation_config"]["estimator"] == "linear"
+    assert medium_state["scenario_config"]["grid"] == "coarse"
+    assert medium_state["subgroup_config"]["top_k"] == 3
+    assert medium_state["model_config"]["scm_complexity"] == "reduced"
+
+    stage_results = (
+        direct_outcome.stage_results[4],
+        chain_outcome.stage_results[3],
+        chain_outcome.stage_results[4],
+    )
+    fresh_store = FileSystemCAS.open_existing_read_only(store.root)
+    observed_values = []
+    attempts = set()
+    for stage, (_, state), requested in zip(stage_results, calls, (500, 50, 500), strict=True):
+        assert stage.executed_work_packet_status == "available"
+        ref = stage.executed_work_packet_ref
+        assert ref is not None and ref.manifest_profile_sha256
+        packet = FunnelExecutedWorkPacket.model_validate(load_core_json_artifact(fresh_store, ref))
+        assert packet.backend_kind == "production"
+        assert packet.requested_draw_count == requested
+        config_digest = sha256(
+            to_canonical_bytes(dict(state["estimation_config"]), CanonSpec(forbid_floats=False))
+        ).hexdigest()
+        assert packet.effective_estimation_config_sha256 == config_digest
+        assert packet.attempted_invocation_count == packet.completed_invocation_count == 1
+        assert packet.draw_execution_status == "not_instrumented"
+        assert packet.attempted_draw_count is None
+        assert packet.successful_draw_count is None
+        assert packet.failed_draw_count is None
+        assert packet.unattempted_draw_count is None
+        source = load_core_json_artifact(fresh_store, packet.source_result_ref)
+        bootstrap = source["score_source"]["bootstrap"]
+        assert bootstrap["requested_draw_count"] == requested
+        assert bootstrap["effective_estimation_config_sha256"] == config_digest
+        assert stage.simulation_results["bootstrap"]["draw_execution_status"] == "not_instrumented"
+        attempts.add(packet.evaluation_attempt_id)
+        observed_values.append(stage.simulation_results["gdp_change"])
+        assert stage.compute_cost_origin == "estimated"
+    assert len(attempts) == 3
+    assert observed_values == pytest.approx([0.125, 0.1075, 0.125])
+    direct_full, chained_full = (
+        deepcopy(stage_results[index].simulation_results) for index in (0, 2)
+    )
+    assert direct_full["bootstrap"].pop("evaluation_attempt_id") != chained_full["bootstrap"].pop(
+        "evaluation_attempt_id"
+    )
+    assert direct_full == chained_full
+    assert direct_outcome.compute_cost_usd == 0.2
+    assert chain_outcome.compute_cost_usd == pytest.approx(
+        stage_results[1].compute_cost_usd + stage_results[2].compute_cost_usd
+    )
 
 
 def _put_profiled_balance_source(

@@ -14,6 +14,7 @@ from _helpers.budget_ledger_process import reserve_in_process
 
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerComputeReservation,
     BudgetLedgerSettlementOutcomeUnknownError,
     FileBudgetLedger,
 )
@@ -48,6 +49,25 @@ def test_two_racing_reservations_share_the_actual_ledger_lock(tmp_path: Path) ->
     snapshot = owner.snapshot()
     assert snapshot.state.reserved["run"] == Decimal("0.75")
     assert len(snapshot.compute_reservations) == 1
+
+
+def test_same_work_reservation_grants_dispatch_only_to_its_creator(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+
+    def claim(_worker: int) -> tuple[BudgetLedgerComputeReservation, bool]:
+        ledger = FileBudgetLedger(path)
+        return ledger.reserve_compute_once("evaluation", REQUEST, "run", Decimal("0.75"))
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first, second = executor.map(claim, (0, 1))
+    assert first[0] == second[0]
+    assert {first[1], second[1]} == {True, False}
+
+    settled = owner.settle_compute("evaluation", REQUEST, SETTLEMENT, Decimal("0"))
+    assert claim(2) == (settled, False)
+    assert owner.reserve_compute("evaluation", REQUEST, "run", Decimal("0.75")) == settled
+    assert owner.snapshot().state.reserved["run"] == Decimal("0")
 
 
 def test_settlement_is_atomic_and_exact_retries_charge_once(tmp_path: Path) -> None:

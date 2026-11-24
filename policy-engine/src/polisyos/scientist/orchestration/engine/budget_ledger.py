@@ -1133,6 +1133,10 @@ class BudgetLedger(Protocol):
         self, event_id: str, request_digest: str, key: str, amount: Decimal
     ) -> BudgetLedgerComputeReservation: ...
 
+    def reserve_compute_once(
+        self, event_id: str, request_digest: str, key: str, amount: Decimal
+    ) -> tuple[BudgetLedgerComputeReservation, bool]: ...
+
     def settle_compute(
         self, event_id: str, request_digest: str, settlement_digest: str, amount: Decimal
     ) -> BudgetLedgerComputeReservation: ...
@@ -1623,7 +1627,18 @@ class FileBudgetLedger:
     def reserve_compute(
         self, event_id: str, request_digest: str, key: str, amount: Decimal
     ) -> BudgetLedgerComputeReservation:
-        """Reserve a priced upper budget once under the durable ledger lock."""
+        """Reserve budget or return the exact existing record for reconciliation."""
+        reservation, _ = self.reserve_compute_once(event_id, request_digest, key, amount)
+        return reservation
+
+    def reserve_compute_once(
+        self, event_id: str, request_digest: str, key: str, amount: Decimal
+    ) -> tuple[BudgetLedgerComputeReservation, bool]:
+        """Return the exact reservation and whether this call durably created it.
+
+        Only the creator may dispatch physical work. Reopening an existing
+        reservation, including one with an uncertain outcome, yields no grant.
+        """
         event_id = _normalize_public_event_id(event_id)
         candidate = BudgetLedgerComputeReservation(
             event_id=event_id,
@@ -1649,7 +1664,7 @@ class FileBudgetLedger:
                 ):
                     raise ValueError("compute_reservation_event_conflict")
                 self._confirm_snapshot_durability(event_id, snapshot)
-                return existing
+                return existing, False
             if event_id in snapshot.spend_receipts or event_id in snapshot.producer_settlements:
                 raise ValueError("compute_reservation_event_conflict")
             if any(
@@ -1689,7 +1704,7 @@ class FileBudgetLedger:
                 )
             except OSError as exc:
                 raise BudgetLedgerSettlementOutcomeUnknownError(event_id, request_digest) from exc
-            return written.compute_reservations[event_id]
+            return written.compute_reservations[event_id], True
 
     def settle_compute(
         self, event_id: str, request_digest: str, settlement_digest: str, amount: Decimal

@@ -700,6 +700,7 @@ def _serialize_funnel_outcome(outcome: FunnelOutcome) -> dict[str, Any]:
             for level, result in outcome.stage_results.items()
         },
         "final_action": outcome.final_action,
+        "evaluation_status": outcome.evaluation_status,
         "completed": outcome.completed,
         "degradation_mode": outcome.degradation_mode,
         "uncertainty_historical_max": outcome.uncertainty_envelope.model_dump(mode="json"),

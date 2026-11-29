@@ -440,6 +440,8 @@ def _policy_evaluation_vector_source_chain_matches_store(
     source_result_ref: ArtifactRef,
     candidate_ref: ArtifactRef,
     expected_candidate_id: str,
+    *,
+    completed_projection_basis: object | None = None,
 ) -> bool:
     """Reopen, type-check, and replay one complete policy-runtime source vector.
 
@@ -482,13 +484,22 @@ def _policy_evaluation_vector_source_chain_matches_store(
         if not isinstance(payload, Mapping):
             return False
         vector = PolicyEvaluationVector.model_validate(payload)
-        if (
-            not _policy_runtime_vector_schema_supported(
-                result_manifest.artifact_schema.version,
-                vector,
+        if vector.model_dump(mode="json") != payload:
+            return False
+        schema_version = result_manifest.artifact_schema.version
+        method_inputs = ()
+        if schema_version == "1.3" and completed_projection_basis is not None:
+            from polisyos.scientist.methods.search.funnel.method_metric_source import (
+                selected_method_metric_work_inputs,
             )
-            or vector.model_dump(mode="json") != payload
-        ):
+
+            selected_inputs = selected_method_metric_work_inputs(
+                store, completed_projection_basis, candidate_ref=candidate_ref, evaluation=vector
+            )
+            if selected_inputs is None:
+                return False
+            method_inputs = selected_inputs
+        elif not _policy_runtime_vector_schema_supported(schema_version, vector):
             return False
         if vector.candidate_id != expected_candidate_id or not isinstance(
             vector.score_source, Mapping
@@ -504,7 +515,10 @@ def _policy_evaluation_vector_source_chain_matches_store(
         ):
             return False
 
-        expected_inputs = [input_ref_from_artifact_ref(candidate_ref, role="candidate")]
+        expected_inputs = [
+            input_ref_from_artifact_ref(candidate_ref, role="candidate"),
+            *method_inputs,
+        ]
         source_measurement_payload = vector.metadata.get("policy_runtime_source_measurement")
         if source_measurement_payload is not None:
             observation = SourceMetricObservation.model_validate(source_measurement_payload)

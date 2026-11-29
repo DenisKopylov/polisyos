@@ -1979,6 +1979,7 @@ class FunnelOrchestrator:
                     packet.source_result_ref,
                     packet.candidate_ref,
                     source_candidate_id,
+                    completed_projection_basis=ticket._method_metric_projection_basis,
                 )
             ):
                 self._reject_work_packet(result, "work_packet_binding_mismatch")
@@ -1993,9 +1994,6 @@ class FunnelOrchestrator:
                 "policy_runtime_source_measurement"
             )
             source_measurement_matches = source_measurement_payload is None
-            expected_result_inputs = [
-                input_ref_from_artifact_ref(packet.candidate_ref, role="candidate")
-            ]
             if source_measurement_payload is not None:
                 source_measurement = SourceMetricObservation.model_validate(
                     source_measurement_payload
@@ -2019,10 +2017,6 @@ class FunnelOrchestrator:
                     and source_measurement_dump
                     == expected_source_measurement.model_dump(mode="json", exclude_none=False)
                     and source_measurement_dump == recomputed_source_measurement_dump
-                )
-                expected_result_inputs.extend(
-                    input_ref_from_artifact_ref(source_ref, role=role)
-                    for role, source_ref in source_observation_input_refs(source_measurement)
                 )
             elif expected_source_measurement_payload is not None:
                 source_measurement_matches = False
@@ -2100,24 +2094,6 @@ class FunnelOrchestrator:
                     and dict(fiscal_measurement) == expected_fiscal_measurement
                     and source_measurement_matches
                 )
-            expected_result_inputs = sorted(
-                (
-                    item.role,
-                    str(item.artifact_id),
-                    item.manifest_profile_sha256 is None,
-                    item.manifest_profile_sha256 or "",
-                )
-                for item in expected_result_inputs
-            )
-            actual_result_inputs = sorted(
-                (
-                    item.role,
-                    str(item.artifact_id),
-                    item.manifest_profile_sha256 is None,
-                    item.manifest_profile_sha256 or "",
-                )
-                for item in result_manifest.inputs
-            )
             if (
                 ref.kind != "scientist.search.funnel_native_work_packet"
                 or packet_manifest.kind != "scientist.search.funnel_native_work_packet"
@@ -2142,7 +2118,6 @@ class FunnelOrchestrator:
                 or candidate_payload.get("candidate_id")
                 != source_result_payload.get("candidate_id")
                 or packet_inputs != expected_packet_inputs
-                or actual_result_inputs != expected_result_inputs
                 or result_candidate_inputs
                 != [input_ref_from_artifact_ref(packet.candidate_ref, role="candidate")]
                 or packet.requested_draw_count != requested_draw_count

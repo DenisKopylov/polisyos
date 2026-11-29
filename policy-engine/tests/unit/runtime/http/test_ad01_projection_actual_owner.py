@@ -13,7 +13,8 @@ from _helpers.control_worker import stop_embedded_control_worker
 
 from polisyos.core.artifacts import load_core_json_artifact, validate_core_model_json_artifact
 from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.runtime import (
     CompletedExAnteCandidateSource,
     MethodMetricCandidateScore,
@@ -46,6 +47,9 @@ from polisyos.scientist.methods.search.strategies.adapter import StrategyAdapter
 from polisyos.scientist.methods.search.strategies.random import RandomSearchStrategy
 from polisyos.scientist.methods.search.strategies.space import SearchSpace
 from polisyos.scientist.methods.search.strategies.types import ParameterBounds, ParameterType
+from polisyos.scientist.methods.search.voi_scheduler import (
+    _policy_evaluation_vector_source_chain_matches_store,
+)
 from polisyos.scientist.nodes.builtins.decide import policy_runtime_support
 from polisyos.scientist.nodes.builtins.decide.build_policy_output_bundle import (
     BuildPolicyOutputBundleNode,
@@ -408,7 +412,8 @@ def _assert_zero_funnel_projection(
             "candidate_id": candidate.candidate_id,
             "semantic": {"objectives": [{"name": observation.objective_id}]},
         }
-        zero = FunnelOrchestrator([full]).as_stage_b_callable()(payload, context)
+        full_funnel = FunnelOrchestrator([full])
+        zero = full_funnel.as_stage_b_callable()(payload, context)
         empty = FunnelOrchestrator([full], max_level=3).as_stage_b_callable()(payload, context)
         partial = FunnelOrchestrator([medium, full], max_level=3).as_stage_b_callable()(
             payload, context
@@ -470,12 +475,8 @@ def _assert_zero_funnel_projection(
                 (observation.objective_id, "value"),
             )
             assert stage.feedback["verdict"] == "APPROVE"
-            # The live source admits this candidate score. The supported scalar
-            # VOI work-packet reader still withholds the v1.3 method vector.
-            assert stage.executed_work_packet_status == "rejected"
-            assert stage.feedback["policy_runtime_work_packet_rejection_reason"] == (
-                "work_packet_binding_mismatch"
-            )
+            assert stage.executed_work_packet_status == "available"
+            assert "policy_runtime_work_packet_rejection_reason" not in stage.feedback
             assert stage.executed_work_packet_ref is not None
             fresh_store = FileSystemCAS.open_existing_read_only(store.root)
             packet = FunnelExecutedWorkPacket.model_validate(
@@ -488,6 +489,58 @@ def _assert_zero_funnel_projection(
                 and edge.manifest_profile_sha256 == selected_vector_ref.manifest_profile_sha256
                 for edge in result_manifest.inputs
             )
+            assert not _policy_evaluation_vector_source_chain_matches_store(
+                fresh_store, packet.source_result_ref, candidate_ref, candidate.candidate_id
+            )
+            if output is zero:
+                source_edge = next(
+                    edge
+                    for edge in result_manifest.inputs
+                    if edge.role == "completed_projection_vector"
+                )
+                other_edge = next(
+                    edge
+                    for edge in result_manifest.inputs
+                    if edge.role == "completed_projection_source_state"
+                )
+                ticket = full_funnel._resolve_ticket(packet.ticket_id)
+                retained_vector = load_core_json_artifact(fresh_store, packet.source_result_ref)
+                unaffected = [edge for edge in result_manifest.inputs if edge != source_edge]
+                for inputs in (
+                    unaffected,
+                    [*unaffected, other_edge.model_copy(update={"role": source_edge.role})],
+                ):
+                    alternate_ref = store.put_json(
+                        retained_vector,
+                        PutOptions(
+                            kind=result_manifest.kind,
+                            media_type=result_manifest.media_type,
+                            schema=result_manifest.artifact_schema,
+                            inputs=inputs,
+                        ),
+                        canon_spec=CanonSpec(forbid_floats=False, exclude_none=False),
+                        return_selected_profile=True,
+                    )
+                    assert alternate_ref.artifact_id == packet.source_result_ref.artifact_id
+                    assert (
+                        alternate_ref.manifest_profile_sha256
+                        != packet.source_result_ref.manifest_profile_sha256
+                    )
+                    alternate_packet_ref = (
+                        policy_runtime_support.persist_funnel_executed_work_packet(
+                            store, packet.model_copy(update={"source_result_ref": alternate_ref})
+                        )
+                    )
+                    refused = replace(
+                        stage,
+                        executed_work_packet_ref=alternate_packet_ref,
+                        feedback=dict(stage.feedback),
+                    )
+                    assert full_funnel._admit_executed_work_packet(ticket, refused, 4) is None
+                    assert refused.executed_work_packet_status == "rejected"
+                    assert refused.feedback["policy_runtime_work_packet_rejection_reason"] == (
+                        "work_packet_binding_mismatch"
+                    )
         (registry_edge,) = [
             edge
             for edge in store.get_manifest(candidate_ref).inputs

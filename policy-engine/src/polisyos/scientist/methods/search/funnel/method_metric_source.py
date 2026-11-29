@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from polisyos.core.artifacts.manifest import ArtifactRef
+from typing import TYPE_CHECKING
+
+from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, input_ref_from_artifact_ref
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
     _COMPLETED_METHOD_METRIC_PROJECTION_SEAL,
     CompletedMethodMetricProjectionReadResult,
@@ -11,6 +13,9 @@ from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics impo
     _same_selected_ref,
     read_completed_admitted_method_metric_projection,
 )
+
+if TYPE_CHECKING:
+    from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 
 
 def is_completed_method_metric_basis(basis: object) -> bool:
@@ -62,3 +67,38 @@ def revalidate_completed_method_metric_basis(
             limitations=("completed_method_metric_source_changed_since_admission",),
         )
     return current
+
+
+def selected_method_metric_work_inputs(
+    store: object,
+    basis: object,
+    *,
+    candidate_ref: ArtifactRef,
+    evaluation: PolicyEvaluationVector,
+) -> tuple[InputRef, ...] | None:
+    """Recompute the selected AD01 lineage of a persisted runtime work vector."""
+    from polisyos.scientist.methods.search.objective import method_metric_observation_input_refs
+
+    current = revalidate_completed_method_metric_basis(store, basis, candidate_ref=candidate_ref)
+    selected = current.basis if current is not None and current.status == "selected" else None
+    if (
+        selected is None
+        or not selected.observations
+        or evaluation.metadata.get("completed_method_metric_projection")
+        != _completed_projection_metadata(selected)
+        or evaluation.method_metric_observations != selected.observations
+    ):
+        return None
+    return (
+        input_ref_from_artifact_ref(
+            selected.candidate_ref, role="completed_projection_source_candidate"
+        ),
+        input_ref_from_artifact_ref(
+            selected.source_state_ref, role="completed_projection_source_state"
+        ),
+        input_ref_from_artifact_ref(selected.vector_ref, role="completed_projection_vector"),
+        *(
+            input_ref_from_artifact_ref(ref, role=role)
+            for role, ref in method_metric_observation_input_refs(selected.observations)
+        ),
+    )

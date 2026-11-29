@@ -29,6 +29,7 @@ from polisyos.scientist.methods.search.contracts import (
     _EvaluationDisposition,
     _EvaluationTransition,
     _GeneratedCandidates,
+    _policy_result_allows_score,
     _SearchEvaluatorPorts,
     _SearchLifecycleConfig,
 )
@@ -422,12 +423,20 @@ class _SearchLifecycleOwner:
             candidate_proposal.strategy_context is not None
             and candidate_proposal.strategy_context.policy_schema
         )
-        unverified_policy_source = (
-            policy_subject or policy_evaluation is not None
-        ) and not source_verified
-        if unverified_policy_source:
+        policy_resolution = self._reconcile_policy_source(
+            policy_resolution, policy_subject=policy_subject, source_verified=source_verified
+        )
+        unverified_policy_source = policy_resolution.status == "source_unverified"
+        policy_invalid = policy_resolution.status == "invalid"
+        if unverified_policy_source or (
+            policy_invalid and effective_admission.status is not ObjectiveScoreStatus.AVAILABLE
+        ):
             effective_objective = None
-            effective_score_status = ObjectiveScoreStatus.NOT_ESTABLISHED
+            effective_score_status = (
+                ObjectiveScoreStatus.INVALID
+                if policy_invalid
+                else ObjectiveScoreStatus.NOT_ESTABLISHED
+            )
             effective_assessment = None
             effective_details = []
             effective_admission = reconcile_objective_score_assessment(
@@ -441,7 +450,7 @@ class _SearchLifecycleOwner:
         accepted = (
             bool(is_promising)
             and bool(stage_a_passed)
-            and policy_resolution.status != "invalid"
+            and _policy_result_allows_score(policy_resolution.status, stage_b_result)
             and (policy_evaluation is None or policy_evaluation.feasible)
             and verdict == "APPROVE"
             and effective_score_status is ObjectiveScoreStatus.AVAILABLE
@@ -452,7 +461,7 @@ class _SearchLifecycleOwner:
         frontier_eligible = (
             stage_a_passed
             and not is_sentinel
-            and policy_resolution.status != "invalid"
+            and _policy_result_allows_score(policy_resolution.status, stage_b_result)
             and effective_score_status is ObjectiveScoreStatus.AVAILABLE
             and effective_objective is not None
         )
@@ -474,14 +483,8 @@ class _SearchLifecycleOwner:
             stage_b_result=deepcopy(stage_b_result),
             duration_seconds=float(duration_seconds),
             policy_evaluation=deepcopy(policy_evaluation),
-            policy_evaluation_status=(
-                "source_unverified" if unverified_policy_source else policy_resolution.status
-            ),
-            policy_evaluation_error=(
-                "policy_evaluation_source_unverified"
-                if unverified_policy_source
-                else policy_resolution.reason
-            ),
+            policy_evaluation_status=policy_resolution.status,
+            policy_evaluation_error=policy_resolution.reason,
             candidate_ref=candidate_ref,
             evaluation_ref=evaluation_ref,
             score_status=effective_admission.status,
@@ -621,9 +624,10 @@ class _SearchLifecycleOwner:
                 and warm_proposal.strategy_context is not None
                 and warm_proposal.strategy_context.policy_schema
             )
-            if warm_resolution.status == "invalid" or (
-                (warm_policy_subject or warm_vector is not None) and not warm_verified
-            ):
+            warm_resolution = self._reconcile_policy_source(
+                warm_resolution, policy_subject=warm_policy_subject, source_verified=warm_verified
+            )
+            if warm_resolution.status in {"invalid", "source_unverified"}:
                 score_status = ObjectiveScoreStatus.NOT_ESTABLISHED
                 obj_value = None
                 assessment = None
@@ -641,11 +645,8 @@ class _SearchLifecycleOwner:
                 stage_b_result=stage_b_result,
                 duration_seconds=0.0,
                 policy_evaluation=warm_vector,
-                policy_evaluation_status=(
-                    "source_unverified"
-                    if warm_policy_subject and not warm_verified
-                    else warm_resolution.status
-                ),
+                policy_evaluation_status=warm_resolution.status,
+                policy_evaluation_error=warm_resolution.reason,
                 candidate_ref=warm_candidate_ref,
                 evaluation_ref=warm_evaluation_ref,
                 score_status=admission.status,
@@ -1278,26 +1279,13 @@ class _SearchLifecycleOwner:
             candidate_ref, evaluation_ref, source_verified = self._resolve_policy_source(
                 candidate_proposal, policy_evaluation, stage_b_result
             )
-            if policy_resolution.status == "invalid":
-                self._run_state.policy_evaluation_errors += 1
-                score_status = ObjectiveScoreStatus.INVALID
-            elif (policy_subject or policy_evaluation is not None) and not source_verified:
+            policy_resolution = self._reconcile_policy_source(
+                policy_resolution, policy_subject=policy_subject, source_verified=source_verified
+            )
+            if policy_resolution.status == "source_unverified":
                 score_status = ObjectiveScoreStatus.NOT_ESTABLISHED
-            elif policy_evaluation is not None:
-                selected = self._config.objective.evaluate(sim_results)
-                score_status = selected.score_status
-                score_assessment = selected.score_assessment
-                objective_details = self._config.objective.evaluate_detailed(sim_results)
-                if score_status is ObjectiveScoreStatus.AVAILABLE:
-                    if score_assessment_matches_source(score_assessment, sim_results):
-                        objective_value = (
-                            score_assessment.value if score_assessment is not None else None
-                        )
-                    else:
-                        score_status = ObjectiveScoreStatus.NOT_ESTABLISHED
             else:
                 obj_eval = self._config.objective.evaluate(sim_results)
-                objective_details = self._config.objective.evaluate_detailed(sim_results)
                 score_status = obj_eval.score_status
                 score_assessment = obj_eval.score_assessment
                 if score_status is ObjectiveScoreStatus.AVAILABLE:
@@ -1307,8 +1295,13 @@ class _SearchLifecycleOwner:
                         )
                     else:
                         score_status = ObjectiveScoreStatus.NOT_ESTABLISHED
-                elif score_status is not ObjectiveScoreStatus.NOT_ESTABLISHED:
-                    objective_value = None
+                if policy_resolution.status == "invalid" and objective_value is None:
+                    score_status = ObjectiveScoreStatus.INVALID
+                    score_assessment = None
+                else:
+                    objective_details = self._config.objective.evaluate_detailed(sim_results)
+            if policy_resolution.status == "invalid":
+                self._run_state.policy_evaluation_errors += 1
 
         score_admission = reconcile_objective_score_assessment(
             score_assessment,
@@ -1318,13 +1311,14 @@ class _SearchLifecycleOwner:
         )
         score_status = score_admission.status
         iter_duration = (datetime.now(UTC) - iter_start).total_seconds()
+        policy_score_allowed = _policy_result_allows_score(policy_resolution.status, stage_b_result)
         record = SearchIteration(
             iteration=iteration,
             candidate=deepcopy(candidate),
             objective_value=objective_value,
             objective_details=deepcopy(objective_details),
             is_promising=stage_a_passed
-            and policy_resolution.status != "invalid"
+            and policy_score_allowed
             and (policy_evaluation is None or policy_evaluation.feasible)
             and (stage_b_result or {}).get("feedback", {}).get("verdict") == "APPROVE"
             and score_status is ObjectiveScoreStatus.AVAILABLE
@@ -1334,16 +1328,8 @@ class _SearchLifecycleOwner:
             stage_b_result=deepcopy(stage_b_result),
             duration_seconds=iter_duration,
             policy_evaluation=deepcopy(policy_evaluation),
-            policy_evaluation_status=(
-                "source_unverified"
-                if (policy_subject or policy_evaluation is not None) and not source_verified
-                else policy_resolution.status
-            ),
-            policy_evaluation_error=(
-                "policy_evaluation_source_unverified"
-                if (policy_subject or policy_evaluation is not None) and not source_verified
-                else policy_resolution.reason
-            ),
+            policy_evaluation_status=policy_resolution.status,
+            policy_evaluation_error=policy_resolution.reason,
             score_status=score_status,
             score_assessment=score_assessment,
             score_admission=score_admission,
@@ -1363,7 +1349,8 @@ class _SearchLifecycleOwner:
                     evaluation_ref,
                 )
             if (
-                record.score_status is ObjectiveScoreStatus.AVAILABLE
+                policy_score_allowed
+                and record.score_status is ObjectiveScoreStatus.AVAILABLE
                 and record.objective_value is not None
             ):
                 next_best = (
@@ -1529,7 +1516,6 @@ class _SearchLifecycleOwner:
                 reason="policy_objective_stack_unavailable",
             )
 
-        typed_error_reason: str | None = None
         if typed_vector_present:
             raw_vector = stage_b_result.get("policy_evaluation")
             try:
@@ -1538,11 +1524,13 @@ class _SearchLifecycleOwner:
                     status="valid",
                 )
             except _SEARCH_DEGRADED_ERRORS as exc:
-                typed_error_reason = "policy_evaluation_parse_failed"
                 _search_degraded(
                     operation="resolve_policy_evaluation",
-                    reason=typed_error_reason,
+                    reason="policy_evaluation_parse_failed",
                     exc=exc,
+                )
+                return _PolicyEvaluationResolution(
+                    value=None, status="invalid", reason="policy_evaluation_parse_failed"
                 )
 
         objective_stack = self._config.policy_objective_stack
@@ -1550,17 +1538,20 @@ class _SearchLifecycleOwner:
             return _PolicyEvaluationResolution(
                 value=None,
                 status="invalid",
-                reason=typed_error_reason or "policy_evaluation_stack_unavailable",
+                reason="policy_evaluation_stack_unavailable",
             )
 
-        raw_bundle = stage_b_result.get("policy_evaluation_bundle")
-        if raw_bundle is None:
-            raw_bundle = stage_b_result.get("_policy_evaluation_bundle")
+        bundle_field = (
+            "policy_evaluation_bundle"
+            if "policy_evaluation_bundle" in stage_b_result
+            else "_policy_evaluation_bundle"
+        )
+        raw_bundle = stage_b_result[bundle_field]
         if raw_bundle is None:
             return _PolicyEvaluationResolution(
                 value=None,
                 status="invalid",
-                reason=typed_error_reason or "policy_evaluation_bundle_missing",
+                reason="policy_evaluation_bundle_missing",
             )
         try:
             if isinstance(raw_bundle, PolicyEvaluationBundle):
@@ -1738,6 +1729,26 @@ class _SearchLifecycleOwner:
             ),
         )
 
+    @staticmethod
+    def _reconcile_policy_source(
+        resolution: _PolicyEvaluationResolution,
+        *,
+        policy_subject: bool,
+        source_verified: bool,
+    ) -> _PolicyEvaluationResolution:
+        """Keep parse failure distinct from the authority of a well-formed result."""
+        if (
+            resolution.status != "invalid"
+            and (policy_subject or resolution.value is not None)
+            and not source_verified
+        ):
+            return _PolicyEvaluationResolution(
+                value=resolution.value,
+                status="source_unverified",
+                reason="policy_evaluation_source_unverified",
+            )
+        return resolution
+
     def _record_candidate_only_evaluation(
         self,
         candidate: dict[str, Any],
@@ -1913,19 +1924,29 @@ class _SearchLifecycleOwner:
 
     def _to_history_dict(self, iteration: SearchIteration) -> dict[str, Any]:
         """Expose objective values to stopping rules only after source reconciliation."""
+        policy_score_allowed = _policy_result_allows_score(
+            iteration.policy_evaluation_status, iteration.stage_b_result
+        )
+        score_status = iteration.score_status
+        if not policy_score_allowed:
+            score_status = (
+                ObjectiveScoreStatus.INVALID
+                if iteration.policy_evaluation_status == "invalid"
+                else ObjectiveScoreStatus.NOT_ESTABLISHED
+            )
         record = {
             "iteration": iteration.iteration,
-            "score_status": iteration.score_status.value,
+            "score_status": score_status.value,
             "score_admission": (
                 None
-                if iteration.score_admission is None
+                if not policy_score_allowed or iteration.score_admission is None
                 else iteration.score_admission.to_surface_payload()
             ),
             "is_promising": iteration.is_promising,
             "stage_a_passed": iteration.stage_a_passed,
         }
         if (
-            iteration.score_status is ObjectiveScoreStatus.AVAILABLE
+            score_status is ObjectiveScoreStatus.AVAILABLE
             and iteration.score_assessment is not None
             and score_assessment_matches_source(
                 iteration.score_assessment,

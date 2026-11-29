@@ -2214,7 +2214,7 @@ class TestOptimizationFlow:
         assert result.telemetry["policy_evaluation_errors"] == 1
 
     def test_valid_infeasible_typed_evaluation_remains_typed(self, quadratic_objective):
-        """A valid blocking vector is not converted into the legacy scalar path."""
+        """A well-formed blocking vector stays visible when its source is unverified."""
         from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 
         class StaticGenerator:
@@ -2244,9 +2244,12 @@ class TestOptimizationFlow:
         evaluation = result.history[0].policy_evaluation
         assert evaluation is not None
         assert evaluation.feasible is False
-        assert result.history[0].policy_evaluation_status == "valid"
+        assert evaluation.blocking_reasons == ["budget_constraint"]
+        assert result.history[0].policy_evaluation_status == "source_unverified"
+        assert result.history[0].policy_evaluation_error == "policy_evaluation_source_unverified"
         assert result.history[0].is_promising is False
-        assert result.history[0].objective_value >= 1_000_000.0
+        assert result.history[0].objective_value is None
+        assert result.best_candidate is None
 
     def test_concurrent_runs_are_rejected_as_non_reentrant(self, quadratic_objective):
         """One mutable controller rejects a second run while the first is active."""
@@ -2481,27 +2484,32 @@ class TestStoppingCriteria:
 
         assert not result.should_stop
 
-    def test_search_controller_preserves_best_through_nonfinite_plateau_history(
-        self, quadratic_objective
-    ):
+    def test_search_controller_preserves_best_through_nonfinite_plateau_history(self):
+        from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
+
+        measured_values = (0.0, math.inf, math.inf, 0.0)
+
         class SequenceGenerator:
             def __init__(self):
-                self._values = iter((0.0, math.inf, math.inf, 0.0))
+                self._indices = iter(range(len(measured_values)))
 
             def generate(self, history, current_best, context):
                 del history, current_best, context
-                return {"x": next(self._values)}
+                return {"x": next(self._indices)}
 
         controller = SearchController(
             config=SearchConfig(
                 stopping=ImprovementPlateau(patience=2, min_improvement=0.01),
-                objective=quadratic_objective,
+                objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
                 max_iterations_hard_limit=4,
             ),
             candidate_generator=SequenceGenerator(),
             stage_a_evaluator=lambda candidate, context: (0.0, True),
             stage_b_evaluator=lambda candidate, context: {
-                "simulation_results": {"x": candidate["x"]},
+                "simulation_results": {
+                    "budget_deficit": measured_values[candidate["x"]],
+                    "metric_units": {"budget_deficit": "EUR"},
+                },
                 "feedback": {"verdict": "APPROVE"},
             },
         )
@@ -2509,10 +2517,12 @@ class TestStoppingCriteria:
         result = controller.run(initial_context={})
 
         assert result.iterations_completed == 4
-        assert result.best_candidate == {"x": 0.0}
+        assert result.best_candidate == {"x": 0}
         assert result.best_objective == 0.0
-        assert math.isinf(result.history[1].objective_value)
-        assert math.isinf(result.history[2].objective_value)
+        for row in result.history[1:3]:
+            assert row.objective_value is None
+            assert row.score_status is ObjectiveScoreStatus.INVALID
+            assert math.isinf(row.stage_b_result["simulation_results"]["budget_deficit"])
         assert result.stopping_reason is not None
         assert "Hard iteration limit" in result.stopping_reason
 

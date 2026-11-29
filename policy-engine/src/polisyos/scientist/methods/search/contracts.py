@@ -10,7 +10,7 @@ structurally, so the owner does not import that facade back.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
@@ -372,6 +372,26 @@ class SearchStatus(str, Enum):
     STOPPED = "stopped"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+def _policy_result_allows_score(
+    status: Any,
+    stage_b_result: Mapping[str, Any] | None,
+) -> bool:
+    """Keep an optional legacy scalar path separate from policy admission."""
+    if status == "valid":
+        return True
+    return (status is None or status == "missing") and not (
+        stage_b_result is not None
+        and any(
+            field in stage_b_result
+            for field in (
+                "policy_evaluation",
+                "policy_evaluation_bundle",
+                "_policy_evaluation_bundle",
+            )
+        )
+    )
 
 
 @dataclass

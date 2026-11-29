@@ -45,11 +45,14 @@ def _budget_deficit_source(value: float) -> dict[str, Any]:
 
 
 def _budget_deficit_evaluation(value: float, *, policy_evaluation: Any = None) -> EvaluationBundle:
+    typed_fields = {}
+    if policy_evaluation is not None:
+        typed_fields["policy_evaluation"] = policy_evaluation
     return EvaluationBundle(
         objective_value=value,
         is_promising=True,
         stage_b_result={"simulation_results": _budget_deficit_source(value)},
-        policy_evaluation=policy_evaluation,
+        **typed_fields,
     )
 
 
@@ -459,6 +462,57 @@ def test_malformed_typed_feedback_cannot_fall_back_to_scalar_best() -> None:
     assert result.best_objective is None
     assert adapter.controller._run_state.history[0].policy_evaluation_status == "invalid"
     assert adapter.controller._run_state.policy_evaluation_errors == 1
+
+
+def test_conflicting_policy_vector_transport_leaves_proposal_pending() -> None:
+    adapter, _ = _build_adapter()
+    (proposal,) = adapter.ask(None, None, {})
+    vector = PolicyEvaluationVector(candidate_id=proposal.candidate_id)
+    evaluation = EvaluationBundle(
+        objective_value=1.0,
+        is_promising=True,
+        stage_b_result={
+            "simulation_results": _budget_deficit_source(1.0),
+            "policy_evaluation": vector,
+        },
+        policy_evaluation=None,
+    )
+
+    with pytest.raises(ValueError, match="evaluation_policy_vector_conflict"):
+        adapter.tell(proposal.candidate_id, evaluation)
+
+    observation = adapter.snapshot()
+    assert observation.history == []
+    assert observation.telemetry["pending_evaluations"] == 1
+    recovered = adapter.tell(proposal.candidate_id, _budget_deficit_evaluation(1.0))
+    assert recovered.best_candidate == proposal.payload
+    assert recovered.best_objective == 1.0
+    assert adapter.snapshot().telemetry["pending_evaluations"] == 0
+
+
+def test_equivalent_policy_vector_carriers_preserve_the_stage_result() -> None:
+    adapter, _ = _build_adapter()
+    (proposal,) = adapter.ask(None, None, {})
+    vector = PolicyEvaluationVector(candidate_id=proposal.candidate_id)
+    wire = vector.model_dump(mode="json")
+    updated = adapter.tell(
+        proposal.candidate_id,
+        EvaluationBundle(
+            objective_value=1.0,
+            is_promising=True,
+            stage_b_result={
+                "simulation_results": _budget_deficit_source(1.0),
+                "policy_evaluation": wire,
+            },
+            policy_evaluation=vector,
+        ),
+    )
+
+    assert updated.history_length == 1 and updated.best_candidate is None
+    (row,) = adapter.snapshot().history
+    assert row.policy_evaluation == vector
+    assert row.policy_evaluation_status == "source_unverified"
+    assert row.stage_b_result is not None and row.stage_b_result["policy_evaluation"] == wire
 
 
 def test_run_search_compatibility_path_remains_available() -> None:

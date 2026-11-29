@@ -285,8 +285,24 @@ class _NativeSearchServiceDriver:
         stage_b_result["feedback"].setdefault(
             "objective_score_status", evaluation.score_status.value
         )
-        if evaluation.policy_evaluation is not None:
-            stage_b_result.setdefault("policy_evaluation", evaluation.policy_evaluation)
+        if "policy_evaluation" in evaluation.model_fields_set:
+            vector = evaluation.policy_evaluation
+            if "policy_evaluation" not in stage_b_result:
+                stage_b_result["policy_evaluation"] = deepcopy(vector)
+            elif stage_b_result["policy_evaluation"] != vector:
+                from polisyos.scientist.policy_design.objectives import (
+                    _normalize_policy_evaluation_vector,
+                )
+
+                try:
+                    body = _normalize_policy_evaluation_vector(
+                        stage_b_result["policy_evaluation"], allow_mapping=True
+                    )
+                    supplied = _normalize_policy_evaluation_vector(vector, allow_mapping=True)
+                except (TypeError, ValueError) as error:
+                    raise ValueError("evaluation_policy_vector_conflict") from error
+                if body != supplied:
+                    raise ValueError("evaluation_policy_vector_conflict")
         return stage_b_result
 
     def run_search(

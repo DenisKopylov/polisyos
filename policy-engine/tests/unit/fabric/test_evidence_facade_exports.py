@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import ast
 import importlib
+import json
+import subprocess
+import sys
 from pathlib import Path
 
 from polisyos.runtime.quality import confidence_ledger as ledger
@@ -116,10 +119,34 @@ def test_evidence_facade_preserves_legacy_namespace_and_exact_owner() -> None:
     expected.update({provider.__name__.rsplit(".", 1)[-1]: provider for provider in providers})
 
     assert not hasattr(facade, "__all__")
-    assert {name for name in vars(facade) if not name.startswith("_")} == _LEGACY_PUBLIC_NAMES
     assert set(expected) == _LEGACY_PUBLIC_NAMES
     for name, owner_value in expected.items():
         assert getattr(facade, name) is owner_value
+
+    namespace_probe = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            """
+import importlib
+import json
+import sys
+
+facade = importlib.import_module("polisyos.fabric.evidence")
+actual_names = {name for name in vars(facade) if not name.startswith("_")}
+expected_names = set(json.loads(sys.argv[1]))
+assert not hasattr(facade, "__all__")
+assert actual_names == expected_names, sorted(actual_names ^ expected_names)
+""",
+            json.dumps(sorted(_LEGACY_PUBLIC_NAMES)),
+        ],
+        check=False,
+        capture_output=True,
+        cwd=Path(__file__).resolve().parents[3],
+        text=True,
+    )
+    assert namespace_probe.returncode == 0, namespace_probe.stdout + namespace_probe.stderr
 
     evidence = providers[1]
     assert facade.persist_provenance_graph is evidence.persist_provenance_graph

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.quality.validation import repository_best_in_class_phase0_7_inventory as phase0_7
 
@@ -128,3 +130,92 @@ def test_dump_json_is_stable_and_machine_readable() -> None:
     assert payload["schema_version"] == phase0_7.SCHEMA_VERSION
     assert payload["phase"] == "0.7"
     assert payload["decision_queue"]
+
+
+def test_asset_inventory_streams_pruned_tree_and_preserves_categories(
+    tmp_path: Path,
+) -> None:
+    repo_root = tmp_path / "repo"
+
+    def write(relative: str, content: str) -> None:
+        path = repo_root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    for relative, content in {
+        "src/polisyos/assets/seeds/seed_fixture.json": "{}\n",
+        "src/polisyos/__pycache__/module.pyc": "cache\n",
+        "tests/_data/input.json": "{}\n",
+        "tests/_golden/golden.json": "{}\n",
+        "tests/sample/fixtures/vector.yaml": "value: 1\n",
+        "apps/runtime-dashboard/src/test/fixtures/client.json": "{}\n",
+        "examples/example.py": "print('fixture')\n",
+        "raw/golden/snapshot.json": "{}\n",
+        "raw/_reports/report.json": "{}\n",
+        "_cache/_reports/cache.json": "{}\n",
+        "docs/archive/reports/_logs/old.log": "log\n",
+        ".polisyos/reports/report.md": "report\n",
+        ".polisyos/audits/audit.md": "audit\n",
+        "benchmark-results/run.json": "{}\n",
+        "_build/benchmark-results/build.json": "{}\n",
+        "benchmarks/_reports/run.json": "{}\n",
+        ".benchmarks/run.json": "{}\n",
+        "pkg.egg-info/PKG-INFO": "metadata\n",
+        "product.egg-info": "metadata\n",
+        ".DS_Store": "residue\n",
+        ".venv/golden-excluded.json": "{}\n",
+        "node_modules/golden-excluded.json": "{}\n",
+        "parent-with-vendor/.venv/hidden.txt": "hidden\n",
+        "nested/with-child.txt": "nonempty\n",
+    }.items():
+        write(relative, content)
+
+    (repo_root / "empty-directory").mkdir(parents=True)
+    (repo_root / "nested-empty" / "empty-leaf").mkdir(parents=True)
+    outside_target = tmp_path / "outside-golden-target.json"
+    outside_target.write_text("{}\n", encoding="utf-8")
+    (repo_root / "tests/_golden/external-golden-snapshot.json").symlink_to(outside_target)
+    (repo_root / "tests/_golden/internal-link.json").symlink_to(
+        repo_root / "tests/_data/input.json"
+    )
+    (repo_root / "examples/linked-raw").symlink_to(
+        repo_root / "raw/golden", target_is_directory=True
+    )
+
+    original_walk = phase0_7.os.walk
+    walk_calls = 0
+
+    def count_walks(top: Path) -> Iterator[tuple[str, list[str], list[str]]]:
+        nonlocal walk_calls
+        walk_calls += 1
+        yield from original_walk(top)
+
+    with patch.object(phase0_7.os, "walk", count_walks):
+        assets = phase0_7._collect_assets(repo_root)
+
+    categories = assets["categories"]
+    assert walk_calls == 1
+    assert categories["product_seed_assets"] == ["src/polisyos/assets/seeds/seed_fixture.json"]
+    assert categories["test_fixtures"] == [
+        "tests/_data/input.json",
+        "tests/sample/fixtures/vector.yaml",
+    ]
+    golden = categories["golden_records_snapshots"]
+    assert "raw/golden/snapshot.json" in golden
+    assert "tests/_golden/golden.json" in golden
+    assert any(path.endswith("tests/_golden/external-golden-snapshot.json") for path in golden)
+    assert "tests/_golden/internal-link.json" not in golden
+    assert categories["empty_directories"] == [
+        "empty-directory",
+        "nested-empty/empty-leaf",
+    ]
+    assert categories["pycache_dirs"] == ["src/polisyos/__pycache__"]
+    assert categories["egg_info_residue"] == ["pkg.egg-info", "product.egg-info"]
+    assert categories["ds_store"] == [".DS_Store"]
+    assert "_cache/_reports/cache.json" in categories["local_audit_reports"]
+    assert "raw/_reports/report.json" in categories["local_audit_reports"]
+    assert not any(
+        "golden-excluded" in path or "hidden.txt" in path
+        for paths in categories.values()
+        for path in paths
+    )

@@ -798,7 +798,6 @@ def _is_asset_path(path: Path) -> bool:
 
 
 def _collect_assets(repo_root: Path) -> dict[str, Any]:
-    all_files = _walk_files(repo_root, skip_dir_names=VENDOR_SKIP_DIR_NAMES)
     product_assets: list[str] = []
     test_fixtures: list[str] = []
     golden_snapshots: list[str] = []
@@ -809,61 +808,61 @@ def _collect_assets(repo_root: Path) -> dict[str, Any]:
     ds_store: list[str] = []
     pycache_dirs: list[str] = []
     egg_info: list[str] = []
+    empty_dirs: list[str] = []
 
-    for path in all_files:
-        rel = _rel(path, repo_root)
-        is_residue = (
-            path.name == ".DS_Store"
-            or "__pycache__" in path.parts
-            or any(part.endswith(".egg-info") for part in path.parts)
-        )
-        if path.name == ".DS_Store":
-            ds_store.append(rel)
-        if path.suffix in {".egg-info"} or path.name.endswith(".egg-info"):
-            egg_info.append(rel)
-        if is_residue:
-            continue
-        if rel.startswith("src/polisyos/") and _is_asset_path(path):
-            product_assets.append(rel)
-        if rel.startswith("tests/_data/") or ("/fixtures/" in rel and rel.startswith("tests/")):
-            test_fixtures.append(rel)
-        if (
-            rel.startswith("tests/_golden/")
-            or "golden" in rel.lower()
-            or rel.startswith("schemas/snapshots/")
-        ):
-            golden_snapshots.append(rel)
-        if rel.startswith("examples/"):
-            example_assets.append(rel)
-        if rel.startswith("apps/runtime-dashboard/src/test/") and "/fixtures/" in rel:
-            frontend_test_fixtures.append(rel)
-        if (
-            "/_reports/" in rel
-            or rel.startswith(".polisyos/reports/")
-            or rel.startswith(".polisyos/audits/")
-            or rel.startswith("docs/archive/reports/_logs")
-        ):
-            local_audit_reports.append(rel)
-        if (
-            rel.startswith("benchmark-results/")
-            or rel.startswith("_build/benchmark-results/")
-            or rel.startswith("benchmarks/_reports/")
-            or rel.startswith(".benchmarks/")
-        ):
-            benchmark_reports.append(rel)
+    for current, dirnames, filenames in os.walk(repo_root):
+        dirnames[:] = [name for name in dirnames if name not in VENDOR_SKIP_DIR_NAMES]
+        directory = Path(current)
+        for filename in filenames:
+            path = directory / filename
+            rel = _rel(path, repo_root)
+            is_residue = (
+                path.name == ".DS_Store"
+                or "__pycache__" in path.parts
+                or any(part.endswith(".egg-info") for part in path.parts)
+            )
+            if path.name == ".DS_Store":
+                ds_store.append(rel)
+            if path.suffix in {".egg-info"} or path.name.endswith(".egg-info"):
+                egg_info.append(rel)
+            if is_residue:
+                continue
+            if rel.startswith("src/polisyos/") and _is_asset_path(path):
+                product_assets.append(rel)
+            if rel.startswith("tests/_data/") or ("/fixtures/" in rel and rel.startswith("tests/")):
+                test_fixtures.append(rel)
+            if (
+                rel.startswith("tests/_golden/")
+                or "golden" in rel.lower()
+                or rel.startswith("schemas/snapshots/")
+            ):
+                golden_snapshots.append(rel)
+            if rel.startswith("examples/"):
+                example_assets.append(rel)
+            if rel.startswith("apps/runtime-dashboard/src/test/") and "/fixtures/" in rel:
+                frontend_test_fixtures.append(rel)
+            if (
+                "/_reports/" in rel
+                or rel.startswith(".polisyos/reports/")
+                or rel.startswith(".polisyos/audits/")
+                or rel.startswith("docs/archive/reports/_logs")
+            ):
+                local_audit_reports.append(rel)
+            if (
+                rel.startswith("benchmark-results/")
+                or rel.startswith("_build/benchmark-results/")
+                or rel.startswith("benchmarks/_reports/")
+                or rel.startswith(".benchmarks/")
+            ):
+                benchmark_reports.append(rel)
 
-    for directory in _walk_dirs(repo_root, skip_dir_names=VENDOR_SKIP_DIR_NAMES):
         rel = _rel(directory, repo_root)
         if directory.name == "__pycache__":
             pycache_dirs.append(rel)
         if directory.name.endswith(".egg-info"):
             egg_info.append(rel)
-
-    empty_dirs = [
-        _rel(directory, repo_root)
-        for directory in _walk_dirs(repo_root, skip_dir_names=VENDOR_SKIP_DIR_NAMES)
-        if directory.is_dir() and not any(directory.iterdir())
-    ]
+        if directory.is_dir() and not any(directory.iterdir()):
+            empty_dirs.append(rel)
 
     categories = {
         "product_seed_assets": sorted(set(product_assets)),

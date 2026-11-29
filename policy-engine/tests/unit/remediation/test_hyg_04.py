@@ -15,6 +15,7 @@ import os
 import runpy
 import subprocess
 import sys
+import textwrap
 import tomllib
 from collections import Counter
 from pathlib import Path
@@ -27,6 +28,7 @@ from tools.lib.fs import iter_repository_files
 from tools.quality.validation import (
     check_docs_lifecycle,
     decomposition_preflight,
+    schema_fqn_census,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -716,6 +718,7 @@ def _scan_tracked_python_callers(
     """Join every tracked Python call to R8's source/value context owner."""
     repo_root = repo_root.resolve()
     tracked_files = tuple(iter_repository_files(repo_root))
+    tracked_paths = {path.relative_to(repo_root).as_posix() for path in tracked_files}
     declared_paths = reference_inventory["python_candidate_paths"]
     assert isinstance(declared_paths, set)
     input_paths = {
@@ -738,6 +741,8 @@ def _scan_tracked_python_callers(
     ast_node_counts: Counter[str] = Counter()
     coverage_failures: list[dict[str, object]] = []
     namespace_residuals: list[dict[str, object]] = []
+    historical_python_projections: list[str] = []
+    archive_json_cache: dict[str, tuple[dict[str, object], str, int] | None] = {}
     supported_loaders = {
         "importlib.import_module",
         "builtins.__import__",
@@ -748,7 +753,25 @@ def _scan_tracked_python_callers(
     # Parse every declared .py/.pyi input; the token index is not a selector.
     for relative, path in sorted(input_paths.items()):
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+            raw = path.read_bytes()
+            source = raw.decode("utf-8")
+            try:
+                tree = ast.parse(source, filename=relative)
+            except IndentationError as error:
+                if error.msg != "unexpected indent":
+                    raise
+                snapshot = schema_fqn_census._indexed_evidence_snapshot(
+                    repo_root,
+                    relative,
+                    path.resolve().relative_to(repo_root).as_posix(),
+                    raw,
+                    tracked_paths,
+                    archive_json_cache,
+                )
+                if snapshot is None:
+                    raise
+                tree = ast.parse(textwrap.dedent(source), filename=relative)
+                historical_python_projections.append(relative)
         except (OSError, UnicodeError, SyntaxError, ValueError, RecursionError) as error:
             parse_failures.append({"path": relative, "error": f"{type(error).__name__}: {error}"})
             continue
@@ -1067,6 +1090,7 @@ def _scan_tracked_python_callers(
             "tracked .py/.pyi AST calls observed by the R8 source-owned worklist",
             "exact recognized dynamic-loader identities and closed source-value alternatives",
             "source-owned call-target/formal transfers resolved by the shared owner",
+            "content-bound archival fragments retain lines and normalized columns",
         ],
         "bounded_unknowns": [
             "opaque imported or returned callable targets",
@@ -1090,6 +1114,7 @@ def _scan_tracked_python_callers(
         "namespace_residuals": namespace_residuals,
         "ast_node_counts": dict(sorted(ast_node_counts.items())),
         "coverage_failures": coverage_failures,
+        "historical_python_projections": historical_python_projections,
         "parse_failures": parse_failures,
         "unresolved": unresolved,
         "callers": {
@@ -1100,6 +1125,53 @@ def _scan_tracked_python_callers(
             key=lambda row: (str(row["path"]), int(row["line"]), str(row["function"])),
         ),
     }
+
+
+@pytest.mark.parametrize("change", [None, "content", "missing-excerpt", "missing-index"])
+def test_benchmark_census_admits_only_current_indexed_archived_excerpts(
+    tmp_path: Path, change: str | None
+) -> None:
+    """Archived pairing allows an indented projection over verified source bytes."""
+    root = tmp_path / REPO_ROOT.name
+    evidence = Path(
+        "docs/research/e02-cloud-test-plan/implementation-handoffs/D/"
+        "recovery-20261008/B114-rejection-retention/evidence"
+    )
+    packet = evidence / "native/C11-03698439-B114-rejection-boundary-packet"
+    preimage = packet / "acceptance-preimage.py"
+    postimage = packet / "acceptance-postimage.py"
+    index = evidence / "artifact-index.json"
+    for relative in (index, preimage, postimage, packet / "acceptance-removal.json"):
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((REPO_ROOT / relative).read_bytes())
+    subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+    subprocess.run(["git", "add", "."], cwd=root, check=True)
+
+    if change == "content":
+        with (root / preimage).open("ab") as stream:
+            stream.write(b"\n")
+    elif change == "missing-excerpt":
+        (root / preimage).unlink()
+    elif change == "missing-index":
+        (root / index).unlink()
+
+    targets = {"tools.research.benchmarks.harness"}
+    inventory = _tracked_python_reference_inventory(root, targets)
+    census = _scan_tracked_python_callers(root, targets, inventory)
+    declared = sorted((preimage.as_posix(), postimage.as_posix()))
+    assert census["declared_python_paths"] == declared
+    assert census["tracked_python_input_count"] == 2
+    if change is None:
+        assert census["parse_failures"] == []
+        assert census["parsed_python_paths"] == declared
+        assert census["historical_python_projections"] == declared
+    else:
+        failures = census["parse_failures"]
+        assert isinstance(failures, list)
+        assert [row["path"] for row in failures] == declared
+        assert census["parsed_python_paths"] == []
+        assert census["status"] == "BOUNDED_INCOMPLETE"
 
 
 def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:

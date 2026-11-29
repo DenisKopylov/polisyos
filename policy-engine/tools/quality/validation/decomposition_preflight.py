@@ -13864,7 +13864,7 @@ class _RuntimeImportCollector(ast.NodeVisitor):
         self.owner_member_bindings: dict[_BindingTarget, dict[str, _BindingKnowledge]] = {}
         self.owner_member_wildcard_overrides: dict[_BindingTarget, set[str]] = {}
         self.external_owner_member_exports: Mapping[
-            str, Mapping[_BindingTarget, Mapping[str, _BindingKnowledge]]
+            _BindingTarget, Mapping[str, Mapping[str, _BindingKnowledge]]
         ] = {}
         self.external_module_exports: Mapping[str, Mapping[str, _BindingKnowledge]] = {}
         self.external_class_exports: Mapping[
@@ -14012,10 +14012,10 @@ class _RuntimeImportCollector(ast.NodeVisitor):
 
             external_knowledge = _BindingKnowledge()
             external_exact_found = False
-            for source_module, owner_exports in self.external_owner_member_exports.items():
+            external_exports = self.external_owner_member_exports.get(owner, {})
+            for source_module, exported_members in external_exports.items():
                 if source_module == self.module:
                     continue
-                exported_members = owner_exports.get(owner, {})
                 exported_exact = exported_members.get(member)
                 exported_wildcard = exported_members.get("*")
                 if exported_exact is not None:
@@ -17451,7 +17451,7 @@ def _collect_runtime_import_edges(
         external_class_exports: Mapping[str, Mapping[str, Mapping[str, _BindingKnowledge]]]
         | None = None,
         external_owner_member_exports: Mapping[
-            str, Mapping[_BindingTarget, Mapping[str, _BindingKnowledge]]
+            _BindingTarget, Mapping[str, Mapping[str, _BindingKnowledge]]
         ]
         | None = None,
         external_function_default_bindings: Mapping[
@@ -17536,13 +17536,13 @@ def _collect_runtime_import_edges(
 
     def owner_member_exports(
         selected: Mapping[str, _RuntimeImportCollector],
-    ) -> dict[str, dict[_BindingTarget, dict[str, _BindingKnowledge]]]:
-        return {
-            module: {
-                owner: members.copy() for owner, members in collector.owner_member_bindings.items()
-            }
-            for module, collector in selected.items()
-        }
+    ) -> dict[_BindingTarget, dict[str, dict[str, _BindingKnowledge]]]:
+        # Retain exporter order within each owner for the second-pass join.
+        exports: dict[_BindingTarget, dict[str, dict[str, _BindingKnowledge]]] = {}
+        for module, collector in selected.items():
+            for owner, members in collector.owner_member_bindings.items():
+                exports.setdefault(owner, {})[module] = members.copy()
+        return exports
 
     def function_default_exports(
         selected: Mapping[str, _RuntimeImportCollector],

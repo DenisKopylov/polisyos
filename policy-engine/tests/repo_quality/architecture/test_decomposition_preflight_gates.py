@@ -3691,7 +3691,7 @@ def test_import_cycle_gate_exports_owner_member_knowledge_as_uncertain_cross_mod
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    holder_source = "class Holder:\n    pass\n"
+    holder_source = "class Holder:\n    pass\nclass OtherHolder:\n    pass\n"
     writer_source = (
         "from polisyos.scientist.holder import Holder\n"
         "class Entry:\n"
@@ -3721,7 +3721,8 @@ def test_import_cycle_gate_exports_owner_member_knowledge_as_uncertain_cross_mod
     lazy_registry.write_text(registry_text, encoding="utf-8")
     monkeypatch.setattr(preflight, "LAZY_IMPORTS_PATH", lazy_registry)
 
-    receipt = preflight.collect_import_graph(runtime_only=True)["dispatch_resolution"]
+    graph = preflight.collect_import_graph(runtime_only=True)
+    receipt = graph["dispatch_resolution"]
     unresolved = next(
         row for row in receipt["unresolved"] if row["expression"] == "Holder.item.boot()"
     )
@@ -3735,6 +3736,37 @@ def test_import_cycle_gate_exports_owner_member_knowledge_as_uncertain_cross_mod
         for finding in validate_import_cycles()
     )
     assert lazy_registry.read_text(encoding="utf-8") == registry_text
+
+    # A second exporter writes the same member name on a distinct class.
+    source_dir = tmp_path / "src/polisyos/scientist"
+    (source_dir / "other_writer.py").write_text(
+        writer_source.replace("import Holder\n", "import OtherHolder\n").replace(
+            "alias = Holder\n", "alias = OtherHolder\n"
+        ),
+        encoding="utf-8",
+    )
+    with_other = preflight.collect_import_graph(runtime_only=True)
+    assert with_other["module_count"] == graph["module_count"] + 1
+    assert (
+        next(
+            row
+            for row in with_other["dispatch_resolution"]["unresolved"]
+            if row["expression"] == "Holder.item.boot()"
+        )
+        == unresolved
+    )
+
+    # Delete the relevant assignment with all modules and call-site bytes present.
+    (source_dir / "writer.py").write_text(
+        writer_source.removesuffix("alias.item = Entry()\n"), encoding="utf-8"
+    )
+    without_binding = preflight.collect_import_graph(runtime_only=True)
+    assert without_binding["module_count"] == with_other["module_count"]
+    assert (source_dir / "caller.py").read_text(encoding="utf-8") == caller_source
+    assert not any(
+        row["expression"] == "Holder.item.boot()" and row["known_source_targets"]
+        for row in without_binding["dispatch_resolution"]["observations"]
+    )
 
 
 def test_import_cycle_gate_keeps_joined_possible_owners_unestablished_after_store(

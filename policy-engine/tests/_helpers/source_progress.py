@@ -45,8 +45,16 @@ def finite_source_reader(
     leaving this independent actual source file untouched.
     """
     root.mkdir(parents=True, exist_ok=True)
+    # `_message_id` is connector transport metadata for an actual JSONL file,
+    # not a schema field; other fixture modes retain their existing behavior.
     names = sorted(
-        {key for _version, rows in snapshots for row in rows for key in row}
+        {
+            key
+            for _version, rows in snapshots
+            for row in rows
+            for key in row
+            if transport_path is None or key != "_message_id"
+        }
         | set(event_fields + version_fields)
     )
     schema = DataSchema(

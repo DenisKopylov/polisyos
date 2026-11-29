@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 
 import pytest
-from tests._helpers.source_progress import finite_source_reader
 
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.fabric.connectors.base import ConnectionConfig
@@ -25,6 +24,7 @@ from polisyos.fabric.quality.processing_guarantees import (
     classify_cdc_schema_change,
     stream_processing_contract,
 )
+from tests._helpers.source_progress import finite_source_reader
 
 
 def _valid_rows(batch, **kwargs):
@@ -103,6 +103,7 @@ async def test_stream_processing_quarantines_late_events_by_watermark(
         dataset_id="events",
         schema_id="fixture.events",
         snapshots=[("source-current", rows)],
+        transport_path=stream_path,
     )
     processing = stream_processing_contract(
         dedupe_key_fields=("event_id", "source_version")
@@ -129,7 +130,7 @@ async def test_stream_processing_quarantines_late_events_by_watermark(
         source_progress_readers=(reader,),
     )
 
-    assert result.processing_guarantee == "at_least_once_with_dedupe"
+    assert result.processing_guarantee == "replay_only"
     assert result.rows_emitted == 2
     assert result.out_of_order_rows == 1
     assert result.late_rows_quarantined == 1

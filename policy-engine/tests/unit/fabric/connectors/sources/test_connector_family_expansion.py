@@ -194,9 +194,9 @@ async def test_event_stream_connector_streams_messages_and_schema(tmp_path: Path
     stream_path.write_text(
         "\n".join(
             [
-                json.dumps({"kind": "created", "value": 1}),
-                json.dumps({"kind": "updated", "value": 2}),
-                json.dumps({"kind": "deleted", "value": 3}),
+                json.dumps({"_message_id": "message-1", "kind": "created", "value": 1}),
+                json.dumps({"_message_id": "message-2", "kind": "updated", "value": 2}),
+                json.dumps({"_message_id": "message-3", "kind": "deleted", "value": 3}),
             ]
         )
         + "\n",

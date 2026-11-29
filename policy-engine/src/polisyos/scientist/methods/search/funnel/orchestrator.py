@@ -1485,6 +1485,8 @@ class FunnelOrchestrator:
         candidate_proposal: CandidateProposal | None = None,
     ) -> str:
         """Identify the stable source inputs while binding the store separately."""
+        from polisyos.scientist.methods.autotune.models import BenchmarkEvaluation
+        from polisyos.scientist.methods.search.adversarial import PlatformMetaEvaluationReport
         from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 
         context_payload = dict(context)
@@ -1493,14 +1495,30 @@ class FunnelOrchestrator:
         # markers. Stage consumers independently re-open their current source.
         if context_payload.get("_funnel_method_metric_projection_basis") is not None:
             del context_payload["_funnel_method_metric_projection_basis"]
+        benchmark_input_types = {
+            "selection_evaluation": BenchmarkEvaluation,
+            "hidden_holdout_evaluation": BenchmarkEvaluation,
+            "platform_meta_evaluation_report": PlatformMetaEvaluationReport,
+        }
         typed_values = {}
         for key, value in context_payload.copy().items():
-            if isinstance(value, (ArtifactRef, PolicyCandidateSchema, UncertaintyEnvelope)):
-                typed_values[key] = {
-                    "type": type(value).__qualname__,
-                    "value": value.model_dump(mode="json", exclude_none=False),
-                }
-                del context_payload[key]
+            benchmark_type = benchmark_input_types.get(key)
+            if benchmark_type is not None and type(value) is benchmark_type:
+                body = value.model_dump(mode="json", exclude_none=False)
+                if benchmark_type.model_validate(body) != value:
+                    raise ValueError("funnel_benchmark_context_not_losslessly_serializable")
+            elif isinstance(value, (ArtifactRef, PolicyCandidateSchema, UncertaintyEnvelope)):
+                body = value.model_dump(mode="json", exclude_none=False)
+            elif (
+                key == "phase_d4_selected_evaluation_refs"
+                and type(value) in (list, tuple)
+                and all(type(ref) is ArtifactRef for ref in value)
+            ):
+                body = [ref.model_dump(mode="json", exclude_none=False) for ref in value]
+            else:
+                continue
+            typed_values[key] = {"type": type(value).__qualname__, "value": body}
+            del context_payload[key]
         return _stable_payload_hash(
             {
                 "candidate": policy_candidate_hash(candidate),

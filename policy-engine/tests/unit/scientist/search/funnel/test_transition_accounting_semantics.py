@@ -8,6 +8,12 @@ from typing import Any
 
 import pytest
 
+from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.scientist.methods.autotune.models import BenchmarkEvaluation, BenchmarkSplit
+from polisyos.scientist.methods.search.adversarial import (
+    PlatformMetaEvaluationInput,
+    PlatformMetaEvaluator,
+)
 from polisyos.scientist.methods.search.frontier import policy_candidate_hash
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
 from polisyos.scientist.methods.search.funnel.types import (
@@ -179,6 +185,73 @@ def test_owner_bound_live_split_rechecks_early_gates_on_the_existing_ticket() ->
     assert completed.continuation_reason == "live_split_gates_rechecked"
     assert [step.fidelity_level for step in completed.trace] == [0, 0, 1]
     assert early.calls == 2 and later.calls == 1
+
+
+@pytest.mark.parametrize("basis_change", [None, "selected_profile", "opaque_model"])
+def test_owner_bound_live_split_binds_declared_typed_benchmark_inputs(
+    basis_change: str | None,
+) -> None:
+    early = _CountingScoreStage(0)
+    later = _CountingScoreStage(1)
+    runtime = FunnelOrchestrator([early, later], stage_a_max_level=0)
+    candidate = {"candidate_id": "typed-split-subject"}
+    candidate_ref = ArtifactRef(
+        artifact_id="sha256:" + "1" * 64,
+        kind="scientist.policy_design.candidate",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "2" * 64,
+    )
+    rotating_ref = ArtifactRef(
+        artifact_id="sha256:" + "3" * 64,
+        kind="scientist.benchmark_evaluation",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "4" * 64,
+    )
+    selection = BenchmarkEvaluation(
+        loop_id="test-loop",
+        suite_id="selection",
+        candidate_ref=candidate_ref,
+        runtime_split_type=BenchmarkSplit.SELECTION,
+    )
+    hidden = selection.model_copy(
+        update={"suite_id": "hidden", "runtime_split_type": BenchmarkSplit.HIDDEN_HOLDOUT}
+    )
+    platform = PlatformMetaEvaluator().evaluate(
+        PlatformMetaEvaluationInput(selection_evaluation=selection)
+    )
+    context = {
+        "policy_candidate_ref": candidate_ref,
+        "selection_evaluation": selection,
+        "hidden_holdout_evaluation": hidden,
+        "phase_d4_selected_evaluation_refs": [rotating_ref],
+        "platform_meta_evaluation_report": platform,
+    }
+    if basis_change == "opaque_model":
+        context["arbitrary_context"] = selection
+    stage_a = runtime.as_stage_a_callable()(candidate, context)
+    assert stage_a.stage_a_passed
+    ticket_id = stage_a.metadata["funnel_ticket_id"]
+    stage_b_context = deepcopy(context)
+    if basis_change == "selected_profile":
+        stage_b_context["phase_d4_selected_evaluation_refs"] = [
+            rotating_ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "5" * 64})
+        ]
+    stage_b = runtime.as_stage_b_callable().with_proposal(
+        candidate, stage_b_context, None, ticket_id
+    )["_funnel_outcome"]
+
+    assert stage_b.final_action == "complete"
+    assert early.calls == 2 and later.calls == 1
+    if basis_change is None:
+        assert stage_b.ticket_id == ticket_id
+        assert stage_b.continuation_reason == "live_split_gates_rechecked"
+        assert [step.fidelity_level for step in stage_b.trace] == [0, 0, 1]
+        assert stage_b.compute_cost_usd == pytest.approx(0.6)
+    else:
+        assert stage_b.ticket_id != ticket_id
+        assert stage_b.parent_ticket_id == ticket_id
+        assert [step.fidelity_level for step in stage_b.trace] == [0, 1]
+        assert stage_b.compute_cost_usd == pytest.approx(0.4)
 
 
 def test_unexecuted_empty_and_capped_results_stay_unavailable_in_the_native_projection() -> None:

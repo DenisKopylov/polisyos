@@ -249,6 +249,9 @@ _EXPERIMENT_STATE_SCHEMA_NAME = "polisyos.scientist.orchestration.engine.Experim
 _EXPERIMENT_STATE_SCHEMA_VERSIONS = frozenset({"1.3"})
 _WORKFLOW_REPORT_SCHEMA_NAME = "polisyos.scientist.orchestration.engine.WorkflowReport"
 _WORKFLOW_REPORT_SCHEMA_VERSIONS = frozenset({"1.0"})
+_LEGAL_CHECK_NODE_ID = "scientist.node_legal_check@1.0.1"
+_LEGAL_REPORT_KIND = "lex.legal_report"
+_LEGAL_REPORT_MEDIA_TYPE = "application/json"
 
 
 class SimulationResultProjectionError(RuntimeError):
@@ -638,6 +641,142 @@ class DebugService:
             ],
         )
 
+    def _legal_execution_status_from_selected_workflow(
+        self,
+        run: IndexedRunRecord,
+        state_payload: dict[str, Any],
+        projection_payload: dict[str, Any],
+    ) -> bool | None:
+        """Read legal-check execution only from its selected workflow output record.
+
+        A governance or packet link is a reference projection, not evidence that
+        the legal-check node ran. The selected final state and the selected,
+        run-bound workflow report must agree on the exact typed report view.
+        """
+        from polisyos.core.contracts.lex import LegalReportRef
+        from polisyos.scientist.nodes.builtins.state_keys import REPORT_LEGAL_REPORT_REF
+        from polisyos.scientist.orchestration.engine.executor import WorkflowReport
+
+        workflow_ref = run.workflow_report_ref
+        if workflow_ref is None or workflow_ref.manifest_profile_sha256 is None:
+            return None
+        try:
+            workflow_payload = self._load_verified_binding_json(
+                workflow_ref,
+                expected_kind="scientist.workflow_report",
+                expected_media_type="application/json",
+                expected_schema_name=_WORKFLOW_REPORT_SCHEMA_NAME,
+                expected_schema_versions=_WORKFLOW_REPORT_SCHEMA_VERSIONS,
+                expected_run_id=run.run_id,
+                expected_tenant_id=run.details.tenant_id,
+                expected_cell_id=run.details.cell_id,
+            )
+            workflow_report = WorkflowReport.model_validate(workflow_payload)
+        except (
+            CanonicalProfileRefusalError,
+            OSError,
+            SimulationResultProjectionError,
+            TypeError,
+            ValidationError,
+            ValueError,
+        ):
+            return None
+
+        def legal_report_ref(value: Any) -> LegalReportRef | None:
+            if isinstance(value, ArtifactRef):
+                value = value.model_dump(mode="json")
+            if not isinstance(value, dict):
+                return None
+            try:
+                ref = LegalReportRef.model_validate(value)
+            except (TypeError, ValidationError, ValueError):
+                return None
+            if ref.kind != _LEGAL_REPORT_KIND or ref.media_type != _LEGAL_REPORT_MEDIA_TYPE:
+                return None
+            return ref
+
+        def resolve_run_ref(ref: LegalReportRef) -> LegalReportRef | None:
+            try:
+                selected, note = self._resolve_selected_run_artifact_ref(run, ref)
+            except (
+                CanonicalProfileRefusalError,
+                OSError,
+                SimulationResultProjectionError,
+                TypeError,
+                ValidationError,
+                ValueError,
+            ):
+                return None
+            if selected is None or note is not None:
+                return None
+            return legal_report_ref(selected)
+
+        reports_index = state_payload.get("reports_index")
+        raw_state_ref = (
+            reports_index.get(REPORT_LEGAL_REPORT_REF) if isinstance(reports_index, dict) else None
+        )
+        if raw_state_ref is None:
+            selected_state_ref = None
+        else:
+            selected_state_ref = legal_report_ref(raw_state_ref)
+            if selected_state_ref is None:
+                return None
+
+        projection_links = projection_payload.get("links")
+        raw_projection_ref = (
+            projection_links.get("legal_report_ref") if isinstance(projection_links, dict) else None
+        )
+        projection_ref_present = raw_projection_ref is not None
+        if projection_ref_present:
+            projected_ref = legal_report_ref(raw_projection_ref)
+            if projected_ref is None:
+                return None
+        else:
+            projected_ref = None
+
+        legal_nodes = [node for node in workflow_report.nodes if node.alias == "legal_check"]
+        component_nodes = [
+            node for node in workflow_report.nodes if node.node_id == _LEGAL_CHECK_NODE_ID
+        ]
+        if (
+            len(legal_nodes) != 1
+            or len(component_nodes) != 1
+            or legal_nodes[0] is not component_nodes[0]
+        ):
+            return None
+        legal_node = legal_nodes[0]
+        legal_outputs = [ref for ref in legal_node.artifacts if ref.kind == _LEGAL_REPORT_KIND]
+
+        if legal_node.status == "skip":
+            if legal_outputs or selected_state_ref is not None or projection_ref_present:
+                return None
+            return False
+        if legal_node.status != "ok" or len(legal_outputs) != 1:
+            return None
+        if selected_state_ref is None:
+            return None
+
+        selected_state_ref = resolve_run_ref(selected_state_ref)
+        output_ref = legal_report_ref(legal_outputs[0])
+        if output_ref is None:
+            return None
+        selected_output_ref = resolve_run_ref(output_ref)
+        if (
+            selected_state_ref is None
+            or selected_output_ref is None
+            or artifact_ref_identity_key(selected_state_ref)
+            != artifact_ref_identity_key(selected_output_ref)
+        ):
+            return None
+
+        if projected_ref is not None:
+            selected_projection_ref = resolve_run_ref(projected_ref)
+            if selected_projection_ref is None or artifact_ref_identity_key(
+                selected_projection_ref
+            ) != artifact_ref_identity_key(selected_state_ref):
+                return None
+        return True
+
     def get_governance_debug(self, run: IndexedRunRecord) -> GovernanceDebugView:
         """Return governance verdict, issue summaries, and decision-validity state.
 
@@ -670,7 +809,11 @@ class DebugService:
             links = _governance_links_from_payload(report_payload)
             report_manifest = self._load_manifest(report_ref)
             issue_summary = _summarize_issue_counts(issues)
-            legal_executed = _legal_executed_from_governance(report_payload)
+            legal_executed = self._legal_execution_status_from_selected_workflow(
+                run,
+                state_payload,
+                report_payload,
+            )
             packet_payload = self._load_json_artifact(run.decision_packet_ref)
             decision_validity = self._decision_validity_summary(
                 run.decision_packet_ref,
@@ -733,7 +876,11 @@ class DebugService:
             report_kind=None,
             report_schema_version=None,
             links=links,
-            legal_executed=_legal_executed_from_packet(packet_payload),
+            legal_executed=self._legal_execution_status_from_selected_workflow(
+                run,
+                state_payload,
+                governance_block if isinstance(governance_block, dict) else {},
+            ),
             transport_summary=_transport_summary_from_packet(packet_payload),
             validation_trace=validation_trace,
             contract_warnings=_contract_warnings_from_packet(packet_payload),
@@ -4099,23 +4246,6 @@ def _summarize_issue_counts(issues: list[dict[str, Any]]) -> dict[str, int]:
         "warning_count": warning_count,
         "info_count": info_count,
     }
-
-
-def _legal_executed_from_governance(payload: dict[str, Any]) -> bool | None:
-    links = payload.get("links")
-    if not isinstance(links, dict):
-        return None
-    legal_ref = links.get("legal_report_ref")
-    if isinstance(legal_ref, dict):
-        return _as_str(legal_ref.get("artifact_id")) is not None
-    return isinstance(legal_ref, str)
-
-
-def _legal_executed_from_packet(payload: dict[str, Any]) -> bool | None:
-    diagnostics = payload.get("diagnostics_summary")
-    if isinstance(diagnostics, dict) and isinstance(diagnostics.get("legal_executed"), bool):
-        return bool(diagnostics.get("legal_executed"))
-    return None
 
 
 def _contract_warnings_from_packet(payload: dict[str, Any]) -> list[str]:

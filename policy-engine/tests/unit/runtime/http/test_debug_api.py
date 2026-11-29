@@ -17,13 +17,16 @@ from polisyos.core.artifacts.ownership import ArtifactOwnershipError
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts.foundry import ExecPlanRef, MetricsRef, SimulationResult
+from polisyos.core.contracts.lex import LegalReportRef
 from polisyos.core.contracts.runtime import AgentPipelineCostEvent
+from polisyos.core.contracts.skip_blockers import SkippedNodeBlocker
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.runtime.http.services.debug import (
     DebugService,
     SimulationResultProjectionError,
 )
+from polisyos.scientist.orchestration.engine.executor import NodeRunRecord, WorkflowReport
 
 
 def _redacted_marker() -> str:
@@ -283,13 +286,145 @@ def test_governance_debug_prefers_governance_report(runtime_api_env) -> None:
     payload = response.json()["debug"]
     assert payload["verdict"] == "reject"
     assert payload["issue_summary"] == {"blocker_count": 1, "warning_count": 0, "info_count": 0}
-    assert payload["legal_executed"] is True
+    assert payload["legal_executed"] is None
+    assert payload["links"]["legal_report_ref"]["kind"] == "lex.legal_report"
     assert payload["transport_summary"]["status"] == "blocked"
     assert payload["normative_summary"]["selected_policy"] == "weighted_welfare"
     assert payload["normative_summary"]["selected_option"] == "baseline"
     assert payload["normative_arbitration_result_ref"] is not None
     assert payload["fallback_from_decision_packet"] is False
     assert payload["report_ref"] is not None
+
+
+@pytest.mark.parametrize(
+    ("node_status", "selected_state", "projected_ref", "expected"),
+    [
+        ("ok", "output", "output", True),
+        ("ok", "output", None, True),
+        ("skip", None, None, False),
+        ("fail", None, None, None),
+        ("ok", "other", "output", None),
+        ("ok", "output", "other", None),
+        ("ok", None, "output", None),
+    ],
+)
+def test_legal_execution_uses_selected_workflow_output_only(
+    tmp_path: Path,
+    node_status: str,
+    selected_state: str | None,
+    projected_ref: str | None,
+    expected: bool | None,
+) -> None:
+    tenant_id = "tenant-legal-status"
+    cell_id = "cell-legal-status"
+    run_id = "run-legal-status"
+    store = FileSystemCAS(tmp_path / "cas")
+
+    def put_ref(kind: str, schema_name: str, payload: dict[str, object]) -> ArtifactRef:
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+            return store.put_json(
+                payload,
+                PutOptions(
+                    kind=kind,
+                    media_type="application/json",
+                    schema=SchemaInfo(name=schema_name, version="1.0"),
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                    ),
+                ),
+                return_selected_profile=True,
+            )
+
+    output_ref = LegalReportRef.model_validate(
+        put_ref("lex.legal_report", "polisyos.lex.LegalReport", {"report": "legal"}).model_dump(
+            mode="json"
+        )
+    )
+    other_ref = LegalReportRef.model_validate(
+        put_ref("lex.legal_report", "polisyos.lex.LegalReport", {"report": "other"}).model_dump(
+            mode="json"
+        )
+    )
+    node_artifacts = [output_ref] if node_status == "ok" else []
+    skip_blocker = None
+    if node_status == "skip":
+        skip_blocker = SkippedNodeBlocker(
+            node_id="scientist.node_legal_check@1.0.1",
+            alias="legal_check",
+            node_kind="governance",
+            reason="The legal check was skipped.",
+            missing_input="legal_input",
+            owner="legal-check",
+            phase="execute",
+            downstream_impact="legal status remains unknown",
+            allowed_profile="research",
+            closeout_blocking_policy="block",
+            scorecard_blocking_policy="block",
+            approval_blocking_policy="block",
+            public_export_blocking_policy="block",
+        )
+    report = WorkflowReport(
+        workflow_id="legal-status-test",
+        run_id=run_id,
+        error_policy="fail_fast",
+        status=node_status,
+        nodes=[
+            NodeRunRecord(
+                alias="legal_check",
+                node_id="scientist.node_legal_check@1.0.1",
+                status=node_status,
+                duration_ms=1,
+                artifacts=node_artifacts,
+                skip_blocker=skip_blocker,
+            )
+        ],
+    )
+    workflow_ref = put_ref(
+        "scientist.workflow_report",
+        "polisyos.scientist.orchestration.engine.WorkflowReport",
+        report.model_dump(mode="json"),
+    )
+    run = SimpleNamespace(
+        run_id=run_id,
+        workflow_report_ref=workflow_ref,
+        details=SimpleNamespace(
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            root_artifacts=(workflow_ref, output_ref, other_ref),
+            root_input_artifacts=(),
+        ),
+    )
+    state_ref = {"output": output_ref, "other": other_ref}.get(selected_state)
+    projected = {"output": output_ref, "other": other_ref}.get(projected_ref)
+    state_payload = {
+        "reports_index": (
+            {"legal_report_ref": state_ref.model_dump(mode="json")} if state_ref is not None else {}
+        )
+    }
+    projection_payload = {
+        "links": (
+            {"legal_report_ref": projected.model_dump(mode="json")} if projected is not None else {}
+        )
+    }
+
+    debug = DebugService(store=store, timeline_service=object())
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        status = debug._legal_execution_status_from_selected_workflow(
+            run,
+            state_payload,
+            projection_payload,
+        )
+    assert status is expected
+
+
+def test_governance_debug_denies_cross_tenant_before_returning_legal_refs(runtime_api_env) -> None:
+    response = runtime_api_env["client"].get(
+        f"/api/v1/debug/runs/{runtime_api_env['cross_tenant_run_id']}/governance"
+    )
+    assert response.status_code == 403
+    assert "legal_report_ref" not in response.text
+    assert '"legal_executed"' not in response.text
 
 
 def test_run_errors_endpoint_aggregates_manifest_and_workflow_errors(runtime_api_env) -> None:

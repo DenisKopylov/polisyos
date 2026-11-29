@@ -20,7 +20,8 @@ _PYTHON_RANDOM_CODEC_VERSION = 1
 _PYTHON_RANDOM_STATE_VERSION = random.Random().getstate()[0]
 _PYTHON_RANDOM_STATE_LENGTH = len(random.Random().getstate()[1])
 _SOBOL_CODEC = "sobol_prefix"
-_SOBOL_CODEC_VERSION = 1
+_SOBOL_LEGACY_CODEC_VERSION = 1
+_SOBOL_CODEC_VERSION = 2
 _SOBOL_ALGORITHM = "scrambled_sobol"
 _SOBOL_ALGORITHM_VERSION = 1
 _SOBOL_SAMPLER_IDENTITIES = {
@@ -73,6 +74,8 @@ class BaseSearchStrategy(ABC):
         self._sobol_sampler_identity: str | None = None
         self._sobol_sampler_version: str | None = None
         self._sobol_checkpoint_compatible = True
+        self._sobol_stream: Any | None = None
+        self._sobol_draw_dtype: str | None = None
 
     @abstractmethod
     def suggest(
@@ -152,9 +155,11 @@ class BaseSearchStrategy(ABC):
         ):
             raise ValueError("Strategy checkpoint is incompatible: seed metadata changed")
 
-        # Validate the effective sampler before changing strategy state.  An
-        # importable backend may still fail at runtime and fall back, so a
-        # persisted availability label is not enough for checkpoint identity.
+        # Stage the live sampler and validate its exact saved prefix before
+        # changing strategy state. The returned stream is already advanced to
+        # the cursor, so continuation draws only the missing tail.
+        staged_sobol_stream: Any | None = None
+        staged_sobol_draw_dtype: str | None = None
         if decoded_sobol is not None and decoded_sobol[2]:
             (
                 seed,
@@ -162,15 +167,29 @@ class BaseSearchStrategy(ABC):
                 cache,
                 sampler_identity,
                 sampler_version,
+                sampler_draw_dtype,
+                codec_version,
             ) = decoded_sobol
             assert sampler_identity is not None
             assert sampler_version is not None
-            self._space.validate_sobol_sampler(
-                seed=seed,
-                expected_identity=sampler_identity,
-                expected_version=sampler_version,
-                expected_prefix=cache,
-            )
+            if not (
+                sampler_identity == "torch.quasirandom.SobolEngine"
+                and sampler_draw_dtype is None
+                and codec_version == _SOBOL_CODEC_VERSION
+            ):
+                restored_sampler = self._space.restore_sobol_sampler(
+                    seed=seed,
+                    expected_identity=sampler_identity,
+                    expected_version=sampler_version,
+                    expected_prefix=cache,
+                    expected_draw_dtype_name=sampler_draw_dtype,
+                    infer_legacy_draw_dtype=(
+                        sampler_identity == "torch.quasirandom.SobolEngine"
+                        and codec_version == _SOBOL_LEGACY_CODEC_VERSION
+                    ),
+                )
+                staged_sobol_stream = restored_sampler.sampler
+                staged_sobol_draw_dtype = restored_sampler.draw_dtype_name
 
         # Stage the native state on an isolated RNG.  Random.setstate may
         # update its Gaussian cache before rejecting a malformed MT cursor, so
@@ -194,6 +213,8 @@ class BaseSearchStrategy(ABC):
             self._sobol_cursor = 0
             self._sobol_sampler_identity = None
             self._sobol_sampler_version = None
+            self._sobol_stream = None
+            self._sobol_draw_dtype = None
         else:
             (
                 seed,
@@ -201,6 +222,8 @@ class BaseSearchStrategy(ABC):
                 cache,
                 sampler_identity,
                 sampler_version,
+                _,
+                _,
             ) = decoded_sobol
             self._sobol_seed = seed
             self._sobol_cursor = cursor
@@ -208,6 +231,8 @@ class BaseSearchStrategy(ABC):
             self._sobol_sampler_identity = sampler_identity
             self._sobol_sampler_version = sampler_version
             self._sobol_checkpoint_compatible = True
+            self._sobol_stream = staged_sobol_stream
+            self._sobol_draw_dtype = staged_sobol_draw_dtype
 
     def _random_candidate(self, source: str = "random") -> PolicyCandidate:
         vector = tuple(self._rng.random() for _ in range(self._space.dim))
@@ -222,39 +247,81 @@ class BaseSearchStrategy(ABC):
             raise ValueError(f"Sobol index must be non-negative, got {index}")
         if not self._sobol_checkpoint_compatible:
             raise ValueError("Sobol checkpoint is incompatible: versioned sampler state is missing")
-        if index >= len(self._sobol_cache):
-            generated = self._space.sample_sobol(
-                n_samples=index + 1,
-                seed=self._sobol_seed,
-            )
-            if len(generated) < index + 1:
-                raise ValueError(
-                    "Sobol sampler returned an incomplete prefix: "
-                    f"expected {index + 1}, got {len(generated)}"
+        cache_size = len(self._sobol_cache)
+        if index >= cache_size:
+            missing_count = index + 1 - cache_size
+            if self._sobol_stream is None and self._sobol_sampler_identity is None:
+                stream, generated = self._space.start_sobol_sampler(
+                    seed=self._sobol_seed,
+                    n_samples=missing_count,
                 )
-            generated_prefix = [tuple(float(value) for value in vector) for vector in generated]
-            sampler_identity = self._space.last_sobol_sampler_identity
-            sampler_version = self._space.last_sobol_sampler_version
-            if sampler_identity not in _SOBOL_SAMPLER_IDENTITIES:
-                raise ValueError("Sobol sampler did not report an effective identity")
-            if (
-                not isinstance(sampler_version, str)
-                or not sampler_version
-                or sampler_version.lower() == "unknown"
-            ):
-                raise ValueError("Sobol sampler did not report a verified implementation version")
-            if self._sobol_sampler_identity is not None and (
-                sampler_identity != self._sobol_sampler_identity
-                or sampler_version != self._sobol_sampler_version
-            ):
-                raise ValueError(
-                    "Sobol checkpoint is incompatible: effective sampler identity changed"
-                )
-            if generated_prefix[: len(self._sobol_cache)] != self._sobol_cache:
-                raise ValueError("Sobol checkpoint is incompatible: cached prefix diverges")
-            self._sobol_cache = generated_prefix
+            else:
+                if self._sobol_stream is None:
+                    assert self._sobol_sampler_identity is not None
+                    assert self._sobol_sampler_version is not None
+                    if (
+                        self._sobol_sampler_identity == "torch.quasirandom.SobolEngine"
+                        and self._sobol_draw_dtype is None
+                    ):
+                        raise ValueError(
+                            "Sobol checkpoint is incompatible: historical Torch draw dtype "
+                            "is not established"
+                        )
+                    restored_sampler = self._space.restore_sobol_sampler(
+                        seed=self._sobol_seed,
+                        expected_identity=self._sobol_sampler_identity,
+                        expected_version=self._sobol_sampler_version,
+                        expected_prefix=self._sobol_cache,
+                        expected_draw_dtype_name=self._sobol_draw_dtype,
+                    )
+                    self._sobol_stream = restored_sampler.sampler
+                    self._sobol_draw_dtype = restored_sampler.draw_dtype_name
+                    if self._sobol_stream is None:
+                        raise ValueError("Sobol checkpoint is incompatible: sampler unavailable")
+                stream = self._sobol_stream
+                try:
+                    generated = stream.draw(missing_count)
+                except BaseException:
+                    # A failed native draw may have advanced its internal
+                    # cursor. Recreate only on a later request, pinned to this
+                    # identity and validated against the retained prefix.
+                    self._sobol_stream = None
+                    raise
+
+            try:
+                if len(generated) != missing_count:
+                    raise ValueError(
+                        "Sobol sampler returned an incomplete draw: "
+                        f"expected {missing_count}, got {len(generated)}"
+                    )
+                generated_tail = [tuple(float(value) for value in vector) for vector in generated]
+                sampler_identity = stream.identity
+                sampler_version = stream.version
+                if sampler_identity not in _SOBOL_SAMPLER_IDENTITIES:
+                    raise ValueError("Sobol sampler did not report an effective identity")
+                if (
+                    not isinstance(sampler_version, str)
+                    or not sampler_version
+                    or sampler_version.lower() == "unknown"
+                ):
+                    raise ValueError(
+                        "Sobol sampler did not report a verified implementation version"
+                    )
+                if self._sobol_sampler_identity is not None and (
+                    sampler_identity != self._sobol_sampler_identity
+                    or sampler_version != self._sobol_sampler_version
+                ):
+                    raise ValueError(
+                        "Sobol checkpoint is incompatible: effective sampler identity changed"
+                    )
+                self._sobol_cache.extend(generated_tail)
+            except BaseException:
+                self._sobol_stream = None
+                raise
             self._sobol_sampler_identity = sampler_identity
             self._sobol_sampler_version = sampler_version
+            self._sobol_stream = stream
+            self._sobol_draw_dtype = stream.draw_dtype_name
         self._sobol_cursor = max(self._sobol_cursor, index + 1)
         vector = self._sobol_cache[index]
         return PolicyCandidate(
@@ -269,9 +336,14 @@ class BaseSearchStrategy(ABC):
             # subsequent export.  Emitting the empty initial checkpoint here
             # would falsely claim that its history had been restored.
             return None
+        checkpoint_cache = self._sobol_cache
+        if len(checkpoint_cache) != self._sobol_cursor:
+            raise ValueError("Sobol checkpoint is incompatible: cursor/cache mismatch")
         identity = self._sobol_sampler_identity
         version = self._sobol_sampler_version
-        if bool(self._sobol_cache) != (identity is not None):
+        if identity != "torch.quasirandom.SobolEngine" and self._sobol_draw_dtype is not None:
+            raise ValueError("Sobol checkpoint is incompatible: dtype without Torch sampler")
+        if bool(checkpoint_cache) != (identity is not None):
             raise ValueError("Sobol checkpoint is incompatible: sampler identity/cache mismatch")
         if identity is None:
             if version is not None:
@@ -294,19 +366,20 @@ class BaseSearchStrategy(ABC):
             "space": self._space.sobol_space_fingerprint(),
             "sampler_identity": identity,
             "sampler_version": version,
+            "sampler_draw_dtype": self._sobol_draw_dtype,
             "fallback": fallback,
             "scramble": (None if identity is None else not fallback),
             "cursor": self._sobol_cursor,
-            "cache": [list(vector) for vector in self._sobol_cache],
+            "cache": [list(vector) for vector in checkpoint_cache],
         }
 
     def _validated_sobol_state(
         self,
         value: Any,
-    ) -> tuple[int, int, list[tuple[float, ...]], str | None, str | None]:
+    ) -> tuple[int, int, list[tuple[float, ...]], str | None, str | None, str | None, int]:
         if not isinstance(value, Mapping):
             raise ValueError("Sobol checkpoint is incompatible: state must be an object")
-        expected_keys = {
+        common_keys = {
             "algorithm",
             "algorithm_version",
             "cache",
@@ -321,12 +394,19 @@ class BaseSearchStrategy(ABC):
             "scramble",
             "space",
         }
+        codec_version = value.get("codec_version")
+        if isinstance(codec_version, bool) or not isinstance(codec_version, int):
+            raise ValueError("Sobol checkpoint is incompatible: unsupported codec version")
+        if codec_version == _SOBOL_LEGACY_CODEC_VERSION:
+            expected_keys = common_keys
+        elif codec_version == _SOBOL_CODEC_VERSION:
+            expected_keys = common_keys | {"sampler_draw_dtype"}
+        else:
+            raise ValueError("Sobol checkpoint is incompatible: unsupported codec version")
         if set(value) != expected_keys:
             raise ValueError("Sobol checkpoint is incompatible: state fields changed")
         if value.get("codec") != _SOBOL_CODEC:
             raise ValueError("Sobol checkpoint is incompatible: unknown codec")
-        if value.get("codec_version") != _SOBOL_CODEC_VERSION:
-            raise ValueError("Sobol checkpoint is incompatible: unsupported codec version")
         if value.get("algorithm") != _SOBOL_ALGORITHM:
             raise ValueError("Sobol checkpoint is incompatible: unknown algorithm")
         if value.get("algorithm_version") != _SOBOL_ALGORITHM_VERSION:
@@ -342,6 +422,10 @@ class BaseSearchStrategy(ABC):
 
         sampler_identity = value.get("sampler_identity")
         sampler_version = value.get("sampler_version")
+        sampler_draw_dtype = value.get("sampler_draw_dtype")
+        supported_draw_dtypes = {"torch.float16", "torch.float32", "torch.float64"}
+        if sampler_draw_dtype is not None and not isinstance(sampler_draw_dtype, str):
+            raise ValueError("Sobol checkpoint is incompatible: invalid Torch draw dtype")
         if sampler_identity is None:
             if sampler_version is not None:
                 raise ValueError(
@@ -349,6 +433,8 @@ class BaseSearchStrategy(ABC):
                 )
             if value.get("fallback") is not False or value.get("scramble") is not None:
                 raise ValueError("Sobol checkpoint is incompatible: uninitialized sampler metadata")
+            if sampler_draw_dtype is not None:
+                raise ValueError("Sobol checkpoint is incompatible: dtype without sampler")
         else:
             if (
                 not isinstance(sampler_identity, str)
@@ -371,6 +457,16 @@ class BaseSearchStrategy(ABC):
             expected_scramble = not expected_fallback
             if value.get("scramble") is not expected_scramble:
                 raise ValueError("Sobol checkpoint is incompatible: scramble mode changed")
+            if sampler_identity == "torch.quasirandom.SobolEngine":
+                if (
+                    sampler_draw_dtype is not None
+                    and sampler_draw_dtype not in supported_draw_dtypes
+                ):
+                    raise ValueError(
+                        "Sobol checkpoint is incompatible: unsupported Torch draw dtype"
+                    )
+            elif sampler_draw_dtype is not None:
+                raise ValueError("Sobol checkpoint is incompatible: dtype without Torch sampler")
 
         cursor = value.get("cursor")
         if isinstance(cursor, bool) or not isinstance(cursor, int) or cursor < 0:
@@ -404,7 +500,15 @@ class BaseSearchStrategy(ABC):
         if bool(cache) != (sampler_identity is not None):
             raise ValueError("Sobol checkpoint is incompatible: sampler identity/cache mismatch")
 
-        return seed, cursor, cache, sampler_identity, sampler_version
+        return (
+            seed,
+            cursor,
+            cache,
+            sampler_identity,
+            sampler_version,
+            sampler_draw_dtype,
+            codec_version,
+        )
 
 
 def _encode_python_random_state(state: tuple[Any, ...]) -> dict[str, Any]:

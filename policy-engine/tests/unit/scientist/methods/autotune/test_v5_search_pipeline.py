@@ -89,7 +89,7 @@ from polisyos.scientist.methods.search.strategies.transfer import (
     RunFingerprint,
     TransferLearningManager,
 )
-from polisyos.scientist.methods.search.strategies.types import AcquisitionType
+from polisyos.scientist.methods.search.strategies.types import AcquisitionType, ParameterType
 
 
 class _V5Mutation(MutationArtifact):
@@ -1174,6 +1174,102 @@ def test_search_parameter_binding_rejects_missing_malformed_or_out_of_bounds_can
     )
     assert evaluation.status == "search_parameter_binding_rejected"
     assert evaluation.method_result_ref is None
+
+
+def test_search_parameter_binding_rejects_integer_that_rounds_to_selected_upper_bound(
+    tmp_path: Path,
+) -> None:
+    selected_upper = 2**53
+    physical_inputs: list[int] = []
+
+    class IntegerMutation(_V5Mutation):
+        n: int
+
+    class IntegerMethod(_V5NativeGPScoreMethod):
+        signature = replace(
+            _V5NativeGPScoreMethod.signature,
+            name="v5_exact_integer_boundary",
+            parameters=(ParameterSpec(name="rep", default=selected_upper - 2),),
+        )
+
+        @staticmethod
+        def pure_step(state: Any, params: dict[str, Any]) -> dict[str, Any]:
+            physical_inputs.append(params["rep"])
+            return {"score": float(state["value"]), "metric_units": {"score": "dimensionless"}}
+
+    MethodRegistry.get_instance().register(IntegerMethod, override=True)
+    store = FileSystemCAS(tmp_path / "cas")
+    suite_ref = persist_benchmark_suite(
+        store,
+        BenchmarkSuite(suite_id="v5_integer_boundary", kind="method_job"),
+        return_selected_profile=True,
+    )
+    generator = BayesianCandidateGenerator(
+        SearchSpace(
+            bounds=[
+                {
+                    "name": "n",
+                    "lower": selected_upper - 2,
+                    "upper": selected_upper,
+                    "dtype": ParameterType.INTEGER,
+                }
+            ]
+        ),
+        primary_metric="score",
+        unit="dimensionless",
+        compare_split=BenchmarkSplit.SELECTION,
+    )
+    context = {"case": "exact_integer_upper_bound"}
+    generator.set_search_run_context(context)
+    evaluator = MethodJobBenchmarkEvaluator(
+        method_fqn=IntegerMethod.signature.fqn,
+        method_version=IntegerMethod.signature.version,
+        candidate_input_bindings={"value": "value"},
+        search_parameter_bindings={"n": "rep"},
+        split=BenchmarkSplit.SELECTION,
+    )
+    policy = _policy(unit="dimensionless")
+    spec = SearchLoopSpec(
+        loop_id="v5_search",
+        mutation_codec=PydanticMutationCodec(IntegerMutation),
+        candidate_generator=generator,
+        benchmark_evaluator=evaluator,
+        promotion_policy=policy,
+    )
+    profile = _build_search_method_run_profile(
+        store=store, generator=generator, spec=spec, suite_ref=suite_ref, context=context
+    )
+    assert profile is not None and profile.search_parameter_bounds[0].upper == selected_upper
+
+    def evaluate(n: int) -> BenchmarkEvaluation:
+        candidate_ref = persist_mutation_artifact(
+            store,
+            IntegerMutation(value=0.25, n=n),
+            inputs=[input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")],
+            return_selected_profile=True,
+        )
+        return evaluator.evaluate(
+            candidate_ref,
+            suite_ref,
+            {
+                "store": store,
+                "policy": policy,
+                "loop_id": "v5_search",
+                "_search_method_run_profile": profile.model_dump(mode="json", exclude_none=True),
+            },
+        )
+
+    assert float(selected_upper + 1) == float(selected_upper)
+    rejected = evaluate(selected_upper + 1)
+    assert rejected.status == "search_parameter_binding_rejected"
+    assert rejected.method_result_ref is None and rejected.method_evidence_ref is None
+    assert physical_inputs == []
+
+    accepted = evaluate(selected_upper)
+    assert accepted.status == "measured_candidate"
+    assert accepted.selection_metrics["score"] == 0.25
+    assert accepted.method_result_ref is not None and accepted.method_evidence_ref is not None
+    assert physical_inputs == [selected_upper]
 
 
 def test_search_parameter_binding_rejects_foreign_profiles_and_undeclared_maps(

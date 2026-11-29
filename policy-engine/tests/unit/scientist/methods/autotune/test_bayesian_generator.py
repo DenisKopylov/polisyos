@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
@@ -25,6 +26,7 @@ from polisyos.scientist.methods.autotune.models import (
     BenchmarkSuite,
     MetricDirection,
     MutationArtifact,
+    SearchGPFitBound,
     SearchMethodRunProfile,
     persist_benchmark_evaluation,
     persist_benchmark_suite,
@@ -56,6 +58,21 @@ from polisyos.scientist.methods.search.strategies.types import (
     ParameterBounds,
     ParameterType,
 )
+
+
+def test_fit_bound_retains_historical_numbers_and_rejects_unrepresentable_integer() -> None:
+    historical = '{"name":"n","lower":0.0,"upper":1.0,"dtype":"integer","log_scale":false}'
+    original = SearchGPFitBound.model_validate_json(historical)
+    assert original.model_dump_json(exclude_none=True) == historical
+    exact = SearchGPFitBound(
+        name="n", lower=2**53, upper=2**53 + 4, dtype="integer", log_scale=False
+    )
+    assert exact.lower == 2**53
+    assert exact.upper == 2**53 + 4
+    with pytest.raises(ValidationError, match="cannot be encoded exactly"):
+        SearchGPFitBound(
+            name="n", lower=2**53 + 1, upper=2**53 + 4, dtype="integer", log_scale=False
+        )
 
 
 def _ref() -> ArtifactRef:

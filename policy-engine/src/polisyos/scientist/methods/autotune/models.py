@@ -15,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
 )
 
@@ -281,6 +282,18 @@ class SearchGPFitBound(_PydanticBaseModel):
     log_scale: bool
     categories: list[Any] | None = None
 
+    @field_validator("lower", "upper", mode="before")
+    @classmethod
+    def _preserve_bound_precision(cls, value: object) -> object:
+        if type(value) is int:
+            try:
+                representable = float(value) == value
+            except OverflowError:
+                representable = False
+            if not representable:
+                raise ValueError("Search GP bound cannot be encoded exactly as binary64")
+        return value
+
 
 class SearchMethodRunProfile(_PydanticBaseModel):
     """Candidate-grade identity of one configured Search → MethodJob run."""
@@ -415,13 +428,13 @@ def _search_method_parameters_match_run_profile(
                 type(raw_value) is not type(parameter.default)
                 or type(configured_value) is not type(parameter.default)
                 or raw_value != configured_value
-                or not isfinite(float(raw_value))
-                or not bound.lower <= float(raw_value) <= bound.upper
+                or not bound.lower <= raw_value <= bound.upper
+                or not isfinite(raw_value)
             ):
                 return False
             declared_lower, declared_upper = parameter.bounds
-            if (declared_lower is not None and bound.lower < float(declared_lower)) or (
-                declared_upper is not None and bound.upper > float(declared_upper)
+            if (declared_lower is not None and bound.lower < declared_lower) or (
+                declared_upper is not None and bound.upper > declared_upper
             ):
                 return False
         base_params = {

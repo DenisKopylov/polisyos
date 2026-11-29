@@ -753,8 +753,8 @@ class BayesianCandidateGenerator:
             bounds = [
                 SearchGPFitBound(
                     name=bound.name,
-                    lower=float(bound.lower),
-                    upper=float(bound.upper),
+                    lower=bound.lower,
+                    upper=bound.upper,
                     dtype=bound.dtype.value,
                     log_scale=bool(bound.log_scale),
                     categories=(list(bound.categories) if bound.categories is not None else None),

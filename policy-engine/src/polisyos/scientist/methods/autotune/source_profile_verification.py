@@ -1115,10 +1115,14 @@ def _recompute_search_gp_fit_basis(
                 )
             ):
                 return None
+            try:
+                normalized = native_space.normalize_execution(params)
+            except (ArithmeticError, TypeError, ValueError):
+                return None
             return Evaluation(
                 candidate_id=str(source_candidate_ref.artifact_id),
                 params=dict(params),
-                params_normalized=tuple(native_space.normalize(dict(params))),
+                params_normalized=normalized,
                 objectives=[
                     ObjectiveValue(
                         name=objective_name,

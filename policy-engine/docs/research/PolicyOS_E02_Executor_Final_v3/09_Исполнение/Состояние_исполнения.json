@@ -21706,7 +21706,7 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty-five named local requirements qualify. OPT-01-05, OPT-02-01, OPT-03-04, CTL-03-04/05, TRN-01-04, FUN-01-02 and FUN-03-01 have partial evidence.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty-eight named local requirements qualify. OPT-01-05, OPT-02-01, OPT-03-04, CTL-03-04/05, TRN-01-04 and FUN-03-01 have partial evidence.",
         "next": "Finish selected paid and fiscal consumers, duplicate-safe native GP transfer, typed AutoTune control/resume, and the prepared Blueprint calibration input path. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
@@ -42373,6 +42373,20 @@
           "result": "132 tests pass. A stale copied context cannot be reactivated by a same-value sibling call or by closing a nested scope. A previously admitted in-flight settlement remains attributable.",
           "source_commit": "58e523df1e8ef0045fd372768dd920607fedf85b",
           "guard_sha256": "4eacd64da4fb667d27991e636931bba304ca82d90b8e158042866e8114c18b37"
+        },
+        {
+          "id": "ctl-policy-transport-reconciled",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl03-diagnostics.cnArLa18/qualified-r3/",
+          "result": "49 current scoped tests, normalized identical JSON and typed payloads with original raw body preserved, conflicting explicit null refusal with eligible pending retry. New invalid diagnostic stays outside candidate training and stopping.",
+          "source_commit": "a4f1824b762632517001a61798429b77e9cfcd7d",
+          "guard_sha256": "5a273ea48f63c7251a1a8a3e980c28f24a0a6eaccf0c69cac13bbbeb32c8e9dd"
+        },
+        {
+          "id": "ctl-actual-method-source-and-invalid-policy",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl03-typed-admission.kAIxiI7g/composed-r1/",
+          "result": "The stock configured MethodJob provides the −100 independent scalar in actual full run and tell. Invalid typed rows and their scores remain diagnostic, while only eligible ordinary +1 reaches best, GP input and selected cold transfer history.",
+          "source_commit": "a4f1824b762632517001a61798429b77e9cfcd7d",
+          "guard_sha256": "a8dcb0be26c3766c73c362c7751a2c301c8d5d114f59acfca43af39551ec481d"
         }
       ],
       "blockers": [],
@@ -42459,7 +42473,7 @@
           "requirement_id": "REQ-CTL-03-05",
           "test_id": "TEST-CTL-03-05",
           "status": "PARTIAL",
-          "basis": "Malformed typed policy rows no longer become optimizer success. The exact source-backed positive, full-loop retained diagnostics, and explicit null across split transport still need composed qualification.",
+          "basis": "Actual configured measured −100 remains valid diagnostic alongside invalid policy status and cannot affect stopping, best, front or training. Symmetric run/tell and equivalent JSON/typed carriers pass. The separately authorized candidate-positive stock bridge and AutoTune history converter remain under qualification.",
           "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/4",
           "test_ids": [
             "TEST-CTL-03-05"
@@ -42469,7 +42483,9 @@
           ],
           "assessment": "selected_profile_partial",
           "evidence_refs": [
-            "ctl-invalid-policy-training-exclusion"
+            "ctl-invalid-policy-training-exclusion",
+            "ctl-policy-transport-reconciled",
+            "ctl-actual-method-source-and-invalid-policy"
           ],
           "remaining_kinds": [
             "bridge_missing",
@@ -42626,7 +42642,7 @@
       "track_id": "02-B",
       "track_position": 5,
       "implementation_status": "NOT_STARTED",
-      "local_qualification": "NOT_RUN",
+      "local_qualification": "PARTIAL",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": null,
       "base_commit": null,
@@ -42646,9 +42662,61 @@
         "TEST-SRV-03-03",
         "TEST-SRV-03-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "srv-stock-control-role",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-role.YdjcQMyX/issued-role-qualified/",
+          "result": "36 tests with 18 stable pins. Actual normal 7 and issued control 99 reach selected evaluation and registry scopes. Valid-shaped unissued and copied roles refuse before benchmark/control counters. Explicit physical control split remains diagnostic.",
+          "source_commit": "763218af2fd42a46827ca9894e2d914e1e73f3b7",
+          "guard_sha256": "7fb1088cda414e82d87f06e29483ec331dfe87fe1b9b9962dad7610ca1eb147a"
+        },
+        {
+          "id": "srv-warm-reserved-field-scope",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-role.YdjcQMyX/warm-and-control-r2/",
+          "result": "Four actual warm and control checks pass. The final issued-role group additionally covers exact declared custom aliases, legacy candidate-only warm markers and unchanged historical evaluation bytes. Tracked reserved-field census parses 3,467 Python sources.",
+          "source_commit": "763218af2fd42a46827ca9894e2d914e1e73f3b7",
+          "guard_sha256": "6c5f2ef8471e73835a696a87a2178480f6c322a1d11a4352b46286d85a68a977"
+        }
+      ],
       "blockers": [],
-      "deferred_ids": []
+      "deferred_ids": [],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-SRV-03-01",
+          "test_id": "TEST-SRV-03-01",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The actual SentinelInjector owns each ordered emission before accounting and benchmark. The control evaluates to 99 and persists separately, and ordinary 7 remains the selected result. Valid-shaped caller markers do not reach control counters, benchmark admission, or promotion.",
+          "criterion_pointer": "04_Трассировка/SRV-03.json#/requirements/0",
+          "test_ids": [
+            "TEST-SRV-03-01"
+          ],
+          "binding_ids": [
+            "E02-I02-A-B03"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "srv-stock-control-role"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-SRV-03-03",
+          "test_id": "TEST-SRV-03-03",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The stock caller preserves an explicitly declared subject alias and rejects other unrecognized mutation keys. Historical warm metadata stays diagnostic and the correct typed live benchmark uses declared split/source units. Historical evaluation replay and the finite first-party schema/caller census hold.",
+          "criterion_pointer": "04_Трассировка/SRV-03.json#/requirements/2",
+          "test_ids": [
+            "TEST-SRV-03-03"
+          ],
+          "binding_ids": [],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "srv-stock-control-role",
+            "srv-warm-reserved-field-scope"
+          ],
+          "remaining_kinds": []
+        }
+      ]
     },
     {
       "packet_id": "TRN-03",
@@ -43091,7 +43159,7 @@
       "track_id": "02-D",
       "track_position": 1,
       "implementation_status": "NOT_STARTED",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": null,
       "base_commit": null,
@@ -43132,6 +43200,13 @@
           "result": "79 pass with 23 stable pins. Actual compiled Foundry emits two distinct selected source bundles, one physical call each; full, split and linked attempts reconcile current source and charges. Fresh CAS sees exact audit. Withdrawal and restoration leave numerical trace intact.",
           "source_commit": "3f702e9bd4906a34a3a1e863f73813469984116d",
           "guard_sha256": "6a3fd60b653471a27e7c7aaaa1b8dc54c9f735dade97d68c4f10a3cb9f2a4b0a"
+        },
+        {
+          "id": "fun-source-currentness-successor",
+          "output": "Primary:policy-engine/_cache/e02/lane02-fun01-source-successor.6Q27GQyV/budget/",
+          "result": "35 tests and 16 stable pins. Exact scoped AD01 source restore yields one fresh linked attempt and zero second Foundry dispatches. Withdrawal, replacement profile, physical removal, raw permit, and owner freeze refuse.",
+          "source_commit": "a6084de840c2c5513a0e3f82b2eec4f97b826dc6",
+          "guard_sha256": "1b4b7c11c14c610654462d0da0d4ec8657ab852d2dff5d7456d7edb3a9fd6391"
         }
       ],
       "blockers": [],
@@ -43158,8 +43233,8 @@
         {
           "requirement_id": "REQ-FUN-01-02",
           "test_id": "TEST-FUN-01-02",
-          "status": "PARTIAL",
-          "basis": "Stock owner budget and freeze changes create a linked continuation and preserve the terminal predecessor and permanent rejection. A cheaper permitted plan is bounded. The new availability-driven reentry after restored exact source remains under local qualification.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "A new owner budget, thaw or approved lower-cost plan continues under existing scheduler limits. Restoration of the same exact selected AD01 source admits one linked attempt and zero numerical redispatch. The deferred predecessor, costs and permanent rejection remain intact and changed caller markers cannot authorize.",
           "criterion_pointer": "04_Трассировка/FUN-01.json#/requirements/1",
           "test_ids": [
             "TEST-FUN-01-02"
@@ -43167,13 +43242,12 @@
           "binding_ids": [
             "E02-I02-C-B01"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
-            "fun-current-attempt-source"
+            "fun-current-attempt-source",
+            "fun-source-currentness-successor"
           ],
-          "remaining_kinds": [
-            "semantic_test_missing"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-FUN-01-03",

@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-eight named local requirements qualify. OPT-01-05, OPT-02-01/04, CTL-03-04/05, SRV-03-02/04 and TRN-03-04 have partial evidence.",
-        "next": "Finish exact integer coordinates and authorized replicate, selected fiscal and candidate consumers, mixed provider/compute stopping, runner checkpoint continuation and effective indexed lesson weight. Verify the four I02 scenarios with the applied archive controls. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-nine named local requirements qualify. E02-I02-D is qualified on its named CPU/HNSW profile. OPT-01-05, OPT-02-01/04, CTL-03-04/05 and SRV-03-02/04 have partial local evidence.",
+        "next": "Finish exact integer coordinates and authorized replicate, selected fiscal and candidate consumers, mixed provider/compute stopping and runner checkpoint continuation. Verify remaining I02-A/B/C shared profiles. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -42970,7 +42970,7 @@
       "track_id": "02-C",
       "track_position": 1,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "trn_follow",
       "base_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4",
@@ -43083,6 +43083,13 @@
           "result": "Current effective lesson grade drops at 100 days but fresh indexed generator keeps historical weight 0.65; direct materialization gives 0.325 on the same selected scope. Exact source and inputs pinned. This qualification is reopened.",
           "source_commit": "d3ba5a0efa0dbb9fa60e7173d9e6f2a74634dabb",
           "guard_sha256": "1693d9ab93d86f4d745818e713da8997b8bac3c2d7e67dfa04bd1fa4c3a107ec"
+        },
+        {
+          "id": "trn-indexed-effective-age-and-verified-onward-cap",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02-d-shared.Zi5Qwtqx/r3-final/",
+          "result": "Live same selected lesson and report show current 0.325 and immutable history 0.65, expiry/withdrawal refuse. Cross-tenant onward never exceeds exact historical cap and age is applied once. Exact verified source and final fresh consumer.",
+          "source_commit": "480d16082",
+          "guard_sha256": "32e78017def847ccf6544da9257b07c90c82a008957523c090367510cbf9ed6b"
         }
       ],
       "blockers": [],
@@ -43145,8 +43152,8 @@
         {
           "requirement_id": "REQ-TRN-03-04",
           "test_id": "TEST-TRN-03-04",
-          "status": "PARTIAL",
-          "basis": "Selected materialized lesson reaches report and actual generator. Fresh native D proves an effective-age mismatch for indexed weight. Preserve direct age arithmetic, apply to current indexed read and verify no double attenuation and expiry.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Observed selected Funnel materialization reaches a fresh report and actual generator under one current age/transfer policy. Historic weight remains separate, source age/caps cannot be renewed or compounded, expiration/withdrawal remove current hints, and onward scope cannot increase prior admission.",
           "criterion_pointer": "04_Трассировка/TRN-03.json#/requirements/3",
           "test_ids": [
             "TEST-TRN-03-04"
@@ -43155,15 +43162,13 @@
             "E02-I02-D-B04",
             "E02-X03-B03"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "trn03_native_hint_qualified",
-            "trn-indexed-current-age-weight-counterexample"
+            "trn-indexed-current-age-weight-counterexample",
+            "trn-indexed-effective-age-and-verified-onward-cap"
           ],
-          "remaining_kinds": [
-            "consumer_missing",
-            "verification_missing"
-          ]
+          "remaining_kinds": []
         }
       ]
     },
@@ -44271,10 +44276,18 @@
     },
     {
       "scenario_id": "E02-I02-D",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "480d16082",
+      "profile": "Local Python 3.14 CPU with Torch 2.10/BoTorch and actual hnswlib 0.8 source-discovery profile, fixed seeds, selected file-backed stores, time/scope controls and cold consumer.",
+      "evidence": [
+        {
+          "id": "trn_shared_d_selected_native_history_age",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02-d-shared.Zi5Qwtqx/r3-final/",
+          "result": "Actual bounded HNSW select/rollback/portable aliases, exact source→target fitted history and changed-basis remeasurement, selected Funnel lesson→fresh report and actual warm role with effective time and revocation. One four-binding manifest and zero new work in final reader.",
+          "source_commit": "480d16082",
+          "guard_sha256": "32e78017def847ccf6544da9257b07c90c82a008957523c090367510cbf9ed6b"
+        }
+      ],
       "binding_ids": [
         "E02-I02-D-B01",
         "E02-I02-D-B02",

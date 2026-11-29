@@ -455,6 +455,10 @@ def _verify_installed_record(
         external_install_members=frozenset(scripts),
     )
     allowed_installer = {f"{owner}/{name}" for name in _INSTALLER_METADATA}
+    # Include uv's cache metadata in the inventory only for a RECORD-bound uv install.
+    installer_path = f"{owner}/INSTALLER"
+    if installed.get(installer_path) == actual_record.get(installer_path) == _identity(b"uv"):
+        allowed_installer.add(f"{owner}/uv_cache.json")
     if (
         set(installed) != {*actual_record, record_name}
         or not set(expected) <= actual_record.keys()

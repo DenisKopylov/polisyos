@@ -26,6 +26,10 @@ from polisyos.runtime.quality import confidence_ledger as ledger
 from polisyos.runtime.quality import generation_cycle as cycle
 
 _OWNER = "cyc05-test-build-owner"
+_UV_CACHE_METADATA = (
+    b'{"timestamp":{"secs_since_epoch":1795989426,"nanos_since_epoch":657858942},'
+    b'"commit":null,"tags":null,"env":{},"directories":{}}'
+)
 
 
 def _record_bytes(members: dict[str, bytes], record: str) -> bytes:
@@ -34,6 +38,72 @@ def _record_bytes(members: dict[str, bytes], record: str) -> bytes:
         digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
         rows.append(f"{name},sha256={digest},{len(content)}")
     return ("\n".join([*rows, f"{record},,"]) + "\n").encode()
+
+
+@pytest.mark.parametrize(
+    ("installer", "metadata_name", "post_record_write", "accepted"),
+    [
+        pytest.param(b"uv", "uv_cache.json", None, True, id="uv-cache"),
+        pytest.param(
+            b"uv",
+            "uv_cache.json",
+            ("uv_cache.json", _UV_CACHE_METADATA.replace(b"1795989426", b"1795989427")),
+            False,
+            id="changed-cache",
+        ),
+        pytest.param(b"uv", "uv_cache.json", ("INSTALLER", b"up"), False, id="changed-installer"),
+        pytest.param(b"pip\n", "uv_cache.json", None, False, id="wrong-installer"),
+        pytest.param(None, "uv_cache.json", None, False, id="missing-installer"),
+        pytest.param(b"uv", "other_cache.json", None, False, id="unrecognized-metadata"),
+    ],
+)
+def test_installed_n6_uv_cache_metadata_requires_record_bound_uv(
+    tmp_path: Path,
+    installer: bytes | None,
+    metadata_name: str,
+    post_record_write: tuple[str, bytes] | None,
+    accepted: bool,
+) -> None:
+    owner = "policy_engine-0.1.0.dist-info"
+    record = f"{owner}/RECORD"
+    wheel_members = {
+        "polisyos/__init__.py": b"",
+        "tools/__init__.py": b"",
+        f"{owner}/METADATA": b"Name: policy-engine\nVersion: 0.1.0\n",
+    }
+    expected = {
+        name: installed_profile._FileIdentity(len(content), hashlib.sha256(content).hexdigest())
+        for name, content in wheel_members.items()
+    }
+    installed_members = {
+        **wheel_members,
+        f"{owner}/{metadata_name}": _UV_CACHE_METADATA,
+    }
+    if installer is not None:
+        installed_members[f"{owner}/INSTALLER"] = installer
+    for name, content in installed_members.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    record_content = _record_bytes(installed_members, record)
+    (tmp_path / record).write_bytes(record_content)
+    if post_record_write is not None:
+        name, content = post_record_write
+        (tmp_path / owner / name).write_bytes(content)
+
+    if accepted:
+        identity, fence = installed_profile._verify_installed_record(
+            tmp_path, expected=expected, record_name=record, owner=owner
+        )
+        assert identity == hashlib.sha256(record_content).hexdigest()
+        assert {tmp_path / owner / name for name in ("INSTALLER", "uv_cache.json")} <= {
+            path for path, _ in fence
+        }
+    else:
+        with pytest.raises(ValueError, match="installed_record_wheel_mismatch"):
+            installed_profile._verify_installed_record(
+                tmp_path, expected=expected, record_name=record, owner=owner
+            )
 
 
 def test_installed_n6_empty_uv_archive_hash_checks_retained_wheel_once(

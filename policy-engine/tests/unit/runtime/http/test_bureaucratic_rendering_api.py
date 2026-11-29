@@ -180,15 +180,18 @@ def test_bureaucratic_export_preserves_publication_authority_boundary(
 ) -> None:
     packet_id = runtime_api_env["decision_packet_artifact_id"]
 
-    response = runtime_api_env["client"].get(
-        f"/api/v1/artifacts/{packet_id}/export",
-        params={"format": "html", "genre": "expert_vysnovok"},
-    )
+    for export_format in ("html", "pdf", "docx"):
+        response = runtime_api_env["client"].get(
+            f"/api/v1/artifacts/{packet_id}/export",
+            params={"format": export_format, "genre": "expert_vysnovok"},
+        )
 
-    assert response.status_code == 409
-    payload = response.json()
-    assert payload["code"] == "authority_surface_admission_blocked"
-    assert "publication" in payload["extensions"]["authority_surface_decision"]["may_not_use_for"]
+        assert response.status_code == 409, response.text
+        payload = response.json()
+        assert payload["code"] == "authority_surface_admission_blocked"
+        assert (
+            "publication" in payload["extensions"]["authority_surface_decision"]["may_not_use_for"]
+        )
 
 
 def test_bureaucratic_render_and_export_bind_shared_replay_contract(
@@ -316,24 +319,38 @@ def test_bureaucratic_render_and_export_use_tx_at_when_valid_at_is_absent(
     assert export.headers["x-policyos-export-as-of"] == "2026-02-11T12:05:00+00:00"
 
 
-def test_bureaucratic_export_pdf_and_docx_packets_are_deterministic_sources(
+def test_bureaucratic_export_reports_pdf_and_docx_unavailable_for_selected_source(
     runtime_api_env,
 ) -> None:
     client = runtime_api_env["client"]
     packet_id = runtime_api_env["quality_artifact_id"]
+    export_path = f"/api/v1/artifacts/{packet_id}/export"
+    genre = "postanova_kmu"
 
-    pdf = client.get(
-        f"/api/v1/artifacts/{packet_id}/export",
-        params={"format": "pdf", "genre": "postanova_kmu"},
-    )
-    docx = client.get(
-        f"/api/v1/artifacts/{packet_id}/export",
-        params={"format": "docx", "genre": "zakonoproekt"},
-    )
+    html = client.get(export_path, params={"format": "html", "genre": genre})
+    assert html.status_code == 200, html.text
+    profile = html.json()["metadata"]["source_manifest_profile_sha256"]
 
-    assert pdf.status_code == 200
-    assert docx.status_code == 200
-    assert pdf.json()["content"].startswith("%PDF-1.4")
-    assert "Watermark:" in pdf.json()["content"]
-    assert "DOCX source packet" in docx.json()["content"]
-    assert docx.json()["metadata"]["parity_source"] == "bureaucratic_document_ast"
+    for export_format in ("pdf", "docx"):
+        response = client.get(
+            export_path,
+            params={
+                "format": export_format,
+                "genre": genre,
+                "manifest_profile_sha256": profile,
+            },
+        )
+        assert response.status_code == 406, response.text
+        assert response.headers["content-type"].startswith("application/problem+json")
+        problem = response.json()
+        assert problem["code"] == "bureaucratic_export_format_unavailable"
+        assert export_format.upper() in problem["detail"]
+        assert "HTML" in problem["detail"]
+        assert {"filename", "content", "content_type"}.isdisjoint(problem)
+
+    missing = client.get(
+        export_path,
+        params={"format": "pdf", "manifest_profile_sha256": "sha256:" + "f" * 64},
+    )
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["code"] == "artifact_manifest_profile_not_found"

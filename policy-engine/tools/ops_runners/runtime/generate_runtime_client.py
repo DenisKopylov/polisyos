@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Any, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PATH_PARAMETER_RE = re.compile(r"\{([^{}]+)\}")
 _GENERATED_POST_OPERATION_IDS = frozenset(
     {
         "get_artifact_batch",
@@ -185,7 +186,7 @@ def _literal(value: object) -> str:
 
 
 def _is_identifier(value: str) -> bool:
-    return bool(_IDENT_RE.match(value))
+    return _IDENT_RE.fullmatch(value) is not None
 
 
 def _ts_type_name(value: str) -> str:
@@ -218,20 +219,21 @@ def _resolve_parameter(
 ) -> ParamSpec | None:
     param = raw_param
     if "$ref" in param:
-        ref = param.get("$ref")
-        if isinstance(ref, str) and ref.startswith("#/components/parameters/"):
-            parameter_name = ref.rsplit("/", 1)[-1]
-            resolved = components.get("parameters", {}).get(parameter_name, {})
-            if isinstance(resolved, dict):
-                param = resolved
-    name = param.get("name")
+        ref = param["$ref"]
+        prefix = "#/components/parameters/"
+        if not isinstance(ref, str) or not ref.startswith(prefix):
+            raise ValueError(f"Unsupported parameter reference: {ref!r}")
+        parameter_name = ref[len(prefix) :].replace("~1", "/").replace("~0", "~")
+        resolved = components.get("parameters", {}).get(parameter_name)
+        if not isinstance(resolved, dict):
+            raise ValueError(f"Unresolved parameter reference: {ref!r}")
+        param = resolved
     location = param.get("in")
-    if (
-        not isinstance(name, str)
-        or not isinstance(location, str)
-        or location not in {"path", "query", "header"}
-    ):
+    if not isinstance(location, str) or location not in {"path", "query", "header"}:
         return None
+    name = param.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"Malformed {location} parameter name: {name!r}")
     schema = param.get("schema")
     return ParamSpec(
         name=name,
@@ -278,21 +280,18 @@ def _resolve_success_response(
         if not isinstance(content, dict):
             continue
         app_json = content.get("application/json")
-        if isinstance(app_json, dict):
-            schema = app_json.get("schema")
-            return (
-                _schema_to_ts(
-                    schema if isinstance(schema, dict) else None,
-                    components=components,
-                ),
-                "json",
-            )
+        json_schema = app_json.get("schema") if isinstance(app_json, dict) else None
+        if isinstance(json_schema, dict) and json_schema:
+            return _schema_to_ts(json_schema, components=components), "json"
+        # FastAPI may include an empty JSON schema beside an explicit binary response.
         for representation in content.values():
             if not isinstance(representation, dict):
                 continue
             schema = representation.get("schema")
             if isinstance(schema, dict) and schema.get("format") == "binary":
                 return "ArrayBuffer", "array_buffer"
+        if isinstance(app_json, dict):
+            return "unknown", "json"
     return "unknown", "json"
 
 
@@ -324,9 +323,12 @@ def _extract_operations(spec: dict[str, Any]) -> list[OperationSpec]:
                 continue
 
             params: list[ParamSpec] = []
-            for raw_param in method_spec.get("parameters", []):
+            raw_params = method_spec.get("parameters", [])
+            if not isinstance(raw_params, list):
+                raise ValueError(f"{method.upper()} {path} has an invalid parameters list")
+            for raw_param in raw_params:
                 if not isinstance(raw_param, dict):
-                    continue
+                    raise ValueError(f"{method.upper()} {path} has a non-object parameter")
                 parsed = _resolve_parameter(raw_param, components=components)
                 if parsed is not None:
                     params.append(parsed)
@@ -337,6 +339,14 @@ def _extract_operations(spec: dict[str, Any]) -> list[OperationSpec]:
             request_body = method_spec.get("requestBody")
             if normalized_method == "post" and isinstance(request_body, dict):
                 body_schema = _resolve_request_body(request_body, components=components)
+
+            param_names = [param.name for param in params]
+            if body_schema is not None:
+                param_names.append("body")
+            if len(set(param_names)) != len(param_names):
+                raise ValueError(
+                    f"{method.upper()} {path} has invalid names for a flat parameter record"
+                )
 
             response_type, response_mode = _resolve_success_response(
                 method_spec.get("responses", {}),
@@ -465,6 +475,9 @@ def _render_ts(spec: dict[str, Any], operations: list[OperationSpec]) -> str:
         ]
     )
 
+    if any(operation.path_params or operation.query_params for operation in operations):
+        lines.extend(_render_wire_reader(typescript=True))
+
     for operation in operations:
         params_fields = []
         for param in operation.path_params + operation.query_params + operation.header_params:
@@ -485,19 +498,7 @@ def _render_ts(spec: dict[str, Any], operations: list[OperationSpec]) -> str:
         else:
             lines.append(f"  async {operation.name}(): Promise<{operation.response_type}> {{")
 
-        path_expr = operation.path
-        for param in operation.path_params:
-            token = "{" + param.name + "}"
-            replacement = "${encodeURIComponent(String(params." + param.name + "))}"
-            path_expr = path_expr.replace(token, replacement)
-        lines.append(f"    const path = `{path_expr}`;")
-        if operation.query_params:
-            lines.append("    const query = this.buildQuery({")
-            for param in operation.query_params:
-                lines.append(f"      {param.name}: params.{param.name},")
-            lines.append("    });")
-        else:
-            lines.append("    const query = undefined;")
+        lines.extend(_render_wire_url(operation))
         if operation.header_params:
             lines.append("    const requestHeaders = new Headers();")
             for param in operation.header_params:
@@ -543,6 +544,76 @@ def _render_ts(spec: dict[str, Any], operations: list[OperationSpec]) -> str:
     lines.append("}")
     lines.append("")
     return "\n".join(lines)
+
+
+def _render_wire_reader(*, typescript: bool) -> list[str]:
+    signature = (
+        "  private readWireParam(params: Record<string, unknown> | undefined, "
+        "name: string, required = false): unknown {"
+        if typescript
+        else "  readWireParam(params, name, required = false) {"
+    )
+    return [
+        signature,
+        "    const value = params != null && Object.hasOwn(params, name) ? params[name] : undefined;",
+        "    if (required && value === undefined) {",
+        "      throw new TypeError(`Missing required Runtime API parameter: ${name}`);",
+        "    }",
+        "    return value;",
+        "  }",
+        "",
+    ]
+
+
+def _wire_param_access(param: ParamSpec) -> str:
+    required = ", true" if param.required else ""
+    return f"this.readWireParam(params, {json.dumps(param.name)}{required})"
+
+
+def _escape_path_literal(literal: str) -> str:
+    return json.dumps(literal)[1:-1].replace("`", "\\`").replace("${", "\\${")
+
+
+def _render_wire_url(operation: OperationSpec) -> list[str]:
+    path_params = {param.name: param for param in operation.path_params}
+    parts: list[str] = []
+    used: set[str] = set()
+    offset = 0
+    for match in _PATH_PARAMETER_RE.finditer(operation.path):
+        literal = operation.path[offset : match.start()]
+        if "{" in literal or "}" in literal:
+            raise ValueError(f"Malformed path template: {operation.path!r}")
+        name = match[1]
+        if name in path_params:
+            parts.append(_escape_path_literal(literal))
+            parts.append(
+                "${encodeURIComponent(String(" + _wire_param_access(path_params[name]) + "))}"
+            )
+            used.add(name)
+        elif literal.endswith("$"):
+            # An undeclared dollar-brace sequence remains literal path text.
+            parts.append(_escape_path_literal(literal + match[0]))
+        else:
+            raise ValueError(f"Missing path parameter {name!r} for {operation.path!r}")
+        offset = match.end()
+    tail = operation.path[offset:]
+    if "{" in tail or "}" in tail:
+        raise ValueError(f"Malformed path template: {operation.path!r}")
+    if used != path_params.keys():
+        raise ValueError(
+            f"Unused path parameters for {operation.path!r}: {sorted(path_params.keys() - used)}"
+        )
+    parts.append(_escape_path_literal(tail))
+
+    lines = ["    const path = `" + "".join(parts) + "`;"]
+    if not operation.query_params:
+        lines.append("    const query = undefined;")
+        return lines
+    lines.append("    const query = this.buildQuery({")
+    for param in operation.query_params:
+        lines.append(f"      [{json.dumps(param.name)}]: {_wire_param_access(param)},")
+    lines.append("    });")
+    return lines
 
 
 def _typescript_param_access(name: str) -> str:
@@ -615,6 +686,9 @@ def _render_js(operations: list[OperationSpec]) -> str:
         "",
     ]
 
+    if any(operation.path_params or operation.query_params for operation in operations):
+        lines.extend(_render_wire_reader(typescript=False))
+
     for operation in operations:
         params_arg = (
             "params"
@@ -627,19 +701,7 @@ def _render_js(operations: list[OperationSpec]) -> str:
             else ""
         )
         lines.append(f"  async {operation.name}({params_arg}) {{")
-        path_expr = operation.path
-        for param in operation.path_params:
-            token = "{" + param.name + "}"
-            replacement = "${encodeURIComponent(String(params." + param.name + "))}"
-            path_expr = path_expr.replace(token, replacement)
-        lines.append(f"    const path = `{path_expr}`;")
-        if operation.query_params:
-            lines.append("    const query = this.buildQuery({")
-            for param in operation.query_params:
-                lines.append(f"      {param.name}: params?.{param.name},")
-            lines.append("    });")
-        else:
-            lines.append("    const query = undefined;")
+        lines.extend(_render_wire_url(operation))
         if operation.header_params:
             lines.append("    const requestHeaders = new Headers();")
             for param in operation.header_params:

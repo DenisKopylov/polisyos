@@ -20,6 +20,13 @@ a private scratch directory and handed to the canonicalizer; it is not a
 committed or public package surface. The dashboard-local generated type file is
 a downstream compatibility surface, not a second owner.
 
+Workspace consumers moving off a historical filesystem import of
+`runtimeApiClient.ts` or `runtimeApiClient.js` can use the
+`@polisyos/runtime-api-client` package root. Import OpenAPI component and path
+types from `@polisyos/runtime-api-client/types`. Consumers with a selected raw
+artifact download can supply its `manifest_profile_sha256` and read the
+returned `ArrayBuffer`.
+
 ## Where to Start
 
 - Public generated TypeScript client:

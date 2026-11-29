@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import ts from "typescript";
 
 const projectRoot = process.cwd();
 const allowedFiles = new Set([
@@ -15,6 +16,8 @@ const allowedFiles = new Set([
   "scripts/canonicalize-runtime-client.mjs",
   "scripts/canonicalize-runtime-client.test.mjs",
   "scripts/check-architecture.mjs",
+  "scripts/generate-openapi-types.mjs",
+  "scripts/generate-openapi-types.test.mjs",
   "scripts/generate-runtime-api-client.sh",
   "scripts/normalize-recursive-openapi-types.mjs",
   "scripts/normalize-recursive-openapi-types.test.mjs",
@@ -34,6 +37,7 @@ const expectedImports = new Map([
     ],
   ],
   ["types.ts", []],
+  ["eslint.config.mjs", ["@eslint/js", "globals", "typescript-eslint"]],
   [
     "runtimeApiClient.test.mjs",
     ["./canonicalRuntimeApiClient.js", "node:assert/strict", "node:test"],
@@ -52,11 +56,17 @@ const expectedImports = new Map([
   ],
   [
     "scripts/canonicalize-runtime-client.mjs",
-    ["node:fs/promises", "node:path", "prettier"],
+    ["node:fs/promises", "node:path", "node:util", "prettier", "typescript"],
   ],
   [
     "scripts/canonicalize-runtime-client.test.mjs",
-    ["./canonicalize-runtime-client.mjs", "node:assert/strict", "node:test"],
+    [
+      "./canonicalize-runtime-client.mjs",
+      "node:assert/strict",
+      "node:path",
+      "node:test",
+      "typescript",
+    ],
   ],
   [
     "scripts/normalize-recursive-openapi-types.mjs",
@@ -71,17 +81,41 @@ const expectedImports = new Map([
       "typescript",
     ],
   ],
-  ["scripts/check-architecture.mjs", ["node:fs/promises", "node:path"]],
+  [
+    "scripts/check-architecture.mjs",
+    ["node:fs/promises", "node:path", "typescript"],
+  ],
+  [
+    "scripts/generate-openapi-types.mjs",
+    [
+      "./normalize-recursive-openapi-types.mjs",
+      "node:fs/promises",
+      "node:path",
+      "openapi-typescript",
+      "typescript",
+    ],
+  ],
+  [
+    "scripts/generate-openapi-types.test.mjs",
+    [
+      "./generate-openapi-types.mjs",
+      "./normalize-recursive-openapi-types.mjs",
+      "node:assert/strict",
+      "node:fs/promises",
+      "node:path",
+      "node:test",
+      "node:url",
+      "openapi-typescript",
+      "typescript",
+    ],
+  ],
 ]);
-
-const importPattern =
-  /\bimport\s+(?:[^"'()]+\s+from\s+)?["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/g;
 
 async function listFiles(directory) {
   const entries = await fs.readdir(directory, { withFileTypes: true });
   const files = await Promise.all(
     entries.map(async (entry) => {
-      if (entry.name === "node_modules") {
+      if (directory === projectRoot && entry.name === "node_modules") {
         return [];
       }
       const resolved = path.join(directory, entry.name);
@@ -100,36 +134,121 @@ function toRelative(filePath) {
 }
 
 async function readImports(relativePath) {
-  const source = await fs.readFile(
-    path.join(projectRoot, relativePath),
-    "utf8",
-  );
-  const imports = [];
-  let match;
-  while ((match = importPattern.exec(source)) !== null) {
-    imports.push(match[1] ?? match[2]);
+  const file = path.join(projectRoot, relativePath);
+  if (!(await fs.lstat(file)).isFile()) {
+    throw new Error("expected a regular source file");
   }
-  return imports.sort();
+  const source = await fs.readFile(file, "utf8");
+  const ast = ts.createSourceFile(
+    relativePath,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  if (ast.parseDiagnostics.length > 0) {
+    throw new Error(
+      ts.flattenDiagnosticMessageText(ast.parseDiagnostics[0].messageText, " "),
+    );
+  }
+
+  const imports = [];
+  const violations = [];
+  const record = (specifier, owner) => {
+    if (specifier && ts.isStringLiteralLike(specifier)) {
+      imports.push(specifier.text);
+      return;
+    }
+    const { line, character } = ast.getLineAndCharacterOfPosition(
+      owner.getStart(ast),
+    );
+    violations.push(
+      relativePath +
+        ":" +
+        (line + 1) +
+        ":" +
+        (character + 1) +
+        " has an unsupported nonliteral module specifier",
+    );
+  };
+  const visit = (node) => {
+    if (
+      ts.isImportDeclaration(node) ||
+      (ts.isExportDeclaration(node) && node.moduleSpecifier)
+    ) {
+      record(node.moduleSpecifier, node);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      record(node.moduleReference.expression, node);
+    } else if (ts.isImportTypeNode(node)) {
+      record(
+        ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined,
+        node,
+      );
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      record(node.arguments[0], node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
+  return { imports: imports.sort(), violations };
 }
 
 async function main() {
   const files = (await listFiles(projectRoot)).map(toRelative).sort();
+  const present = new Set(files);
   const violations = [];
-
+  const parsedSources = [];
+  const unreadSources = [];
   for (const file of files) {
     if (!allowedFiles.has(file)) {
-      violations.push(`Unexpected file in runtime-api-client surface: ${file}`);
+      violations.push("Unexpected file in runtime-api-client surface: " + file);
+    }
+  }
+  for (const file of allowedFiles) {
+    if (!present.has(file)) {
+      violations.push("Missing file in runtime-api-client surface: " + file);
     }
   }
 
   for (const [file, expected] of expectedImports) {
-    const imports = await readImports(file);
-    if (JSON.stringify(imports) !== JSON.stringify(expected)) {
-      violations.push(
-        `${file} has unexpected imports: expected ${JSON.stringify(expected)}, received ${JSON.stringify(imports)}`,
-      );
+    try {
+      const observed = await readImports(file);
+      parsedSources.push(file);
+      violations.push(...observed.violations);
+      if (JSON.stringify(observed.imports) !== JSON.stringify(expected)) {
+        violations.push(
+          file +
+            " has unexpected imports: expected " +
+            JSON.stringify(expected) +
+            ", received " +
+            JSON.stringify(observed.imports),
+        );
+      }
+    } catch (error) {
+      unreadSources.push(file);
+      violations.push("Could not parse " + file + ": " + error.message);
     }
   }
+
+  console.log(
+    "runtime-api-client architecture inputs: " +
+      JSON.stringify({
+        root: projectRoot,
+        excluded: ["node_modules/"],
+        files,
+        parsedSources,
+        unreadSources,
+        unresolved_by_construction: [
+          "external_dependency_contents",
+          "runtime_indirect_module_loading",
+        ],
+      }),
+  );
 
   if (violations.length > 0) {
     console.error("runtime-api-client architecture check failed:");

@@ -11,13 +11,11 @@ exactly one disposition, and the disposition is **served**, never inferred by th
 
 Why the contract is a refusal register
 --------------------------------------
-Measured, not assumed: of the eleven retired value families, **none** has a runtime
-producer. The concepts either do not exist anywhere in `src/` (E-values, remedies,
-embargo, stress rankings, revocation ledgers) or live only in the offline `scientist`
-and `foundry` packages and have never been runtime-resident (fairness, harm, cohort
-timelines). Establishing them is an *analysis* capability, and the DS16 plan's "Not yet"
-list explicitly disclaims establishing the underlying analysis — this slice binds a
-producer to a surface.
+The eleven retired value families carry scoped refusals in the DS16 projection.
+Causal sensitivity analysis can compute E-values on compatible effect scales, and
+Scientist stress tests can produce reports for configured scenarios. This projection
+has no selected result binding for either diagnostic. The refusal describes the
+availability of a value through this projection.
 
 So the contract does not define value fields that the runtime would populate with
 `null`. That shape is `contract_only` by construction and is exactly what the capability
@@ -93,13 +91,13 @@ class ValueRefusalCode(StrEnum):
     """No governed rule composes this value; composing one on the surface is the C23 sin."""
 
     NO_RUNTIME_ESTIMATOR = "no_runtime_estimator"
-    """The estimator does not exist anywhere in the source tree."""
+    """The projection has no selected result from an estimator for this value."""
 
     ANALYSIS_NOT_RUNTIME_RESIDENT = "analysis_not_runtime_resident"
     """The analysis exists offline only; serving it would establish a new capability."""
 
     NO_RUNTIME_PRODUCER = "no_runtime_producer"
-    """No producer of this concept exists in the source tree under any name."""
+    """The projection has no selected result from a producer for this value."""
 
     OWNED_BY_ANOTHER_SURFACE = "owned_by_another_surface"
     """Real data exists and is already served by a different, named owner."""
@@ -243,8 +241,8 @@ _SCIENTIFIC_REFUSALS: tuple[tuple[AuthorityValueId, ValueRefusalCode, str, str |
     (
         AuthorityValueId.SCIENTIFIC_SENSITIVITY_E_VALUE,
         ValueRefusalCode.NO_RUNTIME_ESTIMATOR,
-        "No E-value estimator exists anywhere in the source tree, so neither the E-value "
-        "nor the claim-extinction verdict derived from it has a producer.",
+        "This projection has no selected E-value estimate for the run. "
+        "Causal sensitivity analysis can compute E-values for compatible effect scales.",
         None,
     ),
     (
@@ -257,8 +255,8 @@ _SCIENTIFIC_REFUSALS: tuple[tuple[AuthorityValueId, ValueRefusalCode, str, str |
     (
         AuthorityValueId.SCIENTIFIC_STRESS_RANKING,
         ValueRefusalCode.NO_RUNTIME_PRODUCER,
-        "No stress-scene or stress-ranking producer exists in the source tree; the "
-        "retired ranking ordered scenes the surface itself invented.",
+        "This projection has no selected stress ranking for the run. "
+        "Scientist stress tests can produce reports for configured scenarios.",
         None,
     ),
 )

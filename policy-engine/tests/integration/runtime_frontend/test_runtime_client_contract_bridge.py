@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import Any
+from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
 
@@ -135,78 +137,314 @@ def _ds19_collaboration_integration_state(
     return "pre_merge_collaboration_residual"
 
 
-def _capture_generated_client_job_status_call(job_id: str) -> dict[str, object]:
+@pytest.fixture(scope="module")
+def lane12_generated_runtime_client(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Produce the selected client without overwriting the tracked output family."""
+    tmp_path = tmp_path_factory.mktemp("lane12-runtime-client")
+    result = subprocess.run(
+        [
+            "bash",
+            str(REPO_ROOT / "packages/runtime-api-client/scripts/generate-runtime-api-client.sh"),
+            "--openapi",
+            str(REPO_ROOT / "schemas/runtime_api_v1.openapi.json"),
+            "--output-root",
+            str(tmp_path),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return tmp_path / "packages/runtime-api-client/canonicalRuntimeApiClient.js"
+
+
+def _observe_generated_client_calls(
+    generated_client: Path,
+    *,
+    base_url: str,
+    calls: dict[str, dict[str, object]],
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Return public client observations alongside the actual HTTP envelopes."""
     script = """
-import { RuntimeApiClient } from "./packages/runtime-api-client/canonicalRuntimeApiClient.js";
-
-const calls = [];
-const client = new RuntimeApiClient({
-  baseUrl: "https://runtime.test/",
-  fetchImpl: async (url, init) => {
-    calls.push({ url, init });
-    return new Response(JSON.stringify({ ok: true }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-  },
-});
-
-await client.getControlJobStatus({ job_id: process.env.POLISYOS_JOB_ID });
-console.log(JSON.stringify(calls[0]));
+import { createHash } from "node:crypto";
+const { RuntimeApiClient } = await import(process.env.POLISYOS_TEST_CLIENT);
+const input = JSON.parse(process.env.POLISYOS_TEST_HTTP_CASES);
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const observations = {};
+for (const [name, call] of Object.entries(input.calls)) {
+  const observation = {};
+  const client = new RuntimeApiClient({
+    baseUrl: input.baseUrl,
+    headers: { ...input.headers, ...call.headers },
+    fetchImpl: async (url, init) => {
+      const headers = new Headers(init.headers);
+      if (call.mutation === "drop-authorization") headers.delete("authorization");
+      observation.request = {
+        url, method: init.method, headers: Object.fromEntries(headers), body: init.body ?? null,
+      };
+      const response = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(20_000) });
+      const bytes = new Uint8Array(await response.clone().arrayBuffer());
+      const contentType = response.headers.get("content-type") ?? "";
+      observation.response = {
+        status: response.status,
+        headers: Object.fromEntries(response.headers),
+        sha256: digest(bytes),
+        json: contentType.includes("json") ? JSON.parse(new TextDecoder().decode(bytes)) : null,
+      };
+      if (call.mutation === "change-response-status") {
+        return new Response(bytes, { status: 409, headers: response.headers });
+      }
+      if (call.mutation === "change-binary-byte") {
+        bytes[0] ^= 1;
+        return new Response(bytes, { status: response.status, headers: response.headers });
+      }
+      return response;
+    },
+  });
+  try {
+    const value = await client[call.operation](call.params);
+    observation.value = value instanceof ArrayBuffer
+      ? { bytes: value.byteLength, sha256: digest(Buffer.from(value)) }
+      : value;
+  } catch (error) {
+    observation.error = String(error.message);
+  }
+  observations[name] = observation;
+}
+console.log(JSON.stringify(observations));
 """
     result = subprocess.run(
         ["node", "--input-type=module", "-e", script],
         cwd=REPO_ROOT,
-        env={**os.environ, "POLISYOS_JOB_ID": job_id},
+        env={
+            **os.environ,
+            "POLISYOS_TEST_CLIENT": generated_client.as_uri(),
+            "POLISYOS_TEST_HTTP_CASES": json.dumps(
+                {"baseUrl": base_url, "calls": calls, "headers": headers or {}}
+            ),
+        },
         capture_output=True,
         text=True,
         check=False,
+        timeout=45,
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
 def test_generated_runtime_api_client_job_status_contract_hits_runtime_control_service(
-    tmp_path,
+    tmp_path: Path,
+    unused_tcp_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+    lane12_generated_runtime_client: Path,
 ) -> None:
-    from _helpers.runtime_http import build_runtime_api_env
+    from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
 
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from tests.integration.runtime_quality.test_generic_n4_child_profile_set_served import (
+        _serve_runtime_api_over_tcp,
+    )
+
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    env = build_runtime_api_env(tmp_path, include_test_client=False)
     try:
-        client = env["client"]
-        launch = client.post(
-            "/api/v1/control/runs",
-            json={
-                "mode": "workflow",
-                "data_source": {"data_snapshot_ref": env["root_artifact_id"]},
-                "params": {"seed": 5},
-            },
-        )
-        assert launch.status_code == 200
-        job_id = launch.json()["job_id"]
-
-        call = _capture_generated_client_job_status_call(job_id)
-        parsed = urlparse(str(call["url"]))
-        assert call["init"]["method"] == "GET"  # type: ignore[index]
-        assert parsed.path == f"/api/v1/control/jobs/{job_id}"
-
-        status = client.get(parsed.path)
-        assert status.status_code == 200
-        body = status.json()
-        assert body["job_id"] == job_id
-        assert body["kind"] == "workflow_run"
-        assert body["effective_execution_profile"] == "dev"
+        store = FileSystemCAS(env["cas_root"])
+        binary_id = env["binary_artifact_id"]
+        binary_profile = artifact_manifest_profile_sha256(store.get_manifest(binary_id))
+        binary = {
+            "operation": "downloadArtifactContent",
+            "params": {"artifact_id": binary_id, "manifest_profile_sha256": binary_profile},
+            "headers": {"Accept": "application/octet-stream"},
+        }
+        with _serve_runtime_api_over_tcp(env["app"], port=unused_tcp_port) as transport:
+            launch = transport.post(
+                "/api/v1/control/runs",
+                json={
+                    "mode": "workflow",
+                    "data_source": {"data_snapshot_ref": env["root_artifact_id"]},
+                    "params": {"seed": 5},
+                },
+            )
+            assert launch.status_code == 200, launch.text
+            job_id = launch.json()["job_id"]
+            job = {"operation": "getControlJobStatus", "params": {"job_id": job_id}}
+            reports = _observe_generated_client_calls(
+                lane12_generated_runtime_client,
+                base_url=str(transport.base_url),
+                calls={
+                    "status": job,
+                    "missing_job": {**job, "params": {"job_id": "missing-cli12-job"}},
+                    "changed_status": {**job, "mutation": "change-response-status"},
+                    "binary": binary,
+                    "changed_binary": {**binary, "mutation": "change-binary-byte"},
+                },
+            )
     finally:
-        client_close = getattr(env.get("client"), "close", None)
-        if callable(client_close):
-            client_close()
-        service_close = getattr(
-            getattr(env["app"].state, "_control_service", None),
-            "close",
-            None,
+        close_runtime_api_env(env)
+
+    observed = reports["status"]
+    assert observed["request"]["method"] == "GET"
+    assert urlparse(observed["request"]["url"]).path == f"/api/v1/control/jobs/{job_id}"
+    assert observed["response"]["status"] == 200
+    assert observed["response"]["headers"]["x-api-version"] == "1"
+    assert observed["value"] == observed["response"]["json"]
+    assert observed["value"]["job_id"] == job_id
+    assert observed["value"]["kind"] == "workflow_run"
+    assert observed["value"]["effective_execution_profile"] == "dev"
+    missing = reports["missing_job"]
+    assert missing["response"]["status"] == 404
+    assert missing["response"]["json"]["code"] == "not_found"
+    assert "Runtime API request failed: 404" in missing["error"]
+    changed = reports["changed_status"]
+    assert changed["response"]["status"] == 200
+    assert "Runtime API request failed: 409" in changed["error"]
+    assert "value" not in changed
+
+    expected_bytes = b"x" * 5000
+    expected_sha = hashlib.sha256(expected_bytes).hexdigest()
+    binary_read = reports["binary"]
+    assert binary_read["request"]["headers"]["accept"] == "application/octet-stream"
+    assert binary_read["response"]["status"] == 200, binary_read["response"]["json"]
+    assert binary_read["response"]["headers"]["content-type"] == "application/octet-stream"
+    assert binary_read["response"]["headers"]["content-disposition"].startswith("attachment;")
+    assert binary_read["response"]["sha256"] == expected_sha
+    assert binary_read["value"] == {"bytes": len(expected_bytes), "sha256": expected_sha}
+    changed = reports["changed_binary"]
+    assert changed["response"]["sha256"] == expected_sha
+    corrupted = bytes([expected_bytes[0] ^ 1]) + expected_bytes[1:]
+    assert changed["value"] == {
+        "bytes": len(corrupted),
+        "sha256": hashlib.sha256(corrupted).hexdigest(),
+    }
+
+
+def test_generated_runtime_client_replays_scoped_resource_and_post(
+    tmp_path: Path,
+    unused_tcp_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+    lane12_generated_runtime_client: Path,
+) -> None:
+    from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.security.identity import PolicyOSRole
+    from polisyos.runtime.http.permissions import RuntimePermission
+    from tests.integration.runtime_quality.test_generic_n4_child_profile_set_served import (
+        _serve_runtime_api_over_tcp,
+    )
+    from tests.unit.runtime.http.test_runtime_api_authz import (
+        _align_decision_packet_owner,
+        _build_secure_client,
+        _CaptureOPA,
+        _claims,
+    )
+
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+    env = build_runtime_api_env(tmp_path, include_test_client=False)
+    secure = None
+    try:
+        opa = _CaptureOPA()
+        secure, cell, provider = _build_secure_client(env, opa_client=opa, claims_by_token={})
+        provider.put_claim(
+            "cli12-fixture-owner",
+            _claims(
+                tenant_id=env["tenant_a"],
+                cell_id=cell.cell_id,
+                jti="cli12-native-owner",
+                roles=frozenset({PolicyOSRole.ADMIN}),
+            ),
         )
-        if callable(service_close):
-            service_close()
+        _align_decision_packet_owner(env, cell_id=cell.cell_id)
+        store = FileSystemCAS(env["cas_root"])
+        packet_id = env["decision_packet_artifact_id"]
+        packet_profile = artifact_manifest_profile_sha256(store.get_manifest(packet_id))
+        binary_id = env["binary_artifact_id"]
+        binary_profile = artifact_manifest_profile_sha256(store.get_manifest(binary_id))
+
+        packet = {
+            "operation": "getArtifactManifest",
+            "params": {"artifact_id": packet_id, "manifest_profile_sha256": packet_profile},
+        }
+        with _serve_runtime_api_over_tcp(secure.app, port=unused_tcp_port) as transport:
+            reports = _observe_generated_client_calls(
+                lane12_generated_runtime_client,
+                base_url=str(transport.base_url),
+                headers={
+                    "Authorization": "Bearer cli12-fixture-owner",
+                    "X-Tenant-ID": env["tenant_a"],
+                },
+                calls={
+                    "owned": packet,
+                    "batch": {
+                        "operation": "getArtifactBatch",
+                        "params": {"body": {"artifact_ids": [packet_id]}},
+                    },
+                    "denied": {**packet, "headers": {"X-Tenant-ID": env["tenant_b"]}},
+                    "missing": {
+                        "operation": "getArtifactManifest",
+                        "params": {"artifact_id": "sha256:" + "f" * 64},
+                    },
+                    "wrong_view": {
+                        **packet,
+                        "params": {
+                            "artifact_id": packet_id,
+                            "manifest_profile_sha256": binary_profile,
+                        },
+                    },
+                    "dropped_header": {**packet, "mutation": "drop-authorization"},
+                },
+            )
+    finally:
+        if secure is not None:
+            secure.close()
+        close_runtime_api_env(env)
+
+    owned = reports["owned"]
+    assert owned["response"]["status"] == 200
+    assert (
+        f'?manifest_profile_sha256={quote(packet_profile, safe="")}>; rel="self"'
+        in owned["response"]["headers"]["link"]
+    )
+    assert parse_qs(urlparse(owned["request"]["url"]).query) == {
+        "manifest_profile_sha256": [packet_profile]
+    }
+    assert owned["value"] == owned["response"]["json"]
+    assert owned["value"]["artifact"]["artifact_id"] == packet_id
+    assert owned["value"]["artifact"]["manifest_profile_sha256"] == packet_profile
+
+    batch = reports["batch"]
+    assert batch["request"]["method"] == "POST"
+    assert urlparse(batch["request"]["url"]).path == "/api/v1/artifacts/batch"
+    assert json.loads(batch["request"]["body"]) == {"artifact_ids": [packet_id]}
+    assert batch["request"]["headers"]["content-type"] == "application/json"
+    assert batch["response"]["status"] == 200
+    assert batch["value"] == batch["response"]["json"]
+    assert [artifact["artifact_id"] for artifact in batch["value"]["artifacts"]] == [packet_id]
+    assert any(
+        getattr(checked, "action_permission", None) is RuntimePermission.ARTIFACTS_BATCH_READ
+        for checked in opa.inputs
+    )
+    negative_controls = {
+        "denied": (403, "tenant_binding_mismatch"),
+        "missing": (403, "artifact_tenant_unscoped"),
+        "wrong_view": (404, "artifact_manifest_profile_not_found"),
+        "dropped_header": (401, "missing_bearer_token"),
+    }
+    assert {
+        label: (reports[label]["response"]["status"], reports[label]["response"]["json"]["code"])
+        for label in negative_controls
+    } == negative_controls
+    for label, (status, code) in negative_controls.items():
+        row = reports[label]
+        assert f"Runtime API request failed: {status}" in row["error"]
+        assert code in row["error"]
+        assert "value" not in row
+    assert "authorization" not in reports["dropped_header"]["request"]["headers"]
 
 
 def test_every_runtime_client_transport_has_openapi_or_governed_channel_contract() -> None:

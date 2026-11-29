@@ -1,0 +1,30 @@
+id = "2026-11-29-e02-cli01-runtime-client-wire"
+title = "Preserve generated Runtime client wire keys and raw download bytes"
+type = "fixed"
+component = "runtime-api-client"
+owner = "team-polisyos"
+summary = "The selected Runtime client preserves literal path and query keys and returns raw artifact downloads as ArrayBuffer."
+evidence = [
+  "packages/runtime-api-client/remediation.test.mjs",
+  "tests/integration/runtime_frontend/test_runtime_client_contract_bridge.py",
+  "tools/ops_runners/runtime/generate_runtime_client.py",
+]
+compatibility = "Supported parameter records use own data properties. Required path and query parameters must be present. An explicitly typed binary response takes precedence over an empty JSON placeholder."
+surface_classification = "public_stable: @polisyos/runtime-api-client"
+migration = "Regenerate consumers from the selected OpenAPI snapshot. Use the package root and its types subpath. Read artifact downloads as ArrayBuffer."
+api = "The generated GET artifact download method selects the ArrayBuffer decoder for the declared binary material. JSON decoders remain available for operations with a declared JSON response schema."
+limitations = "The generated client transports responses. Authorization, artifact currentness, and access scope are decided by the Runtime service."
+generated_client_compatibility = "requires_regeneration"
+migration_docs = ["packages/runtime-api-client/README.md"]
+
+[[compatibility_change]]
+id = "e02-cli01-generated-runtime-wire"
+change_class = "js-package-api"
+impact = "additive"
+surface = "@polisyos/runtime-api-client"
+owner = "team-polisyos"
+version_owner = "team-frontend"
+deprecation_window = "2 minor releases"
+release_note = "Regenerated clients handle non-identifier and reserved own parameter keys and read declared binary artifact downloads as ArrayBuffer."
+generated_client_compatibility = "requires_regeneration"
+migration_docs = ["packages/runtime-api-client/README.md"]

@@ -74,6 +74,9 @@ from polisyos.runtime.http.services.artifact_inspector import (
     SCHEMA_INSPECTION_POLICY_ID,
     ArtifactSurfaceAdmissionError,
 )
+from polisyos.runtime.http.services.bureaucratic_rendering import (
+    BureaucraticExportFormatUnavailableError,
+)
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
 from polisyos.runtime.quality.authority import authority_surface_decision
 from polisyos.runtime.quality.technical_inspection_evidence import (
@@ -1221,13 +1224,26 @@ if router is not None:
         responses={
             **_ARTIFACT_PROFILE_RESOLUTION_RESPONSES,
             200: {"headers": EXPORT_REPLAY_RESPONSE_HEADERS},
+            406: {
+                "description": (
+                    "PDF and DOCX exports are unavailable. Select HTML for viewing or printing."
+                ),
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/RuntimeApiProblem"}
+                    },
+                },
+            },
         },
     )
     def export_bureaucratic_artifact(
         packet_id: str,
         request: Request,
         response: Response,
-        format: BureaucraticExportFormat = Query(default="html"),
+        format: BureaucraticExportFormat = Query(
+            default="html",
+            description="HTML provides a draft. PDF and DOCX return an availability problem.",
+        ),
         genre: BureaucraticGenre = Query(default="postanova_kmu"),
         jurisdiction: str = Query(default="ua", min_length=1),
         template_version: str | None = Query(default=None),
@@ -1298,6 +1314,11 @@ if router is not None:
                 meta=build_meta(request),
                 manifest=selected_manifest,
             )
+        except BureaucraticExportFormatUnavailableError as exc:
+            raise not_acceptable(
+                str(exc),
+                code="bureaucratic_export_format_unavailable",
+            ) from exc
         except FileNotFoundError as exc:
             raise not_found(str(exc), code="artifact_not_found") from exc
         except CanonicalProfileRefusalError as exc:

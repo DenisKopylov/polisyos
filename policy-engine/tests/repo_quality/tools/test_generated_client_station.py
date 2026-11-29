@@ -41,6 +41,7 @@ def test_real_client_generator_binds_copied_input_and_locked_tools_from_two_dire
         "apps/runtime-dashboard/package.json",
         "packages/runtime-api-client/package.json",
         "packages/runtime-api-client/scripts/generate-runtime-api-client.sh",
+        "packages/runtime-api-client/scripts/generate-openapi-types.mjs",
         "packages/runtime-api-client/scripts/normalize-recursive-openapi-types.mjs",
         "packages/runtime-api-client/scripts/canonicalize-runtime-client.mjs",
         "apps/runtime-dashboard/scripts/generate-api-client.sh",

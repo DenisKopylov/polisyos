@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from hashlib import sha256
 from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -56,11 +55,9 @@ _TEMPLATE_CATALOG: dict[BureaucraticGenre, tuple[str, str, str]] = {
     "analitichna_zapyska": ("ua.analitichna_zapyska.v1", "1.0.0", "Аналітична записка"),
 }
 
-_EXPORT_CONTENT_TYPES: dict[BureaucraticExportFormat, str] = {
-    "html": "text/html; charset=utf-8",
-    "pdf": "application/pdf",
-    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-}
+
+class BureaucraticExportFormatUnavailableError(ValueError):
+    """Report a requested document format without an available file renderer."""
 
 
 class BureaucraticRenderingService:
@@ -150,25 +147,21 @@ class BureaucraticRenderingService:
         meta: ApiMeta,
         manifest: ArtifactManifest | None = None,
     ) -> BureaucraticExportResponse:
-        """Build a deterministic export packet from the same selected-view AST."""
+        """Export the selected-view AST as an HTML draft."""
+        if export_format != "html":
+            raise BureaucraticExportFormatUnavailableError(
+                f"{export_format.upper()} file export is unavailable. "
+                "Export HTML to view or print the draft."
+            )
         document = self.render_document(packet_id, request, manifest=manifest)
-        html = render_document_html(document)
-        content_type = _EXPORT_CONTENT_TYPES[export_format]
-        filename = _export_filename(document, export_format)
-        if export_format == "html":
-            content = html
-        elif export_format == "pdf":
-            content = _pdf_print_packet(document, html)
-        else:
-            content = _docx_source_packet(document, html)
         return BureaucraticExportResponse(
             meta=meta,
             document_id=document.id,
             packet_id=str(packet_id),
-            format=export_format,
-            content_type=content_type,
-            filename=filename,
-            content=content,
+            format="html",
+            content_type="text/html; charset=utf-8",
+            filename=f"{document.genre}-{document.packet_hash[:12]}.html",
+            content=render_document_html(document),
             metadata={
                 "watermark": document.watermark,
                 "template_id": document.template.id,
@@ -649,37 +642,6 @@ def _block_to_html(block: BureaucraticBlock) -> str:
         f'data-raw-source-refs="{escape(raw_refs)}">'
         f"{title}{text}{quantity}{items}{children}</section>"
     )
-
-
-def _pdf_print_packet(document: BureaucraticDocument, html: str) -> str:
-    digest = sha256(html.encode("utf-8")).hexdigest()
-    return (
-        "%PDF-1.4\n"
-        f"% PolicyOS deterministic print-source packet for {document.id}\n"
-        f"% Watermark: {document.watermark}\n"
-        f"% Canon-read status: {document.metadata.get('canon_read_status', 'not_evaluated')}\n"
-        f"% HTML-SHA256: {digest}\n"
-        "% Generate final PDF through the browser print pipeline "
-        "to preserve accessible HTML parity.\n"
-    )
-
-
-def _docx_source_packet(document: BureaucraticDocument, html: str) -> str:
-    digest = sha256(html.encode("utf-8")).hexdigest()
-    return (
-        f"PolicyOS DOCX source packet\nDocument: {document.id}\n"
-        f"Watermark: {document.watermark}\n"
-        f"Canon-read status: {document.metadata.get('canon_read_status', 'not_evaluated')}\n"
-        f"HTML-SHA256: {digest}\n"
-        "The frontend DOCX exporter consumes the same BureaucraticDocumentAST.\n"
-    )
-
-
-def _export_filename(
-    document: BureaucraticDocument,
-    export_format: BureaucraticExportFormat,
-) -> str:
-    return f"{document.genre}-{document.packet_hash[:12]}.{export_format}"
 
 
 def _artifact_provenance(

@@ -181,3 +181,27 @@ def test_authority_values_endpoint_serves_the_complete_inventory(runtime_api_env
     # The discriminator C05 depends on is present on every member.
     assert all(value["state"] == "refused" for value in payload["values"])
     assert all(value["reason"] for value in payload["values"])
+
+    e_value = next(
+        value
+        for value in payload["values"]
+        if value["value_id"] == AuthorityValueId.SCIENTIFIC_SENSITIVITY_E_VALUE.value
+    )
+    assert e_value["refusal_code"] == ValueRefusalCode.NO_RUNTIME_ESTIMATOR.value
+    assert e_value["reason"] == (
+        "This projection has no selected E-value estimate for the run. "
+        "Causal sensitivity analysis can compute E-values for compatible effect scales."
+    )
+    assert "point" not in e_value
+
+    stress_ranking = next(
+        value
+        for value in payload["values"]
+        if value["value_id"] == AuthorityValueId.SCIENTIFIC_STRESS_RANKING.value
+    )
+    assert stress_ranking["refusal_code"] == ValueRefusalCode.NO_RUNTIME_PRODUCER.value
+    assert stress_ranking["reason"] == (
+        "This projection has no selected stress ranking for the run. "
+        "Scientist stress tests can produce reports for configured scenarios."
+    )
+    assert "point" not in stress_ranking

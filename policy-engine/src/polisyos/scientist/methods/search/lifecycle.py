@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -70,6 +70,7 @@ from polisyos.scientist.methods.search.stopping import _finite_cost_amount
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
+    from contextlib import AbstractContextManager
     from typing import Literal
 
     from polisyos.core.observability import MetricsRegistry
@@ -278,22 +279,28 @@ class _SearchLifecycleOwner:
 
     def _replace_run_state(self, search_id: str) -> None:
         """Install a fresh run after admission and invalidate its predecessor's routes."""
-        self._run_state = SearchRunState(search_id=search_id, status=SearchStatus.RUNNING)
+        self._run_state = SearchRunState(
+            search_id=search_id, status=SearchStatus.RUNNING, started_at=datetime.now(UTC)
+        )
         self._run_generation += 1
         self._service_ask_iteration = 0
         self._service_proposals.clear()
 
-    def _prepare_service_run(self) -> tuple[int, int]:
+    def _prepare_service_run(self, context: dict[str, Any]) -> tuple[int, int]:
         """Open the initial service run or continue its admitted generation."""
         if self._run_state.status in {SearchStatus.FAILED, SearchStatus.CANCELLED}:
             raise RuntimeError("interrupted search requires a fresh run")
         if self._run_state.status in {None, SearchStatus.NOT_STARTED}:
-            self._replace_run_state(str(uuid4())[:8])
-            self._config.stopping.reset()
-            self._reset_diversity_tracker(operation="prepare_service_run")
-        elif self._run_state.status is not SearchStatus.RUNNING:
-            self._run_state.status = SearchStatus.RUNNING
+            self._begin_native_run(context)
         return self._run_generation, self._service_ask_iteration
+
+    def _pending_service_proposals(self) -> tuple[CandidateProposal, ...]:
+        """Return detached outstanding proposals in the current run generation."""
+        return tuple(
+            deepcopy(entry.proposal)
+            for entry in self._service_proposals.values()
+            if entry.status in {"pending", "applying"} and entry.proposal is not None
+        )
 
     def _supports_explicit_search_request(self) -> bool:
         """Require the selected source to declare the contextual ask profile."""
@@ -513,7 +520,8 @@ class _SearchLifecycleOwner:
             stage_a_evaluated=self._config.enable_stage_a,
             stage_b_evaluated=stage_a_passed,
         )
-        self._run_state.status = SearchStatus.RUNNING
+        if self._run_state.stopping_reason == "search_evaluation_capacity_reserved":
+            self._run_state.stopping_reason = None
         if policy_resolution.status == "invalid":
             self._run_state.policy_evaluation_errors += 1
         if new_best is not None:
@@ -536,6 +544,20 @@ class _SearchLifecycleOwner:
             "frontier_delta": deepcopy(snapshot.pareto_front),
             "pareto_projection": snapshot.pareto_projection,
         }
+
+    def _service_run_snapshot(self) -> SearchResult:
+        """Read the shared run and its outstanding split work without publishing it."""
+        if self._config.producer_settlement_store is not None:
+            self._reconcile_report_budget(self._run_state.budget_snapshot)
+        result = self._make_run_result(
+            start_time=self._run_state.started_at or datetime.now(UTC),
+            stopping_reason=self._run_state.stopping_reason,
+            persist_transfer=False,
+        )
+        result.telemetry["pending_evaluations"] = sum(
+            entry.status in {"pending", "applying"} for entry in self._service_proposals.values()
+        )
+        return result
 
     def _begin_native_run(self, initial_context: dict[str, Any]) -> None:
         """Initialize one native service run and seed its warm history."""
@@ -705,6 +727,7 @@ class _SearchLifecycleOwner:
             stopping_reason = (
                 f"Hard iteration limit ({self._config.max_iterations_hard_limit}) reached"
             )
+        self._run_state.stopping_reason = stopping_reason
         return self._make_run_result(start_time=start_time, stopping_reason=stopping_reason)
 
     def _record_native_interruption(
@@ -722,11 +745,12 @@ class _SearchLifecycleOwner:
         )
         self._status = status
         phase = self._run_state.interrupted_phase or "run"
+        self._run_state.stopping_reason = f"{phase}_{status.value}"
         try:
-            budget_refresh_error = self._reconcile_interrupted_budget(context)
+            budget_refresh_error = self._reconcile_report_budget(context)
             partial = self._make_run_result(
                 start_time=start_time,
-                stopping_reason=f"{phase}_{status.value}",
+                stopping_reason=self._run_state.stopping_reason,
                 interrupted=True,
             )
             if budget_refresh_error is not None:
@@ -738,7 +762,7 @@ class _SearchLifecycleOwner:
                 f"Search interruption snapshot unavailable: {type(finalization_error).__name__}",
             )
 
-    def _reconcile_interrupted_budget(self, context: dict[str, Any]) -> str | None:
+    def _reconcile_report_budget(self, context: dict[str, Any]) -> str | None:
         """Recover a current owner reading even if the local budget view is unavailable."""
         try:
             self._refresh_budget_snapshot(context)
@@ -760,6 +784,7 @@ class _SearchLifecycleOwner:
         start_time: datetime,
         stopping_reason: str | None,
         interrupted: bool = False,
+        persist_transfer: bool = True,
     ) -> SearchResult:
         """Project the selected run without a second mutable or budget ledger."""
         total_duration = (datetime.now(UTC) - start_time).total_seconds()
@@ -771,6 +796,7 @@ class _SearchLifecycleOwner:
             "evaluation_count": snapshot.evaluation_count,
             "scientific_evaluations": snapshot.scientific_evaluations,
             "sentinel_evaluations": snapshot.sentinel_evaluations,
+            "sentinel_stage_b_evaluations": snapshot.sentinel_stage_b_evaluations,
             "work_attempts": snapshot.work_attempt_payload(),
             "policy_evaluation_errors": snapshot.policy_evaluation_errors,
             "budget_required": snapshot.budget_required,
@@ -792,7 +818,7 @@ class _SearchLifecycleOwner:
             self._config.transfer_manager is not None and self._config.transfer_fingerprint is None
         ):
             telemetry["transfer_history"] = {"status": "fingerprint_missing"}
-        elif self._config.transfer_fingerprint is not None:
+        elif persist_transfer and self._config.transfer_fingerprint is not None:
             try:
                 telemetry["transfer_history"] = self._persist_transfer_history(snapshot)
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
@@ -865,20 +891,18 @@ class _SearchLifecycleOwner:
         """Execute the native ask/tell driver through the compatibility entrypoint."""
         from polisyos.scientist.methods.search.service import _NativeSearchServiceDriver
 
-        driver = _NativeSearchServiceDriver(self)
+        return _NativeSearchServiceDriver(self).run_search(
+            initial_context=initial_context, initial_candidate=initial_candidate
+        )
+
+    def _producer_scope(self) -> AbstractContextManager[None]:
+        """Bind either service entry point to the configured producer owner."""
         if self._config.producer_settlement_store is None:
-            return driver.run_search(
-                initial_context=initial_context,
-                initial_candidate=initial_candidate,
-            )
+            return nullcontext()
         assert self._config.producer_run_binding is not None
-        with self._config.producer_settlement_store.producer_run_binding_scope(
+        return self._config.producer_settlement_store.producer_run_binding_scope(
             self._config.producer_run_binding
-        ):
-            return driver.run_search(
-                initial_context=initial_context,
-                initial_candidate=initial_candidate,
-            )
+        )
 
     def _stopping_state(self) -> dict[str, Any]:
         """Build stopping input from run counters and declared budget owners."""
@@ -1017,6 +1041,8 @@ class _SearchLifecycleOwner:
         iteration: int,
         initial_candidate: dict[str, Any] | None,
         context: dict[str, Any],
+        max_candidates: int | None = None,
+        pending: tuple[CandidateProposal, ...] = (),
     ) -> _GeneratedCandidates:
         if iteration == 0 and initial_candidate is not None:
             return [initial_candidate], None
@@ -1058,14 +1084,28 @@ class _SearchLifecycleOwner:
                     batch_size = min(batch_size * 2, 16)
                 elif avg_duration > 30.0:
                     batch_size = max(1, batch_size // 2)
+        if max_candidates is not None:
+            batch_size = min(batch_size, max_candidates)
+        source_kwargs: dict[str, Any] = {}
+        if pending:
+            from polisyos.scientist.methods.search.strategies.adapter import StrategyAdapter
+
+            if type(self._generator) is StrategyAdapter:
+                source_kwargs["pending"] = pending
         generate_proposal = getattr(self._generator, "generate_proposal", None)
         generate_batch_proposals = getattr(self._generator, "generate_batch_proposals", None)
         if batch_size > 1 and callable(generate_batch_proposals):
             return self._call_candidate_source(
-                generate_batch_proposals, effective_context, batch_size=batch_size, typed=True
+                generate_batch_proposals,
+                effective_context,
+                batch_size=batch_size,
+                typed=True,
+                source_kwargs=source_kwargs,
             )
         if callable(generate_proposal):
-            return self._call_candidate_source(generate_proposal, effective_context, typed=True)
+            return self._call_candidate_source(
+                generate_proposal, effective_context, typed=True, source_kwargs=source_kwargs
+            )
         generate_batch = getattr(self._generator, "generate_batch", None)
         if batch_size > 1 and callable(generate_batch):
             return self._call_candidate_source(
@@ -1080,10 +1120,16 @@ class _SearchLifecycleOwner:
         *,
         batch_size: int | None = None,
         typed: bool = False,
+        source_kwargs: dict[str, Any] | None = None,
     ) -> _GeneratedCandidates:
         args = (self._history, self._best_candidate, context)
+        kwargs = source_kwargs or {}
         try:
-            candidates = [source(*args)] if batch_size is None else source(*args, batch_size)
+            candidates = (
+                [source(*args, **kwargs)]
+                if batch_size is None
+                else source(*args, batch_size, **kwargs)
+            )
         except GenerationNotice as notice:
             if len(notice.candidates) > (batch_size or 1):
                 raise ValueError("generation_notice_exceeds_requested_candidates") from notice
@@ -1178,18 +1224,9 @@ class _SearchLifecycleOwner:
         iter_duration = 0.0
 
         if stage_a_passed:
-            self._stage_b_count += 1
             arbiter = self._config.resource_arbiter
-            if arbiter is not None:
-                with arbiter.acquire("jax"):
-                    stage_b_result = invoke_candidate_evaluator(
-                        self._stage_b,
-                        deepcopy(candidate),
-                        context,
-                        candidate_proposal,
-                        prior_ticket_id=stage_a_ticket,
-                    )
-            else:
+            with arbiter.acquire("jax") if arbiter is not None else nullcontext():
+                self._run_state.record_stage_b(sentinel=is_sentinel)
                 stage_b_result = invoke_candidate_evaluator(
                     self._stage_b,
                     deepcopy(candidate),

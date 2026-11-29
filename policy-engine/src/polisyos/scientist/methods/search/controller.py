@@ -1431,6 +1431,14 @@ class SearchConfig:
     max_empty_generation_attempts: int = 3
     producer_settlement_store: BudgetMiddleware | None = None
     producer_run_binding: BudgetLedgerProducerRunBinding | None = None
+    max_evaluation_attempts: int | None = None
+
+    @property
+    def evaluation_attempt_limit(self) -> int:
+        """Return the work cap including sentinels and Stage A rejection."""
+        if self.max_evaluation_attempts is not None:
+            return self.max_evaluation_attempts
+        return 2 * self.max_iterations_hard_limit
 
     def __post_init__(self) -> None:
         """Validate controller bounds and freeze owner and Pareto contracts."""
@@ -1452,8 +1460,12 @@ class SearchConfig:
                 raise TypeError("transfer_history_fingerprint_required")
             if not self.transfer_manager._has_complete_binding_basis(self.transfer_fingerprint):
                 raise ValueError("transfer_history_fingerprint_incomplete")
-        if self.max_iterations_hard_limit < 1:
-            raise ValueError("max_iterations_hard_limit must be >= 1")
+        if type(self.max_iterations_hard_limit) is not int or self.max_iterations_hard_limit < 1:
+            raise ValueError("max_iterations_hard_limit must be a positive integer")
+        if self.max_evaluation_attempts is not None and (
+            type(self.max_evaluation_attempts) is not int or self.max_evaluation_attempts < 1
+        ):
+            raise ValueError("max_evaluation_attempts must be a positive integer")
         if self.max_empty_generation_attempts < 1:
             raise ValueError("max_empty_generation_attempts must be >= 1")
         if (self.producer_settlement_store is None) != (self.producer_run_binding is None):

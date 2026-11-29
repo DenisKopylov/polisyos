@@ -3057,3 +3057,147 @@ class TestGenerationContext:
         assert len(generator.contexts) == 2
         assert "execution_plan_topology_mutation_payload" not in generator.contexts[0]
         assert generator.contexts[1]["execution_plan_topology_mutation_count"] >= 1
+
+
+@pytest.mark.parametrize("exhaust_first", [False, True], ids=["late-valid-tell", "pre-ask"])
+def test_split_search_checks_actual_durable_budget_without_discarding_valid_tell(
+    tmp_path, exhaust_first: bool
+) -> None:
+    import json
+    from decimal import Decimal
+    from hashlib import sha256
+
+    from polisyos.core.llm.traced_client import TracedLLMClient
+    from polisyos.scientist.methods.search.adapters import LegacySearchServiceAdapter
+    from polisyos.scientist.methods.search.frontier import materialize_candidate_proposal
+    from polisyos.scientist.methods.search.objective import BudgetDeficitObjective
+    from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+    from polisyos.scientist.orchestration.engine.budget_ledger import (
+        BudgetLedgerProducerRunBinding,
+        FileBudgetLedger,
+    )
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+    from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
+
+    binding = BudgetLedgerProducerRunBinding(
+        run_id="split-srv",
+        tenant_id="tenant",
+        cell_id="cell",
+        profile_id="profile",
+        control_job_id="control-job",
+    )
+    key = f"nl-run:{binding.run_id}"
+    path = tmp_path / "split-budget.json"
+    store = BudgetMiddleware(
+        BudgetState(limits={key: BudgetLimit(key=key, max_usd=Decimal("1"))}),
+        ledger=FileBudgetLedger(path),
+    )
+
+    class Response:
+        status = 200
+        headers: dict[str, str] = {}
+
+        async def text(self) -> str:
+            return json.dumps(
+                {
+                    "model": "fixture-model",
+                    "choices": [{"message": {"content": '{"x": 7}'}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_cost_usd": 0.25},
+                }
+            )
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            pass
+
+    class Transport:
+        closed = False
+        calls = 0
+
+        def post(self, *_args: object, **_kwargs: object) -> Response:
+            self.calls += 1
+            return Response()
+
+    transport = Transport()
+    gateway = GatewayLLMClient(
+        base_url="http://test.local", api_key="fixture", model="fixture-model", max_retries=0
+    )
+    gateway._session = transport
+    selected: list[dict[str, Any]] = []
+
+    def stage_b(candidate: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
+        selected.append(candidate)
+        return {
+            "simulation_results": {
+                "budget_deficit": candidate["x"],
+                "metric_units": {"budget_deficit": "EUR"},
+            },
+            "feedback": {"verdict": "APPROVE"},
+        }
+
+    controller = SearchController(
+        SearchConfig(
+            CostBudgetStopping(1),
+            CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+            producer_settlement_store=store,
+            producer_run_binding=binding,
+        ),
+        TracedLLMCandidateGenerator(
+            TracedLLMClient(
+                gateway,
+                model_name="fixture-model",
+                producer_settlement_store=store,
+                producer_budget_key=key,
+            ),
+            "Return a JSON candidate.",
+        ),
+        stage_a_evaluator=lambda *_: (0.0, True),
+        stage_b_evaluator=stage_b,
+    )
+    service = LegacySearchServiceAdapter(controller)
+    context = {"cumulative_cost_usd": 999.0}
+    if not exhaust_first:
+        (proposal,) = service.ask(None, None, context)
+        subject = materialize_candidate_proposal(proposal)
+        completed_stage = stage_b(subject, context)
+        assert service.snapshot().telemetry["pending_evaluations"] == 1
+
+    digest = sha256(b"external evaluator report").hexdigest()
+    with store.producer_run_binding_scope(binding):
+        store.begin_producer_event_safe(
+            "eval-event", digest, key=key, model="fixture-model", provider="evaluator"
+        )
+        store.settle_producer_event_safe(
+            "eval-event",
+            digest,
+            digest,
+            key=key,
+            model="fixture-model",
+            provider="evaluator",
+            amount=Decimal("1.00" if exhaust_first else "0.75"),
+            cost_origin="reported",
+        )
+    assert service.ask(None, None, context) == []
+    denied = service.snapshot()
+    assert "Durable producer budget exhausted" in (denied.stopping_reason or "")
+    assert denied.telemetry["pending_evaluations"] == int(not exhaust_first)
+
+    if not exhaust_first:
+        receipt = service.tell(
+            proposal.candidate_id,
+            EvaluationBundle(objective_value=7, is_promising=True, stage_b_result=completed_stage),
+        )
+        assert receipt.best_candidate == subject and receipt.best_objective == 7
+    result = LegacySearchServiceAdapter(controller).snapshot()
+    fresh_ledger = FileBudgetLedger(path).snapshot()
+    assert fresh_ledger.state.spent[key] == Decimal("1.00")
+    assert all(event.run_binding == binding for event in fresh_ledger.producer_settlements.values())
+    assert len(fresh_ledger.producer_settlements) == (1 if exhaust_first else 2)
+    assert result.telemetry["budget_spent"] == 1
+    assert result.telemetry["pending_evaluations"] == 0
+    assert len(result.history) == len(selected) == transport.calls == int(not exhaust_first)
+    for phase in ("generation", "evaluation"):
+        assert result.telemetry["work_attempts"][phase]["completed"] == int(not exhaust_first)
+    assert result.stopping_reason == denied.stopping_reason

@@ -356,6 +356,63 @@ def test_ask_tell_stage_a_rejection_does_not_count_stage_b() -> None:
     assert adapter.controller._run_state.stage_b_evaluations == 0
 
 
+def test_split_search_counts_actual_empty_attempts_and_enforces_retry_spacing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.scientist.methods.search import service
+
+    class EmptySource(_Generator):
+        def generate_batch(self, *_args: object) -> list[dict[str, Any]]:
+            self.calls += 1
+            return []
+
+    source = EmptySource()
+    adapter, _ = _build_adapter()
+    adapter.controller._generator = source
+    adapter.controller._config.batch_size = 2
+    clock = 0.0
+    monkeypatch.setattr(service, "monotonic", lambda: clock)
+    monkeypatch.setattr(service, "sleep", lambda _: pytest.fail("split ask cannot wait"))
+
+    for attempt in range(1, 4):
+        assert adapter.ask(None, None, {}) == []
+        reading = adapter.snapshot()
+        assert reading.telemetry["work_attempts"]["generation"]["completed"] == attempt
+        assert reading.telemetry["pending_evaluations"] == 0
+        assert adapter.ask(None, None, {}) == [] and source.calls == attempt
+        clock += 0.025
+
+    result = adapter.snapshot()
+    assert result.stopping_reason == "generation_empty_attempt_limit"
+    assert result.telemetry["generation_transition"]["kind"] == "attempt_limit"
+    assert result.telemetry["generation_transition"]["source_reason"] is None
+    assert (
+        result.telemetry["generation_transition"]["terminal_reason"]
+        == "generation_empty_attempt_limit"
+    )
+    assert result.telemetry["work_attempts"]["evaluation"]["started"] == 0
+    assert result.history == []
+
+
+def test_split_search_reserves_only_remaining_evaluation_capacity() -> None:
+    adapter, source = _build_adapter()
+    adapter.controller._config.max_evaluation_attempts = 1
+    (candidate,) = adapter.ask(None, None, {})
+    assert adapter.ask(None, None, {}) == []
+    blocked = adapter.snapshot()
+    assert blocked.telemetry["pending_evaluations"] == 1
+    assert blocked.stopping_reason == "search_evaluation_capacity_reserved"
+    assert blocked.telemetry["work_attempts"]["evaluation"]["started"] == 0
+
+    result = adapter.tell(candidate.candidate_id, _budget_deficit_evaluation(1))
+    assert result.history_length == 1 and result.best_candidate == candidate.payload
+    assert adapter.ask(None, None, {}) == [] and source.calls == 1
+    completed = adapter.snapshot()
+    assert completed.telemetry["pending_evaluations"] == 0
+    assert completed.stopping_reason == "search_evaluation_attempt_limit_reached"
+    assert completed.telemetry["work_attempts"]["evaluation"]["completed"] == 1
+
+
 def test_ask_tell_disabled_stage_a_keeps_stage_b_counting() -> None:
     adapter, _ = _build_adapter(enable_stage_a=False)
     proposal = adapter.ask(goal=None, search_space=None, context={})[0]
@@ -467,7 +524,11 @@ def test_same_adapter_cannot_reissue_ambiguous_bare_candidate_id() -> None:
         initial_context={}, initial_candidate={"candidate_id": "replacement", "x": 3.0}
     )
     generator.calls = 0
+    assert adapter.ask(goal=None, search_space=None, context={}) == []
+    assert generator.calls == 0
+    assert adapter.snapshot().stopping_reason == "Maximum iterations (1) reached"
 
+    adapter.controller._config.stopping = MaxIterations(2)
     with pytest.raises(ValueError, match="candidate ID was issued in an earlier search generation"):
         adapter.ask(goal=None, search_space=None, context={})
     with pytest.raises(ValueError, match="stale search generation"):
@@ -600,6 +661,9 @@ def test_same_adapter_rolls_over_generated_ids_without_changing_subject(
     result = adapter.run_search(
         initial_context={}, initial_candidate={"candidate_id": "replacement", "x": 3.0}
     )
+    assert adapter.ask(goal=None, search_space=None, context={}) == []
+    assert adapter.snapshot().stopping_reason == "Maximum iterations (1) reached"
+    adapter.controller._config.stopping = MaxIterations(2)
     new = adapter.ask(goal=None, search_space=None, context={})[0]
     assert new.candidate_id not in {old.candidate_id, occupied_id}
     assert new.payload == old.payload == {"x": 1.0}

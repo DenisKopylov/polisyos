@@ -33,6 +33,7 @@ from polisyos.scientist.methods.search.frontier import (
     candidate_payloads_equal,
     materialize_candidate_proposal,
 )
+from polisyos.scientist.methods.search.sentinels import extract_sentinel_metadata
 
 logger = common_logger.get_logger(__name__)
 
@@ -66,7 +67,7 @@ class _NativeSearchServiceDriver:
         context: dict[str, Any],
     ) -> list[CandidateProposal]:
         """Generate proposals for the current owner generation."""
-        with self.owner._run_operation():
+        with self.owner._run_operation(), self.owner._producer_scope():
             context, request = self._prepare_search_request(goal, search_space, context)
             return self._ask(context, request=request)
 
@@ -99,15 +100,81 @@ class _NativeSearchServiceDriver:
     def _ask(
         self, context: dict[str, Any], *, request: SearchAskRequest | None
     ) -> list[CandidateProposal]:
-        generation, iteration = self.owner._prepare_service_run()
-        payloads, notice = self.owner._generate_candidates(
-            iteration=iteration,
-            initial_candidate=None,
-            context=context,
-        )
-        if notice is not None:
-            raise notice
+        generation, iteration = self.owner._prepare_service_run(context)
+        state = self.owner._run_state
+        reason = self._stopping_reason(context) or self._hard_iteration_reason()
+        if reason is not None:
+            self._stop(reason)
+            return []
+        if state.generation_terminal_reason is not None:
+            reason = state.generation_terminal_reason
+            self._stop(reason)
+            transition = state.generation_transition
+            if (
+                transition in _TERMINAL_NOTICE_REASONS
+                and reason == _TERMINAL_NOTICE_REASONS[transition]
+                and state.generation_source_reason is not None
+            ):
+                raise GenerationNotice(
+                    transition,
+                    state.generation_source_reason,
+                    reuse=state.generation_reuse,
+                )
+            return []
+        now = monotonic()
+        deadline = state.empty_generation_retry_deadline
+        if deadline is not None and now >= deadline:
+            self._stop(self._reached_empty_limit("generation_retry_deadline"))
+            return []
+        retry_at = state.empty_generation_retry_at
+        if retry_at is not None and now < retry_at:
+            return []
 
+        pending = self.owner._pending_service_proposals()
+        pending_ordinary = sum(extract_sentinel_metadata(item.payload) is None for item in pending)
+        available = min(
+            self.owner._config.max_iterations_hard_limit
+            - state.evaluation_iterations
+            - pending_ordinary,
+            self.owner._config.evaluation_attempt_limit - state.evaluation_attempts - len(pending),
+        )
+        if available <= 0:
+            state.stopping_reason = "search_evaluation_capacity_reserved"
+            return []
+        self.owner._status = SearchStatus.RUNNING
+        state.stopping_reason = None
+        try:
+            payloads, _, reason, notice = self._prepare_batch(
+                initial_context=context,
+                initial_candidate=None,
+                iteration=iteration,
+                max_candidates=available,
+                pending=pending,
+                wait_for_retry=False,
+            )
+        except BaseException as error:
+            self.owner._record_native_interruption(
+                error, start_time=state.started_at or datetime.now(UTC), context=context
+            )
+            raise
+        if reason is not None:
+            self._stop(reason)
+        if reason is not None and payloads:
+            return []
+        if notice is not None and not payloads:
+            raise notice
+        proposals = self._publish_ask(generation, iteration, payloads[:available], request)
+        if state.generation_terminal_reason is not None:
+            self._stop(state.generation_terminal_reason)
+        return proposals
+
+    def _publish_ask(
+        self,
+        generation: int,
+        iteration: int,
+        payloads: list[dict[str, Any] | CandidateProposal],
+        request: SearchAskRequest | None,
+    ) -> list[CandidateProposal]:
         proposals: list[CandidateProposal] = []
         pending: dict[str, CandidateProposal] = {}
         for index, payload in enumerate(payloads):
@@ -183,6 +250,11 @@ class _NativeSearchServiceDriver:
                 )
             return TellResult(**self.owner._service_tell_snapshot())
 
+    def snapshot(self) -> SearchResult:
+        """Read detached results, work counts and outstanding service evaluation count."""
+        with self.owner._run_operation():
+            return self.owner._service_run_snapshot()
+
     @staticmethod
     def _stage_b_result(evaluation: EvaluationBundle) -> dict[str, Any]:
         """Build a service-shaped result without changing typed payloads."""
@@ -224,7 +296,7 @@ class _NativeSearchServiceDriver:
         initial_candidate: dict[str, Any] | None = None,
     ) -> SearchResult:
         """Run the existing generation/evaluation lifecycle through this driver."""
-        with self.owner._run_operation(full_run=True):
+        with self.owner._run_operation(full_run=True), self.owner._producer_scope():
             previous_generation = self.owner._run_generation
             start_time = datetime.now(UTC)
             try:
@@ -266,7 +338,7 @@ class _NativeSearchServiceDriver:
                 self._stop(stopping_reason)
                 break
 
-            batch, generated, stopping_reason = self._prepare_batch(
+            batch, generated, stopping_reason, _ = self._prepare_batch(
                 initial_context=initial_context,
                 initial_candidate=candidate_to_seed,
             )
@@ -278,8 +350,6 @@ class _NativeSearchServiceDriver:
             if not batch:
                 continue
 
-            self.owner._run_state.empty_generation_attempts = 0
-            self.owner._run_state.empty_generation_retry_deadline = None
             stopping_reason = self._evaluate_batch(
                 batch=batch,
                 generated=generated,
@@ -287,9 +357,8 @@ class _NativeSearchServiceDriver:
             )
             if stopping_reason is not None:
                 break
-            transition = self.owner._run_state.generation_transition
-            if transition in _TERMINAL_NOTICE_REASONS:
-                stopping_reason = _TERMINAL_NOTICE_REASONS[transition]
+            stopping_reason = self.owner._run_state.generation_terminal_reason
+            if stopping_reason is not None:
                 self._stop(stopping_reason)
                 break
 
@@ -304,46 +373,68 @@ class _NativeSearchServiceDriver:
             [self.owner._to_history_dict(item) for item in self.owner._history],
             self.owner._stopping_state(),
         )
-        return (
-            (stop_check.reason or "search_stopping_criterion_reached")
-            if stop_check.should_stop
-            else None
-        )
+        if stop_check.should_stop:
+            return stop_check.reason or "search_stopping_criterion_reached"
+        if self.owner._run_state.evaluation_attempts >= self.owner._config.evaluation_attempt_limit:
+            return "search_evaluation_attempt_limit_reached"
+        return None
+
+    def _hard_iteration_reason(self) -> str | None:
+        limit = self.owner._config.max_iterations_hard_limit
+        if self.owner._run_state.evaluation_iterations >= limit:
+            return f"Hard iteration limit ({limit}) reached"
+        return None
 
     def _prepare_batch(
         self,
         *,
         initial_context: dict[str, Any],
         initial_candidate: dict[str, Any] | None,
-    ) -> tuple[list[dict[str, Any] | CandidateProposal], bool, str | None]:
+        iteration: int | None = None,
+        max_candidates: int | None = None,
+        pending: tuple[CandidateProposal, ...] = (),
+        wait_for_retry: bool = True,
+    ) -> tuple[list[dict[str, Any] | CandidateProposal], bool, str | None, GenerationNotice | None]:
         generated = initial_candidate is None
         attempt = self.owner._run_state.track_attempt("generation") if generated else nullcontext()
         with attempt:
             batch, notice = self.owner._generate_candidates(
-                iteration=self.owner._run_state.evaluation_iterations,
+                iteration=(
+                    self.owner._run_state.evaluation_iterations if iteration is None else iteration
+                ),
                 initial_candidate=initial_candidate,
                 context=initial_context,
+                max_candidates=max_candidates,
+                pending=pending,
             )
         if not generated:
-            return batch, False, None
+            return batch, False, None, None
 
+        state = self.owner._run_state
         if notice is not None or not batch:
-            state = self.owner._run_state
             state.generation_transition = (
                 notice.transition if notice is not None else GenerationTransition.TRANSIENT_EMPTY
             )
             state.generation_source_reason = notice.reason if notice is not None else None
             state.generation_reuse = notice.reuse if notice is not None else None
+            state.generation_terminal_reason = (
+                _TERMINAL_NOTICE_REASONS.get(notice.transition) if notice is not None else None
+            )
+        if batch:
+            state.empty_generation_attempts = 0
+            state.empty_generation_retry_deadline = None
+            state.empty_generation_retry_at = None
         stopping_reason = self._stopping_reason(initial_context)
         if stopping_reason is None and not batch:
-            stopping_reason = self._empty_generation_stop(notice)
-        return batch, True, stopping_reason
+            stopping_reason = self._empty_generation_stop(notice, wait_for_retry=wait_for_retry)
+        return batch, True, stopping_reason, notice
 
-    def _empty_generation_stop(self, notice: GenerationNotice | None) -> str | None:
-        if notice is not None and notice.transition in _TERMINAL_NOTICE_REASONS:
-            return _TERMINAL_NOTICE_REASONS[notice.transition]
-
+    def _empty_generation_stop(
+        self, notice: GenerationNotice | None, *, wait_for_retry: bool
+    ) -> str | None:
         state = self.owner._run_state
+        if state.generation_terminal_reason is not None:
+            return state.generation_terminal_reason
         state.empty_generation_attempts += 1
         if state.empty_generation_attempts >= self.owner._config.max_empty_generation_attempts:
             return self._reached_empty_limit("generation_empty_attempt_limit")
@@ -356,11 +447,16 @@ class _NativeSearchServiceDriver:
         assert delay is not None
         if now + delay >= state.empty_generation_retry_deadline:
             return self._reached_empty_limit("generation_retry_deadline")
-        sleep(delay)
+        if wait_for_retry:
+            sleep(delay)
+        else:
+            state.empty_generation_retry_at = now + delay
         return None
 
     def _reached_empty_limit(self, reason: str) -> str:
-        self.owner._run_state.generation_transition = GenerationTransition.ATTEMPT_LIMIT
+        state = self.owner._run_state
+        state.generation_transition = GenerationTransition.ATTEMPT_LIMIT
+        state.generation_terminal_reason = reason
         return reason
 
     def _evaluate_batch(
@@ -397,6 +493,7 @@ class _NativeSearchServiceDriver:
 
     def _stop(self, reason: str) -> None:
         self.owner._status = SearchStatus.STOPPED
+        self.owner._run_state.stopping_reason = reason
         logger.info("Stopping: %s", reason)
 
 

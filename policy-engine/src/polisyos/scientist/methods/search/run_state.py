@@ -19,6 +19,7 @@ from polisyos.scientist.methods.search.contracts import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from datetime import datetime
 
     from polisyos.scientist.methods.search.contracts import _GenerationReuse, _SearchWorkPhase
 
@@ -42,6 +43,8 @@ class SearchRunState:
 
     search_id: str = ""
     status: Enum | None = None
+    started_at: datetime | None = None
+    stopping_reason: str | None = None
     history: list[Any] = field(default_factory=list)
     best_candidate: dict[str, Any] | None = None
     best_objective: float = float("inf")
@@ -49,12 +52,14 @@ class SearchRunState:
     pareto_points: list[Any] = field(default_factory=list)
     stage_a_evaluations: int = 0
     stage_b_evaluations: int = 0
+    sentinel_stage_b_evaluations: int = 0
     sentinel_evaluations: int = 0
     _generation: _WorkAttempts = field(default_factory=_WorkAttempts)
     _evaluation: _WorkAttempts = field(default_factory=_WorkAttempts)
     interrupted_phase: _SearchWorkPhase | None = None
     empty_generation_attempts: int = 0
     empty_generation_retry_deadline: float | None = None
+    empty_generation_retry_at: float | None = None
     evaluation_iterations: int = 0
     training_evaluations: int = 0
     budget_spent: float | None = None
@@ -63,6 +68,7 @@ class SearchRunState:
     budget_snapshot: dict[str, float] = field(default_factory=dict)
     policy_evaluation_errors: int = 0
     generation_transition: GenerationTransition | None = None
+    generation_terminal_reason: str | None = None
     generation_source_reason: str | None = None
     generation_reuse: _GenerationReuse | None = None
     pareto_projection: ParetoViewProjection | None = None
@@ -71,6 +77,11 @@ class SearchRunState:
     def generation_attempts(self) -> int:
         """Retain the existing completed generator-call counter."""
         return self._generation.completed
+
+    @property
+    def evaluation_attempts(self) -> int:
+        """Return every entered evaluation, independently of ordinary history."""
+        return self._evaluation.started
 
     @contextmanager
     def track_attempt(self, phase: _SearchWorkPhase) -> Iterator[None]:
@@ -117,7 +128,13 @@ class SearchRunState:
     @property
     def scientific_evaluations(self) -> int:
         """Return non-sentinel Stage B evaluations used by the search signal."""
-        return max(0, self.stage_b_evaluations - self.sentinel_evaluations)
+        return self.stage_b_evaluations - self.sentinel_stage_b_evaluations
+
+    def record_stage_b(self, *, sentinel: bool) -> None:
+        """Count real Stage B dispatches using the same denominator."""
+        self.stage_b_evaluations += 1
+        if sentinel:
+            self.sentinel_stage_b_evaluations += 1
 
     def generation_transition_payload(self) -> dict[str, Any] | None:
         """Return a detached, typed transition payload for a public result."""
@@ -136,9 +153,12 @@ class SearchRunState:
             "evaluation_count": self.evaluation_count,
             "scientific_evaluations": self.scientific_evaluations,
             "sentinel_evaluations": self.sentinel_evaluations,
+            "sentinel_stage_b_evaluations": self.sentinel_stage_b_evaluations,
         }
         if self.generation_reuse is not None:
             payload["reuse"] = self.generation_reuse
+        if self.generation_terminal_reason is not None:
+            payload["terminal_reason"] = self.generation_terminal_reason
         return payload
 
     def apply_evaluation_transition(self, transition: _EvaluationTransition) -> None:
@@ -173,7 +193,9 @@ class SearchRunState:
         if stage_a_evaluated:
             self.stage_a_evaluations += 1
         if stage_b_evaluated:
-            self.stage_b_evaluations += 1
+            self.record_stage_b(sentinel=transition.disposition is _EvaluationDisposition.SENTINEL)
+        self._evaluation.started += 1
+        self._evaluation.completed += 1
         self.apply_evaluation_transition(transition)
 
     def snapshot(self) -> SearchRunState:

@@ -594,9 +594,16 @@ class _NativeSearchRunStatePort(Protocol):
     evaluation_iterations: int
     empty_generation_attempts: int
     empty_generation_retry_deadline: float | None
+    empty_generation_retry_at: float | None
+    started_at: datetime | None
+    stopping_reason: str | None
     generation_transition: GenerationTransition | None
+    generation_terminal_reason: str | None
     generation_source_reason: str | None
     generation_reuse: _GenerationReuse | None
+
+    @property
+    def evaluation_attempts(self) -> int: ...
 
     def track_attempt(self, phase: _SearchWorkPhase) -> AbstractContextManager[None]: ...
 
@@ -626,6 +633,9 @@ class _NativeSearchConfigPort(Protocol):
     def max_iterations_hard_limit(self) -> int: ...
 
     @property
+    def evaluation_attempt_limit(self) -> int: ...
+
+    @property
     def max_empty_generation_attempts(self) -> int: ...
 
     @property
@@ -653,7 +663,11 @@ class _NativeSearchControllerPort(Protocol):
 
     def _run_operation(self, *, full_run: bool = False) -> AbstractContextManager[None]: ...
 
-    def _prepare_service_run(self) -> tuple[int, int]: ...
+    def _prepare_service_run(self, context: dict[str, Any]) -> tuple[int, int]: ...
+
+    def _pending_service_proposals(self) -> tuple[CandidateProposal, ...]: ...
+
+    def _producer_scope(self) -> AbstractContextManager[None]: ...
 
     def _publish_service_proposals(
         self, generation: int, proposals: dict[str, CandidateProposal]
@@ -669,6 +683,8 @@ class _NativeSearchControllerPort(Protocol):
         iteration: int,
         initial_candidate: dict[str, Any] | None,
         context: dict[str, Any],
+        max_candidates: int | None = None,
+        pending: tuple[CandidateProposal, ...] = (),
     ) -> _GeneratedCandidates: ...
 
     def _accept_tell(
@@ -683,6 +699,8 @@ class _NativeSearchControllerPort(Protocol):
     ) -> SearchIteration: ...
 
     def _service_tell_snapshot(self) -> dict[str, Any]: ...
+
+    def _service_run_snapshot(self) -> SearchResult: ...
 
     def _begin_native_run(self, initial_context: dict[str, Any]) -> None: ...
 

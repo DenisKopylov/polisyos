@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import replace
 from decimal import Decimal
 from io import BytesIO
@@ -19,7 +20,7 @@ import pytest
 
 from polisyos.core.artifacts import validate_core_model_json_artifact
 from polisyos.core.artifacts.canonical_profile import CoreJsonReadLimits
-from polisyos.core.artifacts.manifest import SchemaInfo, input_ref_from_artifact_ref
+from polisyos.core.artifacts.manifest import InputRef, SchemaInfo, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.foundry import (
@@ -43,7 +44,9 @@ from polisyos.foundry.execute._internal import graph as execute_graph
 from polisyos.foundry.execute._internal.graph import prepare_program_graph_method_calls
 from polisyos.foundry.execute.api import (
     ExecutionSourceAdmissionRefusal,
+    ExecutionSourceBoundedReadRefusal,
     admit_execution_source,
+    admit_execution_source_bounded,
 )
 from polisyos.foundry.execute.api import execute as execute_foundry
 from polisyos.foundry.execute.executor import load_state_snapshot
@@ -65,6 +68,9 @@ from tests._helpers.selected_method_output_input import (
     build_selected_method_output_plan,
     persist_and_compile_selected_method_output_plan,
     prepare_selected_method_output_input_case,
+)
+from tests.integration.runtime.http.test_registered_sql_live_grant import (
+    source_grant_env as source_grant_env,
 )
 
 _READ_LIMITS = CoreJsonReadLimits(
@@ -133,24 +139,38 @@ def _persist_missing_consumption_replay(case, executed) -> SimulationResultRef:
     partial_bundle = MethodExecutionBundle.model_validate(partial_payload)
     assert partial_bundle.schema_version == "1.3"
     assert partial_bundle.method_output_consumptions is None
-
     bundle_manifest = case.store.get_manifest(bundle_ref)
-    partial_bundle_ref = case.store.put_json(
-        partial_bundle,
+    return _persist_method_execution_replay(
+        case, executed, bundle_payload=partial_bundle, bundle_inputs=bundle_manifest.inputs
+    )
+
+
+def _persist_method_execution_replay(
+    case,
+    executed,
+    *,
+    bundle_payload: MethodExecutionBundle | dict[str, Any],
+    bundle_inputs: Sequence[InputRef],
+) -> SimulationResultRef:
+    """Select a changed method bundle without changing selected result body bytes."""
+    assert executed.simulation_result_ref is not None
+    assert executed.method_execution_bundle_ref is not None
+    selected_bundle = case.store.put_json(
+        bundle_payload,
         PutOptions(
             kind=MethodExecutionBundle.ARTIFACT_KIND,
             media_type=MethodExecutionBundle.ARTIFACT_MEDIA_TYPE,
             schema=SchemaInfo(
                 name=MethodExecutionBundle.ARTIFACT_SCHEMA_NAME,
-                version=partial_bundle.schema_version,
+                version="1.3",
             ),
-            inputs=bundle_manifest.inputs,
+            inputs=list(bundle_inputs),
         ),
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
     )
     selected_bundle_ref = MethodExecutionBundleRef.model_validate(
-        partial_bundle_ref.model_dump(mode="python")
+        selected_bundle.model_dump(mode="python")
     )
 
     simulation_ref = executed.simulation_result_ref
@@ -166,7 +186,7 @@ def _persist_missing_consumption_replay(case, executed) -> SimulationResultRef:
         )
         for item in simulation_manifest.inputs
     ]
-    partial_simulation_ref = case.store.put_json(
+    reprofiled_simulation_ref = case.store.put_json(
         simulation.to_artifact_payload(),
         PutOptions(
             kind=SimulationResult.ARTIFACT_KIND,
@@ -181,7 +201,7 @@ def _persist_missing_consumption_replay(case, executed) -> SimulationResultRef:
         return_selected_profile=True,
     )
     selected_simulation_ref = SimulationResultRef.model_validate(
-        partial_simulation_ref.model_dump(mode="python")
+        reprofiled_simulation_ref.model_dump(mode="python")
     )
     assert selected_simulation_ref.artifact_id == simulation_ref.artifact_id
     assert selected_simulation_ref.manifest_profile_sha256 != simulation_ref.manifest_profile_sha256
@@ -201,6 +221,30 @@ def _close_store(store: FileSystemCAS) -> None:
     close = getattr(store, "close", None)
     if callable(close):
         close()
+
+
+def _reverse_method_transfer_order(bundle: MethodExecutionBundle) -> dict[str, Any]:
+    """Reassign the exact two occurrences' positions and corresponding transfer IDs."""
+    producer = _method_occurrence(bundle, PRODUCER_NODE_ID)
+    consumer = _method_occurrence(bundle, CONSUMER_NODE_ID)
+    assert producer.plan_index < consumer.plan_index
+    new_positions = {
+        producer.occurrence_id: consumer.plan_index,
+        consumer.occurrence_id: producer.plan_index,
+    }
+    new_ids: dict[str, str] = {}
+    payload = bundle.model_dump(mode="python")
+    for row in payload["occurrences"]:
+        original_id = row["occurrence_id"]
+        if original_id in new_positions:
+            row["plan_index"] = new_positions[original_id]
+            new_id = f"{row['invocation_id']}:{row['plan_index']}:{row['node_id']}"
+            row["occurrence_id"] = new_id
+            new_ids[original_id] = new_id
+    (transfer,) = payload["method_output_consumptions"]
+    transfer["producer_occurrence_id"] = new_ids[producer.occurrence_id]
+    transfer["consumer_occurrence_id"] = new_ids[consumer.occurrence_id]
+    return payload
 
 
 def _unregister_fixture_methods(extra_class: type[Any] | None = None) -> None:
@@ -602,6 +646,17 @@ def test_selected_method_output_reaches_consumer_and_cold_reader(tmp_path, monke
             "producer_value": -12_000_000_000.0,
             "consumer_value": -36_000_000_000.0,
         }
+        from tests.integration.core_runtime.test_retained_registered_sql_semantic_bounded_execution import (
+            _bounded_reader,
+        )
+
+        read_only = FileSystemCAS.open_existing_read_only(case.store_root)
+        boundary, bounded, _ = _bounded_reader(read_only)
+        with pytest.raises(
+            ExecutionSourceAdmissionRefusal,
+            match=r"^execution_source_method_dataflow_bounded_replay_not_established$",
+        ):
+            admit_execution_source_bounded(boundary, executed.simulation_result_ref, reader=bounded)
 
         calls_before_partial = tuple(SELECTED_METHOD_OUTPUT_CALLS)
         partial_result_ref = _persist_missing_consumption_replay(case, executed)
@@ -729,3 +784,377 @@ def test_failed_consumer_retains_actual_method_output_attempt(tmp_path) -> None:
     finally:
         _unregister_fixture_methods(SelectedMethodOutputFailingConsumer)
         case.close()
+
+
+class _SQLStockProducer(SelectedMethodOutputProducer):
+    """Apply the declared multiplier to the selected treasury stock."""
+
+    signature = replace(
+        SelectedMethodOutputProducer.signature,
+        name="sql_stock_producer",
+        input_slots=frozenset(
+            {
+                replace(
+                    next(iter(SelectedMethodOutputProducer.signature.input_slots)),
+                    name="opening_stock",
+                    description="Candidate opening treasury stock in USD.",
+                )
+            }
+        ),
+        output_slots=frozenset(
+            {
+                replace(
+                    next(iter(SelectedMethodOutputProducer.signature.output_slots)),
+                    description="Projected treasury stock in USD after the synthetic multiplier.",
+                )
+            }
+        ),
+    )
+    metadata = replace(
+        SelectedMethodOutputProducer.metadata,
+        description="Apply a synthetic multiplier to the opening treasury stock.",
+        tags=frozenset({"accounting", "synthetic"}),
+        equations={"result": "opening_stock * 2"},
+        when_to_use="",
+        when_not_to_use="",
+    )
+
+    @staticmethod
+    def pure_step(state, params):
+        assert set(state) == {"opening_stock"}
+        stock = np.asarray(state["opening_stock"])
+        assert stock.shape == ()
+        value = float(stock.item())
+        SELECTED_METHOD_OUTPUT_CALLS.append(("producer", value))
+        return {"result": np.float64(value * 2)}
+
+
+class _SQLStockConsumer(SelectedMethodOutputConsumer):
+    """Consume only the earlier projected treasury stock."""
+
+    signature = replace(
+        SelectedMethodOutputConsumer.signature,
+        name="sql_stock_consumer",
+        input_slots=frozenset(
+            {
+                replace(
+                    next(iter(SelectedMethodOutputConsumer.signature.input_slots)),
+                    name="projected_stock",
+                    description="Selected projected treasury stock in USD.",
+                )
+            }
+        ),
+        output_slots=frozenset(
+            {
+                replace(
+                    next(iter(SelectedMethodOutputConsumer.signature.output_slots)),
+                    description="Synthetic projected stock summary in USD.",
+                )
+            }
+        ),
+    )
+    metadata = replace(
+        SelectedMethodOutputConsumer.metadata,
+        description="Scale the selected projected treasury stock in the second method.",
+        tags=frozenset({"accounting", "synthetic"}),
+        equations={"summary": "projected_stock * 3"},
+        when_to_use="",
+        when_not_to_use="",
+    )
+
+    @staticmethod
+    def pure_step(state, params):
+        assert set(state) == {"projected_stock"}
+        selected = np.asarray(state["projected_stock"])
+        assert selected.shape == () and selected.dtype == np.dtype(np.float64)
+        value = float(selected.item())
+        SELECTED_METHOD_OUTPUT_CALLS.append(("consumer", value))
+        return {"summary": np.float64(value * 3)}
+
+
+@pytest.mark.integration
+def test_sql_state_backed_method_output_is_admitted_with_shared_read_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_grant_env,  # noqa: F811 - pytest injects the imported fixture.
+) -> None:
+    """Reopen actual SQL bindings and a selected method transfer on one bounded reader."""
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.core.contracts.decision_validity import RegisteredSQLAdmissionBinding
+    from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+    from polisyos.core.contracts.foundry import FoundryInputBindingRule
+    from polisyos.core.contracts.method_input import RegistrySlotInputPortSource
+    from polisyos.core.contracts.model_input_requirements import (
+        load_program_graph_input_interface,
+    )
+    from polisyos.core.contracts.semantic_input_binding import (
+        ResolvedInputBindingManifest,
+        ResolvedMeasurementInput,
+        persist_resolved_input_binding_manifest,
+    )
+    from polisyos.core.security import tenant_scope
+    from polisyos.data_forge import read_api
+    from polisyos.foundry.data_plane.bindings import build_input_bindings
+    from tests._helpers.control_worker import stop_embedded_control_worker
+    from tests._helpers.program_graph_tax_subsidy_input import (
+        prepare_program_graph_tax_subsidy_input_case,
+    )
+    from tests.integration.core_runtime.test_registered_sql_semantic_bindings import (
+        _calendar_year_stock_declaration,
+        _selected_ref,
+    )
+    from tests.integration.core_runtime.test_retained_registered_sql_semantic_bounded_execution import (
+        _assert_bounded_owner_usage,
+        _bounded_reader,
+    )
+    from tests.integration.runtime.http.test_registered_sql_live_grant import CELL, TENANT, _post
+    from tests.unit.runtime.quality.test_model_input_requirements import (
+        _context,
+        _interface,
+        _preflight,
+    )
+
+    _, _, client, token, command, _ = source_grant_env
+    container = client.app.state.runtime_container
+    stop_embedded_control_worker(container.control_service)
+    headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": TENANT}
+    registration = client.post(
+        "/api/v1/control/registered-sql/registrations",
+        headers=headers,
+        json={"slot_id": "source-a", "event_id": "source-genesis-a"},
+    )
+    assert registration.status_code == 200, registration.text
+    accepted = _post(
+        client,
+        token,
+        {**command, "expected_predecessor": registration.json()["registration"]["event_ref"]},
+    )
+    assert accepted.status_code == 200, accepted.text
+    admission_ref = ArtifactRef.model_validate(accepted.json()["binding_ref"])
+    store = container.runtime_api_context.store
+    registry = MethodRegistry.get_instance()
+    registry.register(_SQLStockProducer, override=True)
+    registry.register(_SQLStockConsumer, override=True)
+    SELECTED_METHOD_OUTPUT_CALLS.clear()
+    try:
+        with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+            admission = validate_core_model_json_artifact(
+                RegisteredSQLAdmissionBinding, store, admission_ref
+            )
+            snapshot_ref = admission.materialization.snapshot_ref
+            base = prepare_program_graph_tax_subsidy_input_case(
+                tmp_path / "program",
+                opening_balance_usd=None,
+                subsidy_targets=(),
+                model_input_port_declaration_builder=_calendar_year_stock_declaration,
+                store=store,
+            )
+            producer = _SQLStockProducer.signature
+            consumer = _SQLStockConsumer.signature
+            plan = ExecutionPlan(
+                schema_version="1.2",
+                plan_id="sql-state-backed-output",
+                method_dag=[
+                    MethodDagNode(
+                        node_id=PRODUCER_NODE_ID,
+                        method_fqn=producer.fqn,
+                        method_version=producer.version,
+                        backend=producer.execution_backend.value,
+                        params={},
+                        reads_slots=["opening_stock"],
+                        writes_slots=["result"],
+                        state_writes=[],
+                        input_ports={
+                            "opening_stock": RegistrySlotInputPortSource(
+                                source_kind="registry_slot", slot_id="government.balance"
+                            )
+                        },
+                    ),
+                    MethodDagNode(
+                        node_id=CONSUMER_NODE_ID,
+                        method_fqn=consumer.fqn,
+                        method_version=consumer.version,
+                        backend=consumer.execution_backend.value,
+                        params={},
+                        reads_slots=["projected_stock"],
+                        writes_slots=["summary"],
+                        state_writes=[],
+                        input_ports={
+                            "projected_stock": MethodOutputInputPortSource(
+                                source_kind="method_output",
+                                producer_node_id=PRODUCER_NODE_ID,
+                                output_slot_id="result",
+                            )
+                        },
+                    ),
+                ],
+            )
+            compiled = persist_and_compile_selected_method_output_plan(base, plan)
+            assert compiled.ok and compiled.exec_plan_ref is not None, compiled.notes
+            (graph_ref,) = tuple(
+                row.ref for row in compiled.derived_refs if row.role == "program_graph"
+            )
+            previous = build_input_bindings(
+                store,
+                data_snapshot_ref=snapshot_ref,
+                registry_bundle_ref=base.registry_bundle_ref,
+                rules=[
+                    FoundryInputBindingRule(
+                        binding_id="predecessor-baseline",
+                        source_path="baseline",
+                        target_slot_id="agents.income",
+                    )
+                ],
+                registered_sql_admission_ref=admission_ref,
+                return_selected_profile=True,
+            )
+            case = replace(
+                base,
+                data_snapshot_ref=snapshot_ref,
+                input_bindings_ref=previous.input_bindings_ref,
+                bound_state_snapshot_ref=previous.bound_state_snapshot_ref,
+                program_graph_ref=graph_ref,
+                exec_plan_ref=compiled.exec_plan_ref,
+            )
+            interface_ref = _interface(case)
+            (port,) = load_program_graph_input_interface(store, interface_ref).ports
+            preflight = _preflight(case, interface_ref, _context(case), steps=(0,))
+            (obligation_ref,) = preflight.obligation_refs
+            assert preflight.supplied_initial_slots == ()
+
+            rule = FoundryInputBindingRule(
+                binding_id="stock", source_path="0.scenario", target_slot_id="government.balance"
+            )
+            occurrence_ref = read_api.catalog.materialize_registered_sql_measurement_occurrence(
+                store,
+                registered_sql_admission_ref=admission_ref,
+                source_path=rule.source_path,
+                source_definition_ref=port.semantic_definition_ref,
+                source_representation_ref=port.representation_ref,
+                source_scope=port.scope,
+                declared_release="fixture:sql-state-backed-method-output",
+                read_limits=replace(_READ_LIMITS, max_depth=32, max_elements=10_000),
+            )
+            correspondence = read_api.catalog.assess_selected_measurement_to_model_candidate(
+                store,
+                occurrence_ref=occurrence_ref,
+                source_definition_ref=port.semantic_definition_ref,
+                source_representation_ref=port.representation_ref,
+                model_interface_ref=_selected_ref(interface_ref),
+                port_id=port.port_id,
+            )
+            assert correspondence.status == "candidate"
+            assert correspondence.correspondence_basis_ref is not None
+            selected = persist_resolved_input_binding_manifest(
+                store,
+                ResolvedInputBindingManifest(
+                    data_snapshot_ref=_selected_ref(snapshot_ref),
+                    model_input_obligation_set_ref=_selected_ref(preflight.obligation_set_ref),
+                    measurements=(
+                        ResolvedMeasurementInput(
+                            binding_id=rule.binding_id,
+                            model_input_obligation_ref=_selected_ref(obligation_ref),
+                            selected_occurrence_ref=occurrence_ref,
+                            correspondence_ref=correspondence.correspondence_basis_ref,
+                            source_path=rule.source_path,
+                        ),
+                    ),
+                ),
+            )
+            binding = build_input_bindings(
+                store,
+                data_snapshot_ref=snapshot_ref,
+                registry_bundle_ref=base.registry_bundle_ref,
+                rules=[rule],
+                registered_sql_admission_ref=admission_ref,
+                resolved_binding_manifest_ref=selected,
+                return_selected_profile=True,
+            )
+            assert load_input_bindings(store, binding.input_bindings_ref).schema_version == "1.3"
+            executed = execute_foundry(store, _execute_request(case, binding))
+            assert executed.ok, executed.notes
+            assert executed.simulation_result_ref is not None
+            assert executed.method_execution_bundle_ref is not None
+            bundle = validate_core_model_json_artifact(
+                MethodExecutionBundle, store, executed.method_execution_bundle_ref
+            )
+            assert bundle.schema_version == "1.3"
+            (transfer,) = bundle.method_output_consumptions or ()
+            assert transfer.producer_node_id == PRODUCER_NODE_ID
+            assert transfer.consumer_node_id == CONSUMER_NODE_ID
+            assert SELECTED_METHOD_OUTPUT_CALLS == [("producer", 11.0), ("consumer", 22.0)]
+
+            fresh = FileSystemCAS.open_existing_read_only(store.root)
+            boundary, reader, budget = _bounded_reader(fresh)
+            selected_output = transfer.producer_output_ref
+            output_read_offsets: list[int] = []
+            open_member = type(boundary).open_member_bounded
+
+            def observe_selected_output(receipts, artifact_id, member, **limits):
+                if receipts is boundary and artifact_id.artifact_id == selected_output.artifact_id:
+                    assert (
+                        artifact_id.manifest_profile_sha256
+                        == selected_output.manifest_profile_sha256
+                    )
+                    output_read_offsets.append(boundary.observed_receipt_bytes)
+                return open_member(receipts, artifact_id, member, **limits)
+
+            with monkeypatch.context() as observed:
+                observed.setattr(type(boundary), "open_member_bounded", observe_selected_output)
+                admitted = admit_execution_source_bounded(
+                    boundary, executed.simulation_result_ref, reader=reader
+                )
+            assert admitted.mode == "single_step_basis"
+            assert admitted.basis is not None
+            assert admitted.basis.registered_sql_admission_ref == admission_ref
+            _assert_bounded_owner_usage(boundary, reader, budget, admitted)
+            assert output_read_offsets
+            cut = output_read_offsets[0] + 1
+            assert cut < budget.observed_execution_source_bytes
+            limited_boundary, limited_reader, limited_budget = _bounded_reader(fresh, max_bytes=cut)
+            with pytest.raises(ExecutionSourceBoundedReadRefusal) as budget_refusal:
+                admit_execution_source_bounded(
+                    limited_boundary, executed.simulation_result_ref, reader=limited_reader
+                )
+            assert budget_refusal.value.limit_bytes == cut
+            assert limited_budget.observed_execution_source_bytes <= cut
+            assert len(limited_reader.semantic_views) == 1
+
+            bundle_manifest = store.get_manifest(executed.method_execution_bundle_ref)
+            output_role = f"method_output:{transfer.producer_occurrence_id}:{PRODUCER_OUTPUT_ID}"
+            (output_edge,) = tuple(row for row in bundle_manifest.inputs if row.role == output_role)
+            assert output_edge.manifest_profile_sha256 == selected_output.manifest_profile_sha256
+            profileless = _persist_method_execution_replay(
+                case,
+                executed,
+                bundle_payload=bundle,
+                bundle_inputs=[
+                    row.model_copy(update={"manifest_profile_sha256": None})
+                    if row == output_edge
+                    else row
+                    for row in bundle_manifest.inputs
+                ],
+            )
+            boundary, reader, _ = _bounded_reader(fresh)
+            with pytest.raises(
+                ExecutionSourceAdmissionRefusal,
+                match=r"^execution_source_edge_profile_missing:method_output:",
+            ):
+                admit_execution_source_bounded(boundary, profileless, reader=reader)
+
+            misordered = _persist_method_execution_replay(
+                case,
+                executed,
+                bundle_payload=_reverse_method_transfer_order(bundle),
+                bundle_inputs=bundle_manifest.inputs,
+            )
+            boundary, reader, _ = _bounded_reader(fresh)
+            with pytest.raises(
+                ValueError, match="method_execution_bundle_output_consumption_occurrence_mismatch"
+            ):
+                admit_execution_source_bounded(boundary, misordered, reader=reader)
+
+            assert SELECTED_METHOD_OUTPUT_CALLS == [("producer", 11.0), ("consumer", 22.0)]
+    finally:
+        _unregister_fixture_methods(_SQLStockProducer)
+        registry.unregister(_SQLStockConsumer.signature.fqn)

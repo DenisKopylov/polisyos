@@ -1037,14 +1037,11 @@ def _admit_execution_source(
     graph = _read_typed_model(
         ProgramGraph, store, basis.program_graph_ref, read_session=read_session
     )
-    if read_session is not None and any(
+    has_method_output_sources = any(
         source.source_kind == "method_output"
         for node in graph.nodes
         for source in (node.input_ports or {}).values()
-    ):
-        raise ExecutionSourceAdmissionRefusal(
-            "execution_source_method_dataflow_bounded_replay_not_established"
-        )
+    )
     actuation = None
     selection_edges = [
         edge for edge in simulation_manifest.inputs if edge.role == "actuation_selection"
@@ -1120,12 +1117,22 @@ def _admit_execution_source(
     )
     require_resolved_input_binding_manifest_edge(bindings, binding_manifest)
     semantic_view = None
-    if bindings.resolved_binding_manifest_ref is not None and read_session is not None:
-        if bindings.schema_version != "1.3" or bindings.registered_sql_admission_ref is None:
+    if read_session is not None:
+        supports_bounded_semantic_replay = (
+            bindings.schema_version == "1.3"
+            and bindings.registered_sql_admission_ref is not None
+            and bindings.resolved_binding_manifest_ref is not None
+        )
+        if has_method_output_sources and not supports_bounded_semantic_replay:
             raise ExecutionSourceAdmissionRefusal(
-                "execution_source_semantic_bounded_replay_not_established"
+                "execution_source_method_dataflow_bounded_replay_not_established"
             )
-        semantic_view = read_session.semantic_input_view()
+        if bindings.resolved_binding_manifest_ref is not None:
+            if not supports_bounded_semantic_replay:
+                raise ExecutionSourceAdmissionRefusal(
+                    "execution_source_semantic_bounded_replay_not_established"
+                )
+            semantic_view = read_session.semantic_input_view()
     semantic_input_limitation_codes: tuple[str, ...] | None = None
     if read_session is None or semantic_view is not None:
         with nullcontext(store) if semantic_view is None else semantic_view as replay_store:
@@ -1158,11 +1165,7 @@ def _admit_execution_source(
                     effective_step=basis.effective_step,
                     semantic_horizon_step=semantic_step,
                 )
-                if any(
-                    source.source_kind == "method_output"
-                    for node in graph.nodes
-                    for source in (node.input_ports or {}).values()
-                ):
+                if has_method_output_sources:
                     bundle_ref, bundle = _load_execution_method_bundle(
                         replay_store, simulation_result_ref=simulation_result_ref, basis=basis
                     )

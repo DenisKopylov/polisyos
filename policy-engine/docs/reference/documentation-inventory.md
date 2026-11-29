@@ -61,6 +61,45 @@ G acceptance or whole-lane PASS. Existing source-qualified checks retain their
 own source/input/backend scope; generated/public, docs and composed consumer
 checks must be reported from their actual invocations.
 
+## Fabric facade and completed NL run read impact (2026-11-30)
+
+The supported `polisyos.fabric.connectors` facade now exports
+`FixedUnitFactor`, `FixedUnitFactorError`, and `resolve_fixed_unit_factor` from
+the existing fixed-unit owner. The resolver returns a positive multiplier with
+the pinned definition-basis and conversion-content hashes; Catalog overlays and
+Scientist backtesting continue to use the same arithmetic. Callers can use the
+facade import without changing conversion behavior. Incompatible dimensions,
+offset conversions, unregistered or drifting definitions, and units needing a
+currency-rate or population law raise `FixedUnitFactorError`. A fixed factor
+does not supply a current exchange rate or establish the measured quantity's
+source and target representations. The exported names appear in the
+[public surface](public-surface.md); no connector permission or data acquisition
+is added by this import path.
+
+`GET /api/v1/runs/{run_id}` accepts a completed, authenticated natural-language
+Control run ID as a read alias under the base run-view authorization and exact
+tenant/cell scope. A deployment service principal needs `runs.view`; ordinary
+user reads remain subject to the existing role, path, and tenant policy. The
+server binds one completed job to its selected indexed Core run and manifest,
+then rechecks that relationship before returning details. The response and
+`self` link identify the Core run; the request and access audit retain the
+Control alias. The optional selected
+method-execution view uses `runs.review` and is audited and withheld because
+this NL run has no method selection. The alias grants no write action or
+additional read permission. See the [Runs API](api/runs.md) for the response
+contract.
+
+For a refused alias read, check the completed job, authenticated tenant/cell
+owner, selected Core source, and indexed manifest together. A missing, removed,
+or changed selected source is `403 authorization_binding_run_unresolved`; a
+progress hint or guessed Core ID is not a replacement for that binding. Restore
+the verifiable retained source before retrying the alias, following the
+[retained-artifact recovery procedure](../runbooks/retained-artifact-recovery.md#selected-execution-evidence).
+An audited denial of the optional selected-method view can accompany an
+otherwise successful base read; denial of the base run-view authorization still
+blocks the read. This note documents the changed contract and operator
+response, not a runbook rehearsal or a fresh security acceptance result.
+
 ## Pinned baseline census (2026-10-14)
 
 The counts in this section describe the source baseline, not the later

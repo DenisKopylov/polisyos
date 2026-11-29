@@ -38412,6 +38412,12 @@
           "source_commit": "c78e8210bdab280b99891bc041e427507062422f",
           "sha256": "9be6d2dfcf5b785e663f4a33764896ea1e665f5624883966c1a7074d7f26a0e1",
           "result": "Actual installed N6 readiness and fresh same-result currentness pass with the configured finite local technical issuer. Six negative mutations preserve historical reads and the unchanged repeated read opens zero Python source files."
+        },
+        {
+          "id": "lane12_cyc05_two_coherent_deployment_baselines",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-selected-n6-pip25-cross/cross-baseline-result.json",
+          "sha256": "fe61fcb3eca03696d3120a4baf056ed8a996dfb48853fc52ef0abd88c9a30637",
+          "result": "Both installed deployments pass the real selected N6 positive and fresh READ. Cross-deployment reader sees established yet different identities and typed stale while original CAS stays byte-identical and history remains valid."
         }
       ],
       "blockers": [],
@@ -38528,16 +38534,14 @@
           "binding_ids": [
             "E02-I01-C-B03"
           ],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
             "cyc05_structural_census_reconciliation",
-            "lane12_cyc05_stock_installed_n6_local_technical"
+            "lane12_cyc05_stock_installed_n6_local_technical",
+            "lane12_cyc05_two_coherent_deployment_baselines"
           ],
-          "basis": "The actual first installed baseline passes six meaningful invalidations, historical readability, and a cold unchanged repeat with zero Python source opens.",
-          "remaining_kinds": [
-            "verification_missing"
-          ],
-          "remaining": "TEST-CYC-05-05 requires two independently loaded coherent admitted deployment baselines. The changed-input tests on the first baseline do not supply the second immutable current deployment."
+          "basis": "Two distinct independently admitted noneditable installed deployment identities qualify under locally configured technical issuers. Each persists and freshly reopens current N6 with zero Python-source reads on unchanged repeat. The current c78 reader labels the retained 65da identity stale, preserves exact readable history and refuses strict/candidate reuse. Six purposeful invalidations include a real post-import disk mutation.",
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-CYC-05-06",
@@ -48204,12 +48208,14 @@
       "local_only_or_separate_requirement_ids": [],
       "additional_invalidated_binding_ids": [],
       "additional_invalidated_binding_policy": "Populate only after concrete change-impact discovery, with owner/reason/profile; do not silently expand pending scope.",
-      "status": "PARTIAL",
+      "status": "QUALIFIED_NAMED_PROFILE",
       "assigned_owner": "LANE-01 coordinator / RES-03 and CYC-02 execution owner",
-      "actual_provider_commit": "40dac7eb00fc9b7fb27579a72d61b10189fcdfc7",
+      "actual_provider_commit": "a13d0a69efbc591a3314496799bd0a4301bc1130",
       "evidence": [
         "Primary:policy-engine/_cache/e02/lane12-da01-current.TpTSz0iy/verified-evidence.json",
-        "Primary:policy-engine/_cache/e02/lane12-da01-sibling-final.EWTca5ra/verified-evidence.json"
+        "Primary:policy-engine/_cache/e02/lane12-da01-sibling-final.EWTca5ra/verified-evidence.json",
+        "Primary:policy-engine/_cache/e02/lane12-da08-x02-late-fault.5hinjo5f/run/result.json",
+        "Primary:policy-engine/_cache/e02/lane12-da08-x02-sibling.at2mlZtq/r2/run/result.json"
       ],
       "input_availability_note": "Current actual sibling and separate late same-leaf source/profile evidence qualifies E02-I06-B-B03. The deciding sibling receipt records its complete working source digests alongside the named Git commitment. The original binding E02-X02-B05 stays open in DA-08, so the two-edge status remains partial."
     },
@@ -48518,13 +48524,14 @@
       "local_only_or_separate_requirement_ids": [],
       "additional_invalidated_binding_ids": [],
       "additional_invalidated_binding_policy": "Populate only after concrete change-impact discovery, with owner/reason/profile; do not silently expand pending scope.",
-      "status": "PARTIAL",
+      "status": "QUALIFIED_NAMED_PROFILE",
       "assigned_owner": "LANE-12 CP6 coordinator",
       "actual_provider_commit": "c78e8210bdab280b99891bc041e427507062422f",
       "evidence": [
-        "/Users/deniskopylov/.codex/lane12-cp6-darwin-c78e8210-20261129T221546-selected-n6-retry/criterion-readback.json"
+        "/Users/deniskopylov/.codex/lane12-cp6-darwin-c78e8210-20261129T221546-selected-n6-retry/criterion-readback.json",
+        "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-selected-n6-pip25-cross/cross-baseline-result.json"
       ],
-      "current_missing_input": "One selected actual CP6 installed technical baseline passes. The 05 local oracle still needs a second loaded, independently admitted immutable deployment baseline. Production issuer appointment remains outside the proved scope."
+      "current_missing_input": "The canonical named local installed scope passes on two independently admitted builds and exact cross-build stale controls. Production issuer appointment remains unestablished as a separate authority scope."
     },
     {
       "id": "DA-07",
@@ -49200,10 +49207,14 @@
       "local_only_or_separate_requirement_ids": [],
       "additional_invalidated_binding_ids": [],
       "additional_invalidated_binding_policy": "Populate only after concrete change-impact discovery, with owner/reason/profile; do not silently expand pending scope.",
-      "status": "NOT_RUN",
-      "assigned_owner": null,
-      "actual_provider_commit": null,
-      "evidence": []
+      "status": "PARTIAL",
+      "assigned_owner": "final E02 coordinator",
+      "actual_provider_commit": "a13d0a69efbc591a3314496799bd0a4301bc1130",
+      "evidence": [
+        "Primary:policy-engine/_cache/e02/lane12-da08-x02-late-fault.5hinjo5f/run/result.json",
+        "Primary:policy-engine/_cache/e02/lane12-da08-x02-sibling.at2mlZtq/r2/run/result.json"
+      ],
+      "current_qualified_edge": "E02-X02-B05: current late same-leaf and failed sibling fresh selected Runtime reads, exact removal/restoration and retained limitations. X02 source-continuation and other DA-08 edges still have scoped tests."
     }
   ],
   "newly_discovered_dependencies": [

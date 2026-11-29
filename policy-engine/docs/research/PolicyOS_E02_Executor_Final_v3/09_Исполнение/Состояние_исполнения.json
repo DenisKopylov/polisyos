@@ -21706,7 +21706,7 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-eight named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05, SRV-03-02 and TRN-03-04 have partial evidence.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-eight named local requirements qualify. OPT-01-05, OPT-02-01/04, CTL-03-04/05, SRV-03-02/04 and TRN-03-04 have partial evidence.",
         "next": "Finish exact integer coordinates and authorized replicate, selected fiscal and candidate consumers, mixed provider/compute stopping, runner checkpoint continuation and effective indexed lesson weight. Verify the four I02 scenarios with the applied archive controls. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
@@ -41627,6 +41627,13 @@
           "result": "Exact native slice. 21 focused pass distinguishing metadata fake repeats and committed-origin training dedup; earlier 40 strategy tests establish continuation and bounded versus exact finite proof. Independent authority and no-clock control.",
           "source_commit": "d09191cb684e52845c90956b8661c4a0a480a05e",
           "guard_sha256": "8cacd7002844536c5336d65c7a2e59f6d0152b515f66675705b82cf32a94a429"
+        },
+        {
+          "id": "opt-exact-physical-authorized-replica-owner",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt02-replica-dispatch.BobK3NAS/verified/",
+          "result": "Exact producer state/schema binding, real separate authorized measured seeds 18 and 21 and post-change paid route. Fresh 81-file replay unchanged with zero additional compute or spend. Same MethodResult content can have distinct physical MethodEvidence. Stock publication/training still open.",
+          "source_commit": "b1693a7d4f35c9150022c7017c483705b4fcce4b",
+          "guard_sha256": "645bb735731e6ea204a3385b21d30db2f8182be3771a4189ff150d6e0b194e9a"
         }
       ],
       "blockers": [],
@@ -41651,6 +41658,27 @@
           "remaining_kinds": [
             "ordinary_search_wrapper_typed_exhaustion_and_partial",
             "explicit_new_measurement_authorized_replicate"
+          ]
+        },
+        {
+          "requirement_id": "REQ-OPT-02-04",
+          "test_id": "TEST-OPT-02-04",
+          "status": "PARTIAL",
+          "basis": "The actual priced repeat preparation revalidates the prior dispatch and exact selected basis and refuses altered source slots/schemas. Original and paid physical seeds and selected evidence stay distinct even at equal result. Stock published history/GP and cold fit admission pending.",
+          "criterion_pointer": "04_Трассировка/OPT-02.json#/requirements/3",
+          "test_ids": [
+            "TEST-OPT-02-04"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B02"
+          ],
+          "assessment": "selected_profile_partial",
+          "evidence_refs": [
+            "opt-exact-physical-authorized-replica-owner"
+          ],
+          "remaining_kinds": [
+            "bridge_missing",
+            "consumer_missing"
           ]
         }
       ]
@@ -42845,6 +42873,13 @@
           "result": "Three actual MethodJob error/cancellation cases preserve the original failure and selected evaluation score 7. Independent fresh Core run reader checks exact source removal/restoration and mismatched selected profile refusal.",
           "source_commit": "0cf04d0a5b1d8f0e96c52196912e8c573b71c27e",
           "guard_sha256": "b0f3a7023a1d6d5bc7b2ab61033aecce4e50cd266a69d750d85e279d11d9b498"
+        },
+        {
+          "id": "srv-native-sentinel-scoped-prefix",
+          "output": "Primary:policy-engine/_cache/e02/lane02-sentinel-wrapper-reviewed.O8cCEahq/qualified/",
+          "result": "Actual normal/wrapped Run score agrees, native ordinary prefix and sentinel cadence preserved and reviewed, nested and stale dispatch scopes refuse, portable wrapper state is scoped. Fifty exact tests. Full complex resume still open.",
+          "source_commit": "a6bbac2b6b8b268f8c570b588998b828171cfc66",
+          "guard_sha256": "683652cac7acf69f66a9d6e3b2b62bc9dd9da7c128022f4c9f19e170dd116e1e"
         }
       ],
       "blockers": [],
@@ -42906,6 +42941,25 @@
             "srv-warm-reserved-field-scope"
           ],
           "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-SRV-03-04",
+          "test_id": "TEST-SRV-03-04",
+          "status": "PARTIAL",
+          "basis": "The stock SentinelInjector normal and warm context/cadence use the actual runner, preserves terminal prefix and live scope, and keeps control output outside measurements. Full native wrapped warm→ordinary→sentinel→empty→interruption continuation and final compatibility census remain pending.",
+          "criterion_pointer": "04_Трассировка/SRV-03.json#/requirements/3",
+          "test_ids": [
+            "TEST-SRV-03-04"
+          ],
+          "binding_ids": [],
+          "assessment": "selected_profile_partial",
+          "evidence_refs": [
+            "srv-native-sentinel-scoped-prefix"
+          ],
+          "remaining_kinds": [
+            "bridge_missing",
+            "semantic_test_missing"
+          ]
         }
       ]
     },

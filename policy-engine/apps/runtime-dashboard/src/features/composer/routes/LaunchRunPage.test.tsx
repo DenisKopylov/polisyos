@@ -5,7 +5,6 @@ import { useState, type ReactElement } from "react";
 import { runtimeApiClient } from "@/api/client";
 import type { ComposerDraftRecord } from "@/features/composer/state/composerDraftRepository";
 import { useComposerDraftStore } from "@/features/composer/state/useComposerDraftStore";
-import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
 import { renderRouteWithProviders } from "@/test/routes";
 
 const {
@@ -748,7 +747,7 @@ describe("LaunchRunPage", () => {
         },
       },
     });
-    const get = mockRuntimeGetSuccess({
+    const runDetails = {
       meta: {
         generated_at: "2026-11-29T10:00:00Z",
         request_id: "request-run-A",
@@ -762,7 +761,34 @@ describe("LaunchRunPage", () => {
         cell_id: "cell-a",
         control_job_id: "job-A",
       },
-    });
+    };
+    const completedJob = {
+      job_id: "job-A",
+      run_id: "run-A",
+      kind: "natural_language_run",
+      state: "completed",
+    };
+    const get = vi
+      .spyOn(runtimeApiClient, "GET")
+      .mockImplementation(async (path) => {
+        const data =
+          path === "/api/v1/control/jobs/{job_id}"
+            ? completedJob
+            : path === "/api/v1/runs/{run_id}"
+              ? runDetails
+              : null;
+        if (data === null) {
+          throw new Error(`Unexpected recovery GET: ${path}`);
+        }
+        return {
+          data,
+          error: undefined,
+          response: new Response(JSON.stringify(data), {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+          }),
+        } as never;
+      });
     const post = vi.spyOn(runtimeApiClient, "POST");
     const user = userEvent.setup();
     renderLaunchRunPage();
@@ -787,6 +813,9 @@ describe("LaunchRunPage", () => {
     expect(deleteComposerDraftMock).not.toHaveBeenCalled();
     expect(mutate).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledWith("/api/v1/control/jobs/{job_id}", {
+      params: { path: { job_id: "job-A" } },
+    });
     expect(get).toHaveBeenCalledWith("/api/v1/runs/{run_id}", {
       params: { path: { run_id: "run-A" }, query: {} },
     });

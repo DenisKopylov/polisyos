@@ -2979,14 +2979,16 @@ def test_lex_selected_profile_api_binds_search_and_refuses_same_bytes_with_wrong
     )
     assert matched_response.status_code == 200
     matched = matched_response.json()
+    assert matched["search_status"] == "executed"
     assert matched["search_mode"] == "text"
     assert matched["vector_refusal_code"] == "query_encoder_runtime_material_not_established"
     assert matched["results"][0]["fact_id"] == "fact-annual-leave"
-    assert {"search_mode", "vector_refusal_code"} <= set(
-        LexSearchResponse.model_json_schema()["required"]
-    )
+    assert matched["results"][0]["trust_tier"] == "search_candidate"
+    assert matched["legal_relation_refusal"]["status"] == "verification_missing"
+    deciding_fields = ("search_status", "search_mode", "results", "total", "vector_refusal_code")
+    assert set(deciding_fields) <= set(LexSearchResponse.model_json_schema()["required"])
     LexSearchResponse.model_validate(matched)
-    for omitted_field in ("search_mode", "vector_refusal_code"):
+    for omitted_field in deciding_fields:
         incomplete_response = dict(matched)
         incomplete_response.pop(omitted_field)
         with pytest.raises(ValidationError):
@@ -3002,7 +3004,66 @@ def test_lex_selected_profile_api_binds_search_and_refuses_same_bytes_with_wrong
     )
     assert refused_response.status_code == 200
     refused = refused_response.json()
+    assert refused["search_status"] == "executed"
     assert refused["search_mode"] == "text"
     assert refused["vector_refusal_code"] == "query_profile_stale_or_mismatched"
     assert refused["results"][0]["fact_id"] == "fact-annual-leave"
     LexSearchResponse.model_validate(refused)
+
+    no_matches = {
+        **base_request,
+        "query": "policyos-fg08-no-exact-keyword-match",
+        "query_generation_intent": [],
+    }
+    empty_response = runtime_api_env["client"].post("/api/v1/control/lex/search", json=no_matches)
+    assert empty_response.status_code == 200
+    empty = empty_response.json()
+    assert (empty["search_status"], empty["search_mode"], empty["total"]) == ("executed", "text", 0)
+    assert empty["results"] == []
+
+    missing_response = runtime_api_env["client"].post(
+        "/api/v1/control/lex/search",
+        json={**no_matches, "output_dir": str(tmp_path / "absent")},
+    )
+    assert missing_response.status_code == 200
+    missing = missing_response.json()
+    assert (missing["search_status"], missing["search_mode"], missing["total"]) == (
+        "graph_missing",
+        None,
+        None,
+    )
+    assert (
+        missing["vector_refusal_code"] == empty["vector_refusal_code"] == "query_profile_malformed"
+    )
+    assert missing["legal_relation_refusal"] == empty["legal_relation_refusal"]
+    with pytest.raises(ValidationError, match="lex_unexecuted_search_cannot_report_results"):
+        LexSearchResponse.model_validate({**missing, "total": 0})
+
+    corrupt_dir = tmp_path / "corrupt"
+    corrupt_dir.mkdir()
+    (corrupt_dir / "lex_knowledge_graph.duckdb").write_bytes(b"not a DuckDB database")
+    failure_response = runtime_api_env["client"].post(
+        "/api/v1/control/lex/search",
+        json={**no_matches, "output_dir": str(corrupt_dir)},
+    )
+    assert failure_response.status_code == 200
+    failed = failure_response.json()
+    assert (failed["search_status"], failed["search_mode"], failed["total"]) == (
+        "search_failed",
+        None,
+        None,
+    )
+
+    container.control_service.bind_legal_query_encoder_provider(None)
+    recorded_fallback = runtime_api_env["client"].post(
+        "/api/v1/control/lex/search",
+        json={**base_request, "query": "governance", "top_k": 20},
+    )
+    assert recorded_fallback.status_code == 200
+    fallback = recorded_fallback.json()
+    assert (fallback["search_status"], fallback["search_mode"], fallback["total"]) == (
+        "executed",
+        "text",
+        0,
+    )
+    assert fallback["vector_refusal_code"] == "query_encoder_assets_unavailable"

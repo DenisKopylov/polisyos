@@ -32,8 +32,14 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
     unknown
   > | null;
   const contractWarnings = data.contract_warnings ?? [];
-  const linkEntries = Object.entries(data.links ?? {}).filter(([, value]) =>
-    Boolean(value),
+  const legalReportRef = data.links?.legal_report_ref;
+  const legalReportArtifactId =
+    legalReportRef?.kind === "lex.legal_report" &&
+    legalReportRef.media_type === "application/json"
+      ? legalReportRef.artifact_id
+      : null;
+  const linkEntries = Object.entries(data.links ?? {}).filter(
+    ([key, value]) => key !== "legal_report_ref" && Boolean(value),
   );
   const decisionGrade = presentDecisionGradeLabel(data.verdict);
 
@@ -92,9 +98,13 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
       </div>
 
       <div className="grid gap-2 md:grid-cols-3">
-        <div className="bg-canvas/30 border-line rounded-xl border p-3 text-sm">
+        <div
+          role="group"
+          aria-label={t("panels.governance.legalExecution")}
+          className="bg-canvas/30 border-line rounded-xl border p-3 text-sm"
+        >
           <p className="text-muted text-xs uppercase">
-            {t("panels.governance.legalCoverage")}
+            {t("panels.governance.legalExecution")}
           </p>
           <p className="font-semibold">
             {data.legal_executed === true
@@ -103,14 +113,30 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
                 ? t("panels.governance.notRun")
                 : t("panels.governance.unknown").toLowerCase()}
           </p>
-          {data.report_schema_version ? (
-            <p className="text-muted text-xs">
-              {t("panels.governance.reportSchema", {
-                kind: data.report_kind ?? t("panels.governance.reportFallback"),
-                version: data.report_schema_version,
-              })}
-            </p>
-          ) : null}
+        </div>
+        <div
+          role="group"
+          aria-label={t("panels.governance.legalReportReference")}
+          className="bg-canvas/30 border-line rounded-xl border p-3 text-sm"
+        >
+          <p className="text-muted text-xs uppercase">
+            {t("panels.governance.legalReportReference")}
+          </p>
+          <p className="font-mono text-xs">
+            {legalReportArtifactId ?? t("common.unknown")}
+          </p>
+        </div>
+        <div
+          role="group"
+          aria-label={t("panels.governance.legalFindingVerification")}
+          className="bg-canvas/30 border-line rounded-xl border p-3 text-sm"
+        >
+          <p className="text-muted text-xs uppercase">
+            {t("panels.governance.legalFindingVerification")}
+          </p>
+          <p className="font-semibold">
+            {t("panels.governance.verificationNotEstablished")}
+          </p>
         </div>
         <div className="bg-canvas/30 border-line rounded-xl border p-3 text-sm">
           <p className="text-muted text-xs uppercase">
@@ -247,11 +273,21 @@ export default function GovernanceReport({ data }: GovernanceReportProps) {
       ) : null}
 
       {data.report_ref ? (
-        <p className="text-muted text-xs">
-          {t("panels.governance.reportRef", {
-            ref: data.report_ref.artifact_id,
-          })}
-        </p>
+        <div className="text-muted text-xs">
+          <p>
+            {t("panels.governance.reportRef", {
+              ref: data.report_ref.artifact_id,
+            })}
+          </p>
+          {data.report_schema_version ? (
+            <p>
+              {t("panels.governance.reportSchema", {
+                kind: data.report_kind ?? t("panels.governance.reportFallback"),
+                version: data.report_schema_version,
+              })}
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

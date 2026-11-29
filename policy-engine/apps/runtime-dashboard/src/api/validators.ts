@@ -7976,15 +7976,32 @@ const legalRelationRefusalSchema = z
   })
   .strict();
 
-export const lexSearchResponseSchema = z.object({
-  meta: apiMetaSchema,
-  query: z.string(),
-  results: z.array(lexSearchResultItemSchema).default([]),
-  total: z.number().default(0),
-  search_mode: z.enum(["text", "vector"]),
-  vector_refusal_code: z.string().nullable(),
-  legal_relation_refusal: legalRelationRefusalSchema.nullable().optional(),
-});
+export const lexSearchResponseSchema = z
+  .object({
+    meta: apiMetaSchema,
+    query: z.string(),
+    results: z.array(lexSearchResultItemSchema),
+    total: z.number().int().nonnegative().nullable(),
+    search_status: z.enum([
+      "executed",
+      "graph_missing",
+      "search_failed",
+      "relation_verification_missing",
+    ]),
+    search_mode: z.enum(["text", "vector"]).nullable(),
+    vector_refusal_code: z.string().nullable(),
+    legal_relation_refusal: legalRelationRefusalSchema.nullable().optional(),
+  })
+  .refine(
+    (outcome) =>
+      outcome.search_status === "executed"
+        ? outcome.search_mode !== null &&
+          outcome.total === outcome.results.length
+        : outcome.search_mode === null &&
+          outcome.total === null &&
+          outcome.results.length === 0,
+    "Inconsistent Lex search outcome",
+  );
 
 export const lexSearchProfileResponseSchema = z.discriminatedUnion("status", [
   z

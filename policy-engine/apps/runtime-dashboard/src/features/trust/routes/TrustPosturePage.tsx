@@ -9,11 +9,7 @@ import type { ClaimPostureAudience } from "../domain/posture";
 import { downloadTrustPostureMachine } from "../export/trustPostureTwin";
 
 type HumanAudience = Exclude<ClaimPostureAudience, "MACHINE">;
-const HUMAN_AUDIENCES: readonly HumanAudience[] = [
-  "PUBLIC",
-  "REVIEWER",
-  "EXPERT",
-];
+const HUMAN_AUDIENCES: readonly HumanAudience[] = ["PUBLIC", "REVIEWER"];
 
 /** Public, artifact-backed trust posture route. */
 export default function TrustPosturePage() {
@@ -84,7 +80,9 @@ export default function TrustPosturePage() {
                     className="rounded-[var(--radius-pill)] border border-[var(--line)] px-3 py-2 text-sm font-semibold"
                     onClick={() => setAudience(value)}
                   >
-                    {tTrustAudience(value)}
+                    {value === "PUBLIC"
+                      ? tTrustAudience(value)
+                      : tTrust("detailControlLabel")}
                   </button>
                 ))}
               </div>

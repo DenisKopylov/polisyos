@@ -27,6 +27,7 @@ import type {
   RunEvidencePlan,
   RunEvidencePromotion,
 } from "@/shared/lib/domain/evidence";
+import { jsonValueEquals } from "@/shared/lib/domain/jsonValueEquals";
 import { normalizeTemporalInstant } from "@/shared/lib/domain/temporal";
 import {
   operationalRequestControl,
@@ -58,6 +59,9 @@ type CatalogRunProfile = NonNullable<
 >;
 type FetchPlan = components["schemas"]["FetchPlan"];
 type DataNeed = components["schemas"]["DataNeed"];
+type PreviewPlacement =
+  | { kind: "context"; runId: string | null }
+  | { kind: "resolved" };
 
 const CATALOG_RUN_PROFILE_LABEL_KEYS = {
   prod_full: "prodFull",
@@ -97,14 +101,22 @@ function promotionCreatedAtUtc(createdAt: string | null): string | null {
     : instant;
 }
 
-function toFetchPlan(plan: RunEvidencePlan): FetchPlan {
+function toFetchPlan(plan: RunEvidencePlan): FetchPlan | null {
+  const sourceLane = plan.sourceLane;
+  if (
+    sourceLane !== "fastlane" &&
+    sourceLane !== "explorelane" &&
+    sourceLane !== "catalog"
+  ) {
+    return null;
+  }
   return {
     plan_id: plan.planId,
     metric_id: plan.metricId,
     connector_id: plan.connectorId,
     dataset_id: plan.datasetId,
     profile_id: plan.profileId,
-    source_lane: plan.sourceLane === "explorelane" ? "explorelane" : "fastlane",
+    source_lane: sourceLane,
     quality_min: plan.qualityMin,
     filters: plan.filters,
     date_start: plan.dateStart,
@@ -193,9 +205,8 @@ export default function DataIntelligencePanel({
   const [maxCandidatesTotal, setMaxCandidatesTotal] = useState(50);
   const [timeBudgetMs, setTimeBudgetMs] = useState(5000);
 
-  const [lastPreviewPlanId, setLastPreviewPlanId] = useState<string | null>(
-    null,
-  );
+  const [previewPlacement, setPreviewPlacement] =
+    useState<PreviewPlacement | null>(null);
   const [promotionReason, setPromotionReason] = useState("");
   const allowExploreFallbackLabel = t(
     "panels.dataIntelligence.allowExploreFallback",
@@ -205,7 +216,21 @@ export default function DataIntelligencePanel({
   const promotionCandidatesQuery = useDataPromotionCandidates();
   const resolveMutation = useResolveDataNeeds();
   const discoverMutation = useDiscoverDataSources();
-  const previewMutation = usePreviewFetchPlan();
+  const {
+    data: previewData,
+    error: previewError,
+    isPending: previewPending,
+    mutate: requestPreview,
+    variables: previewRequest,
+  } = usePreviewFetchPlan();
+  const contextPreview = useMemo(() => {
+    const fetchPlan =
+      mode === "context" && selectedPlan ? toFetchPlan(selectedPlan) : null;
+    return fetchPlan
+      ? { fetchPlan, placement: { kind: "context", runId } as const }
+      : null;
+  }, [mode, runId, selectedPlan]);
+  const lastContextPreview = useRef<typeof contextPreview>(null);
   const { approve, approveError, isDecisionPending, reject, rejectError } =
     useLivePromotionDecision();
 
@@ -236,21 +261,23 @@ export default function DataIntelligencePanel({
   }, [selectedPlan]);
 
   useEffect(() => {
-    if (mode !== "context" || !selectedPlan) {
+    if (!contextPreview || !canReviewEvidence) {
+      lastContextPreview.current = null;
       return;
     }
     if (
-      lastPreviewPlanId === selectedPlan.planId ||
-      previewMutation.isPending
+      previewPending ||
+      jsonValueEquals(lastContextPreview.current, contextPreview)
     ) {
       return;
     }
-    setLastPreviewPlanId(selectedPlan.planId);
-    previewMutation.mutate({
-      fetch_plan: toFetchPlan(selectedPlan),
+    lastContextPreview.current = contextPreview;
+    setPreviewPlacement(contextPreview.placement);
+    requestPreview({
+      fetch_plan: contextPreview.fetchPlan,
       allow_fallback: true,
     });
-  }, [lastPreviewPlanId, mode, previewMutation, selectedPlan]);
+  }, [canReviewEvidence, contextPreview, previewPending, requestPreview]);
 
   const canRun = metric.trim().length > 0;
   const currentNeed = useMemo<DataNeed | null>(() => {
@@ -279,7 +306,6 @@ export default function DataIntelligencePanel({
 
   const resolvedPlans = resolveMutation.data?.fetch_plans ?? [];
   const discoverCandidates = discoverMutation.data?.candidates ?? [];
-  const selectedPreview = previewMutation.data?.preview ?? null;
   const promotionRunContext = mode === "context" ? runContext : null;
   const promotionQueue: RunEvidencePromotion[] = promotionRunContext
     ? promotionRunContext.promotionCandidates
@@ -440,15 +466,83 @@ export default function DataIntelligencePanel({
     });
   }
 
-  function handlePreview(plan: FetchPlan) {
+  function handlePreview(plan: FetchPlan, placement: PreviewPlacement) {
     if (!canReviewEvidence) {
       return;
     }
-    setLastPreviewPlanId(plan.plan_id);
-    previewMutation.mutate({
+    setPreviewPlacement(placement);
+    requestPreview({
       fetch_plan: plan,
       allow_fallback: true,
     });
+  }
+
+  function renderPreview(plan: FetchPlan, placement: PreviewPlacement) {
+    if (
+      !canReviewEvidence ||
+      !jsonValueEquals(previewPlacement, placement) ||
+      !jsonValueEquals(previewRequest?.fetch_plan, plan)
+    ) {
+      return null;
+    }
+
+    const preview = previewData?.preview;
+    let content: ReactNode;
+    if (previewPending) {
+      content = <p role="status">{t("common.loading")}</p>;
+    } else if (previewError) {
+      content = <ApiErrorAlert error={previewError} />;
+    } else if (preview) {
+      const failed = preview.status === "error";
+      const empty = preview.status === "ok" && preview.row_count === 0;
+      content = (
+        <>
+          {preview.connector_id && preview.dataset_id ? (
+            <p className="font-semibold">
+              {t(
+                failed
+                  ? "panels.dataIntelligence.previewAttemptedSource"
+                  : "panels.dataIntelligence.previewActualSource",
+                {
+                  connector: preview.connector_id,
+                  dataset: preview.dataset_id,
+                },
+              )}
+            </p>
+          ) : null}
+          {failed ? (
+            <p>{t("panels.dataIntelligence.previewReturnedError")}</p>
+          ) : null}
+          {empty ? <p>{t("panels.dataIntelligence.previewEmpty")}</p> : null}
+          {preview.status === "insufficient_coverage" ? (
+            <p>{t("panels.dataIntelligence.previewInsufficientCoverage")}</p>
+          ) : null}
+          {!failed && !empty ? (
+            <p>
+              {t("panels.dataIntelligence.previewMeta", {
+                status: preview.status,
+                rows: formatNumber(preview.row_count),
+                completeness: formatPercent(preview.completeness),
+                coverage: preview.coverage_ok
+                  ? t("common.yes")
+                  : t("common.no"),
+              })}
+            </p>
+          ) : null}
+        </>
+      );
+    } else {
+      return null;
+    }
+
+    return (
+      <div
+        className="bg-canvas/40 border-line mt-2 rounded border p-2 text-xs"
+        data-testid="fetch-plan-preview"
+      >
+        {content}
+      </div>
+    );
   }
 
   async function requestPromotionDecision(
@@ -614,6 +708,12 @@ export default function DataIntelligencePanel({
                 ) : null}
               </div>
             </div>
+            {contextPreview
+              ? renderPreview(
+                  contextPreview.fetchPlan,
+                  contextPreview.placement,
+                )
+              : null}
           </div>
         ) : null}
 
@@ -899,12 +999,17 @@ export default function DataIntelligencePanel({
               ? t("panels.dataIntelligence.discovering")
               : t("panels.dataIntelligence.discover")}
           </Button>
-          {selectedPlan ? (
+          {contextPreview ? (
             <Button
               type="button"
-              disabled={!canReviewEvidence}
+              disabled={!canReviewEvidence || previewPending}
               title={!canReviewEvidence ? t("common.accessDenied") : undefined}
-              onClick={() => handlePreview(toFetchPlan(selectedPlan))}
+              onClick={() =>
+                handlePreview(
+                  contextPreview.fetchPlan,
+                  contextPreview.placement,
+                )
+              }
               data-testid="evidence-preview"
               variant="ghost"
             >
@@ -1102,8 +1207,8 @@ export default function DataIntelligencePanel({
                   </p>
                   <Button
                     type="button"
-                    onClick={() => handlePreview(plan)}
-                    disabled={previewMutation.isPending}
+                    onClick={() => handlePreview(plan, { kind: "resolved" })}
+                    disabled={!canReviewEvidence || previewPending}
                     size="sm"
                     variant="ghost"
                   >
@@ -1119,22 +1224,7 @@ export default function DataIntelligencePanel({
                     fallbacks: formatNumber((plan.fallbacks ?? []).length),
                   })}
                 </p>
-                {lastPreviewPlanId === plan.plan_id && selectedPreview ? (
-                  <div className="bg-canvas/40 border-line mt-2 rounded border p-2">
-                    <p>
-                      {t("panels.dataIntelligence.previewMeta", {
-                        status: selectedPreview.status,
-                        rows: formatNumber(selectedPreview.row_count),
-                        completeness: formatPercent(
-                          selectedPreview.completeness,
-                        ),
-                        coverage: selectedPreview.coverage_ok
-                          ? t("common.yes")
-                          : t("common.no"),
-                      })}
-                    </p>
-                  </div>
-                ) : null}
+                {renderPreview(plan, { kind: "resolved" })}
               </div>
             ))}
           </div>

@@ -12,12 +12,12 @@ import polisyos.lex as lex_facade
 from polisyos.core.contracts.control import (
     LegalQueryGenerationIntentV1,
     LexSearchRequest,
-    LexSearchResponse,
 )
 from polisyos.lex.knowledge import LegalFactResult, LegalQueryProfileError
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.container import RuntimeContainerOverrides
 from polisyos.runtime.http.services.control.lex_pipeline import LexPipelineMixin
+from polisyos.runtime.http.services.control.lex_search_projection import LexSearchResponse
 from tests._helpers.runtime_api.legal_search_profile_fixture import (
     build_legal_search_profile_fixture,
 )
@@ -105,6 +105,7 @@ def _assert_source_relation_refused(response: LexSearchResponse) -> None:
 
 
 def _assert_candidate_projection(response: LexSearchResponse) -> None:
+    assert response.search_status == "executed"
     assert response.results, "candidate projection must preserve owner search results"
     assert response.total == len(response.results)
     assert all(result.trust_tier == "search_candidate" for result in response.results)
@@ -459,18 +460,47 @@ def test_search_lex_graph_reports_malformed_present_intent_without_database(
     tmp_path: Path,
 ) -> None:
     request = LexSearchRequest(
-        query="worker leave",
+        query="policyos-fg08-no-exact-keyword-match",
         top_k=7,
         output_dir=str(tmp_path),
         query_generation_intent=(),
     )
 
-    response = LexPipelineMixin().search_lex_graph(request, request_id="req-empty-no-db")
+    pipeline = LexPipelineMixin()
+    unavailable = pipeline.search_lex_graph(request, request_id="req-empty-no-db")
 
-    assert response.search_mode == "text"
-    assert response.vector_refusal_code == "query_profile_malformed"
-    assert response.results == []
-    _assert_source_relation_refused(response)
+    fixture = build_legal_search_profile_fixture(tmp_path / "available")
+    executed = pipeline.search_lex_graph(
+        request.model_copy(update={"output_dir": str(fixture.output_dir)}),
+        request_id="req-empty-completed",
+    )
+
+    assert unavailable.search_status == "graph_missing"
+    assert unavailable.search_mode is None
+    assert unavailable.total is None
+    assert executed.search_status == "executed"
+    assert executed.search_mode == "text"
+    assert executed.total == 0
+    assert unavailable.results == executed.results == []
+    assert (
+        unavailable.vector_refusal_code
+        == executed.vector_refusal_code
+        == ("query_profile_malformed")
+    )
+    _assert_source_relation_refused(unavailable)
+    _assert_source_relation_refused(executed)
+
+    selected_profile = pipeline.get_lex_search_profile(str(fixture.output_dir))
+    assert selected_profile.status == "available"
+    missing_with_intent = pipeline.search_lex_graph(
+        request.model_copy(
+            update={"query_generation_intent": selected_profile.query_generation_intent}
+        )
+    )
+    assert missing_with_intent.search_status == "graph_missing"
+    assert missing_with_intent.search_mode is None
+    assert missing_with_intent.total is None
+    assert missing_with_intent.vector_refusal_code is None
 
 
 def test_search_lex_graph_degrades_known_error_and_closes_graph(
@@ -512,10 +542,11 @@ def test_search_lex_graph_degrades_known_error_and_closes_graph(
     response = LexPipelineMixin().search_lex_graph(request, request_id="req-known-error")
 
     assert response.query == "worker leave"
+    assert response.search_status == "search_failed"
     assert response.results == []
-    assert response.total == 0
-    assert response.search_mode == "text"
-    assert response.vector_refusal_code == "lex_search_failed"
+    assert response.total is None
+    assert response.search_mode is None
+    assert response.vector_refusal_code == "query_profile_unavailable"
     _assert_source_relation_refused(response)
     assert len(instances) == 1
     assert instances[0].close_count == 1

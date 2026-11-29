@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -84,9 +84,10 @@ function readBlobText(blob: Blob): Promise<string> {
   });
 }
 
-function renderLexPage() {
+function renderLexPage(query = "") {
+  const search = new URLSearchParams({ q: query }).toString();
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[`/?${search}`]}>
       <LexKnowledgeGraphPage />
     </MemoryRouter>,
     { wrapper: createQueryHookWrapper() },
@@ -178,12 +179,17 @@ describe("LexKnowledgeGraphPage", () => {
           },
         ],
         search_mode: "vector",
+        search_status: "executed",
         total: 1,
         vector_refusal_code: null,
       },
       error: null,
       isPending: false,
       mutate: vi.fn(),
+      variables: {
+        output_dir: "data/lex_knowledge",
+        query: "transportability",
+      },
     });
     useLexTriggerMock.mockReset();
     useLexTriggerMock.mockReturnValue({
@@ -214,7 +220,7 @@ describe("LexKnowledgeGraphPage", () => {
 
   it("renders graph metrics, search results, and pipeline status after launch", async () => {
     const user = userEvent.setup();
-    renderLexPage();
+    renderLexPage("transportability");
 
     expect(screen.getByTestId("lex-page")).toBeInTheDocument();
     expect(screen.getByText("pages.lex.heroTitle")).toBeInTheDocument();
@@ -250,7 +256,7 @@ describe("LexKnowledgeGraphPage", () => {
     );
   });
 
-  it("renders empty and error states for graph stats and search", () => {
+  it("keeps transport failures distinct from completed empty search", () => {
     useLexGraphStatsMock.mockReturnValueOnce({
       data: {
         db_exists: false,
@@ -265,17 +271,13 @@ describe("LexKnowledgeGraphPage", () => {
       refetch: vi.fn(),
     });
     useLexSearchMock.mockReturnValue({
-      data: {
-        query: "missing",
-        results: [],
-        total: 0,
-      },
       error: new Error("search failed"),
       isPending: false,
       mutate: vi.fn(),
+      variables: { output_dir: "data/lex_knowledge", query: "missing" },
     });
 
-    renderLexPage();
+    renderLexPage("missing");
 
     expect(
       screen.getByText(
@@ -285,8 +287,8 @@ describe("LexKnowledgeGraphPage", () => {
     expect(screen.getByText(/stats failed/)).toBeInTheDocument();
     expect(screen.getByText(/search failed/)).toBeInTheDocument();
     expect(
-      screen.getByText('pages.lex.noResults:{"query":"missing"}'),
-    ).toBeInTheDocument();
+      screen.queryByText('pages.lex.noResults:{"query":"missing"}'),
+    ).not.toBeInTheDocument();
   });
 
   it("shows legal relation verification refusal separately from an empty search", () => {
@@ -295,6 +297,7 @@ describe("LexKnowledgeGraphPage", () => {
         query: "annual leave",
         results: [],
         search_mode: "vector",
+        search_status: "executed",
         total: 0,
         vector_refusal_code: null,
         legal_relation_refusal: {
@@ -305,9 +308,10 @@ describe("LexKnowledgeGraphPage", () => {
       error: null,
       isPending: false,
       mutate: vi.fn(),
+      variables: { output_dir: "data/lex_knowledge", query: "annual leave" },
     });
 
-    renderLexPage();
+    renderLexPage("annual leave");
 
     const refusal = screen.getByTestId("lex-search-legal-relation-refusal");
     expect(refusal).toHaveAttribute("role", "alert");
@@ -319,11 +323,11 @@ describe("LexKnowledgeGraphPage", () => {
       "legal_source_relation_verification_not_established",
     );
     expect(screen.getByTestId("lex-search-result-mode")).toHaveTextContent(
-      "pages.lex.vectorSearchMode",
+      "pages.lex.hybridSearchMode",
     );
     expect(
-      screen.queryByText('pages.lex.noResults:{"query":"annual leave"}'),
-    ).not.toBeInTheDocument();
+      screen.getByText('pages.lex.noResults:{"query":"annual leave"}'),
+    ).toBeInTheDocument();
   });
 
   it("keeps the typed Legal refusal and response metadata in JSON exports", async () => {
@@ -354,6 +358,7 @@ describe("LexKnowledgeGraphPage", () => {
           },
         ],
         search_mode: "vector",
+        search_status: "executed",
         total: 1,
         vector_refusal_code: null,
         legal_relation_refusal: refusal,
@@ -361,6 +366,7 @@ describe("LexKnowledgeGraphPage", () => {
       error: null,
       isPending: false,
       mutate: vi.fn(),
+      variables: { output_dir: "data/lex_knowledge", query: "annual leave" },
     });
     const createObjectUrl = vi
       .spyOn(URL, "createObjectURL")
@@ -373,7 +379,7 @@ describe("LexKnowledgeGraphPage", () => {
       .mockImplementation(() => undefined);
 
     try {
-      renderLexPage();
+      renderLexPage("annual leave");
       expect(
         screen.queryByRole("button", { name: "common.exportCsv" }),
       ).not.toBeInTheDocument();
@@ -397,6 +403,7 @@ describe("LexKnowledgeGraphPage", () => {
         outputDir: "data/lex_knowledge",
         query: "annual leave",
         search_mode: "vector",
+        search_status: "executed",
         total: 1,
         vector_refusal_code: null,
         legal_relation_refusal: refusal,
@@ -433,12 +440,17 @@ describe("LexKnowledgeGraphPage", () => {
         query: "transportability",
         results: [],
         search_mode: "vector",
+        search_status: "executed",
         total: 0,
         vector_refusal_code: null,
       },
       error: null,
       isPending: false,
       mutate,
+      variables: {
+        output_dir: "data/lex_knowledge",
+        query: "transportability",
+      },
     });
     renderLexPage();
 
@@ -465,7 +477,7 @@ describe("LexKnowledgeGraphPage", () => {
       });
     });
     expect(screen.getByTestId("lex-search-result-mode")).toHaveTextContent(
-      "pages.lex.vectorSearchMode",
+      "pages.lex.hybridSearchMode",
     );
   });
 
@@ -494,12 +506,17 @@ describe("LexKnowledgeGraphPage", () => {
         query: "missing generation",
         results: [],
         search_mode: "text",
+        search_status: "executed",
         total: 0,
         vector_refusal_code: "query_profile_unavailable",
       },
       error: null,
       isPending: false,
       mutate,
+      variables: {
+        output_dir: "data/lex_knowledge",
+        query: "missing generation",
+      },
     });
     renderLexPage();
 
@@ -525,5 +542,71 @@ describe("LexKnowledgeGraphPage", () => {
     expect(screen.getByTestId("lex-search-result-mode")).toHaveTextContent(
       "pages.lex.textSearchMode pages.lex.vectorSearchRefused query_profile_unavailable",
     );
+    expect(
+      screen.getByText('pages.lex.noResults:{"query":"missing generation"}'),
+    ).toBeVisible();
+  });
+
+  it.each([
+    [
+      "graph_missing",
+      'pages.lex.noKnowledgeGraph:{"outputDir":"data/lex_knowledge"}',
+    ],
+    ["search_failed", "pages.lex.searchExecutionFailed"],
+    [
+      "relation_verification_missing",
+      "pages.lex.searchExecutionRelationUnavailable",
+    ],
+  ])(
+    "displays %s without an executed method or zero-hit claim",
+    (status, label) => {
+      useLexSearchMock.mockReturnValue({
+        data: {
+          query: "annual leave",
+          results: [],
+          search_mode: null,
+          search_status: status,
+          total: null,
+          vector_refusal_code: "query_profile_unavailable",
+        },
+        error: null,
+        isPending: false,
+        mutate: vi.fn(),
+        variables: { output_dir: "data/lex_knowledge", query: "annual leave" },
+      });
+      renderLexPage("annual leave");
+
+      expect(
+        screen.getByTestId("lex-search-execution-outcome"),
+      ).toHaveTextContent(label);
+      expect(
+        screen.queryByTestId("lex-search-result-mode"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText('pages.lex.noResults:{"query":"annual leave"}'),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("withholds returned rows and export when a different graph is selected", () => {
+    renderLexPage("transportability");
+    expect(screen.getByText("Transport rules apply.")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "common.exportJson" }),
+    ).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText("pages.lex.outputDirectory"), {
+      target: { value: "data/another-lex-graph" },
+    });
+
+    expect(
+      screen.queryByText("Transport rules apply."),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("lex-search-result-mode"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "common.exportJson" }),
+    ).not.toBeInTheDocument();
   });
 });

@@ -1254,6 +1254,9 @@ export type MethodMetricCandidateScore =
 export type MethodMetricProjectionResponse =
   RuntimeApiComponents["schemas"]["MethodMetricProjectionResponse"];
 
+export type MethodOutputRef =
+  RuntimeApiComponents["schemas"]["MethodOutputRef"];
+
 export type MetricCandidate =
   RuntimeApiComponents["schemas"]["MetricCandidate"];
 
@@ -1610,6 +1613,18 @@ export type ReasonAlgebraRow =
 
 export type RefusedAuthorityValue =
   RuntimeApiComponents["schemas"]["RefusedAuthorityValue"];
+
+export type RegisteredSQLGraphInputSelection =
+  RuntimeApiComponents["schemas"]["RegisteredSQLGraphInputSelection"];
+
+export type RegisteredSQLGraphOccurrenceUse =
+  RuntimeApiComponents["schemas"]["RegisteredSQLGraphOccurrenceUse"];
+
+export type RegisteredSQLGraphOutputUse =
+  RuntimeApiComponents["schemas"]["RegisteredSQLGraphOutputUse"];
+
+export type RegisteredSQLGraphSourceUseDebugView =
+  RuntimeApiComponents["schemas"]["RegisteredSQLGraphSourceUseDebugView"];
 
 export type RegisteredSQLMaterializationRequest =
   RuntimeApiComponents["schemas"]["RegisteredSQLMaterializationRequest"];
@@ -2120,6 +2135,12 @@ export type ValueOuterSet = RuntimeApiComponents["schemas"]["ValueOuterSet"];
 
 export type ValueRefusalCode =
   RuntimeApiComponents["schemas"]["ValueRefusalCode"];
+
+export type VariableRepresentationRef =
+  RuntimeApiComponents["schemas"]["VariableRepresentationRef"];
+
+export type VariableSemanticDefinitionRef =
+  RuntimeApiComponents["schemas"]["VariableSemanticDefinitionRef"];
 
 export type VerificationMetadata =
   RuntimeApiComponents["schemas"]["VerificationMetadata"];

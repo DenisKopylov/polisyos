@@ -1,8 +1,16 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { useMutation } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { RuntimeApiRequestError } from "@/api/http";
-import type { RunEvidenceContext } from "@/shared/lib/domain/evidence";
+import type {
+  DataPreviewRequest,
+  DataPreviewResponse,
+} from "@/api/hooks/usePreviewFetchPlan";
+import type {
+  RunEvidenceContext,
+  RunEvidencePlan,
+} from "@/shared/lib/domain/evidence";
 import { renderWithProviders } from "@/test/render";
 
 const {
@@ -100,6 +108,54 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
 });
 
 import DataIntelligencePanel from "@/features/evidence/components/DataIntelligencePanel";
+
+const previewPlan = {
+  connector_id: "primary-A",
+  dataset_id: "requested-series",
+  date_end: "2024",
+  fallbacks: [{ connector_id: "fallback-B", dataset_id: "returned-series" }],
+  metric_id: "inflation",
+  plan_id: "same-plan-id",
+  quality_min: 0.8,
+  source_lane: "fastlane",
+} satisfies DataPreviewRequest["fetch_plan"];
+
+function previewResponse(
+  fields: Partial<DataPreviewResponse["preview"]> = {},
+): DataPreviewResponse {
+  return {
+    meta: {
+      generated_at: "2026-03-10T08:00:00Z",
+      request_id: "req_0123456789abcdef",
+      source_kinds: [],
+    },
+    preview: {
+      connector_id: "fallback-B",
+      dataset_id: "returned-series",
+      completeness: 0.9,
+      coverage_ok: true,
+      quality_min: 0.8,
+      row_count: 12,
+      status: "ok",
+      ...fields,
+    },
+  };
+}
+
+function setResolvedPreviewPlan(plan: DataPreviewRequest["fetch_plan"]) {
+  useResolveDataNeedsMock.mockReturnValue({
+    data: { fetch_plans: [plan], candidates: [], warnings: [] },
+    error: null,
+    isPending: false,
+    mutate: resolveMutateMock,
+  });
+}
+
+function useControlledPreviewMutation(
+  mutationFn: (request: DataPreviewRequest) => Promise<DataPreviewResponse>,
+) {
+  return useMutation({ mutationFn });
+}
 
 function readExport(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -510,6 +566,231 @@ describe("DataIntelligencePanel", () => {
       ],
       mode: "hybrid",
     });
+  });
+
+  it("shows the observed fallback and withholds it after the exact selected request changes", async () => {
+    const user = userEvent.setup();
+    setResolvedPreviewPlan(previewPlan);
+    let completePreview: (value: DataPreviewResponse) => void = () => undefined;
+    const reply = new Promise<DataPreviewResponse>((resolve) => {
+      completePreview = resolve;
+    });
+    const readPreview = vi.fn<
+      (request: DataPreviewRequest) => Promise<DataPreviewResponse>
+    >(() => reply);
+    usePreviewFetchPlanMock.mockImplementation(
+      function useSelectedPreviewFixture() {
+        return useControlledPreviewMutation(readPreview);
+      },
+    );
+
+    const view = renderWithProviders(<DataIntelligencePanel />, {
+      interactiveProviders: true,
+    });
+    await user.click(
+      screen.getByRole("button", { name: "panels.dataIntelligence.preview" }),
+    );
+
+    expect(readPreview).toHaveBeenCalledWith(
+      {
+        allow_fallback: true,
+        fetch_plan: previewPlan,
+      },
+      expect.anything(),
+    );
+    expect(
+      within(screen.getByTestId("fetch-plan-preview")).getByText(
+        "common.loading",
+      ),
+    ).toBeVisible();
+
+    await act(async () => {
+      completePreview(previewResponse());
+    });
+
+    const selected = await screen.findByText(
+      'panels.dataIntelligence.previewActualSource:{"connector":"fallback-B","dataset":"returned-series"}',
+    );
+    expect(selected).toBeVisible();
+    expect(
+      screen.getByText("inflation -> primary-A / requested-series"),
+    ).toBeVisible();
+    expect(
+      within(screen.getByTestId("fetch-plan-preview")).getByText(/"rows":"12"/),
+    ).toBeVisible();
+
+    setResolvedPreviewPlan({ ...previewPlan, date_end: "2025" });
+    view.rerender(<DataIntelligencePanel />);
+    expect(screen.queryByTestId("fetch-plan-preview")).not.toBeInTheDocument();
+    expect(selected).not.toBeInTheDocument();
+    expect(readPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {
+      name: "connector failure",
+      fields: {
+        status: "error",
+        coverage_ok: false,
+        completeness: 0,
+        row_count: 0,
+      },
+      expected: "panels.dataIntelligence.previewReturnedError",
+      sourceLabel: "previewAttemptedSource",
+      showCounts: false,
+    },
+    {
+      name: "successful empty preview",
+      fields: { status: "ok", row_count: 0 },
+      expected: "panels.dataIntelligence.previewEmpty",
+      sourceLabel: "previewActualSource",
+      showCounts: false,
+    },
+    {
+      name: "insufficient coverage",
+      fields: {
+        status: "insufficient_coverage",
+        coverage_ok: false,
+        completeness: 0.2,
+        row_count: 0,
+      },
+      expected: "panels.dataIntelligence.previewInsufficientCoverage",
+      sourceLabel: "previewActualSource",
+      showCounts: true,
+    },
+  ] as const)(
+    "separates $name from unavailable counts",
+    async ({ fields, expected, showCounts, sourceLabel }) => {
+      const user = userEvent.setup();
+      setResolvedPreviewPlan(previewPlan);
+      usePreviewFetchPlanMock.mockImplementation(
+        function usePreviewOutcomeFixture() {
+          return useControlledPreviewMutation(() =>
+            Promise.resolve(previewResponse(fields)),
+          );
+        },
+      );
+      renderWithProviders(<DataIntelligencePanel />, {
+        interactiveProviders: true,
+      });
+      await user.click(
+        screen.getByRole("button", { name: "panels.dataIntelligence.preview" }),
+      );
+
+      expect(await screen.findByText(expected)).toBeVisible();
+      const preview = within(screen.getByTestId("fetch-plan-preview"));
+      expect(
+        preview.getByText(
+          `panels.dataIntelligence.${sourceLabel}:{"connector":"fallback-B","dataset":"returned-series"}`,
+        ),
+      ).toBeVisible();
+      expect(
+        preview.queryByText(/panels\.dataIntelligence\.previewMeta/) !== null,
+      ).toBe(showCounts);
+    },
+  );
+
+  it("shows transport failure separately from a zero-row connector result", async () => {
+    const user = userEvent.setup();
+    setResolvedPreviewPlan(previewPlan);
+    usePreviewFetchPlanMock.mockImplementation(
+      function useTransportFailureFixture() {
+        return useControlledPreviewMutation(() =>
+          Promise.reject(
+            new RuntimeApiRequestError(null, 503, "Transport failure fixture"),
+          ),
+        );
+      },
+    );
+    renderWithProviders(<DataIntelligencePanel />, {
+      interactiveProviders: true,
+    });
+    await user.click(
+      screen.getByRole("button", { name: "panels.dataIntelligence.preview" }),
+    );
+
+    expect(
+      await screen.findByText("shared.ui.apiErrorAlert.server.summary"),
+    ).toBeVisible();
+    const preview = within(screen.getByTestId("fetch-plan-preview"));
+    expect(
+      preview.queryByText(/panels\.dataIntelligence\.previewMeta/),
+    ).not.toBeInTheDocument();
+    expect(
+      preview.queryByText("panels.dataIntelligence.previewEmpty"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("auto-previews the exact selected context and preserves its known source lane", async () => {
+    const selectedPlan = {
+      connectorId: "primary-A",
+      datasetId: "requested-series",
+      dateEnd: "2024",
+      dateStart: "2020",
+      fallbackCount: 1,
+      filters: { country: ["US"] },
+      granularity: "annual",
+      matchedNeedIds: [],
+      metricId: "inflation",
+      notes: [],
+      planId: "context-plan",
+      profileId: null,
+      qualityMin: 0.8,
+      sourceLane: "catalog",
+    } satisfies RunEvidencePlan;
+    const readPreview = vi.fn(async (request: DataPreviewRequest) =>
+      previewResponse({
+        connector_id: request.fetch_plan.connector_id,
+        dataset_id: request.fetch_plan.dataset_id,
+        row_count: request.fetch_plan.date_end === "2024" ? 12 : 9,
+      }),
+    );
+    usePreviewFetchPlanMock.mockImplementation(
+      function useContextPreviewFixture() {
+        return useControlledPreviewMutation(readPreview);
+      },
+    );
+    const view = renderWithProviders(
+      <DataIntelligencePanel
+        mode="context"
+        runId="run-first"
+        selectedPlan={selectedPlan}
+      />,
+      { interactiveProviders: true },
+    );
+    expect(await screen.findByText(/"rows":"12"/)).toBeVisible();
+    expect(readPreview).toHaveBeenCalledWith(
+      {
+        allow_fallback: true,
+        fetch_plan: expect.objectContaining({
+          source_lane: "catalog",
+          date_end: "2024",
+          fallbacks: [],
+          filters: { country: ["US"] },
+        }),
+      },
+      expect.anything(),
+    );
+
+    view.rerender(
+      <DataIntelligencePanel
+        mode="context"
+        runId="run-first"
+        selectedPlan={{ ...selectedPlan }}
+      />,
+    );
+    expect(readPreview).toHaveBeenCalledTimes(1);
+
+    view.rerender(
+      <DataIntelligencePanel
+        mode="context"
+        runId="run-first"
+        selectedPlan={{ ...selectedPlan, dateEnd: "2025" }}
+      />,
+    );
+    expect(screen.queryByText(/"rows":"12"/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/"rows":"9"/)).toBeVisible();
+    expect(readPreview).toHaveBeenCalledTimes(2);
   });
 
   it("displays the typed refusal code for a runtime profile conflict", () => {

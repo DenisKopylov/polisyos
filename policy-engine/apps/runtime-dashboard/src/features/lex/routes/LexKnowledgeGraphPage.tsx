@@ -117,6 +117,7 @@ export default function LexKnowledgeGraph() {
 
     const selectedOutputDir = outputDir;
     setIsPreparingSearch(true);
+    updateShareState({ outputDir: selectedOutputDir, q: query });
     try {
       const profileResult = await searchProfileQuery.refetch();
       const profile = profileResult.error ? undefined : profileResult.data;
@@ -133,7 +134,6 @@ export default function LexKnowledgeGraph() {
             }
           : {}),
       };
-      updateShareState({ outputDir: selectedOutputDir, q: query });
       searchMutation.mutate(body);
     } finally {
       setIsPreparingSearch(false);
@@ -155,9 +155,35 @@ export default function LexKnowledgeGraph() {
       count: typeof entry.count === "number" ? entry.count : 0,
     }))
     .filter((entry) => entry.entityType.length > 0);
-  const searchResults = searchMutation.data?.results ?? [];
+  const searchRequest = searchMutation.variables;
+  const searchMatchesSelection =
+    searchRequest?.output_dir === outputDir &&
+    searchRequest?.query === searchQuery.trim();
+  const searchOutcome =
+    searchMatchesSelection &&
+    searchMutation.data?.query === searchRequest?.query
+      ? searchMutation.data
+      : undefined;
+  const completedSearch =
+    searchOutcome?.search_status === "executed" &&
+    searchOutcome.search_mode !== null &&
+    searchOutcome.total !== null
+      ? searchOutcome
+      : null;
+  const searchResults = completedSearch?.results ?? [];
   const legalRelationRefusal =
-    searchMutation.data?.legal_relation_refusal ?? null;
+    completedSearch?.legal_relation_refusal ??
+    (searchOutcome?.search_status === "relation_verification_missing"
+      ? searchOutcome.legal_relation_refusal
+      : null);
+  const unexecutedSearchMessage =
+    searchOutcome?.search_status === "graph_missing"
+      ? t("pages.lex.noKnowledgeGraph", { outputDir })
+      : searchOutcome?.search_status === "search_failed"
+        ? t("pages.lex.searchExecutionFailed")
+        : searchOutcome?.search_status === "relation_verification_missing"
+          ? t("pages.lex.searchExecutionRelationUnavailable")
+          : null;
   const searchColumns = useMemo(
     () => [
       {
@@ -472,11 +498,13 @@ export default function LexKnowledgeGraph() {
 
         {statsQuery.error && <ApiErrorAlert error={statsQuery.error} />}
 
-        {statsQuery.data && !statsQuery.data.db_exists && (
-          <p className="text-muted text-sm">
-            {t("pages.lex.noKnowledgeGraph", { outputDir })}
-          </p>
-        )}
+        {statsQuery.data &&
+          !statsQuery.data.db_exists &&
+          searchOutcome?.search_status !== "graph_missing" && (
+            <p className="text-muted text-sm">
+              {t("pages.lex.noKnowledgeGraph", { outputDir })}
+            </p>
+          )}
 
         {statsQuery.data && statsQuery.data.db_exists && (
           <div className="space-y-4">
@@ -619,26 +647,37 @@ export default function LexKnowledgeGraph() {
             <ApiErrorAlert error={searchProfileQuery.error} />
           )}
 
-          {Boolean(searchMutation.error) && (
+          {searchMatchesSelection && Boolean(searchMutation.error) && (
             <ApiErrorAlert error={searchMutation.error} />
           )}
 
-          {searchMutation.data && (
+          {unexecutedSearchMessage && (
+            <p
+              className="text-muted text-sm"
+              data-testid="lex-search-execution-outcome"
+              role="status"
+            >
+              {unexecutedSearchMessage}
+            </p>
+          )}
+
+          {completedSearch && (
             <p
               className="text-muted text-xs"
               data-testid="lex-search-result-mode"
               role="status"
             >
-              {searchMutation.data.search_mode === "vector"
-                ? t("pages.lex.vectorSearchMode")
+              {completedSearch.search_mode === "vector"
+                ? t("pages.lex.hybridSearchMode")
                 : t("pages.lex.textSearchMode")}
-              {searchMutation.data.vector_refusal_code && (
-                <>
-                  {" "}
-                  {t("pages.lex.vectorSearchRefused")}{" "}
-                  <code>{searchMutation.data.vector_refusal_code}</code>
-                </>
-              )}
+              {completedSearch.search_mode === "text" &&
+                completedSearch.vector_refusal_code && (
+                  <>
+                    {" "}
+                    {t("pages.lex.vectorSearchRefused")}{" "}
+                    <code>{completedSearch.vector_refusal_code}</code>
+                  </>
+                )}
             </p>
           )}
 
@@ -660,23 +699,19 @@ export default function LexKnowledgeGraph() {
             </div>
           )}
 
-          {searchMutation.data &&
-            searchResults.length === 0 &&
-            !legalRelationRefusal && (
-              <p className="text-muted text-sm">
-                {t("pages.lex.noResults", {
-                  query: searchMutation.data.query,
-                })}
-              </p>
-            )}
+          {completedSearch && searchResults.length === 0 && (
+            <p className="text-muted text-sm">
+              {t("pages.lex.noResults", { query: completedSearch.query })}
+            </p>
+          )}
 
-          {searchMutation.data && searchResults.length > 0 && (
+          {completedSearch && searchResults.length > 0 && (
             <div>
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-muted text-xs">
                   {t("pages.lex.resultsSummary", {
-                    count: searchMutation.data.total,
-                    query: searchMutation.data.query,
+                    count: completedSearch.total,
+                    query: completedSearch.query,
                   })}
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -713,15 +748,16 @@ export default function LexKnowledgeGraph() {
                     type="button"
                     onClick={() =>
                       exportJson("lex-search-results.json", {
-                        outputDir,
-                        query: searchMutation.data?.query ?? searchQuery,
-                        meta: searchMutation.data?.meta,
-                        search_mode: searchMutation.data?.search_mode,
+                        outputDir: searchRequest?.output_dir,
+                        query: completedSearch.query,
+                        meta: completedSearch.meta,
+                        search_status: completedSearch.search_status,
+                        search_mode: completedSearch.search_mode,
                         vector_refusal_code:
-                          searchMutation.data?.vector_refusal_code,
+                          completedSearch.vector_refusal_code,
                         legal_relation_refusal:
-                          searchMutation.data?.legal_relation_refusal,
-                        total: searchMutation.data?.total,
+                          completedSearch.legal_relation_refusal,
+                        total: completedSearch.total,
                         results: searchResults,
                       })
                     }

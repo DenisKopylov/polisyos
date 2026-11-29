@@ -101,7 +101,7 @@ def build_legal_search_profile_fixture(output_dir: Path) -> LegalSearchProfileFi
             "INSERT INTO lex_facts VALUES ('fact-annual-leave', 'Worker', 'Працівник', "
             "'is entitled to', 'annual leave', 'щорічну відпустку', "
             "'Worker is entitled to annual leave', 'right', 'entitlement', 'entitlement', "
-            "'', '', '', '{}', 'Працівник має право на щорічну відпустку', 'grounded_fact')"
+            "'', '', '', '{}', 'Працівник має право на щорічну відпустку', 'search_candidate')"
         )
         connection.execute(
             "CREATE TABLE lex_provisions (provision_id VARCHAR, provision_text VARCHAR)"

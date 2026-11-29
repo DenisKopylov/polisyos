@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/render";
@@ -68,7 +68,16 @@ describe("TrustPosturePage", () => {
     const claimBearingBefore = [
       ...view.container.querySelectorAll("[data-trust-claim-bearing]"),
     ].map((node) => node.textContent);
-    fireEvent.click(screen.getByRole("button", { name: "Reviewer" }));
+    expect(
+      view.container.querySelectorAll("[data-trust-evidence-detail]"),
+    ).toHaveLength(0);
+    const levels = screen.getByRole("group", { name: "Posture detail" });
+    expect(within(levels).getAllByRole("button")).toHaveLength(2);
+    expect(within(levels).queryByRole("button", { name: "Expert" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Posture detail" }));
+    expect(
+      screen.getByRole("button", { name: "Posture detail" }),
+    ).toHaveAttribute("aria-pressed", "true");
     const claimBearingAfter = [
       ...view.container.querySelectorAll("[data-trust-claim-bearing]"),
     ].map((node) => node.textContent);

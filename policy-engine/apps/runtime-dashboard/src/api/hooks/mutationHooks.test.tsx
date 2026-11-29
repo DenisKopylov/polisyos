@@ -545,6 +545,7 @@ describe("mutation hooks", () => {
           query: "transport law",
           results: [],
           search_mode: "text",
+          search_status: "executed",
           total: 0,
           vector_refusal_code: null,
         },

@@ -13714,7 +13714,7 @@ export interface components {
         };
         /**
          * LexSearchResponse
-         * @description Return ranked Lex facts with the actual retrieval mode and refusal reason.
+         * @description Report whether Lex returned a ranked candidate result and how it was retrieved.
          */
         LexSearchResponse: {
             legal_relation_refusal?: components["schemas"]["LexSourceRelationRefusal"] | null;
@@ -13722,17 +13722,16 @@ export interface components {
             /** Query */
             query: string;
             /** Results */
-            results?: components["schemas"]["LexSearchResultItem"][];
+            results: components["schemas"]["LexSearchResultItem"][];
+            /** Search Mode */
+            search_mode: ("text" | "vector") | null;
             /**
-             * Search Mode
+             * Search Status
              * @enum {string}
              */
-            search_mode: "text" | "vector";
-            /**
-             * Total
-             * @default 0
-             */
-            total: number;
+            search_status: "executed" | "graph_missing" | "search_failed" | "relation_verification_missing";
+            /** Total */
+            total: number | null;
             /** Vector Refusal Code */
             vector_refusal_code: string | null;
         };
@@ -14430,6 +14429,27 @@ export interface components {
              */
             status: "selected" | "verification_missing" | "invalid";
             vector_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+        };
+        /**
+         * MethodOutputRef
+         * @description Selected JSON output payload for one method invocation and declared slot.
+         */
+        MethodOutputRef: {
+            artifact_id: string;
+            /**
+             * Kind
+             * @default foundry.method_output
+             * @constant
+             */
+            kind: "foundry.method_output";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256?: string | null;
+            /**
+             * Media Type
+             * @default application/json
+             * @constant
+             */
+            media_type: "application/json";
         };
         /**
          * MetricCandidate
@@ -18025,6 +18045,102 @@ export interface components {
             state: "refused";
             surface: components["schemas"]["AuthoritySurface"];
             value_id: components["schemas"]["AuthorityValueId"];
+        };
+        /**
+         * RegisteredSQLGraphInputSelection
+         * @description Request candidate semantics for one captured SQL cell and compiled model port.
+         */
+        RegisteredSQLGraphInputSelection: {
+            /** Declared Release */
+            declared_release: string;
+            /** Port Id */
+            port_id: string;
+            /**
+             * Schema Version
+             * @default 1.0
+             * @constant
+             */
+            schema_version?: "1.0";
+            source_definition_ref: components["schemas"]["VariableSemanticDefinitionRef"];
+            /** Source Path */
+            source_path: string;
+            source_representation_ref: components["schemas"]["VariableRepresentationRef"];
+            source_scope: _RuntimeApiRequestView_4d_6f_64_65_6c_49_6e_70_75_74_53_63_6f_70_65;
+        };
+        /**
+         * RegisteredSQLGraphOccurrenceUse
+         * @description Source applicability of one verified method occurrence in a saved graph.
+         */
+        RegisteredSQLGraphOccurrenceUse: {
+            /**
+             * Dependency
+             * @enum {string}
+             */
+            dependency: "direct" | "transitive" | "independent_of_selected_source";
+            /** Node Id */
+            node_id: string;
+            /** Occurrence Id */
+            occurrence_id: string;
+            /** Outputs */
+            outputs: components["schemas"]["RegisteredSQLGraphOutputUse"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "available" | "source_withdrawn";
+        };
+        /**
+         * RegisteredSQLGraphOutputUse
+         * @description Historical output identity and its available candidate value in this read.
+         */
+        RegisteredSQLGraphOutputUse: {
+            /** Available Candidate Value */
+            available_candidate_value?: number | null;
+            historical_output_ref: components["schemas"]["MethodOutputRef"];
+            /** Slot Id */
+            slot_id: string;
+        };
+        /**
+         * RegisteredSQLGraphSourceUseDebugView
+         * @description Project one refreshed source fence over the verified saved method dependencies.
+         */
+        RegisteredSQLGraphSourceUseDebugView: {
+            /**
+             * Authority Status
+             * @default non_authority
+             * @constant
+             */
+            authority_status: "non_authority";
+            /**
+             * Limitations
+             * @default []
+             */
+            limitations: string[];
+            method_execution_bundle_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            /**
+             * Occurrences
+             * @default []
+             */
+            occurrences: components["schemas"]["RegisteredSQLGraphOccurrenceUse"][];
+            owner_current_use?: components["schemas"]["SourceCurrentUseProjection"] | null;
+            /**
+             * Projection Class
+             * @default candidate_reference_only
+             * @constant
+             */
+            projection_class: "candidate_reference_only";
+            /**
+             * Schema Version
+             * @default 1.0
+             * @constant
+             */
+            schema_version: "1.0";
+            source_basis_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "current" | "withdrawn" | "unknown";
         };
         /**
          * RegisteredSQLMaterializationRequest
@@ -23105,6 +23221,7 @@ export interface components {
              * @constant
              */
             projection_class: "candidate_reference_only";
+            registered_sql_graph_source_use?: components["schemas"]["RegisteredSQLGraphSourceUseDebugView"] | null;
             /** Run Id */
             run_id: string;
             simulation_result: components["schemas"]["SimulationResult"];
@@ -24130,6 +24247,48 @@ export interface components {
          */
         ValueRefusalCode: "no_runtime_composition_rule" | "no_runtime_estimator" | "analysis_not_runtime_resident" | "no_runtime_producer" | "owned_by_another_surface";
         /**
+         * VariableRepresentationRef
+         * @description Selected CAS reference to one versioned measurement representation.
+         */
+        VariableRepresentationRef: {
+            artifact_id: components["schemas"]["ArtifactID-Input"];
+            /**
+             * Kind
+             * @default catalog.variable_representation
+             * @constant
+             */
+            kind?: "catalog.variable_representation";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @default application/json
+             * @constant
+             */
+            media_type?: "application/json";
+        };
+        /**
+         * VariableSemanticDefinitionRef
+         * @description Selected CAS reference to one versioned semantic definition.
+         */
+        VariableSemanticDefinitionRef: {
+            artifact_id: components["schemas"]["ArtifactID-Input"];
+            /**
+             * Kind
+             * @default catalog.variable_semantic_definition
+             * @constant
+             */
+            kind?: "catalog.variable_semantic_definition";
+            /** Manifest Profile Sha256 */
+            manifest_profile_sha256: string;
+            /**
+             * Media Type
+             * @default application/json
+             * @constant
+             */
+            media_type?: "application/json";
+        };
+        /**
          * VerificationMetadata
          * @description Audit metadata used by Trust View without changing the underlying truth.
          */
@@ -24277,6 +24436,7 @@ export interface components {
                 /** @constant */
                 media_type: "application/json";
             }) | string | null;
+            registered_sql_model_input?: components["schemas"]["RegisteredSQLGraphInputSelection"] | null;
             registry_bundle_ref?: components["schemas"]["ArtifactRef-Input"] | null;
             /** Research Intent Ref */
             research_intent_ref?: string | null;
@@ -37596,6 +37756,31 @@ type _RuntimeApiRequestView_4c_69_6e_65_61_67_65_43_6f_6d_70_61_63_74_53_75_6d_6
             kind?: "source" | "transform" | "model" | "agent" | "result" | "artifact" | "dataset" | "method" | "unknown";
             /** Label */
             label: string;
+        };
+type _RuntimeApiRequestView_4d_6f_64_65_6c_49_6e_70_75_74_53_63_6f_70_65 = {
+            /** Geography Ref */
+            geography_ref: string;
+            /** Jurisdiction Ref */
+            jurisdiction_ref: string;
+            /** Period Basis */
+            period_basis?: ("calendar_year" | "fiscal_year" | "unknown") | null;
+            /**
+             * Period End
+             * Format: date
+             */
+            period_end: string;
+            /**
+             * Period Start
+             * Format: date
+             */
+            period_start: string;
+            /** Population Ref */
+            population_ref: string;
+            /**
+             * Time Role
+             * @enum {string}
+             */
+            time_role: "observation_time" | "valid_time";
         };
 type _RuntimeApiRequestView_50_72_6f_6a_65_63_74_69_6f_6e_49_64 = "depth-n-cycle-board" | "value-gate" | "generation-cycle-disposition" | "engine-census" | "fork-b-relation-census" | "acquisition-routing-contract" | "n13a-acquisition-census" | "n13a-live-probe-journal" | "acquisition-growth" | "capability-reality" | "cluster-ownership" | "layer3-health-metrics" | "legacy-proving-ground" | "surface-readiness";
 type _RuntimeApiRequestView_51_75_61_6e_74_69_74_79_55_6e_63_65_72_74_61_69_6e_74_79 = {

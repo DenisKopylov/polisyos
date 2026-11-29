@@ -3904,6 +3904,7 @@ describe("runtime API validators", () => {
       results: [factResult],
       total: 1,
       search_mode: "text",
+      search_status: "executed",
       vector_refusal_code: "query_profile_unavailable",
     };
     const response = lexSearchResponseSchema.parse(responsePayload);
@@ -3931,6 +3932,7 @@ describe("runtime API validators", () => {
       results: [],
       total: 0,
       search_mode: "vector",
+      search_status: "executed",
       vector_refusal_code: null,
     });
 
@@ -3975,6 +3977,7 @@ describe("runtime API validators", () => {
       results: [],
       total: 0,
       search_mode: "text",
+      search_status: "executed",
       vector_refusal_code: "query_profile_malformed",
     });
     expect(malformedIntentResponse.search_mode).toBe("text");
@@ -4016,7 +4019,7 @@ describe("runtime API validators", () => {
     ).toBe(false);
   });
 
-  it("requires the Legal response mode and an explicit refusal slot", () => {
+  it("requires a Legal search outcome with a consistent mode and observed count", () => {
     const response = {
       meta: {
         request_id: "request-legal-search",
@@ -4027,6 +4030,7 @@ describe("runtime API validators", () => {
       results: [],
       total: 0,
       search_mode: "text",
+      search_status: "executed",
       vector_refusal_code: "query_profile_unavailable",
     };
 
@@ -4048,6 +4052,29 @@ describe("runtime API validators", () => {
         vector_refusal_code: undefined,
       }).success,
     ).toBe(false);
+    for (const mutation of [
+      { search_status: undefined },
+      { total: undefined },
+      { total: 1 },
+      { search_mode: null },
+      { search_status: "graph_missing" },
+    ]) {
+      expect(
+        lexSearchResponseSchema.safeParse({ ...response, ...mutation }).success,
+      ).toBe(false);
+    }
+    const unavailable = {
+      ...response,
+      search_status: "graph_missing",
+      search_mode: null,
+      total: null,
+    };
+    expect(lexSearchResponseSchema.parse(unavailable)).toMatchObject(
+      unavailable,
+    );
+    expect(
+      lexSearchResponseSchema.safeParse({ ...unavailable, total: 0 }).success,
+    ).toBe(false);
   });
 
   it("preserves the typed Legal source-relation refusal and rejects malformed supplied values", () => {
@@ -4061,6 +4088,7 @@ describe("runtime API validators", () => {
       results: [],
       total: 0,
       search_mode: "text",
+      search_status: "executed",
       vector_refusal_code: null,
     } as const;
     const refusal = {

@@ -196,6 +196,7 @@ const NUMERIC_VARIABLE_REASONS = new Map<string, string>([
   ["seconds", "Explicit seconds."],
   ["selected", "Selected-profile cardinality."],
   ["share", "Cohort or population share."],
+  ["shown", "Number of rows currently shown before a list is truncated."],
   ["strength", "Explicit percentage strength."],
   ["start", "Numeric start of the displayed simulation horizon."],
   ["step", "Numeric simulation step or step index."],
@@ -211,7 +212,7 @@ const NUMERIC_VARIABLE_REASONS = new Map<string, string>([
 ]);
 
 const NUMERIC_VARIABLE_KEY_SET_SHA256 =
-  "c2ceefa5b71d7cca57bbd8828442dfd36a7f566213c2cdfb47dd06155543f139";
+  "bd18b2930697c52a7cdf12cd769a632809a7f2ca15467278e88c8465fd733b5c";
 
 const NON_NUMERIC_VARIABLE_REASONS = new Map<string, string>(
   `actor
@@ -345,6 +346,10 @@ NON_NUMERIC_VARIABLE_REASONS.set(
 
 for (const [variable, reason] of [
   ["action", "A typed planner-action label, not a quantity."],
+  [
+    "attribute",
+    "ContrastEnforcer renders the inspected exemption attribute name as descriptive text, not as a quantity.",
+  ],
   ["afterDigest", "SHA-256 identity of estimator parameters after execution."],
   ["afterEstimator", "Estimator class identity after execution."],
   ["atomIds", "Comma-separated intervention atom identifiers."],
@@ -504,9 +509,26 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "surfaceRegistry.panels.sensitivityAvailability.label",
   "surfaceRegistry.panels.stressTestAvailability.description",
   "surfaceRegistry.panels.stressTestAvailability.label",
+  "causal.pathAnalysis.directedEdge",
+  "causal.pathAnalysis.structuralOnly",
+  "causal.pathAnalysis.twoEdgeDirectedChain",
+  "pages.lex.hybridSearchMode",
+  "pages.lex.searchExecutionFailed",
+  "pages.lex.searchExecutionRelationUnavailable",
+  "panels.dataIntelligence.previewActualSource",
+  "panels.dataIntelligence.previewAttemptedSource",
+  "panels.dataIntelligence.previewEmpty",
+  "panels.dataIntelligence.previewInsufficientCoverage",
+  "panels.dataIntelligence.previewReturnedError",
+  "panels.governance.legalExecution",
+  "panels.governance.legalFindingVerification",
+  "panels.governance.legalReportReference",
+  "panels.governance.verificationNotEstablished",
+  "shared.a11y.contrastEnforcer.coverage",
+  "shared.a11y.contrastEnforcer.truncation",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "9c0e86fb6be42fa8d6717123895bebdcd41d10609c69e08aefd9e79b1f7a027b";
+  "f09308f224844188b4ea5773fadaec2c4f5af1cf4274709a944d6b81ec6aa4e7";
 const ACTIVE_LOCALE_LEAF_COUNT =
   BASE_ACTIVE_LOCALE_LEAF_COUNT + E02_CLOSEOUT_LOCALE_KEYS.size;
 const BASE_NON_COUNT_MESSAGE_COUNT = 348;
@@ -569,6 +591,13 @@ const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
   "pages.runs.predictiveCalibration.selectedOutcomeLevel#{observed}",
   "pages.runs.predictiveCalibration.selectedOutcomeLevel#{target}",
   "pages.runs.predictiveCalibration.selectedOutcomeLevel#{unit}",
+  "panels.dataIntelligence.previewActualSource#{connector}",
+  "panels.dataIntelligence.previewActualSource#{dataset}",
+  "panels.dataIntelligence.previewAttemptedSource#{connector}",
+  "panels.dataIntelligence.previewAttemptedSource#{dataset}",
+  "shared.a11y.contrastEnforcer.missingExemptionReason#{attribute}",
+  "shared.a11y.contrastEnforcer.truncation#{shown}",
+  "shared.a11y.contrastEnforcer.truncation#{total}",
   "shared.charts.uncertaintyBand.reportedBounds#{lower}",
   "shared.charts.uncertaintyBand.reportedBounds#{type}",
   "shared.charts.uncertaintyBand.reportedBounds#{upper}",
@@ -588,7 +617,9 @@ const NON_COUNT_MESSAGE_COUNT =
 const ADDITIVE_VARIABLE_NAMES = new Set([
   ...MODEL_INPUT_USE_VARIABLE_NAMES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_NAMES,
+  "attribute",
   "dimension",
+  "shown",
   "years",
 ]);
 const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
@@ -906,6 +937,14 @@ const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
   [
     "pages.runs.predictiveCalibration.selectedOutcomeLevel#{observed}",
     "OverviewTab interpolates the observed outcome metric scalar in a fixed label.",
+  ],
+  [
+    "shared.a11y.contrastEnforcer.truncation#{shown}",
+    "ContrastEnforcer displays the checked count of visible findings before truncation.",
+  ],
+  [
+    "shared.a11y.contrastEnforcer.truncation#{total}",
+    "ContrastEnforcer displays the total finding count in the fixed truncation summary.",
   ],
 ] as const;
 for (const [identity, reason] of E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS) {
@@ -2917,8 +2956,8 @@ describe("locale catalogs", () => {
 
     expect(paths.size).toBe(26);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(43);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(91);
-    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(136);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(92);
+    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(137);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
@@ -2929,8 +2968,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(227);
-    expect(new Set(declaredVariableNames).size).toBe(227);
+    expect(declaredVariableNames).toHaveLength(229);
+    expect(new Set(declaredVariableNames).size).toBe(229);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
@@ -2990,8 +3029,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(176);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(219);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(178);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(221);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3048,7 +3087,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 10, invariant: 33 });
-    expect(allClassifications).toEqual({ pluralized: 10, invariant: 209 });
+    expect(allClassifications).toEqual({ pluralized: 10, invariant: 211 });
     expect(labelGuidedPaths.size).toBe(20);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

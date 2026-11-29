@@ -28871,7 +28871,7 @@
       },
       "LexSearchResponse": {
         "additionalProperties": false,
-        "description": "Return ranked Lex facts with the actual retrieval mode and refusal reason.",
+        "description": "Report whether Lex returned a ranked candidate result and how it was retrieved.",
         "properties": {
           "legal_relation_refusal": {
             "anyOf": [
@@ -28898,17 +28898,41 @@
             "type": "array"
           },
           "search_mode": {
-            "enum": [
-              "text",
-              "vector"
+            "anyOf": [
+              {
+                "enum": [
+                  "text",
+                  "vector"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Search Mode",
+            "title": "Search Mode"
+          },
+          "search_status": {
+            "enum": [
+              "executed",
+              "graph_missing",
+              "search_failed",
+              "relation_verification_missing"
+            ],
+            "title": "Search Status",
             "type": "string"
           },
           "total": {
-            "default": 0,
-            "title": "Total",
-            "type": "integer"
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
           },
           "vector_refusal_code": {
             "anyOf": [
@@ -28925,6 +28949,9 @@
         "required": [
           "meta",
           "query",
+          "results",
+          "total",
+          "search_status",
           "search_mode",
           "vector_refusal_code"
         ],
@@ -30512,6 +30539,44 @@
           "status"
         ],
         "title": "MethodMetricProjectionResponse",
+        "type": "object"
+      },
+      "MethodOutputRef": {
+        "additionalProperties": false,
+        "description": "Selected JSON output payload for one method invocation and declared slot.",
+        "properties": {
+          "artifact_id": {
+            "type": "string"
+          },
+          "kind": {
+            "const": "foundry.method_output",
+            "default": "foundry.method_output",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^sha256:[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Profile Sha256"
+          },
+          "media_type": {
+            "const": "application/json",
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id"
+        ],
+        "title": "MethodOutputRef",
         "type": "object"
       },
       "MetricCandidate": {
@@ -39373,6 +39438,226 @@
           "retired_from"
         ],
         "title": "RefusedAuthorityValue",
+        "type": "object"
+      },
+      "RegisteredSQLGraphInputSelection": {
+        "additionalProperties": false,
+        "description": "Request candidate semantics for one captured SQL cell and compiled model port.",
+        "properties": {
+          "declared_release": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Declared Release",
+            "type": "string"
+          },
+          "port_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Port Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "1.0",
+            "default": "1.0",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_definition_ref": {
+            "$ref": "#/components/schemas/VariableSemanticDefinitionRef"
+          },
+          "source_path": {
+            "maxLength": 512,
+            "pattern": "^(0|[1-9][0-9]*)\\.[^.\\r\\n]+$",
+            "title": "Source Path",
+            "type": "string"
+          },
+          "source_representation_ref": {
+            "$ref": "#/components/schemas/VariableRepresentationRef"
+          },
+          "source_scope": {
+            "$ref": "#/components/schemas/ModelInputScope"
+          }
+        },
+        "required": [
+          "port_id",
+          "source_path",
+          "source_definition_ref",
+          "source_representation_ref",
+          "source_scope",
+          "declared_release"
+        ],
+        "title": "RegisteredSQLGraphInputSelection",
+        "type": "object"
+      },
+      "RegisteredSQLGraphOccurrenceUse": {
+        "additionalProperties": false,
+        "description": "Source applicability of one verified method occurrence in a saved graph.",
+        "properties": {
+          "dependency": {
+            "enum": [
+              "direct",
+              "transitive",
+              "independent_of_selected_source"
+            ],
+            "title": "Dependency",
+            "type": "string"
+          },
+          "node_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Node Id",
+            "type": "string"
+          },
+          "occurrence_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Occurrence Id",
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/RegisteredSQLGraphOutputUse"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Outputs",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "source_withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "occurrence_id",
+          "node_id",
+          "dependency",
+          "status",
+          "outputs"
+        ],
+        "title": "RegisteredSQLGraphOccurrenceUse",
+        "type": "object"
+      },
+      "RegisteredSQLGraphOutputUse": {
+        "additionalProperties": false,
+        "description": "Historical output identity and its available candidate value in this read.",
+        "properties": {
+          "available_candidate_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Candidate Value"
+          },
+          "historical_output_ref": {
+            "$ref": "#/components/schemas/MethodOutputRef"
+          },
+          "slot_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Slot Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slot_id",
+          "historical_output_ref"
+        ],
+        "title": "RegisteredSQLGraphOutputUse",
+        "type": "object"
+      },
+      "RegisteredSQLGraphSourceUseDebugView": {
+        "additionalProperties": false,
+        "description": "Project one refreshed source fence over the verified saved method dependencies.",
+        "properties": {
+          "authority_status": {
+            "const": "non_authority",
+            "default": "non_authority",
+            "title": "Authority Status",
+            "type": "string"
+          },
+          "limitations": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Limitations",
+            "type": "array"
+          },
+          "method_execution_bundle_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "occurrences": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/RegisteredSQLGraphOccurrenceUse"
+            },
+            "maxItems": 128,
+            "title": "Occurrences",
+            "type": "array"
+          },
+          "owner_current_use": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceCurrentUseProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "projection_class": {
+            "const": "candidate_reference_only",
+            "default": "candidate_reference_only",
+            "title": "Projection Class",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": "1.0",
+            "default": "1.0",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "source_basis_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "current",
+              "withdrawn",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "RegisteredSQLGraphSourceUseDebugView",
         "type": "object"
       },
       "RegisteredSQLMaterializationRequest": {
@@ -52898,6 +53183,16 @@
             "title": "Projection Class",
             "type": "string"
           },
+          "registered_sql_graph_source_use": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegisteredSQLGraphSourceUseDebugView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "run_id": {
             "title": "Run Id",
             "type": "string"
@@ -55217,6 +55512,70 @@
         "title": "ValueRefusalCode",
         "type": "string"
       },
+      "VariableRepresentationRef": {
+        "additionalProperties": false,
+        "description": "Selected CAS reference to one versioned measurement representation.",
+        "properties": {
+          "artifact_id": {
+            "$ref": "#/components/schemas/ArtifactID-Input"
+          },
+          "kind": {
+            "const": "catalog.variable_representation",
+            "default": "catalog.variable_representation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "manifest_profile_sha256"
+        ],
+        "title": "VariableRepresentationRef",
+        "type": "object"
+      },
+      "VariableSemanticDefinitionRef": {
+        "additionalProperties": false,
+        "description": "Selected CAS reference to one versioned semantic definition.",
+        "properties": {
+          "artifact_id": {
+            "$ref": "#/components/schemas/ArtifactID-Input"
+          },
+          "kind": {
+            "const": "catalog.variable_semantic_definition",
+            "default": "catalog.variable_semantic_definition",
+            "title": "Kind",
+            "type": "string"
+          },
+          "manifest_profile_sha256": {
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Manifest Profile Sha256",
+            "type": "string"
+          },
+          "media_type": {
+            "const": "application/json",
+            "default": "application/json",
+            "title": "Media Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "manifest_profile_sha256"
+        ],
+        "title": "VariableSemanticDefinitionRef",
+        "type": "object"
+      },
       "VerificationMetadata": {
         "additionalProperties": false,
         "description": "Audit metadata used by Trust View without changing the underlying truth.",
@@ -55640,6 +55999,16 @@
               }
             ],
             "title": "Production Case Intake Ref"
+          },
+          "registered_sql_model_input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RegisteredSQLGraphInputSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "registry_bundle_ref": {
             "anyOf": [

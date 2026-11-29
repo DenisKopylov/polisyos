@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { RuntimeApiRequestError } from "@/api/http";
+import { readReadingOnboardingState } from "@/features/runs/domain/operatorCraft";
 import { policyDiffFixture } from "@/features/runs/compare/fixtures";
 import { parseDecisionCardPayload } from "@/shared/lib/domain/decision";
 import {
@@ -1658,6 +1659,44 @@ describe("run detail surfaces", () => {
     expect(
       within(panel).getByTestId("reading-onboarding-completion-step"),
     ).toHaveAttribute("data-presentation", "interaction-neutral");
+  });
+
+  it("keeps one completed reading step partial and local", async () => {
+    renderNestedRunDetail("/runs/run-1/overview");
+    const panel = await screen.findByTestId("reading-onboarding-panel");
+    const completion = within(panel).getByTestId(
+      "reading-onboarding-completion-step",
+    );
+    expect(
+      within(completion).getByRole("button", {
+        name: "phase36.onboarding.complete",
+      }),
+    ).toBeDisabled();
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    const stepButtons = within(panel).getAllByRole("button", {
+      name: "phase36.onboarding.complete",
+    });
+    expect(stepButtons).toHaveLength(8);
+    await userEvent.setup().click(stepButtons[0]!);
+
+    const state = readReadingOnboardingState("run-1", {
+      tenantId: "tenant-a",
+      userId: "reviewer-a",
+    });
+    expect(state.completedStepIds).toEqual(["read_decision"]);
+    expect(state.completedAt).toBeNull();
+    expect(state.auditEvents.map((event) => event.kind)).toEqual([
+      "onboarding.step.completed",
+    ]);
+    expect(
+      within(completion).getByRole("button", {
+        name: "phase36.onboarding.complete",
+      }),
+    ).toBeDisabled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("renders OverviewTab with decision, governance, evidence, and timeline sections", () => {

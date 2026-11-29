@@ -445,24 +445,22 @@ class LexPipelineMixin:
             query_profile = None
             profile_error = exc
 
-        if not db_path.exists():
-            return LexSearchResponse(
-                meta=_build_api_meta(request_id),
-                query=request.query,
-                results=[],
-                total=0,
-                search_mode="text",
-                vector_refusal_code=profile_error.code
-                if profile_error is not None
-                else "selected_generation_unavailable"
-                if query_profile is not None
-                else None,
-                legal_relation_refusal=_legal_relation_refusal_projection(),
-            )
+        import duckdb
 
         try:
-            import duckdb
-
+            try:
+                db_path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                return LexSearchResponse(
+                    meta=_build_api_meta(request_id),
+                    query=request.query,
+                    results=[],
+                    total=None,
+                    search_status="graph_missing",
+                    search_mode=None,
+                    vector_refusal_code=profile_error.code if profile_error is not None else None,
+                    legal_relation_refusal=_legal_relation_refusal_projection(),
+                )
             from polisyos.lex import LegalKnowledgeGraph
 
             query_encoder: object | None = None
@@ -521,6 +519,7 @@ class LexPipelineMixin:
                 query=request.query,
                 results=results,
                 total=len(results),
+                search_status="executed",
                 search_mode=search_mode,
                 vector_refusal_code=refusal_code,
                 legal_relation_refusal=_legal_relation_refusal_projection(),
@@ -530,8 +529,9 @@ class LexPipelineMixin:
                 meta=_build_api_meta(request_id),
                 query=request.query,
                 results=[],
-                total=0,
-                search_mode="text",
+                total=None,
+                search_status="relation_verification_missing",
+                search_mode=None,
                 vector_refusal_code=profile_error.code if profile_error is not None else None,
                 legal_relation_refusal=_legal_relation_refusal_projection(exc.refusal),
             )
@@ -547,8 +547,9 @@ class LexPipelineMixin:
                 meta=_build_api_meta(request_id),
                 query=request.query,
                 results=[],
-                total=0,
-                search_mode="text",
-                vector_refusal_code="lex_search_failed",
+                total=None,
+                search_status="search_failed",
+                search_mode=None,
+                vector_refusal_code=profile_error.code if profile_error is not None else None,
                 legal_relation_refusal=_legal_relation_refusal_projection(),
             )

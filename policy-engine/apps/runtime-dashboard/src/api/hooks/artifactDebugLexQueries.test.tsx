@@ -304,7 +304,7 @@ describe("artifact, debug, and lex query hooks", () => {
     await waitFor(() => expect(content.result.current.isSuccess).toBe(true));
     expect(contentSpy).toHaveBeenCalledWith(
       "/api/v1/artifacts/{artifact_id}/content",
-      {
+      expect.objectContaining({
         params: {
           query: {
             max_bytes: 512,
@@ -312,7 +312,8 @@ describe("artifact, debug, and lex query hooks", () => {
           },
           path: { artifact_id: artifactId },
         },
-      },
+        signal: expect.any(AbortSignal),
+      }),
     );
   });
 

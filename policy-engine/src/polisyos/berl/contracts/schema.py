@@ -31,7 +31,7 @@ _PERSISTED_REQUIRED_FIELDS = (
     "validity",
     "audit",
 )
-_JSON_VALUE = TypeAdapter(JsonValue)
+_JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)
 # Pydantic also accepts non-RFC3339 datetime spellings in the strict JSON path.
 _WIRE_DATE_TIME = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"

@@ -8,9 +8,13 @@ from dataclasses import asdict
 
 import pytest
 
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.scientist.methods.search.funnel.level4_full import Level4FullFidelity
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
 from polisyos.scientist.methods.search.funnel.types import FunnelStageResult, UncertaintyEnvelope
+from polisyos.scientist.methods.search.lessons import LessonRegistry
 from polisyos.scientist.methods.search.objective import ObjectiveScoreStatus
+from polisyos.scientist.methods.search.voi_scheduler import PredictiveVOIScheduler
 
 
 class _CountingStage:
@@ -151,3 +155,62 @@ def test_ephemeral_basis_is_not_stored_or_exported_with_funnel_ticket() -> None:
     assert getattr(deepcopy(ticket), "_method_metric_projection_basis", None) is None
     with pytest.raises(TypeError, match="explicit bounded work-packet serializer"):
         pickle.dumps(ticket)
+
+
+class _LegacyZeroWorkflow:
+    def run(self, _state):
+        return {
+            "simulation_results": {
+                "gdp_change": 0.0,
+                "budget_deficit": 0.0,
+                "metric_units": {"gdp_change": "fixture-unit", "budget_deficit": "fixture-unit"},
+            },
+            "feedback": {"verdict": "APPROVE"},
+        }
+
+
+class _RetainedLegacyScoreStage(Level4FullFidelity):
+    def evaluate(self, candidate, _context):
+        return super().evaluate(candidate, {})
+
+
+@pytest.mark.parametrize("request_status", ["legacy", "absent", "requested", "invalid"])
+def test_funnel_admits_legacy_zero_only_when_ad01_is_not_selected(tmp_path, request_status):
+    """A replayable legacy score cannot fill a requested AD01 source slot."""
+    scheduler = PredictiveVOIScheduler()
+    lessons = LessonRegistry(root=tmp_path / "lessons", store=FileSystemCAS(tmp_path / "cas"))
+    stage = _RetainedLegacyScoreStage(
+        workflow_engine=_LegacyZeroWorkflow(), expected_objective_unit="fixture-unit"
+    )
+    funnel = FunnelOrchestrator([stage], voi_scheduler=scheduler, lesson_registry=lessons)
+    context = {"run_id": "legacy-score-replay", "task_family": "policy", "domain": "fiscal"}
+    request_is_absent = request_status in {"legacy", "absent"}
+    if request_status != "legacy":
+        context.update(
+            _funnel_method_metric_projection_identity={
+                "request_status": request_status,
+                "requested_source_run_id": "selected-source"
+                if request_status == "requested"
+                else None,
+            },
+            _funnel_method_metric_projection_basis=None,
+            _funnel_method_metric_score_required=not request_is_absent,
+            _funnel_method_metric_source_request_status=request_status,
+        )
+    ticket = funnel.submit({"candidate_id": "legacy-zero"}, context)
+    outcome = funnel.advance(ticket, policy="full")
+    replay = funnel.get_outcome(ticket.ticket_id)
+
+    expected_status, expected_action = {
+        "legacy": (ObjectiveScoreStatus.AVAILABLE, "complete"),
+        "absent": (ObjectiveScoreStatus.AVAILABLE, "complete"),
+        "requested": (ObjectiveScoreStatus.NOT_ESTABLISHED, "defer"),
+        "invalid": (ObjectiveScoreStatus.INVALID, "reject"),
+    }[request_status]
+    for current in (outcome, replay):
+        assert current.final_action == expected_action
+        assert current.stage_results[4].score_status is expected_status
+        assert current.stage_results[4].objective_value == (0.0 if request_is_absent else None)
+        if request_status != "invalid":
+            assert len(current.lesson_refs) == (1 if request_is_absent else 0)
+    assert len(scheduler.snapshot().observations) == (1 if request_is_absent else 0)

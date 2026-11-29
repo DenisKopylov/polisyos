@@ -204,13 +204,32 @@ def _stable_context_identity(context: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _funnel_score_admission(
-    result: FunnelStageResult, *, owner_context: object | None = None
+    result: FunnelStageResult,
+    *,
+    owner_context: object | None = None,
+    selected_method_score: ObjectiveScoreAdmission | None = None,
 ) -> ObjectiveScoreAdmission:
     """Recompute one selected score admission from the result's retained basis."""
     assessment = result.score_assessment
     prior_admission = result.score_admission
     if assessment is None and prior_admission is not None:
         assessment = prior_admission.reported_assessment
+    if (
+        selected_method_score is not None
+        and assessment is not None
+        and assessment.status is ObjectiveScoreStatus.AVAILABLE
+        and result.score_status is not ObjectiveScoreStatus.INVALID
+    ):
+        if selected_method_score.status is not ObjectiveScoreStatus.AVAILABLE:
+            return selected_method_score
+        if assessment != selected_method_score.reported_assessment:
+            return ObjectiveScoreAdmission(
+                status=ObjectiveScoreStatus.INVALID,
+                predicate_status="not_established",
+                reported_assessment=assessment,
+                recomputed_assessment=None,
+                reason="funnel_score_selected_method_basis_mismatch",
+            )
     if (
         owner_context is None
         and prior_admission is not None
@@ -240,10 +259,15 @@ def _selected_funnel_score_status(result: FunnelStageResult) -> ObjectiveScoreSt
 
 
 def _reconcile_funnel_score(
-    result: FunnelStageResult, *, owner_context: object | None = None
+    result: FunnelStageResult,
+    *,
+    owner_context: object | None = None,
+    selected_method_score: ObjectiveScoreAdmission | None = None,
 ) -> FunnelStageResult:
     """Retain both the score basis and its source-recomputed admission state."""
-    admission = _funnel_score_admission(result, owner_context=owner_context)
+    admission = _funnel_score_admission(
+        result, owner_context=owner_context, selected_method_score=selected_method_score
+    )
     assessment = admission.reported_assessment or result.score_assessment
     if admission.status is ObjectiveScoreStatus.AVAILABLE:
         return replace(
@@ -272,7 +296,7 @@ def _reconcile_funnel_score(
         result, owner_context=owner_context
     )
     feedback = dict(result.feedback)
-    if "completed_method_metric_objective_score" in feedback:
+    if selected_method_score is not None or "completed_method_metric_objective_score" in feedback:
         feedback["completed_method_metric_objective_score"] = {
             "status": admission.status.value,
             "reason": admission.reason,
@@ -764,6 +788,9 @@ class FunnelOrchestrator:
                 resolved_ticket.terminal_basis = terminal_basis
                 self._source_withheld_bases[resolved_ticket.ticket_id] = terminal_basis
             return self.get_outcome(resolved_ticket)
+        selected_method_score = self._selected_method_metric_score(
+            resolved_ticket, owner_context=metric_owner_context
+        )
         execution_target = self._resolve_target_level(target_level, policy)
         continuation_target = self._continuation_target_levels.get(resolved_ticket.ticket_id)
         if continuation_target is not None:
@@ -827,7 +854,11 @@ class FunnelOrchestrator:
                 resolved_ticket.is_terminal = True
                 resolved_ticket.continuation_reason = "evaluated_subject_mutated"
                 break
-            result = _reconcile_funnel_score(result, owner_context=metric_owner_context)
+            result = _reconcile_funnel_score(
+                result,
+                owner_context=metric_owner_context,
+                selected_method_score=selected_method_score,
+            )
             work_packet_claim = self._admit_executed_work_packet(
                 resolved_ticket, result, next_level
             )
@@ -1015,6 +1046,9 @@ class FunnelOrchestrator:
 
         resolved_ticket = self._resolve_ticket(ticket)
         metric_owner_context, _ = self._current_method_metric_basis(resolved_ticket)
+        selected_method_score = self._selected_method_metric_score(
+            resolved_ticket, owner_context=metric_owner_context
+        )
         projection_ticket = resolved_ticket
         if resolved_ticket.result_reuse_source_ticket_id is not None:
             # Fresh admission can change this request's decision, while the
@@ -1023,21 +1057,26 @@ class FunnelOrchestrator:
                 resolved_ticket,
                 stage_results={
                     level: self._reconcile_reused_work_result(
-                        resolved_ticket, result, level, owner_context=metric_owner_context
+                        resolved_ticket,
+                        result,
+                        level,
+                        owner_context=metric_owner_context,
+                        selected_method_score=selected_method_score,
                     )
                     for level, result in resolved_ticket.stage_results.items()
                 },
                 trace=[],
                 result_reuse_source_ticket_id=None,
             )
-        elif (
-            resolved_ticket._method_metric_projection_basis is not None
-            or resolved_ticket.context.get("_funnel_method_metric_score_required") is True
-        ):
+        elif selected_method_score is not None:
             projection_ticket = replace(
                 resolved_ticket,
                 stage_results={
-                    level: _reconcile_funnel_score(result, owner_context=metric_owner_context)
+                    level: _reconcile_funnel_score(
+                        result,
+                        owner_context=metric_owner_context,
+                        selected_method_score=selected_method_score,
+                    )
                     for level, result in resolved_ticket.stage_results.items()
                 },
                 trace=deepcopy(resolved_ticket.trace),
@@ -1477,6 +1516,26 @@ class FunnelOrchestrator:
         if basis is not None:
             context["_funnel_method_metric_projection_basis"] = basis
         return context
+
+    def _selected_method_metric_score(
+        self, ticket: FunnelTicket, *, owner_context: object | None
+    ) -> ObjectiveScoreAdmission | None:
+        """Resolve the selected AD01 rule with the live basis for this ticket."""
+        from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+            admit_funnel_method_metric_objective_score,
+        )
+
+        context = self._ticket_effective_context(ticket)
+        if owner_context is not None:
+            context["_funnel_method_metric_projection_basis"] = owner_context
+        selected = admit_funnel_method_metric_objective_score(context)
+        if (
+            selected is not None
+            and selected.status is ObjectiveScoreStatus.AVAILABLE
+            and owner_context is None
+        ):
+            return reconcile_objective_score_assessment(selected.reported_assessment, {})
+        return selected
 
     @staticmethod
     def _current_method_metric_basis(
@@ -2109,6 +2168,7 @@ class FunnelOrchestrator:
         stage_level: int,
         *,
         owner_context: object | None = None,
+        selected_method_score: ObjectiveScoreAdmission | None = None,
     ) -> FunnelStageResult:
         """Resolve retained work from current selected CAS without issuing new work.
 
@@ -2180,7 +2240,11 @@ class FunnelOrchestrator:
             )
             reuse["executed_work_status"] = "rejected"
         else:
-            result = _reconcile_funnel_score(result, owner_context=owner_context)
+            result = _reconcile_funnel_score(
+                result,
+                owner_context=owner_context,
+                selected_method_score=selected_method_score,
+            )
         result.feedback = dict(result.feedback)
         result.feedback["funnel_result_reuse"] = reuse
         result.feedback["policy_runtime_work_packet_status"] = result.executed_work_packet_status

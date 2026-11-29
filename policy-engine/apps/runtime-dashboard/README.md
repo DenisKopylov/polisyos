@@ -114,7 +114,7 @@ shell.
 - [`../../docs/reference/api/artifacts.md`](../../docs/reference/api/artifacts.md)
 - [`../../docs/reference/operations/observability-topology.md`](../../docs/reference/operations/observability-topology.md)
 
-Last updated: 2026-04-17
+Last updated: 2026-11-30
 
 ## Acquisition history v3 rollout
 
@@ -144,3 +144,36 @@ not establish producer authenticity, scientific calibration, issuer authority,
 source currentness, or permission to publish. See the
 [persisted-artifact compatibility runbook](../../docs/runbooks/e02-persisted-artifact-compatibility.md)
 for legacy association refusal and an intentional new diagnostic.
+
+## Generated transport and fresh read boundaries
+
+The server-owned Runtime OpenAPI document generates the canonical TypeScript
+and JavaScript client in `packages/runtime-api-client` and the dashboard's
+`src/api/types.ts`. The dashboard sends typed requests through `openapi-fetch`
+and `authAwareRuntimeFetch`, then checks sensitive responses with its runtime
+validators. Hook-local selected-reference types narrow a request where the
+generated type is less specific; they do not issue a server grant or replace
+the OpenAPI contract. Regenerate the full client family from OpenAPI when that
+contract changes, and use `check_runtime_api_contract.py` to detect byte drift.
+
+Before a billable natural-language launch, the dashboard records the caller
+scope, request-body digest, and idempotency key in IndexedDB. An unresolved
+launch can reuse that key only for the same request. After a lost response,
+automatic recovery reads the server attempt by its opaque ID or key and
+retries transient reads; it does not submit another launch. A missing lookup
+does not prove that no attempt was created. The recovery notice offers a run
+link only after the server reports admission, the matching natural-language
+job is complete, and a fresh run-detail read confirms the caller's tenant,
+cell, and job. A denied or unverified read leaves the working draft in place
+without presenting the old run as current.
+
+The report route checks `runs.review`, resolves a current-run alias through
+the Runtime API, and fetches the run-paper packet with a policy that does not
+retain authority data after a failed refresh. The artifact inspector requests
+the selected manifest profile for manifest and content reads, checks that the
+resolved views agree, and withdraws a cached preview after a current 401,
+403, 404, or relevant integrity/admission 409. The predictive-calibration
+reader validates each run GET response and rejects an incomplete selected Core
+manifest reference; an explicit write invalidates that reader. These views
+present the Runtime owner's status and limitations rather than promoting UI
+cache entries into evidence.

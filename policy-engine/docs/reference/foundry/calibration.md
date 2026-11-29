@@ -11,8 +11,8 @@ Historical freshness receipt: 2026-04-17 (an earlier documentation pass; not a c
 Owner: @foundry-owners
 Source plan: `docs/plans/active/FOUNDRY_REMEDIATION_PLAN.md`, D1-L3 section in `docs/plans/active/DOCUMENTATION_SOTA_PLAN.md`
 Source of truth: `src/polisyos/foundry/calibration/**`, `src/polisyos/foundry/uncertainty/**`, linked ADRs, and the referenced calibration tests
-Source inspection pin: [`bafca83bff9ff49eef1466bc491a8420b5cd1dbb`](https://github.com/DenisKopylov/polisyos/tree/bafca83bff9ff49eef1466bc491a8420b5cd1dbb)
-Evidence level: implementation and linked test sources were inspected at this pin; tests were not run for this docs-only update.
+Source inspection pin for the earlier sections: [`bafca83bff9ff49eef1466bc491a8420b5cd1dbb`](https://github.com/DenisKopylov/polisyos/tree/bafca83bff9ff49eef1466bc491a8420b5cd1dbb)
+Evidence level: the earlier implementation and linked tests were inspected at that pin. The ordered-batch section below reflects the current implementation and named test source inspected for this update; numerical tests were not rerun for this documentation change.
 
 The package facade is intentionally split: measurement/reporting contracts
 always import, while the JAX-backed `Calibrator`, bijectors, Hessian helpers,
@@ -42,6 +42,28 @@ imports succeed.
 
 - Auxiliary penalties such as `InterferenceLossComponent` consume synthetic
   traces and their own observed spillover metadata.
+
+## Ordered batch curvature replay
+
+`replay_ordered_batch_report_projection()` reads the selected calibration
+execution input basis and persisted report, recompiles the selected program,
+and checks the final forward predictions, loss, and fit metrics against that
+report. For the supported one-parameter, one-target ordered batch with an
+ordinary MSE objective and no additional loss terms, it also runs `jax.hessian`
+at the reported fitted coordinate. The replay compares the resulting raw
+eigenvalue, rank, condition status, damping, and coordinate projection with
+the stored Hessian diagnostics. A changed raw eigenvalue produces `mismatch`;
+missing or unbound inputs and unsupported objective variants produce
+`not_established` for this curvature check.
+
+The successful scalar result carries
+`ordered_scalar_hessian_recomputed_non_authoritative`. A wider parameter
+layout can pass the final-forward replay while retaining
+`ordered_hessian_is_unreplayed_curvature_diagnostic`; its curvature has not
+been independently recomputed. Neither result establishes observation
+authority, measurement units, a noise law, calibration adequacy, or permission
+to promote an uncertainty estimate. The selected-input and corruption controls
+are in `tests/unit/foundry/calibration/test_ordered_batch_calibration.py`.
 
 ## Key APIs
 

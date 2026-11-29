@@ -12,6 +12,8 @@ from queue import Empty
 import pytest
 from _helpers.budget_ledger_process import reserve_in_process
 
+from polisyos.core.artifacts.ids import ArtifactID
+from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerComputeReservation,
@@ -83,6 +85,38 @@ def test_settlement_is_atomic_and_exact_retries_charge_once(tmp_path: Path) -> N
     assert state.reserved["run"] == Decimal("0")
     with pytest.raises(ValueError, match="compute_settlement_event_conflict"):
         owner.settle_compute("event", REQUEST, SETTLEMENT, Decimal("0.5"))
+
+
+def test_compute_settlement_reopens_exact_selected_receipt_once(tmp_path: Path) -> None:
+    path = tmp_path / "budget.json"
+    owner = _owner(path)
+    owner.reserve_compute_once("evaluation", REQUEST, "run", Decimal("0.75"))
+    selected = SelectedArtifactRef(
+        artifact_id=ArtifactID("sha256:" + "3" * 64),
+        kind="scientist.autotune.paid_methodjob_receipt",
+        media_type="application/json",
+        manifest_profile_sha256="sha256:" + "4" * 64,
+    )
+
+    settled = owner.settle_compute(
+        "evaluation", REQUEST, SETTLEMENT, Decimal("0.4"), selected_receipt_ref=selected
+    )
+    fresh = FileBudgetLedger(path)
+    assert fresh.resolve_compute("evaluation") == settled
+    assert settled.selected_receipt_ref == selected
+    assert (
+        fresh.settle_compute(
+            "evaluation", REQUEST, SETTLEMENT, Decimal("0.4"), selected_receipt_ref=selected
+        )
+        == settled
+    )
+
+    alternate = selected.model_copy(update={"manifest_profile_sha256": "sha256:" + "5" * 64})
+    with pytest.raises(ValueError, match="compute_settlement_event_conflict"):
+        fresh.settle_compute(
+            "evaluation", REQUEST, SETTLEMENT, Decimal("0.4"), selected_receipt_ref=alternate
+        )
+    assert fresh.snapshot().state.spent["run"] == Decimal("0.4")
 
 
 def test_lost_settlement_ack_is_reconciled_without_second_charge(

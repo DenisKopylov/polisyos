@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core import errors as core_errors
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
+from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
 from polisyos.core.llm.cache_settlement import CacheSettlementSession
 from polisyos.core.llm.settlement import LLMProducerEvent
 from polisyos.scientist.orchestration.engine.budget import BudgetState
@@ -443,6 +444,9 @@ class BudgetLedgerComputeReservation(BaseModel):
     status: Literal["reserved", "unknown", "settled"]
     actual_amount: Decimal | None = None
     settlement_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    selected_receipt_ref: SelectedArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     revision: int = Field(ge=0)
 
     @model_validator(mode="after")
@@ -450,7 +454,9 @@ class BudgetLedgerComputeReservation(BaseModel):
         if not self.reserved_amount.is_finite() or self.reserved_amount <= 0:
             raise ValueError("compute_reservation_amount_must_be_positive_and_finite")
         if self.status in {"reserved", "unknown"} and (
-            self.actual_amount is not None or self.settlement_digest is not None
+            self.actual_amount is not None
+            or self.settlement_digest is not None
+            or self.selected_receipt_ref is not None
         ):
             raise ValueError("compute_reservation_pending_has_settlement")
         if self.status == "settled" and (
@@ -1138,7 +1144,13 @@ class BudgetLedger(Protocol):
     ) -> tuple[BudgetLedgerComputeReservation, bool]: ...
 
     def settle_compute(
-        self, event_id: str, request_digest: str, settlement_digest: str, amount: Decimal
+        self,
+        event_id: str,
+        request_digest: str,
+        settlement_digest: str,
+        amount: Decimal,
+        *,
+        selected_receipt_ref: SelectedArtifactRef | None = None,
     ) -> BudgetLedgerComputeReservation: ...
 
     def mark_compute_unknown(
@@ -1707,10 +1719,21 @@ class FileBudgetLedger:
             return written.compute_reservations[event_id], True
 
     def settle_compute(
-        self, event_id: str, request_digest: str, settlement_digest: str, amount: Decimal
+        self,
+        event_id: str,
+        request_digest: str,
+        settlement_digest: str,
+        amount: Decimal,
+        *,
+        selected_receipt_ref: SelectedArtifactRef | None = None,
     ) -> BudgetLedgerComputeReservation:
-        """Atomically consume one identified reservation and charge actual work once."""
+        """Charge once and retain the exact selected receipt in the same write."""
         event_id = _normalize_public_event_id(event_id)
+        if (
+            selected_receipt_ref is not None
+            and type(selected_receipt_ref) is not SelectedArtifactRef
+        ):
+            raise TypeError("compute_settlement_receipt_ref_must_select_exact_profile")
         if type(amount) is not Decimal or not amount.is_finite() or amount < 0:
             raise ValueError("compute_actual_cost_must_be_finite_and_nonnegative")
         if re.fullmatch(r"[0-9a-f]{64}", settlement_digest) is None:
@@ -1729,6 +1752,7 @@ class FileBudgetLedger:
                 if (
                     existing.actual_amount != amount
                     or existing.settlement_digest != settlement_digest
+                    or existing.selected_receipt_ref != selected_receipt_ref
                 ):
                     raise ValueError("compute_settlement_event_conflict")
                 self._confirm_snapshot_durability(event_id, snapshot)
@@ -1745,6 +1769,7 @@ class FileBudgetLedger:
                     "status": "settled",
                     "actual_amount": amount,
                     "settlement_digest": settlement_digest,
+                    "selected_receipt_ref": selected_receipt_ref,
                     "revision": revision,
                 }
             )

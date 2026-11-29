@@ -492,8 +492,11 @@ def test_current_autotune_runner_characterizes_real_cas_consumer_path(
     assert [record.score_status.value for record in result.history] == ["available"] * 3
 
 
+@pytest.mark.parametrize("marker_retained", [True, False])
 def test_actual_runner_benchmarks_and_persists_control_without_promoting_it(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    marker_retained: bool,
 ) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     registry = ChampionRegistry(root=tmp_path / "registry", store=store)
@@ -535,9 +538,31 @@ def test_actual_runner_benchmarks_and_persists_control_without_promoting_it(
         promotion_policy=policy,
     )
 
-    result = SearchLoopRunner(store=store, registry=registry).run(
-        spec, suite_ref=suite_ref, max_iterations=3
-    )
+    runner = SearchLoopRunner(store=store, registry=registry)
+    if not marker_retained:
+        # The real injector still issues the control occurrence. A producer
+        # mutation removing the carrier must never reclassify it as ordinary.
+        original = SentinelInjector._decorated_sentinel
+
+        def remove_marker(
+            injector: SentinelInjector, sentinel: SentinelCandidate
+        ) -> dict[str, Any]:
+            candidate = original(injector, sentinel)
+            candidate.pop("__sentinel__")
+            return candidate
+
+        monkeypatch.setattr(SentinelInjector, "_decorated_sentinel", remove_marker)
+        with pytest.raises(ValueError, match="search_sentinel_role_invalid") as raised:
+            runner.run(spec, suite_ref=suite_ref, max_iterations=3)
+        assert [value for _, value, _ in benchmark.seen] == [2, 7]
+        interruption = read_search_interruption(raised.value)
+        assert interruption is not None
+        assert interruption.result.stage_b_evaluations == 2
+        assert interruption.result.telemetry["sentinel_stage_b_evaluations"] == 0
+        assert interruption.result.best_objective == -7.0
+        return
+
+    result = runner.run(spec, suite_ref=suite_ref, max_iterations=3)
 
     assert [value for _, value, _ in benchmark.seen] == [2, 7, 99, 3]
     sentinel_ref, _, role = benchmark.seen[2]

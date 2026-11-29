@@ -1789,6 +1789,8 @@ def _candidate_sentinel_role(
     candidate: dict[str, Any], *, issued: bool
 ) -> SearchSentinelRole | None:
     if SENTINEL_METADATA_KEY not in candidate:
+        if issued:
+            raise ValueError("search_sentinel_role_invalid")
         return None
     marker = extract_sentinel_metadata(candidate)
     if marker is None:

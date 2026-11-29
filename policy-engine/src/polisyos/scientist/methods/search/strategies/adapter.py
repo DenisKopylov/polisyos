@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from typing import Any
 
-from polisyos.scientist.methods.search.contracts import CandidateProposal, CandidateStrategyContext
+from polisyos.scientist.methods.search.contracts import (
+    CandidateProposal,
+    CandidateStrategyContext,
+    GenerationNotice,
+)
 from polisyos.scientist.methods.search.controller import SearchIteration
 from polisyos.scientist.methods.search.objective import ObjectiveValue
 from polisyos.scientist.methods.search.strategies.base import SearchStrategy
@@ -14,10 +18,12 @@ from polisyos.scientist.methods.search.strategies.codec import (
     ParameterCodec,
     ScalarParameterCodec,
 )
+from polisyos.scientist.methods.search.strategies.errors import BayesianProposalExhaustedError
 from polisyos.scientist.methods.search.strategies.space import SearchSpace
 from polisyos.scientist.methods.search.strategies.types import (
     Evaluation,
     EvaluationStatus,
+    PolicyCandidate,
 )
 
 
@@ -44,6 +50,7 @@ class StrategyAdapter:
         )
         self._evaluations: list[Evaluation] = []
         self._synced_len = 0
+        self._synced_tail: SearchIteration | None = None
         self._canonical_template = canonical_template
 
     @property
@@ -58,9 +65,7 @@ class StrategyAdapter:
         context: dict[str, Any],
     ) -> dict[str, Any]:
         del current_best
-        self._sync_history(history)
-        candidate = self._strategy.suggest(self._evaluations)
-        return self._candidate_to_payload(candidate, context=context)
+        return self._suggest(history, lambda item: self._candidate_to_payload(item, context))[0]
 
     def generate_batch(
         self,
@@ -70,20 +75,23 @@ class StrategyAdapter:
         batch_size: int,
     ) -> list[dict[str, Any]]:
         del current_best
-        self._sync_history(history)
-        candidates = self._strategy.suggest_batch(self._evaluations, batch_size=batch_size)
-        return [self._candidate_to_payload(candidate, context=context) for candidate in candidates]
+        return self._suggest(
+            history, lambda item: self._candidate_to_payload(item, context), batch_size=batch_size
+        )
 
     def generate_proposal(
         self,
         history: list[SearchIteration],
         current_best: dict[str, Any] | None,
         context: dict[str, Any],
+        *,
+        pending: Sequence[CandidateProposal] = (),
     ) -> CandidateProposal:
         """Generate a subject and keep producer-owned technical fields separate."""
         del current_best
-        self._sync_history(history)
-        return self._candidate_to_proposal(self._strategy.suggest(self._evaluations), context)
+        return self._suggest(
+            history, lambda item: self._candidate_to_proposal(item, context), pending=pending
+        )[0]
 
     def generate_batch_proposals(
         self,
@@ -91,16 +99,71 @@ class StrategyAdapter:
         current_best: dict[str, Any] | None,
         context: dict[str, Any],
         batch_size: int,
+        *,
+        pending: Sequence[CandidateProposal] = (),
     ) -> list[CandidateProposal]:
         """Generate an explicitly separated batch without changing legacy methods."""
         del current_best
-        self._sync_history(history)
-        return [
-            self._candidate_to_proposal(candidate, context)
-            for candidate in self._strategy.suggest_batch(self._evaluations, batch_size=batch_size)
-        ]
+        return self._suggest(
+            history,
+            lambda item: self._candidate_to_proposal(item, context),
+            batch_size=batch_size,
+            pending=pending,
+        )
 
-    def _candidate_to_proposal(self, candidate: Any, context: dict[str, Any]) -> CandidateProposal:
+    def _suggest[T: (dict[str, Any], CandidateProposal)](
+        self,
+        history: list[SearchIteration],
+        encode: Callable[[PolicyCandidate], T],
+        *,
+        batch_size: int | None = None,
+        pending: Sequence[CandidateProposal] = (),
+    ) -> list[T]:
+        self._sync_history(history)
+        pending_args: dict[str, Any] = self._pending_arguments(pending)
+        try:
+            candidates = (
+                [self._strategy.suggest(self._evaluations, **pending_args)]
+                if batch_size is None
+                else self._strategy.suggest_batch(
+                    self._evaluations, batch_size=batch_size, **pending_args
+                )
+            )
+        except BayesianProposalExhaustedError as exc:
+            raise GenerationNotice(
+                exc.transition,
+                exc.reason,
+                candidates=tuple(encode(item) for item in exc.partial_candidates),
+            ) from exc
+        return [encode(candidate) for candidate in candidates]
+
+    def _pending_arguments(
+        self, pending: Sequence[CandidateProposal]
+    ) -> dict[str, list[PolicyCandidate]]:
+        if not pending:
+            return {}
+        try:
+            from polisyos.scientist.methods.search.strategies.bayesian import BayesianOptimizer
+        except ImportError:
+            return {}
+        if type(self._strategy) is not BayesianOptimizer:
+            return {}
+
+        occupied = []
+        for proposal in pending:
+            binding = proposal.strategy_context
+            if binding is None:
+                raise ValueError("pending_strategy_subject_missing")
+            occupied.append(
+                PolicyCandidate(
+                    candidate_id=proposal.candidate_id, params=self._codec.encode(binding.subject)
+                )
+            )
+        return {"pending": occupied}
+
+    def _candidate_to_proposal(
+        self, candidate: PolicyCandidate, context: dict[str, Any]
+    ) -> CandidateProposal:
         from polisyos.scientist.methods.search.frontier import strategy_candidate_payload
 
         template = context.get("candidate_template")
@@ -158,15 +221,20 @@ class StrategyAdapter:
         )
 
     def _sync_history(self, history: list[SearchIteration]) -> None:
-        if self._synced_len > len(history):
+        if self._synced_len and (
+            self._synced_len > len(history)
+            or history[self._synced_len - 1] is not self._synced_tail
+        ):
             self._evaluations = []
             self._synced_len = 0
+            self._synced_tail = None
 
         for iteration in history[self._synced_len :]:
             evaluation = self._to_evaluation(iteration)
-            self._evaluations.append(evaluation)
             self._strategy.update(evaluation)
-        self._synced_len = len(history)
+            self._evaluations.append(evaluation)
+            self._synced_len += 1
+            self._synced_tail = iteration
 
     def _to_evaluation(self, iteration: SearchIteration) -> Evaluation:
         proposal = iteration.candidate_proposal
@@ -213,9 +281,13 @@ class StrategyAdapter:
         else:
             candidate_id = f"iter_{iteration.iteration}"
 
+        policy_status = iteration.policy_evaluation_status
+        policy_admission_failed = policy_status in {"invalid", "source_unverified"}
+        if policy_admission_failed:
+            metadata["policy_evaluation_status"] = policy_status
         if not iteration.stage_a_passed:
             status = EvaluationStatus.STAGE_A_REJECT
-        elif iteration.stage_b_result is None:
+        elif iteration.stage_b_result is None or policy_admission_failed:
             status = EvaluationStatus.STAGE_B_ERROR
         else:
             status = EvaluationStatus.SUCCESS
@@ -254,7 +326,7 @@ class StrategyAdapter:
             stage_a_passed=iteration.stage_a_passed,
             stage_b_result=stage_b_result,
             status=status,
-            timestamp=iteration.timestamp,
+            timestamp=iteration.timestamp if iteration.iteration >= 0 else None,
             wall_time_seconds=iteration.duration_seconds,
             metadata=metadata,
             score_status=iteration.score_status,
@@ -266,7 +338,9 @@ class StrategyAdapter:
         """Project current-run observations for the existing transfer-history owner."""
         return [self._to_evaluation(item) for item in history if item.iteration >= 0]
 
-    def _candidate_to_payload(self, candidate, context: dict[str, Any]) -> dict[str, Any]:
+    def _candidate_to_payload(
+        self, candidate: PolicyCandidate, context: dict[str, Any]
+    ) -> dict[str, Any]:
         payload = self._codec.decode(
             candidate.params,
             context=context,

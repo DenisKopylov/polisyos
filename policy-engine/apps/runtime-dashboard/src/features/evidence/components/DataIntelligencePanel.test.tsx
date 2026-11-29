@@ -603,9 +603,12 @@ describe("DataIntelligencePanel", () => {
       candidates: [
         {
           candidate_id: "discover-selected",
+          confidence: 0.77,
           connector_id: "world-bank",
           dataset_id: "inflation",
+          description: "Inflation observations",
           metric_id: "inflation",
+          source_lane: "explorelane",
         },
       ],
       docs_fetched_total: 6,

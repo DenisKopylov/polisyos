@@ -745,6 +745,7 @@ def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatc
 def _assert_fresh_funnel_reads_selected_work(
     store, candidate_ref, completed, selection_owner, monkeypatch, *, expected_objective
 ):
+    from copy import copy
     from decimal import Decimal
 
     from polisyos.core.artifacts import validate_core_model_json_artifact
@@ -957,7 +958,21 @@ def _assert_fresh_funnel_reads_selected_work(
     refused = runtime.advance(refused_ticket)
     assert refused.final_action == "defer"
     assert refused.trace == []
+    assert refused_ticket.terminal_basis is not None
+    source_request = FunnelContinuationRequest(
+        parent_ticket_id=refused.ticket_id,
+        terminal_basis=refused_ticket.terminal_basis,
+        basis_change="source_currentness",
+    )
+    assert runtime.submit(payload, candidate_context, continuation=source_request) is refused_ticket
     assert runtime.get_outcome(full_ticket).final_result.objective_value is None
+    foreign_source = copy(current)
+    foreign_source.selection = copy(current.selection)
+    foreign_source.selection.source_candidate_ref = candidate_ref.model_copy(
+        update={"manifest_profile_sha256": "sha256:" + "f" * 64}
+    )
+    selection_owner.current = foreign_source
+    assert runtime.submit(payload, candidate_context, continuation=source_request) is refused_ticket
     selection_owner.current = current
     source_blob = store._member_path(
         basis.vector_ref.artifact_id, "blob", basis.vector_ref.manifest_profile_sha256
@@ -969,11 +984,73 @@ def _assert_fresh_funnel_reads_selected_work(
         assert physically_withdrawn.final_action == "defer"
         assert physically_withdrawn.final_result.objective_value is None
         assert physically_withdrawn.trace == full.trace
+        assert runtime.submit(payload, candidate_context, continuation=source_request) is (
+            refused_ticket
+        )
     finally:
         held_blob.rename(source_blob)
     assert runtime.get_outcome(full_ticket).final_result.objective_value == pytest.approx(
         expected_objective
     )
+    with pytest.raises(ValueError, match="funnel_continuation_source_context_mismatch"):
+        runtime.submit(
+            payload,
+            {**candidate_context, "caller_supplied_permit": True},
+            continuation=source_request,
+        )
+    with pytest.raises(ValueError, match="funnel_continuation_source_context_mismatch"):
+        runtime.submit(
+            payload,
+            {**candidate_context, "_funnel_method_metric_projection_basis": None},
+            continuation=source_request,
+        )
+    stage_b_repeated = invoke_candidate_evaluator(
+        stage_b, payload, candidate_context, None, prior_ticket_id=refused.ticket_id
+    )["_funnel_outcome"]
+    assert stage_b_repeated.ticket_id == refused.ticket_id
+    assert stage_b_repeated.final_action == "defer"
+    assert stage_b_repeated.trace == []
+
+    runtime.set_frontier_frozen(True)
+    assert runtime.submit(payload, candidate_context, continuation=source_request) is refused_ticket
+    runtime.set_frontier_frozen(False)
+    restored_ticket = runtime.submit(payload, candidate_context, continuation=source_request)
+    assert restored_ticket.ticket_id != refused.ticket_id
+    assert (
+        runtime.submit(payload, candidate_context, continuation=source_request) is restored_ticket
+    )
+    restored = runtime.advance(restored_ticket)
+    assert restored.final_action == "complete"
+    assert restored.parent_ticket_id == refused.ticket_id
+    assert restored.lineage == (refused.ticket_id, restored.ticket_id)
+    assert restored.continuation_reason == "source_basis_revalidated"
+    assert restored.final_result.objective_value == pytest.approx(expected_objective)
+    assert restored.prior_attempt_history[0].trace == refused.trace == []
+    assert runtime.advance(refused_ticket).final_action == refused.final_action
+    assert refused_ticket.terminal_basis == source_request.terminal_basis
+    assert refused_ticket.trace == []
+    assert restored.result_reuse_source_ticket_id is None
+    packet_refs = [restored.stage_results[level].executed_work_packet_ref for level in (3, 4)]
+    restored_packets = [
+        validate_core_model_json_artifact(FunnelExecutedWorkPacket, fresh_store, ref)
+        for ref in packet_refs
+    ]
+    assert all(item.ticket_id == restored.ticket_id for item in restored_packets)
+    assert all(item.evaluation_attempt_id not in attempt_ids for item in restored_packets)
+    for ref, packet in zip(packet_refs, restored_packets, strict=True):
+        evaluation = validate_core_model_json_artifact(
+            PolicyEvaluationVector, fresh_store, packet.source_result_ref
+        )
+        assert (
+            backend.select_completed_evaluation_binding(
+                evaluation=evaluation,
+                candidate_ref=candidate_ref,
+                packet_ref=ref,
+                ticket_id=restored.ticket_id,
+                candidate_hash=restored.candidate_hash,
+            )
+            is not None
+        )
 
 
 def test_edge_only_selected_plan_without_bindings_is_refused_before_compile(tmp_path):

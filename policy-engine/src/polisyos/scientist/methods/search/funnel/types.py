@@ -72,7 +72,7 @@ class FunnelContinuationRequest(BaseModel):
 
     parent_ticket_id: str = Field(min_length=1, strict=True)
     terminal_basis: str = Field(pattern=r"^[a-f0-9]{64}$", strict=True)
-    basis_change: Literal["budget", "freeze", "cheaper_plan"]
+    basis_change: Literal["budget", "freeze", "cheaper_plan", "source_currentness"]
 
 
 def _validate_funnel_cost(amount: float | None, origin: FunnelCostOrigin) -> None:

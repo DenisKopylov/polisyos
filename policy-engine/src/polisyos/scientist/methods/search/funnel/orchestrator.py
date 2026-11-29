@@ -500,6 +500,7 @@ class FunnelOrchestrator:
         self._continuation_inputs: dict[str, tuple[str, object, object]] = {}
         self._terminal_continuation_budgets: dict[str, BudgetState] = {}
         self._owner_frozen_attempts: set[str] = set()
+        self._source_withheld_bases: dict[str, str] = {}
         self._continuation_successors: dict[str, str] = {}
         self._continuation_target_levels: dict[str, int] = {}
 
@@ -592,15 +593,17 @@ class FunnelOrchestrator:
         if continuation is not None and prior_attempt is not None:
             if search_uncertainty_owner_context is not None or not same_owner_context:
                 raise ValueError("funnel_continuation_source_context_mismatch")
-            admission = self._authorize_continuation(prior_attempt, continuation)
+            admission = self._authorize_continuation(
+                prior_attempt, continuation, context=cache_context
+            )
             if admission is None:
                 return prior_attempt
             continuation_reason, continuation_target = admission
             successor_id = self._continuation_successors.get(prior_attempt.ticket_id)
             if successor_id is not None:
                 return self._tickets[successor_id]
-        elif prior_attempt is not None and search_uncertainty_owner_context is None:
-            if same_owner_context:
+        elif prior_attempt is not None:
+            if same_owner_context and search_uncertainty_owner_context is None:
                 if prior_attempt.is_terminal:
                     return prior_attempt
                 # The ticket is the same live split, but mutable lessons,
@@ -616,11 +619,15 @@ class FunnelOrchestrator:
                 prior_attempt.terminal_basis = None
                 prior_attempt.continuation_reason = "live_split_gates_rechecked"
                 return prior_attempt
-            if prior_attempt.is_terminal and (
-                prior_attempt.final_action in {"reject", "retry_cheaper"}
-                or prior_attempt.ticket_id in self._terminal_continuation_budgets
-                or prior_attempt.ticket_id in self._owner_frozen_attempts
-                or prior_attempt.degradation_mode == "freeze_frontier"
+            if prior_attempt.ticket_id in self._source_withheld_bases or (
+                search_uncertainty_owner_context is None
+                and prior_attempt.is_terminal
+                and (
+                    prior_attempt.final_action in {"reject", "retry_cheaper"}
+                    or prior_attempt.ticket_id in self._terminal_continuation_budgets
+                    or prior_attempt.ticket_id in self._owner_frozen_attempts
+                    or prior_attempt.degradation_mode == "freeze_frontier"
+                )
             ):
                 raise ValueError("funnel_terminal_stage_b_requires_explicit_continuation")
         ticket_id = str(uuid4())
@@ -752,6 +759,10 @@ class FunnelOrchestrator:
             resolved_ticket.final_action = "defer"
             resolved_ticket.is_terminal = True
             resolved_ticket.continuation_reason = "completed_method_metric_source_not_current"
+            if not resolved_ticket.trace:
+                terminal_basis = self._continuation_basis(resolved_ticket)
+                resolved_ticket.terminal_basis = terminal_basis
+                self._source_withheld_bases[resolved_ticket.ticket_id] = terminal_basis
             return self.get_outcome(resolved_ticket)
         execution_target = self._resolve_target_level(target_level, policy)
         continuation_target = self._continuation_target_levels.get(resolved_ticket.ticket_id)
@@ -1468,9 +1479,17 @@ class FunnelOrchestrator:
         return context
 
     @staticmethod
-    def _current_method_metric_basis(ticket: FunnelTicket) -> tuple[object | None, bool]:
+    def _current_method_metric_basis(
+        ticket: FunnelTicket,
+        *,
+        context: Mapping[str, Any] | None = None,
+    ) -> tuple[object | None, bool]:
         """Re-open the selected AD01 source before using its live score."""
-        basis = ticket._method_metric_projection_basis
+        if context is None:
+            context = ticket.context
+            basis = ticket._method_metric_projection_basis
+        else:
+            basis = context.get("_funnel_method_metric_projection_basis")
         if basis is None:
             return None, True
         from polisyos.scientist.methods.search.funnel.method_metric_source import (
@@ -1478,9 +1497,9 @@ class FunnelOrchestrator:
         )
 
         current = revalidate_completed_method_metric_basis(
-            ticket.context.get("store"),
+            context.get("store"),
             basis,
-            candidate_ref=ticket.context.get("policy_candidate_ref"),
+            candidate_ref=context.get("policy_candidate_ref"),
         )
         if current is None:
             return None, True
@@ -1558,12 +1577,22 @@ class FunnelOrchestrator:
         self,
         parent: FunnelTicket,
         request: FunnelContinuationRequest,
+        *,
+        context: Mapping[str, Any],
     ) -> tuple[str, int | None] | None:
         """Resolve the changed condition from the same live owner used to withhold work."""
         if not parent.is_terminal or parent.final_action not in _CONTINUABLE_ACTIONS:
             raise ValueError("funnel_continuation_parent_not_resumable")
         if parent.terminal_basis != request.terminal_basis:
             raise ValueError("funnel_continuation_terminal_basis_mismatch")
+        if request.basis_change == "source_currentness":
+            if (
+                self._source_withheld_bases.get(parent.ticket_id) != request.terminal_basis
+                or self._routing_mode(context) == "freeze_frontier"
+            ):
+                return None
+            basis, _ = self._current_method_metric_basis(parent, context=context)
+            return ("source_basis_revalidated", None) if basis is not None else None
         if request.basis_change == "freeze":
             if (
                 parent.ticket_id in self._owner_frozen_attempts

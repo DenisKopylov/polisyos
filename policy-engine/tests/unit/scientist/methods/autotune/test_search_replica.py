@@ -46,6 +46,7 @@ from polisyos.scientist.methods.autotune.models import (
     load_model_artifact,
     persist_benchmark_suite,
 )
+from polisyos.scientist.methods.autotune.paid_methodjob import PaidMethodJobExecutor
 from polisyos.scientist.methods.autotune.registry import ChampionRegistry
 from polisyos.scientist.methods.autotune.runtime import (
     MethodJobBenchmarkEvaluator,
@@ -61,7 +62,9 @@ from polisyos.scientist.methods.autotune.search_replica import (
 )
 from polisyos.scientist.methods.autotune.source_profile_verification import (
     _search_source_fingerprint,
+    _verify_search_source_profile_receipt,
 )
+from polisyos.scientist.methods.search.contracts import SearchIteration
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerProducerRunBinding,
@@ -124,6 +127,7 @@ class _Observed:
     source_ref: ArtifactRef
     source: BenchmarkEvaluation
     profile: SearchMethodRunProfile
+    history: tuple[SearchIteration, ...] = ()
 
     def intent(self, seed: int) -> SearchReplicaIntent:
         return SearchReplicaIntent(
@@ -132,6 +136,48 @@ class _Observed:
             base_profile=self.profile,
             method_seed=seed,
         )
+
+
+def _replica_generator() -> BayesianCandidateGenerator:
+    return BayesianCandidateGenerator(
+        SearchSpace(
+            bounds=[
+                {"name": "value", "lower": 0.0, "upper": 1.0},
+                {"name": "offset", "lower": -0.5, "upper": 0.5},
+            ]
+        ),
+        n_initial=4,
+        seed=116,
+        unit="dimensionless",
+        compare_split=BenchmarkSplit.SELECTION,
+    )
+
+
+def _replica_spec(
+    generator: BayesianCandidateGenerator,
+    executor: PaidMethodJobExecutor | None = None,
+) -> SearchLoopSpec:
+    return SearchLoopSpec(
+        loop_id=_LOOP,
+        mutation_codec=PydanticMutationCodec(_ReplicaMutation),
+        candidate_generator=generator,
+        benchmark_evaluator=MethodJobBenchmarkEvaluator(
+            method_fqn=_SeededReplicaScore.signature.fqn,
+            candidate_input_bindings={"value": "value"},
+            data_snapshot_bindings={"observations": "observations"},
+            search_parameter_bindings={"offset": "offset"},
+            split=BenchmarkSplit.SELECTION,
+            seed=_BASE_SEED,
+            paid_methodjob_executor=executor,
+        ),
+        promotion_policy=PromotionPolicy(
+            loop_id=_LOOP,
+            primary_metric="score",
+            compare_split=BenchmarkSplit.SELECTION,
+            direction=MetricDirection.MAXIMIZE,
+            unit="dimensionless",
+        ),
+    )
 
 
 @pytest.fixture
@@ -172,38 +218,8 @@ def observed(tmp_path: Path) -> _Observed:
             data_snapshot_ref=snapshot_ref,
         ),
     )
-    generator = BayesianCandidateGenerator(
-        SearchSpace(
-            bounds=[
-                {"name": "value", "lower": 0.0, "upper": 1.0},
-                {"name": "offset", "lower": -0.5, "upper": 0.5},
-            ]
-        ),
-        n_initial=4,
-        seed=116,
-        unit="dimensionless",
-        compare_split=BenchmarkSplit.SELECTION,
-    )
-    spec = SearchLoopSpec(
-        loop_id=_LOOP,
-        mutation_codec=PydanticMutationCodec(_ReplicaMutation),
-        candidate_generator=generator,
-        benchmark_evaluator=MethodJobBenchmarkEvaluator(
-            method_fqn=_SeededReplicaScore.signature.fqn,
-            candidate_input_bindings={"value": "value"},
-            data_snapshot_bindings={"observations": "observations"},
-            search_parameter_bindings={"offset": "offset"},
-            split=BenchmarkSplit.SELECTION,
-            seed=_BASE_SEED,
-        ),
-        promotion_policy=PromotionPolicy(
-            loop_id=_LOOP,
-            primary_metric="score",
-            compare_split=BenchmarkSplit.SELECTION,
-            direction=MetricDirection.MAXIMIZE,
-            unit="dimensionless",
-        ),
-    )
+    generator = _replica_generator()
+    spec = _replica_spec(generator)
     run = SearchLoopRunner(
         store=store, registry=ChampionRegistry(root=tmp_path / "registry", store=store)
     ).run(
@@ -231,7 +247,13 @@ def observed(tmp_path: Path) -> _Observed:
     [first, second] = generator._history_to_evaluations(run.history)
     assert first.score_status.value == second.score_status.value == "available"
     assert first.params["value"] != second.params["value"]
-    return _Observed(store=store, source_ref=source_ref, source=source, profile=profile)
+    return _Observed(
+        store=store,
+        source_ref=source_ref,
+        source=source,
+        profile=profile,
+        history=tuple(run.history),
+    )
 
 
 def _write_with_inputs(
@@ -387,7 +409,6 @@ def test_selected_replicas_use_real_rng_and_paid_replays_do_not_redispatch(
     observed: _Observed, tmp_path: Path
 ) -> None:
     from polisyos.scientist.methods.autotune.paid_methodjob import (
-        PaidMethodJobExecutor,
         PaidMethodJobUnresolvedError,
         persist_local_methodjob_tariff,
     )
@@ -424,29 +445,60 @@ def test_selected_replicas_use_real_rng_and_paid_replays_do_not_redispatch(
     )
 
     intents = []
+    intent_refs = []
     for seed in (_EQUAL_DRAW_SEED, _DISTINCT_DRAW_SEED):
         intent_ref = persist_search_replica_intent(store, observed.intent(seed))
         resolved = resolve_search_replica_intent(
             FileSystemCAS(store.root), intent_ref, base_profile=observed.profile
         )
         intents.append(_paid_inputs(observed, resolved, intent_ref))
+        intent_refs.append(intent_ref)
 
     def same_store(requested_root: Path) -> FileSystemCAS:
         assert requested_root == store.root
         return store
 
-    # Constructing a valid intent does not confer a live dispatch grant.
+    context = {"run_id": _RUN, "policy_context": {"case": "same_basis_replica"}}
+    suite_ref = observed.profile.suite_ref
+    runner = SearchLoopRunner(
+        store=store, registry=ChampionRegistry(root=tmp_path / "registry", store=store)
+    )
+    spec = _replica_spec(_replica_generator(), executor)
+    # The ordinary paid evaluator cannot spend on a raw alternate seed.
+    with pytest.raises(ValueError, match="methodjob_compute_seed_override_requires_replica"):
+        runner.run(spec, suite_ref=suite_ref, context={**context, "method_job_seed": 18})
     with pytest.raises(PaidMethodJobUnresolvedError, match="live_run_capability_unavailable"):
-        executor.run_once(**intents[0], store_factory=same_store)
+        runner.evaluate_replica(
+            spec, suite_ref=suite_ref, intent_ref=intent_refs[0], context=context, mode="measure"
+        )
+    with pytest.raises(PaidMethodJobUnresolvedError, match="compute_settlement_missing"):
+        runner.evaluate_replica(
+            spec, suite_ref=suite_ref, intent_ref=intent_refs[0], context=context
+        )
+    with pytest.raises(ValueError, match="search_replica_base_profile_mismatch"):
+        runner.evaluate_replica(
+            spec,
+            suite_ref=suite_ref,
+            intent_ref=intent_refs[0],
+            context={**context, "policy_context": {"case": "foreign"}},
+            mode="measure",
+        )
     assert ledger.snapshot().compute_reservations == {}
     assert len(_SeededReplicaScore.observations) == 2
 
     with owner.producer_run_binding_scope(binding):
-        first, second = [
-            executor.run_once(**request, store_factory=same_store) for request in intents
+        measured = [
+            runner.evaluate_replica(
+                spec, suite_ref=suite_ref, intent_ref=ref, context=context, mode="measure"
+            )
+            for ref in intent_refs
         ]
-    assert first.newly_charged_usd == second.newly_charged_usd == Decimal("0.125")
-    assert not first.replayed and not second.replayed
+    first, second = [executor.read_settled(**request) for request in intents]
+    reservations = list(ledger.snapshot().compute_reservations.values())
+    assert len(reservations) == 2
+    assert all(
+        row.status == "settled" and row.actual_amount == Decimal("0.125") for row in reservations
+    )
     assert first.receipt_ref != second.receipt_ref
     assert first.job_result.job_key != second.job_result.job_key
     first_result_ref = first.job_result.method_result_ref
@@ -493,6 +545,129 @@ def test_selected_replicas_use_real_rng_and_paid_replays_do_not_redispatch(
         assert reopened.job_result.method_result_ref == original.job_result.method_result_ref
         assert reopened.job_result.method_evidence_ref == original.job_result.method_evidence_ref
         assert reopened.replayed and reopened.newly_charged_usd == Decimal("0")
+
+    replica_refs = []
+    fresh_runner = SearchLoopRunner(
+        store=reopened_store,
+        registry=ChampionRegistry(root=tmp_path / "registry", store=reopened_store),
+    )
+    fresh_generator = _replica_generator()
+    fresh_spec = _replica_spec(fresh_generator, fresh)
+    for intent_ref, original, produced in zip(intent_refs, (first, second), measured, strict=True):
+        selected = fresh_runner.evaluate_replica(
+            fresh_spec, suite_ref=suite_ref, intent_ref=intent_ref, context=context
+        )
+        replica_refs.append(selected)
+        reader = FileSystemCAS(store.root)
+        assert selected == produced
+        assert (
+            fresh_runner.evaluate_replica(
+                fresh_spec,
+                suite_ref=suite_ref,
+                intent_ref=intent_ref,
+                context=context,
+                mode="measure",
+            )
+            == selected
+        )
+        evaluation = load_model_artifact(reader, selected, BenchmarkEvaluation)
+        assert evaluation.status == "measured_candidate" and not evaluation.promotable
+        assert evaluation.candidate_ref == observed.source.candidate_ref
+        assert evaluation.method_job_key == original.job_result.job_key.value
+        assert evaluation.method_result_ref.model_dump(mode="json") == (
+            original.job_result.method_result_ref.model_dump(mode="json")
+        )
+        assert evaluation.method_evidence_ref.model_dump(mode="json") == (
+            original.job_result.method_evidence_ref.model_dump(mode="json")
+        )
+        assert evaluation.selection_metrics == {
+            "score": load_json_artifact(reader, original.job_result.method_result_ref)["score"]
+        }
+        assert not evaluation.holdout_metrics
+        assert evaluation.search_source_profile is not None
+        assert not evaluation.search_source_profile.warm_start_eligible
+        assert "search_gp_fit_basis_ref" not in evaluation.metadata
+        selected_edges = reader.get_manifest(selected).inputs
+        assert (
+            input_ref_from_artifact_ref(intent_ref, role="search_replica_intent") in selected_edges
+        )
+        assert (
+            input_ref_from_artifact_ref(original.receipt_ref, role="method_job_compute_receipt")
+            in selected_edges
+        )
+        assert _verify_search_source_profile_receipt(store=reader, evaluation_ref=selected) is None
+        verified = _verify_search_source_profile_receipt(
+            store=reader,
+            evaluation_ref=selected,
+            expected_method_run_profile=observed.profile,
+            paid_replica_executor=fresh,
+        )
+        assert verified is not None and verified[2] == observed.source.candidate_ref
+    assert replica_refs[0] != replica_refs[1]
+
+    # A repeat record cannot become a historical warm source or enter current
+    # training under a metadata-only claim, a different owner, or changed lineage.
+    reader = FileSystemCAS(store.root)
+    first_replica = load_model_artifact(reader, replica_refs[0], BenchmarkEvaluation)
+    stripped = _write_with_inputs(
+        reader,
+        replica_refs[0],
+        [
+            edge
+            for edge in reader.get_manifest(replica_refs[0]).inputs
+            if edge.role != "search_replica_intent"
+        ],
+        first_replica,
+    )
+    assert (
+        _verify_search_source_profile_receipt(
+            store=reader,
+            evaluation_ref=stripped,
+            expected_method_run_profile=observed.profile,
+            paid_replica_executor=fresh,
+        )
+        is None
+    )
+    assert (
+        _verify_search_source_profile_receipt(
+            store=reader,
+            evaluation_ref=replica_refs[0],
+            expected_method_run_profile=observed.profile,
+            paid_replica_executor=fresh,
+            require_warm_start_eligible=True,
+        )
+        is None
+    )
+
+    generator = fresh_generator
+    fresh_runner.run(
+        fresh_spec,
+        suite_ref=suite_ref,
+        context=context,
+        max_iterations=1,
+        replica_evaluation_refs=(*replica_refs, replica_refs[0], stripped),
+    )
+    evaluations = generator._history_to_evaluations(list(observed.history))
+    assert len(evaluations) == 6
+    assert evaluations[-1].scalar_score is None
+    assert not evaluations[-1].metadata.get("search_source_profile_receipt")
+    corpus = generator._optimizer._effective_training_corpus(evaluations)
+    assert len(corpus) == 4
+    assert corpus[0].scalar_score == corpus[2].scalar_score
+    assert corpus[0].params_normalized == corpus[2].params_normalized == corpus[3].params_normalized
+    assert corpus[2].provenance_ref == str(first_evidence_ref.artifact_id)
+    assert corpus[2].timestamp == reader.get_manifest(first_evidence_ref).created_at
+    assert corpus[0].provenance_ref != corpus[2].provenance_ref
+    assert {item.metadata["search_source_evaluation_ref"]["artifact_id"] for item in corpus} >= {
+        str(ref.artifact_id) for ref in replica_refs
+    }
+    x, y = generator._optimizer._prepare_training_data(corpus)
+    assert tuple(x.shape) == (4, 2) and tuple(y.shape) == (4, 1)
+
+    generator._configure_source_store(reader, replica_evaluation_refs=replica_refs)
+    without_owner = generator._history_to_evaluations(list(observed.history))
+    assert all(item.scalar_score is None for item in without_owner[2:])
+    assert len(generator._optimizer._effective_training_corpus(without_owner)) == 2
 
     changed_metadata = {
         **intents[0],

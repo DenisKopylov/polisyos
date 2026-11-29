@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass, replace
 from enum import Enum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 
@@ -62,7 +62,12 @@ from .models import (
     SearchGPFitBound,
     SearchGPFitConfig,
     SearchMethodRunProfile,
+    load_json_artifact,
+    load_model_artifact,
 )
+
+if TYPE_CHECKING:
+    from .paid_methodjob import PaidMethodJobExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +275,8 @@ class BayesianCandidateGenerator:
         self._warm_start_accepted_count = 0
         self._search_run_context_fingerprint: str | None = None
         self._source_store: CoreJSONArtifactStore | None = None
+        self._paid_replica_executor: PaidMethodJobExecutor | None = None
+        self._current_replica_evaluation_refs: tuple[ArtifactRef, ...] = ()
         self._issued_source_profiles: dict[
             str,
             tuple[
@@ -526,6 +533,7 @@ class BayesianCandidateGenerator:
                 expected_candidate_id=getattr(evaluation, "candidate_id", None),
                 expected_provenance_ref=getattr(evaluation, "provenance_ref", None),
                 expected_method_run_profile=target_method_run_profile,
+                paid_replica_executor=self._paid_replica_executor,
                 require_warm_start_eligible=True,
             )
             if verified is None:
@@ -846,9 +854,55 @@ class BayesianCandidateGenerator:
                 objective_unit=self._selected_objective_unit,
             )
 
-    def _configure_source_store(self, store: CoreJSONArtifactStore) -> None:
-        """Bind the CAS used by this runtime for fresh-read source verification."""
+    def _configure_source_store(
+        self,
+        store: CoreJSONArtifactStore,
+        *,
+        paid_replica_executor: PaidMethodJobExecutor | None = None,
+        replica_evaluation_refs: Sequence[ArtifactRef] = (),
+    ) -> None:
+        """Bind the CAS and any local paid owner used for fresh source verification."""
         self._source_store = store
+        self._paid_replica_executor = paid_replica_executor
+        self._current_replica_evaluation_refs = tuple(replica_evaluation_refs)
+
+    def _selected_replica_history(self) -> list[dict[str, Any]]:
+        """Project selected replica candidates through the ordinary history reader."""
+        entries: list[dict[str, Any]] = []
+        store = self._source_store
+        if store is None:
+            return entries
+
+        from .source_profile_verification import _search_replica_source_claimed
+
+        for ref in self._current_replica_evaluation_refs:
+            try:
+                evaluation = load_model_artifact(store, ref, BenchmarkEvaluation)
+                if not _search_replica_source_claimed(evaluation, store.get_manifest(ref)):
+                    raise ValueError("search_replica_evaluation_required")
+                candidate = load_json_artifact(store, evaluation.candidate_ref)
+                if not isinstance(candidate, Mapping):
+                    raise ValueError("search_replica_candidate_unavailable")
+            except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                logger.warning("Selected Search replica %s unavailable: %s", ref.artifact_id, exc)
+                continue
+            entries.append(
+                {
+                    "candidate": candidate,
+                    "stage_a_passed": True,
+                    "stage_b_result": {
+                        "simulation_results": {
+                            **evaluation.metrics_for_split(self._compare_split),
+                            "metric_units": {
+                                self._primary_metric: evaluation.metadata.get("metric_unit")
+                            },
+                        },
+                        "feedback": {"status": evaluation.status},
+                        "metadata": {"evaluation_artifact_ref": ref.model_dump(mode="json")},
+                    },
+                }
+            )
+        return entries
 
     def _consume_issued_source_profile(
         self, candidate_payload: Mapping[str, Any]
@@ -1078,7 +1132,7 @@ class BayesianCandidateGenerator:
 
         evaluations: list[Any] = []
         required_names = {bound.name for bound in self._search_space.bounds}
-        for idx, entry in enumerate(history):
+        for idx, entry in enumerate([*history, *self._selected_replica_history()]):
             candidate, stage_b_result, entry_mapping, entry_metadata = self._history_parts(entry)
             params = self._history_params(
                 candidate=candidate,
@@ -1127,11 +1181,14 @@ class BayesianCandidateGenerator:
             from .source_profile_verification import (
                 _resolve_search_history_source,
                 _SearchHistorySourceDisposition,
+                _verified_search_observation_provenance,
             )
 
             source_resolution = _resolve_search_history_source(
                 store=self._source_store,
                 evaluation_ref=evaluation_ref_payload,
+                paid_replica_executor=self._paid_replica_executor,
+                method_run_profile=self._search_method_run_profile,
                 expected_params=params,
                 expected_scalar=(
                     assessment.value
@@ -1363,7 +1420,11 @@ class BayesianCandidateGenerator:
             if verified is not None:
                 profile, receipt, source_candidate_ref = verified
                 evaluation.candidate_id = str(source_candidate_ref.artifact_id)
-                evaluation.provenance_ref = str(receipt["method_result_ref"]["artifact_id"])
+                evaluation.provenance_ref = _verified_search_observation_provenance(
+                    profile, receipt
+                )
+                if source_resolution.observation_timestamp is not None:
+                    evaluation.timestamp = source_resolution.observation_timestamp
                 if policy_score_allowed:
                     evaluation.metadata["warm_start_compatibility"] = profile.model_dump(
                         mode="json", exclude_none=True

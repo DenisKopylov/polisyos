@@ -9,9 +9,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from enum import Enum
 from math import isclose, isfinite
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -42,6 +43,9 @@ from .models import (
     _search_method_parameters_match_run_profile,
 )
 
+if TYPE_CHECKING:
+    from .paid_methodjob import PaidMethodJobExecutor
+
 
 def _source_sample_count(
     data_payload: Mapping[str, Any] | None,
@@ -66,6 +70,9 @@ def _source_sample_count(
 
 
 _SEARCH_SOURCE_RECEIPT_KEY = "search_source_profile_receipt"
+_SEARCH_REPLICA_INTENT_KEY = "search_replica_intent_ref"
+_SEARCH_REPLICA_INTENT_ROLE = "search_replica_intent"
+_SEARCH_REPLICA_PROPOSAL_SOURCE = "explicit_same_basis_replica"
 _SEARCH_SOURCE_CANON_SPEC = CanonSpec(forbid_floats=False, forbid_nan_inf=False)
 
 
@@ -130,10 +137,11 @@ class _SearchHistorySourceResolution:
     disposition: _SearchHistorySourceDisposition
     evaluation: BenchmarkEvaluation | None = None
     verified: tuple[BayesianSourceProfile, dict[str, Any], ArtifactRef] | None = None
+    observation_timestamp: datetime | None = None
 
 
 _SEARCH_HISTORY_METHOD_INPUT_ROLES = frozenset(
-    {"method_result", "method_evidence", "execution_work_packet"}
+    {"method_result", "method_evidence", "execution_work_packet", _SEARCH_REPLICA_INTENT_ROLE}
 )
 _SEARCH_HISTORY_METHOD_METADATA_KEYS = frozenset(
     {
@@ -174,6 +182,31 @@ def _search_history_source_claimed(
     )
 
 
+def _search_replica_source_claimed(
+    evaluation: BenchmarkEvaluation, manifest: ArtifactManifest
+) -> bool:
+    """Route an intent edge or partial replica assertion to the paid source gate."""
+    basis = evaluation.metadata.get("method_request_basis")
+    profile = evaluation.search_source_profile
+    return (
+        any(edge.role == _SEARCH_REPLICA_INTENT_ROLE for edge in manifest.inputs)
+        or (isinstance(basis, Mapping) and _SEARCH_REPLICA_INTENT_KEY in basis)
+        or (profile is not None and profile.proposal_source == _SEARCH_REPLICA_PROPOSAL_SOURCE)
+    )
+
+
+def _verified_search_observation_provenance(
+    profile: BayesianSourceProfile, receipt: Mapping[str, Any]
+) -> str:
+    """Keep ordinary origin semantics and distinguish exact paid repeat occurrences."""
+    role = (
+        "method_evidence_ref"
+        if profile.proposal_source == _SEARCH_REPLICA_PROPOSAL_SOURCE
+        else "method_result_ref"
+    )
+    return str(receipt[role]["artifact_id"])
+
+
 def _search_evaluation_manifest_matches(
     manifest: ArtifactManifest, ref: ArtifactRef, evaluation: BenchmarkEvaluation
 ) -> bool:
@@ -203,6 +236,8 @@ def _resolve_search_history_source(
     expected_scalar: Any = None,
     expected_proposal_id: Any = None,
     expected_provenance_ref: Any = None,
+    paid_replica_executor: PaidMethodJobExecutor | None = None,
+    method_run_profile: SearchMethodRunProfile | None = None,
 ) -> _SearchHistorySourceResolution:
     """Resolve source ownership before a persisted scalar can use generic history fallback.
 
@@ -342,16 +377,30 @@ def _resolve_search_history_source(
         expected_scalar=expected_scalar,
         expected_proposal_id=expected_proposal_id,
         expected_provenance_ref=expected_provenance_ref,
+        expected_method_run_profile=method_run_profile
+        if paid_replica_executor is not None
+        else None,
+        paid_replica_executor=paid_replica_executor,
     )
     if verified is None:
         return _SearchHistorySourceResolution(
             disposition=_SearchHistorySourceDisposition.REFUSED,
             evaluation=evaluation,
         )
+    timestamp = None
+    if _search_replica_source_claimed(evaluation, manifest):
+        try:
+            timestamp = store.get_manifest(evaluation.method_evidence_ref).created_at
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return _SearchHistorySourceResolution(
+                disposition=_SearchHistorySourceDisposition.REFUSED,
+                evaluation=evaluation,
+            )
     return _SearchHistorySourceResolution(
         disposition=_SearchHistorySourceDisposition.VERIFIED,
         evaluation=evaluation,
         verified=verified,
+        observation_timestamp=timestamp,
     )
 
 
@@ -367,6 +416,7 @@ def _verify_search_source_profile_receipt(
     expected_candidate_id: Any = None,
     expected_provenance_ref: Any = None,
     expected_method_run_profile: SearchMethodRunProfile | None = None,
+    paid_replica_executor: PaidMethodJobExecutor | None = None,
     require_warm_start_eligible: bool = False,
     _skip_fit_recomputation: bool = False,
     _require_exact_dispatch: bool = False,
@@ -389,6 +439,23 @@ def _verify_search_source_profile_receipt(
             evaluation_manifest, exact_evaluation_ref, evaluation
         ):
             return None
+        is_replica = _search_replica_source_claimed(evaluation, evaluation_manifest)
+        if is_replica:
+            if (
+                paid_replica_executor is None
+                or expected_method_run_profile is None
+                or require_warm_start_eligible
+            ):
+                return None
+            from .search_replica import _require_published_search_replica
+
+            _require_published_search_replica(
+                store,
+                manifest=evaluation_manifest,
+                evaluation=evaluation,
+                base_profile=expected_method_run_profile,
+                paid_executor=paid_replica_executor,
+            )
         receipt_value = evaluation.metadata.get(_SEARCH_SOURCE_RECEIPT_KEY)
         if not isinstance(receipt_value, Mapping):
             return None
@@ -458,7 +525,8 @@ def _verify_search_source_profile_receipt(
             )
             or (
                 expected_provenance_ref is not None
-                and expected_provenance_ref != str(method_result_ref.artifact_id)
+                and expected_provenance_ref
+                != _verified_search_observation_provenance(profile, receipt)
             )
         ):
             return None
@@ -688,7 +756,7 @@ def _verify_search_source_profile_receipt(
         ):
             return None
 
-        if _require_exact_dispatch:
+        if _require_exact_dispatch or is_replica:
             from .execution_work import MethodDispatchBinding, _recompute_method_dispatch_binding
 
             if evidence_payload.get("method_dispatch_binding_status") != "recomputed":
@@ -789,6 +857,19 @@ def _verify_search_source_profile_receipt(
             or expected_method_run_profile is None
         ):
             return None
+        if (
+            not is_replica
+            and paid_replica_executor is not None
+            and expected_method_run_profile is not None
+            and profile.profile_kind == "configured_native_gp"
+            and not _method_request_matches_search_run_profile(
+                reader=reader,
+                evaluation=evaluation,
+                receipt=receipt,
+                run_profile=expected_method_run_profile,
+            )
+        ):
+            return None
         if require_warm_start_eligible or proposal_uncertainty is not None:
             if _skip_fit_recomputation:
                 if require_warm_start_eligible:
@@ -803,6 +884,7 @@ def _verify_search_source_profile_receipt(
                 proposal_params=proposal_params,
                 proposal_uncertainty=proposal_uncertainty,
                 expected_method_run_profile=expected_method_run_profile,
+                paid_replica_executor=paid_replica_executor,
             ):
                 return None
         if not _skip_fit_recomputation and receipt.get("fit_basis_ref") is not None:
@@ -933,6 +1015,7 @@ def _recompute_search_gp_fit_basis(
     proposal_params: Mapping[str, Any] | None,
     proposal_uncertainty: SearchGPProposalUncertainty | None,
     expected_method_run_profile: SearchMethodRunProfile | None,
+    paid_replica_executor: PaidMethodJobExecutor | None = None,
 ) -> bool:
     """Replay the fitted native GP from exact CAS-backed MethodJob observations."""
     from polisyos.core.artifacts import load_core_json_artifact
@@ -1072,6 +1155,8 @@ def _recompute_search_gp_fit_basis(
             verified = _verify_search_source_profile_receipt(
                 store=reader,
                 evaluation_ref=source_ref,
+                expected_method_run_profile=run_profile,
+                paid_replica_executor=paid_replica_executor,
                 require_warm_start_eligible=False,
                 _skip_fit_recomputation=True,
             )
@@ -1087,11 +1172,14 @@ def _recompute_search_gp_fit_basis(
                 or source_profile.search_space_fingerprint != profile.search_space_fingerprint
                 or source_profile.context_fingerprint != run_profile.context_fingerprint
                 or source_profile.objective_fingerprint != run_profile.objective_fingerprint
-                or not _method_request_matches_search_run_profile(
-                    reader=reader,
-                    evaluation=source_evaluation,
-                    receipt=source_receipt,
-                    run_profile=run_profile,
+                or (
+                    source_profile.proposal_source != _SEARCH_REPLICA_PROPOSAL_SOURCE
+                    and not _method_request_matches_search_run_profile(
+                        reader=reader,
+                        evaluation=source_evaluation,
+                        receipt=source_receipt,
+                        run_profile=run_profile,
+                    )
                 )
             ):
                 return None
@@ -1156,7 +1244,14 @@ def _recompute_search_gp_fit_basis(
                 stage_a_passed=True,
                 stage_b_result=source_result,
                 status=EvaluationStatus.SUCCESS,
-                provenance_ref=str(source_receipt["method_result_ref"]["artifact_id"]),
+                provenance_ref=_verified_search_observation_provenance(
+                    source_profile, source_receipt
+                ),
+                timestamp=(
+                    reader.get_manifest(source_evaluation.method_evidence_ref).created_at
+                    if source_profile.proposal_source == _SEARCH_REPLICA_PROPOSAL_SOURCE
+                    else source_evaluation_manifest.created_at
+                ),
                 score_status=assessment.status,
                 score_assessment=assessment,
                 metadata={"search_source_evaluation_ref": source_ref.model_dump(mode="json")},

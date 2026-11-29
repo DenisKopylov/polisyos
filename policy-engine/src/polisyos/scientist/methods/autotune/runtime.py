@@ -1948,6 +1948,70 @@ class SearchLoopRunner:
         self._store = normalized_store
         self._registry = registry or ChampionRegistry(store=self._store)
 
+    def evaluate_replica(
+        self,
+        spec: SearchLoopSpec,
+        *,
+        suite_ref: ArtifactRef,
+        intent_ref: ArtifactRef,
+        context: dict[str, Any] | None = None,
+        mode: Literal["replay", "measure"] = "replay",
+    ) -> ArtifactRef:
+        """Publish one explicitly selected repeat on the configured paid MethodJob owner.
+
+        Args:
+            spec: The original configured native Search measurement basis.
+            suite_ref: The exact selected benchmark suite.
+            intent_ref: The selected repeat of an existing observation.
+            context: The unchanged Search context of the original observation.
+            mode: Replay a settled observation or request one authorized dispatch.
+
+        Returns:
+            The exact selected candidate-grade BenchmarkEvaluation reference.
+        """
+        from .bayesian_generator import BayesianCandidateGenerator
+        from .search_replica import _publish_selected_search_replica
+
+        if mode not in ("replay", "measure"):
+            raise ValueError("search_replica_mode_invalid")
+        evaluator = spec.benchmark_evaluator
+        if not _is_method_job_benchmark_evaluator(evaluator):
+            raise ValueError("search_replica_methodjob_evaluator_required")
+        executor = evaluator._paid_methodjob_executor
+        if executor is None:
+            raise ValueError("search_replica_paid_owner_required")
+        generator = spec.candidate_generator
+        wrapped = _sentinel_wrapped_source(generator)
+        if type(wrapped) is BayesianCandidateGenerator:
+            generator = wrapped
+        if type(generator) is not BayesianCandidateGenerator:
+            raise ValueError("search_replica_native_profile_required")
+        search_context = dict(context or {})
+        _bind_paid_methodjob_run_context(
+            executor, dict(search_context), configured_seed=evaluator._seed
+        )
+        evaluator._resolve_method_signature()
+        context_fingerprint = generator._profile_fingerprint(search_context)
+        if context_fingerprint is None:
+            raise ValueError("search_replica_base_profile_unavailable")
+        base_profile = _build_search_method_run_profile(
+            store=self._store,
+            generator=generator,
+            spec=spec,
+            suite_ref=suite_ref,
+            context=search_context,
+            context_fingerprint=context_fingerprint,
+        )
+        if base_profile is None:
+            raise ValueError("search_replica_base_profile_unavailable")
+        return _publish_selected_search_replica(
+            self._store,
+            intent_ref=intent_ref,
+            base_profile=base_profile,
+            paid_executor=executor,
+            dispatch=(mode == "measure"),
+        )
+
     def remeasure_champion(
         self,
         spec: SearchLoopSpec,
@@ -2055,12 +2119,14 @@ class SearchLoopRunner:
         producer_settlement_store: BudgetMiddleware | None = None,
         producer_run_binding: BudgetLedgerProducerRunBinding | None = None,
         run_context: RunContext | None = None,
+        replica_evaluation_refs: tuple[ArtifactRef, ...] = (),
     ) -> SearchResult:
         """Run search and retain interruptions when given an active Core owner.
 
         The Core owner uses the same scoped artifact store as this runner. Its
         selected benchmark suite is recorded before entering work, and any
-        subsequent continuation goes through :meth:`resume`.
+        subsequent continuation goes through :meth:`resume`. Selected replica refs use
+        the configured paid owner for local current history.
         """
         from .run_checkpoint import _search_session_scope
 
@@ -2078,6 +2144,7 @@ class SearchLoopRunner:
                 producer_settlement_store=producer_settlement_store,
                 producer_run_binding=producer_run_binding,
                 run_context=run_context,
+                replica_evaluation_refs=replica_evaluation_refs,
             )
 
     def resume(
@@ -2138,6 +2205,7 @@ class SearchLoopRunner:
         producer_run_binding: BudgetLedgerProducerRunBinding | None = None,
         run_context: RunContext | None = None,
         checkpoint_ref: ArtifactRef | None = None,
+        replica_evaluation_refs: tuple[ArtifactRef, ...] = (),
     ) -> SearchResult:
         generator = spec.candidate_generator
         if generator is None:
@@ -2195,8 +2263,23 @@ class SearchLoopRunner:
         wrapped_bayesian = type(source) is BayesianCandidateGenerator
         proposal_generator = source if wrapped_bayesian else generator
         method_run_profile: SearchMethodRunProfile | None = None
+        if replica_evaluation_refs:
+            if run_context is not None:
+                raise ValueError("search_restart_replica_basis_not_supported")
+            if type(proposal_generator) is not BayesianCandidateGenerator or paid_executor is None:
+                raise ValueError("search_replica_configured_owner_required")
+            if any(
+                type(ref) is not ArtifactRef or ref.manifest_profile_sha256 is None
+                for ref in replica_evaluation_refs
+            ):
+                raise ValueError("search_replica_exact_evaluation_refs_required")
         if type(proposal_generator) is BayesianCandidateGenerator:
-            BayesianCandidateGenerator._configure_source_store(proposal_generator, self._store)
+            BayesianCandidateGenerator._configure_source_store(
+                proposal_generator,
+                self._store,
+                paid_replica_executor=paid_executor,
+                replica_evaluation_refs=replica_evaluation_refs,
+            )
             method_run_profile = _build_search_method_run_profile(
                 store=self._store,
                 generator=proposal_generator,

@@ -194,34 +194,31 @@ async def test_rest_json_rejects_repeated_cursor(monkeypatch: pytest.MonkeyPatch
             headers={
                 "X-REST-Pagination": "cursor",
                 "X-REST-DataPath": "data",
+                "X-REST-CursorParam": "next_cursor",
                 "X-REST-CursorPath": "next",
+                "X-REST-MaxPages": "3",
             },
         )
     )
-    calls = 0
+    requested_cursors: list[object] = []
 
-    async def _fake_get_session(_handle: Any) -> object:
-        return object()
+    class _FakeSession:
+        def get(self, _url: str, *, params: dict[str, object], **_kwargs: object) -> _FakeResponse:
+            requested_cursors.append(params.get("next_cursor"))
+            payload = {"data": [{"id": len(requested_cursors)}], "next": "same-cursor"}
+            return _FakeResponse(body=json.dumps(payload).encode("utf-8"))
 
-    async def _fake_request_page_raw(
-        _handle: Any,
-        _session: object,
-        _url: str,
-        _params: dict[str, Any],
-        _headers: dict[str, str] | None = None,
-    ) -> tuple[dict[str, Any], dict[str, str], int]:
-        nonlocal calls
-        calls += 1
-        payload = {"data": [{"id": calls}], "next": "same-cursor"}
-        raw = json.dumps(payload).encode("utf-8")
-        return {"json": payload, "_raw": raw, "headers": {}}, {}, len(raw)
+    session = _FakeSession()
+
+    async def _fake_get_session(_handle: object) -> _FakeSession:
+        return session
 
     monkeypatch.setattr(connector, "_get_session", _fake_get_session)
-    monkeypatch.setattr(connector, "_request_page_raw", _fake_request_page_raw)
 
     try:
-        with pytest.raises(FetchError, match="repeated cursor"):
+        with pytest.raises(FetchError, match="repeated cursor 'same-cursor'"):
             await connector.fetch(handle, FetchRequest(dataset_id="cursor_fixture"))
+        assert requested_cursors == [None, "same-cursor"]
     finally:
         await connector.disconnect(handle)
 

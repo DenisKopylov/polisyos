@@ -10,8 +10,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-EXPECTED_MATCH_COUNT = 206
-EXPECTED_OUTPUT_SHA256 = "5eab0283e59c38c8dea982c7e4e5358b3738f8ed7c55884bca9f715a9619e173"
+# Reviewed additions refuse unverified cache source intents, writer profiles, and
+# execution sessions. Adaptive feedback failures stay local after a provider
+# result. Stream window reads require a verified selected basis.
+EXPECTED_MATCH_COUNT = 211
+EXPECTED_OUTPUT_SHA256 = "8c5465ef9a64036323b7830df510d0e2cb2eab8a2e05bf5763161ad1aa26571e"
 MEASUREMENT_SCOPE = (
     "Partial coverage: normalized literal 'except Exception' text in rg-visible files "
     "under src/polisyos/fabric (all file types; rg ignore rules apply). Unmeasured: "

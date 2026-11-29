@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 from collections.abc import AsyncIterator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -14,8 +15,9 @@ import pytest
 
 import polisyos.fabric.connectors.sources.event_stream as event_stream
 import polisyos.fabric.data_plane.streaming as streaming
+from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.core.canon import from_canonical_bytes
+from polisyos.core.canon import content_hash, from_canonical_bytes
 from polisyos.core.contracts.cursor import StreamLifecycleState, WindowStrategy
 from polisyos.fabric.connectors.base import (
     ConnectionConfig,
@@ -35,6 +37,7 @@ from polisyos.fabric.data_plane.streaming import (
     process_stream_dataset,
 )
 from polisyos.fabric.data_plane.watermark import WindowPolicy
+from tests._helpers.source_progress import finite_source_reader
 
 
 class _ProcessDeath(BaseException):
@@ -44,6 +47,72 @@ class _ProcessDeath(BaseException):
 def _accept_rows(batch: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], list[str], int]:
     del kwargs
     return [dict(row) for row in batch], [], 0
+
+
+def _owned_source_row(message_id: str, value: int) -> dict[str, Any]:
+    """Build a physical JSONL event with explicit event and source-version keys."""
+    return {
+        "_message_id": message_id,
+        "event_id": message_id,
+        "source_version": "source-v1",
+        "value": value,
+    }
+
+
+def _source_progress_reader(
+    tmp_path: Path,
+    *,
+    dataset_id: str,
+    source_path: Path,
+    rows: list[dict[str, Any]],
+):
+    """Bind the actual JSONL file and declared event/version roles for this dataset."""
+    return finite_source_reader(
+        tmp_path / f"{dataset_id}-source-owner",
+        connector_id="stream.jsonl",
+        dataset_id=dataset_id,
+        schema_id=f"fixture.{dataset_id.replace('-', '_')}",
+        snapshots=[("source-v1", rows)],
+        event_fields=("event_id",),
+        version_fields=("source_version",),
+        transport_path=source_path,
+    )
+
+
+def _track_jsonl_fetch_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[bytes], list[bytes]]:
+    """Count real file reads and separate stream fetches from health probes."""
+    health_check_active: ContextVar[bool] = ContextVar(
+        "fabric_source_health_check_active",
+        default=False,
+    )
+    all_reads: list[bytes] = []
+    fetch_reads: list[bytes] = []
+    original_read = event_stream.read_location_bytes
+    original_health_check = EventStreamConnector.health_check
+
+    async def tracked_read(*args: Any, **kwargs: Any):
+        payload, headers = await original_read(*args, **kwargs)
+        raw = bytes(payload)
+        all_reads.append(raw)
+        if not health_check_active.get():
+            fetch_reads.append(raw)
+        return payload, headers
+
+    async def tracked_health_check(
+        connector: EventStreamConnector,
+        handle: ConnectionHandle,
+    ):
+        token = health_check_active.set(True)
+        try:
+            return await original_health_check(connector, handle)
+        finally:
+            health_check_active.reset(token)
+
+    monkeypatch.setattr(event_stream, "read_location_bytes", tracked_read)
+    monkeypatch.setattr(EventStreamConnector, "health_check", tracked_health_check)
+    return all_reads, fetch_reads
 
 
 @pytest.mark.asyncio
@@ -96,7 +165,6 @@ class _DisconnectOnceEventStream(EventStreamConnector):
         self.disconnect_failures = 1
         self.connect_handles: list[ConnectionHandle] = []
         self.disconnect_handles: list[ConnectionHandle] = []
-        self.stream_reads = 0
 
     async def connect(self, config: ConnectionConfig) -> ConnectionHandle:
         handle = await super().connect(config)
@@ -109,11 +177,6 @@ class _DisconnectOnceEventStream(EventStreamConnector):
             self.disconnect_failures -= 1
             raise RuntimeError("controlled physical disconnect failure")
         await super().disconnect(handle)
-
-    async def fetch_stream(self, handle: ConnectionHandle, request: Any):
-        self.stream_reads += 1
-        async for chunk in super().fetch_stream(handle, request):
-            yield chunk
 
 
 @pytest.mark.asyncio
@@ -370,7 +433,19 @@ async def test_process_failure_keeps_real_private_pool_reachable_for_same_handle
     """A cleanup fault cannot mask the primary error or orphan its physical handle."""
     dataset_id = "cleanup-recovery"
     source_path = tmp_path / f"{dataset_id}.jsonl"
-    source_path.write_text('{"_message_id":"event-a","value":1}\n', encoding="utf-8")
+    source_rows = [_owned_source_row("event-a", 1)]
+    source_path.write_text(
+        "".join(json.dumps(row) + "\n" for row in source_rows),
+        encoding="utf-8",
+    )
+    source_bytes = source_path.read_bytes()
+    reader = _source_progress_reader(
+        tmp_path,
+        dataset_id=dataset_id,
+        source_path=source_path,
+        rows=source_rows,
+    )
+    all_source_reads, fetch_reads = _track_jsonl_fetch_reads(monkeypatch)
     config = ConnectionConfig(
         url=source_path.as_uri(),
         headers={"X-Stream-ChunkSize": "1"},
@@ -413,12 +488,14 @@ async def test_process_failure_keeps_real_private_pool_reachable_for_same_handle
                 sanitize_rows=_fail_sanitization,
                 runtime_options=StreamRuntimeOptions(batch_size=1),
                 registry=registry,
+                source_progress_readers=(reader,),
             )
 
         assert caught.value is primary_error
         assert len(sessions) == 1
         session = sessions[0]
-        assert connector.stream_reads == 1
+        assert fetch_reads == [source_bytes]
+        assert all(payload == source_bytes for payload in all_source_reads)
         assert len(connector.connect_handles) == 1
         handle = connector.connect_handles[0]
         assert connector.disconnect_handles == [handle]
@@ -474,7 +551,19 @@ async def test_successful_stream_surfaces_final_cleanup_failure_and_registry_ret
     """A committed stream remains readable when only final physical cleanup fails."""
     dataset_id = "cleanup-after-success"
     source_path = tmp_path / f"{dataset_id}.jsonl"
-    source_path.write_text('{"_message_id":"event-a","value":1}\n', encoding="utf-8")
+    source_rows = [_owned_source_row("event-a", 1)]
+    source_path.write_text(
+        "".join(json.dumps(row) + "\n" for row in source_rows),
+        encoding="utf-8",
+    )
+    source_bytes = source_path.read_bytes()
+    reader = _source_progress_reader(
+        tmp_path,
+        dataset_id=dataset_id,
+        source_path=source_path,
+        rows=source_rows,
+    )
+    all_source_reads, fetch_reads = _track_jsonl_fetch_reads(monkeypatch)
     config = ConnectionConfig(
         url=source_path.as_uri(),
         headers={"X-Stream-ChunkSize": "1"},
@@ -511,6 +600,7 @@ async def test_successful_stream_surfaces_final_cleanup_failure_and_registry_ret
                 sanitize_rows=_accept_rows,
                 runtime_options=StreamRuntimeOptions(batch_size=1),
                 registry=registry,
+                source_progress_readers=(reader,),
             )
 
         latest = CursorStore(FileSystemCAS(tmp_path / "cas")).find_latest_stream_checkpoint(
@@ -520,7 +610,8 @@ async def test_successful_stream_surfaces_final_cleanup_failure_and_registry_ret
         assert latest is not None
         assert latest.lifecycle_state == StreamLifecycleState.CLOSED
         assert latest.metadata["frontier_intent"]["state"] == "committed"
-        assert connector.stream_reads == 1
+        assert fetch_reads == [source_bytes]
+        assert all(payload == source_bytes for payload in all_source_reads)
         handle = connector.connect_handles[0]
         assert connector.disconnect_handles == [handle]
 
@@ -553,7 +644,19 @@ async def test_actual_task_cancellation_after_real_source_yield_retains_cleanup_
     """Task.cancel after an actual JSONL yield preserves the handle for registry retry."""
     dataset_id = "actual-task-cancel"
     source_path = tmp_path / f"{dataset_id}.jsonl"
-    source_path.write_text('{"_message_id":"event-a","value":1}\n', encoding="utf-8")
+    source_rows = [_owned_source_row("event-a", 1)]
+    source_path.write_text(
+        "".join(json.dumps(row) + "\n" for row in source_rows),
+        encoding="utf-8",
+    )
+    source_bytes = source_path.read_bytes()
+    reader = _source_progress_reader(
+        tmp_path,
+        dataset_id=dataset_id,
+        source_path=source_path,
+        rows=source_rows,
+    )
+    all_source_reads, fetch_reads = _track_jsonl_fetch_reads(monkeypatch)
     config = ConnectionConfig(
         url=source_path.as_uri(),
         headers={"X-Stream-ChunkSize": "1"},
@@ -601,11 +704,13 @@ async def test_actual_task_cancellation_after_real_source_yield_retains_cleanup_
             sanitize_rows=_accept_rows,
             runtime_options=StreamRuntimeOptions(batch_size=1),
             registry=registry,
+            source_progress_readers=(reader,),
         )
     )
     try:
         await asyncio.wait_for(first_source_yield.wait(), timeout=5)
-        assert connector.stream_reads == 1
+        assert fetch_reads == [source_bytes]
+        assert all(payload == source_bytes for payload in all_source_reads)
         assert len(connector.connect_handles) == 1
         handle = connector.connect_handles[0]
         assert sessions[0].handle is handle
@@ -649,9 +754,9 @@ async def test_actual_task_cancellation_after_real_source_yield_retains_cleanup_
 def _raw_stream_fixture() -> tuple[bytes, list[dict[str, Any]], list[bytes]]:
     """Build a source whose byte lines define the independent row/order oracle."""
     expected_rows = [
-        {"_message_id": "a", "event_id": "a", "value": 1},
-        {"_message_id": "b", "event_id": "b", "value": 2},
-        {"_message_id": "c", "event_id": "c", "value": 3},
+        {"_message_id": "a", "event_id": "a", "source_version": "source-v1", "value": 1},
+        {"_message_id": "b", "event_id": "b", "source_version": "source-v1", "value": 2},
+        {"_message_id": "c", "event_id": "c", "source_version": "source-v1", "value": 3},
     ]
     raw_lines = [
         b" \t" + json.dumps(row, sort_keys=True).encode("utf-8") + b" \t\r\n"
@@ -692,6 +797,12 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
     source_bytes, expected_rows, raw_lines = _raw_stream_fixture()
     source_path = tmp_path / f"{dataset_id}.jsonl"
     source_path.write_bytes(source_bytes)
+    reader = _source_progress_reader(
+        tmp_path,
+        dataset_id=dataset_id,
+        source_path=source_path,
+        rows=expected_rows,
+    )
     config = ConnectionConfig(
         url=source_path.as_uri(),
         headers={"X-Stream-ChunkSize": "1"},
@@ -702,15 +813,9 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
     registry = ConnectorRegistry()
     registry.register(EventStreamConnector, config=config, factory=lambda: connector)
     cas_root = tmp_path / f"{dataset_id}-cas"
-    source_reads: list[bytes] = []
-    original_read = event_stream.read_location_bytes
+    all_source_reads, fetch_reads = _track_jsonl_fetch_reads(monkeypatch)
     original_commit = streaming._commit_stream_frontier
     injected = False
-
-    async def _capture_source_read(*args: Any, **kwargs: Any):
-        payload, headers = await original_read(*args, **kwargs)
-        source_reads.append(bytes(payload))
-        return payload, headers
 
     async def _crash_around_commit(**kwargs: Any):
         nonlocal injected
@@ -723,7 +828,6 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
             raise _ProcessDeath("crash after committed frontier persistence")
         return committed
 
-    monkeypatch.setattr(event_stream, "read_location_bytes", _capture_source_read)
     monkeypatch.setattr(streaming, "_commit_stream_frontier", _crash_around_commit)
     options = StreamRuntimeOptions(
         checkpoint_every_chunks=1,
@@ -739,6 +843,7 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
             sanitize_rows=lambda batch, **kwargs: ([dict(row) for row in batch], [], 0),
             runtime_options=options,
             registry=registry,
+            source_progress_readers=(reader,),
         )
 
     monkeypatch.setattr(streaming, "_commit_stream_frontier", original_commit)
@@ -750,9 +855,15 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
     )
     assert crash_checkpoint is not None
     source_digest = hashlib.sha256(source_bytes).hexdigest()
-    assert source_reads
-    assert all(hashlib.sha256(payload).hexdigest() == source_digest for payload in source_reads)
-    assert connector.stream_reads == 1
+    assert all_source_reads
+    assert all(hashlib.sha256(payload).hexdigest() == source_digest for payload in all_source_reads)
+    assert fetch_reads == [source_bytes]
+    witness_ref = ArtifactRef.model_validate(
+        crash_checkpoint.metadata["source_progress_witness_ref"]
+    )
+    witness = from_canonical_bytes(crash_store.get_bytes(witness_ref))
+    assert witness["transport_sha256"] == content_hash(source_bytes)
+    assert witness["transport_jsonl"].encode("utf-8") == source_bytes
 
     if crash_phase == "before_commit":
         assert crash_checkpoint.metadata["frontier_intent"]["state"] == "prepared"
@@ -766,7 +877,7 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
         assert partial_chunks[0][1]["data"] == [json.loads(raw_lines[0].strip().decode("utf-8"))]
         before_ids = set(map(str, crash_store.iter_artifact_ids()))
         checkpoint_before_retry = crash_checkpoint.model_dump(mode="json")
-        reads_before_retry = connector.stream_reads
+        reads_before_retry = len(fetch_reads)
 
         retry_store = FileSystemCAS(cas_root)
         with pytest.raises(CursorStoreError, match="unresolved stream frontier intent"):
@@ -778,6 +889,7 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
                 sanitize_rows=lambda batch, **kwargs: ([dict(row) for row in batch], [], 0),
                 runtime_options=options,
                 registry=registry,
+                source_progress_readers=(reader,),
             )
 
         unchanged_store = FileSystemCAS(cas_root)
@@ -790,7 +902,7 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
         assert unchanged_checkpoint.model_dump(mode="json") == checkpoint_before_retry
         assert unchanged_cursors.find_latest_cursor("stream.jsonl", dataset_id) is None
         assert set(map(str, unchanged_store.iter_artifact_ids())) == before_ids
-        assert connector.stream_reads == reads_before_retry
+        assert len(fetch_reads) == reads_before_retry
         assert (
             _dataset_artifacts(
                 unchanged_store,
@@ -817,11 +929,12 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
         sanitize_rows=lambda batch, **kwargs: ([dict(row) for row in batch], [], 0),
         runtime_options=options,
         registry=registry,
+        source_progress_readers=(reader,),
     )
 
-    assert connector.stream_reads == 2
-    assert all(hashlib.sha256(payload).hexdigest() == source_digest for payload in source_reads)
-    assert len(source_reads) >= 2
+    assert len(fetch_reads) == 2
+    assert fetch_reads == [source_bytes, source_bytes]
+    assert all(hashlib.sha256(payload).hexdigest() == source_digest for payload in all_source_reads)
 
     chunk_artifacts = _dataset_artifacts(
         resumed_store,
@@ -837,6 +950,10 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
     assert [row for _ref, payload, _manifest in chunk_artifacts for row in payload["data"]] == (
         expected_rows
     )
+    for _ref, payload, _manifest in chunk_artifacts:
+        source_scope = payload["source_progress"]
+        assert source_scope["transport"]["path"] == str(source_path.resolve())
+        assert source_scope["transport_sha256"] == content_hash(source_bytes)
     for (_ref, payload, _manifest), raw_line, expected_row in zip(
         chunk_artifacts,
         raw_lines,
@@ -864,7 +981,13 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
     for _ref, payload, manifest in window_artifacts:
         row_ids = [str(row["_message_id"]) for row in payload["data"]]
         expected_inputs = tuple(dict.fromkeys(chunk_by_message[row_id] for row_id in row_ids))
-        assert tuple(str(item.artifact_id) for item in manifest.inputs) == expected_inputs
+        source_scope = payload["source_progress"]
+        assert source_scope["transport_sha256"] == content_hash(source_bytes)
+        witness_id = str(ArtifactRef.model_validate(source_scope["source_witness_ref"]).artifact_id)
+        assert tuple(str(item.artifact_id) for item in manifest.inputs) == (
+            *expected_inputs,
+            witness_id,
+        )
         assert tuple(payload["lineage"]["contributor_chunk_refs"]) == expected_inputs
 
     assert result.final_checkpoint is not None
@@ -891,11 +1014,23 @@ async def test_frontier_crash_reopen_matches_raw_rows_and_ordered_window_lineage
 @pytest.mark.asyncio
 async def test_registry_stream_owner_admission_has_one_winner_and_keyed_scope(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only one private pool owns a logical key; other keys and recovery remain usable."""
     dataset_id = "concurrent-stream-owner"
     source_path = tmp_path / f"{dataset_id}.jsonl"
-    source_path.write_text('{"_message_id":"event-a","value":1}\n', encoding="utf-8")
+    source_rows = [_owned_source_row("event-a", 1)]
+    source_path.write_text(
+        "".join(json.dumps(row) + "\n" for row in source_rows),
+        encoding="utf-8",
+    )
+    source_bytes = source_path.read_bytes()
+    reader = _source_progress_reader(
+        tmp_path,
+        dataset_id=dataset_id,
+        source_path=source_path,
+        rows=source_rows,
+    )
     config = ConnectionConfig(
         url=source_path.as_uri(),
         headers={"X-Stream-ChunkSize": "1"},
@@ -977,6 +1112,7 @@ async def test_registry_stream_owner_admission_has_one_winner_and_keyed_scope(
         assert registry._pending_startup_cleanup == {}
 
         cas_root = tmp_path / "reopened-cas"
+        all_source_reads, fetch_reads = _track_jsonl_fetch_reads(monkeypatch)
         fresh_result = await process_stream_dataset(
             connector_id="stream.jsonl",
             dataset_id=dataset_id,
@@ -986,8 +1122,11 @@ async def test_registry_stream_owner_admission_has_one_winner_and_keyed_scope(
             runtime_options=StreamRuntimeOptions(batch_size=1),
             connection_config=config,
             registry=registry,
+            source_progress_readers=(reader,),
         )
         assert fresh_result.rows_emitted == 1
+        assert fetch_reads == [source_bytes]
+        assert all(payload == source_bytes for payload in all_source_reads)
         latest = CursorStore(FileSystemCAS(cas_root)).find_latest_stream_checkpoint(
             "stream.jsonl",
             dataset_id,
@@ -996,7 +1135,6 @@ async def test_registry_stream_owner_admission_has_one_winner_and_keyed_scope(
         final_checkpoint = fresh_result.final_checkpoint
         assert final_checkpoint is not None
         assert latest.model_dump(mode="json") == final_checkpoint.model_dump(mode="json")
-        assert connector.stream_reads == 1
 
         active_during_unregister = await open_session(dataset=f"{dataset_id}-unregister")
         unregister_handle = active_during_unregister.handle

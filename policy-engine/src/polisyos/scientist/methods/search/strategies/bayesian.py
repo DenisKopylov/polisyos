@@ -1328,14 +1328,13 @@ class BayesianOptimizer(BaseSearchStrategy):
         return self._unique_observations(corpus)
 
     def _has_compatible_params(self, evaluation: Evaluation) -> bool:
-        """Return whether normalized parameters match this space and GP bounds."""
+        """Require the selected normalized row to encode the actual executable parameters."""
         try:
-            normalized = tuple(float(value) for value in evaluation.params_normalized)
-        except (TypeError, ValueError, OverflowError):
+            normalized = tuple(evaluation.params_normalized)
+            executed = self._space.normalize_execution(evaluation.params)
+        except (ArithmeticError, TypeError, ValueError):
             return False
-        return len(normalized) == self._space.dim and all(
-            math.isfinite(value) and 0.0 <= value <= 1.0 for value in normalized
-        )
+        return all(type(value) in (int, float) for value in normalized) and normalized == executed
 
     def _current_run_evaluation_compatible(self, evaluation: Evaluation) -> bool:
         """Bind same-run rows to the immutable run header without requiring a prior fit."""
@@ -1464,6 +1463,8 @@ class BayesianOptimizer(BaseSearchStrategy):
             raise RuntimeError(
                 "GP training requires only selected-rule-reconciled objective scores"
             )
+        if any(not self._has_compatible_params(item) for item in evaluations):
+            raise RuntimeError("GP training requires exact execution coordinates")
         if len(self._unique_observations(evaluations)) != len(evaluations):
             raise RuntimeError(
                 "GP training requires distinct and consistent observation provenance"
@@ -1763,7 +1764,7 @@ class BayesianOptimizer(BaseSearchStrategy):
             raise ValueError(
                 "proposal prediction requires distinct and consistent observation provenance"
             )
-        normalized = self._space.normalize(dict(params))
+        normalized = self._space.normalize_execution(params)
         point = self._torch.tensor(
             [normalized],
             dtype=self._torch.float64,
@@ -1981,8 +1982,11 @@ class BayesianOptimizer(BaseSearchStrategy):
         predicted_mean: float | None = None
         predicted_std: float | None = None
         if self._model is not None:
+            executed = self._torch.tensor(
+                [self._space.normalize_execution(params)], dtype=tensor.dtype, device=tensor.device
+            )
             with self._torch.no_grad():
-                posterior = self._model.posterior(tensor.unsqueeze(0))
+                posterior = self._model.posterior(executed)
                 mean_bo = float(posterior.mean.squeeze().item())
                 std_bo = float(posterior.variance.sqrt().squeeze().item())
                 predicted_mean = -mean_bo

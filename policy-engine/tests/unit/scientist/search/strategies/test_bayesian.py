@@ -807,6 +807,55 @@ def _integer_space(upper: int) -> SearchSpace:
     )
 
 
+@pytest.mark.skipif(fit_gpytorch_mll is None, reason="BoTorch stack not installed")
+def test_native_gp_training_requires_the_exact_typed_execution_coordinate() -> None:
+    space = _integer_space(1)
+    strategy = BayesianOptimizer(space)
+    measured = make_evaluation(candidate_id="measured", params={"n": 0}, score=1.0, space=space)
+    malformed = [
+        replace(measured, candidate_id="relaxed", params_normalized=(0.9,)),
+        replace(measured, candidate_id="outside", params={"n": 2}, params_normalized=(1.0,)),
+        replace(measured, candidate_id="untyped", params={"n": True}, params_normalized=(1.0,)),
+        replace(measured, candidate_id="missing", params={}, params_normalized=(0.0,)),
+        replace(measured, candidate_id="encoded_bool", params_normalized=(False,)),
+        replace(measured, candidate_id="encoded_text", params_normalized=("0.0",)),
+    ]
+    assert strategy._effective_training_corpus([*malformed, measured]) == [measured]
+    for invalid in malformed:
+        with pytest.raises(RuntimeError, match="exact execution coordinates"):
+            strategy._prepare_training_data([invalid])
+    train_x, _ = strategy._prepare_training_data([measured])
+    assert train_x.tolist() == [[0.0]]
+
+
+@pytest.mark.skipif(fit_gpytorch_mll is None, reason="BoTorch stack not installed")
+def test_native_gp_prediction_uses_the_integer_value_selected_for_execution() -> None:
+    space = _integer_space(2)
+    strategy = BayesianOptimizer(space)
+    measurements = [
+        make_evaluation(
+            candidate_id=f"measured-{value}",
+            params={"n": value},
+            score=float(value**2),
+            space=space,
+        )
+        for value in range(3)
+    ]
+    X, y = strategy._prepare_training_data(measurements)
+    assert strategy._fit_gp(X, y)
+    torch = strategy._torch
+    proposed = torch.tensor([0.9], dtype=torch.float64, device=strategy._device)
+    result = strategy._tensor_to_candidate(proposed, source="batch_qei")
+    assert result.params == {"n": 2}
+    assert result.params_normalized == (0.9,)
+    expected = strategy.proposal_prediction(params=result.params, evaluations=measurements)
+    with torch.no_grad():
+        relaxed_mean = -float(strategy._model.posterior(proposed.unsqueeze(0)).mean.item())
+    assert abs(relaxed_mean - expected["predicted_mean"]) > 1e-4
+    assert result.predicted_mean == pytest.approx(expected["predicted_mean"], abs=1e-12)
+    assert result.predicted_std == pytest.approx(expected["predicted_std"], abs=1e-12)
+
+
 def test_cold_sobol_excludes_pending_effective_integer_action() -> None:
     space = _integer_space(1)
     config = BayesianConfig(seed=13)

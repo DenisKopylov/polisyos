@@ -42005,6 +42005,13 @@
           "result": "16 scoped controls prevent historical or explicit sentinel split promotion and reuse the exact registry protected rebase guard.",
           "source_commit": "c47eeaac0fb39c5c9dd8efba671f99cf163445c6",
           "guard_sha256": "e078f83738baba80be6f687263d9dcbf71f55ecb7f34bbb0f19e7716f3a6b296"
+        },
+        {
+          "id": "opt-archived-s04-current-comparison-controls",
+          "output": "Primary:policy-engine/_cache/e02/lane02-s04-comparison.GqVftNrw/",
+          "result": "Actual controlled benchmark and selected registry comparison rule change, explicit remeasured predecessor, maximize 4→9, minimize 13→8, threshold 25 retains same incumbent and gain 5. Separate before/after readers add no evaluations. Undeclared Search rule has no winner and retains registry bytes.",
+          "source_commit": "c45289305be265f8fca1467b857d590e65635e50",
+          "guard_sha256": "c9510d27291e1cfede61eefe22baa8d531a9731db959a46b191f2a794013b3ab"
         }
       ],
       "blockers": [],
@@ -42025,7 +42032,8 @@
           "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "opt-champion-selected-comparison",
-            "opt-stock-remeasurement-consumer"
+            "opt-stock-remeasurement-consumer",
+            "opt-archived-s04-current-comparison-controls"
           ],
           "remaining_kinds": []
         },
@@ -42044,7 +42052,8 @@
           "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "opt-stock-remeasurement-consumer",
-            "opt-registry-sentinel-scope"
+            "opt-registry-sentinel-scope",
+            "opt-archived-s04-current-comparison-controls"
           ],
           "remaining_kinds": []
         },

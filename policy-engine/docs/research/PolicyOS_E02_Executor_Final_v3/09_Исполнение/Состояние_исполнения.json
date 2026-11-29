@@ -38406,7 +38406,14 @@
         "LANE-01.evidence_catalog.quota_historical_owner",
         "LANE-01.evidence_catalog.quota_historical_affected",
         "LANE-01.evidence_catalog.mixed_focused_r4",
-        "LANE-01.evidence_catalog.frontier_current_r8"
+        "LANE-01.evidence_catalog.frontier_current_r8",
+        {
+          "id": "lane12_cyc05_stock_installed_n6_local_technical",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-c78e8210-20261129T221546-selected-n6-retry/criterion-readback.json",
+          "source_commit": "c78e8210bdab280b99891bc041e427507062422f",
+          "sha256": "9be6d2dfcf5b785e663f4a33764896ea1e665f5624883966c1a7074d7f26a0e1",
+          "result": "Actual installed N6 readiness and fresh same-result currentness pass with the configured finite local technical issuer. Six negative mutations preserve historical reads and the unchanged repeated read opens zero Python source files."
+        }
       ],
       "blockers": [],
       "deferred_ids": [
@@ -38500,15 +38507,13 @@
           "binding_ids": [
             "E02-I01-C-B03"
           ],
-          "status": "BLOCKED_EXTERNAL_INPUT",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
-            "cyc05_structural_census_reconciliation"
+            "cyc05_structural_census_reconciliation",
+            "lane12_cyc05_stock_installed_n6_local_technical"
           ],
-          "basis": "Inspector and direct structural census evidence establish the dependency boundary for readiness.",
-          "remaining_kinds": [
-            "bridge_missing"
-          ],
-          "remaining": "DA-06 needs the actually loaded build after LANE-12 and its appointed readiness issuer or bridge into N6."
+          "basis": "A real CP6 noneditable rebuilt wheel returns ready and current through the exact appointed bounded technical issuer and a fresh installed N6 consumer. The candidate retains not_promoted; production appointment remains a distinct institutional scope.",
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-CYC-05-05",
@@ -38524,15 +38529,16 @@
           "binding_ids": [
             "E02-I01-C-B03"
           ],
-          "status": "BLOCKED_EXTERNAL_INPUT",
+          "status": "PARTIAL",
           "evidence_refs": [
-            "cyc05_structural_census_reconciliation"
+            "cyc05_structural_census_reconciliation",
+            "lane12_cyc05_stock_installed_n6_local_technical"
           ],
-          "basis": "Bounded source change and receipt checking controls exist. A positive appointed and loaded deployment issuer is missing.",
+          "basis": "The actual first installed baseline passes six meaningful invalidations, historical readability, and a cold unchanged repeat with zero Python source opens.",
           "remaining_kinds": [
-            "bridge_missing"
+            "verification_missing"
           ],
-          "remaining": "After LANE-12, compare exact positive and changed loaded build and show unchanged-run I/O and historical readability in the same admitted route."
+          "remaining": "TEST-CYC-05-05 requires two independently loaded coherent admitted deployment baselines. The changed-input tests on the first baseline do not supply the second immutable current deployment."
         },
         {
           "requirement_id": "REQ-CYC-05-06",
@@ -48514,11 +48520,13 @@
       "local_only_or_separate_requirement_ids": [],
       "additional_invalidated_binding_ids": [],
       "additional_invalidated_binding_policy": "Populate only after concrete change-impact discovery, with owner/reason/profile; do not silently expand pending scope.",
-      "status": "NOT_RUN",
-      "assigned_owner": null,
-      "actual_provider_commit": null,
-      "evidence": [],
-      "current_missing_input": "LANE-12 remains NOT_STARTED/NOT_RUN with no final noneditable loaded-build/census producer. Canonical n6_build_identity ledger route/appointed production issuer absent in current configuration; test keys/source AST census do not qualify it. Existing generation-cycle currentness consumer is wired; await actual final provider profile, preserving TEST-CYC-05-04/05/06 and I01-C-B03."
+      "status": "PARTIAL",
+      "assigned_owner": "LANE-12 CP6 coordinator",
+      "actual_provider_commit": "c78e8210bdab280b99891bc041e427507062422f",
+      "evidence": [
+        "/Users/deniskopylov/.codex/lane12-cp6-darwin-c78e8210-20261129T221546-selected-n6-retry/criterion-readback.json"
+      ],
+      "current_missing_input": "One selected actual CP6 installed technical baseline passes. The 05 local oracle still needs a second loaded, independently admitted immutable deployment baseline. Production issuer appointment remains outside the proved scope."
     },
     {
       "id": "DA-07",

@@ -208,6 +208,48 @@ def test_source_inventory_is_complete_and_derived_from_hatch_config() -> None:
         assert inventory["assets"][0]["source"] == "data/owned/g-resource.yaml"
 
 
+@pytest.mark.parametrize(
+    ("mapping", "refusal"),
+    [
+        ("identical", None),
+        ("different-source", "duplicate package/resource targets"),
+        ("different-target", "repeats a source path"),
+    ],
+)
+def test_inventory_reconciles_identical_package_and_force_include(
+    tmp_path: Path, mapping: str, refusal: str | None
+) -> None:
+    state, manifest = fixture_product(tmp_path.resolve())
+    product = Path(state["product"])
+    asset = manifest["candidate_baseline"]["force_include_assets"][0]
+    package_source = f"src/{asset['wheel']}"
+    (product / package_source).write_bytes((product / asset["source"]).read_bytes())
+    hatch_path = product / "hatch.toml"
+    hatch = hatch_path.read_text(encoding="utf-8")
+    if mapping != "different-source":
+        hatch = hatch.replace(asset["source"], package_source)
+        asset["source"] = package_source
+        asset["archive"] = f"policy-engine/{package_source}"
+    if mapping == "different-target":
+        original = asset["wheel"]
+        asset["wheel"] = f"{original}.remapped"
+        hatch = hatch.replace(f'= "{original}"', f'= "{asset["wheel"]}"')
+    hatch_path.write_text(hatch, encoding="utf-8")
+    admission = {"expected_commit": state["source"], "expected_tree": state["tree"]}
+    if refusal is not None:
+        with pytest.raises(SplitProtocolError, match=refusal):
+            build_source_inventory(product, manifest, **admission)
+        return
+
+    inventory = build_source_inventory(product, manifest, **admission)
+    expected = {key: asset[key] for key in ("source", "wheel", "bytes", "sha256")}
+    expected["kind"] = "force_include"
+    assert [row for row in inventory["rows"] if row["wheel"] == asset["wheel"]] == [expected]
+    assert inventory["assets"] == [expected]
+    sdist_sources = [row["source"] for row in inventory["sdist_source_rows"]]
+    assert sdist_sources.count(package_source) == 1
+
+
 def test_wheel_inventory_accepts_exact_source_package_and_g_resource_bytes() -> None:
     canonical_tmp = Path(tempfile.gettempdir()).resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=canonical_tmp) as temporary:
@@ -677,9 +719,11 @@ def test_installed_inventory_checks_every_member_and_rejects_extra_file() -> Non
             raise AssertionError("unowned whole-target file was accepted")
 
 
-def write_tar(path: Path, files: dict[str, bytes], *, extra: str | None = None) -> None:
+def write_tar(
+    path: Path, files: dict[str, bytes], *, extra: str | None = None, reverse: bool = False
+) -> None:
     with tarfile.open(path, "w:gz") as archive:
-        for name, payload in sorted(files.items()):
+        for name, payload in sorted(files.items(), reverse=reverse):
             info = tarfile.TarInfo(name)
             info.size = len(payload)
             info.mode = 0o644
@@ -786,6 +830,59 @@ def test_sdist_and_gcp_archives_reject_unexpected_regular_members() -> None:
         write_tar(bad_gcp, gcp_files, extra="policy-engine/production_data/leak.json")
         with pytest.raises(SplitProtocolError, match="complete regular-file set"):
             verify_gcp_archive_inventory(bad_gcp, inventory)
+
+
+def test_sdist_verifies_every_member_in_physical_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, manifest = fixture_product(tmp_path.resolve())
+    product = Path(state["product"])
+    inventory = build_source_inventory(
+        product, manifest, expected_commit=state["source"], expected_tree=state["tree"]
+    )
+    prefix = "polisyos-0.0.0/"
+    package_info = prefix + "PKG-INFO"
+    files = {
+        prefix + row["source"]: (product / row["source"]).read_bytes()
+        for row in inventory["sdist_source_rows"]
+    }
+    files[package_info] = b"Metadata-Version: 2.4\nName: polisyos\nVersion: 0.0.0\n"
+    archive_path = tmp_path / "out-of-order.tar.gz"
+    write_tar(archive_path, files, reverse=True)
+    original_extract = tarfile.TarFile.extractfile
+    reads: list[tuple[str, int]] = []
+
+    def record_extract(
+        archive: tarfile.TarFile, member: str | tarfile.TarInfo
+    ) -> io.BufferedReader | None:
+        info = archive.getmember(member) if isinstance(member, str) else member
+        reads.append((info.name, info.offset_data))
+        return original_extract(archive, member)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", record_extract)
+    result = verify_sdist_inventory(archive_path, inventory)
+    assert [name for name, _ in reads] == sorted(files, reverse=True)
+    assert [offset for _, offset in reads] == sorted(offset for _, offset in reads)
+    assert result["member_count"] == len(files)
+    assert result["members"] == {
+        name: {"bytes": len(raw), "sha256": digest(raw)} for name, raw in files.items()
+    }
+
+    required_member = next(name for name in files if name != package_info)
+    bad_payload = b"?" + files[required_member][1:]
+    write_tar(archive_path, {**files, required_member: bad_payload}, reverse=True)
+    with pytest.raises(SplitProtocolError, match="member bytes differ from source"):
+        verify_sdist_inventory(archive_path, inventory)
+    write_tar(
+        archive_path,
+        {**files, package_info: files[package_info].replace(b"0.0.0", b"9.9.9")},
+        reverse=True,
+    )
+    with pytest.raises(SplitProtocolError, match="metadata name/version differs"):
+        verify_sdist_inventory(archive_path, inventory)
+    write_tar(archive_path, {name: raw for name, raw in files.items() if name != required_member})
+    with pytest.raises(SplitProtocolError, match="complete regular-file set"):
+        verify_sdist_inventory(archive_path, inventory)
 
 
 def test_source_audit_selection_binds_complete_profiles_and_both_id_sets() -> None:

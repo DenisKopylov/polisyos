@@ -12,8 +12,10 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from copy import deepcopy
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +31,9 @@ from polisyos.ddm.contracts.events import (
 
 PROJECT_ROOT = Path(__file__).parents[3]
 SOURCE_ROOT = PROJECT_ROOT / "src"
-SCHEMA_PATH = SOURCE_ROOT / "polisyos/ddm/integration/shift_event.schema.json"
+SHIFT_SCHEMA = "shift_event.schema.json"
 EVENT_PICKLE_RECORD_ENV = "POLISYOS_DDM_EVENT_PICKLE_RECORD_JSON"
+INSTALLED_PURELIB_ENV = "POLISYOS_INSTALLED_PROFILE_PURELIB"
 
 
 _CHILD_COMMON = r"""
@@ -38,14 +41,18 @@ import hashlib
 import json
 import os
 import sys
+import sysconfig
 import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(os.environ["POLISYOS_TEST_PROJECT_ROOT"]).resolve()
-FIRST_PARTY_ROOTS = tuple(
-    (PROJECT_ROOT / relative).resolve()
-    for relative in ("src", "tests", "tools")
-)
+if "POLISYOS_INSTALLED_PROFILE_PURELIB" in os.environ:
+    FIRST_PARTY_ROOTS = (Path(sysconfig.get_path("purelib")).resolve(strict=True),)
+else:
+    FIRST_PARTY_ROOTS = tuple(
+        (PROJECT_ROOT / relative).resolve()
+        for relative in ("src", "tests", "tools")
+    )
 FIRST_PARTY_PREFIXES = ("polisyos", "tests", "tools")
 
 
@@ -127,6 +134,8 @@ def _base_record(before):
         "observed_at_ns": time.time_ns(),
         "executable": os.path.realpath(sys.executable),
         "dont_write_bytecode": sys.flags.dont_write_bytecode,
+        "isolated": sys.flags.isolated,
+        "cwd": str(Path.cwd()),
         "pycache_prefix": sys.pycache_prefix,
         "argv": list(sys.argv),
         "sys_path": list(sys.path),
@@ -535,6 +544,68 @@ print(json.dumps(report, sort_keys=True, separators=(",", ":")))
 )
 
 
+def _selected_purelib() -> Path | None:
+    marker = os.environ.get(INSTALLED_PURELIB_ENV)
+    if marker is None:
+        return None
+    root = Path(marker)
+    assert root.is_absolute()
+    return root.resolve(strict=True)
+
+
+def _assert_no_checkout_paths(cwd: Path, sys_path: list[str]) -> None:
+    checkout_roots = {PROJECT_ROOT.parent.resolve(strict=True)}
+    if live_product := os.environ.get("E02_LIVE_PRODUCT_ROOT"):
+        checkout_roots.add(Path(live_product).resolve(strict=True).parent)
+
+    assert "" not in sys_path
+    paths = {cwd.resolve(strict=True), *(Path(entry).resolve() for entry in sys_path)}
+    assert all(not path.is_relative_to(root) for path in paths for root in checkout_roots)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _qualify_selected_package_resources() -> None:
+    """Bind installed parent and packaged contract resources to the selected profile."""
+
+    purelib = _selected_purelib()
+    if purelib is None:
+        return
+
+    assert sys.flags.isolated == 1
+    assert "PYTHONPATH" not in os.environ
+    assert Path(sysconfig.get_path("purelib")).resolve(strict=True) == purelib
+    _assert_no_checkout_paths(Path.cwd(), sys.path)
+
+    package = files("polisyos.ddm")
+    assert isinstance(package, Path)
+    assert package.resolve(strict=True) == purelib / "polisyos" / "ddm"
+    owner = sys.modules[ShiftDetectedEvent.__module__].__file__
+    assert owner is not None
+    assert Path(owner).resolve(strict=True) == package / "contracts" / "events.py"
+
+    source = SOURCE_ROOT / "polisyos" / "ddm"
+    suffixes = {".json", ".yaml", ".yml"}
+    expected = {
+        path.relative_to(source)
+        for path in source.rglob("*")
+        if path.is_file() and path.suffix in suffixes
+    }
+    actual = {
+        path.relative_to(package)
+        for path in package.rglob("*")
+        if path.is_file() and path.suffix in suffixes
+    }
+    assert expected and actual == expected
+    for relative in sorted(expected):
+        resource = package.joinpath(relative)
+        assert resource.resolve(strict=True) == resource
+        assert resource.read_bytes() == source.joinpath(relative).read_bytes()
+    typing_marker = files("polisyos").joinpath("py.typed")
+    assert isinstance(typing_marker, Path)
+    assert typing_marker.resolve(strict=True) == purelib / "polisyos" / "py.typed"
+    assert typing_marker.read_bytes() == (SOURCE_ROOT / "polisyos" / "py.typed").read_bytes()
+
+
 def _run_fresh(label: str, script: str, *arguments: str) -> dict[str, Any]:
     """Run one controlled child and emit both streams before caller assertions."""
 
@@ -546,7 +617,15 @@ def _run_fresh(label: str, script: str, *arguments: str) -> dict[str, Any]:
     for key in ("PYTHONHASHSEED", "PYTHONUTF8", "PYTHONIOENCODING"):
         if key in os.environ:
             env[key] = os.environ[key]
-    env["PYTHONPATH"] = str(SOURCE_ROOT)
+    purelib = _selected_purelib()
+    if purelib is None:
+        env["PYTHONPATH"] = str(SOURCE_ROOT)
+        cwd = PROJECT_ROOT
+        isolated = []
+    else:
+        env[INSTALLED_PURELIB_ENV] = str(purelib)
+        cwd = Path.cwd()
+        isolated = ["-I"]
     env["POLISYOS_TEST_PROJECT_ROOT"] = str(PROJECT_ROOT)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     with tempfile.TemporaryDirectory(prefix="ddm-cold-pycache-") as cache_prefix:
@@ -554,6 +633,7 @@ def _run_fresh(label: str, script: str, *arguments: str) -> dict[str, Any]:
         cache_initial_entries = sorted(path.name for path in cache_path.iterdir())
         command = [
             sys.executable,
+            *isolated,
             "-B",
             "-X",
             f"pycache_prefix={cache_prefix}",
@@ -563,7 +643,7 @@ def _run_fresh(label: str, script: str, *arguments: str) -> dict[str, Any]:
         ]
         process = subprocess.Popen(
             command,
-            cwd=PROJECT_ROOT,
+            cwd=cwd,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -573,7 +653,7 @@ def _run_fresh(label: str, script: str, *arguments: str) -> dict[str, Any]:
     record = {
         "label": label,
         "argv": command,
-        "cwd": str(PROJECT_ROOT),
+        "cwd": str(cwd),
         "parent_pid": os.getpid(),
         "pid_from_parent": process.pid,
         "returncode": process.returncode,
@@ -640,11 +720,19 @@ def _child_observation(child: dict[str, Any]) -> dict[str, Any]:
 
 
 def _assert_local_origins(observation: dict[str, Any]) -> None:
-    """Reject first-party imports resolving outside this checkout's source roots."""
+    """Verify actual first-party imports against the independently selected roots."""
 
     assert observation["foreign_first_party_origins"] == []
     assert observation["first_party_origin_snapshot_errors"] == []
     roots = [Path(path).resolve() for path in observation["first_party_roots"]]
+    purelib = _selected_purelib()
+    if purelib is not None:
+        assert roots == [purelib]
+        assert observation["isolated"] == 1
+        assert "PYTHONPATH" not in observation["env_key_names"]
+        cwd = Path(observation["cwd"])
+        assert cwd == Path.cwd()
+        _assert_no_checkout_paths(cwd, observation["sys_path"])
     for details in observation["first_party_modules"].values():
         locations = list(details["locations"])
         if details["origin"]:
@@ -1012,17 +1100,17 @@ def test_synthetic_legacy_pickle_resolves_in_distinct_cold_reader(kind: str) -> 
     _assert_local_origins(reader_observation)
 
 
-def test_manual_schema_and_real_adapter_enforce_channel_guard() -> None:
-    """All three evidence channels work; missing and null-only evidence fail both boundaries."""
-
-    from polisyos.ddm.detectors.track_2_2_shift_adapter import adapt_shift_event
-
-    raw_schema = SCHEMA_PATH.read_bytes()
+def _load_shift_schema() -> dict[str, Any]:
+    resource = files("polisyos.ddm.integration").joinpath(SHIFT_SCHEMA)
+    assert isinstance(resource, Path)
+    root = _selected_purelib() or SOURCE_ROOT.resolve(strict=True)
+    assert resource.resolve(strict=True) == root / "polisyos" / "ddm" / "integration" / SHIFT_SCHEMA
+    raw_schema = resource.read_bytes()
     print(
         "DDM_SCHEMA_INPUT "
         + json.dumps(
             {
-                "path": str(SCHEMA_PATH),
+                "path": str(resource),
                 "bytes": len(raw_schema),
                 "sha256": hashlib.sha256(raw_schema).hexdigest(),
             },
@@ -1031,7 +1119,16 @@ def test_manual_schema_and_real_adapter_enforce_channel_guard() -> None:
         ),
         flush=True,
     )
-    schema = json.loads(raw_schema)
+    schema: dict[str, Any] = json.loads(raw_schema)
+    return schema
+
+
+def test_manual_schema_and_real_adapter_enforce_channel_guard() -> None:
+    """All three evidence channels work; missing and null-only evidence fail both boundaries."""
+
+    from polisyos.ddm.detectors.track_2_2_shift_adapter import adapt_shift_event
+
+    schema = _load_shift_schema()
     Draft202012Validator.check_schema(schema)
     validator = Draft202012Validator(schema, format_checker=FormatChecker())
 
@@ -1066,21 +1163,7 @@ def test_manual_schema_and_model_reject_malformed_inputs_at_their_boundaries() -
 
     from polisyos.ddm.detectors.track_2_2_shift_adapter import adapt_shift_event
 
-    raw_schema = SCHEMA_PATH.read_bytes()
-    print(
-        "DDM_SCHEMA_INPUT "
-        + json.dumps(
-            {
-                "path": str(SCHEMA_PATH),
-                "bytes": len(raw_schema),
-                "sha256": hashlib.sha256(raw_schema).hexdigest(),
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-        ),
-        flush=True,
-    )
-    schema = json.loads(raw_schema)
+    schema = _load_shift_schema()
     Draft202012Validator.check_schema(schema)
     validator = Draft202012Validator(schema, format_checker=FormatChecker())
     valid = _shift_payload("ert")

@@ -8,6 +8,8 @@ import sys
 import sysconfig
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[4]
 SOURCE_PACKAGE = REPO_ROOT / "src" / "polisyos"
 CONFIDENCE_LEDGER = SOURCE_PACKAGE / "runtime" / "quality" / "confidence_ledger.py"
@@ -257,3 +259,294 @@ assert observation.status == "not_established", observation.model_dump(mode="jso
     assert result.returncode != 0
     assert 'observation.status == "not_established"' in result.stderr
     assert "'status': 'established'" in result.stderr
+
+
+INSTALLED_N6_CONSUMER = """
+import asyncio
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+selection = json.loads(Path(sys.argv[1]).read_bytes())
+scratch = Path(sys.argv[2])
+mode = sys.argv[3]
+purelib = Path(selection["purelib"]).resolve(strict=True)
+dependency_site = Path(selection["dependency_site"]).resolve(strict=True)
+sys.path.extend([str(purelib), str(dependency_site)])
+assert not any((Path(path) / "polisyos").exists() for path in sys.path if path != str(purelib))
+
+from polisyos.core import artifacts
+from polisyos.runtime.quality import confidence_ledger as ledger
+from polisyos.runtime.quality import generation_cycle as cycle
+from polisyos.runtime.quality._installed_n6_build_profile import InstalledN6BuildEvidence, PROFILE
+from polisyos.scientist.orchestration.engine.budget import BudgetState
+
+assert ledger._loaded_policy_engine_root() == purelib
+assert not (purelib / "pyproject.toml").exists()
+assert not (purelib / "uv.lock").exists()
+kind = "runtime.quality.confidence_ledger.build_identity"
+owner = "cyc05-q2-local-technical-issuer"
+registry = purelib / ledger.DEFAULT_REGISTRY_RELATIVE_PATH
+trust = scratch / "trusted"
+revoked = scratch / "revoked"
+identities = scratch / "identities.json"
+os.environ.update({
+    "POLISYOS_CAS_BACKEND": "filesystem",
+    "POLISYOS_CAS_ROOT": str(scratch / "cas"),
+    "POLISYOS_SIGN_TRUST_DIR": str(trust),
+    "POLISYOS_SIGN_REVOKED_DIR": str(revoked),
+    "POLISYOS_SIGN_IDENTITIES": str(identities),
+})
+store = artifacts.FileSystemCAS(scratch / "cas")
+
+def bound_bytes(locator):
+    content = Path(locator["path"]).read_bytes()
+    assert len(content) == locator["bytes"]
+    assert hashlib.sha256(content).hexdigest() == locator["sha256"]
+    return content
+
+def save(name, value):
+    (scratch / name).write_text(json.dumps(value, indent=2, sort_keys=True))
+
+def load_run():
+    ref = artifacts.ArtifactRef.model_validate_json((scratch / "run-ref.json").read_bytes())
+    return artifacts.load_core_json_artifact(store, ref)
+
+def check_consumer(persisted):
+    observed = cycle.inspect_generation_cycle_run(persisted)
+    assert observed.currentness.status == "current", observed
+    assert observed.currentness.census_verdict == "PASS", observed
+    assert not any(issue["code"].startswith("strangle_receipt") for issue in observed.issues), observed
+    assert cycle.validate_generation_cycle_run_history(persisted) == ()
+    return observed
+
+if mode == "produce":
+    assert not registry.exists()
+    trust.mkdir()
+    revoked.mkdir()
+    key = artifacts.KeyPair.generate()
+    (trust / "issuer.pub").write_bytes(key.public_pem())
+    identities.write_text(json.dumps({key.key_id: owner}))
+    source = Path(selection["frozen_product"])
+    census = cycle.inspect_n6_source_census(source)
+    inputs = {
+        "wheel": bound_bytes(selection["wheel"]),
+        "source_inventory": bound_bytes(selection["source_inventory"]),
+        "project": bound_bytes(selection["project_and_lock"]["pyproject.toml"]),
+        "lock": bound_bytes(selection["project_and_lock"]["uv.lock"]),
+        "source_census": census.model_dump_json().encode(),
+    }
+    refs = {
+        role: store.put_bytes(
+            raw, artifacts.PutOptions(kind=f"e02.cp6.cyc05.{role}", media_type="application/octet-stream"),
+            return_selected_profile=True,
+        ) for role, raw in inputs.items()
+    }
+    evidence = InstalledN6BuildEvidence(
+        schema_version="policyos.runtime.confidence_ledger.build_identity.v2",
+        profile=PROFILE,
+        authority_purpose="n6_technical_build_readiness",
+        issuer_ref=owner,
+        source_commit=selection["source"]["commit"],
+        source_tree=selection["source"]["tree"],
+        runtime_profile_sha256=ledger._content_hash(ledger._python_runtime_manifest()),
+        **refs,
+    )
+    ref = store.put_json(
+        evidence.model_dump(mode="json"),
+        artifacts.PutOptions(
+            kind=kind,
+            media_type="application/json",
+            schema=artifacts.SchemaInfo(name=kind, version="2"),
+            producer=artifacts.ProducerInfo(component=owner, version="e02-cp6-local.v1"),
+            inputs=[artifacts.input_ref_from_artifact_ref(ref, role=role) for role, ref in refs.items()],
+        ),
+        return_selected_profile=True,
+    )
+    store.sign_artifact(
+        ref, artifacts.Ed25519Signer.from_pem(key.private_pem()), signer_identity=owner
+    )
+    text = (source / ledger.DEFAULT_REGISTRY_RELATIVE_PATH).read_text()
+    text += "\\n[[certificate_class_routes]]\\n"
+    for field, value in {
+        "certificate_class": "n6_build_identity",
+        "instrument_id": "constant_unit_e_process",
+        "obligation_class": "implementation",
+        "certificate_role": "promotion_conformance",
+        "claim_polarity": "conformance_only",
+        "owner_ref": owner,
+        "verifier_kernel_id": "n6_build_identity_reconcile_v1",
+        "verifier_ref": "polisyos.runtime.quality.confidence_ledger",
+    }.items():
+        text += f"{field} = {json.dumps(value)}\\n"
+    text += "[certificate_class_routes.build_evidence_ref]\\n"
+    for field, value in ref.model_dump(mode="json").items():
+        text += f"{field} = {json.dumps(value)}\\n"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+    registry.write_text(text)
+    (scratch / "local-appointment.toml").write_text(text)
+    save("build-ref.json", ref.model_dump(mode="json"))
+    save("input-refs.json", {role: ref.model_dump(mode="json") for role, ref in refs.items()})
+    ready = ledger.inspect_packaged_deployment_identity()
+    save("readiness.json", ready.model_dump(mode="json"))
+    assert ready.verdict == "PASS", ready
+
+    async def controlled_unavailable_generation(problem, *, cycle_index):
+        return SimpleNamespace(status="generation_unavailable", candidates=())
+
+    problem = cycle.DesignProblem.model_validate_json((scratch / "problem.json").read_bytes())
+    run = asyncio.run(cycle.GenerationCycleController(
+        generation_port=controlled_unavailable_generation,
+        repo_root=purelib,
+    ).run(problem, budget_state=BudgetState(), max_cycles=1))
+    assert run.cycles and run.candidate_summaries, run
+    assert all(summary.generation_channel == "grammar_fallback" for summary in run.candidate_summaries)
+    assert run.promotion_port.status == "not_promoted", run
+    assert run.deployment_identity == ready.inputs["loaded_deployment_identity"], run
+    persisted = cycle._historical_generation_cycle_run_projection(run)
+    save("generation.json", persisted)
+    run_ref = store.put_json(
+        persisted, artifacts.PutOptions(kind="e02.cp6.cyc05.generation", media_type="application/json"),
+        canon_spec=cycle.CanonSpec(forbid_floats=False, exclude_none=False),
+        return_selected_profile=True,
+    )
+    save("run-ref.json", run_ref.model_dump(mode="json"))
+    observed = check_consumer(load_run())
+    save("producer-currentness.json", observed.currentness.model_dump(mode="json"))
+else:
+    assert mode == "read"
+    persisted = load_run()
+    observed = check_consumer(persisted)
+    save("fresh-currentness.json", observed.currentness.model_dump(mode="json"))
+    observed_source_opens = []
+    track_opens = False
+
+    def audit(event, values):
+        if event == "open" and track_opens and isinstance(values[0], str):
+            observed_source_opens.append(values[0])
+
+    sys.addaudithook(audit)
+    start = time.perf_counter()
+    track_opens = True
+    again = check_consumer(persisted)
+    track_opens = False
+    elapsed = time.perf_counter() - start
+    assert again.currentness == observed.currentness
+    assert not any(
+        path.startswith((str(purelib / "polisyos"), str(purelib / "tools"))) and path.endswith(".py")
+        for path in observed_source_opens
+    ), observed_source_opens
+    save("unchanged-io.json", {
+        "elapsed_seconds": elapsed,
+        "open_events": len(observed_source_opens),
+        "installed_python_source_opens": 0,
+    })
+
+    failures = {}
+
+    def require_refusal(label):
+        current = cycle.inspect_generation_cycle_run(persisted)
+        assert current.currentness.status == "not_established", (label, current)
+        assert any(
+            issue["code"] == "strangle_receipt_currentness_not_established"
+            for issue in current.issues
+        ), (label, current)
+        assert cycle.validate_generation_cycle_run_history(persisted) == (), label
+        failures[label] = current.currentness.model_dump(mode="json")
+
+    baseline_route = registry.read_bytes()
+    registry.write_bytes(
+        baseline_route.split(b"\\n[[certificate_class_routes]]\\ncertificate_class = \\"n6_build_identity\\"", 1)[0]
+    )
+    try:
+        require_refusal("issuer_route_removed")
+    finally:
+        registry.write_bytes(baseline_route)
+    public_key = revoked / "issuer.pub"
+    public_key.write_bytes((trust / "issuer.pub").read_bytes())
+    try:
+        require_refusal("selected_issuer_revoked")
+    finally:
+        public_key.unlink()
+
+    original_run = cycle.GenerationCycleController.run
+    cycle.GenerationCycleController.run = cycle.GenerationCycleController._finish_run_after_loop
+    try:
+        require_refusal("loaded_canonical_entrypoint_rebound")
+    finally:
+        cycle.GenerationCycleController.run = original_run
+
+    selected_refs = json.loads((scratch / "input-refs.json").read_bytes())
+    for role in ("lock", "source_census"):
+        selected_ref = artifacts.ArtifactRef.model_validate(selected_refs[role])
+        blob, _ = store._paths(selected_ref.artifact_id)
+        saved = blob.read_bytes()
+        assert blob.stat().st_nlink == 1
+        blob.write_bytes(saved + b"\\nretained drift probe")
+        try:
+            require_refusal(f"selected_{role}_bytes_changed")
+        finally:
+            blob.write_bytes(saved)
+
+    check_consumer(persisted)
+    unrecorded = purelib / "polisyos" / "_cyc05_probe_unselected.txt"
+    try:
+        with unrecorded.open("xb") as stream:
+            stream.write(b"out of selected package member set")
+        require_refusal("loaded_install_changed_after_first_snapshot")
+    finally:
+        unrecorded.unlink()
+    save("refusals.json", failures)
+"""
+
+
+@pytest.mark.skipif(
+    not os.environ.get("POLISYOS_E02_CYC05_CP6_INPUTS"),
+    reason="requires the selected frozen CP6 installed wheel and its build inputs",
+)
+def test_selected_cp6_wheel_produces_and_reopens_current_n6(tmp_path: Path) -> None:
+    """Sign, produce, and read one technical N6 witness in the actual CP6 prefix."""
+    from tests._helpers.controlled_candidate_profile import _problem
+
+    binding = Path(os.environ["POLISYOS_E02_CYC05_CP6_INPUTS"]).resolve(strict=True)
+    selected = json.loads(binding.read_bytes())
+    python = Path(selected["python"])
+    cwd = Path(selected["neutral_cwd"])
+    purelib = Path(selected["purelib"])
+    local_route = purelib / "architecture/production_quality/confidence_ledger.toml"
+    assert not local_route.exists()
+    (tmp_path / "problem.json").write_text(_problem("installed_n6_currentness").model_dump_json())
+    environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+    try:
+        for mode in ("produce", "read"):
+            result = subprocess.run(
+                [
+                    str(python),
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    INSTALLED_N6_CONSUMER,
+                    str(binding),
+                    str(tmp_path),
+                    mode,
+                ],
+                cwd=cwd,
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=240,
+            )
+            (tmp_path / f"{mode}.stdout").write_text(result.stdout)
+            (tmp_path / f"{mode}.stderr").write_text(result.stderr)
+            assert result.returncode == 0, result.stderr
+        assert (tmp_path / "producer-currentness.json").read_bytes() == (
+            tmp_path / "fresh-currentness.json"
+        ).read_bytes()
+    finally:
+        local_route.unlink(missing_ok=True)

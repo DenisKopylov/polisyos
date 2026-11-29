@@ -16,10 +16,11 @@ import os
 import statistics
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import islice
 from pathlib import Path
 from shutil import disk_usage
 from threading import Barrier, Event, get_ident
@@ -79,6 +80,8 @@ _DOMAINS = (
     "public.climate",
 )
 pytestmark = pytest.mark.benchmark
+
+type _RecordSpec = tuple[str, str, str, str, str]
 
 
 @dataclass(frozen=True)
@@ -338,10 +341,10 @@ def _run_semantic_corpus_profile(
         PutOptions(kind="test.p07.semantic_fixture_evidence", media_type="text/plain"),
         return_selected_profile=True,
     )
-    record_specs: list[tuple[str, str, str, str, str]] = []
+    probe_specs: list[_RecordSpec] = []
     for index in range(_TRUTH_KEYS):
         if index == 0:
-            record_specs.append(
+            probe_specs.append(
                 (
                     "public.health",
                     "annual_visits",
@@ -351,7 +354,7 @@ def _run_semantic_corpus_profile(
                 )
             )
         elif index == 1:
-            record_specs.append(
+            probe_specs.append(
                 (
                     "public.health",
                     "annual_population",
@@ -361,7 +364,7 @@ def _run_semantic_corpus_profile(
                 )
             )
         elif index == 2:
-            record_specs.append(
+            probe_specs.append(
                 (
                     "public.health",
                     "visits_per_resident",
@@ -371,7 +374,7 @@ def _run_semantic_corpus_profile(
                 )
             )
         elif index == 3:
-            record_specs.append(
+            probe_specs.append(
                 (
                     "public.transport",
                     "monthly_fare_revenue",
@@ -382,7 +385,7 @@ def _run_semantic_corpus_profile(
             )
         else:
             domain = _DOMAINS[index % len(_DOMAINS)]
-            record_specs.append(
+            probe_specs.append(
                 (
                     domain,
                     f"truth_measure_{index:02d}",
@@ -395,8 +398,8 @@ def _run_semantic_corpus_profile(
     # Same namespaced local identifier, different declared revision and meaning.
     # These are real distinct CAS records rather than fabricated ArtifactRefs.
     for index in range(_NEAR_MISS_REVISIONS):
-        namespace, stable_id, _revision, meaning, _form = record_specs[index]
-        record_specs.append(
+        namespace, stable_id, _revision, meaning, _form = probe_specs[index]
+        probe_specs.append(
             (
                 namespace,
                 stable_id,
@@ -406,29 +409,32 @@ def _run_semantic_corpus_profile(
             )
         )
 
-    while len(record_specs) < corpus_records:
-        index = len(record_specs)
-        domain = _DOMAINS[index % len(_DOMAINS)]
-        if index < _TRUTH_KEYS + _NEAR_MISS_REVISIONS + 4:
-            stable_id = "shared_local_label"
-        else:
-            stable_id = f"measure_{_SEED % 1_000_000}_{index:06d}"
-        record_specs.append(
-            (
+    namespace_collision_start = _TRUTH_KEYS + _NEAR_MISS_REVISIONS
+    namespace_collision_stop = namespace_collision_start + 4
+
+    def iter_record_specs() -> Iterator[_RecordSpec]:
+        yield from probe_specs
+        for index in range(len(probe_specs), corpus_records):
+            domain = _DOMAINS[index % len(_DOMAINS)]
+            stable_id = (
+                "shared_local_label"
+                if index < namespace_collision_stop
+                else f"measure_{_SEED % 1_000_000}_{index:06d}"
+            )
+            yield (
                 domain,
                 stable_id,
                 "r1",
                 f"Distinct test-owned definition/revision record {index:06d}.",
                 "count" if domain == "public.health" else "flow",
             )
-        )
 
-    assert len(record_specs) == corpus_records
+    assert len(probe_specs) <= corpus_records
     definition_refs: list[VariableSemanticDefinitionRef] = []
     representation_refs: list[VariableRepresentationRef] = []
 
     generation_started = time.perf_counter()
-    for namespace, stable_id, revision, meaning, form in record_specs:
+    for namespace, stable_id, revision, meaning, form in iter_record_specs():
         definition_ref = _put_definition(
             store,
             evidence_ref=evidence_ref,
@@ -483,10 +489,10 @@ def _run_semantic_corpus_profile(
     profile_variant_ref = _put_definition(
         store,
         evidence_ref=evidence_ref,
-        namespace=record_specs[0][0],
-        stable_id=record_specs[0][1],
-        revision=record_specs[0][2],
-        meaning=record_specs[0][3],
+        namespace=probe_specs[0][0],
+        stable_id=probe_specs[0][1],
+        revision=probe_specs[0][2],
+        meaning=probe_specs[0][3],
         producer=ProducerInfo(component="test.p07.profile-variant", version="2"),
     )
     assert profile_variant_ref.artifact_id == definition_refs[0].artifact_id
@@ -502,8 +508,8 @@ def _run_semantic_corpus_profile(
         time_support="period_total",
     )
 
-    # Reopen each unique typed record through a fresh real CAS reader. This is
-    # full typed-record validation for the 1k corpus, not empirical evidence.
+    # Reopen each unique typed record through a fresh real CAS reader. This
+    # validates the typed corpus of each profile and its selected manifests.
     reader = FileSystemCAS.open_existing_read_only(tmp_path / "cas")
     read_counts: Counter[str] = Counter()
     payload_bytes_returned = 0
@@ -531,7 +537,7 @@ def _run_semantic_corpus_profile(
     monkeypatch.setattr(FileSystemCAS, "get_manifest", counted_get_manifest)
     verification_started = time.perf_counter()
     for index, (definition_ref, representation_ref, spec) in enumerate(
-        zip(definition_refs, representation_refs, record_specs, strict=True)
+        zip(definition_refs, representation_refs, iter_record_specs(), strict=True)
     ):
         loaded_definition = validate_core_model_json_artifact(
             VariableSemanticDefinition,
@@ -573,9 +579,35 @@ def _run_semantic_corpus_profile(
     corpus_read_counts = dict(read_counts)
     corpus_payload_bytes_returned = payload_bytes_returned
 
+    unique_definition_revisions = len(definition_refs)
+    unique_exact_refs = len({_definition_identity(ref) for ref in definition_refs})
+    assert unique_definition_revisions == unique_exact_refs == corpus_records
+    definition_ids = {spec[:2] for spec in iter_record_specs()}
+    unique_definitions = len(definition_ids)
+    assert unique_definitions == corpus_records - _NEAR_MISS_REVISIONS
+    shared_label_namespaces = {
+        namespace for namespace, stable_id in definition_ids if stable_id == "shared_local_label"
+    }
+    assert len(shared_label_namespaces) == 4
+    del definition_ids
+
+    query_refs = tuple(definition_refs[:_TRUTH_KEYS])
+    spec_by_ref = {
+        _definition_identity(ref): spec
+        for ref, spec in zip(query_refs, probe_specs[:_TRUTH_KEYS], strict=True)
+    }
+    namespace_collision_refs = tuple(
+        definition_refs[namespace_collision_start:namespace_collision_stop]
+    )
+    namespace_collision_specs = tuple(
+        islice(iter_record_specs(), namespace_collision_start, namespace_collision_stop)
+    )
+    near_miss_ref = definition_refs[_TRUTH_KEYS]
+    first_representation_ref = representation_refs[0]
+
     entries: list[AcquisitionAuthorityEntry] = []
     for index, (definition_ref, representation_ref, spec) in enumerate(
-        zip(definition_refs, representation_refs, record_specs, strict=True)
+        zip(definition_refs, representation_refs, iter_record_specs(), strict=True)
     ):
         namespace, stable_id, revision, _meaning, form = spec
         unit_id = {"count": "count", "ratio": "ratio", "flow": "fixture_currency"}[form]
@@ -633,8 +665,8 @@ def _run_semantic_corpus_profile(
         _entry_for_record(
             profile_variant_ref,
             profile_variant_representation_ref,
-            namespace=record_specs[0][0],
-            stable_id=record_specs[0][1],
+            namespace=probe_specs[0][0],
+            stable_id=probe_specs[0][1],
             suffix="truth-00-distinct-selected-profile",
             population="population:test-distinct-profile",
             time_scope="annual",
@@ -642,6 +674,9 @@ def _run_semantic_corpus_profile(
             unit_id="count",
         )
     )
+    # Registry entries now carry the refs. Allow the original bulk refs to
+    # expire before loading another copy of the registry from disk.
+    del definition_refs, representation_refs
 
     initial_entry = entries[0]
     authority, _ = _resolver(tmp_path / "catalog-owner", authority_entry=initial_entry)
@@ -662,14 +697,7 @@ def _run_semantic_corpus_profile(
     initial_registry_load_started = time.perf_counter()
     registry = authority._load_registry()
     initial_registry_load_seconds = time.perf_counter() - initial_registry_load_started
-    unique_definition_revisions = len(definition_refs)
-    unique_exact_refs = len({_definition_identity(ref) for ref in definition_refs})
-    assert unique_definition_revisions == unique_exact_refs == corpus_records
-    unique_definitions = len({spec[:2] for spec in record_specs})
-    assert unique_definitions == corpus_records - _NEAR_MISS_REVISIONS
     assert len(registry.entries) == expected_registry_rows
-    shared_labels = [spec for spec in record_specs if spec[1] == "shared_local_label"]
-    assert len({spec[0] for spec in shared_labels}) == 4
 
     # The independent oracle scans every typed Catalog row by explicit ref
     # fields; it does not call or reuse the index builder/key function.
@@ -679,11 +707,6 @@ def _run_semantic_corpus_profile(
     ) -> tuple[AcquisitionAuthorityEntry, ...]:
         return tuple(entry for entry in snapshot.entries if _source_entry_key(entry) == key)
 
-    query_refs = tuple(definition_refs[:_TRUTH_KEYS])
-    spec_by_ref = {
-        _definition_identity(ref): spec
-        for ref, spec in zip(query_refs, record_specs[:_TRUTH_KEYS], strict=True)
-    }
     first_key = artifact_ref_identity_key(query_refs[0])
     authority._semantic_definition_index_cache = None
     cold_started = time.perf_counter()
@@ -802,12 +825,8 @@ def _run_semantic_corpus_profile(
     query_payload_bytes_returned = payload_bytes_returned
 
     # Equal local labels in different namespaces remain distinct exact refs.
-    namespace_collision_start = _TRUTH_KEYS + _NEAR_MISS_REVISIONS
-    namespace_collision_refs = tuple(
-        definition_refs[namespace_collision_start : namespace_collision_start + 4]
-    )
     collision_namespaces: set[str] = set()
-    for offset, ref in enumerate(namespace_collision_refs, start=namespace_collision_start):
+    for ref, spec in zip(namespace_collision_refs, namespace_collision_specs, strict=True):
         indexed = authority._source_entries_for_semantic_definition(
             registry,
             artifact_ref_identity_key(ref),
@@ -816,17 +835,12 @@ def _run_semantic_corpus_profile(
         assert indexed == oracle
         assert len(indexed) == 1
         assert indexed[0].source_semantic_definition_ref == ref
-        namespace = record_specs[offset][0]
-        collision_namespaces.add(namespace)
+        collision_namespaces.add(spec[0])
     assert len(collision_namespaces) == 4
-    assert all(
-        record_specs[index][1] == "shared_local_label"
-        for index in range(namespace_collision_start, namespace_collision_start + 4)
-    )
+    assert all(spec[1] == "shared_local_label" for spec in namespace_collision_specs)
 
     # A valid record omitted from the registry is a true query miss. A changed
     # revision reuses no old exact-reference bucket.
-    near_miss_ref = definition_refs[_TRUTH_KEYS]
     assert _definition_identity(near_miss_ref) != _definition_identity(query_refs[0])
     near_miss_candidates = authority._source_entries_for_semantic_definition(
         registry,
@@ -835,7 +849,7 @@ def _run_semantic_corpus_profile(
     assert near_miss_candidates == exhaustive(_definition_identity(near_miss_ref))
     assert len(near_miss_candidates) == 1
     assert near_miss_candidates[0].target_variable == initial_entry.target_variable
-    assert record_specs[_TRUTH_KEYS][3] != record_specs[0][3]
+    assert probe_specs[_TRUTH_KEYS][3] != probe_specs[0][3]
 
     unknown_ref = _put_definition(
         store,
@@ -869,16 +883,15 @@ def _run_semantic_corpus_profile(
     # snapshot rebuilds its exact bucket rather than leaking the new row.
     updated_source = _entry_for_record(
         query_refs[0],
-        representation_refs[0],
-        namespace=record_specs[0][0],
-        stable_id=record_specs[0][1],
+        first_representation_ref,
+        namespace=probe_specs[0][0],
+        stable_id=probe_specs[0][1],
         suffix="truth-00-new-source-after-index-build",
         population="population:test-new-source",
         time_scope="annual",
         target_label="new-label-for-same-exact-definition",
         unit_id="count",
     )
-    del record_specs, representation_refs, definition_refs
     updated_registry_payload = build_authority_registry(
         baseline_content_sha256=authority.provision.baseline_content_sha256,
         l5_measurement_registry_sha256=authority.provision.l5_measurement_registry_content_sha256,
@@ -960,6 +973,8 @@ def _run_semantic_corpus_profile(
             update_publish_seconds = publish_future.result(timeout=60)
             old_during_update_result = old_during_update_future.result(timeout=60)
     concurrent_update_overlap_seconds = time.perf_counter() - update_overlap_started
+    expected_updated_registry_sha256 = updated_registry_payload.content_sha256
+    del updated_registry_payload
     assert observed_old_registry_raw_sha256 == old_registry_raw_sha256
     assert reader_gate_wait_seconds is not None
     old_owner_load_seconds_excluding_gate = old_during_update_result[3] - reader_gate_wait_seconds
@@ -973,8 +988,7 @@ def _run_semantic_corpus_profile(
     updated_registry = authority._load_registry()
     update_reload_seconds = time.perf_counter() - update_reload_started
     published_snapshot_sha256 = updated_registry.content_sha256
-    assert published_snapshot_sha256 == updated_registry_payload.content_sha256
-    del updated_registry_payload
+    assert published_snapshot_sha256 == expected_updated_registry_sha256
     update_visibility_started = time.perf_counter()
     updated_bucket = authority._source_entries_for_semantic_definition(
         updated_registry,

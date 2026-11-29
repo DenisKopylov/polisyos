@@ -7,20 +7,164 @@ final LANE-12 distribution/issuer or establish production reachability.
 from __future__ import annotations
 
 import ast
+import base64
 import copy
+import hashlib
 import importlib.util
+import io
 import json
 import os
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
 from polisyos.core import artifacts
+from polisyos.runtime.quality import _installed_n6_build_profile as installed_profile
 from polisyos.runtime.quality import confidence_ledger as ledger
 from polisyos.runtime.quality import generation_cycle as cycle
 
 _OWNER = "cyc05-test-build-owner"
+
+
+def _record_bytes(members: dict[str, bytes], record: str) -> bytes:
+    rows = []
+    for name, content in sorted(members.items()):
+        digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
+        rows.append(f"{name},sha256={digest},{len(content)}")
+    return ("\n".join([*rows, f"{record},,"]) + "\n").encode()
+
+
+def test_installed_n6_readiness_reconciles_members_and_stock_census(tmp_path: Path) -> None:
+    owner = "policy_engine-0.1.0.dist-info"
+    record = f"{owner}/RECORD"
+    project = b'[project]\nname = "policy-engine"\nversion = "0.1.0"\n'
+    lock = b"version = 1\n"
+    members = {
+        "polisyos/__init__.py": b"VALUE = 1\n",
+        "tools/__init__.py": b"",
+        f"{owner}/METADATA": b"Name: policy-engine\nVersion: 0.1.0\n",
+        f"{owner}/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    source = tmp_path / "source"
+    py = source / "src/polisyos/__init__.py"
+    py.parent.mkdir(parents=True)
+    py.write_bytes(members["polisyos/__init__.py"])
+    census = cycle.inspect_n6_source_census(source)
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as wheel:
+        for name, content in members.items():
+            wheel.writestr(name, content)
+        wheel.writestr(record, _record_bytes(members, record))
+    rows = [
+        {
+            "source": earlier,
+            "wheel": target,
+            "kind": "package",
+            "bytes": len(members[target]),
+            "sha256": hashlib.sha256(members[target]).hexdigest(),
+        }
+        for earlier, target in (
+            ("src/polisyos/__init__.py", "polisyos/__init__.py"),
+            ("tools/__init__.py", "tools/__init__.py"),
+        )
+    ]
+    external_rows = [
+        {
+            "source": name,
+            "wheel": name,
+            "archive": f"policy-engine/{name}",
+            "kind": "gcp_source",
+            "bytes": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+        for name, content in (("pyproject.toml", project), ("uv.lock", lock))
+    ]
+    source_identity = {"commit": "a" * 40, "tree": "b" * 40}
+
+    def canonical(value: object) -> bytes:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+    inventory = canonical(
+        {
+            "schema": "policyos.e02.q2.complete-wheel-inventory.v3",
+            "source": source_identity,
+            "rows": rows,
+            "rows_sha256": hashlib.sha256(canonical(rows)).hexdigest(),
+            "package_roots": ["polisyos", "tools"],
+            "project_metadata": {
+                "name": "policy-engine",
+                "version": "0.1.0",
+                "dist_info_root": owner,
+                "dist_info_members": [record, f"{owner}/METADATA", f"{owner}/WHEEL"],
+            },
+            "gcp_source_rows": external_rows,
+            "gcp_source_rows_sha256": hashlib.sha256(canonical(external_rows)).hexdigest(),
+        }
+    )
+    inputs = {
+        "wheel": archive.getvalue(),
+        "source_inventory": inventory,
+        "project": project,
+        "lock": lock,
+        "source_census": census.model_dump_json().encode(),
+    }
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    refs = {
+        role: store.put_bytes(
+            raw,
+            artifacts.PutOptions(kind=f"test.cyc05.{role}", media_type="application/octet-stream"),
+            return_selected_profile=True,
+        )
+        for role, raw in inputs.items()
+    }
+    evidence = installed_profile.InstalledN6BuildEvidence(
+        schema_version="policyos.runtime.confidence_ledger.build_identity.v2",
+        profile=installed_profile.PROFILE,
+        authority_purpose="n6_technical_build_readiness",
+        issuer_ref=_OWNER,
+        source_commit=source_identity["commit"],
+        source_tree=source_identity["tree"],
+        runtime_profile_sha256=ledger._content_hash(ledger._python_runtime_manifest()),
+        **refs,
+    )
+    payload, metadata, observed_owner = installed_profile._inventory_members(
+        inventory, evidence, project, lock, census
+    )
+    assert observed_owner == owner
+    expected = installed_profile._wheel_record(inputs["wheel"], payload, metadata, record, "0.1.0")
+    install = tmp_path / "purelib"
+    for name, content in {**members, record: _record_bytes(members, record)}.items():
+        path = install / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    assert (
+        installed_profile._verify_installed_record(
+            install, expected=expected, record_name=record, owner=owner
+        )[0]
+        == hashlib.sha256((install / record).read_bytes()).hexdigest()
+    )
+
+    with pytest.raises(ValueError, match="frozen_project_and_lock_bytes_mismatch"):
+        installed_profile._inventory_members(
+            inventory, evidence, project, lock + b"# drift\n", census
+        )
+    extra_source = source / "src/polisyos/unlisted.py"
+    extra_source.write_bytes(b"EXTRA = 2\n")
+    with pytest.raises(ValueError, match="direct_census_denominator_mismatch"):
+        installed_profile._inventory_members(
+            inventory, evidence, project, lock, cycle.inspect_n6_source_census(source)
+        )
+    # Rewriting a member and its RECORD coherently still disagrees with the
+    # independently selected wheel and cannot be admitted as the same install.
+    members["polisyos/__init__.py"] = b"VALUE = 2\n"
+    (install / "polisyos/__init__.py").write_bytes(members["polisyos/__init__.py"])
+    (install / record).write_bytes(_record_bytes(members, record))
+    with pytest.raises(ValueError, match="installed_record_wheel_mismatch"):
+        installed_profile._verify_installed_record(
+            install, expected=expected, record_name=record, owner=owner
+        )
 
 
 def _configured_evidence(

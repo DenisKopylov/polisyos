@@ -38,7 +38,7 @@ from enum import Enum, IntEnum
 from fractions import Fraction
 from importlib.machinery import ModuleSpec, SourceFileLoader
 from pathlib import Path
-from typing import Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -47,6 +47,12 @@ from polisyos.core import artifacts, canon
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.fabric import atomic_write_json
 from polisyos.pdc import PromotionObligationClass
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality._installed_n6_build_profile import (
+        InstalledN6Snapshot as _InstalledN6Snapshot,
+    )
+
 
 _LEDGER_MODULE_SOURCE_PATH = Path(__file__).resolve()
 
@@ -5640,13 +5646,11 @@ def inspect_packaged_deployment_identity(
 ) -> PackagedDeploymentIdentityReadiness:
     """Resolve authenticated finite build inputs without inventing N6 authority.
 
-    The source-checkout profile reconciles a selected CAS artifact with the
-    frozen import baseline and a cheap current disk/runtime fence. Its census
-    remains a direct-source diagnostic: it cannot establish production roots,
-    dynamic bindings, or N9 authority. Installed distributions require the
-    separately qualified LANE-12 producer/profile and remain UNRUN here.
-    Explicit registry inputs are verification-only, like ledger test sessions;
-    the ordinary path reads the existing canonical certificate route registry.
+    The source-checkout profile retains its direct-source diagnostic. An
+    installed profile requires the selected build envelope, actual package
+    membership and live stock N6 bindings. Explicit registry, store and
+    verifier inputs remain verification-only. The ordinary path selects the
+    envelope through the canonical certificate registry and public trust.
     """
 
     root = _loaded_policy_engine_root()
@@ -5691,7 +5695,7 @@ def inspect_packaged_deployment_identity(
                     signature_verifier = _configured_build_identity_verifier(root)
             except Exception as exc:
                 configuration_error = f"{type(exc).__name__}: {str(exc)[:200]}"
-        readiness = _inspect_source_checkout_build_identity(
+        readiness = _inspect_selected_build_identity(
             root=root,
             reference=build_evidence_ref,
             store=evidence_store,
@@ -5739,7 +5743,7 @@ def _configured_build_identity_verifier(root: Path) -> artifacts.Ed25519Verifier
     return verifier
 
 
-def _inspect_source_checkout_build_identity(
+def _inspect_selected_build_identity(
     *,
     root: Path,
     reference: artifacts.ArtifactRef,
@@ -5774,7 +5778,7 @@ def _inspect_source_checkout_build_identity(
             unresolved_by_construction=(reason,),
         )
 
-    if not source_checkout or not _IMPORT_TIME_LOADED_CODE_CONSISTENT:
+    if source_checkout and not _IMPORT_TIME_LOADED_CODE_CONSISTENT:
         return result("UNRUN", "loaded_deployment_baseline_not_established")
     if store is None or verifier is None:
         return result("UNRUN", "build_evidence_inputs_missing")
@@ -5808,8 +5812,8 @@ def _inspect_source_checkout_build_identity(
             manifest.kind != "runtime.quality.confidence_ledger.build_identity"
             or manifest.media_type != "application/json"
             or schema is None
-            or (schema.name, schema.version)
-            != ("runtime.quality.confidence_ledger.build_identity", "1")
+            or schema.name != "runtime.quality.confidence_ledger.build_identity"
+            or schema.version != ("1" if source_checkout else "2")
             or manifest.producer is None
             or str(manifest.producer.component) != route.owner_ref
         ):
@@ -5829,9 +5833,43 @@ def _inspect_source_checkout_build_identity(
             or verifier.expected_identity(signature.key_id) != route.owner_ref
         ):
             raise ValueError("build_evidence_issuer_signature_mismatch")
-        evidence = _SourceCheckoutBuildIdentityEvidence.model_validate(
-            artifacts.load_core_json_artifact(store, reference)
-        )
+        payload = artifacts.load_core_json_artifact(store, reference)
+        if not source_checkout:
+            if verification_only:
+                return result("UNRUN", "build_evidence_appointment_verification_only")
+            installed = _observe_installed_n6_build(
+                root=root,
+                payload=payload,
+                reference=reference,
+                manifest=manifest,
+                store=store,
+                issuer_ref=route.owner_ref,
+            )
+            inputs.update(
+                build_evidence_status="verified",
+                issuer_ref=route.owner_ref,
+                issuer_key_id=signature.key_id,
+                registry_content_hash=registry.content_hash,
+                certificate_route_hash=_content_hash(route),
+                profile="noneditable_wheel_loaded_n6_v1",
+                readiness_scope="installed_technical_currentness_only",
+                n6_census_verdict="PASS",
+                loaded_deployment_identity=installed.identity,
+                installed_record_sha256=installed.installed_record_sha256,
+                installed_member_count=str(installed.member_count),
+                source_census_rule=installed.source_census_rule,
+                source_census_sha256=installed.source_census_sha256,
+                source_census_path_count=str(installed.source_census_path_count),
+                source_census_path_set_sha256=installed.source_census_path_set_sha256,
+                source_census_limitations=",".join(installed.source_census_limitations),
+                census_loaded_binding="stock_n6_entrypoint_and_imports",
+                census_predicate_provenance="recomputed",
+                runtime_binding_currentness="installed_snapshot_current",
+            )
+            return PackagedDeploymentIdentityReadiness(
+                verdict="PASS", inputs=inputs, unresolved_by_construction=()
+            )
+        evidence = _SourceCheckoutBuildIdentityEvidence.model_validate(payload)
         if evidence.issuer_ref != route.owner_ref:
             raise ValueError("build_evidence_issuer_mismatch")
         loaded = capture_loaded_deployment_identity()
@@ -5903,6 +5941,99 @@ def _inspect_source_checkout_build_identity(
     )
 
 
+_INSTALLED_N6_STATE_LOCK = threading.Lock()
+_INSTALLED_N6_SNAPSHOT: _InstalledN6Snapshot | None = None
+
+
+def _observe_installed_n6_build(
+    *,
+    root: Path,
+    payload: object,
+    reference: artifacts.ArtifactRef,
+    manifest: artifacts.ArtifactManifest,
+    store: artifacts.FileSystemCAS | artifacts.ReadOnlyFileSystemCAS,
+    issuer_ref: str,
+) -> _InstalledN6Snapshot:
+    """Observe one selected package using the actual stock N6 consumer's bindings."""
+    from polisyos.runtime.quality._installed_n6_build_profile import (
+        InstalledN6BuildEvidence,
+        verify_installed_n6_profile,
+        verify_loaded_origins,
+    )
+
+    evidence = InstalledN6BuildEvidence.model_validate(payload)
+    if evidence.issuer_ref != issuer_ref:
+        raise ValueError("build_evidence_issuer_mismatch")
+    if evidence.runtime_profile_sha256 != _content_hash(_python_runtime_manifest()):
+        raise ValueError("build_evidence_runtime_profile_mismatch")
+    selected = evidence.selected_inputs()
+    expected_inputs = tuple(
+        artifacts.input_ref_from_artifact_ref(ref, role=role) for role, ref in selected
+    )
+    if any(ref.manifest_profile_sha256 is None for _, ref in selected) or (
+        sorted(manifest.inputs, key=lambda item: item.role)
+        != sorted(expected_inputs, key=lambda item: item.role)
+    ):
+        raise ValueError("build_evidence_input_selection_mismatch")
+
+    key = (str(reference.artifact_id), reference.manifest_profile_sha256 or "")
+    input_bytes = {role: store.get_bytes(ref) for role, ref in selected}
+    ledger_module = "polisyos.runtime.quality.confidence_ledger"
+    cycle_module = "polisyos.runtime.quality.generation_cycle"
+    generation_cycle = sys.modules.get(cycle_module)
+    if type(generation_cycle) is not types.ModuleType:
+        raise ValueError("n6_build_stock_consumer_not_loaded")
+    bindings = (
+        inspect_packaged_deployment_identity,
+        observe_n6_deployment_currentness,
+        generation_cycle.GenerationCycleController.run,
+        generation_cycle.GenerationCycleController._finish_run_after_loop,
+        generation_cycle.currentness_for_generation_cycle_run,
+        generation_cycle.inspect_generation_cycle_run,
+    )
+    binding_names = (
+        (ledger_module, "inspect_packaged_deployment_identity"),
+        (ledger_module, "observe_n6_deployment_currentness"),
+        (cycle_module, "GenerationCycleController.run"),
+        (cycle_module, "GenerationCycleController._finish_run_after_loop"),
+        (cycle_module, "currentness_for_generation_cycle_run"),
+        (cycle_module, "inspect_generation_cycle_run"),
+    )
+    if (
+        any(
+            type(fn) is not types.FunctionType
+            or fn.__module__ != module
+            or fn.__code__.co_qualname != name
+            for fn, (module, name) in zip(bindings, binding_names, strict=True)
+        )
+        or generation_cycle.observe_n6_deployment_currentness
+        is not observe_n6_deployment_currentness
+    ):
+        raise ValueError("n6_build_stock_consumer_binding_mismatch")
+
+    global _INSTALLED_N6_SNAPSHOT
+    with _INSTALLED_N6_STATE_LOCK:
+        held = _INSTALLED_N6_SNAPSHOT
+        if held is None:
+            source_census = generation_cycle.N6SourceCensusGateResult.model_validate_json(
+                input_bytes["source_census"]
+            )
+            held = verify_installed_n6_profile(
+                root=root,
+                evidence=evidence,
+                source_census=source_census,
+                input_bytes=input_bytes,
+                input_key=key,
+                bindings=bindings,
+            )
+            _INSTALLED_N6_SNAPSHOT = held
+        else:
+            if not held.remains_bound(root=root, input_key=key, bindings=bindings):
+                raise ValueError("n6_build_installed_snapshot_drift")
+            verify_loaded_origins(root, held.members)
+        return held
+
+
 def observe_n6_deployment_currentness(
     *,
     recorded_identity_status: Literal["established", "not_established"] | None,
@@ -5912,11 +6043,11 @@ def observe_n6_deployment_currentness(
     signature_verifier: artifacts.Ed25519Verifier | None = None,
     registry_source: str | Path | Mapping[str, object] | None = None,
 ) -> N6DeploymentCurrentnessObservation:
-    """Compare a run with canonical loaded identity without reading source files.
+    """Compare a run with the canonical loaded identity and selected readiness.
 
     A recorded identity mismatch is typed stale. Historical runs without an
-    identity remain replayable but cannot be called current. Matching identity
-    remains UNRUN while the package-owned N6 census issuer is not appointed.
+    identity remain replayable. The installed profile reconciles bytes once
+    per process and checks the held snapshot and selected evidence on reuse.
     """
 
     loaded = capture_loaded_deployment_identity()
@@ -5927,6 +6058,15 @@ def observe_n6_deployment_currentness(
         registry_source=registry_source,
     )
     unresolved = tuple(readiness.unresolved_by_construction)
+    if readiness.verdict == "PASS" and readiness.inputs.get("profile") == (
+        "noneditable_wheel_loaded_n6_v1"
+    ):
+        installed_identity = readiness.inputs.get("loaded_deployment_identity")
+        if not isinstance(installed_identity, str):
+            raise ConfidenceLedgerError("canonical_deployment_identity_invalid")
+        loaded = LoadedDeploymentIdentityObservation(
+            status="established", deployment_identity=installed_identity
+        )
     common = {
         # Build-input failure is not an established negative census. Preserve
         # the observation's typed UNRUN boundary for every unestablished basis.
@@ -5942,9 +6082,13 @@ def observe_n6_deployment_currentness(
         return N6DeploymentCurrentnessObservation(
             status="not_established",
             reason_code=(
-                "n6_census_issuer_not_appointed"
-                if loaded.status == "established"
-                else "loaded_deployment_identity_not_established"
+                "historical_deployment_identity_not_recorded"
+                if readiness.verdict == "PASS"
+                else (
+                    "n6_census_issuer_not_appointed"
+                    if loaded.status == "established"
+                    else "loaded_deployment_identity_not_established"
+                )
             ),
             **common,
         )

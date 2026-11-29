@@ -515,7 +515,11 @@ def build_source_inventory(
     package_roots: set[str] = set()
     for package in packages:
         package_rows, roots = _enumerate_package(product, package)
-        rows.extend(package_rows)
+        # Hatch reserves the packaged occurrence of a configured force-include source.
+        # Reconcile only the identical mapping; the uniqueness checks still reject conflicts.
+        rows.extend(
+            row for row in package_rows if manifest_mapping.get(row["source"]) != row["wheel"]
+        )
         package_roots.update(roots)
     for source, target in sorted(manifest_mapping.items()):
         _, data = _rooted_file(product, source, label="force-include source")
@@ -1188,31 +1192,27 @@ def _verify_tar_files(
                     f"{sorted(directories - parent_names)[:20]}"
                 )
             receipts: dict[str, dict[str, Any]] = {}
-            for name, row in sorted(expected.items()):
-                stream = archive.extractfile(files[name])
+            # The validated table follows tar header order. Reading in that order avoids
+            # restarting gzip decompression for each backward seek in a lexical sort.
+            for name, member in files.items():
+                stream = archive.extractfile(member)
                 if stream is None:
                     raise SplitProtocolError(f"{label} member cannot be read: {name}")
                 raw = stream.read()
-                if len(raw) != row["bytes"] or sha256_bytes(raw) != row["sha256"]:
-                    raise SplitProtocolError(f"{label} member bytes differ from source: {name}")
-                receipts[name] = {"bytes": len(raw), "sha256": sha256_bytes(raw)}
-            if generated_metadata_path is not None:
-                stream = archive.extractfile(files[generated_metadata_path])
-                if stream is None:
-                    raise SplitProtocolError(f"{label} generated metadata cannot be read")
-                metadata_raw = stream.read()
-                metadata = email.parser.BytesParser().parsebytes(metadata_raw)
-                if project_metadata is None:
-                    raise SplitProtocolError(f"{label} metadata contract is absent")
-                if (
-                    metadata.get("Name") != project_metadata["name"]
-                    or metadata.get("Version") != project_metadata["version"]
-                ):
-                    raise SplitProtocolError(f"{label} generated metadata name/version differs")
-                receipts[generated_metadata_path] = {
-                    "bytes": len(metadata_raw),
-                    "sha256": sha256_bytes(metadata_raw),
-                }
+                observed = {"bytes": len(raw), "sha256": sha256_bytes(raw)}
+                if name == generated_metadata_path:
+                    metadata = email.parser.BytesParser().parsebytes(raw)
+                    if (
+                        project_metadata is None
+                        or metadata.get("Name") != project_metadata["name"]
+                        or metadata.get("Version") != project_metadata["version"]
+                    ):
+                        raise SplitProtocolError(f"{label} generated metadata name/version differs")
+                else:
+                    row = expected[name]
+                    if observed["bytes"] != row["bytes"] or observed["sha256"] != row["sha256"]:
+                        raise SplitProtocolError(f"{label} member bytes differ from source: {name}")
+                receipts[name] = observed
     except (OSError, tarfile.TarError, UnicodeDecodeError) as error:
         if isinstance(error, SplitProtocolError):
             raise

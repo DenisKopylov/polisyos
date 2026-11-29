@@ -312,11 +312,40 @@ class _NativeSearchServiceDriver:
         initial_candidate: dict[str, Any] | None = None,
     ) -> SearchResult:
         """Run the existing generation/evaluation lifecycle through this driver."""
+        return self._drive_native_search(
+            initial_context=initial_context,
+            initial_candidate=initial_candidate,
+            retained=None,
+        )
+
+    def _resume_search(
+        self,
+        *,
+        retained: SearchResult,
+        initial_context: dict[str, Any],
+    ) -> SearchResult:
+        """Continue a checkpoint admitted by the actual runner's resume owner."""
+        return self._drive_native_search(
+            initial_context=initial_context,
+            initial_candidate=None,
+            retained=retained,
+        )
+
+    def _drive_native_search(
+        self,
+        *,
+        initial_context: dict[str, Any],
+        initial_candidate: dict[str, Any] | None,
+        retained: SearchResult | None,
+    ) -> SearchResult:
         with self.owner._run_operation(full_run=True), self.owner._producer_scope():
             previous_generation = self.owner._run_generation
             start_time = datetime.now(UTC)
             try:
-                self.owner._begin_native_run(initial_context)
+                if retained is None:
+                    self.owner._begin_native_run(initial_context)
+                else:
+                    start_time = self.owner._resume_native_run(retained, initial_context)
                 return self._run_admitted(
                     start_time=start_time,
                     initial_context=initial_context,

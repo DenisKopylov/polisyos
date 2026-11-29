@@ -43,6 +43,7 @@ from polisyos.scientist.methods.search.contracts import (
     SearchStatus,
     StageAEvaluator,
     StageBEvaluator,
+    _CompletedCandidateScoreReader,
     _EvaluationDisposition,
     _EvaluationTransition,
 )
@@ -1432,6 +1433,7 @@ class SearchConfig:
     producer_settlement_store: BudgetMiddleware | None = None
     producer_run_binding: BudgetLedgerProducerRunBinding | None = None
     max_evaluation_attempts: int | None = None
+    completed_candidate_score_reader: _CompletedCandidateScoreReader | None = None
 
     @property
     def evaluation_attempt_limit(self) -> int:
@@ -1442,6 +1444,10 @@ class SearchConfig:
 
     def __post_init__(self) -> None:
         """Validate controller bounds and freeze owner and Pareto contracts."""
+        if self.completed_candidate_score_reader is not None and not callable(
+            self.completed_candidate_score_reader
+        ):
+            raise TypeError("search_completed_candidate_score_reader_not_callable")
         if any(
             not isinstance(basis, ParetoBasisScope)
             for basis in self.pareto_objective_basis_by_view.values()
@@ -1483,7 +1489,7 @@ class SearchConfig:
             if type(self.producer_settlement_store) is not BudgetMiddleware:
                 raise TypeError("producer_settlement_store must be BudgetMiddleware")
             required_operations = (
-                "list_producer_events_for_run_safe",
+                "snapshot_safe",
                 "producer_run_binding_scope",
             )
             if any(

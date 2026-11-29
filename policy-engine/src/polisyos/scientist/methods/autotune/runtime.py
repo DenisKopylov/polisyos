@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -33,6 +34,7 @@ from polisyos.scientist.methods.search.contracts import SearchResult
 from polisyos.scientist.methods.search.controller import (
     SearchConfig,
     TracedLLMCandidateGenerator,
+    _OwnerBudgetStopping,
 )
 from polisyos.scientist.methods.search.objective import (
     CompositeObjective,
@@ -116,6 +118,7 @@ if TYPE_CHECKING:
     from typing import TypeGuard
 
     from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.run import RunContext
     from polisyos.scientist.orchestration.engine.budget_ledger import (
         BudgetLedgerProducerRunBinding,
     )
@@ -413,7 +416,7 @@ class MethodJobBenchmarkEvaluator:
         paid_executor = self._paid_methodjob_executor
         if paid_executor is not None:
             context = dict(context)
-            _bind_paid_methodjob_run_context(paid_executor, context)
+            _bind_paid_methodjob_run_context(paid_executor, context, configured_seed=self._seed)
         store = context.get("store")
         policy = context.get("policy")
         loop_id = context.get("loop_id")
@@ -1626,8 +1629,8 @@ def _build_search_parameter_profile(
             profile_bounds.append(
                 SearchGPFitBound(
                     name=search_name,
-                    lower=float(lower_value),
-                    upper=float(upper_value),
+                    lower=lower_value,
+                    upper=upper_value,
                     dtype=dtype,
                     log_scale=bool(getattr(bound, "log_scale", False)),
                     categories=None,
@@ -1649,15 +1652,19 @@ def _build_search_method_run_profile(
 ) -> SearchMethodRunProfile | None:
     """Resolve the exact method, data, objective, and search basis for one run."""
     from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.scientist.methods.search.strategies.space import SearchSpace as NativeSearchSpace
+
+    from .bayesian_generator import SearchSpace
 
     evaluator = spec.benchmark_evaluator
     search_space = getattr(generator, "_search_space", None)
+    native_space = search_space._native if isinstance(search_space, SearchSpace) else search_space
     if context_fingerprint is None:
         context_fingerprint = getattr(generator, "_search_run_context_fingerprint", None)
     objective_fn = getattr(generator, "_objective_profile_fingerprint", None)
     if (
         type(evaluator) is not MethodJobBenchmarkEvaluator
-        or search_space is None
+        or not isinstance(native_space, NativeSearchSpace)
         or not callable(objective_fn)
         or not isinstance(context_fingerprint, str)
         or not context_fingerprint
@@ -1666,7 +1673,7 @@ def _build_search_method_run_profile(
     split = _search_method_split_label(evaluator._split)
     if split is None:
         return None
-    search_space_fingerprint = search_space._native.sobol_space_fingerprint()
+    search_space_fingerprint = native_space.sobol_space_fingerprint()
     objective_fingerprint = objective_fn(unit=spec.promotion_policy.unit)
     method_seed = context.get("method_job_seed", evaluator._seed)
     if (
@@ -1808,13 +1815,19 @@ def _is_method_job_benchmark_evaluator(
 
 
 def _bind_paid_methodjob_run_context(
-    executor: PaidMethodJobExecutor, context: dict[str, Any]
+    executor: PaidMethodJobExecutor,
+    context: dict[str, Any],
+    *,
+    configured_seed: int,
 ) -> None:
-    """Bind the evaluator's ordinary run ID to the configured compute owner."""
+    """Bind the ordinary MethodJob run and seed before paid dispatch."""
     run_id = executor.run_binding.run_id
     requested_run_id = context.get("run_id")
     if requested_run_id is not None and requested_run_id != run_id:
         raise ValueError("methodjob_compute_run_binding_conflict")
+    requested_seed = context.get("method_job_seed", configured_seed)
+    if type(requested_seed) is not int or requested_seed != configured_seed:
+        raise ValueError("methodjob_compute_seed_override_requires_replica")
     context["run_id"] = run_id
 
 
@@ -2010,7 +2023,9 @@ class SearchLoopRunner:
         if _is_method_job_benchmark_evaluator(evaluator):
             paid_executor = evaluator._paid_methodjob_executor
             if paid_executor is not None:
-                _bind_paid_methodjob_run_context(paid_executor, runtime_context)
+                _bind_paid_methodjob_run_context(
+                    paid_executor, runtime_context, configured_seed=evaluator._seed
+                )
         runtime_context.setdefault("run_id", f"search-comparison:{uuid4().hex}")
         result = self._evaluate_candidate(
             spec,
@@ -2036,8 +2051,85 @@ class SearchLoopRunner:
         warm_start_fingerprint: Any | None = None,
         producer_settlement_store: BudgetMiddleware | None = None,
         producer_run_binding: BudgetLedgerProducerRunBinding | None = None,
+        run_context: RunContext | None = None,
     ) -> SearchResult:
+        """Run search and retain interruptions when given an active Core owner.
+
+        The Core owner uses the same scoped artifact store as this runner. Its
+        selected benchmark suite is recorded before entering work, and any
+        subsequent continuation goes through :meth:`resume`.
+        """
+        from .run_checkpoint import _search_session_scope
+
         del scheduler  # reserved for future Hyperband integration
+        with _search_session_scope(run_context, self._store):
+            return self._run_search(
+                spec,
+                suite_ref=suite_ref,
+                initial_candidate=initial_candidate,
+                context=context,
+                max_iterations=max_iterations,
+                dedup=dedup,
+                warm_start_bridge=warm_start_bridge,
+                warm_start_fingerprint=warm_start_fingerprint,
+                producer_settlement_store=producer_settlement_store,
+                producer_run_binding=producer_run_binding,
+                run_context=run_context,
+            )
+
+    def resume(
+        self,
+        spec: SearchLoopSpec,
+        *,
+        suite_ref: ArtifactRef,
+        checkpoint_ref: ArtifactRef,
+        run_context: RunContext,
+        context: dict[str, Any] | None = None,
+        max_iterations: int = 10,
+    ) -> SearchResult:
+        """Continue the selected, compatible checkpoint on its active Core owner.
+
+        Args:
+            spec: Fresh instance of the original native search configuration.
+            suite_ref: Exact benchmark suite profile from the original session.
+            checkpoint_ref: Selected interruption ref returned by the original run.
+            run_context: Active Core context for the same durable run and store.
+            context: Original search inputs.
+            max_iterations: Original ordinary-evaluation cap, including retained work.
+
+        Returns:
+            The continued result, including its previously completed history.
+        """
+        from .run_checkpoint import _search_session_scope
+
+        if type(checkpoint_ref) is not ArtifactRef or run_context is None:
+            raise ValueError("search_restart_exact_checkpoint_and_owner_required")
+        with _search_session_scope(run_context, self._store):
+            return self._run_search(
+                spec,
+                suite_ref=suite_ref,
+                context=context,
+                max_iterations=max_iterations,
+                run_context=run_context,
+                checkpoint_ref=checkpoint_ref,
+            )
+
+    def _run_search(
+        self,
+        spec: SearchLoopSpec,
+        *,
+        suite_ref: ArtifactRef,
+        context: dict[str, Any] | None,
+        max_iterations: int,
+        initial_candidate: MutationArtifact | dict[str, Any] | None = None,
+        dedup: Any | None = None,
+        warm_start_bridge: Any | None = None,
+        warm_start_fingerprint: Any | None = None,
+        producer_settlement_store: BudgetMiddleware | None = None,
+        producer_run_binding: BudgetLedgerProducerRunBinding | None = None,
+        run_context: RunContext | None = None,
+        checkpoint_ref: ArtifactRef | None = None,
+    ) -> SearchResult:
         generator = spec.candidate_generator
         if generator is None:
             raise ValueError(f"Search loop '{spec.loop_id}' is missing a candidate generator")
@@ -2056,20 +2148,26 @@ class SearchLoopRunner:
                 producer_run_binding,
             )
         search_context = dict(context or {})
+        if run_context is not None:
+            run_id = run_context.run_manifest.run_id
+            if search_context.get("run_id", run_id) != run_id:
+                raise ValueError("search_checkpoint_core_run_id_conflict")
+            search_context["run_id"] = run_id
         runtime_context = dict(search_context)
         evaluator = spec.benchmark_evaluator
+        method_evaluator = evaluator if _is_method_job_benchmark_evaluator(evaluator) else None
         paid_executor = (
-            evaluator._paid_methodjob_executor
-            if _is_method_job_benchmark_evaluator(evaluator)
-            else None
+            method_evaluator._paid_methodjob_executor if method_evaluator is not None else None
         )
-        if paid_executor is not None:
+        if paid_executor is not None and method_evaluator is not None:
             if producer_settlement_store is not None and (
                 not paid_executor.uses_budget_owner(producer_settlement_store)
                 or paid_executor.run_binding != producer_run_binding
             ):
                 raise ValueError("methodjob_compute_run_binding_conflict")
-            _bind_paid_methodjob_run_context(paid_executor, runtime_context)
+            _bind_paid_methodjob_run_context(
+                paid_executor, runtime_context, configured_seed=method_evaluator._seed
+            )
         if producer_run_binding is not None:
             supplied_run_id = runtime_context.get("run_id")
             if supplied_run_id is not None and supplied_run_id != producer_run_binding.run_id:
@@ -2132,7 +2230,14 @@ class SearchLoopRunner:
         from polisyos.scientist.methods.search.lifecycle import _SearchLifecycleOwner
         from polisyos.scientist.methods.search.service import _NativeSearchServiceDriver
 
-        sentinel_evaluation_refs: list[dict[str, Any]] = []
+        from .run_checkpoint import (
+            SearchRestartInputs,
+            _admit_search_run_continuation,
+            _record_new_search_session,
+            retain_search_run_interruption,
+        )
+
+        sentinel_evaluation_refs: list[ArtifactRef] = []
         sentinel_role: SearchSentinelRole | None = None
 
         def admit_sentinel(candidate: dict[str, Any]) -> bool:
@@ -2151,12 +2256,19 @@ class SearchLoopRunner:
                 sentinel_role=sentinel_role,
             )
             if "sentinel_role" in result["metadata"]:
-                sentinel_evaluation_refs.append(result["metadata"]["evaluation_artifact_ref"])
+                sentinel_evaluation_refs.append(
+                    ArtifactRef.model_validate(result["metadata"]["evaluation_artifact_ref"])
+                )
             return result
 
+        stopping = MaxIterations(max_iterations)
         lifecycle_owner = _SearchLifecycleOwner(
             config=SearchConfig(
-                stopping=MaxIterations(max_iterations),
+                stopping=(
+                    _OwnerBudgetStopping(stopping)
+                    if paid_executor is not None and producer_settlement_store is None
+                    else stopping
+                ),
                 objective=objective,
                 enable_stage_a=False,
                 producer_settlement_store=producer_settlement_store,
@@ -2167,6 +2279,7 @@ class SearchLoopRunner:
             stage_b_evaluator=evaluate_candidate,
             sentinel_admission=admit_sentinel,
             bound_owner_validator=TracedLLMCandidateGenerator.require_bound_owner,
+            paid_methodjob_executor=paid_executor,
         )
         initial_payload = (
             initial_candidate.model_dump(mode="json")
@@ -2174,21 +2287,51 @@ class SearchLoopRunner:
             else initial_candidate
         )
         driver = _NativeSearchServiceDriver(lifecycle_owner)
-        with _capture_sentinel_dispatch(generator) as sentinel_dispatch:
-            if producer_settlement_store is None:
-                result = driver.run_search(
-                    initial_context=runtime_context,
-                    initial_candidate=initial_payload,
+        producer_scope = (
+            producer_settlement_store.producer_run_binding_scope(producer_run_binding)
+            if producer_settlement_store is not None and producer_run_binding is not None
+            else nullcontext()
+        )
+        with _capture_sentinel_dispatch(generator) as sentinel_dispatch, producer_scope:
+            retained = None
+            restart_inputs = None
+            if run_context is not None:
+                restart_inputs = SearchRestartInputs(
+                    spec=spec, max_iterations=max_iterations, context=search_context
                 )
-            else:
-                assert producer_run_binding is not None
-                with producer_settlement_store.producer_run_binding_scope(producer_run_binding):
+                if checkpoint_ref is None:
+                    _record_new_search_session(run_context, suite_ref)
+                else:
+                    retained = _admit_search_run_continuation(
+                        run_context, checkpoint_ref, inputs=restart_inputs
+                    )
+            try:
+                if retained is None:
                     result = driver.run_search(
                         initial_context=runtime_context,
                         initial_candidate=initial_payload,
                     )
+                else:
+                    result = driver._resume_search(
+                        retained=retained, initial_context=runtime_context
+                    )
+            except BaseException as error:
+                if run_context is not None:
+                    retain_search_run_interruption(
+                        self._store,
+                        error,
+                        run_id=runtime_context["run_id"],
+                        loop_id=spec.loop_id,
+                        suite_ref=suite_ref,
+                        sentinel_evaluation_refs=sentinel_evaluation_refs,
+                        run_context=run_context,
+                        restart_inputs=restart_inputs,
+                    )
+                raise
         if sentinel_evaluation_refs:
-            result.telemetry["sentinel_benchmark_evaluation_refs"] = sentinel_evaluation_refs
+            result.telemetry["sentinel_benchmark_evaluation_refs"] = [
+                ref.model_dump(mode="json") for ref in sentinel_evaluation_refs
+            ]
         return result
 
     def _evaluate_candidate(

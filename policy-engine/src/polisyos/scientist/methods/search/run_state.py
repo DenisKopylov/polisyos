@@ -36,6 +36,20 @@ class _WorkAttempts:
     failed: int = 0
     cancelled: int = 0
 
+    @classmethod
+    def from_completed_payload(cls, payload: Any) -> _WorkAttempts:
+        """Decode logical counters with a terminal outcome for every attempt."""
+        if (
+            type(payload) is not dict
+            or payload.keys() != {"started", "completed", "failed", "cancelled"}
+            or any(type(count) is not int or count < 0 for count in payload.values())
+        ):
+            raise ValueError("search_resume_work_attempt_counts_invalid")
+        counts = cls(**payload)
+        if counts.started != counts.completed + counts.failed + counts.cancelled:
+            raise ValueError("search_resume_work_attempts_not_terminal")
+        return counts
+
 
 @dataclass
 class SearchRunState:
@@ -104,6 +118,16 @@ class SearchRunState:
     def work_attempt_payload(self) -> dict[str, dict[str, int]]:
         """Project attempt counters without asserting physical work or spend."""
         return {"generation": asdict(self._generation), "evaluation": asdict(self._evaluation)}
+
+    def restore_work_attempts(self, payload: Any) -> None:
+        """Restore reconciled counters once on a detached, newly prepared run."""
+        if self._generation.started or self._evaluation.started:
+            raise RuntimeError("search_resume_attempts_already_initialized")
+        if type(payload) is not dict or payload.keys() != {"generation", "evaluation"}:
+            raise ValueError("search_resume_work_attempt_phases_invalid")
+        generation = _WorkAttempts.from_completed_payload(payload["generation"])
+        evaluation = _WorkAttempts.from_completed_payload(payload["evaluation"])
+        self._generation, self._evaluation = generation, evaluation
 
     @property
     def history_size(self) -> int:

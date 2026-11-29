@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
+from hashlib import sha256
+from json import dumps
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import pytest
@@ -11,6 +13,7 @@ import pytest
 from polisyos.core.artifacts import ArtifactWriteOptions
 from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.llm.traced_client import TracedLLMClient
 from polisyos.foundry.methods import (
     ComplexityClass,
     ComputeBackend,
@@ -45,12 +48,14 @@ from polisyos.scientist.methods.autotune.runtime import (
     SearchLoopRunner,
     SequenceCandidateGenerator,
 )
+from polisyos.scientist.methods.search.controller import TracedLLMCandidateGenerator
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerProducerRunBinding,
     FileBudgetLedger,
 )
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -97,8 +102,9 @@ def _selected_evaluation(result: SearchResult) -> ArtifactRef:
     return ArtifactRef.model_validate(step.stage_b_result["metadata"]["evaluation_artifact_ref"])
 
 
+@pytest.mark.parametrize("use_provider", [False, True], ids=["paid-only", "provider-and-paid"])
 def test_paid_runtime_requires_live_scope_and_reopens_one_settled_measurement(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, use_provider: bool
 ) -> None:
     MethodRegistry.get_instance().register(_PricedScore, override=True)
     store = FileSystemCAS(tmp_path / "cas")
@@ -144,13 +150,64 @@ def test_paid_runtime_requires_live_scope_and_reopens_one_settled_measurement(
     monkeypatch.setattr(compute_runner, "run_job", execute)
     loop_id = "runtime-paid"
     subject = _PaidMutation(loop_id=loop_id, value=0.25)
+    provider_calls: list[object] = []
+
+    class Response:
+        status = 200
+        headers: ClassVar[dict[str, str]] = {}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def text(self) -> str:
+            return dumps(
+                {
+                    "model": "fixture-model",
+                    "choices": [{"message": {"content": subject.model_dump_json()}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_cost_usd": 0.25},
+                }
+            )
+
+    class Transport:
+        closed = False
+
+        def post(self, _url: str, **kwargs: Any) -> Response:
+            provider_calls.append(kwargs["data"])
+            return Response()
+
+    def generator_for(owner: BudgetMiddleware):
+        if not use_provider:
+            return SequenceCandidateGenerator([subject])
+        gateway = GatewayLLMClient(
+            base_url="http://test.local", api_key="fixture", model="fixture-model", max_retries=0
+        )
+        gateway._session = Transport()
+        return TracedLLMCandidateGenerator(
+            TracedLLMClient(
+                gateway,
+                model_name="fixture-model",
+                producer_settlement_store=owner,
+                producer_budget_key=budget_key,
+            ),
+            "Return one typed mutation candidate.",
+        )
+
+    def producer_scope(owner: BudgetMiddleware) -> dict[str, Any]:
+        if not use_provider:
+            return {}
+        return {"producer_settlement_store": owner, "producer_run_binding": binding}
+
     spec = SearchLoopSpec(
         loop_id=loop_id,
         mutation_codec=PydanticMutationCodec(_PaidMutation),
-        candidate_generator=SequenceCandidateGenerator([subject]),
+        candidate_generator=generator_for(budget_owner),
         benchmark_evaluator=MethodJobBenchmarkEvaluator(
             method_fqn=_PricedScore.signature.fqn,
             candidate_input_bindings={"value": "value"},
+            seed=17,
             paid_methodjob_executor=executor,
         ),
         promotion_policy=PromotionPolicy(
@@ -168,15 +225,34 @@ def test_paid_runtime_requires_live_scope_and_reopens_one_settled_measurement(
             initial_candidate=subject,
             max_iterations=1,
             context={"run_id": "other-run"},
+            **producer_scope(budget_owner),
         )
-    with pytest.raises(PaidMethodJobUnresolvedError, match="live_run_capability_unavailable"):
-        runner.run(spec, suite_ref=suite_ref, initial_candidate=subject, max_iterations=1)
-    assert evaluation_calls == []
+    if not use_provider:
+        with pytest.raises(PaidMethodJobUnresolvedError, match="live_run_capability_unavailable"):
+            runner.run(spec, suite_ref=suite_ref, initial_candidate=subject, max_iterations=1)
+    with (
+        budget_owner.producer_run_binding_scope(binding),
+        pytest.raises(ValueError, match="methodjob_compute_seed_override_requires_replica"),
+    ):
+        runner.run(
+            spec,
+            suite_ref=suite_ref,
+            initial_candidate=None if use_provider else subject,
+            max_iterations=1,
+            context={"method_job_seed": 18},
+            **producer_scope(budget_owner),
+        )
+    assert not evaluation_calls and not provider_calls
     assert ledger.snapshot().compute_reservations == {}
 
     with budget_owner.producer_run_binding_scope(binding):
         measured = runner.run(
-            spec, suite_ref=suite_ref, initial_candidate=subject, max_iterations=1
+            spec,
+            suite_ref=suite_ref,
+            initial_candidate=None if use_provider else subject,
+            max_iterations=1,
+            context={"method_job_seed": 17},
+            **producer_scope(budget_owner),
         )
     fresh_reader = FileSystemCAS(tmp_path / "cas")
     fresh_ledger = FileBudgetLedger(ledger_path)
@@ -191,9 +267,11 @@ def test_paid_runtime_requires_live_scope_and_reopens_one_settled_measurement(
     )
     fresh_spec = replace(
         spec,
+        candidate_generator=generator_for(fresh_owner),
         benchmark_evaluator=MethodJobBenchmarkEvaluator(
             method_fqn=_PricedScore.signature.fqn,
             candidate_input_bindings={"value": "value"},
+            seed=17,
             paid_methodjob_executor=fresh_executor,
         ),
     )
@@ -201,13 +279,35 @@ def test_paid_runtime_requires_live_scope_and_reopens_one_settled_measurement(
     fresh_runner = SearchLoopRunner(store=fresh_reader, registry=fresh_registry)
     with fresh_owner.producer_run_binding_scope(binding):
         replay = fresh_runner.run(
-            fresh_spec, suite_ref=suite_ref, initial_candidate=subject, max_iterations=1
+            fresh_spec,
+            suite_ref=suite_ref,
+            initial_candidate=subject,
+            max_iterations=1,
+            context={"method_job_seed": 17},
+            **producer_scope(fresh_owner),
         )
-    [record] = list(fresh_ledger.snapshot().compute_reservations.values())
+    selected_source = fresh_ledger.snapshot()
+    [record] = list(selected_source.compute_reservations.values())
     assert record.status == "settled"
     assert record.actual_amount == Decimal("0.125")
     assert record.selected_receipt_ref is not None
     assert len(evaluation_calls) == 1
+    assert len(provider_calls) == int(use_provider)
+    expected_provider = Decimal("0.25") if use_provider else Decimal(0)
+    expected_cost = expected_provider + Decimal("0.125")
+    assert selected_source.state.spent[budget_key] == expected_cost
+    for observed in (measured, replay):
+        accounting = observed.telemetry["producer_budget_owner"]
+        assert accounting["status"] == "resolved"
+        assert Decimal(accounting["producer_spent"]) == expected_provider
+        assert Decimal(accounting["compute_spent"]) == Decimal("0.125")
+        assert Decimal(accounting["spent"]) == expected_cost
+        assert Decimal(accounting["reserved"]) == 0
+        assert accounting["event_count"] == int(use_provider)
+        assert accounting["compute_event_status_counts"] == {"settled": 1}
+        assert accounting["compute_receipt_refs"] == [
+            record.selected_receipt_ref.model_dump(mode="json")
+        ]
 
     selected = _selected_evaluation(measured)
     assert _selected_evaluation(replay) == selected
@@ -268,4 +368,29 @@ def test_paid_runtime_requires_live_scope_and_reopens_one_settled_measurement(
     )
     assert lineage_refusal.reason == "methodjob_evaluation_source_lineage_mismatch"
     assert fresh_registry.get(loop_id) is None
+
+    unresolved_digest = sha256(b"unresolved paid evaluation").hexdigest()
+    unresolved, created = fresh_ledger.reserve_compute_once(
+        "test-unresolved", unresolved_digest, budget_key, Decimal("0.125")
+    )
+    assert created and unresolved.status == "reserved"
+    fresh_ledger.mark_compute_unknown("test-unresolved", unresolved_digest)
+    with fresh_owner.producer_run_binding_scope(binding):
+        denied = fresh_runner.run(
+            fresh_spec,
+            suite_ref=suite_ref,
+            initial_candidate=subject,
+            max_iterations=1,
+            **producer_scope(fresh_owner),
+        )
+    assert not denied.history and len(evaluation_calls) == 1
+    assert len(provider_calls) == int(use_provider)
+    admission = denied.telemetry["producer_budget_owner"]
+    assert admission["status"] == "unavailable"
+    assert denied.telemetry["budget_spent"] is None
+    assert admission["compute_spent"] is None
+    assert admission["compute_event_status_counts"] == {"settled": 1, "unknown": 1}
+    assert Decimal(admission["spent"]) == expected_cost
+    assert Decimal(admission["reserved"]) == Decimal("0.125")
+    assert "budget unavailable" in (denied.stopping_reason or "")
     assert len(evaluation_calls) == 1

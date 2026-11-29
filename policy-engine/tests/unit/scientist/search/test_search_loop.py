@@ -1916,7 +1916,8 @@ class TestOptimizationFlow:
             stage_a_evaluator=lambda candidate, context: (0.0, True),
             stage_b_evaluator=stage_b,
         )
-        owner.list_producer_events_for_run_safe = lambda _binding: ()
+        snapshot = owner.snapshot_safe
+        owner.snapshot_safe = lambda: snapshot().model_copy(update={"producer_settlements": {}})
 
         result = controller.run({"cumulative_cost_usd": 999.0})
 

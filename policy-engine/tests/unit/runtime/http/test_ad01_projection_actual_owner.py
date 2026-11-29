@@ -1,6 +1,7 @@
 """Real Runtime-owner source-selection witness; full E02 replay remains separate."""
 
 import logging
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,19 @@ from _helpers.control_worker import stop_embedded_control_worker
 from polisyos.core.artifacts import load_core_json_artifact, validate_core_model_json_artifact
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.core.contracts.runtime import CompletedExAnteCandidateSource
+from polisyos.core.contracts.runtime import (
+    CompletedExAnteCandidateSource,
+    MethodMetricCandidateScore,
+)
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.ir import UncertaintyType
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
 from polisyos.runtime.http.security import build_fixture_identity_claims
+from polisyos.scientist.methods.search.adapters import LegacySearchServiceAdapter
+from polisyos.scientist.methods.search.contracts import EvaluationBundle
+from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
+from polisyos.scientist.methods.search.frontier import policy_candidate_hash
 from polisyos.scientist.methods.search.funnel.level3_medium import Level3MediumFidelity
 from polisyos.scientist.methods.search.funnel.level4_full import Level4FullFidelity
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
@@ -27,7 +35,17 @@ from polisyos.scientist.methods.search.funnel.types import (
     UncertaintyEnvelope,
     UncertaintyEstimate,
 )
-from polisyos.scientist.methods.search.objective import ObjectiveScoreStatus
+from polisyos.scientist.methods.search.objective import (
+    CompositeObjective,
+    ObjectiveScoreStatus,
+    _ConfiguredSearchMetricObjective,
+)
+from polisyos.scientist.methods.search.pareto_registry import ParetoRegistry
+from polisyos.scientist.methods.search.stopping import MaxIterations
+from polisyos.scientist.methods.search.strategies.adapter import StrategyAdapter
+from polisyos.scientist.methods.search.strategies.random import RandomSearchStrategy
+from polisyos.scientist.methods.search.strategies.space import SearchSpace
+from polisyos.scientist.methods.search.strategies.types import ParameterBounds, ParameterType
 from polisyos.scientist.nodes.builtins.decide import policy_runtime_support
 from polisyos.scientist.nodes.builtins.decide.build_policy_output_bundle import (
     BuildPolicyOutputBundleNode,
@@ -62,6 +80,7 @@ from polisyos.scientist.policy_design.output import (
     load_replayable_audit_bundle,
 )
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+from polisyos.scientist.policy_design.search import PolicyParameterCodec
 from tests.unit.scientist.nodes.builtins.decide.test_policy_runtime_method_metrics import (
     _exercise_public_execute_method_metric_source,
 )
@@ -164,7 +183,7 @@ def _assert_zero_search_candidate_score(
     source: CompletedExAnteCandidateSource,
     vector_ref: ArtifactRef,
     candidate: PolicyCandidateSchema,
-) -> None:
+) -> MethodMetricCandidateScore:
     vector = validate_core_model_json_artifact(PolicyEvaluationVector, ctx.store, vector_ref)
     candidate_hash = candidate.candidate_hash()
     reader = bind_completed_search_candidate_score_reader(ctx)
@@ -199,6 +218,109 @@ def _assert_zero_search_candidate_score(
         )
         is None
     )
+    return score
+
+
+def _assert_search_run_and_tell_use_completed_source(
+    ctx: ExecutionContext,
+    source: CompletedExAnteCandidateSource,
+    vector_ref: ArtifactRef,
+    candidate: PolicyCandidateSchema,
+    selected: MethodMetricCandidateScore,
+    manifest_path: Path,
+) -> None:
+    vector = validate_core_model_json_artifact(PolicyEvaluationVector, ctx.store, vector_ref)
+    assert selected.comparison_contract_sha256 is not None
+    reader = bind_completed_search_candidate_score_reader(
+        ctx, comparison_contract_sha256=selected.comparison_contract_sha256
+    )
+    assert reader is not None
+    stage = {
+        "simulation_results": {},
+        "feedback": {"verdict": "APPROVE"},
+        "completed_ex_ante_candidate_source": source.model_dump(mode="json"),
+        "candidate_ref": source.candidate_ref.model_dump(mode="json"),
+        "policy_evaluation_ref": vector_ref.model_dump(mode="json"),
+        "policy_evaluation": vector.model_dump(mode="json"),
+    }
+    context = {"candidate_template": candidate.as_search_payload()}
+    # The same retained source accompanies the exact original candidate and
+    # a distinct policy candidate that differs on one real typed field.
+    axis = "max_expected_harm_score"
+    original_value = candidate.expected_harm_envelope.max_expected_harm_score
+    assert original_value == 0.0
+    space = SearchSpace(
+        bounds=[ParameterBounds(name=axis, lower=0, upper=1, dtype=ParameterType.INTEGER)]
+    )
+    codec = PolicyParameterCodec({axis: f"expected_harm_envelope.{axis}"}, {axis: original_value})
+    objective = CompositeObjective(
+        [_ConfiguredSearchMetricObjective("separate_metric", "minimize", expected_unit="value")]
+    )
+    assert ctx.run.trace_path is not None
+    run_dir = ctx.run.trace_path.parent
+
+    for route in ("run", "tell"):
+        adapter = StrategyAdapter(
+            RandomSearchStrategy(space, seed=1), space, codec=codec, canonical_template=candidate
+        )
+        registry_root = run_dir / f"{route}-candidate-source-registry"
+        controller = SearchController(
+            config=SearchConfig(
+                stopping=MaxIterations(2),
+                objective=objective,
+                max_iterations_hard_limit=2,
+                pareto_registry=ParetoRegistry(registry_root, source_store=ctx.store),
+                completed_candidate_score_reader=reader,
+            ),
+            candidate_generator=adapter,
+            stage_a_evaluator=lambda _candidate, _context: (0.0, True),
+            stage_b_evaluator=lambda _candidate, _context: deepcopy(stage),
+        )
+        if route == "run":
+            result = controller.run(context)
+        else:
+            service = LegacySearchServiceAdapter(controller)
+            envelope = EvaluationBundle(
+                objective_value=None, is_promising=True, stage_b_result=stage
+            ).model_dump_json(exclude_unset=True)
+            for _ in range(2):
+                [proposal] = service.ask(goal=None, search_space=None, context=context)
+                service.tell(proposal.candidate_id, EvaluationBundle.model_validate_json(envelope))
+            result = service.snapshot()
+
+        exact, changed = result.history
+        assert exact.candidate_proposal is not None and changed.candidate_proposal is not None
+        assert policy_candidate_hash(exact.candidate_proposal) == candidate.candidate_hash()
+        assert policy_candidate_hash(changed.candidate_proposal) != candidate.candidate_hash()
+        assert result.stage_b_evaluations == 2
+        assert result.candidate_grade_scores is not None
+        assert result.candidate_grade_scores[exact.iteration] == selected
+        mismatched = result.candidate_grade_scores[changed.iteration]
+        assert mismatched.status == "invalid" and mismatched.minimized_score is None
+        assert result.best_candidate is None and not result.pareto_front
+        assert all(row.policy_evaluation_status == "source_unverified" for row in result.history)
+        assert all(
+            not evaluation.is_valid
+            for evaluation in adapter.completed_run_evaluations(result.history)
+        )
+        fresh_registry = ParetoRegistry(registry_root, source_store=ctx.store)
+        entry = fresh_registry.get_snapshot(result.search_id).entries[candidate.candidate_hash()]
+        assert entry.seed_only and entry.evaluation_ref == vector_ref
+        assert not entry.view_membership
+
+        held = manifest_path.with_suffix(manifest_path.suffix + ".withheld")
+        manifest_path.rename(held)
+        try:
+            fresh = LegacySearchServiceAdapter(controller).snapshot()
+            assert fresh.candidate_grade_scores is not None
+            withdrawn = fresh.candidate_grade_scores[exact.iteration]
+            assert withdrawn.status == "verification_missing" and withdrawn.minimized_score is None
+            assert fresh.stage_b_evaluations == result.stage_b_evaluations
+        finally:
+            held.rename(manifest_path)
+        recovered = LegacySearchServiceAdapter(controller).snapshot()
+        assert recovered.candidate_grade_scores == result.candidate_grade_scores
+        assert recovered.stage_b_evaluations == result.stage_b_evaluations
 
 
 def _assert_zero_funnel_projection(
@@ -380,20 +502,29 @@ def _assert_zero_funnel_projection(
             media_type=registry_manifest.media_type,
             manifest_profile_sha256=registry_edge.manifest_profile_sha256,
         )
-        _assert_zero_search_candidate_score(
-            ExecutionContext(
-                store=store,
-                run=RunContext.start(
-                    store=store, registry_bundle=registry_ref, tenant_id=tenant, cell_id=cell
-                ),
-                logger=logging.getLogger(__name__),
-                method_metric_selection_owner=service,
+        score_context = ExecutionContext(
+            store=store,
+            run=RunContext.start(
+                store=store, registry_bundle=registry_ref, tenant_id=tenant, cell_id=cell
             ),
-            CompletedExAnteCandidateSource(
-                source_run_id=source_run_id, candidate_ref=candidate_ref
-            ),
+            logger=logging.getLogger(__name__),
+            method_metric_selection_owner=service,
+        )
+        source = CompletedExAnteCandidateSource(
+            source_run_id=source_run_id, candidate_ref=candidate_ref
+        )
+        selected = _assert_zero_search_candidate_score(
+            score_context, source, selected_vector_ref, candidate
+        )
+        _assert_search_run_and_tell_use_completed_source(
+            score_context,
+            source,
             selected_vector_ref,
             candidate,
+            selected,
+            store._manifest_path_for_ref(
+                selected_vector_ref.artifact_id, selected_vector_ref.manifest_profile_sha256
+            ),
         )
         welfare_ref, ambiguity_ref = _phase3_ready_refs(store)
         for output, action, status, _, value in cases:

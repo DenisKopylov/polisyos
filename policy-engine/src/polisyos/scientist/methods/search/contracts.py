@@ -21,6 +21,10 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, get_type_hints
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.contracts.runtime import (
+    CompletedExAnteCandidateSource,
+    MethodMetricCandidateScore,
+)
 from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreAdmission,
     ObjectiveScoreAssessment,
@@ -36,6 +40,7 @@ if TYPE_CHECKING:
         FunnelOutcome,
         FunnelTicket,
     )
+    from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 
     # Runtime aliases resolve through __getattr__; avoid importing concrete adapters.
     LegacySearchServiceAdapter: type[Any]
@@ -465,6 +470,19 @@ class _SearchEvaluatorPorts(Protocol):
     stage_b: StageBEvaluator
 
 
+class _CompletedCandidateScoreReader(Protocol):
+    """Re-open one selected candidate-only observation through its live owner."""
+
+    def __call__(
+        self,
+        source: CompletedExAnteCandidateSource,
+        source_vector_ref: ArtifactRef,
+        candidate_hash: str,
+        evaluation: PolicyEvaluationVector,
+        /,
+    ) -> MethodMetricCandidateScore: ...
+
+
 class _SearchLifecycleConfig(Protocol):
     """Describe existing SearchConfig fields consumed by the lifecycle owner."""
 
@@ -484,6 +502,7 @@ class _SearchLifecycleConfig(Protocol):
     max_empty_generation_attempts: int
     producer_settlement_store: Any | None
     producer_run_binding: Any | None
+    completed_candidate_score_reader: _CompletedCandidateScoreReader | None
 
 
 @dataclass
@@ -503,6 +522,7 @@ class SearchResult:
     pareto_front: list[dict[str, Any]] = field(default_factory=list)
     telemetry: dict[str, Any] = field(default_factory=dict)
     pareto_projection: ParetoViewProjection | None = None
+    candidate_grade_scores: dict[int, MethodMetricCandidateScore] | None = None
 
 
 _SearchWorkPhase = Literal["generation", "evaluation"]
@@ -723,6 +743,10 @@ class _NativeSearchControllerPort(Protocol):
     def _service_run_snapshot(self) -> SearchResult: ...
 
     def _begin_native_run(self, initial_context: dict[str, Any]) -> None: ...
+
+    def _resume_native_run(
+        self, retained: SearchResult, initial_context: dict[str, Any]
+    ) -> datetime: ...
 
     def _finish_native_run(
         self,

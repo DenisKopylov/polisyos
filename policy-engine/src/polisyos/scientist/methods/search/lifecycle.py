@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from math import isfinite
 from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
+from polisyos.core.contracts.runtime import (
+    CompletedExAnteCandidateSource,
+    MethodMetricCandidateScore,
+)
 from polisyos.scientist.methods.search.contracts import (
     _SEARCH_INTERRUPTION_ATTR,
     CandidatePayload,
@@ -61,13 +66,15 @@ from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreAssessment,
     ObjectiveScoreStatus,
     ObjectiveValue,
+    evaluate_objective_detailed_with_owner_context,
+    evaluate_objective_with_owner_context,
     reconcile_objective_score_assessment,
     score_assessment_matches_source,
     selected_score_admission_status,
 )
 from polisyos.scientist.methods.search.run_state import _CANCELLATION_ERRORS, SearchRunState
 from polisyos.scientist.methods.search.sentinels import extract_sentinel_metadata
-from polisyos.scientist.methods.search.stopping import _finite_cost_amount
+from polisyos.scientist.methods.search.stopping import MaxIterations, _finite_cost_amount
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -75,6 +82,7 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from polisyos.core.observability import MetricsRegistry
+    from polisyos.scientist.methods.autotune.paid_methodjob import PaidMethodJobExecutor
     from polisyos.scientist.methods.search.frontier import FrontierPoint
     from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 
@@ -109,10 +117,29 @@ class _SearchLifecycleOwner:
         metrics_factory: Callable[[], MetricsRegistry] | None = None,
         bound_owner_validator: Callable[[CandidateGenerator, Any, Any], None] | None = None,
         sentinel_admission: Callable[[dict[str, Any]], bool] | None = None,
+        paid_methodjob_executor: PaidMethodJobExecutor | None = None,
     ) -> None:
         self._config = config
         self._generator = candidate_generator
         self._sentinel_admission = sentinel_admission
+        self._paid_methodjob_executor = paid_methodjob_executor
+        self._budget_store = config.producer_settlement_store
+        self._budget_binding = config.producer_run_binding
+        if paid_methodjob_executor is not None:
+            from polisyos.scientist.methods.autotune.paid_methodjob import PaidMethodJobExecutor
+
+            if type(paid_methodjob_executor) is not PaidMethodJobExecutor:
+                raise TypeError("search_methodjob_compute_executor_must_be_concrete")
+            if self._budget_store is None:
+                if "_source_budget_remaining_usd" not in config.stopping.state_keys():
+                    raise ValueError("search_methodjob_budget_stopping_required")
+                self._budget_store = paid_methodjob_executor.budget_owner
+                self._budget_binding = paid_methodjob_executor.run_binding
+            elif (
+                not paid_methodjob_executor.uses_budget_owner(self._budget_store)
+                or paid_methodjob_executor.run_binding != self._budget_binding
+            ):
+                raise ValueError("search_methodjob_budget_owner_or_binding_mismatch")
         if config.producer_settlement_store is not None:
             assert config.producer_run_binding is not None
             if bound_owner_validator is None:
@@ -280,10 +307,14 @@ class _SearchLifecycleOwner:
             with lock:
                 self._run_active = False
 
-    def _replace_run_state(self, search_id: str) -> None:
+    def _replace_run_state(self, search_id: str, *, prepared: SearchRunState | None = None) -> None:
         """Install a fresh run after admission and invalidate its predecessor's routes."""
-        self._run_state = SearchRunState(
-            search_id=search_id, status=SearchStatus.RUNNING, started_at=datetime.now(UTC)
+        self._run_state = (
+            prepared
+            if prepared is not None
+            else SearchRunState(
+                search_id=search_id, status=SearchStatus.RUNNING, started_at=datetime.now(UTC)
+            )
         )
         self._run_generation += 1
         self._service_ask_iteration = 0
@@ -392,13 +423,25 @@ class _SearchLifecycleOwner:
         effective_details: list[ObjectiveValue] = []
         source_results = stage_b_result.get("simulation_results")
         if isinstance(source_results, dict):
-            recomputed = self._config.objective.evaluate(source_results)
+            recomputed = evaluate_objective_with_owner_context(
+                self._config.objective,
+                source_results,
+                owner_context=self._config.policy_source_store,
+            )
             effective_assessment = recomputed.score_assessment
             effective_score_status = recomputed.score_status
-            effective_details = self._config.objective.evaluate_detailed(source_results)
+            effective_details = evaluate_objective_detailed_with_owner_context(
+                self._config.objective,
+                source_results,
+                owner_context=self._config.policy_source_store,
+            )
             if (
                 effective_score_status is ObjectiveScoreStatus.AVAILABLE
-                and selected_score_admission_status(effective_assessment, source_results)
+                and selected_score_admission_status(
+                    effective_assessment,
+                    source_results,
+                    owner_context=self._config.policy_source_store,
+                )
                 is ObjectiveScoreStatus.AVAILABLE
             ):
                 effective_objective = (
@@ -419,6 +462,7 @@ class _SearchLifecycleOwner:
             source_results,
             reported_status=effective_score_status,
             reported_value=effective_objective,
+            owner_context=self._config.policy_source_store,
         )
         is_sentinel = extract_sentinel_metadata(candidate) is not None
         policy_subject = (
@@ -446,6 +490,7 @@ class _SearchLifecycleOwner:
                 source_results,
                 reported_status=effective_score_status,
                 reported_value=None,
+                owner_context=self._config.policy_source_store,
             )
         feedback = stage_b_result.get("feedback")
         verdict = feedback.get("verdict") if isinstance(feedback, dict) else None
@@ -457,7 +502,11 @@ class _SearchLifecycleOwner:
             and verdict == "APPROVE"
             and effective_score_status is ObjectiveScoreStatus.AVAILABLE
             and effective_assessment is not None
-            and selected_score_admission_status(effective_assessment, source_results)
+            and selected_score_admission_status(
+                effective_assessment,
+                source_results,
+                owner_context=self._config.policy_source_store,
+            )
             is ObjectiveScoreStatus.AVAILABLE
         )
         frontier_eligible = (
@@ -552,7 +601,7 @@ class _SearchLifecycleOwner:
 
     def _service_run_snapshot(self) -> SearchResult:
         """Read the shared run and its outstanding split work without publishing it."""
-        if self._config.producer_settlement_store is not None:
+        if self._budget_store is not None:
             self._reconcile_report_budget(self._run_state.budget_snapshot)
         result = self._make_run_result(
             start_time=self._run_state.started_at or datetime.now(UTC),
@@ -585,12 +634,20 @@ class _SearchLifecycleOwner:
             score_status = ObjectiveScoreStatus.NOT_ESTABLISHED
             obj_value = eval_dict.get("objective_value")
             if isinstance(source_results, dict):
-                recomputed = self._config.objective.evaluate(source_results)
+                recomputed = evaluate_objective_with_owner_context(
+                    self._config.objective,
+                    source_results,
+                    owner_context=self._config.policy_source_store,
+                )
                 assessment = recomputed.score_assessment
                 score_status = recomputed.score_status
                 if (
                     score_status is ObjectiveScoreStatus.AVAILABLE
-                    and score_assessment_matches_source(assessment, source_results)
+                    and score_assessment_matches_source(
+                        assessment,
+                        source_results,
+                        owner_context=self._config.policy_source_store,
+                    )
                 ):
                     obj_value = assessment.value if assessment is not None else None
                 else:
@@ -602,6 +659,7 @@ class _SearchLifecycleOwner:
                 source_results,
                 reported_status=score_status,
                 reported_value=obj_value,
+                owner_context=self._config.policy_source_store,
             )
             warm_candidate = deepcopy(eval_dict.get("candidate", {}))
             proposal_data = eval_dict.get("candidate_proposal")
@@ -634,7 +692,11 @@ class _SearchLifecycleOwner:
                 obj_value = None
                 assessment = None
                 admission = reconcile_objective_score_assessment(
-                    None, source_results, reported_status=score_status, reported_value=None
+                    None,
+                    source_results,
+                    reported_status=score_status,
+                    reported_value=None,
+                    owner_context=self._config.policy_source_store,
                 )
             record = SearchIteration(
                 iteration=-1,
@@ -660,7 +722,11 @@ class _SearchLifecycleOwner:
             if (
                 score_status is ObjectiveScoreStatus.AVAILABLE
                 and assessment is not None
-                and score_assessment_matches_source(assessment, source_results)
+                and score_assessment_matches_source(
+                    assessment,
+                    source_results,
+                    owner_context=self._config.policy_source_store,
+                )
             ):
                 self._run_state.training_evaluations += 1
             if (
@@ -672,6 +738,140 @@ class _SearchLifecycleOwner:
                 self._best_candidate = deepcopy(record.candidate)
 
         controller_logger.info(f"Starting search {search_id}")
+
+    def _resume_native_run(
+        self, retained: SearchResult, initial_context: dict[str, Any]
+    ) -> datetime:
+        """Install one admitted single-stage continuation without replaying work."""
+        if (
+            type(retained) is not SearchResult
+            or retained.status not in (SearchStatus.FAILED, SearchStatus.CANCELLED)
+            or retained.stopping_reason != f"generation_{retained.status.value}"
+            or not retained.search_id
+            or self._run_generation != 0
+        ):
+            raise ValueError("search_resume_run_or_phase_invalid")
+        if (
+            self._config.enable_stage_a
+            or type(self._config.stopping) is not MaxIterations
+            or self._budget_store is not None
+            or self._config.initial_evaluations
+            or self._config.transfer_manager is not None
+            or self._config.pareto_registry is not None
+            or self._diversity_enabled
+        ):
+            raise ValueError("search_resume_profile_unsupported")
+        if (
+            retained.pareto_projection is not None
+            or retained.stage_a_evaluations != 0
+            or retained.stage_b_evaluations != retained.iterations_completed
+            or len(retained.history) != retained.iterations_completed
+            or not retained.history
+            or retained.telemetry.get("sentinel_evaluations") != 0
+            or retained.telemetry.get("training_evaluations") != 0
+            or retained.telemetry.get("generation_transition") is not None
+        ):
+            raise ValueError("search_resume_retained_work_unresolved")
+        if not isfinite(retained.total_duration_seconds) or retained.total_duration_seconds < 0:
+            raise ValueError("search_resume_elapsed_time_invalid")
+        try:
+            start_time = datetime.now(UTC) - timedelta(seconds=retained.total_duration_seconds)
+        except OverflowError as error:
+            raise ValueError("search_resume_elapsed_time_invalid") from error
+        resumed = SearchRunState(
+            search_id=retained.search_id,
+            status=SearchStatus.RUNNING,
+            started_at=start_time,
+            history=deepcopy(retained.history),
+            evaluation_iterations=retained.iterations_completed,
+            stage_b_evaluations=retained.stage_b_evaluations,
+        )
+        resumed.restore_work_attempts(retained.telemetry.get("work_attempts"))
+        attempts = resumed.work_attempt_payload()
+        generation = attempts["generation"]
+        evaluation = attempts["evaluation"]
+        if (
+            evaluation["started"] != retained.iterations_completed
+            or evaluation["completed"] != retained.iterations_completed
+            or generation["failed"] + generation["cancelled"] == 0
+            or generation["completed"]
+            not in (
+                retained.iterations_completed - 1,
+                retained.iterations_completed,
+            )
+        ):
+            raise ValueError("search_resume_attempts_do_not_match_retained_work")
+        self._restore_retained_search_frontier(resumed)
+        if (
+            resumed.best_candidate is None
+            or retained.best_candidate is None
+            or not candidate_payloads_equal(resumed.best_candidate, retained.best_candidate)
+            or resumed.best_objective != retained.best_objective
+            or not candidate_payloads_equal(
+                {"frontier": resumed.pareto_front}, {"frontier": retained.pareto_front}
+            )
+        ):
+            raise ValueError("search_resume_derived_frontier_mismatch")
+        self._config.stopping.reset()
+        self._replace_run_state(retained.search_id, prepared=resumed)
+        self._refresh_budget_snapshot(initial_context)
+        return start_time
+
+    def _restore_retained_search_frontier(self, resumed: SearchRunState) -> None:
+        """Recompute local selection from retained observations under the same rules."""
+        for index, row in enumerate(resumed.history):
+            if (
+                type(row) is not SearchIteration
+                or row.iteration != index
+                or not row.stage_a_passed
+                or extract_sentinel_metadata(row.candidate) is not None
+                or row.policy_evaluation_status != "missing"
+                or row.policy_evaluation is not None
+                or not _policy_result_allows_score(row.policy_evaluation_status, row.stage_b_result)
+                or not isinstance(row.stage_b_result, dict)
+                or row.score_status is not ObjectiveScoreStatus.AVAILABLE
+                or row.objective_value is None
+            ):
+                raise ValueError("search_resume_retained_row_invalid")
+            proposal = row.candidate_proposal
+            if proposal is not None and not candidate_payloads_equal(
+                materialize_candidate_proposal(proposal), row.candidate
+            ):
+                raise ValueError("search_resume_retained_candidate_mismatch")
+            self._validate_result_candidate_identity(
+                row.candidate, proposal, None, row.stage_b_result
+            )
+            source = row.stage_b_result.get("simulation_results")
+            if not isinstance(source, dict):
+                raise ValueError("search_resume_retained_score_source_missing")
+            selected = evaluate_objective_with_owner_context(
+                self._config.objective, source, owner_context=self._config.policy_source_store
+            )
+            details = evaluate_objective_detailed_with_owner_context(
+                self._config.objective, source, owner_context=self._config.policy_source_store
+            )
+            if (
+                selected.score_status is not ObjectiveScoreStatus.AVAILABLE
+                or selected.score_assessment != row.score_assessment
+                or not score_assessment_matches_source(
+                    row.score_assessment, source, owner_context=self._config.policy_source_store
+                )
+                or selected.raw_value != row.objective_value
+                or details != row.objective_details
+            ):
+                raise ValueError("search_resume_retained_score_mismatch")
+            if row.objective_value < resumed.best_objective:
+                resumed.best_objective = row.objective_value
+                resumed.best_candidate = deepcopy(row.candidate)
+            if details:
+                resumed.pareto_points = update_legacy_pareto_front(
+                    resumed.pareto_points,
+                    candidate=row.candidate,
+                    objectives=details,
+                    cap=100,
+                    proposal=proposal,
+                )
+        resumed.pareto_front = [point.as_payload() for point in resumed.pareto_points]
 
     def _validate_transfer_basis(self) -> None:
         """Reconcile transferable numeric history against the actual producer."""
@@ -848,8 +1048,67 @@ class _SearchLifecycleOwner:
             stage_b_evaluations=snapshot.stage_b_evaluations,
             pareto_front=snapshot.pareto_front,
             pareto_projection=snapshot.pareto_projection,
+            candidate_grade_scores=self._read_candidate_grade_scores(snapshot.history),
             telemetry=deepcopy(telemetry),
         )
+
+    def _read_candidate_grade_scores(
+        self, history: list[SearchIteration]
+    ) -> dict[int, MethodMetricCandidateScore] | None:
+        """Revalidate explicitly selected candidate scores for the detached reader."""
+        reader = self._config.completed_candidate_score_reader
+        if reader is None:
+            return None
+        scores: dict[int, MethodMetricCandidateScore] = {}
+        for row in history:
+            if (
+                row.iteration < 0
+                or not isinstance(row.stage_b_result, dict)
+                or "completed_ex_ante_candidate_source" not in row.stage_b_result
+            ):
+                continue
+            if row.policy_evaluation_status == "invalid":
+                scores[row.iteration] = MethodMetricCandidateScore(
+                    status="invalid", limitations=("policy_evaluation_invalid",)
+                )
+                continue
+            if (
+                row.policy_evaluation is None
+                or row.candidate_ref is None
+                or row.evaluation_ref is None
+            ):
+                scores[row.iteration] = MethodMetricCandidateScore(
+                    status="verification_missing",
+                    limitations=("completed_candidate_score_input_not_established",),
+                )
+                continue
+            try:
+                source = CompletedExAnteCandidateSource.model_validate(
+                    row.stage_b_result["completed_ex_ante_candidate_source"]
+                )
+                if source.candidate_ref != row.candidate_ref:
+                    raise ValueError("completed_candidate_score_candidate_mismatch")
+                candidate_hash = policy_candidate_hash(row.candidate_proposal or row.candidate)
+                score = reader(source, row.evaluation_ref, candidate_hash, row.policy_evaluation)
+                if type(score) is not MethodMetricCandidateScore or (
+                    score.status == "selected"
+                    and (
+                        score.candidate_ref != source.candidate_ref
+                        or score.source_vector_ref != row.evaluation_ref
+                    )
+                ):
+                    raise ValueError("completed_candidate_score_result_mismatch")
+                scores[row.iteration] = score
+            except (TypeError, ValueError):
+                scores[row.iteration] = MethodMetricCandidateScore(
+                    status="invalid", limitations=("completed_candidate_score_binding_invalid",)
+                )
+            except (OSError, RuntimeError):
+                scores[row.iteration] = MethodMetricCandidateScore(
+                    status="verification_missing",
+                    limitations=("completed_candidate_score_reader_failed",),
+                )
+        return scores or None
 
     def _persist_transfer_history(self, snapshot: Any) -> dict[str, Any]:
         self._validate_transfer_basis()
@@ -939,14 +1198,14 @@ class _SearchLifecycleOwner:
         context_required_keys = tuple(key for key in required_keys if key != source_budget_key)
         snapshot: dict[str, float] = {}
         for key in context_required_keys:
-            if self._config.producer_settlement_store is not None and key == "cumulative_cost_usd":
+            if self._budget_store is not None and key == "cumulative_cost_usd":
                 continue
             cost = _finite_cost_amount(context.get(key))
             if cost is not None:
                 snapshot[key] = cost
 
         source_available = True
-        if self._config.producer_settlement_store is None:
+        if self._budget_store is None:
             self._source_budget_snapshot = {"status": "not_configured"}
             spent = snapshot.get("cumulative_cost_usd", next(iter(snapshot.values()), None))
         else:
@@ -967,13 +1226,17 @@ class _SearchLifecycleOwner:
         self._run_state.budget_spent = spent if self._run_state.budget_available else None
 
     def _read_source_budget_snapshot(self) -> dict[str, Any]:
-        """Read one owner, typed run scope, exact producer events, and remaining budget."""
-        store = self._config.producer_settlement_store
-        binding = self._config.producer_run_binding
+        """Reconcile provider and selected compute charges against one durable revision."""
+        store = self._budget_store
+        binding = self._budget_binding
         if store is None or binding is None:
             return {"status": "not_configured"}
 
-        owner_identity: tuple[str, str, str] | None = None
+        amounts: dict[str, Any] = {
+            "status": "unavailable",
+            "owner_identity": None,
+            "run_binding": binding.model_dump(mode="json"),
+        }
         try:
             from polisyos.scientist.orchestration.engine.budget import BudgetState
 
@@ -984,51 +1247,85 @@ class _SearchLifecycleOwner:
                 or any(not isinstance(value, str) or not value.strip() for value in owner_identity)
             ):
                 raise ValueError("settlement_owner_identity_not_established")
-            budget_state = store.budget_state
+            amounts["owner_identity"] = owner_identity
+            snapshot = store.snapshot_safe()
+            budget_state = snapshot.state
             if type(budget_state) is not BudgetState:
                 raise TypeError("budget_owner_returned_untyped_state")
             budget_key = f"nl-run:{binding.run_id}"
             limit = budget_state.limits.get(budget_key)
             if limit is None or limit.max_usd <= 0:
                 raise ValueError("run_budget_limit_not_established")
-            records = store.list_producer_events_for_run_safe(binding)
-            event_status_counts: dict[str, int] = {}
-            settled = Decimal(0)
+            spent = budget_state.spent.get(budget_key, Decimal(0))
+            reserved = budget_state.reserved.get(budget_key, Decimal(0))
+            remaining = limit.max_usd - spent - reserved
+            records = tuple(
+                record
+                for record in snapshot.producer_settlements.values()
+                if record.run_binding == binding or record.key == budget_key
+            )
+            compute_records = tuple(
+                record
+                for record in snapshot.compute_reservations.values()
+                if record.key == budget_key
+            )
+            amounts.update(
+                budget_key=budget_key,
+                ledger_revision=snapshot.revision,
+                limit=limit.max_usd,
+                spent=spent,
+                reserved=reserved,
+                remaining=remaining,
+                event_count=len(records),
+                event_status_counts=dict(Counter(record.status for record in records)),
+                compute_event_count=len(compute_records),
+                compute_event_status_counts=dict(
+                    Counter(record.status for record in compute_records)
+                ),
+                compute_spent=None,
+            )
+
+            producer_spent = Decimal(0)
             for record in records:
-                event_status_counts[record.status] = event_status_counts.get(record.status, 0) + 1
                 if record.run_binding != binding or record.key != budget_key:
                     raise ValueError("producer_event_scope_mismatch")
                 if record.status != "committed" or record.amount is None:
                     raise ValueError("producer_event_settlement_unresolved")
-                settled += record.amount
-            spent = budget_state.spent.get(budget_key, Decimal(0))
-            reserved = budget_state.reserved.get(budget_key, Decimal(0))
-            if spent != settled:
+                producer_spent += record.amount
+            amounts["producer_spent"] = producer_spent
+
+            compute_spent = Decimal(0)
+            compute_receipt_refs: list[dict[str, Any]] = []
+            compute_owner = self._paid_methodjob_executor
+            for record in compute_records:
+                if (
+                    compute_owner is None
+                    or record.selected_receipt_ref is None
+                    or record.status != "settled"
+                ):
+                    raise ValueError("methodjob_compute_settlement_unresolved")
+                receipt = compute_owner.read_settled_receipt(record)
+                compute_spent += receipt.fixed_charge_usd
+                compute_receipt_refs.append(record.selected_receipt_ref.model_dump(mode="json"))
+            amounts["compute_spent"] = compute_spent
+            amounts["compute_receipt_refs"] = compute_receipt_refs
+
+            if spent != producer_spent + compute_spent:
                 raise ValueError("producer_settlement_spend_disagrees_with_budget_owner")
             if (
-                self._run_state.generation_attempts > 0 or self._run_state.evaluation_iterations > 0
-            ) and not records:
+                self._config.producer_settlement_store is not None
+                and self._run_state.generation_attempts > 0
+                and not records
+            ):
                 raise ValueError("producer_event_missing_after_search_work")
-            remaining = limit.max_usd - spent - reserved
-            return {
-                "status": "resolved",
-                "owner_identity": owner_identity,
-                "run_binding": binding.model_dump(mode="json"),
-                "budget_key": budget_key,
-                "limit": limit.max_usd,
-                "spent": spent,
-                "reserved": reserved,
-                "remaining": remaining,
-                "event_count": len(records),
-                "event_status_counts": event_status_counts,
-            }
+            if self._run_state.stage_b_evaluations > 0 and not (records or compute_records):
+                raise ValueError("budget_event_missing_after_search_evaluation")
+            amounts["status"] = "resolved"
         except Exception as exc:
-            return {
-                "status": "unavailable",
-                "owner_identity": owner_identity,
-                "run_binding": binding.model_dump(mode="json"),
-                "reason_code": f"source_budget_{type(exc).__name__.lower()}",
-            }
+            if self._paid_methodjob_executor is None and not amounts.get("compute_event_count"):
+                amounts = {key: amounts[key] for key in ("status", "owner_identity", "run_binding")}
+            amounts["reason_code"] = f"source_budget_{type(exc).__name__.lower()}"
+        return amounts
 
     def _source_budget_telemetry(self) -> dict[str, Any] | None:
         """Project source-bound accounting values without exposing event payloads."""
@@ -1036,7 +1333,7 @@ class _SearchLifecycleOwner:
         if snapshot.get("status") == "not_configured":
             return None
         payload = dict(snapshot)
-        for key in ("limit", "spent", "reserved", "remaining"):
+        for key in ("limit", "spent", "reserved", "remaining", "producer_spent", "compute_spent"):
             value = payload.get(key)
             if isinstance(value, Decimal):
                 payload[key] = str(value)
@@ -1291,11 +1588,19 @@ class _SearchLifecycleOwner:
             if policy_resolution.status == "source_unverified":
                 score_status = ObjectiveScoreStatus.NOT_ESTABLISHED
             else:
-                obj_eval = self._config.objective.evaluate(sim_results)
+                obj_eval = evaluate_objective_with_owner_context(
+                    self._config.objective,
+                    sim_results,
+                    owner_context=self._config.policy_source_store,
+                )
                 score_status = obj_eval.score_status
                 score_assessment = obj_eval.score_assessment
                 if score_status is ObjectiveScoreStatus.AVAILABLE:
-                    if score_assessment_matches_source(score_assessment, sim_results):
+                    if score_assessment_matches_source(
+                        score_assessment,
+                        sim_results,
+                        owner_context=self._config.policy_source_store,
+                    ):
                         objective_value = (
                             score_assessment.value if score_assessment is not None else None
                         )
@@ -1305,7 +1610,11 @@ class _SearchLifecycleOwner:
                     score_status = ObjectiveScoreStatus.INVALID
                     score_assessment = None
                 else:
-                    objective_details = self._config.objective.evaluate_detailed(sim_results)
+                    objective_details = evaluate_objective_detailed_with_owner_context(
+                        self._config.objective,
+                        sim_results,
+                        owner_context=self._config.policy_source_store,
+                    )
             if policy_resolution.status == "invalid":
                 self._run_state.policy_evaluation_errors += 1
 
@@ -1314,6 +1623,7 @@ class _SearchLifecycleOwner:
             sim_results,
             reported_status=score_status,
             reported_value=objective_value,
+            owner_context=self._config.policy_source_store,
         )
         score_status = score_admission.status
         iter_duration = (datetime.now(UTC) - iter_start).total_seconds()
@@ -1328,7 +1638,11 @@ class _SearchLifecycleOwner:
             and (policy_evaluation is None or policy_evaluation.feasible)
             and (stage_b_result or {}).get("feedback", {}).get("verdict") == "APPROVE"
             and score_status is ObjectiveScoreStatus.AVAILABLE
-            and selected_score_admission_status(score_assessment, sim_results)
+            and selected_score_admission_status(
+                score_assessment,
+                sim_results,
+                owner_context=self._config.policy_source_store,
+            )
             is ObjectiveScoreStatus.AVAILABLE,
             stage_a_passed=stage_a_passed,
             stage_b_result=deepcopy(stage_b_result),
@@ -1957,6 +2271,7 @@ class _SearchLifecycleOwner:
             and score_assessment_matches_source(
                 iteration.score_assessment,
                 iteration.stage_b_result,
+                owner_context=self._config.policy_source_store,
             )
         ):
             record["objective_value"] = iteration.score_assessment.value

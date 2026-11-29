@@ -8,6 +8,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import Enum
 from typing import Any, Literal, Protocol
 
@@ -21,7 +22,9 @@ from pydantic import (
     model_validator,
 )
 
+from polisyos.core.artifacts import ArtifactStore, InputRef, VerifiableArtifactReader
 from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
+from polisyos.core.contracts.variable_binding import ModelInputScope
 from polisyos.ir.kernel import UnitSpecType
 
 _MISSING = object()
@@ -30,6 +33,851 @@ _SOURCE_RESULT_CONTAINERS = ("simulation_results", "metrics")
 _BALANCE_ALIASES = ("gov_balance", "government_balance")
 _DEFICIT_ALIASES = ("budget_deficit", "deficit")
 _PERIOD_DEFICIT_RULE_VERSION = "2.0"
+_SELECTED_PERIOD_DEFICIT_PROJECTION_RULE = "cash_deficit_from_signed_period_flow"
+_SELECTED_PERIOD_DEFICIT_PROJECTION_VERSION = "1.0"
+_SELECTED_PERIOD_DEFICIT_PROJECTION_KIND = "scientist.search.candidate_period_deficit_projection"
+_SELECTED_PERIOD_DEFICIT_PROJECTION_SCHEMA = (
+    "polisyos.scientist.search.CandidatePeriodDeficitProjection"
+)
+_SELECTED_DIRECT_CATALOG_PROJECTION_KIND = "data_forge.activated_acquisition_observation_projection"
+_SELECTED_DIRECT_CATALOG_PROJECTION_SCHEMA = (
+    "polisyos.data_forge.activated_acquisition_observation_projection.v1"
+)
+_SELECTED_DIRECT_CATALOG_VARIABLE_ID = "fixture.government_cash_deficit_period_total"
+
+
+def _catalog_direct_period_source_details(
+    projection_value: Any,
+    *,
+    expected_scope: ModelInputScope | None = None,
+    expected_year: int | None = None,
+) -> tuple[Any, ModelInputScope, Decimal]:
+    """Resolve one separately selected Catalog fixture period observation.
+
+    The Catalog projection is source input to this adapter. Its value must be
+    present in a separately owned activated observation and its declared
+    fixture scope must match the selected model input. This path establishes
+    no external or institutional fiscal truth.
+    """
+    from polisyos.data_forge.read_api import catalog as catalog_api
+
+    if isinstance(projection_value, catalog_api.ActivatedAcquisitionObservationProjection):
+        projection = projection_value
+    else:
+        projection = catalog_api.ActivatedAcquisitionObservationProjection.model_validate(
+            projection_value
+        )
+    if (
+        projection.activation_state != "active"
+        or projection.predicate_provenance != "recomputed"
+        or projection.variable_id != _SELECTED_DIRECT_CATALOG_VARIABLE_ID
+        or len(projection.observations) != 1
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_selection_invalid")
+    observation = projection.observations[0].observation
+    if (
+        observation.canonical_var != projection.variable_id
+        or observation.country_code != "UA"
+        or observation.year is None
+        or isinstance(observation.value, bool)
+        or not math.isfinite(observation.value)
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_row_invalid")
+    try:
+        condition = json.loads(observation.condition_json)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("selected_period_deficit_direct_catalog_condition_invalid") from exc
+    if not isinstance(condition, dict):
+        raise ValueError("selected_period_deficit_direct_catalog_condition_invalid")
+    try:
+        scope = ModelInputScope.model_validate_json(
+            json.dumps(condition.get("model_input_scope"), sort_keys=True)
+        )
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise ValueError("selected_period_deficit_direct_catalog_scope_invalid") from exc
+    year = observation.year
+    if (
+        (expected_scope is not None and scope != expected_scope)
+        or (expected_year is not None and year != expected_year)
+        or scope.period_basis != "calendar_year"
+        or scope.time_role != "observation_time"
+        or scope.period_start.year != year
+        or scope.period_end.year != year
+        or scope.period_start.isoformat() != f"{year}-01-01"
+        or scope.period_end.isoformat() != f"{year}-12-31"
+        or condition.get("currency") != "USD"
+        or condition.get("price_base") != "current"
+        or condition.get("nominal_year") != year
+        or condition.get("quantity_kind") != "flow"
+        or condition.get("time_support") != "period_total"
+        or condition.get("temporal_granularity") != "annual"
+        or condition.get("aggregation") != "identity"
+        or condition.get("cash_measure") != "government_cash_deficit_period_total"
+        or condition.get("sign_convention") != "nonnegative_deficit_amount"
+        or condition.get("source_kind") != "configured_catalog_fixture"
+        or condition.get("unit") != "usd"
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_basis_mismatch")
+    direct_amount = Decimal(str(observation.value))
+    if direct_amount < 0:
+        raise ValueError("selected_period_deficit_direct_catalog_amount_must_be_nonnegative")
+    return projection, scope, direct_amount
+
+
+def _catalog_projection_lineage_inputs(projection_value: Any) -> list[InputRef]:
+    """Return the selected Catalog owner edges carried by its projection."""
+    from polisyos.core.artifacts import input_ref_from_artifact_ref
+
+    projection, _, _ = _catalog_direct_period_source_details(projection_value)
+    return [
+        input_ref_from_artifact_ref(projection.receipt_ref, role="direct_catalog_activation"),
+        input_ref_from_artifact_ref(projection.passport_ref, role="direct_catalog_passport"),
+    ]
+
+
+def _persist_candidate_direct_catalog_projection(
+    store: ArtifactStore,
+    projection_value: Any,
+) -> ArtifactRef:
+    """Persist one Catalog-owner-selected direct period observation for replay."""
+    from polisyos.core.artifacts import ProducerInfo, SchemaInfo
+    from polisyos.core.artifacts.store import PutOptions
+
+    projection, scope, _ = _catalog_direct_period_source_details(projection_value)
+    for ref in (projection.receipt_ref, projection.passport_ref):
+        if ref.manifest_profile_sha256 is None or not store.verify(ref).ok:
+            raise ValueError("selected_period_deficit_direct_catalog_owner_ref_unavailable")
+    projection_bytes = json.dumps(
+        projection.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    ref = store.put_bytes(
+        projection_bytes,
+        PutOptions(
+            kind=_SELECTED_DIRECT_CATALOG_PROJECTION_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(name=_SELECTED_DIRECT_CATALOG_PROJECTION_SCHEMA, version="1"),
+            producer=ProducerInfo(
+                component="polisyos.scientist.methods.search.objective",
+                version="1.0.0",
+            ),
+            inputs=_catalog_projection_lineage_inputs(projection),
+        ),
+        return_selected_profile=True,
+    )
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("selected_period_deficit_direct_catalog_profile_missing")
+    _read_candidate_direct_catalog_projection(
+        store,
+        ref,
+        expected_scope=scope,
+        expected_year=scope.period_start.year,
+    )
+    return ref
+
+
+def _require_catalog_direct_admission_content_bound(
+    projection: Any,
+    *,
+    receipt: Any,
+    pending: Any,
+    passport_mapping: dict[str, Any],
+) -> None:
+    """Bind selected Catalog rows to the signed admission digest and denominator."""
+    from polisyos.fabric.data_plane import content_sha256
+
+    registration = passport_mapping.get("registration")
+    semantic_boundary_candidate_ref = passport_mapping.get("semantic_boundary_candidate_ref")
+    semantic_epoch_stamp = passport_mapping.get("semantic_epoch_stamp")
+    prepared_semantic_epoch_ref = passport_mapping.get("prepared_semantic_epoch_ref")
+    if not all(
+        isinstance(value, dict)
+        for value in (
+            registration,
+            semantic_boundary_candidate_ref,
+            semantic_epoch_stamp,
+            prepared_semantic_epoch_ref,
+        )
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_admission_content_missing")
+    admission_projection = {
+        "schema_version": pending.schema_version,
+        "epoch_id": receipt.epoch_id,
+        "passport": passport_mapping,
+        "registration": registration,
+        "observations": [
+            row.observation.model_dump(mode="json") for row in projection.observations
+        ],
+        "semantic_boundary_candidate_ref": semantic_boundary_candidate_ref,
+        "semantic_epoch_stamp": semantic_epoch_stamp,
+        "prepared_semantic_epoch_ref": prepared_semantic_epoch_ref,
+    }
+    expected_admission_content_sha256 = content_sha256(admission_projection)
+    if (
+        pending.epoch_id != receipt.epoch_id
+        or pending.passport_id != receipt.passport_id
+        or pending.admitted_observation_count != receipt.admitted_observation_count
+        or len(projection.observations) != receipt.admitted_observation_count
+        or pending.admission_content_sha256 != receipt.admission_content_sha256
+        or pending.admission_content_sha256 != projection.admission_content_sha256
+        or expected_admission_content_sha256 != projection.admission_content_sha256
+        or pending.semantic_epoch_stamp.model_dump(mode="json") != semantic_epoch_stamp
+        or pending.prepared_semantic_epoch_ref.model_dump(mode="json")
+        != prepared_semantic_epoch_ref
+        or pending.boundary_candidate_ref.model_dump(mode="json") != semantic_boundary_candidate_ref
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_admission_content_mismatch")
+
+
+def _read_candidate_direct_catalog_projection(
+    store: VerifiableArtifactReader,
+    projection_ref: ArtifactRef,
+    *,
+    expected_scope: ModelInputScope,
+    expected_year: int,
+) -> tuple[Any, ModelInputScope, Decimal]:
+    """Reopen the selected Catalog projection and its exact owner edges."""
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256
+    from polisyos.core.contracts import epoch as epoch_contract
+    from polisyos.data_forge.read_api import catalog as catalog_api
+    from polisyos.fabric.data_plane import content_sha256
+
+    if (
+        projection_ref.kind != _SELECTED_DIRECT_CATALOG_PROJECTION_KIND
+        or projection_ref.media_type != "application/json"
+        or projection_ref.manifest_profile_sha256 is None
+        or not store.verify(projection_ref).ok
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_projection_unavailable")
+    manifest = store.get_manifest(projection_ref)
+    if (
+        manifest.artifact_id != projection_ref.artifact_id
+        or manifest.kind != _SELECTED_DIRECT_CATALOG_PROJECTION_KIND
+        or manifest.media_type != "application/json"
+        or artifact_manifest_profile_sha256(manifest) != projection_ref.manifest_profile_sha256
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != _SELECTED_DIRECT_CATALOG_PROJECTION_SCHEMA
+        or manifest.artifact_schema.version != "1"
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_manifest_mismatch")
+    projection = catalog_api.ActivatedAcquisitionObservationProjection.model_validate(
+        json.loads(store.get_bytes(projection_ref))
+    )
+    expected_inputs = _catalog_projection_lineage_inputs(projection)
+    if list(manifest.inputs) != expected_inputs:
+        raise ValueError("selected_period_deficit_direct_catalog_lineage_mismatch")
+    for ref, kind in (
+        (projection.receipt_ref, "epoch.activated_overlay_admission_receipt"),
+        (projection.passport_ref, "epoch.acquisition_passport_snapshot"),
+    ):
+        if (
+            ref.kind != kind
+            or ref.media_type != "application/vnd.polisyos.epoch+json"
+            or ref.manifest_profile_sha256 is None
+            or not store.verify(ref).ok
+        ):
+            raise ValueError("selected_period_deficit_direct_catalog_owner_ref_unavailable")
+    receipt = epoch_contract.ActivatedOverlayAdmissionStatement.model_validate(
+        epoch_contract.load_verified_epoch_statement(
+            store=store,
+            ref=projection.receipt_ref,
+            expected_kind="epoch.activated_overlay_admission_receipt",
+        )
+    )
+    pending = epoch_contract.PendingOverlayAdmissionStatement.model_validate(
+        epoch_contract.load_verified_epoch_statement(
+            store=store,
+            ref=receipt.pending_overlay_receipt_ref,
+            expected_kind="epoch.pending_overlay_admission_receipt",
+        )
+    )
+    passport_mapping = epoch_contract.load_verified_epoch_statement(
+        store=store,
+        ref=projection.passport_ref,
+        expected_kind="epoch.acquisition_passport_snapshot",
+    )
+    passport_registration = passport_mapping.get("registration")
+    passport_binding = (
+        passport_registration.get("field_binding")
+        if isinstance(passport_registration, dict)
+        else None
+    )
+    if (
+        content_sha256(receipt.model_dump(mode="json")) != projection.receipt_content_sha256
+        or content_sha256(passport_mapping) != projection.passport_content_sha256
+        or receipt.admission_content_sha256 != projection.admission_content_sha256
+        or receipt.epoch_id != projection.epoch_id
+        or receipt.passport_id != projection.passport_id
+        or passport_mapping.get("epoch_id") != projection.epoch_id
+        or passport_mapping.get("passport_id") != projection.passport_id
+        or passport_mapping.get("variable_id") != projection.variable_id
+        or not isinstance(passport_binding, dict)
+        or passport_binding.get("canonical_variable") != projection.variable_id
+        or any(
+            row.observation.dataset_id
+            != (
+                passport_registration.get("catalog_dataset_id")
+                if isinstance(passport_registration, dict)
+                else None
+            )
+            for row in projection.observations
+        )
+    ):
+        raise ValueError("selected_period_deficit_direct_catalog_owner_binding_mismatch")
+    _require_catalog_direct_admission_content_bound(
+        projection,
+        receipt=receipt,
+        pending=pending,
+        passport_mapping=passport_mapping,
+    )
+    return _catalog_direct_period_source_details(
+        projection,
+        expected_scope=expected_scope,
+        expected_year=expected_year,
+    )
+
+
+class _CandidatePeriodDeficitProjection(BaseModel):
+    """Versioned candidate projection from one selected registered period flow.
+
+    This persisted record keeps the selected signed primitive and its nonnegative
+    deficit projection separate. It is a Search candidate score input only; it
+    does not establish external fiscal truth. An optional second Catalog path
+    can independently select the same fixture period measurement before this
+    signed-flow conversion; that comparison remains candidate-only.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    projection_rule: Literal["cash_deficit_from_signed_period_flow"] = (
+        "cash_deficit_from_signed_period_flow"
+    )
+    projection_rule_version: Literal["1.0"] = "1.0"
+    semantic_definition_id: Literal["government_cash_surplus_deficit_period_total"]
+    cash_measure: Literal["government_cash_surplus_or_deficit"]
+    sign_convention: Literal["surplus_positive_deficit_negative"]
+    signed_flow_value: Decimal = Field(allow_inf_nan=False, strict=True)
+    deficit_amount: Decimal = Field(allow_inf_nan=False, strict=True, ge=0)
+    unit_id: Literal["usd"] = "usd"
+    currency: Literal["USD"] = "USD"
+    nominal_year: StrictInt = Field(ge=1900, le=2200)
+    price_base: Literal["current"] = "current"
+    quantity_kind: Literal["flow"] = "flow"
+    time_support: Literal["period_total"] = "period_total"
+    temporal_granularity: Literal["annual"] = "annual"
+    aggregation: Literal["identity"] = "identity"
+    year: StrictInt = Field(ge=1900, le=2200)
+    scope: ModelInputScope
+    selected_input_bindings_ref: ArtifactRef
+    selected_correspondence_ref: ArtifactRef
+    selected_registered_profile_ref: ArtifactRef
+    selected_context_ref: ArtifactRef
+    selected_derived_output_ref: ArtifactRef
+    semantic_definition_ref: ArtifactRef
+    representation_ref: ArtifactRef
+    binding_profile_ref: ArtifactRef
+    direct_catalog_projection_ref: ArtifactRef | None = None
+    direct_observed_deficit_amount: Decimal | None = Field(
+        default=None, allow_inf_nan=False, strict=True, ge=0
+    )
+    direct_deficit_amount: Decimal | None = Field(
+        default=None, allow_inf_nan=False, strict=True, ge=0
+    )
+    direct_source_status: Literal["not_established", "recomputed"] = "not_established"
+    direct_path_relation: Literal["not_selected", "separate_catalog_input"] = "not_selected"
+    model_port_id: StrictStr = Field(min_length=1)
+    candidate_status: Literal["candidate"] = "candidate"
+    source_correspondence: Literal["recomputed"] = "recomputed"
+    empirical_truth: Literal["not_established"] = "not_established"
+    independent_direct_amount: Literal["not_established", "recomputed"] = "not_established"
+    authority_purpose: Literal["candidate_search_scoring_only"] = "candidate_search_scoring_only"
+    limitation_codes: tuple[
+        Literal[
+            "empirical_source_truth_not_established",
+            "independent_direct_deficit_amount_not_selected",
+            "candidate_sign_convention_declared_by_adapter",
+            "direct_source_is_configured_fixture",
+        ],
+        ...,
+    ] = Field(
+        default=(
+            "candidate_sign_convention_declared_by_adapter",
+            "empirical_source_truth_not_established",
+            "independent_direct_deficit_amount_not_selected",
+        ),
+        strict=False,
+    )
+
+    @model_validator(mode="after")
+    def validate_projection(self) -> _CandidatePeriodDeficitProjection:
+        """Require an exact annual basis and the declared sign-to-deficit rule."""
+        from datetime import date
+
+        if type(self.scope) is not ModelInputScope:
+            raise ValueError("selected_period_deficit_scope_must_be_typed")
+        if (
+            self.nominal_year != self.year
+            or self.scope.period_start != date(self.year, 1, 1)
+            or self.scope.period_end != date(self.year, 12, 31)
+            or self.scope.period_basis != "calendar_year"
+            or self.scope.time_role != "observation_time"
+        ):
+            raise ValueError("selected_period_deficit_exact_calendar_year_basis_required")
+        expected_amount = max(self.signed_flow_value.copy_negate(), Decimal(0))
+        if self.deficit_amount != expected_amount:
+            raise ValueError("selected_period_deficit_projection_formula_mismatch")
+        selected_refs = (
+            (self.selected_input_bindings_ref, "foundry.input_bindings"),
+            (self.selected_correspondence_ref, "catalog.derived_input_correspondence"),
+            (self.selected_registered_profile_ref, "catalog.derived_input_profile"),
+            (self.selected_context_ref, "catalog.registered_derivation_context"),
+            (self.selected_derived_output_ref, "polisyos.runtime.derived_economic_series"),
+            (self.semantic_definition_ref, "catalog.variable_semantic_definition"),
+            (self.representation_ref, "catalog.variable_representation"),
+            (self.binding_profile_ref, "catalog.measurement_binding_profile"),
+        )
+        if any(
+            ref.kind != expected_kind
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+            for ref, expected_kind in selected_refs
+        ):
+            raise ValueError("selected_period_deficit_requires_profiled_source_refs")
+        if any(
+            not value or value != value.strip()
+            for value in (
+                self.scope.population_ref,
+                self.scope.geography_ref,
+                self.scope.jurisdiction_ref,
+                self.model_port_id,
+            )
+        ):
+            raise ValueError("selected_period_deficit_scope_refs_must_be_canonical")
+        direct_selected = self.direct_catalog_projection_ref is not None
+        if direct_selected:
+            if (
+                self.direct_catalog_projection_ref.kind != _SELECTED_DIRECT_CATALOG_PROJECTION_KIND
+                or self.direct_catalog_projection_ref.media_type != "application/json"
+                or self.direct_catalog_projection_ref.manifest_profile_sha256 is None
+                or self.direct_source_status != "recomputed"
+                or self.direct_path_relation != "separate_catalog_input"
+                or self.independent_direct_amount != "recomputed"
+                or self.direct_observed_deficit_amount is None
+                or self.direct_deficit_amount is None
+                or self.direct_deficit_amount != self.direct_observed_deficit_amount
+                or self.direct_deficit_amount != self.deficit_amount
+            ):
+                raise ValueError("selected_period_deficit_direct_source_mismatch")
+            expected_limitations = {
+                "candidate_sign_convention_declared_by_adapter",
+                "empirical_source_truth_not_established",
+                "direct_source_is_configured_fixture",
+            }
+        else:
+            if (
+                self.direct_observed_deficit_amount is not None
+                or self.direct_deficit_amount is not None
+                or self.direct_source_status != "not_established"
+                or self.direct_path_relation != "not_selected"
+                or self.independent_direct_amount != "not_established"
+            ):
+                raise ValueError("selected_period_deficit_direct_source_fields_incomplete")
+            expected_limitations = {
+                "candidate_sign_convention_declared_by_adapter",
+                "empirical_source_truth_not_established",
+                "independent_direct_deficit_amount_not_selected",
+            }
+        if set(self.limitation_codes) != expected_limitations:
+            raise ValueError("selected_period_deficit_limitations_cannot_be_weakened")
+        return self
+
+    def lineage_inputs(self) -> list[InputRef]:
+        """Return exact selected-source edges for the persisted projection."""
+        from polisyos.core.artifacts import input_ref_from_artifact_ref
+
+        inputs = [
+            input_ref_from_artifact_ref(ref, role=role)
+            for role, ref in (
+                ("selected_input_bindings", self.selected_input_bindings_ref),
+                ("registered_correspondence", self.selected_correspondence_ref),
+                ("registered_profile", self.selected_registered_profile_ref),
+                ("registered_context", self.selected_context_ref),
+                ("registered_derived_output", self.selected_derived_output_ref),
+                ("period_flow_definition", self.semantic_definition_ref),
+                ("period_flow_representation", self.representation_ref),
+                ("period_flow_binding_profile", self.binding_profile_ref),
+            )
+        ]
+        if self.direct_catalog_projection_ref is not None:
+            direct_inputs = [
+                input_ref_from_artifact_ref(
+                    self.direct_catalog_projection_ref,
+                    role="direct_catalog_period_source",
+                )
+            ]
+            flow_keys = {str(item.artifact_id) for item in inputs}
+            direct_keys = {str(item.artifact_id) for item in direct_inputs}
+            if flow_keys.intersection(direct_keys):
+                raise ValueError("selected_period_deficit_direct_source_not_separate")
+            inputs.extend(direct_inputs)
+        return inputs
+
+
+def _recompute_candidate_period_deficit_projection(
+    store: VerifiableArtifactReader,
+    *,
+    input_bindings_ref: ArtifactRef,
+    correspondence_ref: ArtifactRef,
+    sign_convention: Literal["surplus_positive_deficit_negative"],
+    cash_measure: Literal["government_cash_surplus_or_deficit"],
+    direct_catalog_projection_ref: ArtifactRef | None = None,
+) -> _CandidatePeriodDeficitProjection:
+    """Reopen one selected registered annual-flow input and recompute its candidate deficit.
+
+    The function reads the selected Foundry input bindings through their owning
+    replay API. It does not read simulation aliases or the unrelated global
+    ``government.balance`` stock.
+    """
+    from datetime import date
+
+    from polisyos.core.artifacts import (
+        artifact_manifest_profile_sha256,
+        validate_core_model_json_artifact,
+    )
+    from polisyos.core.contracts.model_input_requirements import load_model_input_obligation_set
+    from polisyos.core.contracts.semantic_composition_binding import (
+        load_registered_derived_input_context,
+        load_registered_derived_input_correspondence,
+        load_registered_derived_input_profile,
+    )
+    from polisyos.core.contracts.semantic_input_binding import load_resolved_input_binding_manifest
+    from polisyos.core.contracts.variable_binding import (
+        MeasurementBindingProfile,
+        VariableSemanticDefinition,
+        load_variable_representation,
+    )
+    from polisyos.foundry.data_plane import load_input_bindings, replay_selected_method_input_facts
+
+    def require_selected_ref(ref: ArtifactRef, expected_kind: str) -> Any:
+        if (
+            ref.kind != expected_kind
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("selected_period_deficit_source_ref_unselected_or_wrong_kind")
+        manifest = store.get_manifest(ref)
+        if (
+            manifest.artifact_id != ref.artifact_id
+            or manifest.kind != expected_kind
+            or manifest.media_type != ref.media_type
+            or artifact_manifest_profile_sha256(manifest) != ref.manifest_profile_sha256
+        ):
+            raise ValueError("selected_period_deficit_source_manifest_profile_mismatch")
+        return manifest
+
+    require_selected_ref(input_bindings_ref, "foundry.input_bindings")
+    require_selected_ref(correspondence_ref, "catalog.derived_input_correspondence")
+    bindings = load_input_bindings(store, input_bindings_ref)
+    if bindings.resolved_binding_manifest_ref is None:
+        raise ValueError("selected_period_deficit_resolved_manifest_missing")
+    require_selected_ref(
+        bindings.resolved_binding_manifest_ref,
+        "foundry.resolved_input_binding_manifest",
+    )
+    manifest = load_resolved_input_binding_manifest(store, bindings.resolved_binding_manifest_ref)
+    selected_rows = tuple(
+        row
+        for row in manifest.derivations
+        if artifact_ref_identity_key(row.correspondence_ref)
+        == artifact_ref_identity_key(correspondence_ref)
+    )
+    if len(selected_rows) != 1:
+        raise ValueError("selected_period_deficit_correspondence_not_selected_once")
+    (selected_row,) = selected_rows
+    obligation_set, obligations = load_model_input_obligation_set(
+        store, manifest.model_input_obligation_set_ref
+    )
+    if len(obligation_set.invocation.steps) != 1:
+        raise ValueError("selected_period_deficit_single_period_invocation_required")
+    selected_obligations = tuple(
+        (ref, obligation)
+        for ref, obligation in zip(
+            obligation_set.obligation_refs,
+            obligations,
+            strict=True,
+        )
+        if artifact_ref_identity_key(ref)
+        == artifact_ref_identity_key(selected_row.model_input_obligation_ref)
+    )
+    if len(selected_obligations) != 1:
+        raise ValueError("selected_period_deficit_obligation_not_selected_once")
+    (selected_obligation_ref, selected_obligation) = selected_obligations[0]
+    facts = replay_selected_method_input_facts(
+        store,
+        input_bindings_ref=input_bindings_ref,
+        expected_invocation=obligation_set.invocation,
+    )
+    selected_records = tuple(
+        record
+        for record in facts.records
+        if record.port_id == selected_row.model_port_id
+        and artifact_ref_identity_key(record.model_input_obligation_ref)
+        == artifact_ref_identity_key(selected_row.model_input_obligation_ref)
+    )
+    if len(selected_records) != 1:
+        raise ValueError("selected_period_deficit_method_input_not_unique")
+    (selected_record,) = selected_records
+
+    correspondence = load_registered_derived_input_correspondence(store, correspondence_ref)
+    profile = load_registered_derived_input_profile(store, correspondence.profile_ref)
+    context = load_registered_derived_input_context(store, correspondence.context_ref)
+    if (
+        artifact_ref_identity_key(selected_row.profile_ref)
+        != artifact_ref_identity_key(correspondence.profile_ref)
+        or artifact_ref_identity_key(selected_row.output_ref)
+        != artifact_ref_identity_key(correspondence.output_ref)
+        or artifact_ref_identity_key(context.profile_ref)
+        != artifact_ref_identity_key(correspondence.profile_ref)
+        or artifact_ref_identity_key(correspondence.model_input_obligation_ref)
+        != artifact_ref_identity_key(selected_obligation_ref)
+        or selected_row.model_port_id != correspondence.model_port_id
+        or selected_row.year != correspondence.year
+        or context.year != correspondence.year
+        or context.output_scope != selected_obligation.port.scope
+        or selected_obligation.port.port_id != selected_row.model_port_id
+        or artifact_ref_identity_key(selected_obligation.port.semantic_definition_ref)
+        != artifact_ref_identity_key(profile.output.semantic_definition_ref)
+        or artifact_ref_identity_key(selected_obligation.port.representation_ref)
+        != artifact_ref_identity_key(profile.output.representation_ref)
+        or artifact_ref_identity_key(selected_obligation.port.binding_profile_ref)
+        != artifact_ref_identity_key(profile.output.binding_profile_ref)
+        or profile.family_id != "registered.flow_from_share"
+        or profile.method_version != "1.0"
+    ):
+        raise ValueError("selected_period_deficit_registered_profile_binding_mismatch")
+    target = profile.output
+    definition = validate_core_model_json_artifact(
+        VariableSemanticDefinition,
+        store,
+        target.semantic_definition_ref,
+    )
+    representation = load_variable_representation(store, target.representation_ref)
+    binding_profile = validate_core_model_json_artifact(
+        MeasurementBindingProfile,
+        store,
+        target.binding_profile_ref,
+    )
+    if (
+        definition.stable_id != "government_cash_surplus_deficit_period_total"
+        or artifact_ref_identity_key(representation.semantic_definition_ref)
+        != artifact_ref_identity_key(target.semantic_definition_ref)
+        or representation.quantity_kind != "flow"
+        or representation.measure_form != "absolute"
+        or representation.unit_id != "usd"
+        or representation.time_support != "period_total"
+        or representation.temporal_granularity != "annual"
+        or representation.aggregation != "identity"
+        or representation.scale_to_unit != Decimal(1)
+        or representation.population_ref != context.output_scope.population_ref
+        or representation.money_unit is None
+        or representation.money_unit.currency != "USD"
+        or representation.money_unit.nominal_year != context.year
+        or representation.money_unit.price_base != "current"
+        or binding_profile.schema_version != "polisyos.catalog.measurement_binding_profile.v3"
+        or context.output_scope.period_basis != "calendar_year"
+        or context.output_scope.period_start != date(context.year, 1, 1)
+        or context.output_scope.period_end != date(context.year, 12, 31)
+        or context.output_scope.time_role != "observation_time"
+    ):
+        raise ValueError("selected_period_deficit_cash_flow_basis_not_established")
+    if any(not store.verify(ref).ok for ref in definition.definition_evidence_refs):
+        raise ValueError("selected_period_deficit_definition_evidence_unavailable")
+    if (
+        selected_record.slot_id != selected_obligation.port.slot_id
+        or selected_record.port_id != selected_obligation.port.port_id
+        or selected_record.shape
+        or not selected_record.canonical_value.is_finite()
+    ):
+        raise ValueError("selected_period_deficit_scalar_flow_input_invalid")
+
+    signed_flow_value = selected_record.canonical_value
+    deficit_amount = max(signed_flow_value.copy_negate(), Decimal(0))
+    direct_observed_deficit_amount = None
+    direct_amount = None
+    direct_source_status: Literal["not_established", "recomputed"] = "not_established"
+    direct_path_relation: Literal["not_selected", "separate_catalog_input"] = "not_selected"
+    limitation_codes: tuple[
+        Literal[
+            "empirical_source_truth_not_established",
+            "independent_direct_deficit_amount_not_selected",
+            "candidate_sign_convention_declared_by_adapter",
+            "direct_source_is_configured_fixture",
+        ],
+        ...,
+    ]
+    if direct_catalog_projection_ref is None:
+        limitation_codes = (
+            "candidate_sign_convention_declared_by_adapter",
+            "empirical_source_truth_not_established",
+            "independent_direct_deficit_amount_not_selected",
+        )
+    else:
+        direct_projection, _direct_scope, direct_amount = _read_candidate_direct_catalog_projection(
+            store,
+            direct_catalog_projection_ref,
+            expected_scope=context.output_scope,
+            expected_year=context.year,
+        )
+        direct_source_status = "recomputed"
+        direct_path_relation = "separate_catalog_input"
+        direct_observed_deficit_amount = direct_amount
+        if direct_amount != deficit_amount:
+            raise ValueError("selected_period_deficit_direct_source_mismatch")
+        flow_artifact_ids = {
+            str(ref.artifact_id)
+            for ref in (
+                input_bindings_ref,
+                correspondence_ref,
+                correspondence.profile_ref,
+                correspondence.context_ref,
+                correspondence.output_ref,
+                target.semantic_definition_ref,
+                target.representation_ref,
+                target.binding_profile_ref,
+            )
+        }
+        direct_artifact_ids = {
+            str(direct_catalog_projection_ref.artifact_id),
+            str(direct_projection.receipt_ref.artifact_id),
+            str(direct_projection.passport_ref.artifact_id),
+        }
+        if flow_artifact_ids.intersection(direct_artifact_ids):
+            raise ValueError("selected_period_deficit_direct_source_not_separate")
+        limitation_codes = (
+            "candidate_sign_convention_declared_by_adapter",
+            "empirical_source_truth_not_established",
+            "direct_source_is_configured_fixture",
+        )
+    return _CandidatePeriodDeficitProjection(
+        semantic_definition_id=definition.stable_id,
+        cash_measure=cash_measure,
+        sign_convention=sign_convention,
+        signed_flow_value=signed_flow_value,
+        deficit_amount=deficit_amount,
+        nominal_year=representation.money_unit.nominal_year,
+        year=context.year,
+        scope=context.output_scope,
+        selected_input_bindings_ref=input_bindings_ref,
+        selected_correspondence_ref=correspondence_ref,
+        selected_registered_profile_ref=correspondence.profile_ref,
+        selected_context_ref=correspondence.context_ref,
+        selected_derived_output_ref=correspondence.output_ref,
+        semantic_definition_ref=target.semantic_definition_ref,
+        representation_ref=target.representation_ref,
+        binding_profile_ref=target.binding_profile_ref,
+        direct_catalog_projection_ref=direct_catalog_projection_ref,
+        direct_observed_deficit_amount=direct_observed_deficit_amount,
+        direct_deficit_amount=direct_amount,
+        direct_source_status=direct_source_status,
+        direct_path_relation=direct_path_relation,
+        model_port_id=selected_row.model_port_id,
+        independent_direct_amount=(
+            "recomputed" if direct_amount is not None else "not_established"
+        ),
+        limitation_codes=limitation_codes,
+    )
+
+
+def _persist_candidate_period_deficit_projection(
+    store: ArtifactStore,
+    *,
+    input_bindings_ref: ArtifactRef,
+    correspondence_ref: ArtifactRef,
+    sign_convention: Literal["surplus_positive_deficit_negative"],
+    cash_measure: Literal["government_cash_surplus_or_deficit"],
+    direct_catalog_projection_ref: ArtifactRef | None = None,
+) -> ArtifactRef:
+    """Persist a selected-source-backed candidate projection with exact input edges."""
+    from polisyos.core.artifacts.manifest import ProducerInfo, SchemaInfo
+    from polisyos.core.artifacts.store import PutOptions
+
+    projection = _recompute_candidate_period_deficit_projection(
+        store,
+        input_bindings_ref=input_bindings_ref,
+        correspondence_ref=correspondence_ref,
+        sign_convention=sign_convention,
+        cash_measure=cash_measure,
+        direct_catalog_projection_ref=direct_catalog_projection_ref,
+    )
+    ref = store.put_json(
+        projection,
+        PutOptions(
+            kind=_SELECTED_PERIOD_DEFICIT_PROJECTION_KIND,
+            media_type="application/json",
+            schema=SchemaInfo(
+                name=_SELECTED_PERIOD_DEFICIT_PROJECTION_SCHEMA,
+                version=projection.schema_version,
+            ),
+            producer=ProducerInfo(
+                component="polisyos.scientist.methods.search.objective",
+                version="1.0.0",
+            ),
+            inputs=projection.lineage_inputs(),
+        ),
+        return_selected_profile=True,
+    )
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("selected_period_deficit_projection_profile_missing")
+    _read_candidate_period_deficit_projection(store, ref)
+    return ref
+
+
+def _read_candidate_period_deficit_projection(
+    store: VerifiableArtifactReader, projection_ref: ArtifactRef
+) -> _CandidatePeriodDeficitProjection:
+    """Read and fully replay one versioned candidate projection artifact."""
+    from polisyos.core.artifacts import artifact_manifest_profile_sha256, load_core_json_artifact
+
+    if not isinstance(store, VerifiableArtifactReader):
+        raise ValueError("selected_period_deficit_projection_owner_invalid")
+    if (
+        projection_ref.kind != _SELECTED_PERIOD_DEFICIT_PROJECTION_KIND
+        or projection_ref.media_type != "application/json"
+        or projection_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("selected_period_deficit_projection_ref_invalid")
+    if not store.verify(projection_ref).ok:
+        raise ValueError("selected_period_deficit_projection_artifact_unavailable")
+    manifest = store.get_manifest(projection_ref)
+    if (
+        manifest.kind != _SELECTED_PERIOD_DEFICIT_PROJECTION_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema is None
+        or manifest.artifact_schema.name != _SELECTED_PERIOD_DEFICIT_PROJECTION_SCHEMA
+        or manifest.artifact_schema.version != "1.0"
+        or artifact_manifest_profile_sha256(manifest) != projection_ref.manifest_profile_sha256
+    ):
+        raise ValueError("selected_period_deficit_projection_manifest_mismatch")
+    projection = _CandidatePeriodDeficitProjection.model_validate(
+        load_core_json_artifact(store, projection_ref)
+    )
+    if list(manifest.inputs) != projection.lineage_inputs():
+        raise ValueError("selected_period_deficit_projection_lineage_mismatch")
+    replayed = _recompute_candidate_period_deficit_projection(
+        store,
+        input_bindings_ref=projection.selected_input_bindings_ref,
+        correspondence_ref=projection.selected_correspondence_ref,
+        sign_convention=projection.sign_convention,
+        cash_measure=projection.cash_measure,
+        direct_catalog_projection_ref=projection.direct_catalog_projection_ref,
+    )
+    if replayed.model_dump(mode="json") != projection.model_dump(mode="json"):
+        raise ValueError("selected_period_deficit_projection_replay_mismatch")
+    return projection
 
 
 class SourceMetricObservation(BaseModel):
@@ -835,6 +1683,7 @@ class ObjectiveScoreAssessment:
                 "policy_vector_channel",
                 "policy_vector_legacy_scalar",
                 "completed_method_metric_objectives",
+                "selected_period_deficit_projection",
             } and (
                 not self.source_unit_bindings
                 or any(
@@ -1144,6 +1993,163 @@ def _make_score_assessment(
     )
 
 
+def _selected_period_deficit_score_assessment(
+    rule: dict[str, Any], deficit_amount: Decimal
+) -> ObjectiveScoreAssessment:
+    """Bind a nonnegative candidate amount to its selected registered-source ref."""
+    if not deficit_amount.is_finite() or deficit_amount < 0:
+        return _selected_period_deficit_unavailable_assessment(
+            rule,
+            ObjectiveScoreStatus.INVALID,
+            "selected_period_deficit_score_not_finite_nonnegative_usd",
+        )
+    try:
+        amount = float(deficit_amount)
+    except OverflowError:
+        amount = math.inf
+    if not math.isfinite(amount) or (deficit_amount != 0 and amount == 0.0):
+        return _selected_period_deficit_unavailable_assessment(
+            rule,
+            ObjectiveScoreStatus.UNAVAILABLE,
+            "selected_period_deficit_score_not_representable_as_finite_float",
+        )
+    field_name = "selected_period_deficit_amount"
+    return _make_score_assessment(
+        rule=rule,
+        required_input_groups=((field_name,),),
+        source_fields=(field_name, f"metric_units.{field_name}"),
+        source_values=((field_name, amount),),
+        source_unit_bindings=((field_name, "usd"),),
+        status=ObjectiveScoreStatus.AVAILABLE,
+        value=amount,
+    )
+
+
+def _selected_period_deficit_unavailable_assessment(
+    rule: dict[str, Any],
+    status: ObjectiveScoreStatus,
+    limitation: str,
+) -> ObjectiveScoreAssessment:
+    """Carry a nonnumeric selected-source outcome without a legacy fallback."""
+    return _make_score_assessment(
+        rule=rule,
+        required_input_groups=(("selected_period_deficit_amount",),),
+        source_fields=(),
+        source_values=(),
+        status=status,
+        value=None,
+        limitation=limitation,
+    )
+
+
+def _selected_period_deficit_error_status(exc: BaseException) -> ObjectiveScoreStatus:
+    """Separate missing retained artifacts from corrupt or mismatched source data."""
+    return (
+        ObjectiveScoreStatus.UNAVAILABLE
+        if isinstance(exc, OSError)
+        or str(exc) == "selected_period_deficit_projection_artifact_unavailable"
+        else ObjectiveScoreStatus.INVALID
+    )
+
+
+def _selected_period_deficit_rule_ref(rule: dict[str, Any]) -> ArtifactRef | None:
+    """Parse the exact selected projection ref embedded in a candidate score rule."""
+    if (
+        rule.get("kind") != "selected_period_deficit_projection"
+        or rule.get("expected_unit") != "usd"
+        or rule.get("rule_version") != _SELECTED_PERIOD_DEFICIT_PROJECTION_VERSION
+    ):
+        return None
+    try:
+        ref = ArtifactRef.model_validate(rule.get("projection_ref"))
+    except (TypeError, ValueError, ValidationError):
+        return None
+    if (
+        ref.kind != _SELECTED_PERIOD_DEFICIT_PROJECTION_KIND
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+    ):
+        return None
+    return ref
+
+
+def _selected_period_deficit_source_ref(source: Any) -> ArtifactRef | None:
+    """Read the selected projection identity supplied at a consumer boundary."""
+    raw_refs = [source]
+    if isinstance(source, Mapping):
+        raw_refs = [source.get("selected_period_deficit_projection_ref")]
+        raw_refs.extend(
+            nested.get("selected_period_deficit_projection_ref")
+            for key in _SOURCE_RESULT_CONTAINERS
+            if isinstance((nested := source.get(key)), Mapping)
+        )
+    refs: list[ArtifactRef] = []
+    for raw_ref in raw_refs:
+        if raw_ref is None:
+            continue
+        try:
+            ref = (
+                raw_ref if isinstance(raw_ref, ArtifactRef) else ArtifactRef.model_validate(raw_ref)
+            )
+        except (TypeError, ValueError, ValidationError):
+            return None
+        if (
+            ref.kind != _SELECTED_PERIOD_DEFICIT_PROJECTION_KIND
+            or ref.media_type != "application/json"
+            or ref.manifest_profile_sha256 is None
+        ):
+            return None
+        refs.append(ref)
+    if not refs or any(
+        artifact_ref_identity_key(ref) != artifact_ref_identity_key(refs[0]) for ref in refs[1:]
+    ):
+        return None
+    return refs[0]
+
+
+def _recompute_selected_period_deficit_score_assessment(
+    assessment: ObjectiveScoreAssessment,
+    source: Any,
+    *,
+    owner_context: object | None,
+) -> ObjectiveScoreAssessment | None:
+    """Replay a selected projection only through its exact source owner."""
+    if owner_context is None:
+        return None
+    try:
+        rule = json.loads(assessment.rule_spec or "null")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(rule, dict):
+        return None
+    if not isinstance(owner_context, VerifiableArtifactReader):
+        return _selected_period_deficit_unavailable_assessment(
+            rule,
+            ObjectiveScoreStatus.UNAVAILABLE,
+            "selected_period_deficit_source_owner_invalid",
+        )
+    expected_ref = _selected_period_deficit_rule_ref(rule)
+    actual_ref = _selected_period_deficit_source_ref(source)
+    if (
+        expected_ref is None
+        or actual_ref is None
+        or artifact_ref_identity_key(expected_ref) != artifact_ref_identity_key(actual_ref)
+    ):
+        return None
+    try:
+        projection = _read_candidate_period_deficit_projection(owner_context, expected_ref)
+    except (OSError, ValueError) as exc:
+        status = _selected_period_deficit_error_status(exc)
+        return _selected_period_deficit_unavailable_assessment(rule, status, str(exc))
+    if projection.direct_catalog_projection_ref is None:
+        return _selected_period_deficit_unavailable_assessment(
+            rule,
+            ObjectiveScoreStatus.NOT_ESTABLISHED,
+            "selected_period_deficit_independent_amount_not_selected",
+        )
+    return _selected_period_deficit_score_assessment(rule, projection.deficit_amount)
+
+
 def _validate_objective_score_state(
     objective_value: float | None, score_status: ObjectiveScoreStatus
 ) -> None:
@@ -1327,6 +2333,26 @@ class GDPGrowthObjective(BaseObjective):
 class BudgetDeficitObjective(BaseObjective):
     """Minimize budget deficit (absolute value)."""
 
+    def __init__(
+        self,
+        weight: float = 1.0,
+        threshold: float | None = None,
+        *,
+        expected_unit: str | None = None,
+        selected_period_deficit_projection_ref: ArtifactRef | None = None,
+    ) -> None:
+        super().__init__(weight, threshold, expected_unit=expected_unit)
+        if selected_period_deficit_projection_ref is not None and (
+            not isinstance(selected_period_deficit_projection_ref, ArtifactRef)
+            or selected_period_deficit_projection_ref.kind
+            != _SELECTED_PERIOD_DEFICIT_PROJECTION_KIND
+            or selected_period_deficit_projection_ref.media_type != "application/json"
+            or selected_period_deficit_projection_ref.manifest_profile_sha256 is None
+            or expected_unit != "usd"
+        ):
+            raise ValueError("selected_period_deficit_objective_binding_invalid")
+        self.selected_period_deficit_projection_ref = selected_period_deficit_projection_ref
+
     @property
     def name(self) -> str:
         return "budget_deficit"
@@ -1360,6 +2386,68 @@ class BudgetDeficitObjective(BaseObjective):
             is_satisfied=is_satisfied,
             threshold=self._threshold,
             score_status=status,
+            score_assessment=assessment,
+        )
+
+    def evaluate_selected_period_deficit(
+        self,
+        store: VerifiableArtifactReader,
+        projection_ref: ArtifactRef,
+    ) -> ObjectiveValue:
+        """Evaluate one explicitly selected and replayable period-deficit projection.
+
+        This bounded candidate path is separate from the legacy result-dictionary
+        aliases. The score carries the selected artifact identity in its rule and
+        must be replayed with that same reference and the configured source store.
+        """
+        rule = {
+            "kind": "selected_period_deficit_projection",
+            "projection_ref": projection_ref.model_dump(mode="json"),
+            "expected_unit": self.expected_unit,
+            "weight": float(self._weight),
+            "threshold": self._threshold,
+            "rule_version": _SELECTED_PERIOD_DEFICIT_PROJECTION_VERSION,
+        }
+        if self.expected_unit != "usd":
+            assessment = _selected_period_deficit_unavailable_assessment(
+                rule,
+                ObjectiveScoreStatus.INVALID,
+                "selected_period_deficit_expected_unit_must_be_usd",
+            )
+        else:
+            try:
+                projection = _read_candidate_period_deficit_projection(store, projection_ref)
+            except (OSError, ValueError) as exc:
+                status = _selected_period_deficit_error_status(exc)
+                assessment = _selected_period_deficit_unavailable_assessment(
+                    rule,
+                    status,
+                    str(exc),
+                )
+            else:
+                if projection.direct_catalog_projection_ref is None:
+                    assessment = _selected_period_deficit_unavailable_assessment(
+                        rule,
+                        ObjectiveScoreStatus.NOT_ESTABLISHED,
+                        "selected_period_deficit_independent_amount_not_selected",
+                    )
+                else:
+                    assessment = _selected_period_deficit_score_assessment(
+                        rule,
+                        projection.deficit_amount,
+                    )
+        raw = assessment.value if assessment.value is not None else math.nan
+        satisfied = assessment.status is ObjectiveScoreStatus.AVAILABLE
+        if self._threshold is not None and satisfied:
+            satisfied = raw <= self._threshold
+        return ObjectiveValue(
+            name=self.name,
+            raw_value=raw,
+            direction=self.direction,
+            weight=self._weight,
+            is_satisfied=satisfied,
+            threshold=self._threshold,
+            score_status=assessment.status,
             score_assessment=assessment,
         )
 
@@ -1595,6 +2683,55 @@ class CompositeObjective:
         return [obj.evaluate(results) for obj in self.objectives]
 
 
+def evaluate_objective_with_owner_context(
+    objective: SearchObjective,
+    results: dict[str, Any],
+    *,
+    owner_context: object | None,
+) -> ObjectiveValue:
+    """Evaluate built-in objectives with the configured selected-source owner."""
+    if owner_context is None or not isinstance(objective, (BaseObjective, CompositeObjective)):
+        return objective.evaluate(results)
+    assessment = _assess_configured_objective(
+        objective,
+        results,
+        owner_context=owner_context,
+    )
+    raw = assessment.value if assessment.value is not None else math.nan
+    threshold = getattr(objective, "_threshold", None)
+    direction = objective.direction
+    satisfied = assessment.status is ObjectiveScoreStatus.AVAILABLE
+    if threshold is not None and satisfied:
+        satisfied = (
+            raw <= threshold if direction is OptimizationDirection.MINIMIZE else raw >= threshold
+        )
+    return ObjectiveValue(
+        name=objective.name,
+        raw_value=raw,
+        direction=direction,
+        weight=float(getattr(objective, "_weight", 1.0)),
+        is_satisfied=satisfied,
+        threshold=threshold,
+        score_status=assessment.status,
+        score_assessment=assessment,
+    )
+
+
+def evaluate_objective_detailed_with_owner_context(
+    objective: SearchObjective,
+    results: dict[str, Any],
+    *,
+    owner_context: object | None,
+) -> list[ObjectiveValue]:
+    """Evaluate each selected composite child against the same configured owner."""
+    if isinstance(objective, CompositeObjective):
+        return [
+            evaluate_objective_with_owner_context(item, results, owner_context=owner_context)
+            for item in objective.objectives
+        ]
+    return [evaluate_objective_with_owner_context(objective, results, owner_context=owner_context)]
+
+
 def _objective_rule_spec(objective: SearchObjective) -> dict[str, Any] | None:
     """Describe built-in objective rules without relying on a consumer marker."""
     if type(objective) is _ConfiguredSearchMetricObjective:
@@ -1615,6 +2752,17 @@ def _objective_rule_spec(objective: SearchObjective) -> dict[str, Any] | None:
         if isinstance(objective, GDPGrowthObjective):
             kind = "gdp_growth"
         elif isinstance(objective, BudgetDeficitObjective):
+            if objective.selected_period_deficit_projection_ref is not None:
+                return {
+                    "kind": "selected_period_deficit_projection",
+                    "projection_ref": objective.selected_period_deficit_projection_ref.model_dump(
+                        mode="json"
+                    ),
+                    "expected_unit": objective.expected_unit,
+                    "weight": float(objective._weight),
+                    "threshold": objective._threshold,
+                    "rule_version": _SELECTED_PERIOD_DEFICIT_PROJECTION_VERSION,
+                }
             kind = "budget_deficit"
         elif isinstance(objective, InequalityObjective):
             kind = "inequality"
@@ -1662,6 +2810,8 @@ def _fiscal_score_aliases(spec: dict[str, Any]) -> tuple[str, ...]:
 
 def _rule_input_groups(spec: dict[str, Any]) -> tuple[tuple[str, ...], ...]:
     kind = spec.get("kind")
+    if kind == "selected_period_deficit_projection":
+        return (("selected_period_deficit_amount",),)
     if kind == "policy_vector_channel":
         field_name = _policy_vector_channel_field_name(spec)
         return ((field_name,),) if field_name is not None else ()
@@ -1687,6 +2837,8 @@ def _rule_input_groups(spec: dict[str, Any]) -> tuple[tuple[str, ...], ...]:
 
 def _rule_source_field_names(spec: dict[str, Any]) -> tuple[str, ...]:
     names = {name for group in _rule_input_groups(spec) for name in group}
+    if spec.get("kind") == "selected_period_deficit_projection":
+        names.add("selected_period_deficit_projection_ref")
     if spec.get("kind") in {"budget_deficit", "default_policy_scalar"}:
         # A stock without a flow explains why the deficit is not established.
         names.update(_BALANCE_ALIASES)
@@ -1727,6 +2879,10 @@ def _rule_metric_unit_requirements(spec: dict[str, Any]) -> dict[str, str | None
         if not isinstance(expected, str) or not expected.strip() or expected != expected.strip():
             return None
         return {field_name: expected}
+    if kind == "selected_period_deficit_projection":
+        if spec.get("expected_unit") != "usd":
+            return None
+        return {"selected_period_deficit_amount": "usd"}
     if kind == "default_policy_scalar":
         field_names = {"gdp_change", *_fiscal_score_aliases(spec)}
         raw_units = spec.get("expected_units")
@@ -1817,6 +2973,8 @@ def _selected_measurement_fields(spec: dict[str, Any], results: dict[str, Any]) 
     elif kind == "search_metric":
         metric_name = spec.get("metric_name")
         candidates = (metric_name,) if isinstance(metric_name, str) else ()
+    elif kind == "selected_period_deficit_projection":
+        candidates = ("selected_period_deficit_amount",)
     elif kind in {"budget_deficit", "default_policy_scalar"}:
         candidates = _fiscal_score_aliases(spec)
         if kind == "default_policy_scalar":
@@ -1900,6 +3058,30 @@ def _objective_source_results(source: Any, spec: dict[str, Any]) -> dict[str, An
     nullable_fiscal_aliases = set(_BALANCE_ALIASES + _DEFICIT_ALIASES)
     for name in names:
         observed: list[Any] = [container[name] for container in containers if name in container]
+        if name == "selected_period_deficit_projection_ref":
+            parsed_refs: list[ArtifactRef] = []
+            invalid_ref = False
+            for value in observed:
+                try:
+                    parsed_refs.append(
+                        value
+                        if isinstance(value, ArtifactRef)
+                        else ArtifactRef.model_validate(value)
+                    )
+                except (TypeError, ValueError, ValidationError):
+                    invalid_ref = True
+                    break
+            if invalid_ref or (
+                parsed_refs
+                and any(
+                    artifact_ref_identity_key(value) != artifact_ref_identity_key(parsed_refs[0])
+                    for value in parsed_refs[1:]
+                )
+            ):
+                resolved[name] = _INVALID
+            elif parsed_refs:
+                resolved[name] = parsed_refs[0]
+            continue
         if name in nullable_fiscal_aliases:
             # The fiscal objective contract treats an explicit null as an absent
             # alias, allowing a valid alternative measurement to supply the value.
@@ -2123,11 +3305,77 @@ def _source_fields_and_values(
 
 
 def _assessment_for_rule_spec(
-    spec: dict[str, Any], results: dict[str, Any]
+    spec: dict[str, Any], results: dict[str, Any], *, owner_context: object | None = None
 ) -> ObjectiveScoreAssessment:
     """Recompute one built-in objective from its declared source operands."""
     kind = spec.get("kind")
     fiscal_rule_version = spec.get("fiscal_rule_version")
+    if kind == "selected_period_deficit_projection":
+        expected_ref = _selected_period_deficit_rule_ref(spec)
+        actual_ref = _selected_period_deficit_source_ref(results)
+        if not isinstance(owner_context, VerifiableArtifactReader):
+            return _selected_period_deficit_unavailable_assessment(
+                spec,
+                ObjectiveScoreStatus.UNAVAILABLE,
+                "selected_period_deficit_source_owner_unavailable",
+            )
+        if (
+            expected_ref is None
+            or actual_ref is None
+            or artifact_ref_identity_key(expected_ref) != artifact_ref_identity_key(actual_ref)
+        ):
+            return _selected_period_deficit_unavailable_assessment(
+                spec,
+                ObjectiveScoreStatus.INVALID,
+                "selected_period_deficit_selected_reference_mismatch",
+            )
+        try:
+            projection = _read_candidate_period_deficit_projection(owner_context, expected_ref)
+        except (OSError, TypeError, ValueError) as exc:
+            return _selected_period_deficit_unavailable_assessment(
+                spec,
+                _selected_period_deficit_error_status(exc),
+                str(exc),
+            )
+        if projection.direct_catalog_projection_ref is None:
+            return _selected_period_deficit_unavailable_assessment(
+                spec,
+                ObjectiveScoreStatus.NOT_ESTABLISHED,
+                "selected_period_deficit_independent_amount_not_selected",
+            )
+        assessment = _selected_period_deficit_score_assessment(spec, projection.deficit_amount)
+        if assessment.status is not ObjectiveScoreStatus.AVAILABLE or assessment.value is None:
+            return assessment
+        selected_amount = assessment.value
+        raw_selected_amount = results.get("selected_period_deficit_amount", _MISSING)
+        if raw_selected_amount is not _MISSING and raw_selected_amount != selected_amount:
+            return _selected_period_deficit_unavailable_assessment(
+                spec,
+                ObjectiveScoreStatus.INVALID,
+                "selected_period_deficit_scalar_conflicts_with_artifact",
+            )
+        raw_units = results.get("metric_units")
+        if raw_units is not None and not isinstance(raw_units, dict):
+            return _selected_period_deficit_unavailable_assessment(
+                spec,
+                ObjectiveScoreStatus.INVALID,
+                "selected_period_deficit_source_unit_malformed",
+            )
+        if isinstance(raw_units, dict):
+            observed_unit = raw_units.get("selected_period_deficit_amount", _MISSING)
+            if observed_unit is not _MISSING and observed_unit != "usd":
+                return _selected_period_deficit_unavailable_assessment(
+                    spec,
+                    ObjectiveScoreStatus.INVALID,
+                    "selected_period_deficit_source_unit_incompatible",
+                )
+            normalized_units = dict(raw_units)
+        else:
+            normalized_units = {}
+        normalized_units["selected_period_deficit_amount"] = "usd"
+        results["metric_units"] = normalized_units
+        results["selected_period_deficit_amount"] = selected_amount
+        return assessment
     if kind in {"budget_deficit", "default_policy_scalar"} and (
         fiscal_rule_version is not None and fiscal_rule_version != _PERIOD_DEFICIT_RULE_VERSION
     ):
@@ -2239,7 +3487,10 @@ def _assessment_for_rule_spec(
         derived_values["fiscal_value"] = fiscal_value
     elif kind == "composite":
         child_specs = spec.get("children", [])
-        children = [_assessment_for_rule_spec(child, results) for child in child_specs]
+        children = [
+            _assessment_for_rule_spec(child, results, owner_context=owner_context)
+            for child in child_specs
+        ]
         if not children:
             status = ObjectiveScoreStatus.NOT_ESTABLISHED
         elif any(item.status is ObjectiveScoreStatus.INVALID for item in children):
@@ -2375,7 +3626,7 @@ def _assessment_for_rule_spec(
 
 
 def _evaluate_configured_objective_source(
-    spec: dict[str, Any], source: Any
+    spec: dict[str, Any], source: Any, *, owner_context: object | None = None
 ) -> ObjectiveScoreAssessment:
     """Evaluate one configured rule from the same normalized source at production and replay.
 
@@ -2389,18 +3640,18 @@ def _evaluate_configured_objective_source(
     if resolved_results is None:
         return _unestablished_score_assessment("objective_source_not_resolved")
     try:
-        return _assessment_for_rule_spec(spec, resolved_results)
+        return _assessment_for_rule_spec(spec, resolved_results, owner_context=owner_context)
     except (TypeError, ValueError, KeyError, OverflowError, json.JSONDecodeError):
         return _unestablished_score_assessment("objective_source_or_rule_invalid")
 
 
 def _assess_configured_objective(
-    objective: SearchObjective, results: dict[str, Any]
+    objective: SearchObjective, results: dict[str, Any], *, owner_context: object | None = None
 ) -> ObjectiveScoreAssessment:
     spec = _objective_rule_spec(objective)
     if spec is None:
         return _unestablished_score_assessment("objective_rule_not_declared")
-    return _evaluate_configured_objective_source(spec, results)
+    return _evaluate_configured_objective_source(spec, results, owner_context=owner_context)
 
 
 def _recompute_score_assessment(
@@ -2430,6 +3681,12 @@ def _recompute_score_assessment(
             )
         except (ImportError, TypeError, ValueError):
             return None
+    if spec.get("kind") == "selected_period_deficit_projection":
+        return _recompute_selected_period_deficit_score_assessment(
+            assessment,
+            source,
+            owner_context=owner_context,
+        )
     if spec.get("kind") == "policy_vector_channel":
         payload = source
         if hasattr(payload, "model_dump"):
@@ -2466,7 +3723,11 @@ def _recompute_score_assessment(
             return None
         return _policy_vector_channel_assessment(channel, group, simulation_results)
     try:
-        return _evaluate_configured_objective_source(spec, source)
+        return _evaluate_configured_objective_source(
+            spec,
+            source,
+            owner_context=owner_context,
+        )
     except (TypeError, ValueError, KeyError, OverflowError, json.JSONDecodeError):
         return None
 

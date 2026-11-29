@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from dataclasses import dataclass
 from json import dumps, loads
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 
 from polisyos.core.artifacts import (
     ArtifactWriteOptions,
@@ -21,42 +23,108 @@ from polisyos.core.artifacts.manifest import (
     input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.protocol import resolve_manifest_by_profile
-from polisyos.core.canon import CanonSpec
+from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.scientist.methods.autotune.models import (
     _BENCHMARK_EVALUATION_SCHEMA_NAME,
     BenchmarkEvaluation,
     BenchmarkSuite,
+    PromotionPolicy,
+    PydanticMutationCodec,
+    SearchMethodRunProfile,
     _benchmark_evaluation_artifact_kind,
     _benchmark_evaluation_input_refs,
 )
-from polisyos.scientist.methods.search.contracts import read_search_interruption
+from polisyos.scientist.methods.search.contracts import (
+    SearchInterruption,
+    SearchResult,
+    read_search_interruption,
+)
 from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreStatus,
     _validate_objective_score_state,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Mapping, Sequence
+    from typing import Any
 
     from polisyos.core.artifacts import CoreJSONArtifactStore
     from polisyos.core.run import RunContext
-    from polisyos.scientist.methods.search.contracts import SearchInterruption, SearchIteration
+    from polisyos.scientist.methods.autotune.models import SearchLoopSpec
+    from polisyos.scientist.methods.search.contracts import SearchIteration
+    from polisyos.scientist.methods.search.strategies.bayesian import BayesianOptimizer
+    from polisyos.scientist.methods.search.strategies.types import StrategyState
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
 _KIND = "scientist.autotune.search_run_checkpoint"
 _SCHEMA = SchemaInfo(name="polisyos.scientist.autotune.SearchRunCheckpoint", version="1.0")
+_RESTART_SCHEMA = SchemaInfo(name=_SCHEMA.name, version="1.1")
 _PRODUCER = ProducerInfo(
     component="polisyos.scientist.methods.autotune.run_checkpoint", version="1.0"
 )
 _OWNER = CoreArtifactOwnerProfile(
     kind=_KIND,
     media_type="application/json",
-    schema_variants=(_SCHEMA,),
-    payload_schema_version_by_manifest=(((_SCHEMA.name, _SCHEMA.version), "1.0"),),
+    schema_variants=(_SCHEMA, _RESTART_SCHEMA),
+    payload_schema_version_by_manifest=(
+        ((_SCHEMA.name, _SCHEMA.version), "1.0"),
+        ((_RESTART_SCHEMA.name, _RESTART_SCHEMA.version), "1.1"),
+    ),
 )
 _EVALUATION_WRITER = ProducerInfo(
     component="polisyos.scientist.methods.autotune.benchmark_evaluator", version="2.0"
 )
 _CHECKPOINT_REF_ATTR = "_polisyos_autotune_search_checkpoint_ref"
+_RESTART_CANON = CanonSpec(forbid_floats=False, exclude_none=False)
+_RESULT_CODEC = TypeAdapter(SearchResult)
+_JSON_OBJECT_CODEC = TypeAdapter(dict[str, JsonValue])
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SearchRestartInputs:
+    """Supply the actual configured Runner objects for restart-basis reconciliation."""
+
+    spec: SearchLoopSpec
+    max_iterations: int
+    context: Mapping[str, Any]
+    budget_owner: BudgetMiddleware | None = None
+
+
+class SearchRestartBudget(BaseModel):
+    """Keep the observed budget owner and its exact durable snapshot anchor."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    owner_identity: tuple[str, str, str]
+    resource_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    revision: int = Field(ge=0)
+    snapshot_sha256: str = Field(pattern=r"^(?:sha256:)?[0-9a-f]{64}$")
+
+
+class SearchRestartConfiguration(BaseModel):
+    """Record one supported native Sobol and MethodJob configuration."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
+
+    profile: Literal["native_bayesian_sobol_methodjob_v1"] = "native_bayesian_sobol_methodjob_v1"
+    method: SearchMethodRunProfile
+    method_abi_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    promotion_policy: PromotionPolicy
+    mutation_codec_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    max_iterations: int = Field(ge=1)
+    registry_bundle_ref: ArtifactRef
+    control_job_id: str | None
+    budget: SearchRestartBudget | None
+
+
+class SearchRestartBasis(BaseModel):
+    """Carry a validated historical prefix and the native portable RNG cursor."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    configuration: SearchRestartConfiguration
+    strategy_state: dict[str, JsonValue]
+    retained_result: dict[str, JsonValue]
 
 
 class SearchAttemptCounts(BaseModel):
@@ -110,7 +178,7 @@ class SearchRunCheckpoint(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     grade: Literal["candidate_only"] = "candidate_only"
     run_id: Annotated[str, Field(min_length=1)]
     search_id: Annotated[str, Field(min_length=1)]
@@ -127,9 +195,14 @@ class SearchRunCheckpoint(BaseModel):
     stage_b_evaluations: int = Field(ge=0)
     attempts: SearchCheckpointAttempts
     producer_budget_observation: dict[str, JsonValue] | None = None
+    restart_basis: SearchRestartBasis | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _validate_history(self) -> Self:
+        if (self.schema_version == "1.1") != (self.restart_basis is not None):
+            raise ValueError("search_checkpoint_restart_schema_mismatch")
         if self.iterations_completed != len(self.completed) or any(
             row.iteration != index for index, row in enumerate(self.completed)
         ):
@@ -209,7 +282,7 @@ def _checkpoint_from_interruption(
 
 
 def _inputs(checkpoint: SearchRunCheckpoint) -> list[InputRef]:
-    return [
+    inputs = [
         input_ref_from_artifact_ref(checkpoint.suite_ref, role="benchmark_suite"),
         *(
             input_ref_from_artifact_ref(
@@ -222,10 +295,62 @@ def _inputs(checkpoint: SearchRunCheckpoint) -> list[InputRef]:
             for index, ref in enumerate(checkpoint.sentinel_evaluation_refs)
         ),
     ]
+    if checkpoint.restart_basis is not None:
+        inputs.append(
+            input_ref_from_artifact_ref(
+                checkpoint.restart_basis.configuration.registry_bundle_ref, role="registry_bundle"
+            )
+        )
+    return inputs
 
 
 def _same_inputs(actual: Sequence[InputRef], expected: Sequence[InputRef]) -> bool:
     return len(actual) == len(expected) and all(edge in actual for edge in expected)
+
+
+def _selected_compute_receipt_input(
+    store: CoreJSONArtifactStore,
+    evaluation: BenchmarkEvaluation,
+    *,
+    run_id: str,
+    suite_ref: ArtifactRef,
+) -> InputRef | None:
+    """Read an optional paid source without using it as continuation authority."""
+    key = "method_job_compute_receipt_ref"
+    if key not in evaluation.metadata:
+        return None
+    from polisyos.core.artifacts import artifact_ref_identity_key
+
+    from .paid_methodjob import MethodJobComputeReceipt, _receipt_manifest_matches
+
+    ref = ArtifactRef.model_validate(evaluation.metadata[key])
+    if ref.manifest_profile_sha256 is None:
+        raise ValueError("search_checkpoint_selected_compute_receipt_required")
+    manifest = store.get_manifest(ref)
+    receipt = validate_core_model_json_artifact(MethodJobComputeReceipt, store, ref)
+    receipt_candidate = receipt.subject_refs.get("candidate")
+    receipt_suite = receipt.subject_refs.get("benchmark_suite")
+    if (
+        manifest.kind != ref.kind
+        or manifest.media_type != ref.media_type
+        or len(manifest.inputs) != len(receipt.subject_refs) + 3
+        or not _receipt_manifest_matches(manifest, receipt=receipt)
+        or receipt.method_job_key != evaluation.method_job_key
+        or receipt.run_binding.run_id != run_id
+        or receipt_candidate is None
+        or artifact_ref_identity_key(receipt_candidate)
+        != artifact_ref_identity_key(evaluation.candidate_ref)
+        or receipt_suite is None
+        or artifact_ref_identity_key(receipt_suite) != artifact_ref_identity_key(suite_ref)
+        or evaluation.method_result_ref is None
+        or artifact_ref_identity_key(receipt.method_result_ref)
+        != artifact_ref_identity_key(evaluation.method_result_ref)
+        or evaluation.method_evidence_ref is None
+        or artifact_ref_identity_key(receipt.method_evidence_ref)
+        != artifact_ref_identity_key(evaluation.method_evidence_ref)
+    ):
+        raise ValueError("search_checkpoint_compute_receipt_source_mismatch")
+    return input_ref_from_artifact_ref(ref, role="method_job_compute_receipt")
 
 
 def _validate_sources(store: CoreJSONArtifactStore, checkpoint: SearchRunCheckpoint) -> None:
@@ -242,6 +367,11 @@ def _validate_sources(store: CoreJSONArtifactStore, checkpoint: SearchRunCheckpo
         expected_inputs = _benchmark_evaluation_input_refs(
             evaluation, suite_ref=checkpoint.suite_ref
         )
+        compute_receipt_input = _selected_compute_receipt_input(
+            store, evaluation, run_id=checkpoint.run_id, suite_ref=checkpoint.suite_ref
+        )
+        if compute_receipt_input is not None:
+            expected_inputs.append(compute_receipt_input)
         if (
             ref.kind != _benchmark_evaluation_artifact_kind(checkpoint.loop_id)
             or manifest.producer != _EVALUATION_WRITER
@@ -263,6 +393,238 @@ def _validate_sources(store: CoreJSONArtifactStore, checkpoint: SearchRunCheckpo
                 resolve_manifest_by_profile(store, edge.artifact_id, edge.manifest_profile_sha256)
 
 
+def _restart_budget(owner: BudgetMiddleware | None) -> SearchRestartBudget | None:
+    if owner is None:
+        return None
+    from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+
+    if type(owner) is not BudgetMiddleware:
+        raise ValueError("search_restart_budget_owner_unsupported")
+    owner_identity, resource, (revision, snapshot_sha256) = owner.continuation_binding()
+    return SearchRestartBudget(
+        owner_identity=owner_identity,
+        resource_fingerprint=fingerprint(resource),
+        revision=revision,
+        snapshot_sha256=snapshot_sha256,
+    )
+
+
+def _restart_configuration(
+    run_context: RunContext,
+    inputs: SearchRestartInputs,
+) -> tuple[SearchRestartConfiguration, BayesianOptimizer]:
+    from polisyos.scientist.methods.autotune.bayesian_generator import BayesianCandidateGenerator
+    from polisyos.scientist.methods.autotune.runtime import (
+        MethodJobBenchmarkEvaluator,
+        _build_search_method_run_profile,
+    )
+    from polisyos.scientist.methods.search.strategies.bayesian import BayesianOptimizer
+
+    spec = inputs.spec
+    generator, codec, evaluator = (
+        spec.candidate_generator,
+        spec.mutation_codec,
+        spec.benchmark_evaluator,
+    )
+    if (
+        type(generator) is not BayesianCandidateGenerator
+        or type(codec) is not PydanticMutationCodec
+        or type(evaluator) is not MethodJobBenchmarkEvaluator
+        or getattr(evaluator, "_paid_methodjob_executor", None) is not None
+        or type(generator._optimizer) is not BayesianOptimizer
+        or generator._source_store is not run_context.store
+        or generator._issued_source_profiles
+        or generator._warm_evals
+        or generator._warm_start_accepted_count
+    ):
+        raise ValueError("search_restart_producer_profile_unsupported")
+    profile = generator._search_method_run_profile
+    signature = evaluator._resolve_method_signature()
+    policy = spec.promotion_policy
+    manifest = run_context.run_manifest
+    if (
+        type(profile) is not SearchMethodRunProfile
+        or signature is None
+        or policy.unit is None
+        or manifest.registry_bundle.manifest_profile_sha256 is None
+        or profile.suite_ref.manifest_profile_sha256 is None
+        or profile.context_fingerprint != generator._search_run_context_fingerprint
+        or profile.context_fingerprint != generator._profile_fingerprint(inputs.context)
+        or profile.loop_id != spec.loop_id
+        or profile.loop_id != policy.loop_id
+        or profile.method_fqn != signature.fqn
+        or profile.method_version != signature.version
+        or profile.primary_metric != policy.primary_metric
+        or profile.unit != policy.unit
+        or profile.direction != policy.direction.value
+        or profile.split != policy.compare_split.value
+        or profile.data_snapshot_ref is not None
+        or profile.search_parameter_bindings
+    ):
+        raise ValueError("search_restart_method_profile_mismatch")
+    if profile != _build_search_method_run_profile(
+        store=run_context.store,
+        generator=generator,
+        spec=spec,
+        suite_ref=profile.suite_ref,
+        context=inputs.context,
+    ):
+        raise ValueError("search_restart_method_profile_changed")
+    mutation_type = codec._model_cls
+    codec_id = {
+        "type": f"{mutation_type.__module__}.{mutation_type.__qualname__}",
+        "schema": mutation_type.model_json_schema(),
+    }
+    return (
+        SearchRestartConfiguration(
+            method=profile,
+            method_abi_sha256=signature.abi_digest(),
+            promotion_policy=policy,
+            mutation_codec_sha256=fingerprint(codec_id, canon_spec=_RESTART_CANON),
+            max_iterations=inputs.max_iterations,
+            registry_bundle_ref=manifest.registry_bundle,
+            control_job_id=manifest.control_job_id,
+            budget=_restart_budget(inputs.budget_owner),
+        ),
+        generator._optimizer,
+    )
+
+
+def _validate_restart_prefix(
+    store: CoreJSONArtifactStore,
+    checkpoint: SearchRunCheckpoint,
+    basis: SearchRestartBasis,
+    retained: SearchResult,
+    strategy_state: StrategyState,
+    optimizer: BayesianOptimizer,
+) -> None:
+    from polisyos.scientist.methods.autotune.source_profile_verification import (
+        _method_request_matches_search_run_profile,
+        _verify_search_source_profile_receipt,
+    )
+
+    count = checkpoint.iterations_completed
+    attempts = checkpoint.attempts
+    method = basis.configuration.method
+    if (
+        checkpoint.phase != "generation"
+        or not 0 < count < basis.configuration.max_iterations
+        or checkpoint.stage_a_evaluations
+        or checkpoint.stage_b_evaluations != count
+        or checkpoint.sentinel_evaluation_refs
+        or checkpoint.producer_budget_observation is not None
+        or retained.telemetry.get("sentinel_evaluations") != 0
+        or retained.telemetry.get("training_evaluations") != 0
+        or retained.telemetry.get("generation_transition") is not None
+        or attempts.evaluation.started != count
+        or attempts.evaluation.completed != count
+        or attempts.generation.completed != count
+        or attempts.generation.started != count + 1
+        or method.loop_id != checkpoint.loop_id
+        or method.suite_ref != checkpoint.suite_ref
+    ):
+        raise ValueError("search_restart_interruption_boundary_unresolved")
+    projected = _checkpoint_from_interruption(
+        SearchInterruption(phase=checkpoint.phase, result=retained),
+        run_id=checkpoint.run_id,
+        loop_id=checkpoint.loop_id,
+        suite_ref=checkpoint.suite_ref,
+        sentinel_evaluation_refs=(),
+    )
+    if projected != checkpoint.model_copy(update={"schema_version": "1.0", "restart_basis": None}):
+        raise ValueError("search_restart_retained_history_mismatch")
+
+    current_state = optimizer.get_state()
+    sobol = strategy_state.rng_state.get("sobol")
+    cache = sobol.get("cache") if isinstance(sobol, dict) else None
+    if (
+        strategy_state.strategy_name != "BayesianOptimizer"
+        or strategy_state.model_state is not None
+        or any(
+            key in strategy_state.metadata for key in ("train_X", "train_y_bo", "gp_continuation")
+        )
+        or strategy_state.metadata.get("config") != current_state.metadata.get("config")
+        or strategy_state.metadata.get("selected_objective_binding")
+        != current_state.metadata.get("selected_objective_binding")
+        or not isinstance(sobol, dict)
+        or sobol.get("space") != method.search_space_fingerprint
+        or sobol.get("cursor") != count
+        or not isinstance(cache, list)
+        or len(cache) != count
+    ):
+        raise ValueError("search_restart_strategy_prefix_unresolved")
+
+    for row, history_row, vector in zip(checkpoint.completed, retained.history, cache, strict=True):
+        if not isinstance(vector, list) or row.score_status is not ObjectiveScoreStatus.AVAILABLE:
+            raise ValueError("search_restart_retained_source_unavailable")
+        expected_params = optimizer._space.denormalize(tuple(vector))
+        retained_params = {name: history_row.candidate.get(name) for name in expected_params}
+        strategy_metadata = history_row.candidate.get("_strategy_metadata")
+        proposal_id = (
+            strategy_metadata.get("candidate_id") if isinstance(strategy_metadata, dict) else None
+        )
+        if not isinstance(proposal_id, str) or fingerprint(
+            retained_params, canon_spec=_RESTART_CANON
+        ) != fingerprint(expected_params, canon_spec=_RESTART_CANON):
+            raise ValueError("search_restart_retained_candidate_mismatch")
+        evaluation = validate_core_model_json_artifact(
+            BenchmarkEvaluation, store, row.evaluation_ref
+        )
+        verified = _verify_search_source_profile_receipt(
+            store=store,
+            evaluation_ref=row.evaluation_ref,
+            expected_params=expected_params,
+            expected_proposal_id=proposal_id,
+            expected_scalar=row.objective_value,
+            _skip_fit_recomputation=True,
+        )
+        if verified is None:
+            raise ValueError("search_restart_retained_source_unavailable")
+        profile, receipt, candidate_ref = verified
+        stage_result = history_row.stage_b_result
+        simulation = (
+            stage_result.get("simulation_results") if isinstance(stage_result, dict) else None
+        )
+        if (
+            not isinstance(simulation, dict)
+            or simulation.get("candidate_ref") != str(candidate_ref.artifact_id)
+            or simulation.get("evaluation_ref") != str(row.evaluation_ref.artifact_id)
+            or evaluation.sentinel_role is not None
+            or evaluation.metadata.get("method_job_compute_receipt_ref") is not None
+            or profile.proposal_source != "sobol_init"
+            or profile.search_space_fingerprint != method.search_space_fingerprint
+            or profile.context_fingerprint != method.context_fingerprint
+            or not _method_request_matches_search_run_profile(
+                reader=store, evaluation=evaluation, receipt=receipt, run_profile=method
+            )
+        ):
+            raise ValueError("search_restart_retained_source_mismatch")
+
+
+def _build_restart_basis(
+    run_context: RunContext,
+    inputs: SearchRestartInputs,
+    checkpoint: SearchRunCheckpoint,
+    retained: SearchResult,
+) -> SearchRestartBasis:
+    configuration, optimizer = _restart_configuration(run_context, inputs)
+    strategy_state = optimizer.get_state()
+    retained_result = _JSON_OBJECT_CODEC.validate_json(
+        _RESULT_CODEC.dump_json(retained, warnings="error"), strict=True
+    )
+    if _RESULT_CODEC.validate_json(dumps(retained_result), strict=True) != retained:
+        raise ValueError("search_restart_result_not_portable")
+    basis = SearchRestartBasis(
+        configuration=configuration,
+        strategy_state=_JSON_OBJECT_CODEC.validate_json(strategy_state.to_artifact(), strict=True),
+        retained_result=retained_result,
+    )
+    _validate_restart_prefix(
+        run_context.store, checkpoint, basis, retained, strategy_state, optimizer
+    )
+    return basis
+
+
 def retain_search_run_interruption(
     store: CoreJSONArtifactStore,
     error: BaseException,
@@ -272,6 +634,7 @@ def retain_search_run_interruption(
     suite_ref: ArtifactRef,
     sentinel_evaluation_refs: Sequence[ArtifactRef] = (),
     run_context: RunContext | None = None,
+    restart_inputs: SearchRestartInputs | None = None,
 ) -> ArtifactRef | None:
     """Publish the native partial carried by the original runner exception.
 
@@ -283,6 +646,7 @@ def retain_search_run_interruption(
         suite_ref: Exact suite reference supplied to the runner.
         sentinel_evaluation_refs: Completed control evaluations retained by the runner.
         run_context: Current Core run owner when the caller has a durable session.
+        restart_inputs: Explicit live configuration for the supported restart profile.
 
     Returns:
         Selected checkpoint reference if publication completes. The same
@@ -292,10 +656,16 @@ def retain_search_run_interruption(
         interruption = read_search_interruption(error)
         if interruption is None:
             return None
-        if run_context is not None and (
-            run_context.store is not store or run_context.run_manifest.run_id != run_id
-        ):
-            raise ValueError("search_checkpoint_core_run_owner_mismatch")
+        if run_context is not None:
+            from polisyos.core.run import RunContext
+
+            if (
+                type(run_context) is not RunContext
+                or run_context.store is not store
+                or run_context.run_manifest.run_id != run_id
+            ):
+                raise ValueError("search_checkpoint_core_run_owner_mismatch")
+            run_context._read_active_runtime_owner_trace()
         checkpoint = _checkpoint_from_interruption(
             interruption,
             run_id=run_id,
@@ -304,16 +674,34 @@ def retain_search_run_interruption(
             sentinel_evaluation_refs=sentinel_evaluation_refs,
         )
         _validate_sources(store, checkpoint)
+        if restart_inputs is not None and run_context is not None:
+            try:
+                restart_basis = _build_restart_basis(
+                    run_context, restart_inputs, checkpoint, interruption.result
+                )
+            except Exception as restart_error:
+                BaseException.add_note(
+                    error,
+                    f"AutoTune restart basis unavailable: {type(restart_error).__name__}",
+                )
+            else:
+                checkpoint = checkpoint.model_copy(
+                    update={"schema_version": "1.1", "restart_basis": restart_basis}
+                )
         ref = store.put_json(
             checkpoint,
             ArtifactWriteOptions(
                 kind=_KIND,
                 media_type="application/json",
-                schema=_SCHEMA,
+                schema=_RESTART_SCHEMA if checkpoint.restart_basis is not None else _SCHEMA,
                 producer=_PRODUCER,
                 inputs=_inputs(checkpoint),
             ),
-            canon_spec=CanonSpec(forbid_floats=False),
+            canon_spec=(
+                _RESTART_CANON
+                if checkpoint.restart_basis is not None
+                else CanonSpec(forbid_floats=False)
+            ),
             return_selected_profile=True,
         )
         if ref.manifest_profile_sha256 is None:
@@ -351,3 +739,105 @@ def read_search_run_checkpoint(
         raise ValueError("search_checkpoint_lineage_mismatch")
     _validate_sources(store, checkpoint)
     return checkpoint
+
+
+@contextmanager
+def _search_session_scope(
+    run_context: RunContext | None,
+    store: CoreJSONArtifactStore,
+) -> Iterator[None]:
+    """Hold the Core owner's execution lease before preparing mutable search state."""
+    if run_context is None:
+        yield
+        return
+
+    from polisyos.core.run import RunContext
+
+    if type(run_context) is not RunContext or run_context.store is not store:
+        raise ValueError("search_checkpoint_core_run_owner_mismatch")
+    with run_context._workflow_execution_guard():
+        yield
+
+
+def _record_new_search_session(
+    run_context: RunContext,
+    suite_ref: ArtifactRef,
+) -> None:
+    """Record the selected suite under the already held execution lease."""
+    records = run_context._read_active_runtime_owner_trace()
+    inputs, outputs = run_context._owner_refs_from_records(records)
+    if any(_is_search_suite_ref(item) for item in inputs) or any(
+        item.kind == _KIND for item in outputs
+    ):
+        raise ValueError("search_session_already_started")
+    if suite_ref.manifest_profile_sha256 is None or not _is_search_suite_ref(suite_ref):
+        raise ValueError("search_checkpoint_selected_suite_required")
+    suite = validate_core_model_json_artifact(BenchmarkSuite, run_context.store, suite_ref)
+    if suite_ref.kind != f"scientist.autotune.{suite.kind}.suite":
+        raise ValueError("search_checkpoint_suite_kind_mismatch")
+    run_context.add_input(suite_ref)
+    recorded = run_context._read_active_runtime_owner_trace()
+    recorded_inputs, _ = run_context._owner_refs_from_records(recorded)
+    if recorded_inputs.count(suite_ref) != 1:
+        raise ValueError("search_session_source_not_established")
+
+
+def _is_search_suite_ref(ref: ArtifactRef) -> bool:
+    return ref.kind.startswith("scientist.autotune.") and ref.kind.endswith(".suite")
+
+
+def _admit_search_run_continuation(
+    run_context: RunContext,
+    ref: ArtifactRef,
+    *,
+    inputs: SearchRestartInputs,
+) -> SearchResult:
+    """Claim an exact interrupted prefix under the already held execution lease.
+
+    The original checkpoint becomes a durable Core input before the private
+    driver can enter the next operation.
+    """
+    from polisyos.scientist.methods.search.strategies.types import StrategyState
+
+    records = run_context._read_active_runtime_owner_trace()
+    consumed, outputs = run_context._owner_refs_from_records(records)
+    if any(item.kind == _KIND and item.artifact_id == ref.artifact_id for item in consumed):
+        raise ValueError("search_restart_checkpoint_already_consumed")
+    current = next((item for item in reversed(outputs) if item.kind == _KIND), None)
+    if ref != current:
+        raise ValueError("search_restart_checkpoint_not_current")
+    checkpoint = read_search_run_checkpoint(run_context.store, ref)
+    basis = checkpoint.restart_basis
+    if basis is None or checkpoint.run_id != run_context.run_manifest.run_id:
+        raise ValueError("search_restart_basis_not_established")
+    if tuple(item for item in consumed if _is_search_suite_ref(item)) != (checkpoint.suite_ref,):
+        raise ValueError("search_restart_session_source_mismatch")
+    configuration, optimizer = _restart_configuration(run_context, inputs)
+    if configuration != basis.configuration:
+        raise ValueError("search_restart_configuration_mismatch")
+    retained = _RESULT_CODEC.validate_json(dumps(basis.retained_result), strict=True)
+    state = StrategyState.from_artifact(dumps(basis.strategy_state).encode("utf-8"))
+    _validate_restart_prefix(run_context.store, checkpoint, basis, retained, state, optimizer)
+    fresh_strategy = optimizer.get_state()
+    fresh_sobol = fresh_strategy.rng_state.get("sobol")
+    if not isinstance(fresh_sobol, dict) or fresh_sobol.get("cursor") != 0:
+        raise ValueError("search_restart_strategy_already_used")
+    optimizer.set_state(state)
+    try:
+        if _restart_budget(inputs.budget_owner) != configuration.budget:
+            raise ValueError("search_restart_budget_anchor_changed")
+        run_context.add_input(ref)
+        recorded = run_context._read_active_runtime_owner_trace()
+        recorded_inputs, _ = run_context._owner_refs_from_records(recorded)
+        if recorded_inputs.count(ref) != 1:
+            raise ValueError("search_restart_claim_not_established")
+    except BaseException as admission_error:
+        try:
+            optimizer.set_state(fresh_strategy)
+        except BaseException as restore_error:
+            BaseException.add_note(
+                admission_error,
+                f"Search strategy could not be reset: {type(restore_error).__name__}",
+            )
+        raise
+    return retained

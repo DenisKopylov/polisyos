@@ -1,12 +1,25 @@
-"""Scoped CPI candidate-only scenario inputs for the served LANE-01 X03 test."""
+"""Annual WDI candidate inputs for the existing served X03 scenario."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.core.artifacts import ArtifactStore
 from polisyos.runtime.quality.design_problem import DesignProblem
+
+if TYPE_CHECKING:
+    from polisyos.runtime.quality.candidate_simulation import (
+        CandidateSimulationScenarioProfile,
+        CandidateSimulationSyntheticModelDeclarationV1,
+    )
+    from tests._helpers.controlled_candidate_profile import SyntheticCandidateProviderProfile
+    from tests._helpers.lane01_wdi_profiles import CandidateWDIProfile
 
 CPI_OUTCOME_SLOT = "global.consumer_price_index"
 CPI_STATE_PATH = "market.avg_price"
@@ -22,8 +35,157 @@ CPI_SCENARIO_SCOPE_SOURCE = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class AnnualWDICandidateCase:
+    """Declare the manually supplied physical and semantic mappings for one case."""
+
+    source: CandidateWDIProfile
+    key: str
+    domain: str
+    subject: str
+    objective_id: str
+    unit_description: str
+    state_path: str
+    target_baseline: float
+    profile_id: str
+    scope_source: str
+
+    @property
+    def metric_id(self) -> str:
+        """Return the metric label of the declared model output slot."""
+        return self.source.target_slot.rsplit(".", 1)[-1]
+
+    @property
+    def action_id(self) -> str:
+        """Return the unique action ID used by the draft and formalizer."""
+        return f"lane01_x03_{self.key}_tax_relief_rate"
+
+    @property
+    def scope_profile_id(self) -> str:
+        """Return the scope identity for the selected annual country row."""
+        return f"scope:lane01-{self.key}-{self.source.country_code.lower()}-{self.source.year}:v1"
+
+
+def x03_cpi_case() -> AnnualWDICandidateCase:
+    """Return the unchanged CPI source, model slot and intervention baseline."""
+    from tests._helpers.lane01_wdi_profiles import CPI_PROFILE
+
+    return AnnualWDICandidateCase(
+        source=CPI_PROFILE,
+        key="cpi",
+        domain="economic",
+        subject="consumer price index level",
+        objective_id="consumer_price_index_level",
+        unit_description="index level on the World Bank 2010=100 base",
+        state_path=CPI_STATE_PATH,
+        target_baseline=1.0,
+        profile_id=CPI_SCENARIO_PROFILE_ID,
+        scope_source=CPI_SCENARIO_SCOPE_SOURCE,
+    )
+
+
+def load_x03_labor_holdout(
+    selection_path: Path,
+) -> tuple[AnnualWDICandidateCase, bytes, Decimal]:
+    """Bind an independently chosen official row without deriving its model contrast.
+
+    The manifest selects only the country, year and captured response. Source
+    semantics and the numerical model envelope are fixed before case selection.
+    The SHA-256 verifies the selected bytes and does not attest their authority.
+    """
+    from tests._helpers.lane01_wdi_profiles import UNEMPLOYMENT_PROFILE
+
+    selection = json.loads(selection_path.read_bytes())
+    if not isinstance(selection, dict) or selection.keys() != {
+        "country_code",
+        "country_id",
+        "year",
+        "response_path",
+        "response_sha256",
+    }:
+        raise ValueError("x03_holdout_selection_shape_invalid")
+    country = selection["country_code"]
+    country_id = selection["country_id"]
+    year = selection["year"]
+    path = selection["response_path"]
+    expected_digest = selection["response_sha256"]
+    if (
+        not isinstance(country, str)
+        or not re.fullmatch("[A-Z]{3}", country)
+        or not isinstance(country_id, str)
+        or not re.fullmatch("[A-Z]{2}", country_id)
+        or type(year) is not int
+        or not 1900 <= year <= 9999
+        or not isinstance(path, str)
+        or not path
+        or not isinstance(expected_digest, str)
+        or not re.fullmatch("[a-f0-9]{64}", expected_digest)
+    ):
+        raise ValueError("x03_holdout_selection_coordinates_invalid")
+    with (selection_path.parent / path).open("rb") as stream:
+        body = stream.read(65_537)
+    if len(body) > 65_536 or hashlib.sha256(body).hexdigest() != expected_digest:
+        raise ValueError("x03_holdout_response_bytes_mismatch")
+    rows = json.loads(body, parse_float=Decimal, parse_int=Decimal)
+    if (
+        not isinstance(rows, list)
+        or len(rows) != 2
+        or not isinstance(rows[1], list)
+        or len(rows[1]) != 1
+        or not isinstance(rows[1][0], dict)
+    ):
+        raise ValueError("x03_holdout_response_denominator_invalid")
+    row = rows[1][0]
+    profile = UNEMPLOYMENT_PROFILE
+    indicator = row.get("indicator")
+    geography = row.get("country")
+    if (
+        not isinstance(indicator, dict)
+        or indicator.get("id") != profile.indicator_id
+        or not isinstance(geography, dict)
+        or geography.get("id") != country_id
+        or row.get("countryiso3code") != country
+        or row.get("date") != str(year)
+    ):
+        raise ValueError("x03_holdout_response_scope_mismatch")
+    if row.get("unit") not in ("", profile.raw_unit):
+        raise ValueError("x03_holdout_response_unit_mismatch")
+    raw = row.get("value")
+    if not isinstance(raw, Decimal) or not raw.is_finite() or not 1 <= raw <= 50:
+        raise ValueError("x03_holdout_response_outside_candidate_envelope")
+    profile = replace(
+        profile, country_code=country, country_id=country_id, year=year, fixture_value=float(raw)
+    )
+    return (
+        AnnualWDICandidateCase(
+            source=profile,
+            key="labor",
+            domain="social",
+            subject="modeled annual unemployment share of the total labor force",
+            objective_id="unemployment_rate",
+            unit_description="percent of the total labor force converted to a ratio",
+            state_path="market.unemployment_rate",
+            target_baseline=0.01,
+            profile_id="e02.lane01.x03.labor.sl-uem-totl-zs.percent-to-ratio.candidate-only",
+            scope_source=(
+                f"For {country} in calendar year {year}, use World Bank {profile.indicator_id} "
+                "modeled unemployment as a share of the total labor force. Compare the "
+                "registered tax-rate set-to from a declared 0.01 ratio baseline to 0.0 "
+                "in a synthetic scenario with no empirical causal or publication authority."
+            ),
+        ),
+        body,
+        raw,
+    )
+
+
 def build_x03_cpi_design_problem() -> DesignProblem:
-    """Adapt the existing served WDI candidate problem to the CPI level construct."""
+    """Preserve the existing CPI entry point."""
+    return build_x03_annual_design_problem(x03_cpi_case())
+
+
+def build_x03_annual_design_problem(case: AnnualWDICandidateCase) -> DesignProblem:
+    """Bind the declared case to the existing served DesignProblem input."""
     from tests._helpers import acquisition_chain, controlled_candidate_profile
 
     recording = acquisition_chain.load_served_wdi_generation_recording()
@@ -34,45 +196,43 @@ def build_x03_cpi_design_problem() -> DesignProblem:
     )
     payload = base.model_dump(mode="json")
     candidate_only_source = acquisition_chain.SERVED_WDI_CANDIDATE_ONLY_SOURCE
-    raw_request = f"{CPI_SCENARIO_SCOPE_SOURCE} {candidate_only_source}"
+    raw_request = f"{case.scope_source} {candidate_only_source}"
+    country = case.source.country_code
+    year = str(case.source.year)
+    start_date, end_date = f"{year}-01-01", f"{year}-12-31"
     payload["schema_version"] = "policyos.runtime.design_problem.v3"
-    payload["domain"] = "economic"
-    payload["problem_statement"] = CPI_SCENARIO_SCOPE_SOURCE
+    payload["domain"] = case.domain
+    payload["problem_statement"] = case.scope_source
     payload["nl_provenance"].update(
         {"raw_request": raw_request, "source_surface": "runtime.control.nl_request"}
     )
     payload["jurisdiction_time"].update(
         {
-            "region": "UKR",
-            "valid_time": "2024",
-            "as_of": "2024-12-31",
-            "policy_time": "2024",
-            "data_time": "2024",
-            "time_semantics": {
-                "frequency": "Y",
-                "start_date": "2024-01-01",
-                "step_count": 1,
-            },
+            "region": country,
+            "valid_time": year,
+            "as_of": end_date,
+            "policy_time": year,
+            "data_time": year,
+            "time_semantics": {"frequency": "Y", "start_date": start_date, "step_count": 1},
         }
     )
     payload["objectives"] = [
         {
-            "objective_id": "consumer_price_index_level",
+            "objective_id": case.objective_id,
             "description": (
-                "Assess the annual consumer price index level for Ukraine in 2024, "
-                "with 2010=100 units, under the candidate scenario."
+                f"Assess {case.subject} for {country} in {year} in the declared candidate scenario."
             ),
-            "metric_id": "consumer_price_index",
+            "metric_id": case.metric_id,
             "direction": "minimize",
         }
     ]
     payload["outcome_of_interest"].update(
         {
-            "target_variable": CPI_OUTCOME_SLOT,
-            "metric_id": "consumer_price_index",
+            "target_variable": case.source.target_slot,
+            "metric_id": case.metric_id,
             "estimand": (
-                "Candidate-only 2024 annual FP.CPI.TOTL index level; 2010=100; "
-                "synthetic NCM response is not an empirical effect."
+                f"Candidate-only annual {case.source.indicator_id} ({case.unit_description}); "
+                "the synthetic NCM response is not an empirical effect."
             ),
             "direction": "minimize",
         }
@@ -81,44 +241,41 @@ def build_x03_cpi_design_problem() -> DesignProblem:
         "allowed_operator_kinds": ["tax_relief_rate"],
         "candidate_levers": [
             {
-                "lever_id": "lane01_x03_cpi_tax_relief_rate",
+                "lever_id": case.action_id,
                 "operator_kind": "tax_relief_rate",
                 "instrument": "Registered candidate tax relief rate",
                 "target_slot": "global.tax_rate",
-            }
+            },
         ],
     }
     payload["evidence_acquisition_needs"] = {
         "needs": [
             {
-                "need_id": "ukr_cpi_index_level_2024",
-                "question": (
-                    "Which source supplies Ukraine's 2024 FP.CPI.TOTL index level "
-                    "with 2010=100, distinct from annual CPI percentage growth?"
-                ),
-                "required_for": "Candidate-only CPI input availability.",
+                "need_id": f"{country.lower()}_{case.objective_id}_{year}",
+                "question": f"Which source supplies {case.subject} for {country} in {year}?",
+                "required_for": "Candidate-only input availability.",
             }
         ]
     }
     payload["runtime_hints"]["n7_scope_profile"] = {
-        "profile_id": "scope:lane01-cpi-ukr-2024:v1",
-        "jurisdiction": "UKR",
-        "population": "national_economy",
+        "profile_id": case.scope_profile_id,
+        "jurisdiction": country,
+        "population": case.source.population,
         "entity_scope": "country",
-        "time_window": {"start": "2024-01-01", "end": "2024-12-31"},
+        "time_window": {"start": start_date, "end": end_date},
         "time_role": "observation_time",
         "granularity": "annual",
-        "required_constructs": ["economic.consumer_price_index"],
+        "required_constructs": [case.source.construct],
     }
     for constraint in payload["constraints"]:
         if constraint.get("constraint_id") == "fiscal_request_scope":
             constraint.update(
                 {
                     "description": (
-                        "Keep the candidate within Ukraine's 2024 CPI level scope, "
-                        "with the World Bank 2010=100 base."
+                        f"Keep the candidate within the declared annual {country} {case.subject} "
+                        f"scope for {year} ({case.unit_description})."
                     ),
-                    "source_text": CPI_SCENARIO_SCOPE_SOURCE,
+                    "source_text": case.scope_source,
                 }
             )
         elif constraint.get("constraint_id") == "no_authority_without_a":
@@ -127,7 +284,15 @@ def build_x03_cpi_design_problem() -> DesignProblem:
 
 
 def build_x03_cpi_candidate_profile(
+    **kwargs: Any,
+) -> tuple[CandidateSimulationScenarioProfile, CandidateSimulationSyntheticModelDeclarationV1]:
+    """Preserve the existing CPI candidate-profile entry point."""
+    return build_x03_annual_candidate_profile(case=x03_cpi_case(), **kwargs)
+
+
+def build_x03_annual_candidate_profile(
     *,
+    case: AnnualWDICandidateCase,
     tmp_path: Path,
     store: ArtifactStore,
     problem: DesignProblem,
@@ -136,14 +301,11 @@ def build_x03_cpi_candidate_profile(
     invocation_quota_policy: Any | None = None,
     tenant_id: str | None = None,
     cell_id: str | None = None,
-) -> tuple[Any, Any]:
-    """Build the X03-only WMR/N5 profile with a custom CPI slot binding.
+) -> tuple[CandidateSimulationScenarioProfile, CandidateSimulationSyntheticModelDeclarationV1]:
+    """Bind the declared annual observation slot to the actual candidate WMR/N5 model.
 
-    The initial CPI value is deliberately zero and means "not acquired". The
-    real served source action must replace it with the captured 2024 level.
-    The only CPI slot mapping is inside this candidate WMR: CPI level →
-    ``market.avg_price`` with a declared ``index`` unit. The intervention
-    reuses the GDP fixture's direct tax-rate set-to on a ratio-valued slot.
+    The initial zero means the observation has not been acquired. One registered
+    ratio-valued intervention uses the declared baseline and sets the tax rate to zero.
     """
     import numpy as np
 
@@ -169,12 +331,15 @@ def build_x03_cpi_candidate_profile(
     tenant_id = tenant_id or acquisition_served_history.TENANT
     cell_id = cell_id or acquisition_served_history.CELL
 
+    source = case.source
+    year = str(source.year)
+    start_date = f"{year}-01-01"
     raw_scope_profile = problem.runtime_hints.get("n7_scope_profile")
     if not isinstance(raw_scope_profile, dict):
-        raise ValueError("x03_cpi_n7_scope_profile_missing")
+        raise ValueError("x03_annual_n7_scope_profile_missing")
     raw_time_window = raw_scope_profile.get("time_window")
     if not isinstance(raw_time_window, dict):
-        raise ValueError("x03_cpi_n7_time_window_missing")
+        raise ValueError("x03_annual_n7_time_window_missing")
     declared_scope = DataRequirementScope.model_validate(
         {
             "population": raw_scope_profile.get("population"),
@@ -185,26 +350,28 @@ def build_x03_cpi_candidate_profile(
         }
     )
     if (
-        declared_scope.population != "national_economy"
+        declared_scope.population != source.population
         or declared_scope.geography != "country"
         or declared_scope.jurisdiction != problem.jurisdiction_time.region
-        or declared_scope.jurisdiction != "UKR"
-        or declared_scope.time != "2024-01-01/2024-12-31"
+        or declared_scope.jurisdiction != source.country_code
+        or declared_scope.time != f"{start_date}/{year}-12-31"
         or declared_scope.time_role != "observation_time"
         or raw_scope_profile.get("granularity") != "annual"
     ):
-        raise ValueError("x03_cpi_n7_scope_profile_mismatch")
+        raise ValueError("x03_annual_n7_scope_profile_mismatch")
     candidate_resolution = "country_year"
 
     if (
-        problem.outcome_of_interest.target_variable != CPI_OUTCOME_SLOT
-        or problem.jurisdiction_time.region != "UKR"
-        or problem.jurisdiction_time.data_time != "2024"
-        or f"{CPI_BASE_YEAR}=100" not in problem.problem_statement
+        problem.outcome_of_interest.target_variable != source.target_slot
+        or problem.jurisdiction_time.region != source.country_code
+        or problem.jurisdiction_time.data_time != year
+        or problem.problem_statement != case.scope_source
+        or raw_scope_profile.get("profile_id") != case.scope_profile_id
+        or raw_scope_profile.get("required_constructs") != [source.construct]
     ):
-        raise ValueError("x03_cpi_problem_scope_mismatch")
+        raise ValueError("x03_annual_problem_scope_mismatch")
     if prepared_substrate_registry is None or source_owner_root is None:
-        raise ValueError("x03_cpi_selected_catalog_source_missing")
+        raise ValueError("x03_annual_selected_catalog_source_missing")
     selected_catalog_source = current_catalog_serving_source()
     source_root = Path(source_owner_root).resolve(strict=True)
     if (
@@ -212,7 +379,7 @@ def build_x03_cpi_candidate_profile(
         or selected_catalog_source.repo_root != source_root
         or selected_catalog_source.source_owner_root != source_root
     ):
-        raise ValueError("x03_cpi_selected_catalog_source_owner_mismatch")
+        raise ValueError("x03_annual_selected_catalog_source_owner_mismatch")
     require_catalog_source_registry_binding(
         source_root,
         prepared_substrate_registry,
@@ -238,7 +405,7 @@ def build_x03_cpi_candidate_profile(
             use_prepared_substrate_registry_as_is=True,
             candidate_model_time_semantics=TimeSemantics(
                 frequency=TimeFrequency.YEAR,
-                start_date="2024-01-01",
+                start_date=start_date,
                 step_count=1,
             ),
             candidate_population_scope=declared_scope.population,
@@ -249,23 +416,23 @@ def build_x03_cpi_candidate_profile(
             rule_unit_id="ratio",
             rule_minimum=0,
             rule_maximum=0,
-            target_baseline=1.0,
+            target_baseline=case.target_baseline,
             outcome_baseline=CPI_PRE_ACQUISITION_BASELINE,
-            candidate_outcome_state_path=CPI_STATE_PATH,
-            candidate_outcome_unit_id=CPI_UNIT_ID,
+            candidate_outcome_state_path=case.state_path,
+            candidate_outcome_unit_id=source.canonical_unit,
             candidate_outcome_noise_stddev=0.0,
         )
     )
     if profile.context_inputs.substrate_registry != prepared_substrate_registry:
-        raise ValueError("x03_cpi_prepared_catalog_registry_not_reused")
+        raise ValueError("x03_annual_prepared_catalog_registry_not_reused")
     if any(
         reference.startswith("lane0://")
         for reference in profile.context_inputs.substrate_registry.source_catalog_refs
     ):
-        raise ValueError("x03_cpi_context_registry_has_unbound_lane0_source")
+        raise ValueError("x03_annual_context_registry_has_unbound_lane0_source")
 
     profile_payload = profile.model_dump(mode="json", exclude={"content_hash"})
-    profile_payload["profile_id"] = CPI_SCENARIO_PROFILE_ID
+    profile_payload["profile_id"] = case.profile_id
     profile = CandidateSimulationScenarioProfile.model_validate(
         {
             **profile_payload,
@@ -286,7 +453,7 @@ def build_x03_cpi_candidate_profile(
         }
     )
     world = profile.context_inputs.world_model_record
-    binding = world.slot_binding(CPI_OUTCOME_SLOT)
+    binding = world.slot_binding(source.target_slot)
     target_binding = world.slot_binding("global.tax_rate")
     views = world_model_artifact_views(world)
     model_spec = ModelSpec.model_validate(load_core_json_artifact(store, views.model_spec_ref))
@@ -294,11 +461,11 @@ def build_x03_cpi_candidate_profile(
         entry.entry_content_hash for entry in world.substrate_registry_ref.resolved_entries
     }
     if views.bound_state_snapshot_ref is None:
-        raise ValueError("x03_cpi_candidate_profile_bound_state_missing")
+        raise ValueError("x03_annual_candidate_profile_bound_state_missing")
     if target_binding is None or not target_binding.state_path:
-        raise ValueError("x03_cpi_candidate_profile_tax_rate_binding_missing")
+        raise ValueError("x03_annual_candidate_profile_tax_rate_binding_missing")
     bound_state = load_state_snapshot(store, snapshot_ref=views.bound_state_snapshot_ref)
-    physical_cpi = np.asarray(get_state_path(bound_state, CPI_STATE_PATH))
+    physical_outcome = np.asarray(get_state_path(bound_state, case.state_path))
     physical_tax_rate = np.asarray(get_state_path(bound_state, target_binding.state_path))
     if (
         binding is None
@@ -307,50 +474,59 @@ def build_x03_cpi_candidate_profile(
         or world.resolution != candidate_resolution
         or world.policy_domain != problem.domain
         or world.valid_time_scope != problem.jurisdiction_time.valid_time
-        or binding.state_path != CPI_STATE_PATH
-        or binding.unit != CPI_UNIT_ID
+        or binding.state_path != case.state_path
+        or binding.unit != source.canonical_unit
         or target_binding is None
         or target_binding.unit != "ratio"
         or profile.rule.operator_kind != "tax_relief_rate"
         or profile.rule.parameter_id != "rate"
         or profile.rule.target_world_slot != "global.tax_rate"
         or profile.rule.unit_id != "ratio"
-        or profile.n5.baseline_state.get(CPI_OUTCOME_SLOT) != CPI_PRE_ACQUISITION_BASELINE
-        or profile.n5.baseline_state.get("global.tax_rate") != 1.0
-        or physical_cpi.size != 1
-        or float(physical_cpi.item()) != CPI_PRE_ACQUISITION_BASELINE
+        or profile.n5.baseline_state.get(source.target_slot) != CPI_PRE_ACQUISITION_BASELINE
+        or profile.n5.baseline_state.get("global.tax_rate") != case.target_baseline
+        or physical_outcome.size != 1
+        or float(physical_outcome.item()) != CPI_PRE_ACQUISITION_BASELINE
         or physical_tax_rate.size != 1
-        or float(physical_tax_rate.item()) != 1.0
-        or declaration.outcome_variable != CPI_OUTCOME_SLOT
-        or declaration.outcome_unit_id != CPI_UNIT_ID
+        or float(physical_tax_rate.item())
+        != float(np.asarray(case.target_baseline, dtype=physical_tax_rate.dtype))
+        or declaration.outcome_variable != source.target_slot
+        or declaration.outcome_unit_id != source.canonical_unit
+        or declaration.outcome_per_target_unit != 0.5
         or declaration.outcome_noise_stddev != 0.0
         or not prepared_entry_hashes.issubset(resolved_entry_hashes)
         or model_spec.time_semantics is None
         or model_spec.time_semantics.frequency is not TimeFrequency.YEAR
-        or model_spec.time_semantics.start_date != "2024-01-01"
+        or model_spec.time_semantics.start_date != start_date
         or model_spec.time_semantics.step_count != 1
     ):
-        raise ValueError("x03_cpi_candidate_profile_binding_mismatch")
+        raise ValueError("x03_annual_candidate_profile_binding_mismatch")
     return profile, declaration
 
 
 def build_x03_cpi_candidate_provider(
     source_recording: dict[str, Any],
+    **kwargs: Any,
+) -> tuple[dict[str, Any], SyntheticCandidateProviderProfile]:
+    """Preserve the existing CPI candidate-provider entry point."""
+    return build_x03_annual_candidate_provider(source_recording, case=x03_cpi_case(), **kwargs)
+
+
+def build_x03_annual_candidate_provider(
+    source_recording: dict[str, Any],
     *,
+    case: AnnualWDICandidateCase,
     problem: DesignProblem,
     profile: Any,
     store: ArtifactStore,
     evidence_root: Path,
-) -> tuple[dict[str, Any], Any]:
-    """Build a source-bound, synthetic one-action CPI N4 overlay.
+) -> tuple[dict[str, Any], SyntheticCandidateProviderProfile]:
+    """Build a source-bound, synthetic one-action N4 overlay.
 
     Recorded WDI N4 bytes are immutable parents only. The delivered candidate
     stages, their declared usage counters, and the NCM coefficient are new
     software-fixture inputs. They establish neither empirical causality nor
     authority.
     """
-    import json
-
     from polisyos.core.artifacts import load_core_json_artifact
     from polisyos.ir.governance.problem_frame import ProblemDomain
     from polisyos.ir.model_layer.model_spec import ModelSpec
@@ -368,21 +544,25 @@ def build_x03_cpi_candidate_provider(
         check_layer3_gy_design_generation_contract as n4_contract,
     )
 
+    source = case.source
+    country = source.country_code
+    year = str(source.year)
+    labels = ["synthetic", "candidate_only", country.lower(), case.key, year]
     if (
         type(problem) is not DesignProblem
         or type(profile) is not CandidateSimulationScenarioProfile
-        or problem.outcome_of_interest.target_variable != CPI_OUTCOME_SLOT
-        or problem.jurisdiction_time.region != "UKR"
-        or problem.jurisdiction_time.data_time != "2024"
+        or problem.outcome_of_interest.target_variable != source.target_slot
+        or problem.jurisdiction_time.region != country
+        or problem.jurisdiction_time.data_time != year
         or profile.context_inputs.world_model_record.policy_domain != problem.domain
         or profile.profile_selection_ref != cycle_job_profile_selection_ref(problem)
-        or profile.context_inputs.world_model_record.slot_binding(CPI_OUTCOME_SLOT) is None
+        or profile.context_inputs.world_model_record.slot_binding(source.target_slot) is None
     ):
-        raise ValueError("x03_cpi_provider_scope_mismatch")
+        raise ValueError("x03_annual_provider_scope_mismatch")
 
     controlled = acquisition_chain.controlled_served_wdi_generation_recording(
         source_recording,
-        outcome_variable=CPI_OUTCOME_SLOT,
+        outcome_variable=source.target_slot,
     )
     source_rows = source_recording.get("responses")
     responses = controlled.get("responses")
@@ -391,29 +571,29 @@ def build_x03_cpi_candidate_provider(
         or not isinstance(responses, list)
         or len(source_rows) != len(responses)
     ):
-        raise ValueError("x03_cpi_provider_recording_parent_denominator_mismatch")
+        raise ValueError("x03_annual_provider_recording_parent_denominator_mismatch")
 
     world = profile.context_inputs.world_model_record
     views = world_model_artifact_views(world)
     base_model = ModelSpec.model_validate(load_core_json_artifact(store, views.model_spec_ref))
     if base_model.time_semantics is None or base_model.calibrated or base_model.calibration_ref:
-        raise ValueError("x03_cpi_provider_model_scope_or_authority_mismatch")
+        raise ValueError("x03_annual_provider_model_scope_or_authority_mismatch")
     model = base_model.model_dump(mode="json")
     model.update(
         {
-            "model_id": "x03_cpi_2010_base_synthetic_candidate_model",
+            "model_id": f"x03_{case.key}_synthetic_candidate_model",
             "data_snapshot_ref": str(views.data_snapshot_ref.artifact_id),
             "registry_bundle_ref": str(views.registry_bundle_ref.artifact_id),
-            "labels": ["synthetic", "candidate_only", "ukr", "cpi_level", "2024"],
+            "labels": labels,
             "assumptions": [
                 {
-                    "assumption_id": "x03_cpi_index_change_per_tax_rate_ratio",
+                    "assumption_id": f"x03_{case.key}_outcome_change_per_tax_rate_ratio",
                     "assumption_type": "structural",
                     "description": (
-                        "Declared scenario-only NCM coefficient: +0.5 CPI index points "
-                        "on a 2010=100 scale per unit increase in the toy global.tax_rate "
-                        "ratio. The scenario sets the ratio from 1.0 to 0.0, so its declared "
-                        "response is -0.5 index points. This is not an estimated causal effect."
+                        "Declared scenario-only NCM coefficient +0.5 "
+                        f"{source.canonical_unit} units per unit increase in global.tax_rate. "
+                        f"Set-to from {case.target_baseline} to 0.0; "
+                        "there is no estimated causal effect."
                     ),
                     "confidence": "0.0",
                     "sensitivity_flag": True,
@@ -433,7 +613,7 @@ def build_x03_cpi_candidate_provider(
         and row.get("raw_response_hash") in formalizer_parent_hashes
     ]
     if len(formalizer_indexes) != 2:
-        raise ValueError("x03_cpi_provider_formalizer_parent_denominator_mismatch")
+        raise ValueError("x03_annual_provider_formalizer_parent_denominator_mismatch")
 
     def set_response(response: dict[str, Any], payload: dict[str, Any]) -> None:
         raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -452,7 +632,7 @@ def build_x03_cpi_candidate_provider(
             or gy_content_hash(source_row.get("raw_response"))
             != source_row.get("raw_response_hash")
         ):
-            raise ValueError("x03_cpi_provider_formalizer_parent_identity_mismatch")
+            raise ValueError("x03_annual_provider_formalizer_parent_identity_mismatch")
         body = json.loads(response["raw_response"])
         policy = body["policy_spec"]
         actions = [
@@ -461,15 +641,15 @@ def build_x03_cpi_candidate_provider(
             if item.get("kind") == "budget_allocation_multiplier"
         ]
         if len(actions) != 1:
-            raise ValueError("x03_cpi_provider_budget_action_denominator_mismatch")
+            raise ValueError("x03_annual_provider_budget_action_denominator_mismatch")
         action = actions[0]
         old_id = action["intervention_id"]
         old_parameters = [
             item for item in policy["parameters"] if item.get("intervention_id") == old_id
         ]
         if len(old_parameters) != 1:
-            raise ValueError("x03_cpi_provider_budget_parameter_denominator_mismatch")
-        action_id = "lane01_x03_cpi_tax_relief_rate"
+            raise ValueError("x03_annual_provider_budget_parameter_denominator_mismatch")
+        action_id = case.action_id
         action.update(
             {
                 "kind": "tax_relief_rate",
@@ -478,9 +658,9 @@ def build_x03_cpi_candidate_provider(
                 "params": {"rate": 0},
                 "notes": [
                     "do.target=global.tax_rate sign=decrease "
-                    f"outcome={CPI_OUTCOME_SLOT} "
-                    f"effect_path=global.tax_rate,{CPI_OUTCOME_SLOT}; "
-                    "direct set-to from ratio baseline 1.0 to 0.0 under a declared "
+                    f"outcome={source.target_slot} "
+                    f"effect_path=global.tax_rate,{source.target_slot}; "
+                    f"direct set-to from ratio baseline {case.target_baseline} to 0.0 under a declared "
                     "candidate-only synthetic NCM, not empirical causality"
                 ],
             }
@@ -498,12 +678,12 @@ def build_x03_cpi_candidate_provider(
         )
         policy.update(
             {
-                "policy_id": "lane01_x03_cpi_candidate_policy",
+                "policy_id": f"lane01_x03_{case.key}_candidate_policy",
                 "description": (
-                    "Candidate-only UKR 2024 consumer price index level scenario on the "
-                    "World Bank 2010=100 scale; the response is a declared synthetic model."
+                    f"Candidate-only {country} {year} {case.subject} scenario "
+                    f"({case.unit_description}) with a declared synthetic model."
                 ),
-                "labels": ["synthetic", "candidate_only", "ukr", "cpi_level", "2024"],
+                "labels": labels,
                 "interventions": [action],
                 "parameters": [parameter],
             }
@@ -514,11 +694,11 @@ def build_x03_cpi_candidate_provider(
                 "problem_id": problem.design_problem_id,
                 "domain": ProblemDomain.FISCAL.value,
                 "narrative": problem.problem_statement,
-                "labels": ["synthetic", "candidate_only", "ukr", "cpi_level", "2024"],
+                "labels": labels,
                 "objectives": [
                     {
-                        "objective_id": "consumer_price_index_level",
-                        "metric_id": "consumer_price_index",
+                        "objective_id": case.objective_id,
+                        "metric_id": case.metric_id,
                         "direction": "minimize",
                         "weight": "1.0",
                     }
@@ -531,16 +711,16 @@ def build_x03_cpi_candidate_provider(
         if source_row.get("raw_response_hash") == final_parent_hash:
             final_formalizer = response
     if final_formalizer is None:
-        raise ValueError("x03_cpi_provider_final_formalizer_missing")
+        raise ValueError("x03_annual_provider_final_formalizer_missing")
 
     selected_parents = {
         stage: acquisition_chain._SERVED_WDI_STAGE_PARENTS[stage][1]
         for stage in ("draft", "drafter_multipass", "critic")
     }
-    selected_draft_name = "UKR 2024 CPI level tax-rate set-to candidate"
+    selected_draft_name = f"{country} {year} {case.subject} tax-rate set-to candidate"
     limitation = (
-        "The 2010=100 CPI level is source-bound input, while its response to the direct "
-        "tax-rate set-to is a declared synthetic NCM assumption, not an empirical effect."
+        f"The source-bound {case.subject} has a declared synthetic NCM response "
+        "to the direct tax-rate set-to, not an empirical effect."
     )
     for source_row, response in zip(source_rows, responses, strict=True):
         parent_hash = source_row.get("raw_response_hash")
@@ -549,26 +729,26 @@ def build_x03_cpi_candidate_provider(
             set_response(
                 response,
                 {
-                    "draft_id": "lane01-x03-cpi-ukr-2024",
+                    "draft_id": f"lane01-x03-{case.key}-{country.lower()}-{year}",
                     "problem_frame_ref": problem.design_problem_id,
                     "narrative": problem.problem_statement,
                     "rationale": limitation,
                     "confidence": 0.0,
-                    "alternatives_considered": ["Keep the source-bound CPI baseline unchanged."],
+                    "alternatives_considered": [f"Keep the source-bound {case.subject} unchanged."],
                     "interventions": [
                         {
                             "name": selected_draft_name,
                             "description": (
-                                "Set the registered global.tax_rate ratio from 1.0 to 0.0 "
-                                "in the candidate-only UKR CPI-level scenario."
+                                "Set the registered global.tax_rate ratio from "
+                                f"{case.target_baseline} to 0.0 in the candidate-only scenario."
                             ),
                             "mechanism_type": "tax_relief_rate",
-                            "target_population": "Ukraine national economy",
+                            "target_population": source.population,
                             "parameters": {
                                 "rate": 0,
                                 "target_world_slot": "global.tax_rate",
-                                "outcome_slots": [CPI_OUTCOME_SLOT],
-                                "effect_path": ["global.tax_rate", CPI_OUTCOME_SLOT],
+                                "outcome_slots": [source.target_slot],
+                                "effect_path": ["global.tax_rate", source.target_slot],
                                 "sign": "decrease",
                                 "estimand": "candidate_scenario_comparison",
                             },
@@ -603,11 +783,11 @@ def build_x03_cpi_candidate_provider(
                     "completeness_score": 0.0,
                     "overall_quality": 0.0,
                     "problem_frame_ref": problem.design_problem_id,
-                    "report_id": "lane01_x03_cpi_candidate_critic",
+                    "report_id": f"lane01_x03_{case.key}_candidate_critic",
                     "reflexion_hint": limitation,
                     "issues": [
                         {
-                            "issue_id": "LANE01-X03-SYNTHETIC-CPI-001",
+                            "issue_id": f"LANE01-X03-SYNTHETIC-{case.key.upper()}-001",
                             "category": "ALIGNMENT",
                             "severity": "WARNING",
                             "message": limitation,
@@ -627,7 +807,7 @@ def build_x03_cpi_candidate_provider(
         and source_row.get("raw_response_hash") == selected_parents["critic"]
     ]
     if len(critic_matches) != 1:
-        raise ValueError("x03_cpi_provider_critic_denominator_mismatch")
+        raise ValueError("x03_annual_provider_critic_denominator_mismatch")
     critic_payload = json.loads(critic_matches[0]["raw_response"])
     critic_payload["ir_ref"] = gy_content_hash(json.loads(final_formalizer["raw_response"]))
     set_response(critic_matches[0], critic_payload)
@@ -638,17 +818,17 @@ def build_x03_cpi_candidate_provider(
             "parent_content_hash": controlled["derived_from_content_hash"],
             "problem_id": problem.design_problem_id,
             "responses": [row.get("raw_response_hash") for row in responses],
-            "outcome": CPI_OUTCOME_SLOT,
-            "base_year": CPI_BASE_YEAR,
+            "outcome": source.target_slot,
+            "base_year": source.index_base_year,
         }
     ).removeprefix("sha256:")[:20]
-    fixture_id = f"synthetic_lane01_x03_cpi_n4_{identity}"
+    fixture_id = f"synthetic_lane01_x03_{case.key}_n4_{identity}"
     controlled.update(
         {
             "design_problem_id": problem.design_problem_id,
             "fixture_id": fixture_id,
             "recording_id": fixture_id,
-            "recording_source": "synthetic_ukr_cpi_overlay_of_recorded_capture",
+            "recording_source": f"synthetic_{country.lower()}_{case.key}_overlay_of_recorded_capture",
         }
     )
     controlled["recording_content_hash"] = gy_content_hash(
@@ -673,7 +853,7 @@ def build_x03_cpi_candidate_provider(
             and source_row.get("raw_response_hash") == parent_hash
         ]
         if len(matches) != 1:
-            raise ValueError("x03_cpi_provider_stage_parent_unresolved")
+            raise ValueError("x03_annual_provider_stage_parent_unresolved")
         source_row, response = matches[0]
         if (
             source_row.get("status") != "success"
@@ -682,7 +862,7 @@ def build_x03_cpi_candidate_provider(
             or gy_content_hash(source_row.get("raw_response")) != parent_hash
             or gy_content_hash(response.get("raw_response")) != response.get("raw_response_hash")
         ):
-            raise ValueError("x03_cpi_provider_stage_parent_content_mismatch")
+            raise ValueError("x03_annual_provider_stage_parent_content_mismatch")
         row = {
             "status": "success",
             "source_model_id": source_recording["model_id"],

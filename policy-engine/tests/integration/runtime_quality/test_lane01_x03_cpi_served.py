@@ -1,14 +1,22 @@
-"""Serve the candidate-only UKR CPI level through source reentry and a fresh N5 reader."""
+"""Serve annual WDI candidates through acquisition, actual N5 and a fresh Runtime reader."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
+from time import perf_counter
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
+
+if TYPE_CHECKING:
+    from tests._helpers.lane01_x03_cpi_served import AnnualWDICandidateCase
 
 pytest_plugins = ("tests._helpers.acquisition_served_history",)
 
@@ -20,6 +28,52 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
     served_recorded_candidate_gateway,
 ) -> None:
     """Bind the real 2010=100 CPI source and distinguish its N5 response from baseline."""
+    from tests._helpers.lane01_x03_cpi_served import x03_cpi_case
+    from tests.integration.runtime_quality.test_lane01_x03_cpi_candidate import CPI_LEVEL_RESPONSE
+
+    case = x03_cpi_case()
+    _run_annual_x03_served_case(
+        tmp_path,
+        monkeypatch,
+        served_recorded_candidate_gateway,
+        case=case,
+        response_bytes=CPI_LEVEL_RESPONSE,
+        expected_observation=Decimal(str(case.source.fixture_value)),
+    )
+
+
+@pytest.mark.integration
+def test_x03_independently_selected_wdi_row_reenters_fresh_n5_and_api(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    served_recorded_candidate_gateway,
+) -> None:
+    """Repeat the actual served contrast on an independently selected modeled rate row."""
+    from tests._helpers.lane01_x03_cpi_served import load_x03_labor_holdout
+
+    selection = os.environ.get("POLISYOS_E02_X03_HELDOUT_WDI")
+    if not selection:
+        pytest.skip("An independently selected WDI manifest is required for X03-B02")
+    case, response_bytes, raw_percent = load_x03_labor_holdout(Path(selection))
+    _run_annual_x03_served_case(
+        tmp_path,
+        monkeypatch,
+        served_recorded_candidate_gateway,
+        case=case,
+        response_bytes=response_bytes,
+        expected_observation=raw_percent / Decimal(100),
+    )
+
+
+def _run_annual_x03_served_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    served_recorded_candidate_gateway,
+    *,
+    case: AnnualWDICandidateCase,
+    response_bytes: bytes,
+    expected_observation: Decimal,
+) -> None:
     from dataclasses import replace
 
     from polisyos.core.artifacts import load_core_json_artifact
@@ -44,6 +98,10 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
     from polisyos.runtime.quality.candidate_experiment_policy_issuer import (
         prepare_candidate_experiment_policies_for_completed_job,
     )
+    from polisyos.runtime.quality.capability_resolver import (
+        GOVERNED_CAPABILITY_ROWS_PATH,
+        RequirementToCapabilityResolver,
+    )
     from polisyos.runtime.quality.data_snapshot_lineage import (
         DataSnapshotSourceRowNotEstablishedError,
         validate_data_snapshot_owner_lineage,
@@ -63,38 +121,61 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
     from tests._helpers.lane01_candidate_action_served import (
         build_candidate_experiment_issuer_port,
     )
-    from tests._helpers.lane01_wdi_profiles import CPI_PROFILE
     from tests._helpers.lane01_x03_cpi_served import (
-        CPI_BASE_YEAR,
-        CPI_OUTCOME_SLOT,
-        CPI_SCENARIO_PROFILE_ID,
-        build_x03_cpi_candidate_profile,
-        build_x03_cpi_candidate_provider,
-        build_x03_cpi_design_problem,
+        build_x03_annual_candidate_profile,
+        build_x03_annual_candidate_provider,
+        build_x03_annual_design_problem,
     )
     from tests.integration.core_runtime.test_candidate_experiment_action_served import (
         run_candidate_experiment_action_oracle,
     )
-    from tests.integration.runtime_quality.test_lane01_x03_cpi_candidate import (
-        CPI_LEVEL_RESPONSE,
-    )
 
+    source = case.source
+    outcome = source.target_slot
+    observation = float(expected_observation)
+    unit = source.canonical_unit
+    allocation_id = f"lane01-x03-{case.key}-candidate-experiment"
     monkeypatch.setattr(generation_cycle, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", True)
     source_inputs = build_candidate_cycle_substrate_route_inputs(
-        tmp_path / "x03-cpi-source",
-        outcome_variable=CPI_OUTCOME_SLOT,
+        tmp_path / f"x03-{case.key}-source",
+        outcome_variable=outcome,
         include_owner_slot_manifest=True,
         owner_knob_dictionary=generic_n4_served_replay._declared_generic_component_knobs(
             "controlled_overlay"
         ),
     )
-    problem = build_x03_cpi_design_problem()
+    problem = build_x03_annual_design_problem(case)
     quota = BudgetInvocationQuotaPolicy(
-        allocation_id="lane01-x03-cpi-candidate-experiment",
+        allocation_id=allocation_id,
         total_units=5,
         protected_units=1,
     )
     observed: dict[str, Any] = {}
+    resolver_loads: list[dict[str, Any]] = []
+    original_resolver_loader = RequirementToCapabilityResolver.governed_fixture
+
+    def observe_governed_resolver(
+        cls: type[RequirementToCapabilityResolver], repo_root: Path | None = None
+    ) -> RequirementToCapabilityResolver:
+        started = perf_counter()
+        resolver = original_resolver_loader(repo_root)
+        resolver_loads.append(
+            {
+                "capabilities": len(resolver.capabilities),
+                "index_ref": resolver.capability_index_ref,
+                "source_bytes": (
+                    (repo_root / GOVERNED_CAPABILITY_ROWS_PATH).stat().st_size
+                    if repo_root is not None
+                    else None
+                ),
+                "elapsed_seconds": perf_counter() - started,
+            }
+        )
+        return resolver
+
+    monkeypatch.setattr(
+        RequirementToCapabilityResolver, "governed_fixture", classmethod(observe_governed_resolver)
+    )
 
     def serve_action(**values: Any) -> None:
         control = values["control"]
@@ -102,9 +183,9 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
         assert values["job"].kind == "natural_language_run"
         assert values["job"].state == "completed"
         issuer = build_candidate_experiment_issuer_port(
-            tmp_path=tmp_path / "x03-cpi-issuer",
+            tmp_path=tmp_path / f"x03-{case.key}-issuer",
             artifact_store=control._artifact_store,
-            source_profile=CPI_PROFILE,
+            source_profile=source,
         )
         quota_snapshot = control._llm_producer_settlement_store.snapshot_safe()
         quota_profile = quota_snapshot.invocation_profiles[run_id]
@@ -175,20 +256,20 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                     assert history.action.publication_authority is False
                     assert history.action.admitted_observation_delta == 0
                     assert history.source.schema_version == CANDIDATE_ACQUISITION_SOURCE_SCHEMA_V3
-                    assert history.source.observation_class == "observed"
+                    assert history.source.observation_class == source.source_provenance_class
                     assert history.source.status == "candidate_only"
                     assert history.source.source_currentness == "source_currentness_not_established"
                     assert history.source.observation == pytest.approx(
-                        CPI_PROFILE.fixture_value, rel=0, abs=1e-12
+                        observation, rel=0, abs=1e-12
                     )
-                    assert history.source.year == 2024
-                    assert history.source.country_code == "UKR"
-                    assert history.source.canonical_unit == "index"
-                    assert history.source.target_slot_id == CPI_OUTCOME_SLOT
-                    assert history.source.denominator is None
+                    assert history.source.year == source.year
+                    assert history.source.country_code == source.country_code
+                    assert history.source.canonical_unit == unit
+                    assert history.source.target_slot_id == outcome
+                    assert history.source.denominator == source.denominator
                     assert (
                         reader_control._artifact_store.get_bytes(history.source.raw_source_ref)
-                        == CPI_LEVEL_RESPONSE
+                        == response_bytes
                     )
 
                     selected = _selected_compiler_candidate(
@@ -200,33 +281,39 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                     )[-1]
                     descriptor_metadata = selected.source_assets[0]["metadata"]
                     assert selected.content_digest == history.source.candidate_digest
-                    assert descriptor_metadata["indicator_id"] == "FP.CPI.TOTL"
-                    assert descriptor_metadata["index_base_year"] == CPI_BASE_YEAR
-                    assert descriptor_metadata["target_world_slot"] == CPI_OUTCOME_SLOT
-                    assert (
-                        descriptor_metadata["raw_unit"]
-                        == descriptor_metadata["canonical_unit"]
-                        == "index"
+                    assert descriptor_metadata["indicator_id"] == source.indicator_id
+                    assert descriptor_metadata.get("index_base_year") == source.index_base_year
+                    assert descriptor_metadata["population_scope"] == source.population
+                    assert descriptor_metadata.get("denominator") == source.denominator
+                    assert descriptor_metadata["target_world_slot"] == outcome
+                    assert descriptor_metadata["canonical_unit"] == unit
+                    expected_raw_units = (
+                        source.raw_unit,
+                        f"{source.raw_unit}_of_{source.denominator}",
                     )
+                    assert descriptor_metadata["raw_unit"] in expected_raw_units
 
                     evaluation = history.evaluation or history.reentry_evaluation
                     assert evaluation is not None
                     n5_input = evaluation.input_record
                     world = n5_input.profile.context_inputs.world_model_record
-                    binding = world.slot_binding(CPI_OUTCOME_SLOT)
-                    assert binding is not None and binding.state_path == "market.avg_price"
-                    assert binding.unit == "index"
-                    assert n5_input.outcome_variable == CPI_OUTCOME_SLOT
-                    assert n5_input.profile.profile_id == CPI_SCENARIO_PROFILE_ID
-                    assert n5_input.profile.n5.baseline_state[CPI_OUTCOME_SLOT] == pytest.approx(
-                        CPI_PROFILE.fixture_value, rel=0, abs=1e-5
+                    binding = world.slot_binding(outcome)
+                    assert binding is not None and binding.state_path == case.state_path
+                    assert binding.unit == unit
+                    assert n5_input.outcome_variable == outcome
+                    assert n5_input.profile.profile_id == case.profile_id
+                    assert n5_input.profile.n5.baseline_state[outcome] == pytest.approx(
+                        observation, rel=0, abs=1e-5
                     )
-                    assert n5_input.profile.n5.baseline_state[CPI_OUTCOME_SLOT] != 0.0
+                    assert n5_input.profile.n5.baseline_state[outcome] != 0.0
                     assert n5_input.profile.rule.operator_kind == "tax_relief_rate"
                     assert n5_input.profile.rule.parameter_id == "rate"
                     assert n5_input.profile.rule.target_world_slot == "global.tax_rate"
                     assert n5_input.profile.rule.unit_id == "ratio"
-                    assert n5_input.profile.n5.baseline_state["global.tax_rate"] == 1.0
+                    assert (
+                        n5_input.profile.n5.baseline_state["global.tax_rate"]
+                        == case.target_baseline
+                    )
                     assert n5_input.materialization.value == 0.0
 
                     views = world_model_artifact_views(world)
@@ -235,10 +322,10 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                         reader_control._artifact_store,
                         snapshot_ref=views.bound_state_snapshot_ref,
                     )
-                    physical_cpi = np.asarray(get_state_path(state, binding.state_path))
-                    assert physical_cpi.size == 1
-                    assert float(physical_cpi.item()) == pytest.approx(
-                        CPI_PROFILE.fixture_value, rel=0, abs=1e-5
+                    physical_outcome = np.asarray(get_state_path(state, binding.state_path))
+                    assert physical_outcome.size == 1
+                    assert float(physical_outcome.item()) == pytest.approx(
+                        observation, rel=0, abs=1e-5
                     )
                     snapshot = DataSnapshot.model_validate(
                         load_core_json_artifact(
@@ -253,11 +340,9 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                         reader_control._artifact_store, snapshot.data_ref
                     )
                     selected_source = payload["acquisition"]["selected"]
-                    assert selected_source["canonical_variable_id"] == CPI_OUTCOME_SLOT
-                    assert selected_source["value"] == pytest.approx(
-                        CPI_PROFILE.fixture_value, rel=0, abs=1e-12
-                    )
-                    assert selected_source["canonical_unit"] == "index"
+                    assert selected_source["canonical_variable_id"] == outcome
+                    assert selected_source["value"] == pytest.approx(observation, rel=0, abs=1e-12)
+                    assert selected_source["canonical_unit"] == unit
                     with pytest.raises(DataSnapshotSourceRowNotEstablishedError):
                         validate_data_snapshot_owner_lineage(
                             reader_control._artifact_store,
@@ -265,6 +350,7 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                             snapshot,
                         )
 
+                    api_started = perf_counter()
                     if history.evaluation is None:
                         assert history.reentry is not None
                         assert history.reentry.n5_result_ref is not None
@@ -298,7 +384,7 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                         assert body.artifact_ref == result_ref
                         assert body.authority_purpose == "candidate_scenario_n5_only"
                         assert body.publication_authority is False
-                        assert body.outcome_units == {CPI_OUTCOME_SLOT: "index"}
+                        assert body.outcome_units == {outcome: unit}
                         assert body.unit_provenance == "declared_candidate_model"
                     else:
                         result_ref = history.evaluation.selected.n5_result_ref
@@ -329,20 +415,27 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                         assert body is not None and body.artifact_ref == result_ref
                         assert body.publication_authority is False
 
-                    expected_effect = 0.5 * (0.0 - 1.0)
-                    expected_outcome = np.float32(float(physical_cpi.item()) + expected_effect)
-                    tolerance = 2.0 * float(np.spacing(expected_outcome))
+                    observed["fresh_selected_get"] = {
+                        "status": response.status_code,
+                        "response_bytes": len(response.content),
+                        "elapsed_seconds": perf_counter() - api_started,
+                    }
+                    expected_effect = float(
+                        Decimal("0.5") * (0 - Decimal(str(case.target_baseline)))
+                    )
+                    expected_outcome = np.float32(float(physical_outcome.item()) + expected_effect)
+                    tolerance = 2.0 * float(np.spacing(np.float32(physical_outcome.item())))
                     assert expected_effect < -100 * tolerance
-                    assert np.float32(float(physical_cpi.item())) != expected_outcome
+                    assert np.float32(float(physical_outcome.item())) != expected_outcome
                     assert any(row.run_level == "joint" for row in body.trajectories)
                     for trajectory in body.trajectories:
                         assert len(trajectory.points) == 1
                         point = trajectory.points[0]
                         assert point.step == 0
-                        assert point.outcomes[CPI_OUTCOME_SLOT] == pytest.approx(
+                        assert point.outcomes[outcome] == pytest.approx(
                             float(expected_outcome), rel=0, abs=tolerance
                         )
-                        assert point.effects[CPI_OUTCOME_SLOT] == pytest.approx(
+                        assert point.effects[outcome] == pytest.approx(
                             expected_effect, rel=0, abs=tolerance
                         )
                     observed["fresh_numeric_body"] = body
@@ -357,7 +450,7 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                     assert report.candidate_lineage is not None
                     assert routing is not None
                     gap = routing.requirement_gap
-                    assert gap.metadata["availability"]["variable_id"] == CPI_OUTCOME_SLOT
+                    assert gap.metadata["availability"]["variable_id"] == outcome
                     assert origin.planner_record in report.acquisition_records
                     assert origin.planner_record.requirement_gap_ref == gap.requirement_gap_id
                     execution = run_candidate_experiment_served_execution(
@@ -367,8 +460,8 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                         decision_ref=execution_values["decision_ref"],
                         policy_owner=policy_owner,
                         monkeypatch=scoped,
-                        source_profile=CPI_PROFILE,
-                        wdi_response_bytes=CPI_LEVEL_RESPONSE,
+                        source_profile=source,
+                        wdi_response_bytes=response_bytes,
                         fresh_reader_observer=fresh_numeric_reader,
                     )
                     history = execution.terminal_history
@@ -378,14 +471,15 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                     assert history.action.observed_admission is False
                     assert history.action.publication_authority is False
                     assert history.source.observation == pytest.approx(
-                        CPI_PROFILE.fixture_value, rel=0, abs=1e-12
+                        observation, rel=0, abs=1e-12
                     )
                     assert execution.execution_owner.transport_calls == [
                         (
                             "GET",
-                            "https://api.worldbank.org/v2/country/UKR/indicator/FP.CPI.TOTL",
+                            f"https://api.worldbank.org/v2/country/{source.country_code}"
+                            f"/indicator/{source.indicator_id}",
                             {
-                                "date": "2024:2024",
+                                "date": f"{source.year}:{source.year}",
                                 "format": "json",
                                 "page": "1",
                                 "per_page": "1000",
@@ -400,7 +494,7 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
                         values=values,
                         policy_ref=refs[0],
                         monkeypatch=scoped,
-                        idempotency_key="lane01-x03-cpi-candidate-experiment",
+                        idempotency_key=allocation_id,
                         after_replay=execute_after_replay,
                     )
                 )
@@ -408,6 +502,7 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
             control._registry_providers = original_providers
 
     with annual_gdp_catalog_source(source_inputs.root, monkeypatch) as prepared:
+        observed["substrate_registry_entries"] = len(prepared[2].entries)
         result = served._produce_served_acquisition_history(
             tmp_path,
             monkeypatch,
@@ -421,8 +516,162 @@ def test_x03_cpi_level_reenters_fresh_served_n5_and_api_reader(
             candidate_acquisition_intent="bounded_experiment_voi_unknown",
             invocation_quota_policy=quota,
             seed_problem=problem,
-            candidate_profile_builder=build_x03_cpi_candidate_profile,
-            candidate_provider_builder=build_x03_cpi_candidate_provider,
+            candidate_profile_builder=partial(build_x03_annual_candidate_profile, case=case),
+            candidate_provider_builder=partial(build_x03_annual_candidate_provider, case=case),
         )
     assert result is not None
     assert "fresh_numeric_body" in observed and "execution" in observed
+    execution = observed["execution"]
+    assert execution.standard_invocation_units_after > execution.standard_invocation_units_before
+    assert resolver_loads and all(row["capabilities"] for row in resolver_loads)
+    body = observed["fresh_numeric_body"]
+    joint = next(row for row in body.trajectories if row.run_level == "joint")
+    (point,) = joint.points
+    (tmp_path / "x03-observation.json").write_text(
+        json.dumps(
+            {
+                "scenario_profile": case.profile_id,
+                "country": source.country_code,
+                "year": source.year,
+                "source_sha256": hashlib.sha256(response_bytes).hexdigest(),
+                "source_indicator": source.indicator_id,
+                "source_provenance_class": source.source_provenance_class,
+                "source_replay_calls": len(execution.execution_owner.transport_calls),
+                "canonical_baseline": str(expected_observation),
+                "outcome": point.outcomes[outcome],
+                "effect": point.effects[outcome],
+                "fresh_selected_get": observed["fresh_selected_get"],
+                "governed_resolver_loads": resolver_loads,
+                "substrate_registry_entries": observed["substrate_registry_entries"],
+                "unit": unit,
+                "target_baseline": case.target_baseline,
+                "candidate_digest": execution.terminal_history.source.candidate_digest,
+                "selected_result": body.artifact_ref.model_dump(mode="json"),
+                "standard_n5_before": execution.standard_invocation_units_before,
+                "standard_n5_after": execution.standard_invocation_units_after,
+                "publication_authority": body.publication_authority,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _write_labor_preflight_selection(tmp_path: Path, *, row_update: dict[str, object]) -> Path:
+    from tests._helpers.lane01_wdi_profiles import UNEMPLOYMENT_PROFILE, fixture_wdi_response
+
+    # The existing development fixture is never used by the held-out selector.
+    profile = UNEMPLOYMENT_PROFILE
+    body = json.loads(fixture_wdi_response(profile))
+    body[1][0].update(row_update)
+    response_path = tmp_path / "development-response.json"
+    response_path.write_text(json.dumps(body), encoding="utf-8")
+    selection = tmp_path / "development-selection.json"
+    selection.write_text(
+        json.dumps(
+            {
+                "country_code": profile.country_code,
+                "country_id": profile.country_id,
+                "year": profile.year,
+                "response_path": response_path.name,
+                "response_sha256": hashlib.sha256(response_path.read_bytes()).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return selection
+
+
+@pytest.mark.parametrize(
+    ("row_update", "reason"),
+    [
+        ({"countryiso3code": "ZZZ"}, "response_scope_mismatch"),
+        ({"date": "1900"}, "response_scope_mismatch"),
+        ({"indicator": {"id": "FP.CPI.TOTL"}}, "response_scope_mismatch"),
+        ({"unit": "index"}, "response_unit_mismatch"),
+        ({"value": None}, "response_outside_candidate_envelope"),
+        ({"value": 0}, "response_outside_candidate_envelope"),
+        ({"value": 101}, "response_outside_candidate_envelope"),
+    ],
+)
+def test_x03_labor_holdout_refuses_incompatible_rows_before_runtime(
+    tmp_path: Path, row_update: dict[str, object], reason: str
+) -> None:
+    from tests._helpers.lane01_x03_cpi_served import load_x03_labor_holdout
+
+    selection = _write_labor_preflight_selection(tmp_path, row_update=row_update)
+    with pytest.raises(ValueError, match=f"^x03_holdout_{reason}$"):
+        load_x03_labor_holdout(selection)
+
+
+def test_x03_labor_holdout_refuses_raw_bytes_changed_after_selection(tmp_path: Path) -> None:
+    from tests._helpers.lane01_x03_cpi_served import load_x03_labor_holdout
+
+    selection = _write_labor_preflight_selection(tmp_path, row_update={"unit": ""})
+    path = tmp_path / "development-response.json"
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match=r"^x03_holdout_response_bytes_mismatch$"):
+        load_x03_labor_holdout(selection)
+
+
+def test_x03_labor_development_row_binds_stock_compiler_and_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preflight the declared envelope and stock source seam without executing N5."""
+    from tests._helpers.lane01_candidate_source import (
+        Lane01CandidateCompilerInput,
+        build_lane01_candidate_source,
+    )
+    from tests._helpers.lane01_x03_cpi_served import (
+        build_x03_annual_design_problem,
+        load_x03_labor_holdout,
+    )
+
+    selection = _write_labor_preflight_selection(tmp_path, row_update={"unit": ""})
+    case, raw, percent = load_x03_labor_holdout(selection)
+    source = case.source
+    assert source.transform == "fixed_multiplicative"
+    assert source.population == source.denominator == "total_labor_force"
+    assert source.raw_unit == "percent"
+    assert source.canonical_unit == "ratio"
+    assert source.valid_min == 0 and source.valid_max == 1
+    assert case.state_path == "market.unemployment_rate"
+    assert case.target_baseline == 0.01
+    model_problem = build_x03_annual_design_problem(case)
+    scope = model_problem.runtime_hints["n7_scope_profile"]
+    assert scope["profile_id"] == case.scope_profile_id
+    assert scope["jurisdiction"] == source.country_code
+    assert scope["population"] == source.population
+    assert scope["required_constructs"] == [source.construct]
+    assert model_problem.outcome_of_interest.target_variable == source.target_slot
+    assert model_problem.candidate_lever_space.candidate_levers[0].target_slot == "global.tax_rate"
+    compiler_input = Lane01CandidateCompilerInput(
+        scenario_id=model_problem.design_problem_id,
+        text=model_problem.nl_provenance.raw_request,
+        domain=model_problem.domain,
+        profile_id=scope["profile_id"],
+        jurisdiction=scope["jurisdiction"],
+        population=scope["population"],
+        entity_scope=scope["entity_scope"],
+        time_start=scope["time_window"]["start"],
+        time_end=scope["time_window"]["end"],
+        time_role=scope["time_role"],
+        granularity=scope["granularity"],
+        required_constructs=tuple(scope["required_constructs"]),
+    )
+    result = build_lane01_candidate_source(
+        tmp_path / "actual-compiler-and-fabric",
+        monkeypatch,
+        profile=source,
+        compiler_input=compiler_input,
+        response_body=raw,
+    )
+    assert result.source.observation_class == "model_output"
+    assert result.source.observation == pytest.approx(float(percent / 100), rel=0, abs=1e-12)
+    assert result.source.candidate_digest == result.candidate_digest
+    assert result.source.denominator == "total_labor_force"
+    assert result.source.canonical_unit == "ratio"
+    assert result.source.status == "candidate_only"
+    assert result.store.get_bytes(result.source.raw_source_ref) == raw

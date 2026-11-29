@@ -21720,7 +21720,7 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "Four packets in scope, 21 requirements, 19 original local test contracts and one CS-004 addendum. At opening none is newly qualified.",
+        "status": "Four packets in scope, 21 requirements, 19 original local test contracts and one CS-004 addendum. DDM-01 confirms requirements 01–04 locally. Requirement 05 source checks pass and the installed profile remains at DA-05.",
         "baseline_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
         "next": "BER and Lex are independent. DDM-01 characterization precedes DDM-02 applicability, policy and calibration. Qualify E02-I11-A/B/C on the named local profiles."
       }
@@ -44075,14 +44075,18 @@
       "lane_sequence": 11,
       "track_id": "11-B",
       "track_position": 1,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION_WITH_DECLARED_REMAINDER",
+      "local_qualification": "QUALIFIED_NAMED_PROFILES_WITH_DECLARED_REMAINDERS",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "/root/ddm_contracts11",
       "base_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
-      "integrated_commit": null,
-      "actual_write_set": [],
-      "shared_writer": null,
+      "integrated_commit": "a28423fa5dc2ab08824a7633a966d1cc26acdde8",
+      "actual_write_set": [
+        "policy-engine/src/polisyos/ddm/__init__.py",
+        "policy-engine/src/polisyos/ddm/integration/__init__.py",
+        "policy-engine/tests/unit/ddm/test_contract_fresh_consumers.py"
+      ],
+      "shared_writer": "/root/ddm_contracts11",
       "decision_records": [],
       "requirement_ids": [
         "REQ-DDM-01-01",
@@ -44097,10 +44101,113 @@
         "TEST-DDM-01-03",
         "TEST-DDM-01-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "ddm01_source_native",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ddm01-independent.NGHFyebG/run/result.json",
+          "source_commit": "a28423fa5dc2ab08824a7633a966d1cc26acdde8",
+          "guard_sha256": "d56762af765f336418b9665b9bfdd663eb65054bc049c85ecde9c159292ef7da",
+          "result": "Independent 37/37 native contract and monitor tests on Python 3.14.3 with the active-worktree DDM-02 monitor. The commit binds DDM-01 owned bytes. Cold imports, retained names, malformed dates and distinct operational monitor output pass."
+        },
+        {
+          "id": "ddm01_typing_and_census",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ddm01/",
+          "source_commit": "a28423fa5dc2ab08824a7633a966d1cc26acdde8",
+          "result": "Six scoped mypy modules pass after two facade errors reproduced. Current/pre-move source and fixture census has no trusted archived event/budget writer bytes. Retained old names and synthetic replay; actual installed origin DA-05 pending."
+        }
+      ],
       "blockers": [],
       "deferred_ids": [
         "DA-05"
+      ],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-DDM-01-01",
+          "criterion_pointer": "04_Трассировка/DDM-01.json#/requirements/0",
+          "test_ids": [
+            "TEST-DDM-01-01"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Six cold supported entry points using import traps, and twelve lazy exports resolve to exact canonical objects. The real monitoring facade remains loadable.",
+          "evidence_refs": [
+            "ddm01_source_native",
+            "ddm01_typing_and_census"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-01-02",
+          "criterion_pointer": "04_Трассировка/DDM-01.json#/requirements/1",
+          "test_ids": [
+            "TEST-DDM-01-02"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The real adapter, manual schema and generated shape preserve strict extras, aliases and conditional evidence validation. The format checker rejects a malformed date and the native model rejects reversed time roles.",
+          "evidence_refs": [
+            "ddm01_source_native",
+            "ddm01_typing_and_census"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-01-03",
+          "criterion_pointer": "04_Трассировка/DDM-01.json#/requirements/2",
+          "test_ids": [
+            "TEST-DDM-01-03"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Bounded current/pre-move corpus and resource inventory. Exact legacy event and budget FQNs resolve in independent processes on synthetic witnesses. No trusted historical DDM writer bytes in the inspected corpus. Aliases retained.",
+          "evidence_refs": [
+            "ddm01_source_native",
+            "ddm01_typing_and_census"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-01-04",
+          "criterion_pointer": "04_Трассировка/DDM-01.json#/requirements/3",
+          "test_ids": [
+            "TEST-DDM-01-04"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Matched real drift-only and diagnostic-only cases preserve diagnostic and incident artifacts. Score/state are R2/67 and R4/100 respectively. Statistical applicability belongs to DDM-02.",
+          "evidence_refs": [
+            "ddm01_source_native",
+            "ddm01_typing_and_census"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-01-05",
+          "criterion_pointer": "04_Трассировка/DDM-01.json#/requirements/4",
+          "test_ids": [
+            "TEST-DDM-01-01",
+            "TEST-DDM-01-02",
+            "TEST-DDM-01-03"
+          ],
+          "binding_ids": [],
+          "status": "PARTIAL",
+          "basis": "Checkout resources, typed forwarding and actual time-format validation pass. Exact final noneditable wheel, sdist and rebuilt wheel origins require I12-A-B02 at DA-05.",
+          "evidence_refs": [
+            "ddm01_source_native",
+            "ddm01_typing_and_census"
+          ],
+          "remaining_kinds": [
+            "later_lane_dependency"
+          ]
+        }
       ]
     },
     {

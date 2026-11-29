@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Buffer, Iterable, Mapping
+from collections.abc import Buffer, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -17,6 +17,7 @@ from typing import (
     SupportsIndex,
     TypeGuard,
     cast,
+    runtime_checkable,
 )
 
 from pydantic import BaseModel
@@ -29,12 +30,20 @@ from polisyos.core.artifacts import (
     ArtifactStore,
     CoreJSONArtifactStore,
     CoreJSONArtifactStreamingReader,
+    CoreJsonReadLimits,
     RootedArtifactStore,
     matches_runtime_protocol,
     matches_runtime_protocol_definition,
+    read_core_json_artifact_bounded,
+    validate_core_model_bounded_read,
 )
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.canon import CanonSpec, to_canonical_bytes
+from polisyos.core.contracts.runtime import (
+    CompletedExAnteCandidateSource,
+    MethodMetricCandidateScore,
+)
 from polisyos.core.contracts.scientist import DiscoveryArtifactBundleRef
 from polisyos.foundry.methods.catalog.optimization.protocols import AmbiguityCertificate
 from polisyos.foundry.validation import normalize_phase2_artifact_family
@@ -114,6 +123,7 @@ from polisyos.scientist.policy_design.objectives import (
     ObjectiveStack,
     PolicyEvaluationBundle,
     PolicyEvaluationVector,
+    _normalize_policy_evaluation_vector,
 )
 from polisyos.scientist.policy_design.phase3 import resolve_phase3_gate
 from polisyos.scientist.policy_design.schema import (
@@ -1235,6 +1245,100 @@ def read_completed_admitted_method_metric_projection(
     )
 
 
+type CompletedSearchCandidateScoreReader = Callable[
+    [CompletedExAnteCandidateSource, ArtifactRef, str, PolicyEvaluationVector],
+    MethodMetricCandidateScore,
+]
+
+
+@runtime_checkable
+class _CompletedExAnteCandidateScoreOwner(Protocol):
+    def read_current_completed_ex_ante_candidate_score(
+        self, *, run_id: str, tenant_id: str, cell_id: str
+    ) -> MethodMetricCandidateScore: ...
+
+
+def bind_completed_search_candidate_score_reader(
+    ctx: ExecutionContext, *, comparison_contract_sha256: str | None = None
+) -> CompletedSearchCandidateScoreReader | None:
+    """Bind a live Runtime candidate score reader to the executing Search scope.
+
+    The reader accepts the completed source selector, exact source vector ref,
+    canonical hash of the evaluated candidate, and typed evaluation. Each call
+    reopens the source through the scoped Runtime owner. The returned projection
+    carries candidate-only authority.
+    """
+    owner = ctx.method_metric_selection_owner
+    tenant_id, cell_id = ctx.run.tenant_id, ctx.run.cell_id
+    if not tenant_id or not cell_id or not isinstance(owner, _CompletedExAnteCandidateScoreOwner):
+        return None
+    store = ctx.store
+    limits = CoreJsonReadLimits(
+        max_bytes=_runtime_method_metrics.MAX_METHOD_METRIC_SOURCE_BYTES,
+        max_manifest_bytes=_runtime_method_metrics.MAX_METHOD_METRIC_MANIFEST_BYTES,
+        max_depth=_runtime_method_metrics.MAX_METHOD_METRIC_READ_DEPTH,
+        max_elements=_runtime_method_metrics.MAX_METHOD_METRIC_READ_ELEMENTS,
+    )
+    vector_limits = replace(
+        limits, max_bytes=_runtime_method_metrics.MAX_POLICY_EVALUATION_VECTOR_BYTES
+    )
+    vector_canon = CanonSpec(forbid_floats=False, exclude_none=False)
+
+    def read(
+        source: CompletedExAnteCandidateSource,
+        source_vector_ref: ArtifactRef,
+        candidate_hash: str,
+        evaluation: PolicyEvaluationVector,
+    ) -> MethodMetricCandidateScore:
+        try:
+            current = owner.read_current_completed_ex_ante_candidate_score(
+                run_id=source.source_run_id, tenant_id=tenant_id, cell_id=cell_id
+            )
+            score = MethodMetricCandidateScore.model_validate(current.model_dump(mode="python"))
+            if score.status != "selected":
+                return score
+            candidate_ref, vector_ref = score.candidate_ref, score.source_vector_ref
+            if (
+                candidate_ref is None
+                or candidate_ref != source.candidate_ref
+                or vector_ref is None
+                or vector_ref != source_vector_ref
+            ):
+                return MethodMetricCandidateScore(
+                    status="invalid", limitations=("search_completed_source_selection_mismatch",)
+                )
+            if (
+                comparison_contract_sha256 is not None
+                and score.comparison_contract_sha256 != comparison_contract_sha256
+            ):
+                return MethodMetricCandidateScore(
+                    status="verification_missing",
+                    limitations=("search_completed_source_comparison_contract_mismatch",),
+                )
+            candidate = validate_core_model_bounded_read(
+                PolicyCandidateSchema,
+                read_core_json_artifact_bounded(store, candidate_ref, limits=limits),
+            )
+            vector = validate_core_model_bounded_read(
+                PolicyEvaluationVector,
+                read_core_json_artifact_bounded(store, vector_ref, limits=vector_limits),
+            )
+            if candidate.candidate_hash() != candidate_hash or to_canonical_bytes(
+                vector, vector_canon
+            ) != to_canonical_bytes(_normalize_policy_evaluation_vector(evaluation), vector_canon):
+                return MethodMetricCandidateScore(
+                    status="invalid", limitations=("search_completed_source_evaluation_mismatch",)
+                )
+            return score
+        except _POLICY_RUNTIME_LOAD_ERRORS:
+            return MethodMetricCandidateScore(
+                status="verification_missing",
+                limitations=("search_completed_source_read_unavailable",),
+            )
+
+    return read
+
+
 def persist_funnel_executed_work_packet(
     store: ArtifactStore,
     packet: FunnelExecutedWorkPacket,
@@ -1886,6 +1990,7 @@ def _resolve_current_policy_promotion_result(
 
 
 __all__ = [
+    "CompletedSearchCandidateScoreReader",
     "LatentDiscoveryBundleResolution",
     "PRODUCTION_POLICY_EVALUATION_BACKEND_ID",
     "PolicyEvaluationBackend",
@@ -1894,6 +1999,7 @@ __all__ = [
     "PolicyRuntimeProvenance",
     "ProductionPolicyEvaluationBackend",
     "SyntheticPolicyEvaluationBackend",
+    "bind_completed_search_candidate_score_reader",
     "build_policy_runtime_evaluation",
     "build_policy_simulation_results",
     "build_selection_benchmark_evaluation",

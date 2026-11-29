@@ -1,6 +1,7 @@
 """Real Runtime-owner source-selection witness; full E02 replay remains separate."""
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -9,9 +10,10 @@ import pytest
 from _helpers.completed_ex_ante_runtime import launch_completed_ex_ante_source
 from _helpers.control_worker import stop_embedded_control_worker
 
-from polisyos.core.artifacts import load_core_json_artifact
+from polisyos.core.artifacts import load_core_json_artifact, validate_core_model_json_artifact
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.contracts.runtime import CompletedExAnteCandidateSource
 from polisyos.core.run.context import RunContext
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.ir import UncertaintyType
@@ -40,6 +42,7 @@ from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics impo
     read_completed_admitted_method_metric_projection,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
+    bind_completed_search_candidate_score_reader,
     persist_policy_evaluation_vector_to_store,
 )
 from polisyos.scientist.nodes.builtins.decide.run_policy_blueprint_runtime import (
@@ -53,6 +56,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 from polisyos.scientist.policy_design.output import (
     load_policy_artifact_bundle,
     load_replayable_audit_bundle,
@@ -152,6 +156,48 @@ def test_measured_zero_is_not_an_empty_or_partial_funnel_approval(
     candidate, candidate_ref = prepared["candidate"], prepared["candidate_ref"]
     _assert_zero_funnel_projection(
         service, candidate, candidate_ref, source_run_id, tenant, cell, monkeypatch
+    )
+
+
+def _assert_zero_search_candidate_score(
+    ctx: ExecutionContext,
+    source: CompletedExAnteCandidateSource,
+    vector_ref: ArtifactRef,
+    candidate: PolicyCandidateSchema,
+) -> None:
+    vector = validate_core_model_json_artifact(PolicyEvaluationVector, ctx.store, vector_ref)
+    candidate_hash = candidate.candidate_hash()
+    reader = bind_completed_search_candidate_score_reader(ctx)
+    assert reader is not None
+    score = reader(source, vector_ref, candidate_hash, vector)
+    assert score.status == "selected", score.limitations
+    assert score.candidate_ref == source.candidate_ref and score.source_vector_ref == vector_ref
+    assert score.minimized_score == score.maximizing_coordinate == 0.0
+    assert score.authority_status == "candidate_only" and score.revalidation_required
+
+    wrong_profile = vector_ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "0" * 64})
+    assert reader(source, wrong_profile, candidate_hash, vector).limitations == (
+        "search_completed_source_selection_mismatch",
+    )
+    assert reader(source, vector_ref, "sha256:" + "0" * 64, vector).status == "invalid"
+    altered = vector.model_copy(update={"candidate_id": "unrelated"})
+    assert reader(source, vector_ref, candidate_hash, altered).status == "invalid"
+
+    foreign_contract_reader = bind_completed_search_candidate_score_reader(
+        ctx, comparison_contract_sha256="0" * 64
+    )
+    assert foreign_contract_reader is not None
+    mismatched = foreign_contract_reader(source, vector_ref, candidate_hash, vector)
+    assert mismatched.status == "verification_missing" and mismatched.minimized_score is None
+    missing_source = source.model_copy(update={"source_run_id": source.source_run_id + "-missing"})
+    assert (
+        reader(missing_source, vector_ref, candidate_hash, vector).status == "verification_missing"
+    )
+    assert (
+        bind_completed_search_candidate_score_reader(
+            replace(ctx, method_metric_selection_owner=None)
+        )
+        is None
     )
 
 
@@ -333,6 +379,21 @@ def _assert_zero_funnel_projection(
             kind=registry_manifest.kind,
             media_type=registry_manifest.media_type,
             manifest_profile_sha256=registry_edge.manifest_profile_sha256,
+        )
+        _assert_zero_search_candidate_score(
+            ExecutionContext(
+                store=store,
+                run=RunContext.start(
+                    store=store, registry_bundle=registry_ref, tenant_id=tenant, cell_id=cell
+                ),
+                logger=logging.getLogger(__name__),
+                method_metric_selection_owner=service,
+            ),
+            CompletedExAnteCandidateSource(
+                source_run_id=source_run_id, candidate_ref=candidate_ref
+            ),
+            selected_vector_ref,
+            candidate,
         )
         welfare_ref, ambiguity_ref = _phase3_ready_refs(store)
         for output, action, status, _, value in cases:

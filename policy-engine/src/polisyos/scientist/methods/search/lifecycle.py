@@ -108,9 +108,11 @@ class _SearchLifecycleOwner:
         metrics: MetricsRegistry | None = None,
         metrics_factory: Callable[[], MetricsRegistry] | None = None,
         bound_owner_validator: Callable[[CandidateGenerator, Any, Any], None] | None = None,
+        sentinel_admission: Callable[[dict[str, Any]], bool] | None = None,
     ) -> None:
         self._config = config
         self._generator = candidate_generator
+        self._sentinel_admission = sentinel_admission
         if config.producer_settlement_store is not None:
             assert config.producer_run_binding is not None
             if bound_owner_validator is None:
@@ -1185,7 +1187,11 @@ class _SearchLifecycleOwner:
         policy_candidate_hash(candidate_proposal or candidate)
         stage_a_ticket: str | None = None
         iter_start = datetime.now(UTC)
-        is_sentinel = extract_sentinel_metadata(candidate) is not None
+        is_sentinel = (
+            self._sentinel_admission(candidate)
+            if self._sentinel_admission is not None
+            else extract_sentinel_metadata(candidate) is not None
+        )
 
         stage_a_passed = True
         stage_a_score: float | None = None

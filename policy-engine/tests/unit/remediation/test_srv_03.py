@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from pydantic import AliasChoices, Field, ValidationError
 
+from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scientist.methods.autotune import (
     BenchmarkEvaluation,
@@ -19,20 +21,34 @@ from polisyos.scientist.methods.autotune import (
     SearchLoopSpec,
     persist_benchmark_suite,
 )
-from polisyos.scientist.methods.autotune.models import load_model_artifact
+from polisyos.scientist.methods.autotune.models import (
+    load_model_artifact,
+    persist_benchmark_evaluation,
+)
 from polisyos.scientist.methods.autotune.runtime import (
     PydanticMutationCodec,
     SequenceCandidateGenerator,
 )
 from polisyos.scientist.methods.search.adapters import LegacySearchServiceAdapter
-from polisyos.scientist.methods.search.contracts import EvaluationBundle, SearchStatus
+from polisyos.scientist.methods.search.contracts import (
+    EvaluationBundle,
+    SearchStatus,
+    read_search_interruption,
+)
 from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
 from polisyos.scientist.methods.search.lifecycle import _SearchLifecycleOwner
 from polisyos.scientist.methods.search.objective import (
     BudgetDeficitObjective,
     CompositeObjective,
+    ObjectiveScoreStatus,
     ObjectiveValue,
     OptimizationDirection,
+)
+from polisyos.scientist.methods.search.sentinels import (
+    SentinelCandidate,
+    SentinelInjector,
+    SentinelKind,
+    SentinelSet,
 )
 from polisyos.scientist.methods.search.stopping import CostBudgetStopping, MaxIterations
 
@@ -41,8 +57,6 @@ from polisyos.scientist.methods.search.stopping import CostBudgetStopping, MaxIt
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from polisyos.core.artifacts.manifest import ArtifactRef
 
 
 class _CostObjective:
@@ -113,20 +127,24 @@ def test_current_controller_trace_preserves_warm_sentinel_empty_error_resume(
         del context
         candidate_id = str(candidate["candidate_id"])
         evaluated.append(candidate_id)
+        simulation_results = {
+            "budget_deficit": candidate["cost"],
+            "metric_units": {"budget_deficit": "EUR"},
+        }
         if candidate_id == "evaluator-error":
             return {
-                "simulation_results": {"cost": candidate["cost"]},
+                "simulation_results": simulation_results,
                 "feedback": {"verdict": "REJECT", "reason": "evaluator_error"},
             }
         return {
-            "simulation_results": {"cost": candidate["cost"]},
+            "simulation_results": simulation_results,
             "feedback": {"verdict": "APPROVE"},
         }
 
     controller = owner_type(
         config=SearchConfig(
             stopping=MaxIterations(2),
-            objective=CompositeObjective([_CostObjective()]),
+            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
             batch_size=2,
             initial_evaluations=[
                 {
@@ -155,7 +173,11 @@ def test_current_controller_trace_preserves_warm_sentinel_empty_error_resume(
     assert result.stage_b_evaluations == 3
     assert result.telemetry["sentinel_evaluations"] == 1
     assert result.telemetry["scientific_evaluations"] == 2
-    assert result.telemetry["training_evaluations"] == 1
+    warm = result.history[0]
+    assert warm.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
+    assert warm.objective_value is None
+    assert not warm.is_promising
+    assert result.telemetry["training_evaluations"] == 0
     assert result.telemetry["generation_transition"]["kind"] == "transient_empty"
     # Sentinel observations are counted separately and intentionally do not
     # enter the ordinary history visible to the next generator call.
@@ -220,8 +242,6 @@ def test_lifecycle_owner_propagates_evaluator_exception_with_failed_partial(
     if boundary != "feedback":
         assert raised.value is error
     assert owner._status is SearchStatus.FAILED
-    from polisyos.scientist.methods.search.contracts import read_search_interruption
-
     interrupted = read_search_interruption(raised.value)
     assert interrupted is not None
     assert interrupted.phase == "evaluation"
@@ -249,6 +269,13 @@ def test_lifecycle_owner_propagates_evaluator_exception_with_failed_partial(
 
 class _RunnerMutation(MutationArtifact):
     value: int
+
+
+class _ReservedSubjectMutation(_RunnerMutation):
+    semantic: dict[str, str]
+    strategy_metadata: dict[str, str] = Field(
+        validation_alias=AliasChoices("strategy_metadata", "_strategy_metadata")
+    )
 
 
 class _IdentityGenerator:
@@ -321,7 +348,8 @@ def test_legacy_ask_tell_adapter_shares_facade_lifecycle_owner() -> None:
     assert service.controller._run_state is service.owner._run_state
     assert service.controller._run_state.evaluation_iterations == 1
     assert result.history_length == 1
-    assert result.best_candidate == proposal.payload
+    assert result.best_candidate is None
+    assert result.best_objective is None
 
 
 def test_native_service_preserves_negative_string_candidate_id() -> None:
@@ -345,6 +373,18 @@ def test_native_service_generates_id_only_when_candidate_id_is_absent() -> None:
 
 
 class _RunnerEvaluator:
+    def __init__(
+        self,
+        mutation_type: type[_RunnerMutation] = _RunnerMutation,
+        *,
+        metric_unit: str | None = "dimensionless",
+        runtime_split_type: BenchmarkSplit = BenchmarkSplit.HOLDOUT,
+    ) -> None:
+        self.mutation_type = mutation_type
+        self.metric_unit = metric_unit
+        self.runtime_split_type = runtime_split_type
+        self.seen: list[tuple[ArtifactRef, int, object]] = []
+
     def evaluate(
         self,
         candidate_ref: ArtifactRef,
@@ -352,7 +392,8 @@ class _RunnerEvaluator:
         context: dict[str, Any],
     ) -> BenchmarkEvaluation:
         del suite_ref
-        candidate = load_model_artifact(context["store"], candidate_ref, _RunnerMutation)
+        candidate = load_model_artifact(context["store"], candidate_ref, self.mutation_type)
+        self.seen.append((candidate_ref, candidate.value, context.get("sentinel_role")))
         score = float(candidate.value)
         return BenchmarkEvaluation(
             loop_id="srv03-loop",
@@ -367,7 +408,8 @@ class _RunnerEvaluator:
             },
             guardrails={"score_present": True},
             promotable=True,
-            runtime_split_type=BenchmarkSplit.HOLDOUT,
+            runtime_split_type=self.runtime_split_type,
+            metadata={} if self.metric_unit is None else {"metric_unit": self.metric_unit},
         )
 
 
@@ -407,6 +449,7 @@ def test_current_autotune_runner_characterizes_real_cas_consumer_path(
         promotion_policy=PromotionPolicy(
             loop_id="srv03-loop",
             primary_metric="score",
+            unit="dimensionless",
             direction=MetricDirection.MAXIMIZE,
             compare_split=BenchmarkSplit.HOLDOUT,
             min_sample_count=1,
@@ -445,3 +488,280 @@ def test_current_autotune_runner_characterizes_real_cas_consumer_path(
 
     promoted = load_model_artifact(fresh_store, persisted_candidate_ref, _RunnerMutation)
     assert promoted.model_dump(mode="json") == result.best_candidate
+    assert result.best_objective == -7.0
+    assert [record.score_status.value for record in result.history] == ["available"] * 3
+
+
+def test_actual_runner_benchmarks_and_persists_control_without_promoting_it(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = ChampionRegistry(root=tmp_path / "registry", store=store)
+    suite_ref = persist_benchmark_suite(
+        store, BenchmarkSuite(suite_id="srv03-suite", suite_version="1.0")
+    )
+    ordinary = SequenceCandidateGenerator(
+        [_RunnerMutation(loop_id="srv03-loop", value=value) for value in (2, 7, 3)]
+    )
+    injector = SentinelInjector(
+        SentinelSet(
+            set_id="srv03-controls",
+            suite_id="srv03-suite",
+            injection_rate=2,
+            sentinels=[
+                SentinelCandidate(
+                    sentinel_id="srv03-control",
+                    kind=SentinelKind.REGRESSION,
+                    candidate=_RunnerMutation(loop_id="srv03-loop", value=99).model_dump(
+                        mode="json"
+                    ),
+                )
+            ],
+        )
+    )
+    benchmark = _RunnerEvaluator()
+    policy = PromotionPolicy(
+        loop_id="srv03-loop",
+        primary_metric="score",
+        unit="dimensionless",
+        compare_split=BenchmarkSplit.HOLDOUT,
+        required_guardrails=["score_present"],
+    )
+    spec = SearchLoopSpec(
+        loop_id="srv03-loop",
+        mutation_codec=PydanticMutationCodec(_RunnerMutation),
+        candidate_generator=injector.wrap_candidate_generator(ordinary),
+        benchmark_evaluator=benchmark,
+        promotion_policy=policy,
+    )
+
+    result = SearchLoopRunner(store=store, registry=registry).run(
+        spec, suite_ref=suite_ref, max_iterations=3
+    )
+
+    assert [value for _, value, _ in benchmark.seen] == [2, 7, 99, 3]
+    sentinel_ref, _, role = benchmark.seen[2]
+    assert role is not None
+    assert result.telemetry["sentinel_evaluations"] == 1
+    assert result.stage_b_evaluations == 4
+    assert [step.candidate["value"] for step in result.history] == [2, 7, 3]
+    assert result.best_objective == -7.0
+    assert result.best_candidate is not None
+    assert result.best_candidate["value"] == 7
+    assert [point["candidate"]["value"] for point in result.pareto_front] == [7]
+
+    fresh_store = FileSystemCAS(tmp_path / "cas")
+    fresh_registry = ChampionRegistry(root=tmp_path / "registry", store=fresh_store)
+    champion = fresh_registry.get("srv03-loop")
+    assert champion is not None
+    assert champion.candidate_ref == benchmark.seen[1][0]
+    [control_ref] = [
+        ArtifactRef.model_validate(raw)
+        for raw in result.telemetry["sentinel_benchmark_evaluation_refs"]
+    ]
+    assert control_ref.manifest_profile_sha256 is not None
+    control = load_model_artifact(fresh_store, control_ref, BenchmarkEvaluation)
+    assert control.candidate_ref == sentinel_ref
+    assert control.sentinel_role == role
+    assert control.primary_value(split=BenchmarkSplit.HOLDOUT, metric="score") == 99.0
+    assert control.promotable is False
+    # Independently replay the ordinary promotion API with the same persisted role,
+    # including a caller reasserting the earlier evaluator's promising flag.
+    evaluation_ref = persist_benchmark_evaluation(
+        fresh_store,
+        control.model_copy(update={"promotable": True}),
+        inputs=[input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")],
+    )
+    denied = fresh_registry.consider_promotion(
+        "srv03-loop", sentinel_ref, evaluation_ref, policy, suite_ref=suite_ref
+    )
+    assert denied.promoted is False
+    assert denied.reason == "sentinel_evaluation_ineligible"
+    assert fresh_registry.get("srv03-loop") == champion
+
+
+@pytest.mark.parametrize("surface", ["initial", "sequence", "wrapped_batch"])
+def test_actual_runner_refuses_unissued_control_before_benchmark(
+    tmp_path: Path, surface: str
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = ChampionRegistry(root=tmp_path / "registry", store=store)
+    suite_ref = persist_benchmark_suite(
+        store, BenchmarkSuite(suite_id="srv03-suite", suite_version="1.0")
+    )
+    ordinary = _RunnerMutation(loop_id="srv03-loop", value=2)
+    sentinel_set = SentinelSet(
+        set_id="srv03-controls",
+        suite_id="srv03-suite",
+        injection_rate=1,
+        sentinels=[
+            SentinelCandidate(
+                sentinel_id="srv03-control",
+                kind=SentinelKind.REGRESSION,
+                candidate=_RunnerMutation(loop_id="srv03-loop", value=99).model_dump(mode="json"),
+            )
+        ],
+    )
+    # The exact marker is valid for a different injector. At the batch boundary
+    # the active injector will emit its own identical control after this raw row.
+    raw_control = SentinelInjector(sentinel_set).inject_batch([ordinary.model_dump(mode="json")])[1]
+    generator = SequenceCandidateGenerator([raw_control, ordinary])
+    if surface != "sequence":
+        generator = SentinelInjector(sentinel_set).wrap_candidate_generator(generator)
+    benchmark = _RunnerEvaluator()
+    policy = PromotionPolicy(
+        loop_id="srv03-loop",
+        primary_metric="score",
+        unit="dimensionless",
+        compare_split=BenchmarkSplit.HOLDOUT,
+    )
+    spec = SearchLoopSpec(
+        loop_id="srv03-loop",
+        mutation_codec=PydanticMutationCodec(_RunnerMutation),
+        candidate_generator=generator,
+        benchmark_evaluator=benchmark,
+        promotion_policy=policy,
+    )
+    initial = {"initial": raw_control, "sequence": None, "wrapped_batch": ordinary}[surface]
+    with pytest.raises(ValueError, match="search_sentinel_role_unissued") as raised:
+        SearchLoopRunner(store=store, registry=registry).run(
+            spec, suite_ref=suite_ref, initial_candidate=initial, max_iterations=2
+        )
+
+    expected_calls = [2] if surface == "wrapped_batch" else []
+    assert [value for _, value, _ in benchmark.seen] == expected_calls
+    assert all(role is None for _, _, role in benchmark.seen)
+    assert (registry.get("srv03-loop") is not None) == bool(expected_calls)
+    interruption = read_search_interruption(raised.value)
+    assert interruption is not None
+    assert interruption.result.stage_b_evaluations == len(expected_calls)
+    assert interruption.result.telemetry["sentinel_stage_b_evaluations"] == 0
+    assert interruption.result.telemetry["sentinel_evaluations"] == 0
+
+
+def test_actual_runner_keeps_declared_reserved_alias_and_rejects_unknown_subject(
+    tmp_path: Path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    suite_ref = persist_benchmark_suite(
+        store, BenchmarkSuite(suite_id="srv03-suite", suite_version="1.0")
+    )
+    registry = ChampionRegistry(root=tmp_path / "registry", store=store)
+    benchmark = _RunnerEvaluator(_ReservedSubjectMutation)
+    subject = {
+        "loop_id": "srv03-loop",
+        "value": 3,
+        "semantic": {"constraint": "expenditure ceiling"},
+        "_strategy_metadata": {"district": "north"},
+    }
+    spec = SearchLoopSpec(
+        loop_id="srv03-loop",
+        mutation_codec=PydanticMutationCodec(_ReservedSubjectMutation),
+        candidate_generator=SequenceCandidateGenerator([subject]),
+        benchmark_evaluator=benchmark,
+        promotion_policy=PromotionPolicy(
+            loop_id="srv03-loop",
+            primary_metric="score",
+            unit="dimensionless",
+            compare_split=BenchmarkSplit.HOLDOUT,
+        ),
+    )
+    runner = SearchLoopRunner(store=store, registry=registry)
+
+    result = runner.run(spec, suite_ref=suite_ref, max_iterations=1)
+
+    selected = _ReservedSubjectMutation.model_validate(result.history[0].candidate)
+    fresh = FileSystemCAS(tmp_path / "cas")
+    decoded = load_model_artifact(fresh, benchmark.seen[0][0], _ReservedSubjectMutation)
+    assert selected == decoded
+    assert decoded.semantic == {"constraint": "expenditure ceiling"}
+    assert decoded.strategy_metadata == {"district": "north"}
+    with pytest.raises(ValidationError, match="unexpected"):
+        runner.run(
+            spec,
+            suite_ref=suite_ref,
+            initial_candidate={**subject, "__unexpected": True},
+            max_iterations=1,
+        )
+    assert len(benchmark.seen) == 1
+
+    strict_spec = SearchLoopSpec(
+        loop_id="srv03-loop",
+        mutation_codec=PydanticMutationCodec(_RunnerMutation),
+        candidate_generator=SequenceCandidateGenerator([subject]),
+        benchmark_evaluator=benchmark,
+        promotion_policy=spec.promotion_policy,
+    )
+    for name in ("semantic", "_strategy_metadata"):
+        with pytest.raises(ValidationError, match=name):
+            runner.run(
+                strict_spec,
+                suite_ref=suite_ref,
+                initial_candidate={"loop_id": "srv03-loop", "value": 3, name: subject[name]},
+                max_iterations=1,
+            )
+    with pytest.raises(ValueError, match="search_sentinel_role_invalid"):
+        runner.run(
+            strict_spec,
+            suite_ref=suite_ref,
+            initial_candidate={"loop_id": "srv03-loop", "value": 3, "__sentinel__": False},
+            max_iterations=1,
+        )
+    assert len(benchmark.seen) == 1
+
+
+@pytest.mark.parametrize(
+    ("observed_unit", "observed_split", "selected_split", "expected_status"),
+    [
+        (None, BenchmarkSplit.HOLDOUT, BenchmarkSplit.HOLDOUT, ObjectiveScoreStatus.UNAVAILABLE),
+        ("EUR", BenchmarkSplit.HOLDOUT, BenchmarkSplit.HOLDOUT, ObjectiveScoreStatus.INVALID),
+        (
+            "dimensionless",
+            BenchmarkSplit.SELECTION,
+            BenchmarkSplit.HOLDOUT,
+            ObjectiveScoreStatus.UNAVAILABLE,
+        ),
+        (
+            "dimensionless",
+            BenchmarkSplit.SENTINEL,
+            BenchmarkSplit.SENTINEL,
+            ObjectiveScoreStatus.UNAVAILABLE,
+        ),
+    ],
+)
+def test_actual_runner_withholds_incompatible_benchmark_score(
+    tmp_path: Path,
+    observed_unit: str | None,
+    observed_split: BenchmarkSplit,
+    selected_split: BenchmarkSplit,
+    expected_status: ObjectiveScoreStatus,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = ChampionRegistry(root=tmp_path / "registry", store=store)
+    suite_ref = persist_benchmark_suite(
+        store, BenchmarkSuite(suite_id="srv03-suite", suite_version="1.0")
+    )
+    candidate = _RunnerMutation(loop_id="srv03-loop", value=3)
+    benchmark = _RunnerEvaluator(metric_unit=observed_unit, runtime_split_type=observed_split)
+    spec = SearchLoopSpec(
+        loop_id="srv03-loop",
+        mutation_codec=PydanticMutationCodec(_RunnerMutation),
+        candidate_generator=SequenceCandidateGenerator([candidate]),
+        benchmark_evaluator=benchmark,
+        promotion_policy=PromotionPolicy(
+            loop_id="srv03-loop",
+            primary_metric="score",
+            unit="dimensionless",
+            compare_split=selected_split,
+        ),
+    )
+    result = SearchLoopRunner(store=store, registry=registry).run(
+        spec, suite_ref=suite_ref, max_iterations=1
+    )
+    assert len(benchmark.seen) == 1
+    [step] = result.history
+    assert step.score_status is expected_status
+    assert step.objective_value is None
+    assert result.best_candidate is None
+    assert result.pareto_front == []
+    assert registry.get("srv03-loop") is None

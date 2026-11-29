@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeGuard, TypeVar
 from uuid import uuid4
 
-from pydantic import BaseModel, ValidationError
+from pydantic import AliasChoices, AliasPath, BaseModel, ValidationError
 
 from polisyos.core.artifacts import (
     ArtifactWriteOptions,
@@ -35,10 +35,14 @@ from polisyos.scientist.methods.search.controller import (
     TracedLLMCandidateGenerator,
 )
 from polisyos.scientist.methods.search.objective import (
-    BaseObjective,
     CompositeObjective,
-    OptimizationDirection,
     _configured_search_metric_profile_fingerprint,
+    _ConfiguredSearchMetricObjective,
+)
+from polisyos.scientist.methods.search.sentinels import (
+    SENTINEL_METADATA_KEY,
+    _capture_sentinel_dispatch,
+    extract_sentinel_metadata,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
 
@@ -52,6 +56,7 @@ from .models import (
     ChampionPointer,
     MetricDirection,
     MutationArtifact,
+    MutationCodec,
     PromotionPolicy,
     PydanticMutationCodec,
     SearchGPFitBasis,
@@ -59,6 +64,7 @@ from .models import (
     SearchGPProposalUncertainty,
     SearchLoopSpec,
     SearchMethodRunProfile,
+    SearchSentinelRole,
     _benchmark_evaluation_artifact_kind,
     _benchmark_evaluation_input_refs,
     _search_method_parameters_match_run_profile,
@@ -263,34 +269,6 @@ class ChampionBackedRuntimeLoader(Generic[ModelT]):
             )
         payload = load_model_artifact(self._store, champion.candidate_ref, self._model_cls)
         return payload
-
-
-class _AutotuneObjective(BaseObjective):
-    def __init__(self, policy: PromotionPolicy):
-        super().__init__(weight=1.0)
-        self._policy = policy
-
-    @property
-    def name(self) -> str:
-        return self._policy.primary_metric
-
-    @property
-    def direction(self) -> OptimizationDirection:
-        return OptimizationDirection.MINIMIZE
-
-    def _extract_value(self, results: dict[str, Any]) -> float:
-        raw_metric = results.get(self._policy.primary_metric)
-        if isinstance(raw_metric, bool) or raw_metric is None:
-            return float("inf")
-        try:
-            metric = float(raw_metric)
-        except (TypeError, ValueError, OverflowError):
-            return float("inf")
-        if not isfinite(metric):
-            return float("inf")
-        if self._policy.direction == MetricDirection.MAXIMIZE:
-            return -metric
-        return metric
 
 
 @dataclass
@@ -1791,6 +1769,48 @@ def _search_method_split_label(
     return None
 
 
+def _declares_mutation_field(codec: MutationCodec, name: str) -> bool:
+    if not isinstance(codec, PydanticMutationCodec):
+        return False
+    for field_name, field in codec._model_cls.model_fields.items():
+        alias = field.validation_alias
+        if field_name == name or alias == name:
+            return True
+        if isinstance(alias, AliasPath) and alias.path[0] == name:
+            return True
+        if isinstance(alias, AliasChoices) and any(
+            path[0] == name for path in alias.convert_to_aliases()
+        ):
+            return True
+    return False
+
+
+def _candidate_sentinel_role(
+    candidate: dict[str, Any], *, issued: bool
+) -> SearchSentinelRole | None:
+    if SENTINEL_METADATA_KEY not in candidate:
+        return None
+    marker = extract_sentinel_metadata(candidate)
+    if marker is None:
+        raise ValueError("search_sentinel_role_invalid")
+    if not issued:
+        raise ValueError("search_sentinel_role_unissued")
+    return SearchSentinelRole.model_validate(
+        {key: marker[key] for key in SearchSentinelRole.model_fields if key in marker}
+    )
+
+
+def _is_legacy_bayesian_profile_marker(metadata: Any) -> bool:
+    """Recognize the historical compatibility hint without admitting a source receipt."""
+    return (
+        isinstance(metadata, dict)
+        and set(metadata) == {"candidate_id", "warm_start_compatibility"}
+        and isinstance(metadata["candidate_id"], str)
+        and bool(metadata["candidate_id"].strip())
+        and isinstance(metadata["warm_start_compatibility"], dict)
+    )
+
+
 def _complete_search_gp_uncertainty_profile_fields(
     profile: BayesianSourceProfile,
 ) -> tuple[str, str, str, str, int, str, str]:
@@ -1934,9 +1954,40 @@ class SearchLoopRunner:
                 if not callable(warm_start):
                     raise TypeError("candidate generator does not accept warm-start evaluations")
                 warm_start(warm_start_evaluations)
-        objective = CompositeObjective([_AutotuneObjective(spec.promotion_policy)])
+        policy = spec.promotion_policy
+        objective = CompositeObjective(
+            [
+                _ConfiguredSearchMetricObjective(
+                    metric_name=policy.primary_metric,
+                    source_direction=policy.direction.value,
+                    expected_unit=policy.unit,
+                )
+            ]
+        )
         from polisyos.scientist.methods.search.lifecycle import _SearchLifecycleOwner
         from polisyos.scientist.methods.search.service import _NativeSearchServiceDriver
+
+        sentinel_evaluation_refs: list[dict[str, Any]] = []
+        sentinel_role: SearchSentinelRole | None = None
+
+        def admit_sentinel(candidate: dict[str, Any]) -> bool:
+            nonlocal sentinel_role
+            issued = sentinel_dispatch is not None and sentinel_dispatch.consume(candidate)
+            sentinel_role = _candidate_sentinel_role(candidate, issued=issued)
+            return sentinel_role is not None
+
+        def evaluate_candidate(candidate: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+            result = self._evaluate_candidate(
+                spec,
+                suite_ref=suite_ref,
+                candidate_payload=candidate,
+                context=ctx,
+                generator=generator,
+                sentinel_role=sentinel_role,
+            )
+            if "sentinel_role" in result["metadata"]:
+                sentinel_evaluation_refs.append(result["metadata"]["evaluation_artifact_ref"])
+            return result
 
         lifecycle_owner = _SearchLifecycleOwner(
             config=SearchConfig(
@@ -1948,13 +1999,8 @@ class SearchLoopRunner:
             ),
             candidate_generator=generator,
             stage_a_evaluator=lambda candidate, ctx: (0.0, True),
-            stage_b_evaluator=lambda candidate, ctx: self._evaluate_candidate(
-                spec,
-                suite_ref=suite_ref,
-                candidate_payload=candidate,
-                context=ctx,
-                generator=generator,
-            ),
+            stage_b_evaluator=evaluate_candidate,
+            sentinel_admission=admit_sentinel,
             bound_owner_validator=TracedLLMCandidateGenerator.require_bound_owner,
         )
         initial_payload = (
@@ -1963,18 +2009,22 @@ class SearchLoopRunner:
             else initial_candidate
         )
         driver = _NativeSearchServiceDriver(lifecycle_owner)
-        if producer_settlement_store is None:
-            return driver.run_search(
-                initial_context=runtime_context,
-                initial_candidate=initial_payload,
-            )
-        if producer_run_binding is None:
-            raise ValueError("producer run binding is required with settlement store")
-        with producer_settlement_store.producer_run_binding_scope(producer_run_binding):
-            return driver.run_search(
-                initial_context=runtime_context,
-                initial_candidate=initial_payload,
-            )
+        with _capture_sentinel_dispatch(generator) as sentinel_dispatch:
+            if producer_settlement_store is None:
+                result = driver.run_search(
+                    initial_context=runtime_context,
+                    initial_candidate=initial_payload,
+                )
+            else:
+                assert producer_run_binding is not None
+                with producer_settlement_store.producer_run_binding_scope(producer_run_binding):
+                    result = driver.run_search(
+                        initial_context=runtime_context,
+                        initial_candidate=initial_payload,
+                    )
+        if sentinel_evaluation_refs:
+            result.telemetry["sentinel_benchmark_evaluation_refs"] = sentinel_evaluation_refs
+        return result
 
     def _evaluate_candidate(
         self,
@@ -1984,22 +2034,47 @@ class SearchLoopRunner:
         candidate_payload: dict[str, Any],
         context: dict[str, Any],
         generator: Any,
+        sentinel_role: SearchSentinelRole | None = None,
     ) -> dict[str, Any]:
         codec = spec.mutation_codec
         if codec is None:
             raise ValueError(f"Search loop '{spec.loop_id}' is missing a mutation codec")
-        projected_payload = dict(candidate_payload)
-        generation_metadata = projected_payload.pop("_strategy_metadata", None)
-        if (
-            isinstance(codec, PydanticMutationCodec)
-            and "semantic" not in codec._model_cls.model_fields
-        ):
-            projected_payload.pop("semantic", None)
-        candidate = codec.decode(projected_payload)
         from .bayesian_generator import BayesianCandidateGenerator
 
-        claim_selected_profile = spec.loop_id == "claim_adjudication"
+        projected_payload = dict(candidate_payload)
+        if sentinel_role is not None:
+            projected_payload.pop(SENTINEL_METADATA_KEY)
+        elif SENTINEL_METADATA_KEY in candidate_payload:
+            raise ValueError("search_sentinel_role_unissued")
         bayesian_selected_profile = type(generator) is BayesianCandidateGenerator
+        proposal_receipt = (
+            BayesianCandidateGenerator._consume_issued_source_profile(generator, candidate_payload)
+            if bayesian_selected_profile and sentinel_role is None
+            else None
+        )
+        generation_metadata = None
+        if proposal_receipt is not None:
+            if _declares_mutation_field(codec, "_strategy_metadata"):
+                raise ValueError("candidate_strategy_metadata_subject_conflict")
+            generation_metadata = projected_payload.pop("_strategy_metadata")
+        elif (
+            bayesian_selected_profile
+            and sentinel_role is None
+            and not _declares_mutation_field(codec, "_strategy_metadata")
+            and _is_legacy_bayesian_profile_marker(projected_payload.get("_strategy_metadata"))
+        ):
+            # Preserve ordinary evaluation behind the old hint. Only the
+            # generator-issued receipt may place strategy data in the benchmark.
+            projected_payload.pop("_strategy_metadata")
+        if (
+            proposal_receipt is not None
+            and not _declares_mutation_field(codec, "semantic")
+            and projected_payload.get("semantic") == {"interventions": []}
+        ):
+            projected_payload.pop("semantic")
+        candidate = codec.decode(projected_payload)
+
+        claim_selected_profile = spec.loop_id == "claim_adjudication"
         method_job_selected_profile = isinstance(
             spec.benchmark_evaluator,
             MethodJobBenchmarkEvaluator,
@@ -2037,25 +2112,31 @@ class SearchLoopRunner:
                 "policy": spec.promotion_policy,
                 "loop_id": spec.loop_id,
                 "candidate_generation_metadata": generation_metadata,
+                "sentinel_role": sentinel_role,
                 "evaluation_id": evaluation_id,
                 "evaluation_attempt_id": evaluation_attempt_id,
             },
         )
+        if evaluation.candidate_ref.model_dump(mode="json") != candidate_ref.model_dump(
+            mode="json"
+        ):
+            raise ValueError("benchmark_evaluation_candidate_identity_mismatch")
+        control_split = evaluation.resolved_runtime_split_type() is BenchmarkSplit.SENTINEL
         evaluation_metadata = dict(evaluation.metadata)
         evaluation_metadata.pop(_SEARCH_SOURCE_RECEIPT_KEY, None)
         evaluation = evaluation.model_copy(
-            update={"search_source_profile": None, "metadata": evaluation_metadata}
+            update={
+                "search_source_profile": None,
+                "metadata": evaluation_metadata,
+                "sentinel_role": sentinel_role,
+                "promotable": evaluation.promotable and sentinel_role is None and not control_split,
+            }
         )
-        source_profile: BayesianSourceProfile | None = None
-        proposal_receipt: dict[str, Any] | None = None
-        if type(generator) is BayesianCandidateGenerator and _is_method_job_benchmark_evaluator(
-            spec.benchmark_evaluator
-        ):
-            proposal_receipt = BayesianCandidateGenerator._consume_issued_source_profile(
-                generator, candidate_payload
-            )
-            if proposal_receipt is not None:
-                source_profile = proposal_receipt["profile"]
+        source_profile = (
+            proposal_receipt["profile"]
+            if proposal_receipt is not None and method_job_evaluator is not None
+            else None
+        )
         if (
             source_profile is not None
             and proposal_receipt is not None
@@ -2367,7 +2448,12 @@ class SearchLoopRunner:
             simulation_results["execution_work_packet_ref"] = str(
                 evaluation.execution_work_packet_ref.artifact_id
             )
-        if primary_value is not None and isfinite(primary_value):
+        if (
+            primary_value is not None
+            and isfinite(primary_value)
+            and not control_split
+            and evaluation.resolved_runtime_split_type() == spec.promotion_policy.compare_split
+        ):
             primary_metric = spec.promotion_policy.primary_metric
             simulation_results[primary_metric] = primary_value
             # This is the evaluator's existing candidate-grade projection.
@@ -2380,6 +2466,14 @@ class SearchLoopRunner:
                 and source_unit == source_unit.strip()
             ):
                 simulation_results["metric_units"] = {primary_metric: source_unit}
+        result_metadata = {
+            "evaluation_id": str(evaluation_ref.artifact_id),
+            "evaluation_artifact_ref": evaluation_ref.model_dump(mode="json"),
+            "provenance_ref": str(provenance_ref.artifact_id),
+            "split": evaluation.resolved_runtime_split_type().value,
+        }
+        if sentinel_role is not None:
+            result_metadata["sentinel_role"] = sentinel_role.model_dump(mode="json")
         return {
             "simulation_results": simulation_results,
             "feedback": {
@@ -2389,12 +2483,7 @@ class SearchLoopRunner:
                 "status": evaluation.status,
                 "execution_work_packet_status": evaluation.execution_work_packet_status,
             },
-            "metadata": {
-                "evaluation_id": str(evaluation_ref.artifact_id),
-                "evaluation_artifact_ref": evaluation_ref.model_dump(mode="json"),
-                "provenance_ref": str(provenance_ref.artifact_id),
-                "split": evaluation.resolved_runtime_split_type().value,
-            },
+            "metadata": result_metadata,
         }
 
 

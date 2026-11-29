@@ -28,6 +28,7 @@ from polisyos.scientist.methods.search.controller import (
     SearchStatus,
 )
 from polisyos.scientist.methods.search.frontier import (
+    _validate_json_subject,
     candidate_payloads_equal,
     funnel_prior_ticket_id,
     invoke_candidate_evaluator,
@@ -484,6 +485,17 @@ class HierarchicalSearchCoordinator:
 
         if not bounds:
             raise ValueError("No tunable policy parameters available for parameter search")
+
+        # Check the selectable physical range before the strategy can draw a
+        # value that the evaluator's existing JSON subject cannot carry.
+        for bound in bounds:
+            if bound.dtype == ParameterType.INTEGER:
+                try:
+                    _validate_json_subject([math.ceil(bound.lower), math.floor(bound.upper)])
+                except ValueError as error:
+                    raise ValueError(
+                        f"policy_search_integer_bounds_outside_safe_json_range:{bound.name}"
+                    ) from error
 
         return ParameterSearchSpec(
             structure_id=candidate.candidate_id,
@@ -1788,8 +1800,13 @@ def _restore_value_like(value: Any, exemplar: Any) -> Any:
         return value
     if isinstance(exemplar, Decimal):
         return Decimal(str(value))
-    if isinstance(exemplar, int) and not isinstance(exemplar, bool):
-        return int(round(float(value)))
+    if isinstance(exemplar, CountValue) or (
+        isinstance(exemplar, int) and not isinstance(exemplar, bool)
+    ):
+        integer = value if type(value) is int else round(float(value))
+        if isinstance(exemplar, CountValue):
+            return exemplar.model_copy(update={"value": integer})
+        return integer
     if isinstance(exemplar, float):
         return float(value)
     if isinstance(exemplar, MoneyValue):
@@ -1798,8 +1815,6 @@ def _restore_value_like(value: Any, exemplar: Any) -> Any:
         if exemplar.base == "percent":
             return exemplar.model_copy(update={"value": float(value) * 100.0})
         return exemplar.model_copy(update={"value": float(value)})
-    if isinstance(exemplar, CountValue):
-        return exemplar.model_copy(update={"value": int(round(float(value)))})
     if isinstance(exemplar, DurationValue):
         return exemplar.model_copy(update={"value": float(value)})
     return value
@@ -1834,6 +1849,14 @@ def _derive_bounds(
     return derived_lower, derived_upper
 
 
+def _observed_lex_bound(value: float | int | None) -> float | int | None:
+    # Retain the old float projection when converting an integer is lossless
+    # throughout its range. Larger exact integers must keep their ordering.
+    if value is None or (type(value) is int and value.bit_length() > 53):
+        return value
+    return float(value)
+
+
 def derive_phase2_parameter_bounds(
     *,
     workspace_id: str,
@@ -1846,15 +1869,15 @@ def derive_phase2_parameter_bounds(
 
     del default
     failed: list[dict[str, Any]] = []
-    lower_value = None if lower is None else float(lower)
-    upper_value = None if upper is None else float(upper)
+    lower_value = _observed_lex_bound(lower)
+    upper_value = _observed_lex_bound(upper)
     if lower_value is None:
         failed.append(_phase2_failed_bound("lower_bound", "bounds.lower"))
-    elif not math.isfinite(lower_value):
+    elif isinstance(lower_value, float) and not math.isfinite(lower_value):
         failed.append(_phase2_failed_bound("lower_bound", "bounds.lower", "non_finite_bound"))
     if upper_value is None:
         failed.append(_phase2_failed_bound("upper_bound", "bounds.upper"))
-    elif not math.isfinite(upper_value):
+    elif isinstance(upper_value, float) and not math.isfinite(upper_value):
         failed.append(_phase2_failed_bound("upper_bound", "bounds.upper", "non_finite_bound"))
     if lower_value is not None and upper_value is not None and lower_value > upper_value:
         failed.append(

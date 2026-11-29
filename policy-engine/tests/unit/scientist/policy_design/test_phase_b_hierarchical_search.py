@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import pytest
 
+from polisyos.ir.kernel.values import CountValue
+from polisyos.scientist.methods.search.contracts import CandidateProposal
+from polisyos.scientist.methods.search.frontier import materialize_candidate_proposal
 from polisyos.scientist.methods.search.pareto_registry import ParetoRegistry
 from polisyos.scientist.methods.search.readiness import DecisionReadiness, DecisionReadinessContract
+from polisyos.scientist.methods.search.strategies.adapter import StrategyAdapter
+from polisyos.scientist.methods.search.strategies.random import RandomSearchStrategy
 from polisyos.scientist.methods.search.transfer_context import TransferContext
 from polisyos.scientist.policy_design.objectives import ObjectiveStack, PolicyEvaluationBundle
 from polisyos.scientist.policy_design.output import (
@@ -13,10 +18,13 @@ from polisyos.scientist.policy_design.output import (
     SubgroupImpactReport,
     UncertaintyReport,
 )
-from polisyos.scientist.policy_design.schema import FallbackVariant
+from polisyos.scientist.policy_design.schema import FallbackVariant, PolicyCandidateSchema
 from polisyos.scientist.policy_design.search import (
     HierarchicalSearchConfig,
     HierarchicalSearchCoordinator,
+    PolicyParameterCodec,
+    StructureCandidate,
+    derive_phase2_parameter_bounds,
 )
 from polisyos.scientist.policy_design.translator import TranslatorInputBundle
 
@@ -83,6 +91,140 @@ def test_explicit_schedule_search_reuses_referenced_parameter_bounds() -> None:
     assert any(
         bound.name == "schedule::schedule_tax_rate" and bound.lower == 0.05 and bound.upper == 0.2
         for bound in spec.search_space.bounds
+    )
+
+
+def _integer_parameter_candidate(
+    lower: int, upper: int, typed_count: bool
+) -> PolicyCandidateSchema:
+    default = CountValue(value=lower, label="eligible units") if typed_count else lower
+    trinity = _candidate().trinity_bundle
+    policy = trinity.policy_spec
+    parameter = policy.parameters[0].model_copy(
+        update={
+            "param_id": "eligibility_count",
+            "param_path": "count",
+            "default_value": default,
+            "min_value": lower,
+            "max_value": upper,
+        }
+    )
+    intervention = policy.interventions[0].model_copy(update={"params": {"count": default}})
+    policy = policy.model_copy(
+        update={
+            "parameters": [parameter],
+            "interventions": [intervention, *policy.interventions[1:]],
+        }
+    )
+    return PolicyCandidateSchema.from_trinity_bundle(
+        trinity.model_copy(update={"policy_spec": policy})
+    )
+
+
+@pytest.mark.parametrize("typed_count", [False, True], ids=["integer", "count"])
+def test_integer_parameter_proposals_survive_codec_and_wire(typed_count: bool) -> None:
+    lower, upper = 2**53 - 4, 2**53 - 1
+    candidate = _integer_parameter_candidate(lower, upper, typed_count)
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
+    )
+    spec = coordinator.build_parameter_search_spec(candidate)
+    codec = PolicyParameterCodec(spec.parameter_paths, spec.template_values)
+    adapter = StrategyAdapter(
+        RandomSearchStrategy(spec.search_space, seed=1),
+        spec.search_space,
+        codec=codec,
+        canonical_template=candidate,
+    )
+    context = {"candidate_template": candidate.as_search_payload()}
+
+    evaluated = []
+    for _ in range(2):
+        proposal = adapter.generate_proposal([], None, context)
+        reopened = CandidateProposal.model_validate_json(proposal.model_dump_json())
+        evaluated.append(materialize_candidate_proposal(reopened))
+
+    # Python RNG seed 1 and a three-unit span choose the offsets (0, 3), (2, 1).
+    first, second = evaluated
+    assert codec.encode(first) == {"eligibility_count": lower, "schedule::param_schedule_1": upper}
+    assert codec.encode(second) == {
+        "eligibility_count": lower + 2,
+        "schedule::param_schedule_1": lower + 1,
+    }
+    assert first["candidate_hash"] != second["candidate_hash"]
+    assert codec.encode(context["candidate_template"]) == {
+        "eligibility_count": lower,
+        "schedule::param_schedule_1": lower,
+    }
+    if typed_count:
+        assert first["trinity_bundle"]["policy_spec"]["interventions"][0]["params"]["count"] == {
+            "value": lower,
+            "label": "eligible units",
+        }
+        assert second["parameter_schedule"][0]["scheduled_value"] == {
+            "value": lower + 1,
+            "label": "eligible units",
+        }
+
+    # The local codec preserves the integers. The proposal wire separately
+    # enforces its safe JSON range at the coordinator's preflight.
+    exact_local = {
+        "eligibility_count": 2**53 + 1,
+        "schedule::param_schedule_1": 2**53 + 3,
+    }
+    assert codec.encode(codec.decode(exact_local, template=context["candidate_template"])) == (
+        exact_local
+    )
+
+
+@pytest.mark.parametrize("typed_count", [False, True], ids=["integer", "count"])
+def test_policy_search_refuses_unsafe_integer_bounds_before_evaluation(typed_count: bool) -> None:
+    candidate = _integer_parameter_candidate(2**53 + 1, 2**53 + 4, typed_count)
+    coordinator = HierarchicalSearchCoordinator(
+        config=HierarchicalSearchConfig(enable_hybrid_seeds=False)
+    )
+    structure = StructureCandidate(
+        structure_id=candidate.candidate_id,
+        candidate=candidate,
+        candidate_hash=candidate.candidate_hash(),
+        policy_family="test_policy",
+        source="test",
+    )
+    with pytest.raises(
+        ValueError,
+        match="policy_search_integer_bounds_outside_safe_json_range:eligibility_count",
+    ):
+        coordinator.run_parameter_search(
+            structure,
+            loop_id="unsafe_integer_space",
+            stage_a_evaluator=lambda *_: pytest.fail("unsafe axis reached Stage A"),
+            stage_b_evaluator=lambda *_: pytest.fail("unsafe axis reached Stage B"),
+        )
+
+
+def test_phase2_bounds_distinguish_adjacent_large_integers() -> None:
+    lower, upper = 2**53 + 1, 2**53 + 4
+    accepted = derive_phase2_parameter_bounds(
+        workspace_id="ws-exact-integer",
+        invocation_id="invoke-exact-integer",
+        default=lower,
+        lower=lower,
+        upper=upper,
+    )
+    assert accepted.blocker is None
+    assert accepted.frontier_payload["bounds"] == {"lower": lower, "upper": upper}
+    assert accepted.applicability.checked_preconditions[0]["lower_observed"] == lower
+
+    reversed_bounds = derive_phase2_parameter_bounds(
+        workspace_id="ws-exact-integer",
+        invocation_id="invoke-reversed-integer",
+        default=lower,
+        lower=lower,
+        upper=lower - 1,
+    )
+    assert reversed_bounds.blocker is not None
+    assert reversed_bounds.applicability.failed_preconditions[0]["reason"] == (
+        "lower_bound_exceeds_upper_bound"
     )
 
 

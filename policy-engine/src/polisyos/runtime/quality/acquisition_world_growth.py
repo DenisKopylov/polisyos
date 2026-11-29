@@ -10164,6 +10164,12 @@ class AcquisitionWorldGrowthBridge:
             load_input_bindings,
             prepare_json_input_binding_values,
         )
+        from polisyos.runtime.quality.candidate_acquisition_action import (
+            CandidateAcquisitionActionReceipt,
+            _candidate_experiment_source_selection,
+            read_candidate_experiment_acquisition_action,
+            receipt_inputs,
+        )
         from polisyos.runtime.quality.candidate_acquisition_source import (
             read_candidate_acquisition_source,
         )
@@ -10199,20 +10205,25 @@ class AcquisitionWorldGrowthBridge:
         if identity is None:
             raise ValueError("candidate_source_context_identity_missing")
         reopen_world = existing_context_ref is not None or recover_before_physical_work
+
+        def verify_selected_experiment_receipt(action: CandidateAcquisitionActionReceipt) -> None:
+            payload = self._read(
+                candidate_action_ref, _CANDIDATE_ACTION_KIND, expected_inputs=receipt_inputs(action)
+            )
+            if CandidateAcquisitionActionReceipt.model_validate(payload) != action:
+                raise ValueError("candidate_source_context_action_receipt_changed")
+
         experiment_reentry_budget = None
         if origin is not None:
-            from polisyos.runtime.quality.candidate_acquisition_action import (
-                _candidate_experiment_source_selection,
-                read_candidate_experiment_acquisition_action,
-            )
-
-            selection = _candidate_experiment_source_selection(self, origin)
-            receipt = read_candidate_experiment_acquisition_action(
-                bridge=self,
-                origin=origin,
-                receipt_ref=candidate_action_ref,
-                require_current_action=False,
-            )
+            if not reopen_world:
+                # Confirm the new-world receipt before quota selection can write.
+                selection = _candidate_experiment_source_selection(self, origin)
+                receipt = read_candidate_experiment_acquisition_action(
+                    bridge=self,
+                    origin=origin,
+                    receipt_ref=candidate_action_ref,
+                    require_current_action=False,
+                )
             if budget_state is None or reentry_budget_scope is None:
                 raise ValueError("candidate_experiment_reentry_budget_scope_missing")
             experiment_reentry_budget = self._reconcile_candidate_experiment_source_reentry_budget(
@@ -10222,10 +10233,16 @@ class AcquisitionWorldGrowthBridge:
                 reentry_budget_scope=reentry_budget_scope,
                 require_existing_quota=reopen_world,
             )
+            reentry_context = experiment_reentry_budget.action_context
+            if reopen_world:
+                # Reconciliation independently folds both cuts and cannot select quota.
+                selection = reentry_context.selection
+                receipt = reentry_context.action
+                verify_selected_experiment_receipt(receipt)
             if recover_before_physical_work:
                 self._require_candidate_reentry_before_physical_work(
                     experiment_reentry_budget.observer,
-                    experiment_reentry_budget.action_context.budget_window,
+                    reentry_context.budget_window,
                 )
         else:
             if closure is None:
@@ -10581,18 +10598,23 @@ class AcquisitionWorldGrowthBridge:
                     or current.attempt != admission.attempt
                     or current.scope != admission.scope
                     or (
-                        read_candidate_experiment_acquisition_action(
+                        origin is not None
+                        and not reopen_world
+                        and read_candidate_experiment_acquisition_action(
                             bridge=self,
                             origin=origin,
                             receipt_ref=candidate_action_ref,
                             require_current_action=False,
                         )
-                        if origin is not None
-                        else self._require_selected_candidate_action(
+                        != receipt
+                    )
+                    or (
+                        closure is not None
+                        and self._require_selected_candidate_action(
                             closure=closure, candidate_action_ref=candidate_action_ref
                         )
+                        != receipt
                     )
-                    != receipt
                     or read_candidate_acquisition_source(
                         self.artifact_store,
                         source_ref=receipt.candidate_source_ref,
@@ -10619,15 +10641,30 @@ class AcquisitionWorldGrowthBridge:
                 if fresh_profile != configured or fresh_declaration != original_model_declaration:
                     return False
                 if origin is not None:
-                    if budget_state is None or reentry_budget_scope is None:
+                    if (
+                        experiment_reentry_budget is None
+                        or budget_state is None
+                        or reentry_budget_scope is None
+                    ):
                         return False
-                    self._reconcile_candidate_experiment_source_reentry_budget(
+                    fresh_budget = self._reconcile_candidate_experiment_source_reentry_budget(
                         origin=origin,
                         candidate_action_ref=candidate_action_ref,
                         budget_state=budget_state,
                         reentry_budget_scope=reentry_budget_scope,
                         require_existing_quota=reopen_world,
                     )
+                    if reopen_world:
+                        fresh_context = fresh_budget.action_context
+                        if (
+                            fresh_context.action != receipt
+                            or fresh_context.selection != selection
+                            or fresh_context.budget_window
+                            != experiment_reentry_budget.action_context.budget_window
+                            or not fresh_context.admission.same_execution_identity(current)
+                        ):
+                            return False
+                        verify_selected_experiment_receipt(fresh_context.action)
                 replayed = context_owner.resolve_for_current_job(
                     context_ref, problem=identity.design_problem_basis
                 )

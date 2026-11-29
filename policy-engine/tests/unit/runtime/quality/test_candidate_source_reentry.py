@@ -993,13 +993,28 @@ def test_reentry_recovery_checks_the_real_ledger_before_preparing_world_context(
     origin, _ = _selection_case(1)
     _, action, _ = _reentry_receipts()
     action_ref = _selected_ref("runtime_quality.acquisition_candidate_action_receipt", "5")
-    monkeypatch.setattr(actions, "read_candidate_experiment_acquisition_action", lambda **_: action)
-    monkeypatch.setattr(actions, "_candidate_experiment_source_selection", lambda *_: object())
+
+    def repeat_action_read(**_: object) -> None:
+        pytest.fail("handoff repeated the action fold owned by budget reconciliation")
+
+    monkeypatch.setattr(actions, "read_candidate_experiment_acquisition_action", repeat_action_read)
+    profile_reads: list[ArtifactRef] = []
+
+    def read_profile(ref: ArtifactRef, kind: str, *, expected_inputs: tuple[object, ...]) -> dict:
+        assert ref == action_ref and kind == action_ref.kind
+        assert expected_inputs == actions.receipt_inputs(action)
+        profile_reads.append(ref)
+        return action.model_dump(mode="python")
+
+    bridge._read = read_profile
 
     def reconcile(**kwargs: object) -> SimpleNamespace:
         assert kwargs["require_existing_quota"] is True
         return SimpleNamespace(
-            observer=observer, action_context=SimpleNamespace(budget_window=window)
+            observer=observer,
+            action_context=SimpleNamespace(
+                action=action, selection=action.selection, budget_window=window
+            ),
         )
 
     bridge._reconcile_candidate_experiment_source_reentry_budget = reconcile
@@ -1011,6 +1026,7 @@ def test_reentry_recovery_checks_the_real_ledger_before_preparing_world_context(
             reentry_budget_scope=window.scope,
             recover_before_physical_work=True,
         )
+    assert profile_reads == [action_ref]
 
 
 @pytest.mark.parametrize(
@@ -1192,6 +1208,7 @@ def test_reentry_budget_reconcile_reuses_window_and_keeps_final_owner_fence(
     require_existing_quota: bool,
 ) -> None:
     """Reuse exact selected quota; retain the full fallback and final owner fence."""
+    from polisyos.core.artifacts import FileSystemCAS, PutOptions
     from polisyos.runtime.quality import candidate_acquisition_action as actions
     from polisyos.scientist.orchestration.engine import (
         BudgetInvocationQuotaPolicy,
@@ -1242,9 +1259,18 @@ def test_reentry_budget_reconcile_reuses_window_and_keeps_final_owner_fence(
         candidate_budget_window_id=window.window_id,
         candidate_budget_window_digest=window.record_digest,
     )
+    cas = FileSystemCAS(tmp_path / "cas")
+    selected_body = b'{"candidate":"selected"}'
+    selected_ref = cas.put_bytes(
+        selected_body,
+        PutOptions(kind="test.candidate_reentry_source", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    selected_blob, _ = cas._paths(selected_ref.artifact_id)
     context_calls: list[object] = []
 
     def current_context(*args: object) -> object:
+        assert cas.get_bytes(selected_ref) == selected_body
         context_calls.append(object())
         if args[2] != pending.head.receipt_ref:
             raise ValueError("candidate_experiment_reentry_action_not_current")
@@ -1265,8 +1291,6 @@ def test_reentry_budget_reconcile_reuses_window_and_keeps_final_owner_fence(
 
     def current_action(*args: object, **kwargs: object) -> tuple[object, ...]:
         final_action_calls.append(object())
-        if final_cas_removed:
-            raise FileNotFoundError("selected action CAS disappeared before the final fence")
         context = current_context(*args, **kwargs)
         return context.selection, context.phase, context.admission, context.action
 
@@ -1277,6 +1301,8 @@ def test_reentry_budget_reconcile_reuses_window_and_keeps_final_owner_fence(
     def build_from_context(**kwargs: object) -> ProducerBudgetObserver:
         assert kwargs["context"] is not None
         fast_builder_calls.append(kwargs["candidate_action_ref"])
+        if final_cas_removed:
+            selected_blob.unlink()
         return observer
 
     def build_with_full_action_read(**kwargs: object) -> ProducerBudgetObserver:
@@ -1353,8 +1379,9 @@ def test_reentry_budget_reconcile_reuses_window_and_keeps_final_owner_fence(
         ):
             execute()
     elif final_cas_removed:
-        with pytest.raises(FileNotFoundError, match="selected action CAS disappeared"):
+        with pytest.raises(FileNotFoundError):
             execute()
+        assert not selected_blob.exists()
     elif late_owner_change:
         with pytest.raises(ValueError, match="candidate_experiment_reentry_owner_changed"):
             execute()

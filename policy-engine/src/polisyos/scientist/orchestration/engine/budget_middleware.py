@@ -577,6 +577,18 @@ class BudgetMiddleware:
         if self._live_producer_attempt_scope(run_binding) is None:
             raise ValueError("producer_run_binding_not_live")
 
+    @contextmanager
+    def _hold_live_producer_run_binding(
+        self, run_binding: BudgetLedgerProducerRunBinding
+    ) -> Iterator[None]:
+        """Serialize a prepared ownership commit against the exact scope's exit."""
+        if type(run_binding) is not BudgetLedgerProducerRunBinding:
+            raise TypeError("producer_run_binding_must_be_typed")
+        with self._producer_binding_lock:
+            if self._current_producer_attempt_scope_locked(run_binding) is None:
+                raise ValueError("producer_run_binding_not_live")
+            yield
+
     def list_producer_events_for_run_safe(
         self,
         run_binding: BudgetLedgerProducerRunBinding,
@@ -709,12 +721,19 @@ class BudgetMiddleware:
     def _live_producer_attempt_scope(
         self, run_binding: BudgetLedgerProducerRunBinding | None
     ) -> _ProducerAttemptScope | None:
-        scope = self._producer_attempt_scope.get()
-        if run_binding is None or scope is None or scope.run_binding != run_binding:
+        if run_binding is None:
             return None
         with self._producer_binding_lock:
-            scopes = self._active_producer_scopes_by_run.get(run_binding.run_id)
-            return scope if scopes is not None and scope in scopes else None
+            return self._current_producer_attempt_scope_locked(run_binding)
+
+    def _current_producer_attempt_scope_locked(
+        self, run_binding: BudgetLedgerProducerRunBinding
+    ) -> _ProducerAttemptScope | None:
+        scope = self._producer_attempt_scope.get()
+        if scope is None or scope.run_binding != run_binding:
+            return None
+        scopes = self._active_producer_scopes_by_run.get(run_binding.run_id)
+        return scope if scopes is not None and scope in scopes else None
 
     def _attempt_attribution_for(
         self,

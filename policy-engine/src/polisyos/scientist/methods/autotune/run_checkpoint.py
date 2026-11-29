@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from decimal import Decimal
 from json import dumps, loads
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
@@ -20,6 +21,7 @@ from polisyos.core.artifacts.manifest import (
     InputRef,
     ProducerInfo,
     SchemaInfo,
+    artifact_ref_identity_key,
     input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.protocol import resolve_manifest_by_profile
@@ -53,6 +55,7 @@ from polisyos.scientist.methods.search.strategies.transfer import (
     RunFingerprint,
     TransferLearningManager,
 )
+from polisyos.scientist.orchestration.engine.budget_ledger import BudgetLedgerProducerRunBinding
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -61,6 +64,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import CoreJSONArtifactStore
     from polisyos.core.run import RunContext
     from polisyos.scientist.methods.autotune.models import SearchLoopSpec
+    from polisyos.scientist.methods.autotune.paid_methodjob import PaidMethodJobExecutor
     from polisyos.scientist.methods.search.contracts import SearchIteration
     from polisyos.scientist.methods.search.strategies.bayesian import BayesianOptimizer
     from polisyos.scientist.methods.search.strategies.types import Evaluation, StrategyState
@@ -70,10 +74,12 @@ _KIND = "scientist.autotune.search_run_checkpoint"
 _SCHEMA = SchemaInfo(name="polisyos.scientist.autotune.SearchRunCheckpoint", version="1.0")
 _RESTART_SCHEMA = SchemaInfo(name=_SCHEMA.name, version="1.1")
 _CONTROL_RESTART_SCHEMA = SchemaInfo(name=_SCHEMA.name, version="1.2")
+_PAID_RESTART_SCHEMA = SchemaInfo(name=_SCHEMA.name, version="1.3")
 _SCHEMAS_BY_VERSION = {
     "1.0": _SCHEMA,
     "1.1": _RESTART_SCHEMA,
     "1.2": _CONTROL_RESTART_SCHEMA,
+    "1.3": _PAID_RESTART_SCHEMA,
 }
 _PRODUCER = ProducerInfo(
     component="polisyos.scientist.methods.autotune.run_checkpoint", version="1.0"
@@ -81,11 +87,12 @@ _PRODUCER = ProducerInfo(
 _OWNER = CoreArtifactOwnerProfile(
     kind=_KIND,
     media_type="application/json",
-    schema_variants=(_SCHEMA, _RESTART_SCHEMA, _CONTROL_RESTART_SCHEMA),
+    schema_variants=tuple(_SCHEMAS_BY_VERSION.values()),
     payload_schema_version_by_manifest=(
         ((_SCHEMA.name, _SCHEMA.version), "1.0"),
         ((_RESTART_SCHEMA.name, _RESTART_SCHEMA.version), "1.1"),
         ((_CONTROL_RESTART_SCHEMA.name, _CONTROL_RESTART_SCHEMA.version), "1.2"),
+        ((_PAID_RESTART_SCHEMA.name, _PAID_RESTART_SCHEMA.version), "1.3"),
     ),
 )
 _EVALUATION_WRITER = ProducerInfo(
@@ -147,13 +154,30 @@ class SearchRestartWarmSource(BaseModel):
         return self
 
 
+class SearchRestartPaidSource(BaseModel):
+    """Bind priced continuation to the exact original run capability and tariff."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    run_binding: BudgetLedgerProducerRunBinding
+    tariff_ref: ArtifactRef
+
+    @model_validator(mode="after")
+    def _validate_tariff_profile(self) -> Self:
+        if self.tariff_ref.manifest_profile_sha256 is None:
+            raise ValueError("search_restart_paid_tariff_profile_required")
+        return self
+
+
 class SearchRestartConfiguration(BaseModel):
     """Record one supported native Sobol and MethodJob configuration."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
     profile: Literal[
-        "native_bayesian_sobol_methodjob_v1", "native_bayesian_sobol_methodjob_controls_v1"
+        "native_bayesian_sobol_methodjob_v1",
+        "native_bayesian_sobol_methodjob_controls_v1",
+        "native_bayesian_sobol_methodjob_paid_v1",
     ] = "native_bayesian_sobol_methodjob_v1"
     method: SearchMethodRunProfile
     method_abi_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -164,6 +188,9 @@ class SearchRestartConfiguration(BaseModel):
     control_job_id: str | None
     budget: SearchRestartBudget | None
     warm_source: SearchRestartWarmSource | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    paid_source: SearchRestartPaidSource | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -189,7 +216,20 @@ class SearchRestartBasis(BaseModel):
             self.configuration.warm_source is not None
         ):
             raise ValueError("search_restart_control_profile_mismatch")
+        paid_profile = self.configuration.profile == "native_bayesian_sobol_methodjob_paid_v1"
+        if paid_profile != (self.configuration.paid_source is not None) or (
+            paid_profile and self.configuration.budget is None
+        ):
+            raise ValueError("search_restart_paid_profile_mismatch")
         return self
+
+
+def _checkpoint_version(basis: SearchRestartBasis | None) -> Literal["1.0", "1.1", "1.2", "1.3"]:
+    if basis is None:
+        return "1.0"
+    if basis.configuration.paid_source is not None:
+        return "1.3"
+    return "1.2" if basis.control_cadence is not None else "1.1"
 
 
 class SearchAttemptCounts(BaseModel):
@@ -243,7 +283,7 @@ class SearchRunCheckpoint(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
-    schema_version: Literal["1.0", "1.1", "1.2"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2", "1.3"] = "1.0"
     grade: Literal["candidate_only"] = "candidate_only"
     run_id: Annotated[str, Field(min_length=1)]
     search_id: Annotated[str, Field(min_length=1)]
@@ -266,10 +306,7 @@ class SearchRunCheckpoint(BaseModel):
 
     @model_validator(mode="after")
     def _validate_history(self) -> Self:
-        expected_version = "1.0"
-        if self.restart_basis is not None:
-            expected_version = "1.2" if self.restart_basis.control_cadence is not None else "1.1"
-        if self.schema_version != expected_version:
+        if self.schema_version != _checkpoint_version(self.restart_basis):
             raise ValueError("search_checkpoint_restart_schema_mismatch")
         if self.iterations_completed != len(self.completed) or any(
             row.iteration != index for index, row in enumerate(self.completed)
@@ -376,6 +413,12 @@ def _inputs(checkpoint: SearchRunCheckpoint) -> list[InputRef]:
                     warm_source.source.history_ref, role="warm_start_history"
                 )
             )
+        if configuration.paid_source is not None:
+            inputs.append(
+                input_ref_from_artifact_ref(
+                    configuration.paid_source.tariff_ref, role="paid_tariff"
+                )
+            )
     return inputs
 
 
@@ -394,8 +437,6 @@ def _selected_compute_receipt_input(
     key = "method_job_compute_receipt_ref"
     if key not in evaluation.metadata:
         return None
-    from polisyos.core.artifacts import artifact_ref_identity_key
-
     from .paid_methodjob import MethodJobComputeReceipt, _receipt_manifest_matches
 
     ref = ArtifactRef.model_validate(evaluation.metadata[key])
@@ -437,6 +478,13 @@ def _validate_sources(store: CoreJSONArtifactStore, checkpoint: SearchRunCheckpo
             raise ValueError("search_restart_warm_history_profile_required")
         resolve_manifest_by_profile(store, warm_ref.artifact_id, warm_ref.manifest_profile_sha256)
         store.get_bytes(warm_ref.artifact_id)
+    if basis is not None and basis.configuration.paid_source is not None:
+        tariff_ref = basis.configuration.paid_source.tariff_ref
+        if tariff_ref.manifest_profile_sha256 is None:
+            raise ValueError("search_restart_paid_tariff_profile_required")
+        resolve_manifest_by_profile(
+            store, tariff_ref.artifact_id, tariff_ref.manifest_profile_sha256
+        )
     evaluations = [
         *((row.evaluation_ref, False) for row in checkpoint.completed),
         *((ref, True) for ref in checkpoint.sentinel_evaluation_refs),
@@ -540,6 +588,38 @@ def _prepare_restart_warm_source(
     return evaluations, source
 
 
+def _configured_restart_paid_executor(inputs: SearchRestartInputs) -> PaidMethodJobExecutor | None:
+    from .runtime import _is_method_job_benchmark_evaluator
+
+    evaluator = inputs.spec.benchmark_evaluator
+    if _is_method_job_benchmark_evaluator(evaluator):
+        return evaluator._paid_methodjob_executor
+    return None
+
+
+def _priced_restart_source(
+    run_context: RunContext, executor: PaidMethodJobExecutor
+) -> SearchRestartPaidSource:
+    from .paid_methodjob import PaidMethodJobExecutor
+
+    binding = executor.run_binding
+    manifest = run_context.run_manifest
+    if (
+        type(executor) is not PaidMethodJobExecutor
+        or executor._store is not run_context.store
+        or binding.run_id != manifest.run_id
+        or binding.tenant_id != manifest.tenant_id
+        or binding.cell_id != manifest.cell_id
+        or manifest.execution_profile not in (None, binding.profile_id)
+        or manifest.control_job_id not in (None, binding.control_job_id)
+    ):
+        raise ValueError("search_restart_paid_owner_scope_mismatch")
+    return SearchRestartPaidSource(
+        run_binding=binding,
+        tariff_ref=ArtifactRef.model_validate(executor.tariff_ref.model_dump(mode="python")),
+    )
+
+
 def _restart_configuration(
     run_context: RunContext,
     inputs: SearchRestartInputs,
@@ -555,6 +635,7 @@ def _restart_configuration(
     dispatch_generator = spec.candidate_generator
     wrapped_source = _sentinel_wrapped_source(dispatch_generator)
     warm_source = inputs.warm_source
+    paid_executor = _configured_restart_paid_executor(inputs)
     generator, codec, evaluator = (
         dispatch_generator if wrapped_source is None else wrapped_source,
         spec.mutation_codec,
@@ -564,7 +645,6 @@ def _restart_configuration(
         type(generator) is not BayesianCandidateGenerator
         or type(codec) is not PydanticMutationCodec
         or type(evaluator) is not MethodJobBenchmarkEvaluator
-        or getattr(evaluator, "_paid_methodjob_executor", None) is not None
         or type(generator._optimizer) is not BayesianOptimizer
         or generator._source_store is not run_context.store
         or generator._issued_source_profiles
@@ -575,10 +655,18 @@ def _restart_configuration(
         raise ValueError("search_restart_producer_profile_unsupported")
     if warm_source is not None and (
         inputs.budget_owner is not None
+        or paid_executor is not None
         or not generator._warm_start_applied
         or _warm_delivery_fingerprint(generator._warm_evals) != warm_source.delivered_sha256
     ):
         raise ValueError("search_restart_warm_diagnostic_unresolved")
+    paid_source = None
+    budget_owner = inputs.budget_owner
+    if paid_executor is not None:
+        if budget_owner is not None:
+            raise ValueError("search_restart_paid_owner_scope_mismatch")
+        paid_source = _priced_restart_source(run_context, paid_executor)
+        budget_owner = paid_executor.budget_owner
     profile = generator._search_method_run_profile
     signature = evaluator._resolve_method_signature()
     policy = spec.promotion_policy
@@ -619,9 +707,13 @@ def _restart_configuration(
     return (
         SearchRestartConfiguration(
             profile=(
-                "native_bayesian_sobol_methodjob_v1"
-                if warm_source is None
-                else "native_bayesian_sobol_methodjob_controls_v1"
+                "native_bayesian_sobol_methodjob_paid_v1"
+                if paid_source is not None
+                else (
+                    "native_bayesian_sobol_methodjob_v1"
+                    if warm_source is None
+                    else "native_bayesian_sobol_methodjob_controls_v1"
+                )
             ),
             method=profile,
             method_abi_sha256=signature.abi_digest(),
@@ -630,8 +722,9 @@ def _restart_configuration(
             max_iterations=inputs.max_iterations,
             registry_bundle_ref=manifest.registry_bundle,
             control_job_id=manifest.control_job_id,
-            budget=_restart_budget(inputs.budget_owner),
+            budget=_restart_budget(budget_owner),
             warm_source=warm_source,
+            paid_source=paid_source,
         ),
         generator._optimizer,
     )
@@ -725,6 +818,81 @@ def _validate_control_prefix(
     return len(refs), empty_attempts
 
 
+def _validate_paid_prefix(
+    executor: PaidMethodJobExecutor,
+    configuration: SearchRestartConfiguration,
+    observation: dict[str, JsonValue],
+    evaluation_receipts: Sequence[ArtifactRef],
+) -> None:
+    """Reopen actual settled rows and reconcile them to the selected prefix."""
+    snapshot = executor.budget_owner.snapshot_safe()
+    key = executor.budget_key
+    binding = executor.run_binding
+    budget = configuration.budget
+    records = tuple(row for row in snapshot.compute_reservations.values() if row.key == key)
+    limit = snapshot.state.limits.get(key)
+    if (
+        budget is None
+        or snapshot.revision != budget.revision
+        or limit is None
+        or len(records) != len(evaluation_receipts)
+        or any(
+            row.key == key or row.run_binding == binding
+            for row in snapshot.producer_settlements.values()
+        )
+    ):
+        raise ValueError("search_restart_paid_ledger_history_unresolved")
+    total = Decimal(0)
+    durable_receipts = []
+    for record in records:
+        if record.selected_receipt_ref is None or record.status != "settled":
+            raise ValueError("search_restart_paid_ledger_history_unresolved")
+        receipt = executor.read_settled_receipt(record)
+        total += receipt.fixed_charge_usd
+        durable_receipts.append(record.selected_receipt_ref)
+    durable_receipt_keys = {artifact_ref_identity_key(ref) for ref in durable_receipts}
+    raw_observed_receipts = observation.get("compute_receipt_refs")
+    expected = {
+        "status": "resolved",
+        "owner_identity": list(budget.owner_identity),
+        "run_binding": binding.model_dump(mode="json"),
+        "budget_key": key,
+        "ledger_revision": budget.revision,
+        "event_count": 0,
+        "event_status_counts": {},
+        "compute_event_count": len(records),
+        "compute_event_status_counts": {"settled": len(records)},
+    }
+    if (
+        snapshot.state.spent.get(key, Decimal(0)) != total
+        or snapshot.state.reserved.get(key, Decimal(0)) != 0
+        or limit.max_usd < total
+        or len(durable_receipt_keys) != len(records)
+        or durable_receipt_keys != {artifact_ref_identity_key(ref) for ref in evaluation_receipts}
+        or any(observation.get(name) != value for name, value in expected.items())
+        or not isinstance(raw_observed_receipts, list)
+        or len(raw_observed_receipts) != len(records)
+        or durable_receipt_keys
+        != {
+            artifact_ref_identity_key(ArtifactRef.model_validate(ref))
+            for ref in raw_observed_receipts
+        }
+    ):
+        raise ValueError("search_restart_paid_ledger_observation_mismatch")
+    amounts = {
+        "limit": limit.max_usd,
+        "spent": total,
+        "reserved": Decimal(0),
+        "remaining": limit.max_usd - total,
+        "producer_spent": Decimal(0),
+        "compute_spent": total,
+    }
+    for name, amount in amounts.items():
+        value = observation.get(name)
+        if not isinstance(value, str) or Decimal(value) != amount:
+            raise ValueError("search_restart_paid_ledger_amount_mismatch")
+
+
 def _validate_restart_prefix(
     store: CoreJSONArtifactStore,
     checkpoint: SearchRunCheckpoint,
@@ -743,6 +911,7 @@ def _validate_restart_prefix(
     count = checkpoint.iterations_completed
     attempts = checkpoint.attempts
     method = basis.configuration.method
+    paid_profile = basis.configuration.paid_source is not None
     sentinel_count, empty_attempts = _validate_control_prefix(
         store, checkpoint, basis, retained, inputs
     )
@@ -753,7 +922,7 @@ def _validate_restart_prefix(
         or not 0 < count < basis.configuration.max_iterations
         or checkpoint.stage_a_evaluations
         or checkpoint.stage_b_evaluations != evaluations
-        or checkpoint.producer_budget_observation is not None
+        or (checkpoint.producer_budget_observation is not None) != paid_profile
         or retained.telemetry.get("sentinel_evaluations") != sentinel_count
         or retained.telemetry.get("sentinel_stage_b_evaluations") != sentinel_count
         or retained.telemetry.get("training_evaluations") != 0
@@ -795,6 +964,7 @@ def _validate_restart_prefix(
     ):
         raise ValueError("search_restart_strategy_prefix_unresolved")
 
+    paid_evaluation_receipts = []
     for row, history_row, vector in zip(checkpoint.completed, retained.history, cache, strict=True):
         if not isinstance(vector, list) or row.score_status is not ObjectiveScoreStatus.AVAILABLE:
             raise ValueError("search_restart_retained_source_unavailable")
@@ -811,6 +981,7 @@ def _validate_restart_prefix(
         evaluation = validate_core_model_json_artifact(
             BenchmarkEvaluation, store, row.evaluation_ref
         )
+        raw_receipt = evaluation.metadata.get("method_job_compute_receipt_ref")
         verified = _verify_search_source_profile_receipt(
             store=store,
             evaluation_ref=row.evaluation_ref,
@@ -831,7 +1002,7 @@ def _validate_restart_prefix(
             or simulation.get("candidate_ref") != str(candidate_ref.artifact_id)
             or simulation.get("evaluation_ref") != str(row.evaluation_ref.artifact_id)
             or evaluation.sentinel_role is not None
-            or evaluation.metadata.get("method_job_compute_receipt_ref") is not None
+            or (raw_receipt is not None) != paid_profile
             or profile.proposal_source != "sobol_init"
             or profile.search_space_fingerprint != method.search_space_fingerprint
             or profile.context_fingerprint != method.context_fingerprint
@@ -840,6 +1011,14 @@ def _validate_restart_prefix(
             )
         ):
             raise ValueError("search_restart_retained_source_mismatch")
+        if raw_receipt is not None:
+            paid_evaluation_receipts.append(ArtifactRef.model_validate(raw_receipt))
+    if paid_profile:
+        executor = _configured_restart_paid_executor(inputs)
+        observation = checkpoint.producer_budget_observation
+        if executor is None or observation is None:
+            raise ValueError("search_restart_paid_ledger_history_unresolved")
+        _validate_paid_prefix(executor, basis.configuration, observation, paid_evaluation_receipts)
 
 
 def _build_restart_basis(
@@ -933,7 +1112,7 @@ def retain_search_run_interruption(
             else:
                 checkpoint = checkpoint.model_copy(
                     update={
-                        "schema_version": "1.1" if restart_basis.control_cadence is None else "1.2",
+                        "schema_version": _checkpoint_version(restart_basis),
                         "restart_basis": restart_basis,
                     }
                 )
@@ -1064,6 +1243,14 @@ def _admit_search_run_continuation(
     configuration, optimizer = _restart_configuration(run_context, inputs)
     if configuration != basis.configuration:
         raise ValueError("search_restart_configuration_mismatch")
+    paid_executor = _configured_restart_paid_executor(inputs)
+    budget_owner = inputs.budget_owner
+    if paid_executor is not None:
+        budget_owner = paid_executor.budget_owner
+        try:
+            budget_owner.require_live_producer_run_binding(paid_executor.run_binding)
+        except ValueError as error:
+            raise ValueError("search_restart_paid_live_scope_required") from error
     retained = _RESULT_CODEC.validate_json(dumps(basis.retained_result), strict=True)
     state = StrategyState.from_artifact(dumps(basis.strategy_state).encode("utf-8"))
     _validate_restart_prefix(
@@ -1081,9 +1268,19 @@ def _admit_search_run_continuation(
         raise ValueError("search_restart_strategy_already_used")
     optimizer.set_state(state)
     try:
-        if _restart_budget(inputs.budget_owner) != configuration.budget:
+        if _restart_budget(budget_owner) != configuration.budget:
             raise ValueError("search_restart_budget_anchor_changed")
-        run_context.add_input(ref)
+        with ExitStack() as claim_scope:
+            if paid_executor is not None:
+                try:
+                    claim_scope.enter_context(
+                        paid_executor.budget_owner._hold_live_producer_run_binding(
+                            paid_executor.run_binding
+                        )
+                    )
+                except ValueError as error:
+                    raise ValueError("search_restart_paid_live_scope_required") from error
+            run_context.add_input(ref)
         recorded = run_context._read_active_runtime_owner_trace()
         recorded_inputs, _ = run_context._owner_refs_from_records(recorded)
         if recorded_inputs.count(ref) != 1:

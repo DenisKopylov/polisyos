@@ -757,10 +757,22 @@ class _SearchLifecycleOwner:
             or self._run_generation != 0
         ):
             raise ValueError("search_resume_run_or_phase_invalid")
+        stopping = self._config.stopping
+        if self._paid_methodjob_executor is not None:
+            from polisyos.scientist.methods.search.controller import _OwnerBudgetStopping
+
+            if (
+                type(stopping) is not _OwnerBudgetStopping
+                or self._config.producer_settlement_store is not None
+                or retained_control_refs
+            ):
+                raise ValueError("search_resume_profile_unsupported")
+            stopping = stopping._delegate
+        elif self._budget_store is not None:
+            raise ValueError("search_resume_profile_unsupported")
         if (
             self._config.enable_stage_a
-            or type(self._config.stopping) is not MaxIterations
-            or self._budget_store is not None
+            or type(stopping) is not MaxIterations
             or self._config.initial_evaluations
             or self._config.transfer_manager is not None
             or self._config.pareto_registry is not None
@@ -820,6 +832,8 @@ class _SearchLifecycleOwner:
             or generation["completed"] not in expected_generation
         ):
             raise ValueError("search_resume_attempts_do_not_match_retained_work")
+        if self._paid_methodjob_executor is not None:
+            self._verify_retained_paid_budget(retained)
         self._restore_retained_search_frontier(resumed)
         if (
             resumed.best_candidate is None
@@ -835,6 +849,20 @@ class _SearchLifecycleOwner:
         self._replace_run_state(retained.search_id, prepared=resumed)
         self._refresh_budget_snapshot(initial_context)
         return start_time
+
+    def _verify_retained_paid_budget(self, retained: SearchResult) -> None:
+        """Confirm the retained paid prefix against the current exact ledger before work."""
+        snapshot = self._read_source_budget_snapshot()
+        if (
+            retained.telemetry.get("budget_available") is not True
+            or snapshot.get("status") != "resolved"
+            or snapshot.get("reserved") != 0
+            or snapshot.get("event_count") != 0
+            or snapshot.get("compute_event_count") != retained.iterations_completed
+            or self._source_budget_telemetry(snapshot)
+            != retained.telemetry.get("producer_budget_owner")
+        ):
+            raise ValueError("search_resume_paid_budget_unresolved")
 
     def _restore_retained_empty_streak(self, resumed: SearchRunState, transition: Any) -> None:
         """Keep measured retry attempts without recreating a previous process's clock."""
@@ -1371,9 +1399,12 @@ class _SearchLifecycleOwner:
             amounts["reason_code"] = f"source_budget_{type(exc).__name__.lower()}"
         return amounts
 
-    def _source_budget_telemetry(self) -> dict[str, Any] | None:
+    def _source_budget_telemetry(
+        self, snapshot: dict[str, Any] | None = None
+    ) -> dict[str, Any] | None:
         """Project source-bound accounting values without exposing event payloads."""
-        snapshot = self._source_budget_snapshot
+        if snapshot is None:
+            snapshot = self._source_budget_snapshot
         if snapshot.get("status") == "not_configured":
             return None
         payload = dict(snapshot)
@@ -1381,6 +1412,10 @@ class _SearchLifecycleOwner:
             value = payload.get(key)
             if isinstance(value, Decimal):
                 payload[key] = str(value)
+        if self._paid_methodjob_executor is not None and isinstance(
+            owner_identity := payload.get("owner_identity"), tuple
+        ):
+            payload["owner_identity"] = list(owner_identity)
         return payload
 
     def _generate_candidates(

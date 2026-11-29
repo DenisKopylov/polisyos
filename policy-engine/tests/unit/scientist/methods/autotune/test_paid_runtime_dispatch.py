@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import replace
 from decimal import Decimal
 from hashlib import sha256
@@ -14,6 +15,10 @@ from polisyos.core.artifacts import ArtifactWriteOptions
 from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.llm.traced_client import TracedLLMClient
+from polisyos.core.registry.builder import build_default_registry_bundle
+from polisyos.core.run import RunContext
+from polisyos.core.security.access_scope import AccessScope
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.foundry.methods import (
     ComplexityClass,
     ComputeBackend,
@@ -26,6 +31,7 @@ from polisyos.foundry.methods import (
     Unit,
 )
 from polisyos.scientist.compute import runner as compute_runner
+from polisyos.scientist.methods.autotune.bayesian_generator import BayesianCandidateGenerator
 from polisyos.scientist.methods.autotune.models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
@@ -42,6 +48,10 @@ from polisyos.scientist.methods.autotune.paid_methodjob import (
     persist_local_methodjob_tariff,
 )
 from polisyos.scientist.methods.autotune.registry import ChampionRegistry
+from polisyos.scientist.methods.autotune.run_checkpoint import (
+    read_search_run_checkpoint,
+    read_search_run_checkpoint_ref,
+)
 from polisyos.scientist.methods.autotune.runtime import (
     MethodJobBenchmarkEvaluator,
     PydanticMutationCodec,
@@ -49,6 +59,8 @@ from polisyos.scientist.methods.autotune.runtime import (
     SequenceCandidateGenerator,
 )
 from polisyos.scientist.methods.search.controller import TracedLLMCandidateGenerator
+from polisyos.scientist.methods.search.strategies.space import SearchSpace
+from polisyos.scientist.methods.search.strategies.types import ParameterBounds
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import (
     BudgetLedgerProducerRunBinding,
@@ -58,14 +70,21 @@ from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMidd
 from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMClient
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from polisyos.scientist.compute.job_spec import JobResult
+    from polisyos.scientist.methods.autotune.paid_methodjob import MethodJobComputeReceipt
     from polisyos.scientist.methods.search.contracts import SearchResult
+    from polisyos.scientist.orchestration.engine.budget_ledger import BudgetLedgerComputeReservation
 
 
 class _PaidMutation(MutationArtifact):
     value: float
+
+
+class _ResumedPaidMutation(_PaidMutation):
+    loop_id: str = "runtime-paid-resume"
 
 
 class _PricedScore:
@@ -100,6 +119,322 @@ def _selected_evaluation(result: SearchResult) -> ArtifactRef:
     [step] = result.history
     assert step.stage_b_result is not None
     return ArtifactRef.model_validate(step.stage_b_result["metadata"]["evaluation_artifact_ref"])
+
+
+@pytest.fixture
+def paid_resume_binding() -> Iterator[BudgetLedgerProducerRunBinding]:
+    binding = BudgetLedgerProducerRunBinding(
+        run_id="paid-runtime-resume",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="profile-a",
+        control_job_id="job-a",
+    )
+    with tenant_scope(None, tenant_id=binding.tenant_id, cell_id=binding.cell_id):
+        yield binding
+
+
+@pytest.mark.parametrize("unknown_after_checkpoint", [False, True], ids=["resume", "unknown"])
+def test_paid_sobol_resume_preserves_the_selected_charge_without_old_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    paid_resume_binding: BudgetLedgerProducerRunBinding,
+    *,
+    unknown_after_checkpoint: bool,
+) -> None:
+    MethodRegistry.get_instance().register(_PricedScore, override=True)
+    cas_root = tmp_path / "cas"
+    store = FileSystemCAS(cas_root).with_ambient_ownership_enforcement()
+    registry_bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+    suite_ref = persist_benchmark_suite(
+        store,
+        BenchmarkSuite(suite_id="runtime-paid-resume-suite", kind="method_job"),
+        return_selected_profile=True,
+    )
+    tariff_ref = persist_local_methodjob_tariff(
+        store,
+        tariff_id="runtime-paid-resume-v1",
+        method_fqn=_PricedScore.signature.fqn,
+        fixed_charge_usd=Decimal("0.125"),
+    )
+    binding = paid_resume_binding
+    access_scope = AccessScope.for_service(
+        tenant_id=binding.tenant_id, cell_id=binding.cell_id, spiffe_id="spiffe://tests/paid-resume"
+    )
+    key = f"nl-run:{binding.run_id}"
+    budget = BudgetState(limits={key: BudgetLimit(key=key, max_usd=Decimal("0.5"))})
+    ledger_path = tmp_path / "budget.json"
+    run_dir = tmp_path / "runtime"
+    registry_root = tmp_path / "registry"
+    space = SearchSpace(bounds=[ParameterBounds(name="value", lower=0.0, upper=1.0)])
+    seed = 17
+    expected = [space.denormalize(vector)["value"] for vector in space.sample_sobol(2, seed=seed)]
+    assert expected[0] != expected[1]
+
+    def configured(
+        cas: FileSystemCAS, ledger: FileBudgetLedger
+    ) -> tuple[SearchLoopRunner, SearchLoopSpec, BudgetMiddleware, PaidMethodJobExecutor]:
+        budget_owner = BudgetMiddleware(budget, ledger=ledger)
+        executor = PaidMethodJobExecutor(
+            store=cas,
+            fresh_store_factory=lambda: FileSystemCAS(
+                cas_root
+            ).with_ambient_ownership_enforcement(),
+            ledger=ledger,
+            producer_settlement_store=budget_owner,
+            run_binding=binding,
+            tariff_ref=tariff_ref,
+        )
+        loop_id = "runtime-paid-resume"
+        spec = SearchLoopSpec(
+            loop_id=loop_id,
+            mutation_codec=PydanticMutationCodec(_ResumedPaidMutation),
+            candidate_generator=BayesianCandidateGenerator(
+                space,
+                unit="dimensionless",
+                compare_split=BenchmarkSplit.SELECTION,
+                n_initial=4,
+                seed=seed,
+            ),
+            benchmark_evaluator=MethodJobBenchmarkEvaluator(
+                method_fqn=_PricedScore.signature.fqn,
+                method_version=_PricedScore.signature.version,
+                candidate_input_bindings={"value": "value"},
+                seed=seed,
+                paid_methodjob_executor=executor,
+            ),
+            promotion_policy=PromotionPolicy(
+                loop_id=loop_id,
+                primary_metric="score",
+                unit="dimensionless",
+                compare_split=BenchmarkSplit.SELECTION,
+            ),
+        )
+        runner = SearchLoopRunner(
+            store=cas, registry=ChampionRegistry(root=registry_root, store=cas)
+        )
+        return runner, spec, budget_owner, executor
+
+    physical_calls: list[str] = []
+    run_job = compute_runner.run_job
+    generate = BayesianCandidateGenerator.generate
+    interruption = RuntimeError("interrupted after the selected paid MethodJob")
+
+    def execute(*args: Any, **kwargs: Any) -> JobResult:
+        measured = run_job(*args, **kwargs)
+        physical_calls.append(measured.job_key.value)
+        return measured
+
+    def interrupt(self, history, current_best, runtime_context):
+        if len(history) == 1:
+            raise interruption
+        return generate(self, history, current_best, runtime_context)
+
+    monkeypatch.setattr(compute_runner, "run_job", execute)
+    ledger = FileBudgetLedger(ledger_path)
+    ledger.load_or_bootstrap(budget)
+    runner, spec, owner, _ = configured(store, ledger)
+    core = RunContext.start(
+        store,
+        registry_bundle,
+        run_id=binding.run_id,
+        run_dir=run_dir,
+        tenant_id=binding.tenant_id,
+        cell_id=binding.cell_id,
+        access_scope=access_scope,
+    )
+    try:
+        with (
+            monkeypatch.context() as failure,
+            owner.producer_run_binding_scope(binding),
+        ):
+            failure.setattr(BayesianCandidateGenerator, "generate", interrupt)
+            with pytest.raises(
+                RuntimeError, match="interrupted after the selected paid MethodJob"
+            ) as caught:
+                runner.run(spec, suite_ref=suite_ref, max_iterations=2, run_context=core)
+        assert caught.value is interruption
+        checkpoint_ref = read_search_run_checkpoint_ref(interruption)
+        assert checkpoint_ref is not None, getattr(interruption, "__notes__", ())
+        assert core.run_manifest.inputs == [suite_ref]
+    finally:
+        core.suspend_for_resume()
+
+    fresh_store = FileSystemCAS(cas_root).with_ambient_ownership_enforcement()
+    fresh_ledger = FileBudgetLedger(ledger_path)
+    original_snapshot, original_bytes = fresh_ledger.snapshot_with_raw_bytes()
+    [original_charge] = original_snapshot.compute_reservations.values()
+    assert original_charge.selected_receipt_ref is not None
+    assert original_snapshot.state.spent[key] == Decimal("0.125")
+    assert len(physical_calls) == 1
+    checkpoint = read_search_run_checkpoint(fresh_store, checkpoint_ref)
+    assert checkpoint.restart_basis is not None, getattr(interruption, "__notes__", ())
+    assert checkpoint.producer_budget_observation is not None
+    assert checkpoint.producer_budget_observation["compute_receipt_refs"] == [
+        original_charge.selected_receipt_ref.model_dump(mode="json")
+    ]
+
+    fresh_core = RunContext.resume(
+        fresh_store,
+        run_id=binding.run_id,
+        run_dir=run_dir,
+        registry_bundle=registry_bundle,
+        producer=None,
+        env=None,
+        access_scope=access_scope,
+    )
+    try:
+        if unknown_after_checkpoint:
+            event_id = "intervening-unknown-reservation"
+            digest = sha256(b"priced restart with a physically unknown operation").hexdigest()
+            fresh_ledger.reserve_compute_once(event_id, digest, key, Decimal("0.125"))
+            fresh_ledger.mark_compute_unknown(event_id, digest)
+            unresolved = fresh_ledger.snapshot()
+            assert unresolved.compute_reservations[event_id].status == "unknown"
+            assert unresolved.state.reserved[key] == Decimal("0.125")
+            assert unresolved.state.spent[key] == Decimal("0.125")
+            fresh_runner, fresh_spec, fresh_owner, _ = configured(fresh_store, fresh_ledger)
+            with (
+                fresh_owner.producer_run_binding_scope(binding),
+                pytest.raises(ValueError, match="search_restart_configuration_mismatch"),
+            ):
+                fresh_runner.resume(
+                    fresh_spec,
+                    suite_ref=suite_ref,
+                    checkpoint_ref=checkpoint_ref,
+                    run_context=fresh_core,
+                    max_iterations=2,
+                )
+            assert fresh_core.run_manifest.inputs == [suite_ref]
+            assert len(physical_calls) == 1
+            assert fresh_ledger.snapshot() == unresolved
+            return
+
+        copied_ledger_path = tmp_path / "copied-budget.json"
+        copied_ledger_path.write_bytes(original_bytes)
+        copied_runner, copied_spec, copied_owner, _ = configured(
+            fresh_store, FileBudgetLedger(copied_ledger_path)
+        )
+        with (
+            copied_owner.producer_run_binding_scope(binding),
+            pytest.raises(ValueError, match="search_restart_configuration_mismatch"),
+        ):
+            copied_runner.resume(
+                copied_spec,
+                suite_ref=suite_ref,
+                checkpoint_ref=checkpoint_ref,
+                run_context=fresh_core,
+                max_iterations=2,
+            )
+        assert fresh_core.run_manifest.inputs == [suite_ref]
+        assert fresh_ledger.snapshot() == original_snapshot and len(physical_calls) == 1
+
+        fresh_runner, fresh_spec, fresh_owner, executor = configured(fresh_store, fresh_ledger)
+        prior_receipt = executor.read_settled_receipt(original_charge)
+        with pytest.raises(ValueError, match="search_restart_paid_live_scope_required"):
+            fresh_runner.resume(
+                fresh_spec,
+                suite_ref=suite_ref,
+                checkpoint_ref=checkpoint_ref,
+                run_context=fresh_core,
+                max_iterations=2,
+            )
+        assert fresh_core.run_manifest.inputs == [suite_ref]
+        assert fresh_ledger.snapshot() == original_snapshot and len(physical_calls) == 1
+
+        scope_closed_after_read = False
+        read_receipt = PaidMethodJobExecutor.read_settled_receipt
+        with monkeypatch.context() as race, ExitStack() as live_scope:
+            live_scope.enter_context(fresh_owner.producer_run_binding_scope(binding))
+
+            def close_after_read(
+                current_executor: PaidMethodJobExecutor, record: BudgetLedgerComputeReservation
+            ) -> MethodJobComputeReceipt:
+                nonlocal scope_closed_after_read
+                actual = read_receipt(current_executor, record)
+                if current_executor is executor and not scope_closed_after_read:
+                    fresh_owner.require_live_producer_run_binding(binding)
+                    live_scope.close()
+                    scope_closed_after_read = True
+                return actual
+
+            race.setattr(PaidMethodJobExecutor, "read_settled_receipt", close_after_read)
+            with pytest.raises((ValueError, PaidMethodJobUnresolvedError)) as expired:
+                fresh_runner.resume(
+                    fresh_spec,
+                    suite_ref=suite_ref,
+                    checkpoint_ref=checkpoint_ref,
+                    run_context=fresh_core,
+                    max_iterations=2,
+                )
+        assert scope_closed_after_read
+        assert fresh_core.run_manifest.inputs == [suite_ref]
+        assert fresh_ledger.snapshot() == original_snapshot and len(physical_calls) == 1
+        assert isinstance(expired.value, ValueError)
+        assert str(expired.value) == "search_restart_paid_live_scope_required"
+
+        add_input = RunContext.add_input
+
+        def verify_claim_inside_scope(core: RunContext, claimed_ref: ArtifactRef) -> None:
+            if core is fresh_core and claimed_ref == checkpoint_ref:
+                acquired = fresh_owner._producer_binding_lock.acquire(blocking=False)
+                if acquired:
+                    fresh_owner._producer_binding_lock.release()
+                assert not acquired, "the live scope must remain fenced through the Core append"
+            add_input(core, claimed_ref)
+
+        with monkeypatch.context() as observe, fresh_owner.producer_run_binding_scope(binding):
+            observe.setattr(RunContext, "add_input", verify_claim_inside_scope)
+            resumed = fresh_runner.resume(
+                fresh_spec,
+                suite_ref=suite_ref,
+                checkpoint_ref=checkpoint_ref,
+                run_context=fresh_core,
+                max_iterations=2,
+            )
+        assert resumed.search_id == checkpoint.search_id
+        assert fresh_core.run_manifest.inputs == [suite_ref, checkpoint_ref]
+        assert [row.candidate["value"] for row in resumed.history] == expected
+        assert resumed.stage_b_evaluations == resumed.iterations_completed == 2
+        first, second = resumed.history
+        assert first.stage_b_result["metadata"]["evaluation_artifact_ref"] == (
+            checkpoint.completed[0].evaluation_ref.model_dump(mode="json")
+        )
+        assert (
+            second.stage_b_result["metadata"]["evaluation_artifact_ref"]
+            != (first.stage_b_result["metadata"]["evaluation_artifact_ref"])
+        )
+        assert len(physical_calls) == 2 and physical_calls[0] != physical_calls[1]
+        assert executor.read_settled_receipt(original_charge) == prior_receipt
+        new_snapshot = fresh_ledger.snapshot()
+        assert new_snapshot.state.spent[key] == Decimal("0.250")
+        assert new_snapshot.compute_reservations[original_charge.event_id] == original_charge
+        assert new_snapshot.producer_settlements == {}
+        assert len(new_snapshot.compute_reservations) == 2
+        accounting = resumed.telemetry["producer_budget_owner"]
+        assert accounting["status"] == "resolved"
+        assert Decimal(accounting["compute_spent"]) == Decimal("0.250")
+        assert Decimal(accounting["reserved"]) == 0
+        assert accounting["compute_event_status_counts"] == {"settled": 2}
+        assert resumed.telemetry["work_attempts"] == {
+            "generation": {"started": 3, "completed": 2, "failed": 1, "cancelled": 0},
+            "evaluation": {"started": 2, "completed": 2, "failed": 0, "cancelled": 0},
+        }
+        repeated_runner, repeated_spec, repeated_owner, _ = configured(fresh_store, fresh_ledger)
+        with (
+            repeated_owner.producer_run_binding_scope(binding),
+            pytest.raises(ValueError, match="search_restart_checkpoint_already_consumed"),
+        ):
+            repeated_runner.resume(
+                repeated_spec,
+                suite_ref=suite_ref,
+                checkpoint_ref=checkpoint_ref,
+                run_context=fresh_core,
+                max_iterations=2,
+            )
+        assert len(physical_calls) == 2 and fresh_ledger.snapshot() == new_snapshot
+    finally:
+        fresh_core.suspend_for_resume()
 
 
 @pytest.mark.parametrize("use_provider", [False, True], ids=["paid-only", "provider-and-paid"])

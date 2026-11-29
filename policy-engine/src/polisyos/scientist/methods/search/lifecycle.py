@@ -870,6 +870,9 @@ class _SearchLifecycleOwner:
         )
         if not manager._has_complete_binding_basis(fingerprint):
             raise ValueError("transfer_history_fingerprint_incomplete")
+        evaluations = [
+            manager._project_live_history_evaluation(item, fingerprint) for item in evaluations
+        ]
         admitted = [
             item
             for item in evaluations

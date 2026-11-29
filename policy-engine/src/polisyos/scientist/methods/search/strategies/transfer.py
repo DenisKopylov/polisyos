@@ -27,8 +27,10 @@ from polisyos.scientist.methods.search.objective import (
     OptimizationDirection,
     _evaluation_matches_selected_objectives,
     _unestablished_score_assessment,
+    canonical_objective_rule_spec,
     configured_objective_unit,
     objective_value_matches_rule,
+    reconcile_objective_score_assessment,
     score_assessment_matches_source,
 )
 from polisyos.scientist.methods.search.strategies.types import (
@@ -603,6 +605,46 @@ class TransferLearningManager:
             )
         except (TypeError, ValueError):
             return None
+
+    @staticmethod
+    def _project_live_history_evaluation(
+        evaluation: Evaluation, fingerprint: RunFingerprint
+    ) -> Evaluation:
+        """Project the explicitly selected child of a valid single-objective run."""
+        if (
+            len(fingerprint.objective_names) != 1
+            or not evaluation.is_valid
+            or evaluation.score_assessment is None
+            or not TransferLearningManager._evaluation_matches_objective_rules(
+                evaluation.objectives,
+                evaluation.stage_b_result,
+                fingerprint,
+                evaluation=evaluation,
+            )
+        ):
+            return evaluation
+        (selected,) = evaluation.objectives
+        child_rule = fingerprint.objective_rule_specs[selected.name]
+        aggregate_rule = canonical_objective_rule_spec(
+            {"kind": "composite", "children": [json.loads(child_rule)]}
+        )
+        if evaluation.score_assessment.rule_spec != aggregate_rule:
+            return evaluation
+        admission = reconcile_objective_score_assessment(
+            selected.score_assessment,
+            evaluation.stage_b_result,
+            reported_status=selected.score_status,
+            reported_value=selected.raw_value,
+        )
+        if admission.status is not ObjectiveScoreStatus.AVAILABLE:
+            return evaluation
+        return replace(
+            evaluation,
+            scalar_score=selected.raw_value,
+            score_status=admission.status,
+            score_assessment=selected.score_assessment,
+            score_admission=admission,
+        )
 
     @staticmethod
     def _evaluation_matches_fingerprint(

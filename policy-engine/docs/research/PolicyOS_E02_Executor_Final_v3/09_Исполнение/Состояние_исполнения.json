@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-nine named local requirements qualify. E02-I02-D is qualified on its named CPU/HNSW profile. OPT-01-05, OPT-02-01/04, CTL-03-04/05 and SRV-03-02/04 have partial local evidence.",
-        "next": "Finish exact integer coordinates and authorized replicate, selected fiscal and candidate consumers, mixed provider/compute stopping and runner checkpoint continuation. Verify remaining I02-A/B/C shared profiles. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Sixty-four named local requirements qualify. E02-I02-D is qualified on its named CPU/HNSW profile. OPT-02-01/04 and SRV-03-02/04 have partial local evidence.",
+        "next": "Complete explicit paid replica publication and GP admission, plus the paid and complex native runner continuation. Bind E02-I02-A/B/C from actual source-qualified joined profiles. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -41347,7 +41347,7 @@
       "track_id": "02-A",
       "track_position": 1,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "opt_follow",
       "base_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4",
@@ -41468,6 +41468,13 @@
           "result": "Fresh process reconciles exact selected report, complete source and canonical refs, retains 127 bytes-preserved case files and executes zero MethodJobs. Three-dimensional bounding-box upper 1000 remains distinct from independent exact union 28.",
           "source_commit": "1438e28a6cf5da49d133cab994f3e18388a15d42",
           "guard_sha256": "b421d46b25a077528076836fcddff70b2617c59b25462256897a87a3919895f8"
+        },
+        {
+          "id": "opt-fiscal-exact-direct-catalog-and-fresh-search",
+          "output": "Primary:policy-engine/_cache/e02/opt01-05-native-search-projection-r17-fresh-pid/",
+          "result": "New process selects the retained typed annual USD signed flow and independent matching direct Catalog observation without fetching, yielding 6000000000.0. Exact actual 5B substituted to 6B refuses; underflow and malformed unit withhold before write. Candidate-only.",
+          "source_commit": "df11be61f11e17be8f6ba9ce920b9b0102faf46c",
+          "guard_sha256": "6c58471569e79ae7b65dc4beaaf19c0a667004f6e9197556455368fa393c0483"
         }
       ],
       "blockers": [],
@@ -41553,23 +41560,18 @@
         {
           "requirement_id": "REQ-OPT-01-05",
           "test_id": "TEST-OPT-01-05",
-          "status": "PARTIAL",
-          "basis": "The configured fiscal objective and default scalar separate a directly supplied period amount from an independent closing stock. Historical rules replay on their original alias basis. The selected-source period/scope/valuation contract and genuinely equivalent representation pair through the ordinary Search consumer are still open.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Selected actual signed deficit flow and independently admitted same-basis Catalog total agree through a real configured Search and separate PID. Exact raw row digest, scope and units are revalidated. Equal typed amount remains candidate evidence.",
           "criterion_pointer": "04_Трассировка/OPT-01.json#/requirements/4",
           "test_ids": [
             "TEST-OPT-01-05"
           ],
           "binding_ids": [],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
-            "opt01_fiscal_stock_flow_baseline",
-            "opt01_period_deficit_separate_stock_red",
-            "opt01_period_deficit_separate_stock_verified"
+            "opt-fiscal-exact-direct-catalog-and-fresh-search"
           ],
-          "remaining_kinds": [
-            "selected_producer_period_scope_valuation",
-            "real_equivalent_representations_to_search_consumer"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-OPT-01-06",
@@ -41634,6 +41636,20 @@
           "result": "Exact producer state/schema binding, real separate authorized measured seeds 18 and 21 and post-change paid route. Fresh 81-file replay unchanged with zero additional compute or spend. Same MethodResult content can have distinct physical MethodEvidence. Stock publication/training still open.",
           "source_commit": "b1693a7d4f35c9150022c7017c483705b4fcce4b",
           "guard_sha256": "645bb735731e6ea204a3385b21d30db2f8182be3771a4189ff150d6e0b194e9a"
+        },
+        {
+          "id": "opt-native-mixed-space-and-explicit-fallback",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt02-wrapper-v5/",
+          "result": "Live native first Sobol and mixed typed wrapper coordinate, true alternative when backend absent and explicit incumbent reuse; previous exact served wrappers distinguish benchmark/wiring fallback. Finite exhaustion remains typed.",
+          "source_commit": "cd85af929f19c5224310dce6557deabceb159aba",
+          "guard_sha256": "26364a7c156b66f7b9a898bd07e915e42a5bec5c91a8e28ba868c2b0f9b4de4a"
+        },
+        {
+          "id": "opt-actual-executed-native-tensor",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt02-executed-native.UnkRiBb2/green/",
+          "result": "Actual selected producer and native predictor use executed typed coordinates, missing/out-of-range refuse with no canonical training points fabricated; separate exact selected replay re-normalizes physical fields. Diagnostic raw solver vector retained.",
+          "source_commit": "5f66deb4e",
+          "guard_sha256": "7679c22c001a4cfdd8cfe261e2363f86546e2a9f8920ce64d90ff89da23057e2"
         }
       ],
       "blockers": [],
@@ -41659,6 +41675,43 @@
             "ordinary_search_wrapper_typed_exhaustion_and_partial",
             "explicit_new_measurement_authorized_replicate"
           ]
+        },
+        {
+          "requirement_id": "REQ-OPT-02-02",
+          "test_id": "TEST-OPT-02-02",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The configured live wrapper obtains its first native point from an actual mixed SearchSpace. Backend absence, wiring errors and reuse have distinct reasons; an actual alternative continues under bounded scope.",
+          "criterion_pointer": "04_Трассировка/OPT-02.json#/requirements/1",
+          "test_ids": [
+            "TEST-OPT-02-02"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B02"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-native-mixed-space-and-explicit-fallback"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-OPT-02-03",
+          "test_id": "TEST-OPT-02-03",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Selected actual MethodJob and GP preparation derive strict normalized coordinates from executed typed values. Raw relaxed arguments remain diagnostic; lossy/malformed values refuse selected replay. Versioned current integer space binds actual interpolation semantics and refuses incompatible historical state atomically.",
+          "criterion_pointer": "04_Трассировка/OPT-02.json#/requirements/2",
+          "test_ids": [
+            "TEST-OPT-02-03"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B02"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-native-mixed-space-and-explicit-fallback",
+            "opt-actual-executed-native-tensor"
+          ],
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-OPT-02-04",
@@ -42466,7 +42519,7 @@
       "track_id": "02-B",
       "track_position": 3,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "root",
       "base_commit": "268376e68",
@@ -42574,6 +42627,20 @@
           "result": "Stock configured AutoTune selects score 0.25 from one true MethodJob and settles 0.125 once. Fresh runner reopens the same BenchmarkEvaluation, no new work. Alternate same-body profile with missing receipt edge is refused. Five guards and independent review.",
           "source_commit": "df2137c30443a149d00016925855a16e00b61bcd",
           "guard_sha256": "da23fcc20f248699e50eec159400e6624ffe3ac7f345a859ca0d966e6d86fdae"
+        },
+        {
+          "id": "ctl-one-revision-stock-mixed-budget-and-compute",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl03-atomic-paid-budget.NbJCINq9/composed/",
+          "result": "Actual atomic paid-only and mixed .125/.375 cost projection and resumed unaffected stock sibling. Known exact charge and uncertain reserve remain distinct. Fresh read reconciles durable selected receipt before no-repeat result.",
+          "source_commit": "df11be61f11e17be8f6ba9ce920b9b0102faf46c",
+          "guard_sha256": "159897e15d35288ac10af2a318c48849a6b6507b7259b2dce03ea568c10dd314"
+        },
+        {
+          "id": "ctl-candidate-only-exact-live-run-and-tell",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl03-typed-admission.kAIxiI7g/candidate-score.r4QauXuh/composed-exact/",
+          "result": "Actual retained AD01 zero through public run and wire tell, fresh selected withdrawal, same typed restore, source-only candidate status/no governance or training, original 1 job and 3 events unchanged.",
+          "source_commit": "df11be61f11e17be8f6ba9ce920b9b0102faf46c",
+          "guard_sha256": "b46d51d22113ec4e582219e6ad4f9e9ff948bbaf63d77f9eac2872be6467de84"
         }
       ],
       "blockers": [],
@@ -42636,8 +42703,8 @@
         {
           "requirement_id": "REQ-CTL-03-04",
           "test_id": "TEST-CTL-03-04",
-          "status": "PARTIAL",
-          "basis": "A trusted-tariff MethodJob settles its exact selected source and receipt. The stock AutoTune registry independently checks the lineage. A fresh runner returns the same selected score, and actual replay does not dispatch again. One-revision mixed provider/compute stopping remains open.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual provider and MethodJob settlements reconcile in one ledger revision, .125 and .375 on the tested tariffs. Unknown reserves retain exact money and block additional work; replay retains the selected receipt.",
           "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/3",
           "test_ids": [
             "TEST-CTL-03-04"
@@ -42645,24 +42712,22 @@
           "binding_ids": [
             "E02-I02-A-B03"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "ctl-single-creator-compute-reservation",
             "ctl-compute-settlement-selected-receipt",
             "ctl-live-budget-attempt-identity",
             "ctl-exact-observed-paid-methodjob",
-            "ctl-stock-paid-runtime-selected-replay"
+            "ctl-stock-paid-runtime-selected-replay",
+            "ctl-one-revision-stock-mixed-budget-and-compute"
           ],
-          "remaining_kinds": [
-            "bridge_missing",
-            "semantic_test_missing"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-CTL-03-05",
           "test_id": "TEST-CTL-03-05",
-          "status": "PARTIAL",
-          "basis": "Actual configured measured −100 remains valid diagnostic alongside invalid policy status and cannot affect stopping, best, front or training. Symmetric run/tell and equivalent JSON/typed carriers pass. The separately authorized candidate-positive stock bridge and AutoTune history converter remain under qualification.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Separately verified real candidate-zero through normal run and JSON tell remains candidate-only; invalid policy diagnostic is excluded from stopping/best/GP and selected-source withdrawal withholds the positive.",
           "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/4",
           "test_ids": [
             "TEST-CTL-03-05"
@@ -42670,17 +42735,15 @@
           "binding_ids": [
             "E02-I02-A-B03"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "ctl-invalid-policy-training-exclusion",
             "ctl-policy-transport-reconciled",
             "ctl-actual-method-source-and-invalid-policy",
-            "CTL-03-candidate-grade-selected-source"
+            "CTL-03-candidate-grade-selected-source",
+            "ctl-candidate-only-exact-live-run-and-tell"
           ],
-          "remaining_kinds": [
-            "bridge_missing",
-            "semantic_test_missing"
-          ]
+          "remaining_kinds": []
         }
       ]
     },
@@ -42880,6 +42943,13 @@
           "result": "Actual normal/wrapped Run score agrees, native ordinary prefix and sentinel cadence preserved and reviewed, nested and stale dispatch scopes refuse, portable wrapper state is scoped. Fifty exact tests. Full complex resume still open.",
           "source_commit": "a6bbac2b6b8b268f8c570b588998b828171cfc66",
           "guard_sha256": "683652cac7acf69f66a9d6e3b2b62bc9dd9da7c128022f4c9f19e170dd116e1e"
+        },
+        {
+          "id": "srv-public-sobol-same-core-resume",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-runtime-owned-resume.4qbAyCjv/budget/",
+          "result": "Real unpriced native restore uses original Core/search owner, one verified prior evaluation plus one new MethodJob, cumulative cap and fresh exact selected results. Changed basis, overlap/replay and ambiguous physical entry refuse. Paid same-run continuation pending.",
+          "source_commit": "df11be61f11e17be8f6ba9ce920b9b0102faf46c",
+          "guard_sha256": "39af6bf7c76ff7932cf0288c398601634e838735698d814ecbc6bcfc451349ae"
         }
       ],
       "blockers": [],
@@ -42907,7 +42977,7 @@
           "requirement_id": "REQ-SRV-03-02",
           "test_id": "TEST-SRV-03-02",
           "status": "PARTIAL",
-          "basis": "An actual stock runner partial produces recoverable immutable selected evaluation evidence after failure or cancellation through the Core checkpoint reader. The stock runner-to-owner bridge and explicit authorized continuation with exact resumable state are still open.",
+          "basis": "The ordinary unpriced native runner and fresh reader consume the same selected owned checkpoint and preserve prior numerical work, exact artifact and budgets/attempts. A same-route paid-only continuation with prior settlement is still under qualification.",
           "criterion_pointer": "04_Трассировка/SRV-03.json#/requirements/1",
           "test_ids": [
             "TEST-SRV-03-02"
@@ -42918,10 +42988,10 @@
           ],
           "assessment": "selected_profile_partial",
           "evidence_refs": [
-            "srv-interruption-retained-checkpoint"
+            "srv-interruption-retained-checkpoint",
+            "srv-public-sobol-same-core-resume"
           ],
           "remaining_kinds": [
-            "bridge_missing",
             "semantic_test_missing"
           ]
         },

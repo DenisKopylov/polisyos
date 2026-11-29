@@ -1597,6 +1597,15 @@ class CompositeObjective:
 
 def _objective_rule_spec(objective: SearchObjective) -> dict[str, Any] | None:
     """Describe built-in objective rules without relying on a consumer marker."""
+    if type(objective) is _ConfiguredSearchMetricObjective:
+        rule_spec = _configured_search_metric_rule_spec(
+            objective.name,
+            objective.source_direction,
+            objective.expected_unit,
+        )
+        if rule_spec is None:
+            return None
+        return json.loads(rule_spec)
     if isinstance(objective, CompositeObjective):
         children = [_objective_rule_spec(item) for item in objective.objectives]
         if not children or any(item is None for item in children):
@@ -2038,6 +2047,61 @@ def _assess_search_metric(
     if rule_spec is None:
         return _unestablished_score_assessment("search_metric_rule_not_declared")
     return _evaluate_configured_objective_source(json.loads(rule_spec), source)
+
+
+class _ConfiguredSearchMetricObjective(BaseObjective):
+    """Recompute one selected benchmark metric on the configured Search coordinate.
+
+    Runtime callers must supply the already selected comparison-split result and
+    its source-declared unit. This class never chooses a metric or split from an
+    arbitrary result mapping.
+    """
+
+    def __init__(
+        self,
+        metric_name: str,
+        source_direction: str,
+        *,
+        expected_unit: str | None,
+    ) -> None:
+        binding = _configured_search_metric_binding(
+            metric_name,
+            source_direction,
+            expected_unit,
+        )
+        if binding is None:
+            raise ValueError("configured_search_metric_objective_rule_invalid")
+        selected_metric, normalized_direction, _rule_spec = binding
+        super().__init__(weight=1.0, threshold=None, expected_unit=expected_unit)
+        self._metric_name = selected_metric
+        self._source_direction = source_direction
+        self._normalized_direction = normalized_direction
+
+    @property
+    def name(self) -> str:
+        return self._metric_name
+
+    @property
+    def source_direction(self) -> str:
+        """Return the selected metric's source direction before normalization."""
+        return self._source_direction
+
+    @property
+    def direction(self) -> OptimizationDirection:
+        return self._normalized_direction
+
+    def _extract_value(self, results: dict[str, Any]) -> float:
+        assessment = _assess_search_metric(
+            results,
+            self._metric_name,
+            self._source_direction,
+            self.expected_unit,
+        )
+        return (
+            assessment.value
+            if assessment.status is ObjectiveScoreStatus.AVAILABLE and assessment.value is not None
+            else math.nan
+        )
 
 
 def _source_fields_and_values(

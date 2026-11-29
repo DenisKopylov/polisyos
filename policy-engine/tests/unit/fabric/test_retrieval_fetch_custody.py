@@ -1679,12 +1679,24 @@ def test_worldbank_fetch_owner_persists_into_the_supplied_cas(tmp_path: Path) ->
                 catalog_run_profile="prod_full",
             )
         )
+        assert not resolved.fetch_plans
+        (candidate,) = resolved.candidates
+        assert candidate.connector_id == owner.plan.connector_id
+        assert candidate.dataset_id == owner.plan.dataset_id
+        assert candidate.metadata["source_currentness"] == "not_established"
+        assert candidate.metadata["plan_admission_reason"] == "unmatched_batch_database"
+        assert not owner.http_requests
+
+        # The local Catalog binds the recorded plan to the exact fixture source.
         result = owner.service.execute_fetch_plans(
-            list(resolved.fetch_plans), persist_payload=True, allow_fallback=False
+            [owner.plan], persist_payload=True, allow_fallback=False
         )
         assert len(result.previews) == 1
         preview = result.previews[0]
+        assert preview.used_plan == owner.plan
+        assert preview.preview.row_count == 2
         assert preview.fetch_receipt_ref is not None
+        assert preview.metric is not None
         assert preview.metric.payload_ref is not None
         assert store.get_bytes(preview.fetch_receipt_ref)
         assert store.get_bytes(preview.metric.payload_ref)

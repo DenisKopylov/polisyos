@@ -198,25 +198,34 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.fabric.api",
         "fabric_get_fresh_registered_sql_data",
     ),
-    "freeze_federation_request": ("polisyos.fabric.federated_fetch", "freeze_federation_request"),
+    "freeze_federation_request": (
+        "polisyos.fabric.connectors.federation.fetch",
+        "freeze_federation_request",
+    ),
     "prepare_federation_core_payload": (
-        "polisyos.fabric.federated_fetch",
+        "polisyos.fabric.connectors.federation.fetch",
         "prepare_federation_core_payload",
     ),
     "verify_federation_core_payload": (
-        "polisyos.fabric.federated_fetch",
+        "polisyos.fabric.connectors.federation.fetch",
         "verify_federation_core_payload",
     ),
     "FederationSnapshotProjectionError": (
-        "polisyos.fabric.federated_fetch",
+        "polisyos.fabric.connectors.federation.fetch",
         "FederationSnapshotProjectionError",
     ),
-    "FederatedFetchResult": ("polisyos.fabric.federated_fetch", "FederatedFetchResult"),
-    "FederationFetchAudit": ("polisyos.fabric.federated_fetch", "FederationFetchAudit"),
+    "FederatedFetchResult": (
+        "polisyos.fabric.connectors.federation.fetch",
+        "FederatedFetchResult",
+    ),
+    "FederationFetchAudit": (
+        "polisyos.fabric.connectors.federation.fetch",
+        "FederationFetchAudit",
+    ),
     "FederationFetchRequest": ("polisyos.fabric.api", "FederationFetchRequest"),
     "FederationFetchSource": ("polisyos.fabric.api", "FederationFetchSource"),
     "reopen_federated_fetch_result": (
-        "polisyos.fabric.federated_fetch",
+        "polisyos.fabric.connectors.federation.fetch",
         "reopen_federated_fetch_result",
     ),
     "SimulationDB": ("polisyos.fabric.io.db", "SimulationDB"),
@@ -279,7 +288,9 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     ),
 }
 
-_COMPAT_MODULE_ALIASES: dict[str, str] = {}
+_COMPAT_MODULE_ALIASES: dict[str, str] = {
+    "polisyos.fabric.federated_fetch": "polisyos.fabric.connectors.federation.fetch",
+}
 _PACKAGE_COMPAT_ALIASES: set[str] = set()
 
 
@@ -324,32 +335,7 @@ def _install_compat_alias_finder() -> None:
     sys.meta_path.insert(0, _FabricCompatAliasFinder())
 
 
-def _install_compat_module_aliases() -> None:
-    _install_compat_alias_finder()
-    alias_modules: dict[str, ModuleType] = {}
-    for alias_fqn, target_fqn in _COMPAT_MODULE_ALIASES.items():
-        module = sys.modules.get(alias_fqn)
-        if module is None:
-            module = _LazyReexportModule(
-                alias_fqn,
-                target_fqn,
-                is_package=alias_fqn in _PACKAGE_COMPAT_ALIASES,
-            )
-            sys.modules[alias_fqn] = module
-        alias_modules[alias_fqn] = module
-
-        parent_fqn, _, leaf = alias_fqn.rpartition(".")
-        if parent_fqn == __name__:
-            globals()[leaf] = module
-
-    for alias_fqn, module in alias_modules.items():
-        parent_fqn, _, leaf = alias_fqn.rpartition(".")
-        parent = alias_modules.get(parent_fqn)
-        if parent is not None:
-            ModuleType.__setattr__(parent, leaf, module)
-
-
-_install_compat_module_aliases()
+_install_compat_alias_finder()
 
 
 def __getattr__(name: str) -> object:

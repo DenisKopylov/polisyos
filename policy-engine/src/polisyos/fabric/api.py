@@ -158,7 +158,7 @@ def fabric_get_data(
     from polisyos.ir.connectors import FetchRequest
 
     if federation is not None:
-        from polisyos.fabric.federated_fetch import fetch_federated
+        from polisyos.fabric.connectors.federation.fetch import fetch_federated
 
         if connector_id is not None:
             raise ValueError(

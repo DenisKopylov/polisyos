@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib
 import inspect
 import json
 import os
@@ -9,6 +10,7 @@ import pickle
 import subprocess
 import sys
 import textwrap
+import warnings
 from pathlib import Path
 
 from polisyos.ir import (
@@ -54,9 +56,7 @@ def test_schema_catalog_resolves_public_abi_alias_by_class_identity() -> None:
     assert OwnerTrinityBundle.__module__ == entry.module
 
     root_export = next(
-        item
-        for item in catalog.export_enumeration("root")
-        if item.export_name == "TrinityBundle"
+        item for item in catalog.export_enumeration("root") if item.export_name == "TrinityBundle"
     )
     assert root_export.target_fqn == entry.fqn
 
@@ -81,6 +81,30 @@ def test_schema_catalog_lists_section_filters_and_bridge_exports() -> None:
     assert any(entry.export_name == "ProvODocument" for entry in world_exports)
 
 
+def test_federation_fetch_legacy_fqn_preserves_serialization_schema_abi() -> None:
+    from polisyos.fabric.connectors.federation.fetch import FederationFetchAudit
+    from polisyos.schemas.abi_models import FABRIC_ABI_MODELS, SchemaMode
+
+    entries = [entry for entry in FABRIC_ABI_MODELS if entry.abi_key == "federation_fetch_audit"]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry.fqn == "polisyos.fabric.federated_fetch.FederationFetchAudit"
+    assert entry.schema_file == "federation_fetch_audit.schema.json"
+    assert entry.schema_mode is SchemaMode.SERIALIZATION
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        legacy_module = importlib.import_module("polisyos.fabric.federated_fetch")
+        legacy_audit = legacy_module.FederationFetchAudit
+
+    assert legacy_audit is FederationFetchAudit
+    repo_root = Path(__file__).resolve().parents[3]
+    snapshot = json.loads(
+        (repo_root / "schemas/snapshots/fabric" / entry.schema_file).read_text(encoding="utf-8")
+    )
+    assert snapshot == FederationFetchAudit.model_json_schema(mode="serialization", by_alias=True)
+
+
 def test_schema_catalog_omits_runtime_generic_specialization_in_either_import_order() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     script = textwrap.dedent(
@@ -98,8 +122,12 @@ def test_schema_catalog_omits_runtime_generic_specialization_in_either_import_or
             assert "polisyos.ir.connectors.FetchResult[Any]" not in initial_fqns
 
         federation_module = importlib.import_module("polisyos.fabric.federated_fetch")
+        canonical_federation_module = importlib.import_module(
+            "polisyos.fabric.connectors.federation.fetch"
+        )
         connectors_module = importlib.import_module("polisyos.ir.connectors")
         specialization = vars(connectors_module)["FetchResult[Any]"]
+        assert federation_module.FederationFetchAudit is canonical_federation_module.FederationFetchAudit
         assert specialization.__pydantic_generic_metadata__["origin"] is connectors_module.FetchResult
         assert federation_module.FederatedFetchResult.__name__ == "FederatedFetchResult"
         assert issubclass(federation_module.FederatedFetchResult, specialization)

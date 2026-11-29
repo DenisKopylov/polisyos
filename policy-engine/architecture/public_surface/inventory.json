@@ -9933,8 +9933,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14492,
-                "sha256": "63b0ad7aa97c30d3b02a76c73031e646660c194ab88b3550f736999722627703"
+                "bytes": 13830,
+                "sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
               },
               {
                 "path": "src/polisyos/fabric",
@@ -10023,12 +10023,6 @@
               {
                 "path": "src/polisyos/fabric/extensions",
                 "operation": "is_dir",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/fabric/federated_fetch.py",
-                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
@@ -10206,8 +10200,8 @@
                 "path": "src/polisyos/fabric/api.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 21184,
-                "sha256": "f4c9cf3fca8aa34f032ff5fb4c7ccbcfab28e360335989f85003bdc5ea23c045"
+                "bytes": 21196,
+                "sha256": "c75f053aa3488983431af6240da135a358e8b291f08e6c49e5c04a92093151da"
               },
               {
                 "path": "src/polisyos/fabric.py",
@@ -10225,8 +10219,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14492,
-                "sha256": "63b0ad7aa97c30d3b02a76c73031e646660c194ab88b3550f736999722627703"
+                "bytes": 13830,
+                "sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
               },
               {
                 "path": "src/polisyos/fabric.py",
@@ -10256,8 +10250,8 @@
                 "path": "src/polisyos/fabric/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14492,
-                "sha256": "63b0ad7aa97c30d3b02a76c73031e646660c194ab88b3550f736999722627703"
+                "bytes": 13830,
+                "sha256": "017f776c03064f0d4e0ab53bf9f8d0ebebed319844f396b05e086fe2753adae0"
               },
               {
                 "path": "src/polisyos/fabric/api",

@@ -21,6 +21,54 @@ def test_fabric_root_contains_only_facade_files() -> None:
     assert root_py_files == ["__init__.py", "api.py"]
 
 
+def test_federated_fetch_compat_module_forwards_to_canonical_owner() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import importlib
+import json
+from pathlib import Path
+import polisyos.fabric as fabric
+
+before_from_import = "federated_fetch" in vars(fabric)
+before_dir = "federated_fetch" in dir(fabric)
+from polisyos.fabric import federated_fetch as package_alias
+
+legacy = importlib.import_module("polisyos.fabric.federated_fetch")
+canonical = importlib.import_module("polisyos.fabric.connectors.federation.fetch")
+root = Path(fabric.__file__).parent
+
+print(json.dumps({
+    "before_from_import": before_from_import,
+    "before_dir": before_dir,
+    "alias_not_public_export": "federated_fetch" not in fabric.__all__,
+    "package_import_is_legacy_module": package_alias is legacy,
+    "legacy_audit_is_canonical": legacy.FederationFetchAudit is canonical.FederationFetchAudit,
+    "legacy_result_is_canonical": legacy.FederatedFetchResult is canonical.FederatedFetchResult,
+    "canonical_class_module": canonical.FederationFetchAudit.__module__,
+    "physical_root_file": (root / "federated_fetch.py").exists(),
+}))
+""",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert json.loads(result.stdout) == {
+        "before_from_import": False,
+        "before_dir": False,
+        "alias_not_public_export": True,
+        "package_import_is_legacy_module": True,
+        "legacy_audit_is_canonical": True,
+        "legacy_result_is_canonical": True,
+        "canonical_class_module": "polisyos.fabric.connectors.federation.fetch",
+        "physical_root_file": False,
+    }
+
+
 def test_fabric_api_preserves_public_facade_imports() -> None:
     assert FabricDecisionData.__name__ == "FabricDecisionData"
     assert callable(fabric_get_data)

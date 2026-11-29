@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import warnings
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,6 +24,11 @@ from polisyos.fabric.connectors.federation.artifact import (
     SelectedFederationInput,
     read_verified_federation_derivation,
 )
+from polisyos.fabric.connectors.federation.fetch import (
+    FederationFetchAudit,
+    FederationSnapshotProjectionError,
+    prepare_federation_core_payload,
+)
 from polisyos.fabric.connectors.federation.types import (
     CompositionRequest,
     CompositionStrategy,
@@ -32,11 +38,6 @@ from polisyos.fabric.connectors.federation.types import (
 )
 from polisyos.fabric.connectors.registry import ConnectorRegistry
 from polisyos.fabric.connectors.sources.sql_query import SQLQueryConnector
-from polisyos.fabric.federated_fetch import (
-    FederationFetchAudit,
-    FederationSnapshotProjectionError,
-    prepare_federation_core_payload,
-)
 from polisyos.ir.connectors import QualityTier, TrustLevel
 from polisyos.ir.model_layer.queries import DataViewRequest, Pagination
 from polisyos.scientist.adapters.fabric_bridge import DefaultFabricPort
@@ -127,6 +128,14 @@ def test_real_connector_fetch_persists_and_freshly_replays_selected_composition(
     assert fresh.source_ids_by_cell[0]["value"] != fresh.source_ids_by_cell[1]["value"]
     wire = audit.model_dump_json()
     assert FederationFetchAudit.model_validate_json(wire) == audit
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        from polisyos.fabric.federated_fetch import (
+            FederationFetchAudit as LegacyFederationFetchAudit,
+        )
+
+    assert LegacyFederationFetchAudit is FederationFetchAudit
+    assert LegacyFederationFetchAudit.model_validate_json(wire) == audit
     with pytest.raises(ValidationError):
         FederationFetchAudit.model_validate({**audit.model_dump(), "authority": "official"})
 
@@ -506,7 +515,8 @@ def test_held_parent_cannot_silently_satisfy_new_date_constraint(tmp_path, monke
             raise AssertionError("unsupported date scope reached parent replay")
 
         monkeypatch.setattr(
-            "polisyos.fabric.federated_fetch.read_verified_federation_derivation", forbidden_replay
+            "polisyos.fabric.connectors.federation.fetch.read_verified_federation_derivation",
+            forbidden_replay,
         )
         with pytest.raises(FederationError, match="Filter/date scope"):
             fabric_get_data(
@@ -583,13 +593,13 @@ def _synthetic_selected_callback_result(
 
     from polisyos.fabric.connectors.federation.artifact import persist_federation_derivation
     from polisyos.fabric.connectors.federation.composer import DataComposer
-    from polisyos.fabric.connectors.federation.resolver import ConflictResolver
-    from polisyos.fabric.federated_fetch import (
+    from polisyos.fabric.connectors.federation.fetch import (
         _FORMAT,
         FederationFetchObservation,
         _result,
         freeze_federation_request,
     )
+    from polisyos.fabric.connectors.federation.resolver import ConflictResolver
     from polisyos.ir.connectors import (
         DataVersion,
         FetchProvenanceEnvelope,

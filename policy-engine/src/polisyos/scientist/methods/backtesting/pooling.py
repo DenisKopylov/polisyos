@@ -12,7 +12,7 @@ from polisyos.core.artifacts import (
     load_core_json_artifact,
     validate_core_model_json_artifact,
 )
-from polisyos.core.contracts.variable_binding import (
+from polisyos.core.contracts import (
     MeasurementAxis,
     MeasurementBindingProfile,
     VariableRepresentationRef,
@@ -38,9 +38,9 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from polisyos.core.artifacts.protocol import ArtifactStore as CoreArtifactStore
+    from polisyos.core.artifacts import ArtifactStore as CoreArtifactStore
     from polisyos.core.run.context import RunContext
-    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.core.security import AccessScope
     from polisyos.ir.analytics.backtest import BacktestReport
     from polisyos.ir.analytics.backtest_pooling import BacktestPoolingPolicyRef
     from polisyos.ir.artifacts import ArtifactStore
@@ -92,7 +92,7 @@ def _verify_selected_run(
     policy_ref: BacktestPoolingPolicyRef,
 ) -> None:
     from polisyos.core.run.context import read_terminal_run
-    from polisyos.core.trace.record import TraceRecord
+    from polisyos.core.trace import TraceRecord
 
     if selected.terminal_ref.manifest_profile_sha256 is None:
         raise ValueError("backtest pooling requires an exact selected terminal run profile")

@@ -24,7 +24,7 @@ from polisyos.scientist.orchestration.engine.budget_ledger import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.artifacts import ArtifactStore
     from polisyos.scientist.orchestration.engine.context import FoundryPort
 
 
@@ -88,7 +88,10 @@ class BacktestFoundryInvocationBudget:
         """Require the exact owner-selected profile to remain current in this ledger."""
         snapshot = self.ledger.snapshot()
         selected = snapshot.invocation_profiles.get(self.profile.run_binding.run_id)
-        if type(selected) is not BudgetLedgerBacktestInvocationProfileV2 or selected != self.profile:
+        if (
+            type(selected) is not BudgetLedgerBacktestInvocationProfileV2
+            or selected != self.profile
+        ):
             raise ValueError("backtest_foundry_invocation_profile_not_current")
 
 
@@ -161,9 +164,7 @@ def build_backtest_foundry_invocation_identity(
     return operation_id, request_digest
 
 
-def build_backtest_foundry_horizon_step_id(
-    *, state_step: int, exec_plan_ref: ExecPlanRef
-) -> str:
+def build_backtest_foundry_horizon_step_id(*, state_step: int, exec_plan_ref: ExecPlanRef) -> str:
     """Bind a sequential Foundry call slot to its selected state step and plan.
 
     The state step is stable across retries of one Native horizon position and

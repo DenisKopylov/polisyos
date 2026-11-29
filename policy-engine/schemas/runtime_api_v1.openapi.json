@@ -60589,11 +60589,13 @@
             }
           },
           {
+            "description": "HTML provides a draft. PDF and DOCX return an availability problem.",
             "in": "query",
             "name": "format",
             "required": false,
             "schema": {
               "default": "html",
+              "description": "HTML provides a draft. PDF and DOCX return an availability problem.",
               "enum": [
                 "html",
                 "pdf",
@@ -60925,7 +60927,7 @@
                 }
               }
             },
-            "description": "Requested representation is not supported for this resource."
+            "description": "PDF and DOCX exports are unavailable. Select HTML for viewing or printing."
           },
           "409": {
             "content": {

@@ -27865,6 +27865,7 @@ export interface operations {
   export_bureaucratic_artifact: {
     parameters: {
       query?: {
+        /** @description HTML provides a draft. PDF and DOCX return an availability problem. */
         format?: "html" | "pdf" | "docx";
         genre?:
           | "postanova_kmu"
@@ -27943,7 +27944,7 @@ export interface operations {
           "application/problem+json": components["schemas"]["RuntimeApiProblem"];
         };
       };
-      /** @description Requested representation is not supported for this resource. */
+      /** @description PDF and DOCX exports are unavailable. Select HTML for viewing or printing. */
       406: {
         headers: {
           [name: string]: unknown;

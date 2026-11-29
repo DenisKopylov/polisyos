@@ -2242,10 +2242,23 @@ export class RuntimeApiClient {
     return query;
   }
 
+  private readWireParam(
+    params: Record<string, unknown> | undefined,
+    name: string,
+    required = false,
+  ): unknown {
+    const value =
+      params != null && Object.hasOwn(params, name) ? params[name] : undefined;
+    if (required && value === undefined) {
+      throw new TypeError(`Missing required Runtime API parameter: ${name}`);
+    }
+    return value;
+  }
+
   async getAttractorAnalysis(params: {
     analysis_id: string;
   }): Promise<AttractorAnalysisResult> {
-    const path = `/api/v1/analysis/${encodeURIComponent(String(params.analysis_id))}`;
+    const path = `/api/v1/analysis/${encodeURIComponent(String(this.readWireParam(params, "analysis_id", true)))}`;
     const query = undefined;
     return this.request<AttractorAnalysisResult>(
       "GET",
@@ -2260,7 +2273,7 @@ export class RuntimeApiClient {
     analysis_id: string;
     basin_id: string;
   }): Promise<BasinMap> {
-    const path = `/api/v1/analysis/${encodeURIComponent(String(params.analysis_id))}/basin/${encodeURIComponent(String(params.basin_id))}`;
+    const path = `/api/v1/analysis/${encodeURIComponent(String(this.readWireParam(params, "analysis_id", true)))}/basin/${encodeURIComponent(String(this.readWireParam(params, "basin_id", true)))}`;
     const query = undefined;
     return this.request<BasinMap>("GET", path, query, undefined, undefined);
   }
@@ -2269,7 +2282,7 @@ export class RuntimeApiClient {
     analysis_id: string;
     branch_id: string;
   }): Promise<ContinuationBranchOutput> {
-    const path = `/api/v1/analysis/${encodeURIComponent(String(params.analysis_id))}/branch/${encodeURIComponent(String(params.branch_id))}`;
+    const path = `/api/v1/analysis/${encodeURIComponent(String(this.readWireParam(params, "analysis_id", true)))}/branch/${encodeURIComponent(String(this.readWireParam(params, "branch_id", true)))}`;
     const query = undefined;
     return this.request<ContinuationBranchOutput>(
       "GET",
@@ -2298,9 +2311,12 @@ export class RuntimeApiClient {
     artifact_id: string;
     manifest_profile_sha256?: string | null;
   }): Promise<ArtifactManifestResponse> {
-    const path = `/api/v1/artifacts/${encodeURIComponent(String(params.artifact_id))}`;
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}`;
     const query = this.buildQuery({
-      manifest_profile_sha256: params.manifest_profile_sha256,
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
     });
     return this.request<ArtifactManifestResponse>(
       "GET",
@@ -2318,13 +2334,21 @@ export class RuntimeApiClient {
     technical_inspection_evidence_id?: string | null;
     technical_inspection_evidence_profile_sha256?: string | null;
   }): Promise<ArtifactContentResponse> {
-    const path = `/api/v1/artifacts/${encodeURIComponent(String(params.artifact_id))}/content`;
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/content`;
     const query = this.buildQuery({
-      max_bytes: params.max_bytes,
-      manifest_profile_sha256: params.manifest_profile_sha256,
-      technical_inspection_evidence_id: params.technical_inspection_evidence_id,
-      technical_inspection_evidence_profile_sha256:
-        params.technical_inspection_evidence_profile_sha256,
+      ["max_bytes"]: this.readWireParam(params, "max_bytes"),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
+      ["technical_inspection_evidence_id"]: this.readWireParam(
+        params,
+        "technical_inspection_evidence_id",
+      ),
+      ["technical_inspection_evidence_profile_sha256"]: this.readWireParam(
+        params,
+        "technical_inspection_evidence_profile_sha256",
+      ),
     });
     return this.request<ArtifactContentResponse>(
       "GET",
@@ -2338,12 +2362,22 @@ export class RuntimeApiClient {
   async downloadArtifactContent(params: {
     artifact_id: string;
     manifest_profile_sha256?: string | null;
-  }): Promise<unknown> {
-    const path = `/api/v1/artifacts/${encodeURIComponent(String(params.artifact_id))}/download`;
+  }): Promise<ArrayBuffer> {
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/download`;
     const query = this.buildQuery({
-      manifest_profile_sha256: params.manifest_profile_sha256,
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
     });
-    return this.request<unknown>("GET", path, query, undefined, undefined);
+    return this.request<ArrayBuffer>(
+      "GET",
+      path,
+      query,
+      undefined,
+      undefined,
+      "arrayBuffer",
+    );
   }
 
   async getArtifactLineage(params: {
@@ -2352,11 +2386,14 @@ export class RuntimeApiClient {
     max_nodes?: number | null;
     manifest_profile_sha256?: string | null;
   }): Promise<ArtifactLineageResponse> {
-    const path = `/api/v1/artifacts/${encodeURIComponent(String(params.artifact_id))}/lineage`;
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/lineage`;
     const query = this.buildQuery({
-      max_depth: params.max_depth,
-      max_nodes: params.max_nodes,
-      manifest_profile_sha256: params.manifest_profile_sha256,
+      ["max_depth"]: this.readWireParam(params, "max_depth"),
+      ["max_nodes"]: this.readWireParam(params, "max_nodes"),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
     });
     return this.request<ArtifactLineageResponse>(
       "GET",
@@ -2371,9 +2408,12 @@ export class RuntimeApiClient {
     artifact_id: string;
     manifest_profile_sha256?: string | null;
   }): Promise<PredictiveCoverageDiagnosticPreview> {
-    const path = `/api/v1/artifacts/${encodeURIComponent(String(params.artifact_id))}/predictive-coverage-diagnostic`;
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/predictive-coverage-diagnostic`;
     const query = this.buildQuery({
-      manifest_profile_sha256: params.manifest_profile_sha256,
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
     });
     return this.request<PredictiveCoverageDiagnosticPreview>(
       "GET",
@@ -2390,12 +2430,20 @@ export class RuntimeApiClient {
     technical_inspection_evidence_id?: string | null;
     technical_inspection_evidence_profile_sha256?: string | null;
   }): Promise<ArtifactSchemaResponse> {
-    const path = `/api/v1/artifacts/${encodeURIComponent(String(params.artifact_id))}/schema`;
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/schema`;
     const query = this.buildQuery({
-      manifest_profile_sha256: params.manifest_profile_sha256,
-      technical_inspection_evidence_id: params.technical_inspection_evidence_id,
-      technical_inspection_evidence_profile_sha256:
-        params.technical_inspection_evidence_profile_sha256,
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
+      ["technical_inspection_evidence_id"]: this.readWireParam(
+        params,
+        "technical_inspection_evidence_id",
+      ),
+      ["technical_inspection_evidence_profile_sha256"]: this.readWireParam(
+        params,
+        "technical_inspection_evidence_profile_sha256",
+      ),
     });
     return this.request<ArtifactSchemaResponse>(
       "GET",
@@ -2422,17 +2470,23 @@ export class RuntimeApiClient {
     tx_at?: string | null;
     export_projection_hash?: string | null;
   }): Promise<BureaucraticExportResponse> {
-    const path = `/api/v1/artifacts/${encodeURIComponent(String(params.packet_id))}/export`;
+    const path = `/api/v1/artifacts/${encodeURIComponent(String(this.readWireParam(params, "packet_id", true)))}/export`;
     const query = this.buildQuery({
-      format: params.format,
-      genre: params.genre,
-      jurisdiction: params.jurisdiction,
-      template_version: params.template_version,
-      manifest_profile_sha256: params.manifest_profile_sha256,
-      trust_view: params.trust_view,
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      export_projection_hash: params.export_projection_hash,
+      ["format"]: this.readWireParam(params, "format"),
+      ["genre"]: this.readWireParam(params, "genre"),
+      ["jurisdiction"]: this.readWireParam(params, "jurisdiction"),
+      ["template_version"]: this.readWireParam(params, "template_version"),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
+      ["trust_view"]: this.readWireParam(params, "trust_view"),
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
     });
     return this.request<BureaucraticExportResponse>(
       "GET",
@@ -2474,7 +2528,7 @@ export class RuntimeApiClient {
   async getControlPreAdmissionAttemptStatus(params: {
     attempt_id: string;
   }): Promise<ControlPreAdmissionAttemptResponse> {
-    const path = `/api/v1/control/admission-attempts/${encodeURIComponent(String(params.attempt_id))}`;
+    const path = `/api/v1/control/admission-attempts/${encodeURIComponent(String(this.readWireParam(params, "attempt_id", true)))}`;
     const query = undefined;
     return this.request<ControlPreAdmissionAttemptResponse>(
       "GET",
@@ -2542,9 +2596,9 @@ export class RuntimeApiClient {
   }): Promise<CapabilityDiscoveryResponse> {
     const path = `/api/v1/control/data/catalog/search`;
     const query = this.buildQuery({
-      metric: params.metric,
-      geo: params.geo,
-      limit: params.limit,
+      ["metric"]: this.readWireParam(params, "metric", true),
+      ["geo"]: this.readWireParam(params, "geo"),
+      ["limit"]: this.readWireParam(params, "limit"),
     });
     return this.request<CapabilityDiscoveryResponse>(
       "GET",
@@ -2607,9 +2661,12 @@ export class RuntimeApiClient {
     decision_packet_ref: string;
     export_projection_hash?: string | null;
   }): Promise<DecisionValiditySummaryResponse> {
-    const path = `/api/v1/control/decision-packets/${encodeURIComponent(String(params.decision_packet_ref))}/decision-validity`;
+    const path = `/api/v1/control/decision-packets/${encodeURIComponent(String(this.readWireParam(params, "decision_packet_ref", true)))}/decision-validity`;
     const query = this.buildQuery({
-      export_projection_hash: params.export_projection_hash,
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
     });
     return this.request<DecisionValiditySummaryResponse>(
       "GET",
@@ -2637,7 +2694,7 @@ export class RuntimeApiClient {
   async getControlJobStatus(params: {
     job_id: string;
   }): Promise<ControlJobResponse> {
-    const path = `/api/v1/control/jobs/${encodeURIComponent(String(params.job_id))}`;
+    const path = `/api/v1/control/jobs/${encodeURIComponent(String(this.readWireParam(params, "job_id", true)))}`;
     const query = undefined;
     return this.request<ControlJobResponse>(
       "GET",
@@ -2652,7 +2709,7 @@ export class RuntimeApiClient {
     job_id: string;
     body: ControlJobCancellationRequest;
   }): Promise<ControlJobResponse> {
-    const path = `/api/v1/control/jobs/${encodeURIComponent(String(params.job_id))}/cancel`;
+    const path = `/api/v1/control/jobs/${encodeURIComponent(String(this.readWireParam(params, "job_id", true)))}/cancel`;
     const query = undefined;
     return this.request<ControlJobResponse>(
       "POST",
@@ -2668,7 +2725,7 @@ export class RuntimeApiClient {
   }): Promise<LexGraphStatsResponse> {
     const path = `/api/v1/control/lex/graph/stats`;
     const query = this.buildQuery({
-      output_dir: params.output_dir,
+      ["output_dir"]: this.readWireParam(params, "output_dir", true),
     });
     return this.request<LexGraphStatsResponse>(
       "GET",
@@ -2686,7 +2743,7 @@ export class RuntimeApiClient {
   > {
     const path = `/api/v1/control/lex/search-profile`;
     const query = this.buildQuery({
-      output_dir: params.output_dir,
+      ["output_dir"]: this.readWireParam(params, "output_dir", true),
     });
     return this.request<
       LexSearchProfileAvailableResponse | LexSearchProfileRefusedResponse
@@ -2696,7 +2753,7 @@ export class RuntimeApiClient {
   async getLexPipelineStatus(params: {
     pipeline_id: string;
   }): Promise<LexPipelineStatusResponse> {
-    const path = `/api/v1/control/lex/status/${encodeURIComponent(String(params.pipeline_id))}`;
+    const path = `/api/v1/control/lex/status/${encodeURIComponent(String(this.readWireParam(params, "pipeline_id", true)))}`;
     const query = undefined;
     return this.request<LexPipelineStatusResponse>(
       "GET",
@@ -2725,8 +2782,8 @@ export class RuntimeApiClient {
   }): Promise<ControlOutboxEventsResponse> {
     const path = `/api/v1/control/outbox`;
     const query = this.buildQuery({
-      state: params.state,
-      limit: params.limit,
+      ["state"]: this.readWireParam(params, "state"),
+      ["limit"]: this.readWireParam(params, "limit"),
     });
     return this.request<ControlOutboxEventsResponse>(
       "GET",
@@ -2783,9 +2840,12 @@ export class RuntimeApiClient {
     run_id: string;
     export_projection_hash?: string | null;
   }): Promise<DecisionValiditySummaryResponse> {
-    const path = `/api/v1/control/runs/${encodeURIComponent(String(params.run_id))}/decision-validity`;
+    const path = `/api/v1/control/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/decision-validity`;
     const query = this.buildQuery({
-      export_projection_hash: params.export_projection_hash,
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
     });
     return this.request<DecisionValiditySummaryResponse>(
       "GET",
@@ -2800,7 +2860,7 @@ export class RuntimeApiClient {
     run_id: string;
     body: NormativeEvidenceSubmissionRequest;
   }): Promise<NormativeEvidenceSubmissionResponse> {
-    const path = `/api/v1/control/runs/${encodeURIComponent(String(params.run_id))}/normative-evidence`;
+    const path = `/api/v1/control/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/normative-evidence`;
     const query = undefined;
     return this.request<NormativeEvidenceSubmissionResponse>(
       "POST",
@@ -2816,7 +2876,7 @@ export class RuntimeApiClient {
   }): Promise<ControlWorkersResponse> {
     const path = `/api/v1/control/workers`;
     const query = this.buildQuery({
-      active_only: params.active_only,
+      ["active_only"]: this.readWireParam(params, "active_only"),
     });
     return this.request<ControlWorkersResponse>(
       "GET",
@@ -2831,7 +2891,7 @@ export class RuntimeApiClient {
     left_run_id: string;
     right_run_id: string;
   }): Promise<RunCompareResponse> {
-    const path = `/api/v1/debug/runs/${encodeURIComponent(String(params.left_run_id))}/compare/${encodeURIComponent(String(params.right_run_id))}`;
+    const path = `/api/v1/debug/runs/${encodeURIComponent(String(this.readWireParam(params, "left_run_id", true)))}/compare/${encodeURIComponent(String(this.readWireParam(params, "right_run_id", true)))}`;
     const query = undefined;
     return this.request<RunCompareResponse>(
       "GET",
@@ -2845,7 +2905,7 @@ export class RuntimeApiClient {
   async getRunEquilibria(params: {
     run_id: string;
   }): Promise<RunEquilibriaResponse> {
-    const path = `/api/v1/debug/runs/${encodeURIComponent(String(params.run_id))}/equilibria`;
+    const path = `/api/v1/debug/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/equilibria`;
     const query = undefined;
     return this.request<RunEquilibriaResponse>(
       "GET",
@@ -2857,7 +2917,7 @@ export class RuntimeApiClient {
   }
 
   async getRunErrors(params: { run_id: string }): Promise<RunErrorsResponse> {
-    const path = `/api/v1/debug/runs/${encodeURIComponent(String(params.run_id))}/errors`;
+    const path = `/api/v1/debug/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/errors`;
     const query = undefined;
     return this.request<RunErrorsResponse>(
       "GET",
@@ -2871,7 +2931,7 @@ export class RuntimeApiClient {
   async getRunFeedback(params: {
     run_id: string;
   }): Promise<RunFeedbackResponse> {
-    const path = `/api/v1/debug/runs/${encodeURIComponent(String(params.run_id))}/feedback`;
+    const path = `/api/v1/debug/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/feedback`;
     const query = undefined;
     return this.request<RunFeedbackResponse>(
       "GET",
@@ -2885,7 +2945,7 @@ export class RuntimeApiClient {
   async getGovernanceDebug(params: {
     run_id: string;
   }): Promise<GovernanceDebugResponse> {
-    const path = `/api/v1/debug/runs/${encodeURIComponent(String(params.run_id))}/governance`;
+    const path = `/api/v1/debug/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/governance`;
     const query = undefined;
     return this.request<GovernanceDebugResponse>(
       "GET",
@@ -2900,7 +2960,7 @@ export class RuntimeApiClient {
     run_id: string;
     alias: string;
   }): Promise<NodeDebugResponse> {
-    const path = `/api/v1/debug/runs/${encodeURIComponent(String(params.run_id))}/nodes/${encodeURIComponent(String(params.alias))}`;
+    const path = `/api/v1/debug/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/nodes/${encodeURIComponent(String(this.readWireParam(params, "alias", true)))}`;
     const query = undefined;
     return this.request<NodeDebugResponse>(
       "GET",
@@ -2916,9 +2976,9 @@ export class RuntimeApiClient {
     alias: string;
     artifact_id?: string | null;
   }): Promise<SimulationResultCandidateResponse> {
-    const path = `/api/v1/debug/runs/${encodeURIComponent(String(params.run_id))}/nodes/${encodeURIComponent(String(params.alias))}/simulation-result`;
+    const path = `/api/v1/debug/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/nodes/${encodeURIComponent(String(this.readWireParam(params, "alias", true)))}/simulation-result`;
     const query = this.buildQuery({
-      artifact_id: params.artifact_id,
+      ["artifact_id"]: this.readWireParam(params, "artifact_id"),
     });
     return this.request<SimulationResultCandidateResponse>(
       "GET",
@@ -2967,11 +3027,20 @@ export class RuntimeApiClient {
   > {
     const path = `/api/v1/exports/governed-projections/confidence-ledger-risk-spend`;
     const query = this.buildQuery({
-      artifact_content_hash: params.artifact_content_hash,
-      projection_hash: params.projection_hash,
-      source_dependency_hash: params.source_dependency_hash,
-      source_as_of: params.source_as_of,
-      projection_rule_version: params.projection_rule_version,
+      ["artifact_content_hash"]: this.readWireParam(
+        params,
+        "artifact_content_hash",
+      ),
+      ["projection_hash"]: this.readWireParam(params, "projection_hash"),
+      ["source_dependency_hash"]: this.readWireParam(
+        params,
+        "source_dependency_hash",
+      ),
+      ["source_as_of"]: this.readWireParam(params, "source_as_of"),
+      ["projection_rule_version"]: this.readWireParam(
+        params,
+        "projection_rule_version",
+      ),
     });
     return this.request<
       | AvailableConfidenceLedgerRiskSpendPacket
@@ -2997,13 +3066,25 @@ export class RuntimeApiClient {
   > {
     const path = `/api/v1/exports/governed-projections/depth-n-cycle-board`;
     const query = this.buildQuery({
-      replay_target: params.replay_target,
-      artifact_content_hash: params.artifact_content_hash,
-      projection_hash: params.projection_hash,
-      source_dependency_hash: params.source_dependency_hash,
-      source_as_of: params.source_as_of,
-      projection_rule_version: params.projection_rule_version,
-      composition_manifest_hash: params.composition_manifest_hash,
+      ["replay_target"]: this.readWireParam(params, "replay_target"),
+      ["artifact_content_hash"]: this.readWireParam(
+        params,
+        "artifact_content_hash",
+      ),
+      ["projection_hash"]: this.readWireParam(params, "projection_hash"),
+      ["source_dependency_hash"]: this.readWireParam(
+        params,
+        "source_dependency_hash",
+      ),
+      ["source_as_of"]: this.readWireParam(params, "source_as_of"),
+      ["projection_rule_version"]: this.readWireParam(
+        params,
+        "projection_rule_version",
+      ),
+      ["composition_manifest_hash"]: this.readWireParam(
+        params,
+        "composition_manifest_hash",
+      ),
     });
     return this.request<
       | AvailableGovernedProjectionPacket
@@ -3024,12 +3105,18 @@ export class RuntimeApiClient {
     | ArtifactMissingGovernedProjectionPacket
     | InvalidGovernedProjectionPacket
   > {
-    const path = `/api/v1/exports/governed-projections/${encodeURIComponent(String(params.projection_id))}`;
+    const path = `/api/v1/exports/governed-projections/${encodeURIComponent(String(this.readWireParam(params, "projection_id", true)))}`;
     const query = this.buildQuery({
-      artifact_content_hash: params.artifact_content_hash,
-      projection_hash: params.projection_hash,
-      source_dependency_hash: params.source_dependency_hash,
-      source_as_of: params.source_as_of,
+      ["artifact_content_hash"]: this.readWireParam(
+        params,
+        "artifact_content_hash",
+      ),
+      ["projection_hash"]: this.readWireParam(params, "projection_hash"),
+      ["source_dependency_hash"]: this.readWireParam(
+        params,
+        "source_dependency_hash",
+      ),
+      ["source_as_of"]: this.readWireParam(params, "source_as_of"),
     });
     return this.request<
       | AvailableGovernedProjectionPacket
@@ -3049,12 +3136,12 @@ export class RuntimeApiClient {
   }): Promise<FabricImpactAnalysisResponse> {
     const path = `/api/v1/fabric/impact`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<FabricImpactAnalysisResponse>(
       "POST",
@@ -3076,12 +3163,12 @@ export class RuntimeApiClient {
   }): Promise<FabricQualityBatchResponse> {
     const path = `/api/v1/fabric/quality/batch`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<FabricQualityBatchResponse>(
       "POST",
@@ -3101,14 +3188,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<FabricReplayRunResponse> {
-    const path = `/api/v1/fabric/runs/${encodeURIComponent(String(params.run_id))}/replay`;
+    const path = `/api/v1/fabric/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/replay`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<FabricReplayRunResponse>(
       "GET",
@@ -3142,12 +3229,12 @@ export class RuntimeApiClient {
   }): Promise<FabricTrustBatchResponse> {
     const path = `/api/v1/fabric/trust/batch`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<FabricTrustBatchResponse>(
       "POST",
@@ -3179,12 +3266,12 @@ export class RuntimeApiClient {
   }): Promise<LineageBatchResponse> {
     const path = `/api/v1/lineage/batch`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<LineageBatchResponse>(
       "POST",
@@ -3204,14 +3291,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<LineageResponse> {
-    const path = `/api/v1/lineage/${encodeURIComponent(String(params.lineage_id))}`;
+    const path = `/api/v1/lineage/${encodeURIComponent(String(this.readWireParam(params, "lineage_id", true)))}`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<LineageResponse>(
       "GET",
@@ -3232,15 +3319,18 @@ export class RuntimeApiClient {
     scenario_id?: string | null;
     export_projection_hash?: string | null;
   }): Promise<LineageExportResponse> {
-    const path = `/api/v1/lineage/${encodeURIComponent(String(params.lineage_id))}/export/openlineage`;
+    const path = `/api/v1/lineage/${encodeURIComponent(String(this.readWireParam(params, "lineage_id", true)))}/export/openlineage`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
-      export_projection_hash: params.export_projection_hash,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
     });
     return this.request<LineageExportResponse>(
       "GET",
@@ -3261,15 +3351,18 @@ export class RuntimeApiClient {
     scenario_id?: string | null;
     export_projection_hash?: string | null;
   }): Promise<LineageExportResponse> {
-    const path = `/api/v1/lineage/${encodeURIComponent(String(params.lineage_id))}/export/prov`;
+    const path = `/api/v1/lineage/${encodeURIComponent(String(this.readWireParam(params, "lineage_id", true)))}/export/prov`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
-      export_projection_hash: params.export_projection_hash,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
     });
     return this.request<LineageExportResponse>(
       "GET",
@@ -3311,7 +3404,7 @@ export class RuntimeApiClient {
   async getMobilityReport(params: {
     artifact_id: string;
   }): Promise<MobilityReportResponse> {
-    const path = `/api/v1/mobility/reports/${encodeURIComponent(String(params.artifact_id))}`;
+    const path = `/api/v1/mobility/reports/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}`;
     const query = undefined;
     return this.request<MobilityReportResponse>(
       "GET",
@@ -3325,7 +3418,7 @@ export class RuntimeApiClient {
   async getMobilityReportBounds(params: {
     artifact_id: string;
   }): Promise<MobilityBoundsResponse> {
-    const path = `/api/v1/mobility/reports/${encodeURIComponent(String(params.artifact_id))}/bounds`;
+    const path = `/api/v1/mobility/reports/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/bounds`;
     const query = undefined;
     return this.request<MobilityBoundsResponse>(
       "GET",
@@ -3339,7 +3432,7 @@ export class RuntimeApiClient {
   async getMobilityReportDiagnostics(params: {
     artifact_id: string;
   }): Promise<MobilityDiagnosticsResponse> {
-    const path = `/api/v1/mobility/reports/${encodeURIComponent(String(params.artifact_id))}/diagnostics`;
+    const path = `/api/v1/mobility/reports/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/diagnostics`;
     const query = undefined;
     return this.request<MobilityDiagnosticsResponse>(
       "GET",
@@ -3358,7 +3451,7 @@ export class RuntimeApiClient {
   > {
     const path = `/api/v1/public-decisions/verification`;
     const query = this.buildQuery({
-      record_id: params.record_id,
+      ["record_id"]: this.readWireParam(params, "record_id", true),
     });
     return this.request<
       | PublicDecisionVerificationResponse
@@ -3376,12 +3469,12 @@ export class RuntimeApiClient {
   }): Promise<RunsListResponse> {
     const path = `/api/v1/runs`;
     const query = this.buildQuery({
-      limit: params.limit,
-      cursor: params.cursor,
-      q: params.q,
-      status: params.status,
-      from_ts: params.from_ts,
-      to_ts: params.to_ts,
+      ["limit"]: this.readWireParam(params, "limit"),
+      ["cursor"]: this.readWireParam(params, "cursor"),
+      ["q"]: this.readWireParam(params, "q"),
+      ["status"]: this.readWireParam(params, "status"),
+      ["from_ts"]: this.readWireParam(params, "from_ts"),
+      ["to_ts"]: this.readWireParam(params, "to_ts"),
     });
     return this.request<RunsListResponse>(
       "GET",
@@ -3418,14 +3511,14 @@ export class RuntimeApiClient {
   }): Promise<CompareRunResponse> {
     const path = `/api/v1/runs/compare`;
     const query = this.buildQuery({
-      a: params.a,
-      b: params.b,
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["a"]: this.readWireParam(params, "a", true),
+      ["b"]: this.readWireParam(params, "b", true),
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<CompareRunResponse>(
       "GET",
@@ -3445,14 +3538,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<RunDetailsResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<RunDetailsResponse>(
       "GET",
@@ -3466,7 +3559,7 @@ export class RuntimeApiClient {
   async listRunAcquisitionRoutes(params: {
     run_id: string;
   }): Promise<AcquisitionRouteListResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/acquisition-routes`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/acquisition-routes`;
     const query = undefined;
     return this.request<AcquisitionRouteListResponse>(
       "GET",
@@ -3485,7 +3578,7 @@ export class RuntimeApiClient {
     | NativeDerivationLeafRouteProjection
     | NativeModelInputTargetProjection
   > {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/acquisition-routes/${encodeURIComponent(String(params.route_id))}`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/acquisition-routes/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}`;
     const query = undefined;
     return this.request<
       | AcquisitionRouteProjection
@@ -3499,7 +3592,7 @@ export class RuntimeApiClient {
     route_id: string;
     body: AcquisitionRouteMutationRequest;
   }): Promise<AcquisitionDecisionRequestResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/acquisition-routes/${encodeURIComponent(String(params.route_id))}/decision-request`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/acquisition-routes/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}/decision-request`;
     const query = undefined;
     return this.request<AcquisitionDecisionRequestResponse>(
       "POST",
@@ -3515,7 +3608,7 @@ export class RuntimeApiClient {
     route_id: string;
     body: AcquisitionRouteMutationRequest;
   }): Promise<AcquisitionExecutionResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/acquisition-routes/${encodeURIComponent(String(params.route_id))}/execute`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/acquisition-routes/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}/execute`;
     const query = undefined;
     return this.request<AcquisitionExecutionResponse>(
       "POST",
@@ -3531,7 +3624,7 @@ export class RuntimeApiClient {
     route_id: string;
     body: CandidateModelRevisionTerminalCustodyRequest;
   }): Promise<CandidateModelRevisionTerminalCustodyResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/acquisition-routes/${encodeURIComponent(String(params.route_id))}/terminal-custody`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/acquisition-routes/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}/terminal-custody`;
     const query = undefined;
     return this.request<CandidateModelRevisionTerminalCustodyResponse>(
       "POST",
@@ -3551,14 +3644,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<AgentPipelineResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/agents`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/agents`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<AgentPipelineResponse>(
       "GET",
@@ -3572,7 +3665,7 @@ export class RuntimeApiClient {
   async getRunAuthorityValues(params: {
     run_id: string;
   }): Promise<RunAuthorityProjection> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/authority-values`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/authority-values`;
     const query = undefined;
     return this.request<RunAuthorityProjection>(
       "GET",
@@ -3586,7 +3679,7 @@ export class RuntimeApiClient {
   async getRunCandidateAcquisitionExperiment(params: {
     run_id: string;
   }): Promise<CandidateExperimentRouteProjection> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/candidate-acquisition-experiment`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/candidate-acquisition-experiment`;
     const query = undefined;
     return this.request<CandidateExperimentRouteProjection>(
       "GET",
@@ -3602,7 +3695,7 @@ export class RuntimeApiClient {
     route_id: string;
     body: CandidateExperimentRouteMutationRequest;
   }): Promise<AcquisitionDecisionRequestResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/candidate-acquisition-experiment/${encodeURIComponent(String(params.route_id))}/decision-request`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/candidate-acquisition-experiment/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}/decision-request`;
     const query = undefined;
     return this.request<AcquisitionDecisionRequestResponse>(
       "POST",
@@ -3618,7 +3711,7 @@ export class RuntimeApiClient {
     route_id: string;
     body: CandidateExperimentRouteExecutionRequest;
   }): Promise<AcquisitionExecutionResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/candidate-acquisition-experiment/${encodeURIComponent(String(params.route_id))}/execute`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/candidate-acquisition-experiment/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}/execute`;
     const query = undefined;
     return this.request<AcquisitionExecutionResponse>(
       "POST",
@@ -3634,7 +3727,7 @@ export class RuntimeApiClient {
     route_id: string;
     body: CandidateExperimentReuseActionRequest;
   }): Promise<AcquisitionDecisionRequestResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/candidate-acquisition-experiment/${encodeURIComponent(String(params.route_id))}/reuse/decision-request`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/candidate-acquisition-experiment/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}/reuse/decision-request`;
     const query = undefined;
     return this.request<AcquisitionDecisionRequestResponse>(
       "POST",
@@ -3650,7 +3743,7 @@ export class RuntimeApiClient {
     route_id: string;
     body: CandidateExperimentReuseActionExecutionRequest;
   }): Promise<AcquisitionExecutionResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/candidate-acquisition-experiment/${encodeURIComponent(String(params.route_id))}/reuse/execute`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/candidate-acquisition-experiment/${encodeURIComponent(String(this.readWireParam(params, "route_id", true)))}/reuse/execute`;
     const query = undefined;
     return this.request<AcquisitionExecutionResponse>(
       "POST",
@@ -3668,12 +3761,24 @@ export class RuntimeApiClient {
     paper_projection_rule_version?: string | null;
     paper_projection_hash?: string | null;
   }): Promise<RunPaperPacket> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/case-inspection`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/case-inspection`;
     const query = this.buildQuery({
-      manifest_artifact_id: params.manifest_artifact_id,
-      manifest_schema_version: params.manifest_schema_version,
-      paper_projection_rule_version: params.paper_projection_rule_version,
-      paper_projection_hash: params.paper_projection_hash,
+      ["manifest_artifact_id"]: this.readWireParam(
+        params,
+        "manifest_artifact_id",
+      ),
+      ["manifest_schema_version"]: this.readWireParam(
+        params,
+        "manifest_schema_version",
+      ),
+      ["paper_projection_rule_version"]: this.readWireParam(
+        params,
+        "paper_projection_rule_version",
+      ),
+      ["paper_projection_hash"]: this.readWireParam(
+        params,
+        "paper_projection_hash",
+      ),
     });
     return this.request<RunPaperPacket>(
       "GET",
@@ -3694,15 +3799,15 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<CompareCandidatesResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/compare-candidates`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/compare-candidates`;
     const query = this.buildQuery({
-      limit: params.limit,
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["limit"]: this.readWireParam(params, "limit"),
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<CompareCandidatesResponse>(
       "GET",
@@ -3718,9 +3823,13 @@ export class RuntimeApiClient {
     packet_id: string;
     manifest_profile_sha256: string;
   }): Promise<CandidateDecisionPacketHTEProjection> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/decision-packets/${encodeURIComponent(String(params.packet_id))}/candidate-hte`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/decision-packets/${encodeURIComponent(String(this.readWireParam(params, "packet_id", true)))}/candidate-hte`;
     const query = this.buildQuery({
-      manifest_profile_sha256: params.manifest_profile_sha256,
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+        true,
+      ),
     });
     return this.request<CandidateDecisionPacketHTEProjection>(
       "GET",
@@ -3740,14 +3849,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<RunEvidenceContextResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/evidence-context`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/evidence-context`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<RunEvidenceContextResponse>(
       "GET",
@@ -3767,14 +3876,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<FabricDecisionDataResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/fabric-decision-data`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/fabric-decision-data`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<FabricDecisionDataResponse>(
       "GET",
@@ -3790,7 +3899,7 @@ export class RuntimeApiClient {
     artifact_id: string;
     "X-PolicyOS-Human-Decision-Exposure": string;
   }): Promise<ArrayBuffer> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/human-decision-evidence/${encodeURIComponent(String(params.artifact_id))}/content`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/human-decision-evidence/${encodeURIComponent(String(this.readWireParam(params, "artifact_id", true)))}/content`;
     const query = undefined;
     const requestHeaders = new Headers();
     requestHeaders.set(
@@ -3820,18 +3929,36 @@ export class RuntimeApiClient {
     basis_digest?: string | null;
     action_kind?: string | null;
   }): Promise<HumanDecisionGateResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/human-decision-gate`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/human-decision-gate`;
     const query = this.buildQuery({
-      source_kind: params.source_kind,
-      source_ref: params.source_ref,
-      production_packet_ref: params.production_packet_ref,
-      decision_request_ref: params.decision_request_ref,
-      principal_binding_ref: params.principal_binding_ref,
-      reviewer_separation_ref: params.reviewer_separation_ref,
-      presentation_contract_ref: params.presentation_contract_ref,
-      exposure_session_ref: params.exposure_session_ref,
-      basis_digest: params.basis_digest,
-      action_kind: params.action_kind,
+      ["source_kind"]: this.readWireParam(params, "source_kind", true),
+      ["source_ref"]: this.readWireParam(params, "source_ref"),
+      ["production_packet_ref"]: this.readWireParam(
+        params,
+        "production_packet_ref",
+      ),
+      ["decision_request_ref"]: this.readWireParam(
+        params,
+        "decision_request_ref",
+      ),
+      ["principal_binding_ref"]: this.readWireParam(
+        params,
+        "principal_binding_ref",
+      ),
+      ["reviewer_separation_ref"]: this.readWireParam(
+        params,
+        "reviewer_separation_ref",
+      ),
+      ["presentation_contract_ref"]: this.readWireParam(
+        params,
+        "presentation_contract_ref",
+      ),
+      ["exposure_session_ref"]: this.readWireParam(
+        params,
+        "exposure_session_ref",
+      ),
+      ["basis_digest"]: this.readWireParam(params, "basis_digest"),
+      ["action_kind"]: this.readWireParam(params, "action_kind"),
     });
     return this.request<HumanDecisionGateResponse>(
       "GET",
@@ -3847,10 +3974,13 @@ export class RuntimeApiClient {
     record_ref: string;
     manifest_profile_sha256?: string | null;
   }): Promise<HumanDecisionRecord> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/human-decisions`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/human-decisions`;
     const query = this.buildQuery({
-      record_ref: params.record_ref,
-      manifest_profile_sha256: params.manifest_profile_sha256,
+      ["record_ref"]: this.readWireParam(params, "record_ref", true),
+      ["manifest_profile_sha256"]: this.readWireParam(
+        params,
+        "manifest_profile_sha256",
+      ),
     });
     return this.request<HumanDecisionRecord>(
       "GET",
@@ -3866,7 +3996,7 @@ export class RuntimeApiClient {
     "X-PolicyOS-Human-Decision-Exposure": string;
     body: HumanDecisionMutationRequest;
   }): Promise<HumanDecisionCreateResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/human-decisions`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/human-decisions`;
     const query = undefined;
     const requestHeaders = new Headers();
     requestHeaders.set(
@@ -3885,7 +4015,7 @@ export class RuntimeApiClient {
   async getRunHumanDecisionReviewEffectiveness(params: {
     run_id: string;
   }): Promise<HumanDecisionReviewEffectivenessResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/human-decisions/review-effectiveness`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/human-decisions/review-effectiveness`;
     const query = undefined;
     return this.request<HumanDecisionReviewEffectivenessResponse>(
       "GET",
@@ -3908,17 +4038,17 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<RunLineageResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/lineage`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/lineage`;
     const query = this.buildQuery({
-      root_artifact_id: params.root_artifact_id,
-      max_depth: params.max_depth,
-      max_nodes: params.max_nodes,
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["root_artifact_id"]: this.readWireParam(params, "root_artifact_id"),
+      ["max_depth"]: this.readWireParam(params, "max_depth"),
+      ["max_nodes"]: this.readWireParam(params, "max_nodes"),
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<RunLineageResponse>(
       "GET",
@@ -3932,7 +4062,7 @@ export class RuntimeApiClient {
   async getRunMethodMetricComparison(params: {
     run_id: string;
   }): Promise<CompletedExAnteCandidateComparisonResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/method-metric-comparison`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/method-metric-comparison`;
     const query = undefined;
     return this.request<CompletedExAnteCandidateComparisonResponse>(
       "GET",
@@ -3946,7 +4076,7 @@ export class RuntimeApiClient {
   async getRunMethodMetrics(params: {
     run_id: string;
   }): Promise<MethodMetricProjectionResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/method-metrics`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/method-metrics`;
     const query = undefined;
     return this.request<MethodMetricProjectionResponse>(
       "GET",
@@ -3967,15 +4097,18 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     regime_shift_forecast_bundle_ref?: string | null;
   }): Promise<CounterfactualMetricsResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/metrics`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/metrics`;
     const query = this.buildQuery({
-      scenario_id: params.scenario_id,
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      regime_shift_forecast_bundle_ref: params.regime_shift_forecast_bundle_ref,
+      ["scenario_id"]: this.readWireParam(params, "scenario_id", true),
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["regime_shift_forecast_bundle_ref"]: this.readWireParam(
+        params,
+        "regime_shift_forecast_bundle_ref",
+      ),
     });
     return this.request<CounterfactualMetricsResponse>(
       "GET",
@@ -3990,7 +4123,7 @@ export class RuntimeApiClient {
     run_id: string;
     job_id: string;
   }): Promise<RunModelInputUseN5SuccessorResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/model-input-use/${encodeURIComponent(String(params.job_id))}/n5-result`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/model-input-use/${encodeURIComponent(String(this.readWireParam(params, "job_id", true)))}/n5-result`;
     const query = undefined;
     return this.request<RunModelInputUseN5SuccessorResponse>(
       "GET",
@@ -4010,14 +4143,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<RunNodesResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/nodes`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/nodes`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<RunNodesResponse>(
       "GET",
@@ -4035,12 +4168,24 @@ export class RuntimeApiClient {
     paper_projection_rule_version?: string | null;
     paper_projection_hash?: string | null;
   }): Promise<RunPaperPacket> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/paper`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/paper`;
     const query = this.buildQuery({
-      manifest_artifact_id: params.manifest_artifact_id,
-      manifest_schema_version: params.manifest_schema_version,
-      paper_projection_rule_version: params.paper_projection_rule_version,
-      paper_projection_hash: params.paper_projection_hash,
+      ["manifest_artifact_id"]: this.readWireParam(
+        params,
+        "manifest_artifact_id",
+      ),
+      ["manifest_schema_version"]: this.readWireParam(
+        params,
+        "manifest_schema_version",
+      ),
+      ["paper_projection_rule_version"]: this.readWireParam(
+        params,
+        "paper_projection_rule_version",
+      ),
+      ["paper_projection_hash"]: this.readWireParam(
+        params,
+        "paper_projection_hash",
+      ),
     });
     return this.request<RunPaperPacket>(
       "GET",
@@ -4054,7 +4199,7 @@ export class RuntimeApiClient {
   async getRunPredictiveCalibration(params: {
     run_id: string;
   }): Promise<PredictiveCalibrationResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/predictive-calibration`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/predictive-calibration`;
     const query = undefined;
     return this.request<PredictiveCalibrationResponse>(
       "GET",
@@ -4074,14 +4219,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<RunQuantitiesResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/quantities`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/quantities`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<RunQuantitiesResponse>(
       "GET",
@@ -4102,15 +4247,18 @@ export class RuntimeApiClient {
     scenario_id?: string | null;
     regime_shift_forecast_bundle_ref?: string | null;
   }): Promise<ScenarioListResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/scenarios`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/scenarios`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
-      regime_shift_forecast_bundle_ref: params.regime_shift_forecast_bundle_ref,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
+      ["regime_shift_forecast_bundle_ref"]: this.readWireParam(
+        params,
+        "regime_shift_forecast_bundle_ref",
+      ),
     });
     return this.request<ScenarioListResponse>(
       "GET",
@@ -4130,14 +4278,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<RunTimelineResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/timeline`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/timeline`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<RunTimelineResponse>(
       "GET",
@@ -4157,14 +4305,14 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     scenario_id?: string | null;
   }): Promise<RunWorkflowResponse> {
-    const path = `/api/v1/runs/${encodeURIComponent(String(params.run_id))}/workflow`;
+    const path = `/api/v1/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/workflow`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
     });
     return this.request<RunWorkflowResponse>(
       "GET",
@@ -4183,13 +4331,13 @@ export class RuntimeApiClient {
     branch?: string | null;
     snapshot_id?: string | null;
   }): Promise<ScenarioManifestResponse> {
-    const path = `/api/v1/scenarios/${encodeURIComponent(String(params.scenario_id))}`;
+    const path = `/api/v1/scenarios/${encodeURIComponent(String(this.readWireParam(params, "scenario_id", true)))}`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
     });
     return this.request<ScenarioManifestResponse>(
       "GET",
@@ -4209,14 +4357,17 @@ export class RuntimeApiClient {
     snapshot_id?: string | null;
     regime_shift_forecast_bundle_ref?: string | null;
   }): Promise<ScenarioCapabilitiesResponse> {
-    const path = `/api/v1/scenarios/${encodeURIComponent(String(params.scenario_id))}/capabilities`;
+    const path = `/api/v1/scenarios/${encodeURIComponent(String(this.readWireParam(params, "scenario_id", true)))}/capabilities`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      t: params.t,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      regime_shift_forecast_bundle_ref: params.regime_shift_forecast_bundle_ref,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["t"]: this.readWireParam(params, "t"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["regime_shift_forecast_bundle_ref"]: this.readWireParam(
+        params,
+        "regime_shift_forecast_bundle_ref",
+      ),
     });
     return this.request<ScenarioCapabilitiesResponse>(
       "GET",
@@ -4232,7 +4383,7 @@ export class RuntimeApiClient {
   }): Promise<TemporalCapabilitiesResponse> {
     const path = `/api/v1/temporal/capabilities`;
     const query = this.buildQuery({
-      run_id: params.run_id,
+      ["run_id"]: this.readWireParam(params, "run_id"),
     });
     return this.request<TemporalCapabilitiesResponse>(
       "GET",
@@ -4252,14 +4403,17 @@ export class RuntimeApiClient {
     scenario_id?: string | null;
     export_projection_hash?: string | null;
   }): Promise<EpochStalenessProjectionResponse> {
-    const path = `/api/v1/temporal/runs/${encodeURIComponent(String(params.run_id))}/epoch-staleness`;
+    const path = `/api/v1/temporal/runs/${encodeURIComponent(String(this.readWireParam(params, "run_id", true)))}/epoch-staleness`;
     const query = this.buildQuery({
-      valid_at: params.valid_at,
-      tx_at: params.tx_at,
-      branch: params.branch,
-      snapshot_id: params.snapshot_id,
-      scenario_id: params.scenario_id,
-      export_projection_hash: params.export_projection_hash,
+      ["valid_at"]: this.readWireParam(params, "valid_at"),
+      ["tx_at"]: this.readWireParam(params, "tx_at"),
+      ["branch"]: this.readWireParam(params, "branch"),
+      ["snapshot_id"]: this.readWireParam(params, "snapshot_id"),
+      ["scenario_id"]: this.readWireParam(params, "scenario_id"),
+      ["export_projection_hash"]: this.readWireParam(
+        params,
+        "export_projection_hash",
+      ),
     });
     return this.request<EpochStalenessProjectionResponse>(
       "GET",

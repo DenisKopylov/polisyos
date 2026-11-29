@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import importlib
+import sys
+
+import pytest
+
 
 def test_profiles_shim_points_to_core() -> None:
     from polisyos.core.governance.profiles import ValidationProfile as CoreValidationProfile
@@ -8,17 +13,36 @@ def test_profiles_shim_points_to_core() -> None:
     assert LegacyValidationProfile is CoreValidationProfile
 
 
-def test_pass_shims_point_to_core() -> None:
-    from polisyos.core.governance.passes.base import PassContext as CorePassContext
-    from polisyos.core.governance.passes.legal_pass import LegalPass as CoreLegalPass
-    from polisyos.core.governance.passes.safety_pass import SafetyPass as CoreSafetyPass
-    from polisyos.scientist.governance.passes.base import PassContext as LegacyPassContext
-    from polisyos.scientist.governance.passes.legal_pass import LegalPass as LegacyLegalPass
-    from polisyos.scientist.governance.passes.safety_pass import SafetyPass as LegacySafetyPass
+def test_pass_facade_resolves_core_when_legacy_imports_are_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.core.governance.passes.base import PassContext
+    from polisyos.core.governance.passes.legal_pass import LegalPass
+    from polisyos.core.governance.passes.safety_pass import SafetyPass
+    from polisyos.scientist.governance import passes
 
-    assert LegacyPassContext is CorePassContext
-    assert LegacyLegalPass is CoreLegalPass
-    assert LegacySafetyPass is CoreSafetyPass
+    for module in ("base", "legal_pass", "safety_pass"):
+        monkeypatch.setitem(sys.modules, f"{passes.__name__}.{module}", None)
+
+    assert passes.PassContext is PassContext
+    assert passes.LegalPass is LegalPass
+    assert passes.SafetyPass is SafetyPass
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "polisyos.scientist.evidence._shim",
+        "polisyos.scientist.governance.passes.base",
+        "polisyos.scientist.governance.passes.legal_pass",
+        "polisyos.scientist.governance.passes.safety_pass",
+    ],
+)
+def test_retired_internal_evidence_and_pass_addresses_are_missing(address: str) -> None:
+    with pytest.raises(ModuleNotFoundError) as missing:
+        importlib.import_module(address)
+
+    assert missing.value.name == address
 
 
 def test_legal_backend_shims_point_to_core() -> None:

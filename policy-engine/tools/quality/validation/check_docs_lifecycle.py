@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -810,50 +809,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         reference_scan_receipt=reference_scan_receipt,
         reference_scope=args.reference_scope,
     )
-    print("Docs lifecycle reference-scan receipt:")
-    printed_receipt = reference_scan_receipt
-    if args.reference_scope == "live-authored":
-        printed_receipt = dict(reference_scan_receipt)
-        printed_receipt.pop("excluded_inputs", None)
-        read_evidence = printed_receipt.get("read_evidence")
-        if isinstance(read_evidence, dict):
-            printed_receipt["read_evidence"] = {
-                key: value for key, value in read_evidence.items() if key != "operations"
-            }
-        printed_receipt["output_detail"] = (
-            "Compact CLI summary; full path/operation arrays are available to Python callers. "
-            "Counts, selectors and input/operation digests are retained; no payload copy."
-        )
-    print(json.dumps(printed_receipt, indent=2, sort_keys=True))
-    if reference_scan_receipt.get("reference_scan_status") != "complete":
-        reference_checks = {
-            "removed_stub_path",
-            "removed_stub_reference",
-            "reference_scan_unresolved",
-            "reference_scan_ambiguous",
-        }
-        reference_findings = [finding for finding in findings if finding.check in reference_checks]
-        other_findings = [finding for finding in findings if finding.check not in reference_checks]
-        print(
-            "Docs lifecycle gate UNRUN: reference-scan coverage is partial; "
-            "the other lifecycle checks still ran."
-        )
-        if reference_findings:
-            print("Reference-scan findings:")
-            for finding in reference_findings:
-                print(f"- [{finding.check}] {finding.path}: {finding.message}")
-        if other_findings:
-            print("Other lifecycle findings:")
-            for finding in other_findings:
-                print(f"- [{finding.check}] {finding.path}: {finding.message}")
-        return 2
-    if findings:
-        print("Docs lifecycle gate FAILED:")
-        for finding in findings:
-            print(f"- [{finding.check}] {finding.path}: {finding.message}")
-        return 1
-    print("Docs lifecycle gate passed.")
-    return 0
+    return _docs_lifecycle_reference_scan._print_cli_report(
+        reference_scan_receipt,
+        findings,
+        reference_scope=args.reference_scope,
+    )
 
 
 if __name__ == "__main__":

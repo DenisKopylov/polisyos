@@ -89,22 +89,58 @@ def test_installed_n6_empty_uv_archive_hash_checks_retained_wheel_once(
     assert installed_profile._direct_wheel_fence(declared_hash, content) == ()
 
 
-def test_installed_n6_readiness_reconciles_members_and_stock_census(tmp_path: Path) -> None:
+@pytest.mark.parametrize("false_report", [False, True], ids=("valid-census", "false-empty-census"))
+def test_installed_n6_readiness_reconciles_members_and_stock_census(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, false_report: bool
+) -> None:
     owner = "policy_engine-0.1.0.dist-info"
     record = f"{owner}/RECORD"
     project = b'[project]\nname = "policy-engine"\nversion = "0.1.0"\n'
     lock = b"version = 1\n"
     members = {
-        "polisyos/__init__.py": b"VALUE = 1\n",
+        "polisyos/__init__.py": (
+            b"def run_fixture(name):\n    return name\nVALUE = run_fixture('local-only-helper')\n"
+        ),
+        "polisyos/fixtures.py": b"VALUE = 2\n",
+        "polisyos/fixtures/notes.py": b"VALUE = 3\n",
         "tools/__init__.py": b"",
         f"{owner}/METADATA": b"Name: policy-engine\nVersion: 0.1.0\n",
         f"{owner}/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     }
+    if false_report:
+        members["polisyos/__init__.py"] = (
+            b"from polisyos.runtime.quality.workspace.loop import WorkspaceLoop\n"
+            b"def inappropriate_fixture_call():\n"
+            b"    return WorkspaceLoop.run_fixture('ordinary-lane')\n"
+        )
     source = tmp_path / "source"
-    py = source / "src/polisyos/__init__.py"
-    py.parent.mkdir(parents=True)
-    py.write_bytes(members["polisyos/__init__.py"])
+    source_files = tuple(
+        (f"src/{member}", member, content)
+        for member, content in members.items()
+        if member.startswith("polisyos/")
+    )
+    for relative, _, content in source_files:
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
     census = cycle.inspect_n6_source_census(source)
+    if false_report:
+        assert census.observed_direct_calls == ("src/polisyos/__init__.py:3",)
+        false_digest = cycle._n6_source_census_semantic_digest(
+            rule=census.census_rule,
+            source_path_set_sha256=census.source_path_set_sha256,
+            source_path_count=census.source_path_count,
+            source_path_enumeration_complete=census.source_path_enumeration_complete,
+            observed_direct_calls=(),
+            unresolved_by_construction=census.unresolved_by_construction,
+        )
+        census = census.model_copy(
+            update={"observed_direct_calls": (), "semantic_census_sha256": false_digest}
+        )
+        census.verify_content_binding()
+    else:
+        assert census.observed_direct_calls == ()
+        assert "unbound_run_fixture_name" in census.unresolved_by_construction
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as wheel:
         for name, content in members.items():
@@ -119,7 +155,7 @@ def test_installed_n6_readiness_reconciles_members_and_stock_census(tmp_path: Pa
             "sha256": hashlib.sha256(members[target]).hexdigest(),
         }
         for earlier, target in (
-            ("src/polisyos/__init__.py", "polisyos/__init__.py"),
+            *((relative, member) for relative, member, _ in source_files),
             ("tools/__init__.py", "tools/__init__.py"),
         )
     ]
@@ -132,7 +168,11 @@ def test_installed_n6_readiness_reconciles_members_and_stock_census(tmp_path: Pa
             "bytes": len(content),
             "sha256": hashlib.sha256(content).hexdigest(),
         }
-        for name, content in (("pyproject.toml", project), ("uv.lock", lock))
+        for name, content in (
+            ("pyproject.toml", project),
+            *((relative, content) for relative, _, content in source_files),
+            ("uv.lock", lock),
+        )
     ]
     source_identity = {"commit": "a" * 40, "tree": "b" * 40}
 
@@ -182,10 +222,15 @@ def test_installed_n6_readiness_reconciles_members_and_stock_census(tmp_path: Pa
         runtime_profile_sha256=ledger._content_hash(ledger._python_runtime_manifest()),
         **refs,
     )
-    payload, metadata, observed_owner = installed_profile._inventory_members(
+    payload, metadata, observed_owner, census_members = installed_profile._inventory_members(
         inventory, evidence, project, lock, census
     )
     assert observed_owner == owner
+    assert census_members == (
+        ("src/polisyos/__init__.py", "polisyos/__init__.py"),
+        ("src/polisyos/fixtures/notes.py", "polisyos/fixtures/notes.py"),
+        ("src/polisyos/fixtures.py", "polisyos/fixtures.py"),
+    )
     expected = installed_profile._wheel_record(inputs["wheel"], payload, metadata, record, "0.1.0")
     install = tmp_path / "purelib"
     for name, content in {**members, record: _record_bytes(members, record)}.items():
@@ -199,6 +244,37 @@ def test_installed_n6_readiness_reconciles_members_and_stock_census(tmp_path: Pa
         == hashlib.sha256((install / record).read_bytes()).hexdigest()
     )
 
+    if false_report:
+
+        def unexpected_origin_phase(*args: object, **kwargs: object) -> None:
+            pytest.fail("false empty census reached runtime origin reconciliation")
+
+        monkeypatch.setattr(installed_profile, "verify_loaded_origins", unexpected_origin_phase)
+        with pytest.raises(ValueError, match="direct_census_reports_fixture_call"):
+            installed_profile.verify_installed_n6_profile(
+                root=install,
+                evidence=evidence,
+                source_census=census,
+                input_bytes=inputs,
+                input_key=("selected",),
+                bindings=(),
+            )
+        return
+
+    assert (
+        installed_profile._recompute_installed_direct_source_census(install, census_members, census)
+        == census
+    )
+    without_archived_python = json.loads(inventory)
+    omitted = [row for row in external_rows if row["source"] != "src/polisyos/__init__.py"]
+    without_archived_python["gcp_source_rows"] = omitted
+    without_archived_python["gcp_source_rows_sha256"] = hashlib.sha256(
+        canonical(omitted)
+    ).hexdigest()
+    with pytest.raises(ValueError, match="source_wheel_census_membership_mismatch"):
+        installed_profile._inventory_members(
+            canonical(without_archived_python), evidence, project, lock, census
+        )
     with pytest.raises(ValueError, match="frozen_project_and_lock_bytes_mismatch"):
         installed_profile._inventory_members(
             inventory, evidence, project, lock + b"# drift\n", census

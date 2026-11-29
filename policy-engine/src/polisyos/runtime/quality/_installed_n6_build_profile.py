@@ -235,7 +235,7 @@ def _inventory_members(
     project_bytes: bytes,
     lock_bytes: bytes,
     source_census: N6SourceCensusGateResult,
-) -> tuple[dict[str, _FileIdentity], frozenset[str], str]:
+) -> tuple[dict[str, _FileIdentity], frozenset[str], str, tuple[tuple[str, str], ...]]:
     inventory = _Q2SourceInventory.model_validate_json(raw)
     project = inventory.project_metadata
     project_source = tomllib.loads(project_bytes.decode("utf-8", "strict")).get("project")
@@ -281,22 +281,55 @@ def _inventory_members(
         or not {f"{owner}/RECORD", f"{owner}/WHEEL", f"{owner}/METADATA"} <= metadata
     ):
         raise ValueError("n6_build_frozen_inventory_membership_mismatch")
-    _verify_direct_source_census(source_census, inventory.rows)
-    return payload, metadata, str(owner)
-
-
-def _verify_direct_source_census(census: N6SourceCensusGateResult, rows: list[_SourceRow]) -> None:
-    census.verify_content_binding()
-    # The stock diagnostic's path and byte digests are derived from the full
-    # source-side Python member set of this selected wheel. Its reachability
-    # limitations remain material, including dynamic dispatch and rebinding.
-    paths = sorted(
-        (row.source, row.sha256)
-        for row in rows
-        if row.source.startswith("src/polisyos/") and row.source.endswith(".py")
+    census_members = _source_census_members(
+        source_census, inventory.rows, inventory.gcp_source_rows
     )
+    return payload, metadata, str(owner), census_members
+
+
+def _source_census_members(
+    census: N6SourceCensusGateResult,
+    rows: list[_SourceRow],
+    archive_rows: list[_GCPSourceRow],
+) -> tuple[tuple[str, str], ...]:
+    census.verify_content_binding()
+    # The full Q2 source archive and wheel expose separate membership lists.
+    # Keep the diagnostic's original source coordinates for the exact common
+    # Python payload, excluding tools and force-included external Python files.
+    source = sorted(
+        (
+            row
+            for row in rows
+            if row.source.startswith("src/polisyos/") and row.source.endswith(".py")
+        ),
+        key=lambda row: PurePosixPath(row.source),
+    )
+    archived = [
+        row
+        for row in archive_rows
+        if row.source.startswith("src/polisyos/") and row.source.endswith(".py")
+    ]
+    stock_package_paths = {
+        row.wheel
+        for row in rows
+        if row.kind == "package" and row.wheel.startswith("polisyos/") and row.wheel.endswith(".py")
+    }
+    if (
+        any(row.wheel != row.source.removeprefix("src/") for row in source)
+        or stock_package_paths - {row.wheel for row in source}
+        or any(
+            row.wheel != row.source or row.archive != f"policy-engine/{row.source}"
+            for row in archived
+        )
+        or sorted((row.source, row.bytes, row.sha256) for row in source)
+        != sorted((row.source, row.bytes, row.sha256) for row in archived)
+    ):
+        raise ValueError("n6_build_source_wheel_census_membership_mismatch")
+    paths = [(row.source, row.sha256) for row in source]
     path_digest = _sha("\n".join(path for path, _ in paths).encode("utf-8"))
-    source_bytes_sha256 = _sha(json.dumps(paths, separators=(",", ":")).encode("utf-8"))
+    # The v4 path census enumerates filesystem paths. Its content digest
+    # orders the same entries by their serialized source coordinates.
+    source_bytes_sha256 = _sha(json.dumps(sorted(paths), separators=(",", ":")).encode("utf-8"))
     if (
         not paths
         or not census.source_path_enumeration_complete
@@ -308,6 +341,24 @@ def _verify_direct_source_census(census: N6SourceCensusGateResult, rows: list[_S
         raise ValueError("n6_build_direct_census_denominator_mismatch")
     if census.observed_direct_calls:
         raise ValueError("n6_build_direct_census_reports_fixture_call")
+    return tuple((row.source, row.wheel) for row in source)
+
+
+def _recompute_installed_direct_source_census(
+    root: Path,
+    members: tuple[tuple[str, str], ...],
+    reported: N6SourceCensusGateResult,
+) -> N6SourceCensusGateResult:
+    from polisyos.runtime.quality.generation_cycle import _inspect_n6_source_member_census
+
+    observed = _inspect_n6_source_member_census(
+        tuple((relative, root / installed) for relative, installed in members)
+    )
+    if observed.observed_direct_calls:
+        raise ValueError("n6_build_direct_census_reports_fixture_call")
+    if observed != reported:
+        raise ValueError("n6_build_installed_direct_census_mismatch")
+    return observed
 
 
 def _wheel_record(
@@ -545,7 +596,7 @@ def verify_installed_n6_profile(
     """Reconcile selected wheel payload, actual install and direct loaded N6 code."""
     from polisyos.core.components import describe_callable_source
 
-    payload, metadata, owner = _inventory_members(
+    payload, metadata, owner, source_members = _inventory_members(
         input_bytes["source_inventory"],
         evidence,
         input_bytes["project"],
@@ -567,6 +618,7 @@ def verify_installed_n6_profile(
     direct_url_path = root / owner / "direct_url.json"
     if direct_url_path.is_file():
         fence += _direct_wheel_fence(direct_url_path.read_bytes(), input_bytes["wheel"])
+    source_census = _recompute_installed_direct_source_census(root, source_members, source_census)
     members = frozenset(expected)
     verify_loaded_origins(root, members)
     observed_bindings = []

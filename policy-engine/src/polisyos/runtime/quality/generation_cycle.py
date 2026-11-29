@@ -27898,30 +27898,46 @@ def inspect_n6_source_census(repo_root: Path) -> N6SourceCensusGateResult:
 
     root = repo_root.resolve()
     source_root = root / "src" / "polisyos"
-    unresolved: set[str] = {
+    enumeration_issues: set[str] = set()
+    source_root_present = False
+    try:
+        source_root_stat = source_root.stat()
+    except FileNotFoundError:
+        enumeration_issues.add("source_denominator_missing")
+        paths: tuple[Path, ...] = ()
+    except OSError:
+        paths = ()
+        enumeration_issues.add("source_denominator_root_inspection_failed")
+    else:
+        if not stat.S_ISDIR(source_root_stat.st_mode):
+            paths = ()
+            enumeration_issues.add("source_denominator_missing")
+        else:
+            source_root_present = True
+            paths = _enumerate_n6_source_paths(source_root, enumeration_issues)
+    return _inspect_n6_source_member_census(
+        tuple((path.relative_to(root).as_posix(), path) for path in paths),
+        source_root_present=source_root_present,
+        enumeration_issues=enumeration_issues,
+    )
+
+
+def _inspect_n6_source_member_census(
+    members: tuple[tuple[str, Path], ...],
+    *,
+    source_root_present: bool = True,
+    enumeration_issues: set[str] | None = None,
+) -> N6SourceCensusGateResult:
+    """Recompute the v4 diagnostic from source coordinates and actual file bytes."""
+    unresolved = {
+        *(enumeration_issues or ()),
         "n6_production_entrypoint_and_binding_denominator_not_established",
         "n6_module_and_class_attribute_rebinding_not_reconciled",
         "n6_direct_call_observations_not_reachability_proof",
     }
     direct_calls: set[str] = set()
     source_bytes_by_path: dict[str, str] = {}
-    source_root_present = False
-    try:
-        source_root_stat = source_root.stat()
-    except FileNotFoundError:
-        unresolved.add("source_denominator_missing")
-        paths: tuple[Path, ...] = ()
-    except OSError:
-        paths = ()
-        unresolved.add("source_denominator_root_inspection_failed")
-    else:
-        if not stat.S_ISDIR(source_root_stat.st_mode):
-            paths = ()
-            unresolved.add("source_denominator_missing")
-        else:
-            source_root_present = True
-            paths = _enumerate_n6_source_paths(source_root, unresolved)
-    relative_paths = tuple(path.relative_to(root).as_posix() for path in paths)
+    relative_paths = tuple(relative for relative, _ in members)
     path_set_digest = hashlib.sha256("\n".join(relative_paths).encode("utf-8")).hexdigest()
     if not relative_paths:
         unresolved.add("source_denominator_empty")
@@ -27929,8 +27945,7 @@ def inspect_n6_source_census(repo_root: Path) -> N6SourceCensusGateResult:
         item.startswith("source_denominator_") for item in unresolved
     )
 
-    for path in paths:
-        relative = path.relative_to(root).as_posix()
+    for relative, path in members:
         try:
             source_bytes = path.read_bytes()
             source_bytes_by_path[relative] = hashlib.sha256(source_bytes).hexdigest()
@@ -28018,7 +28033,7 @@ def inspect_n6_source_census(repo_root: Path) -> N6SourceCensusGateResult:
     ordered_calls = tuple(sorted(direct_calls))
     ordered_unresolved = tuple(sorted(unresolved))
     source_bytes_digest = "UNRUN"
-    if paths and len(source_bytes_by_path) == len(paths):
+    if members and len(source_bytes_by_path) == len(members):
         source_bytes_digest = hashlib.sha256(
             json.dumps(
                 sorted(source_bytes_by_path.items()),
@@ -28028,7 +28043,7 @@ def inspect_n6_source_census(repo_root: Path) -> N6SourceCensusGateResult:
     semantic_digest = _n6_source_census_semantic_digest(
         rule="n6_direct_reference_observation_v4",
         source_path_set_sha256=path_set_digest,
-        source_path_count=len(paths),
+        source_path_count=len(members),
         source_path_enumeration_complete=path_enumeration_complete,
         observed_direct_calls=ordered_calls,
         unresolved_by_construction=ordered_unresolved,
@@ -28037,7 +28052,7 @@ def inspect_n6_source_census(repo_root: Path) -> N6SourceCensusGateResult:
         source_verdict="UNRUN",
         production_path_verdict="UNRUN",
         production_root_and_binding_denominator="not_established",
-        source_path_count=len(paths),
+        source_path_count=len(members),
         source_path_enumeration_complete=path_enumeration_complete,
         source_path_set_sha256=path_set_digest,
         semantic_census_sha256=semantic_digest,
@@ -28046,7 +28061,7 @@ def inspect_n6_source_census(repo_root: Path) -> N6SourceCensusGateResult:
         inputs={
             "declared_source_root": "repo_root/src/polisyos",
             "source_path_pattern": "src/polisyos/**/*.py",
-            "source_path_count": len(paths),
+            "source_path_count": len(members),
             "source_path_enumeration_complete": path_enumeration_complete,
             "source_path_set_sha256": path_set_digest,
             "source_bytes_sha256": source_bytes_digest,

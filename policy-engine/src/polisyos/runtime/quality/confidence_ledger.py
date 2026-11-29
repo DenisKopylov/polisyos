@@ -5990,6 +5990,7 @@ def _observe_installed_n6_build(
         generation_cycle.GenerationCycleController._finish_run_after_loop,
         generation_cycle.currentness_for_generation_cycle_run,
         generation_cycle.inspect_generation_cycle_run,
+        generation_cycle._inspect_n6_source_member_census,
     )
     binding_names = (
         (ledger_module, "inspect_packaged_deployment_identity"),
@@ -5998,6 +5999,7 @@ def _observe_installed_n6_build(
         (cycle_module, "GenerationCycleController._finish_run_after_loop"),
         (cycle_module, "currentness_for_generation_cycle_run"),
         (cycle_module, "inspect_generation_cycle_run"),
+        (cycle_module, "_inspect_n6_source_member_census"),
     )
     if (
         any(

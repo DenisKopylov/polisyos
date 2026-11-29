@@ -1805,7 +1805,192 @@ def replay_ordered_batch_report_projection(
         return "not_established", (
             f"ordered_final_forward_execution_unavailable:{type(exc).__name__}",
         )
-    return "matched", ("ordered_hessian_is_unreplayed_curvature_diagnostic",)
+    return _replay_ordered_scalar_hessian_projection(
+        basis=basis,
+        report=report,
+        config=config,
+        bundle=bundle,
+        consumed=consumed,
+    )
+
+
+def _replay_ordered_scalar_hessian_projection(
+    *,
+    basis: CalibrationExecutionInputBasis,
+    report: Any,
+    config: Any,
+    bundle: Any,
+    consumed: Any,
+) -> tuple[Literal["matched", "mismatch", "not_established"], tuple[str, ...]]:
+    """Recompute the selected one-scalar ordered Hessian under its exact fit layout.
+
+    This verifies a numerical curvature projection only. It does not establish
+    calibration adequacy, a noise law, units, source authority, or promotion.
+    Wider parameter layouts retain the explicit unreplayed-curvature limit.
+    """
+    unreplayed = ("ordered_hessian_is_unreplayed_curvature_diagnostic",)
+    if len(bundle.trainables) != 1:
+        return "matched", unreplayed
+    if len(config.targets) != 1:
+        return "not_established", ("ordered_scalar_hessian_target_scope_not_established",)
+    target = config.targets[0]
+    from polisyos.ir.analytics.calibration import TargetAlignConfig
+
+    if (
+        config.trainables
+        or target.trainables
+        or target.loss.kind != "mse"
+        or target.loss.relative
+        or target.aggregation != "none"
+        or target.align != TargetAlignConfig()
+        or target.fabric_query is not None
+        or target.fabric_metric is not None
+        or config.grad_norm.enabled
+        or config.prior_loss.enabled
+        or config.constraint_loss.enabled
+        or config.seed_strategy != "fixed"
+        or config.multi_start is not None
+    ):
+        return "not_established", ("ordered_scalar_hessian_objective_scope_not_established",)
+    if not config.hessian.enabled:
+        if report.uncertainties is None:
+            return "matched", unreplayed
+        return "mismatch", ("ordered_hessian_present_when_disabled",)
+    if config.hessian.max_params not in (None,) and config.hessian.max_params < 1:
+        return "not_established", ("ordered_scalar_hessian_parameter_limit_exceeded",)
+    if (
+        basis.schema_version != "1.2"
+        or basis.input_capture_status != "content_bound"
+        or basis.runtime_input_limitations
+    ):
+        return "not_established", ("ordered_scalar_hessian_inputs_not_content_bound",)
+    runtime_inputs = {item.input_name: item.status for item in basis.runtime_input_roster}
+    optional_objectives = (
+        "controls_seq",
+        "raw_targets",
+        "udf_engine",
+        "target_fetcher",
+        "measurement_bundle",
+        "measurement_loss_config",
+        "measurement_loss_adapter",
+        "aux_loss_components",
+    )
+    if any(
+        runtime_inputs.get(name) not in {"absent", "not_consumed"} for name in optional_objectives
+    ):
+        return "not_established", ("ordered_scalar_hessian_optional_objective_not_excluded",)
+    if report.uncertainties is None or report.schema_version not in {"2.1", "2.3"}:
+        return "not_established", ("ordered_scalar_hessian_report_projection_not_established",)
+
+    handle = bundle.trainables[0]
+    parameter_name = f"{bundle.nodes[handle.node_index].node_id}.{handle.field_name}"
+    expected_scope = (parameter_name,) if report.schema_version == "2.3" else None
+    if (
+        set(report.calibrated_params) != {parameter_name}
+        or report.uncertainty_field_scope != expected_scope
+        or report.uncertainties.params != [parameter_name]
+        or report.coordinate_projection_status != "complete"
+        or report.coordinate_projection is None
+        or report.coordinate_projection.field_order != (parameter_name,)
+        or report.coordinate_projection.coordinate_order != (parameter_name,)
+        or report.coordinate_projection.matrix != ((1.0,),)
+    ):
+        return "not_established", ("ordered_scalar_hessian_parameter_layout_not_established",)
+
+    ordered_context = report.execution_context.get("ordered_batch")
+    reported_hessian = (
+        ordered_context.get("hessian") if isinstance(ordered_context, Mapping) else None
+    )
+    raw_context = report.execution_context.get("hessian")
+    if not isinstance(reported_hessian, Mapping) or not isinstance(raw_context, Mapping):
+        return "mismatch", ("ordered_scalar_hessian_report_tensor_missing",)
+    if (
+        raw_context.get("method") != "actual_selected_forward_hessian"
+        or raw_context.get("non_authoritative") is not True
+        or reported_hessian.get("strategy") != "exact"
+        or reported_hessian.get("fallback_cause") is not None
+        or reported_hessian.get("finite_difference_convergence") != "not_applicable"
+    ):
+        return "not_established", ("ordered_scalar_hessian_exact_strategy_not_established",)
+
+    try:
+        import jax.numpy as jnp
+
+        from polisyos.foundry.calibration.calibrator import (
+            _ordered_batch_parameter_dtype,
+            evaluate_ordered_batch_objective,
+        )
+        from polisyos.foundry.calibration.pure_executor import apply_trainable_values
+
+        dtype = _ordered_batch_parameter_dtype(consumed, bundle)
+        fitted_coordinate = jnp.asarray([report.calibrated_params[parameter_name]], dtype=dtype)
+
+        def selected_objective(coordinate: Any) -> Any:
+            selected_bundle = apply_trainable_values(bundle, [coordinate])
+            evaluation = evaluate_ordered_batch_objective(
+                consumed,
+                bundle=selected_bundle,
+                loss_config=target.loss,
+            )
+            return evaluation.objective * jnp.asarray(target.loss.weight, dtype=jnp.float32)
+
+        raw_hessian = jax.hessian(selected_objective)(fitted_coordinate)
+        if raw_hessian.shape != (1, 1) or not bool(jnp.all(jnp.isfinite(raw_hessian))):
+            return "not_established", ("ordered_scalar_hessian_recompute_non_finite",)
+        symmetric_hessian = 0.5 * (raw_hessian + raw_hessian.T)
+        raw_eigenvalues_jax = jnp.linalg.eigvalsh(symmetric_hessian)
+        raw_eigenvalues = np.asarray(raw_eigenvalues_jax, dtype=float)
+        if raw_eigenvalues.shape != (1,) or not np.isfinite(raw_eigenvalues).all():
+            return "not_established", ("ordered_scalar_hessian_recompute_eigenvalue_invalid",)
+        rank_tolerance = float(config.hessian.rank_tol)
+        rank_tolerance_jax = jnp.asarray(rank_tolerance, dtype=raw_hessian.dtype)
+        raw_condition_is_finite = bool(jnp.all(raw_eigenvalues_jax > rank_tolerance_jax))
+        condition_status = "finite" if raw_condition_is_finite else "non_finite"
+        condition_value = 1.0 if raw_condition_is_finite else None
+        expected_rank = int(jnp.sum(jnp.abs(raw_eigenvalues_jax) > rank_tolerance_jax))
+        repaired_eigenvalues = jnp.linalg.eigvalsh(
+            symmetric_hessian
+            + jnp.asarray(config.hessian.damping, dtype=raw_hessian.dtype)
+            * jnp.eye(1, dtype=raw_hessian.dtype)
+        )
+        expected_repaired = int(jnp.sum(repaired_eigenvalues < rank_tolerance_jax))
+        reported_eigenvalues = reported_hessian.get("raw_eigenvalues")
+        if (
+            not isinstance(reported_eigenvalues, list)
+            or len(reported_eigenvalues) != 1
+            or type(reported_eigenvalues[0]) not in (int, float)
+            or not np.isclose(
+                float(reported_eigenvalues[0]),
+                float(raw_eigenvalues[0]),
+                rtol=1e-6,
+                atol=1e-6,
+            )
+        ):
+            return "mismatch", ("ordered_scalar_hessian_raw_eigenvalue_mismatch",)
+        if (
+            reported_hessian.get("condition_status") != condition_status
+            or reported_hessian.get("source_dtype") != str(raw_hessian.dtype)
+            or reported_hessian.get("n_repaired") != expected_repaired
+            or report.uncertainties.hessian_rank != expected_rank
+            or report.uncertainties.hessian_condition != condition_value
+            or report.uncertainties.damping != float(config.hessian.damping)
+            or raw_context.get("raw_condition_status") != condition_status
+            or raw_context.get("raw_condition_value") != condition_value
+        ):
+            return "mismatch", ("ordered_scalar_hessian_condition_projection_mismatch",)
+    except (
+        ImportError,
+        ModuleNotFoundError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        KeyError,
+        OverflowError,
+        FloatingPointError,
+    ):
+        return "not_established", ("ordered_scalar_hessian_recompute_unavailable",)
+
+    return "matched", ("ordered_scalar_hessian_recomputed_non_authoritative",)
 
 
 __all__ = [

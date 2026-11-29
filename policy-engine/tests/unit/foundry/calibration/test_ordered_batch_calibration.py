@@ -503,7 +503,16 @@ def test_default_profile_zero_individual_weight_remains_a_real_positive() -> Non
         )
 
 
-def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("schedule_start_step", "expected_model", "expected_objective", "expected_hessian"),
+    [
+        (1, [0.0, 20.0, 0.0], 0.0, 2.0 * 200.0**2 / 3.0),
+        (10, [0.0, 0.0, 0.0], 400.0 / 3.0, 0.0),
+    ],
+)
+def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(
+    tmp_path, schedule_start_step, expected_model, expected_objective, expected_hessian
+) -> None:
     """Actual schedule/selector rows retain their exact selected replay identity."""
     from decimal import Decimal
 
@@ -524,6 +533,7 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
         replay_ordered_batch_report_projection,
     )
     from polisyos.foundry.calibration.pure_executor import apply_trainable_values
+    from polisyos.foundry.calibration.report import put_calibration_report
     from polisyos.foundry.execute.executor import put_state_snapshot
     from polisyos.ir import get_json_artifact
 
@@ -533,7 +543,7 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
     content = load_registry_bundle_content(store, registry.bundle_ref)
     payload = {
         "params": {"rate": Decimal("0.1")},
-        "schedule": {"start_step": 1, "duration_steps": 1},
+        "schedule": {"start_step": schedule_start_step, "duration_steps": 1},
         "target": {"kind": "predicate", "field": "age", "operator": ">=", "value": 30},
     }
     selected_parameters = store.put_json(
@@ -615,7 +625,7 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
             )
         ],
         max_steps=1,
-        hessian={"enabled": False},
+        hessian={"enabled": True, "max_params": 1},
     )
 
     def load_parameters(ref):
@@ -640,14 +650,24 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
     )
     bundle = Calibrator(inputs)._build_bundle()
     actual = jax.jit(lambda value: evaluate_ordered_batch_objective(value, bundle=bundle))(profile)
+    expected_income = (
+        [[100, 200], [100, 180], [100, 200]]
+        if schedule_start_step == 1
+        else [[100, 200], [100, 200], [100, 200]]
+    )
     np.testing.assert_allclose(
-        actual.final_states.agents.income, [[100, 200], [100, 180], [100, 200]], rtol=0, atol=1e-5
+        actual.final_states.agents.income, expected_income, rtol=0, atol=1e-5
     )
-    np.testing.assert_allclose(actual.predictions, [0, 20, 0], rtol=0, atol=1e-5)
-    np.testing.assert_array_equal(
-        actual.final_row_keys, jnp.stack([keys[0], jax.random.split(keys[1])[1], keys[2]])
+    np.testing.assert_allclose(actual.predictions, expected_model, rtol=0, atol=1e-5)
+    expected_keys = (
+        jnp.stack([keys[0], jax.random.split(keys[1])[1], keys[2]])
+        if schedule_start_step == 1
+        else keys
     )
-    assert bool(actual.valid) and float(actual.objective) == pytest.approx(0.0, abs=1e-6)
+    np.testing.assert_array_equal(actual.final_row_keys, expected_keys)
+    assert bool(actual.valid) and float(actual.objective) == pytest.approx(
+        expected_objective, abs=1e-5
+    )
 
     def predictions_at_rate(rate):
         return evaluate_ordered_batch_objective(
@@ -663,19 +683,25 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
             loss_config=config.targets[0].loss,
         ).objective
 
-    # This declared float32 profile selects only the age40 agent's income200,
-    # and its schedule is active only at t=1. Unit row weights therefore give
-    # F(r)=(200*r-20)^2/3: at r=.1, F'=0 and F''=2*200^2/3.
-    # The default loss denominator rounds to exactly1 in this same profile.
+    # This declared float32 profile selects only the age40 agent's income200.
+    # When active at t=1, F(r)=(200*r-20)^2/3; when inactive on all rows, F is
+    # constant. The default loss denominator rounds to exactly1 in this profile.
     rate = jnp.asarray(0.1, dtype=jnp.float32)
     assert profile.targets.dtype == profile.weights.dtype == rate.dtype
     assert np.float32(1.0 + config.targets[0].loss.epsilon) == np.float32(1.0)
     for gradient in (jax.grad(objective_at_rate), jax.jit(jax.grad(objective_at_rate))):
         assert float(gradient(rate)) == pytest.approx(0.0, abs=1e-6)
     for hessian in (jax.hessian(objective_at_rate), jax.jit(jax.hessian(objective_at_rate))):
-        assert float(hessian(rate)) == pytest.approx(2.0 * 200.0**2 / 3.0, rel=1e-6)
+        expected_physical_hessian = 2.0 * 200.0**2 / 3.0 if schedule_start_step == 1 else 0.0
+        assert float(hessian(rate)) == pytest.approx(expected_physical_hessian, rel=1e-6, abs=1e-6)
+    expected_prediction_derivative = (
+        [0.0, 200.0, 0.0] if schedule_start_step == 1 else [0.0, 0.0, 0.0]
+    )
     np.testing.assert_allclose(
-        jax.jit(jax.jacrev(predictions_at_rate))(rate), [0.0, 200.0, 0.0], rtol=0, atol=1e-6
+        jax.jit(jax.jacrev(predictions_at_rate))(rate),
+        expected_prediction_derivative,
+        rtol=0,
+        atol=1e-6,
     )
     np.testing.assert_allclose(
         jax.jit(jax.jacfwd(jax.jacrev(predictions_at_rate)))(rate),
@@ -686,7 +712,8 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
 
     changed_target = replace(profile, targets=jnp.array([0, 30, 0], dtype=jnp.float32))
     changed = evaluate_ordered_batch_objective(changed_target, bundle=bundle)
-    assert float(changed.objective) == pytest.approx(100.0 / 3.0, rel=1e-6)
+    expected_changed_objective = 100.0 / 3.0 if schedule_start_step == 1 else 300.0
+    assert float(changed.objective) == pytest.approx(expected_changed_objective, rel=1e-6)
     changed_payload = {**payload, "schedule": {"start_step": 0, "duration_steps": 1}}
     changed_inputs = replace(inputs, parameter_loader=lambda _: changed_payload)
     shifted = evaluate_ordered_batch_objective(
@@ -699,7 +726,7 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
     fresh = FileSystemCAS(root)
     restored = read_calibration_report_source(fresh, ref=selected_report).require_value()
     assert restored.model_dump(mode="json") == report.model_dump(mode="json")
-    assert restored.series_comparison["balance"].model == pytest.approx([0, 20, 0], abs=1e-4)
+    assert restored.series_comparison["balance"].model == pytest.approx(expected_model, abs=1e-4)
     edge = next(
         x
         for x in fresh.get_manifest(selected_report).inputs
@@ -722,8 +749,34 @@ def test_selected_conditional_tax_rows_reach_loss_and_fresh_report_basis(tmp_pat
     assert basis.ordered_batch_profile.targets == (0.0, 20.0, 0.0)
     assert basis.authority_purpose == "execution_input_identity_only"
     assert basis.source_attestation_status == basis.unit_status == "not_established"
-    status, _ = replay_ordered_batch_report_projection(fresh, basis_ref, selected_report)
-    assert status == "matched"
+    assert restored.uncertainties is not None
+    assert restored.uncertainties.params == ["tax.rate"]
+    assert restored.schema_version == "2.1"
+    assert restored.uncertainty_field_scope is None
+    assert restored.coordinate_projection_status == "complete"
+    ordered_hessian = restored.execution_context["ordered_batch"]["hessian"]
+    assert ordered_hessian is not None and ordered_hessian["strategy"] == "exact"
+    assert ordered_hessian["raw_eigenvalues"] == pytest.approx(
+        [expected_hessian], rel=1e-5, abs=1e-5
+    )
+    expected_condition_status = "finite" if schedule_start_step == 1 else "non_finite"
+    assert ordered_hessian["condition_status"] == expected_condition_status
+    status, limitations = replay_ordered_batch_report_projection(fresh, basis_ref, selected_report)
+    assert status == "matched", limitations
+    assert limitations == ("ordered_scalar_hessian_recomputed_non_authoritative",)
+    if schedule_start_step == 1:
+        corrupted_report = restored.model_copy(deep=True)
+        corrupted_report.execution_context["ordered_batch"]["hessian"]["raw_eigenvalues"][0] += 1.0
+        corrupted_ref = put_calibration_report(
+            fresh,
+            corrupted_report,
+            inputs=fresh.get_manifest(selected_report).inputs,
+        )
+        corrupted_status, corrupted_details = replay_ordered_batch_report_projection(
+            fresh, basis_ref, corrupted_ref
+        )
+        assert corrupted_status == "mismatch"
+        assert corrupted_details == ("ordered_scalar_hessian_raw_eigenvalue_mismatch",)
     changed_series = restored.series_comparison["balance"].model_copy(update={"real": [0, 30, 0]})
     forged_report = restored.model_copy(update={"series_comparison": {"balance": changed_series}})
     with pytest.raises(ValueError, match="observations_or_rows_mismatch"):

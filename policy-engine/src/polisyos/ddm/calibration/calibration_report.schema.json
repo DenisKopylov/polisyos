@@ -39,21 +39,43 @@
     },
     "observed_average_run_length": { "type": ["number", "null"], "minimum": 0 },
     "empirical_stationary_holdout": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["alerts", "windows", "empirical_fp_rate", "confidence_interval_95", "pass"],
-      "properties": {
-        "alerts": { "type": "integer", "minimum": 0 },
-        "windows": { "type": "integer", "minimum": 0 },
-        "empirical_fp_rate": { "type": "number", "minimum": 0, "maximum": 1 },
-        "confidence_interval_95": {
-          "type": "array",
-          "prefixItems": [{ "type": "number" }, { "type": "number" }],
-          "minItems": 2,
-          "maxItems": 2
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["alerts", "windows", "empirical_fp_rate", "confidence_interval_95", "pass"],
+          "properties": {
+            "alerts": { "type": "integer", "minimum": 0 },
+            "windows": { "type": "integer", "minimum": 0 },
+            "empirical_fp_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+            "confidence_interval_95": {
+              "type": "array",
+              "prefixItems": [{ "type": "number" }, { "type": "number" }],
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "pass": { "type": "boolean" }
+          }
         },
-        "pass": { "type": "boolean" }
-      }
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "windows", "reason"],
+          "properties": {
+            "status": { "const": "unavailable" },
+            "windows": { "const": 0 },
+            "reason": {
+              "enum": [
+                "no_rows_in_declared_holdout_period",
+                "observation_coordinates_unavailable",
+                "observation_coordinates_malformed",
+                "observation_identity_reused",
+                "calibration_observations_unavailable"
+              ]
+            }
+          }
+        }
+      ]
     },
     "detection_delay_tests": {
       "type": "object",
@@ -75,9 +97,149 @@
     },
     "calibration_method": { "type": "string", "minLength": 1 },
     "random_seed": { "type": "integer" },
-    "block_length": { "type": "integer", "minimum": 1 }
+    "block_length": { "type": "integer", "minimum": 1 },
+    "input_provenance": { "$ref": "#/$defs/calibrationInputProvenance" }
   },
   "$defs": {
+    "calibrationObservationCoordinate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["row_number", "observation_id", "stream_id", "observed_at"],
+      "properties": {
+        "row_number": { "type": "integer", "minimum": 2 },
+        "observation_id": { "type": "string", "minLength": 1 },
+        "stream_id": { "type": "string", "minLength": 1 },
+        "observed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "calibrationInputWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end", "end_exclusive", "observations"],
+      "properties": {
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" },
+        "end_exclusive": { "const": true },
+        "observations": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/calibrationObservationCoordinate" }
+        }
+      }
+    },
+    "bootstrapIndexDraw": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_stream_id", "seed", "sample_size", "block_starts"],
+      "properties": {
+        "source_stream_id": { "type": "string", "minLength": 1 },
+        "seed": { "type": "integer" },
+        "sample_size": { "type": "integer", "minimum": 1 },
+        "block_starts": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 },
+          "minItems": 1
+        }
+      }
+    },
+    "bootstrapIndexLineage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "seed",
+        "block_length",
+        "replicates_per_source_stream",
+        "generated_stream_count",
+        "sampled_observation_count",
+        "source_coordinate_sha256",
+        "index_plan_sha256",
+        "draws"
+      ],
+      "properties": {
+        "algorithm": { "const": "polisyos.ddm.mbb_lcg_v1" },
+        "seed": { "type": "integer" },
+        "block_length": { "type": "integer", "minimum": 1 },
+        "replicates_per_source_stream": { "type": "integer", "minimum": 1 },
+        "generated_stream_count": { "type": "integer", "minimum": 1 },
+        "sampled_observation_count": { "type": "integer", "minimum": 1 },
+        "source_coordinate_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "index_plan_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "draws": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/bootstrapIndexDraw" },
+          "minItems": 1
+        }
+      }
+    },
+    "calibrationInputProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile",
+        "qualification_status",
+        "qualification_reasons",
+        "source_separation",
+        "calibration_method"
+      ],
+      "properties": {
+        "profile": {
+          "enum": ["caller_supplied_streams", "finite_csv", "finite_csv_unresolved"]
+        },
+        "qualification_status": { "const": "unqualified" },
+        "qualification_reasons": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "source_artifact_not_bound",
+              "observation_coordinates_not_supplied",
+              "csv_coordinate_columns_unavailable",
+              "csv_coordinates_malformed",
+              "finite_csv_does_not_establish_stationarity_or_independence",
+              "observation_identity_reused",
+              "holdout_observations_unavailable",
+              "stream_groups_span_both_windows",
+              "calibration_observations_unavailable",
+              "mbb_route_unavailable"
+            ]
+          }
+        },
+        "source_sha256": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "source_byte_length": { "type": ["integer", "null"], "minimum": 0 },
+        "calibration_window": {
+          "oneOf": [
+            { "$ref": "#/$defs/calibrationInputWindow" },
+            { "type": "null" }
+          ]
+        },
+        "holdout_window": {
+          "oneOf": [
+            { "$ref": "#/$defs/calibrationInputWindow" },
+            { "type": "null" }
+          ]
+        },
+        "shared_stream_ids": { "type": "array", "items": { "type": "string" } },
+        "source_separation": {
+          "enum": [
+            "not_established",
+            "disjoint_observation_coordinates",
+            "overlapping_observation_identity",
+            "holdout_unavailable"
+          ]
+        },
+        "calibration_method": {
+          "enum": ["raw_empirical_quantile", "moving_block_bootstrap_quantile"]
+        },
+        "bootstrap": {
+          "oneOf": [
+            { "$ref": "#/$defs/bootstrapIndexLineage" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
     "delay": {
       "type": "object",
       "additionalProperties": false,

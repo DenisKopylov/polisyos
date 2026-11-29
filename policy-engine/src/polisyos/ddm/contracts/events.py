@@ -193,6 +193,17 @@ class DataQualitySignal(BaseModel):
     affected_features: list[str] = Field(default_factory=list)
 
 
+class ReadinessPolicyBinding(BaseModel):
+    """Identity of the executable mapper and its exact configuration."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    policy_id: str = Field(min_length=1)
+    semantic_version: str = Field(min_length=1)
+    profile: str = Field(min_length=1)
+    parameters_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ReadinessStateEvent(BaseModel):
     """Registry-facing readiness decision."""
 
@@ -211,6 +222,9 @@ class ReadinessStateEvent(BaseModel):
     required_actions: list[str] = Field(default_factory=list)
     expires_at: AwareDatetime | None = None
     promotion_allowed: bool
+    policy_binding: ReadinessPolicyBinding | None = Field(
+        default=None, exclude_if=lambda binding: binding is None
+    )
 
 
 class CalibrationValidityProjection(BaseModel):

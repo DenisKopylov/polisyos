@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from functools import partial
 
 import pytest
 
@@ -15,7 +16,7 @@ from polisyos.ddm.integration import (
     ReadinessState,
     ShiftDetectedEvent,
 )
-from polisyos.ddm.readiness import map_readiness
+from polisyos.ddm.readiness import ReadinessPolicy, map_readiness
 
 
 def test_metric_budget_policy_has_one_canonical_contract_owner() -> None:
@@ -60,6 +61,18 @@ def test_metric_budget_policy_has_one_canonical_contract_owner() -> None:
         )
 
 
+def test_readiness_mapper_refuses_unordered_effective_policy() -> None:
+    policy = ReadinessPolicy()
+    altered = policy.model_copy(update={"ready_threshold": 0.75})
+    with pytest.raises(ValueError, match="thresholds must increase"):
+        map_readiness(
+            model_id="model",
+            model_version="v1",
+            policy=altered,
+            timestamp=datetime(2026, 4, 26, tzinfo=UTC),
+        )
+
+
 def _window() -> MonitoringWindow:
     return MonitoringWindow(
         start=datetime(2026, 4, 1, tzinfo=UTC),
@@ -101,6 +114,23 @@ def test_drift_only_alert_maps_to_watch_not_r0() -> None:
     assert readiness.readiness_state == ReadinessState.R3
     assert readiness.promotion_allowed is True
     assert readiness.affected_slices == ["region=west"]
+
+
+def test_zero_high_risk_threshold_still_requires_an_active_shift() -> None:
+    policy = ReadinessPolicy(high_risk_shift_threshold=0.0)
+    shift = adapt_shift_event(_shift(0.10))
+    evaluate = partial(
+        map_readiness,
+        model_id="model",
+        model_version="v1",
+        policy=policy,
+        timestamp=datetime(2026, 4, 26, tzinfo=UTC),
+    )
+    empty = evaluate()
+    diagnostic = evaluate(shift_events=[shift.model_copy(update={"diagnostic_only": True})])
+    active = evaluate(shift_events=[shift])
+    assert empty.readiness_state is diagnostic.readiness_state is ReadinessState.R4
+    assert active.readiness_state is ReadinessState.R2
 
 
 def test_high_metric_budget_maps_to_not_ready_for_expansion() -> None:

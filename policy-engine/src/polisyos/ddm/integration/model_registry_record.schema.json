@@ -107,6 +107,17 @@
         "metric_budget_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "last_shift_event_id": { "type": ["string", "null"] },
         "last_degradation_event_id": { "type": ["string", "null"] },
+        "policy_binding": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["policy_id", "semantic_version", "profile", "parameters_sha256"],
+          "properties": {
+            "policy_id": { "type": "string", "minLength": 1 },
+            "semantic_version": { "type": "string", "minLength": 1 },
+            "profile": { "type": "string", "minLength": 1 },
+            "parameters_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
         "observation_binding": {
           "type": ["object", "null"], "additionalProperties": false,
           "required": [

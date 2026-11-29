@@ -8,8 +8,19 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from polisyos.ddm.calibration import CalibrationReport, build_calibration_audit
-from polisyos.ddm.calibration.audit import _canonical_report_digest
+from polisyos.ddm.calibration import (
+    CalibrationReport,
+    EmpiricalStationaryHoldout,
+    FpTarget,
+    Period,
+    StationarityRegime,
+    build_calibration_audit,
+)
+from polisyos.ddm.calibration.audit import (
+    _canonical_report_digest,
+    _check_bound_calibration_validity,
+)
+from polisyos.ddm.calibration.calibrate import calibrate_detector_from_csv
 from polisyos.ddm.calibration.observations import (
     CalibrationObservationWindow,
     FiniteCalibrationObservationSource,
@@ -31,11 +42,12 @@ from polisyos.ddm.integration import (
 )
 from polisyos.ddm.integration.model_registry import (
     _evaluate_readiness_gate,
+    build_model_registry_record,
 )
 from polisyos.ddm.integration.model_registry import (
     rebind_calibration_validity as _rebind_calibration_validity,
 )
-from polisyos.ddm.readiness import MetricBudgetPolicy
+from polisyos.ddm.readiness import MetricBudgetPolicy, map_readiness
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -215,6 +227,8 @@ def _registry_context(
     report: CalibrationReport | None = None,
     timestamp: datetime = datetime(2026, 4, 26, tzinfo=UTC),
     observed_triggers: list[str] | None = None,
+    shift_events: list[ShiftDetectedEvent] | None = None,
+    critical_slice_budget_used: float | None = None,
 ) -> tuple[CalibrationReport, CalibrationAudit, ModelRegistryReadinessRecord]:
     report = _valid_calibration_report() if report is None else report
     audit = build_calibration_audit(calibration_id="calib-1", report=report)
@@ -233,6 +247,8 @@ def _registry_context(
         calibration_audit=audit,
         _calibration_report=report,
         _observed_invalidation_triggers=observed_triggers,
+        shift_events=shift_events or [],
+        critical_slice_budget_used=critical_slice_budget_used,
         timestamp=timestamp,
     )
     assert result.registry_record is not None
@@ -726,27 +742,170 @@ def test_registry_gate_rejects_persisted_readiness_veto_for_r4_r3(
     assert gate.reason == "persisted_readiness_veto"
 
 
-def test_registry_gate_preserves_r2_owner_signoff_exception_after_veto() -> None:
-    """R2 may still use its documented limited owner-signoff exception."""
+@pytest.mark.parametrize(
+    ("state", "critical_budget", "has_shift", "signed_reason"),
+    [
+        (ReadinessState.R4, None, False, "persisted_readiness_veto"),
+        (ReadinessState.R3, None, True, "persisted_readiness_veto"),
+        (ReadinessState.R2, 0.30, False, "R2_owner_signoff_allows_limited_expansion"),
+        (ReadinessState.R1, 0.60, False, "R1_blocks_promotion"),
+        (ReadinessState.R0, 1.0, False, "R0_blocks_promotion"),
+    ],
+)
+def test_registry_policy_table_uses_actual_rebound_readiness(
+    state: ReadinessState, critical_budget: float | None, has_shift: bool, signed_reason: str
+) -> None:
+    """Only R2 has a limited conditional branch, after non-overridable checks."""
 
-    report, audit, record = _registry_context(observed_triggers=[])
+    report, audit, record = _registry_context(
+        observed_triggers=[],
+        critical_slice_budget_used=critical_budget,
+        shift_events=[_shift_event("live-shift")] if has_shift else None,
+    )
     projection = record.calibration_validity
     assert projection is not None
-    payload = json.loads(record.model_dump_json())
-    payload.update({"readiness_state": ReadinessState.R2, "promotion_allowed": False})
-    reloaded = ModelRegistryReadinessRecord.model_validate_json(json.dumps(payload))
     rebound = rebind_calibration_validity(
-        reloaded,
+        ModelRegistryReadinessRecord.model_validate_json(record.model_dump_json()),
         report=report,
         calibration_audit=audit,
         now=projection.effective_at,
         observed_invalidation_triggers=[],
     )
 
-    gate = _evaluate_readiness_gate(rebound, owner_signoff=True)
+    assert rebound.readiness_state is state
+    assert rebound._applicability_evidence.is_bound
+    unsigned = _evaluate_readiness_gate(rebound, owner_signoff=False)
+    signed = _evaluate_readiness_gate(rebound, owner_signoff=True)
+    assert not unsigned.promotion_allowed
+    assert signed.promotion_allowed is (state is ReadinessState.R2)
+    assert signed.reason == signed_reason
+    assert signed.policy_binding == record.applicability_binding.policy_binding
+    gate = evaluate_registry_gate(rebound, owner_signoff=True)
+    assert not gate.promotion_allowed
+    assert gate.reason == "finite_replay_observation_not_production_authority"
 
-    assert gate.promotion_allowed is True
-    assert gate.reason == "R2_owner_signoff_allows_limited_expansion"
+
+def test_registry_cannot_apply_r2_signoff_to_failed_certificate() -> None:
+    public = _valid_calibration_report().model_dump(mode="json", by_alias=True)
+    public["empirical_stationary_holdout"].update(
+        alerts=5, empirical_fp_rate=0.05, confidence_interval_95=[0.02, 0.11], **{"pass": False}
+    )
+    report, audit, record = _registry_context(
+        report=CalibrationReport.model_validate(public),
+        critical_slice_budget_used=0.30,
+        observed_triggers=[],
+    )
+    assert record.readiness_state is ReadinessState.R2
+    assert record._applicability_evidence.is_bound
+    gate = evaluate_registry_gate(record, owner_signoff=True)
+    assert not gate.promotion_allowed
+    assert gate.reason == "calibration_fp_certificate_failed"
+    claimed_pass = record.model_copy(update={"empirical_fp_certificate": True})
+    in_process = evaluate_registry_gate(claimed_pass, owner_signoff=True)
+    assert not in_process.promotion_allowed
+    assert in_process.reason == "calibration_fp_certificate_failed"
+    fresh = ModelRegistryReadinessRecord.model_validate_json(claimed_pass.model_dump_json())
+    rebound = rebind_calibration_validity(
+        fresh,
+        report=report,
+        calibration_audit=audit,
+        now=record.calibration_validity.effective_at,
+        observed_invalidation_triggers=[],
+    )
+    assert not rebound.empirical_fp_certificate
+    rebound_gate = evaluate_registry_gate(rebound, owner_signoff=True)
+    assert not rebound_gate.promotion_allowed
+    assert rebound_gate.reason == "calibration_fp_certificate_failed"
+
+
+def test_resolved_finite_report_veto_survives_a_mismatched_audit(tmp_path: Path) -> None:
+    reference = datetime(2026, 1, 1, tzinfo=UTC)
+    calibration = datetime(2026, 2, 1, tzinfo=UTC)
+    holdout = datetime(2026, 3, 1, tzinfo=UTC)
+    holdout_end = datetime(2026, 4, 1, tzinfo=UTC)
+    now = datetime(2026, 4, 26, tzinfo=UTC)
+    statistics = tmp_path / "statistics.csv"
+    statistics.write_text(
+        "observation_id,stream_id,observed_at,statistic\n"
+        f"cal-0,calibration-window,{calibration.isoformat()},0.5\n"
+        + "".join(f"test-{i},test-window-{i},{holdout.isoformat()},0.1\n" for i in range(100)),
+        encoding="utf-8",
+    )
+    report = calibrate_detector_from_csv(
+        detector_id="detector",
+        stationarity_regime=StationarityRegime(
+            id="regime",
+            model_id="model",
+            model_version="v1",
+            reference_period=Period(start=reference, end=calibration),
+            calibration_period=Period(start=calibration, end=holdout),
+            holdout_stationary_period=Period(start=holdout, end=holdout_end),
+        ),
+        fp_target=FpTarget(horizon="30d", alpha=0.05),
+        statistic_csv=statistics,
+    )
+    assert isinstance(report.empirical_stationary_holdout, EmpiricalStationaryHoldout)
+    assert report.empirical_stationary_holdout.pass_
+    audit = build_calibration_audit(calibration_id="calib", report=report)
+    assert not audit.pass_
+    asserted_audit = audit.model_copy(update={"pass_": True})
+    budget = MetricBudgetPolicy(
+        model_id="model",
+        model_version="v1",
+        metric="accuracy",
+        metric_direction=MetricDirection.HIGHER_IS_BETTER,
+        reference_value=0.90,
+        minimum_acceptable_value=0.80,
+    )
+    source = _finite_source(
+        report=report,
+        audit=audit,
+        budget=budget,
+        shifts=[],
+        data_quality=[],
+        critical_slice_budget_used=0.30,
+        degradation=None,
+        triggers=[],
+        now=now,
+    )
+    evidence = _check_bound_calibration_validity(
+        calibration_id=audit.calibration_id,
+        report=report,
+        audit=asserted_audit,
+        now=now,
+        observation_source=source,
+    )
+    assert evidence.observations is not None
+    assert evidence.audit_binding_reasons == ("calibration_audit_pass_mismatch",)
+    assert not evidence.is_bound
+    assert not evidence.empirical_fp_pass
+    direct = build_model_registry_record(
+        readiness_event=map_readiness(
+            model_id="model", model_version="v1", critical_slice_budget_used=0.30, timestamp=now
+        ),
+        calibration_audit=asserted_audit,
+        metric_budget=budget,
+        critical_slice_budget_used=0.30,
+        _calibration_validity_evidence=evidence,
+    )
+    asserted_record = direct.model_copy(update={"empirical_fp_certificate": True})
+    fresh = ModelRegistryReadinessRecord.model_validate_json(asserted_record.model_dump_json())
+    rebound = _rebind_calibration_validity(
+        fresh,
+        report=report,
+        calibration_audit=asserted_audit,
+        now=now,
+        observed_invalidation_triggers=[],
+        observation_source=source,
+    )
+    assert (direct.empirical_fp_certificate, rebound.empirical_fp_certificate) == (False, False)
+    for record in (direct, rebound):
+        assert record.readiness_state is ReadinessState.R2
+        assert not record._calibration_validity_evidence.is_bound
+        assert not record.promotion_allowed
+        gate = evaluate_registry_gate(record, owner_signoff=True)
+        assert not gate.promotion_allowed
+        assert gate.reason == "calibration_fp_certificate_failed"
 
 
 @pytest.mark.parametrize(

@@ -31,6 +31,17 @@
     "affected_slices": { "type": "array", "items": { "type": "string" } },
     "required_actions": { "type": "array", "items": { "type": "string" } },
     "expires_at": { "type": ["string", "null"], "format": "date-time" },
-    "promotion_allowed": { "type": "boolean" }
+    "promotion_allowed": { "type": "boolean" },
+    "policy_binding": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["policy_id", "semantic_version", "profile", "parameters_sha256"],
+      "properties": {
+        "policy_id": { "type": "string", "minLength": 1 },
+        "semantic_version": { "type": "string", "minLength": 1 },
+        "profile": { "type": "string", "minLength": 1 },
+        "parameters_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
   }
 }

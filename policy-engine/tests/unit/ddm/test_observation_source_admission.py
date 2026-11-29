@@ -3,28 +3,40 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
 
 from polisyos.ddm.calibration import CalibrationReport, build_calibration_audit
-from polisyos.ddm.calibration.audit import _canonical_report_digest
+from polisyos.ddm.calibration.audit import (
+    _canonical_report_digest,
+    _check_bound_calibration_validity,
+)
 from polisyos.ddm.calibration.observations import (
     CalibrationObservationWindow,
     FiniteCalibrationObservationSource,
 )
 from polisyos.ddm.detectors.track_2_2_shift_adapter import adapt_shift_event
 from polisyos.ddm.integration import (
+    DataQualitySignal,
     DriftAndDegradationMonitor,
     MetricDirection,
     ModelRegistryReadinessRecord,
     MonitoringWindow,
+    PerformanceDegradationEvent,
+    ReadinessState,
+    ReadinessStateEvent,
     ShiftDetectedEvent,
     evaluate_registry_gate,
 )
-from polisyos.ddm.integration.model_registry import rebind_calibration_validity
-from polisyos.ddm.readiness import MetricBudgetPolicy
+from polisyos.ddm.integration.model_registry import (
+    build_model_registry_record,
+    rebind_calibration_validity,
+)
+from polisyos.ddm.readiness import MetricBudgetPolicy, ReadinessPolicy, map_readiness
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -235,9 +247,6 @@ def test_wrong_selected_source_context_cannot_issue_validity(tmp_path: Path, fie
 
 
 def test_source_quality_signal_cannot_be_omitted_from_consumed_window(tmp_path: Path) -> None:
-    from polisyos.ddm.integration import DataQualitySignal, ReadinessState
-    from polisyos.ddm.readiness.readiness_mapper import map_readiness
-
     path = tmp_path / "observations.json"
     source = _source(path)
     retained = DataQualitySignal(
@@ -292,8 +301,6 @@ def test_source_quality_signal_cannot_be_omitted_from_consumed_window(tmp_path: 
 def test_wrong_budget_consumption_is_recomputed_despite_matching_source_labels(
     tmp_path: Path,
 ) -> None:
-    from polisyos.ddm.integration import PerformanceDegradationEvent
-
     path = tmp_path / "observations.json"
     source = _source(path)
     payload = json.loads(path.read_text())
@@ -335,9 +342,6 @@ def test_wrong_budget_consumption_is_recomputed_despite_matching_source_labels(
 
 
 def test_direct_builder_last_event_cannot_escape_consumed_basis(tmp_path: Path) -> None:
-    from polisyos.ddm.integration.model_registry import build_model_registry_record
-    from polisyos.ddm.readiness.readiness_mapper import map_readiness
-
     source = _source(tmp_path / "observations.json", shifts=True)
     _, audit, original = _produce(source, shifts=True)
     last = adapt_shift_event(_shift())
@@ -354,6 +358,131 @@ def test_direct_builder_last_event_cannot_escape_consumed_basis(tmp_path: Path) 
     assert not evaluate_registry_gate(record).promotion_allowed
 
 
+@pytest.mark.parametrize(
+    ("field", "identity", "foreign_value"),
+    [
+        (None, "model_id", "model"),
+        ("shift_events[0]", "model_id", "foreign"),
+        ("shift_events[0]", "model_version", "v2"),
+        ("data_quality_signals[0]", "model_id", "foreign"),
+        ("data_quality_signals[0]", "model_version", "v2"),
+        ("degradation_event", "model_id", "foreign"),
+        ("degradation_event", "model_version", "v2"),
+    ],
+)
+def test_direct_builder_and_fresh_rebind_check_all_consumed_subjects(
+    tmp_path: Path,
+    field: str | None,
+    identity: str,
+    foreign_value: str,
+) -> None:
+    path = tmp_path / "observations.json"
+    source = _source(path)
+    last = _shift()
+    subject_changes = {} if field is None else {field: {identity: foreign_value}}
+    earlier = last.model_copy(
+        update={"event_id": "shift-0", **subject_changes.get("shift_events[0]", {})}
+    )
+    shifts = [adapt_shift_event(earlier), adapt_shift_event(last)]
+    quality = DataQualitySignal(
+        signal_id="source-dq",
+        timestamp=NOW,
+        model_id="model",
+        model_version="v1",
+        risk_score=0.0,
+    ).model_copy(update=subject_changes.get("data_quality_signals[0]", {}))
+    degradation = PerformanceDegradationEvent(
+        event_id="source-degradation",
+        timestamp=NOW,
+        model_id="model",
+        model_version="v1",
+        metric="accuracy",
+        metric_direction=MetricDirection.HIGHER_IS_BETTER,
+        source="estimated_performance",
+        estimator="cbpe",
+        reference_value=0.9,
+        minimum_acceptable_value=0.8,
+        current_estimate=0.92,
+        confidence_interval_95=(0.9, 0.94),
+        budget_used=0.0,
+        calibration_id="calib",
+    ).model_copy(update=subject_changes.get("degradation_event", {}))
+    selected = CalibrationObservationWindow.model_validate_json(path.read_text())
+    selected = selected.model_copy(
+        update={
+            "shift_events": tuple(shifts),
+            "data_quality_signals": (quality,),
+            "degradation_event": degradation,
+        }
+    )
+    path.write_text(selected.model_dump_json())
+    report = _report()
+    audit = build_calibration_audit(calibration_id="calib", report=report)
+    evidence = _check_bound_calibration_validity(
+        calibration_id="calib",
+        report=report,
+        audit=audit,
+        now=NOW,
+        observed_invalidation_triggers=[],
+        observation_source=source,
+    )
+    assert evidence.is_bound
+    record = build_model_registry_record(
+        readiness_event=map_readiness(
+            model_id="model",
+            model_version="v1",
+            timestamp=NOW,
+            shift_events=shifts,
+            data_quality_signals=[quality],
+            degradation_event=degradation,
+        ),
+        calibration_audit=audit,
+        metric_budget=_budget(),
+        shift_events=shifts,
+        last_shift_event=shifts[-1],
+        data_quality_signals=[quality],
+        last_degradation_event=degradation,
+        _calibration_validity_evidence=evidence,
+    )
+    rebound = rebind_calibration_validity(
+        ModelRegistryReadinessRecord.model_validate_json(record.model_dump_json()),
+        report=report,
+        calibration_audit=audit,
+        now=NOW,
+        observed_invalidation_triggers=[],
+        observation_source=source,
+    )
+    if field is not None:
+        monitor = DriftAndDegradationMonitor(observation_source=source)
+        with pytest.raises(
+            ValueError, match=re.escape(f"monitor input model identity mismatch: {field}")
+        ):
+            monitor.evaluate_window(
+                model_id="model",
+                model_version="v1",
+                shift_events=[earlier, last],
+                data_quality_signals=[quality],
+                degradation_event=degradation,
+                timestamp=NOW,
+            )
+    for decision_input in (record, rebound):
+        assert decision_input._applicability_evidence is not None
+        assert decision_input._applicability_evidence.is_bound is (field is None)
+        if field is not None:
+            assert (
+                f"window_input_model_identity_mismatch:{field}"
+                in decision_input._applicability_evidence.reasons
+            )
+        decision = evaluate_registry_gate(decision_input, owner_signoff=True)
+        assert not decision.promotion_allowed
+        if field is None:
+            assert decision.reason == "finite_replay_observation_not_production_authority"
+        elif field == "degradation_event":
+            assert decision.reason == "degradation_event_model_identity_mismatch"
+        else:
+            assert decision.reason == f"window_input_model_identity_mismatch:{field}"
+
+
 def test_registry_schema_accepts_bound_projection_and_rejects_corruption(tmp_path: Path) -> None:
     from pathlib import Path
 
@@ -367,9 +496,129 @@ def test_registry_schema_accepts_bound_projection_and_rejects_corruption(tmp_pat
     validator = Draft202012Validator(json.loads(schema_path.read_text()))
     payload = json.loads(record.model_dump_json())
     validator.validate(payload)
-    payload["applicability_binding"]["unowned_authority"] = True
+    payload["applicability_binding"]["policy_binding"]["unowned_authority"] = True
     with pytest.raises(ValidationError):
         validator.validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("policy", "state", "profile"),
+    [
+        (ReadinessPolicy(), ReadinessState.R2, "default"),
+        (
+            ReadinessPolicy(ready_threshold=0.40, state_ttl_days=2),
+            ReadinessState.R4,
+            "configured",
+        ),
+    ],
+)
+def test_monitor_and_fresh_registry_reconcile_exact_readiness_policy(
+    tmp_path: Path, policy: ReadinessPolicy, state: ReadinessState, profile: str
+) -> None:
+    path = tmp_path / "observations.json"
+    source = _source(path)
+    payload = json.loads(path.read_text())
+    payload["critical_slice_budget_used"] = 0.30
+    path.write_text(json.dumps(payload))
+    report = _report()
+    audit = build_calibration_audit(calibration_id="calib", report=report)
+    result = DriftAndDegradationMonitor(
+        observation_source=source, readiness_policy=policy
+    ).evaluate_window(
+        model_id="model",
+        model_version="v1",
+        metric_budget=_budget(),
+        calibration_audit=audit,
+        _calibration_report=report,
+        critical_slice_budget_used=0.30,
+        timestamp=NOW,
+    )
+    record = result.registry_record
+    event = result.readiness_event
+    assert record is not None
+    assert record.applicability_binding is not None
+    assert record._applicability_evidence.is_bound
+    assert event.readiness_state is record.readiness_state is state
+    assert event.expires_at == NOW + timedelta(days=policy.state_ttl_days)
+    assert event.policy_binding is not None
+    assert event.policy_binding.profile == profile
+    assert event.policy_binding.semantic_version == "v1"
+    assert event.policy_binding == record.applicability_binding.policy_binding
+    if profile == "default":
+        assert event.policy_binding.policy_id == "ddm_15_7_default_readiness_policy_v1"
+
+    fresh = ModelRegistryReadinessRecord.model_validate_json(record.model_dump_json())
+    assert evaluate_registry_gate(fresh).reason == "calibration_validity_not_established"
+    rebind = partial(
+        rebind_calibration_validity,
+        report=report,
+        calibration_audit=audit,
+        now=NOW,
+        observed_invalidation_triggers=[],
+        observation_source=source,
+    )
+    rebound = rebind(fresh, readiness_policy=policy)
+    assert rebound._applicability_evidence.is_bound
+    decision = evaluate_registry_gate(rebound, owner_signoff=True)
+    assert decision.policy_binding == event.policy_binding
+    assert decision.reason == "finite_replay_observation_not_production_authority"
+    assert not decision.promotion_allowed
+
+    # With no shift this parameter change cannot alter readiness or expiry.
+    alternate = policy.model_copy(update={"shift_risk_weight": 0.70})
+    alternate_event = map_readiness(
+        model_id="model",
+        model_version="v1",
+        critical_slice_budget_used=0.30,
+        timestamp=NOW,
+        policy=alternate,
+    )
+    assert alternate_event.model_dump(exclude={"policy_binding"}) == event.model_dump(
+        exclude={"policy_binding"}
+    )
+    assert alternate_event.policy_binding != event.policy_binding
+    wrong_context = rebind(fresh, readiness_policy=alternate)
+    assert not wrong_context._applicability_evidence.is_bound
+    assert evaluate_registry_gate(wrong_context).reason == "readiness_policy_binding_mismatch"
+
+    # Direct builders cannot claim a different policy for the same projection.
+    wrong_producer = build_model_registry_record(
+        readiness_event=alternate_event,
+        calibration_audit=audit,
+        metric_budget=_budget(),
+        critical_slice_budget_used=0.30,
+        readiness_policy=policy,
+        _calibration_validity_evidence=record._calibration_validity_evidence,
+    )
+    assert evaluate_registry_gate(wrong_producer).reason == "readiness_policy_binding_mismatch"
+
+    for field, value, reason in (
+        ("semantic_version", "v99", "readiness_policy_profile_not_supported"),
+        ("profile", "unknown", "readiness_policy_profile_not_supported"),
+        ("parameters_sha256", "0" * 64, "readiness_policy_binding_mismatch"),
+    ):
+        public = json.loads(record.model_dump_json())
+        public["applicability_binding"]["policy_binding"][field] = value
+        changed = rebind(
+            ModelRegistryReadinessRecord.model_validate(public), readiness_policy=policy
+        )
+        assert not changed._applicability_evidence.is_bound
+        assert evaluate_registry_gate(changed, owner_signoff=True).reason == reason
+
+    public = json.loads(record.model_dump_json())
+    public["applicability_binding"].pop("policy_binding")
+    historical = rebind(
+        ModelRegistryReadinessRecord.model_validate(public), readiness_policy=policy
+    )
+    assert historical.readiness_state is state
+    assert historical.readiness_score == record.readiness_score
+    assert historical.required_action == record.required_action
+    assert historical.calibration_validity == record.calibration_validity
+    assert not historical._applicability_evidence.is_bound
+    historical_decision = evaluate_registry_gate(historical, owner_signoff=True)
+    assert historical_decision.reason == "readiness_policy_not_established"
+    assert historical_decision.policy_binding is None
+    assert not historical_decision.promotion_allowed
 
 
 @pytest.mark.parametrize(
@@ -390,10 +639,6 @@ def test_direct_builder_reconciles_complete_readiness_projection(
     field: str,
     value: object,
 ) -> None:
-    from polisyos.ddm.integration import DataQualitySignal, ReadinessStateEvent
-    from polisyos.ddm.integration.model_registry import build_model_registry_record
-    from polisyos.ddm.readiness.readiness_mapper import map_readiness
-
     path = tmp_path / "observations.json"
     source = _source(path)
     quality = DataQualitySignal(

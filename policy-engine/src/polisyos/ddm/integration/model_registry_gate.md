@@ -10,11 +10,12 @@ Required registry fields:
 | `readiness_state` | `R4`, `R3`, `R2`, `R1`, or `R0` |
 | `readiness_score` | 0-100 score derived from worst active risk |
 | `primary_metric_budget_used` | Current primary metric budget consumption |
-| `active_calibration_id` | Calibration artifact that certified FP behavior |
+| `active_calibration_id` | Linked calibration report identity |
 | `stationarity_regime_id` | Declared regime under which FP claims are valid |
 | `active_incident_id` | Linked incident or `null` |
 | `promotion_allowed` | Persisted baseline permission; for R4/R3, `false` is a binding veto |
 | `calibration_validity` | Optional durable projection of checker context; it is not authority by itself |
+| `applicability_binding.policy_binding` | Effective readiness policy ID, version, profile, and parameter digest |
 
 `calibration_validity` carries the calibration and detector identities, stationarity
 regime, canonical report digest, verifier id/version, effective time, expiration,
@@ -35,6 +36,19 @@ stale payload. Missing context, tampered identity/digest, unavailable
 observations, or a mismatch remain fail-closed; an unavailable observation
 still preserves the deterministic `calibration_expired` reason when the
 current time is past `valid_until`.
+
+The monitor and fresh registry use the same effective `ReadinessPolicy`.
+A configured policy can be supplied to the monitor and rebind. The registry
+compares the recorded version, profile and parameter digest with the effective
+policy before recomputing readiness. Historical records with no binding remain
+readable with `readiness_policy_not_established`. Unsupported or mismatched
+bindings cannot authorize promotion.
+
+The exact resolved report determines whether the FP check passed. A false bit
+from that report also controls the serialized registry decision when the audit
+asserts a pass. An unavailable holdout has no FP measurement. Finite CSV
+diagnostics carry unqualified provenance and cannot supply a production
+certificate.
 
 Promotion rules:
 

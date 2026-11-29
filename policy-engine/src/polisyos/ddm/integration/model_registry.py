@@ -18,6 +18,7 @@ from polisyos.ddm.calibration.observations import (
     FiniteCalibrationObservationSource,
     _ResolvedCalibrationObservations,
 )
+from polisyos.ddm.contracts.events import ReadinessPolicyBinding
 from polisyos.ddm.integration.events import (
     CalibrationAudit,
     CalibrationValidityProjection,
@@ -27,12 +28,18 @@ from polisyos.ddm.integration.events import (
     ReadinessStateEvent,
     ShiftRiskEvent,
 )
+from polisyos.ddm.readiness.readiness_mapper import (
+    _effective_readiness_policy,
+    _readiness_policy_binding,
+    _readiness_policy_block_reason,
+    map_readiness,
+)
 
 if TYPE_CHECKING:
     from datetime import datetime
 
     from polisyos.ddm.calibration.calibrate import CalibrationReport
-    from polisyos.ddm.readiness.readiness_mapper import MetricBudgetPolicy
+    from polisyos.ddm.readiness.readiness_mapper import MetricBudgetPolicy, ReadinessPolicy
 
 
 class RegistryIdentityBinding(BaseModel):
@@ -68,6 +75,9 @@ class RegistryApplicabilityBinding(BaseModel):
     observation_binding: CalibrationObservationBinding | None = None
     degradation_event_digest: str | None = None
     metric_budget_digest: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    policy_binding: ReadinessPolicyBinding | None = Field(
+        default=None, exclude_if=lambda binding: binding is None
+    )
 
 
 _APPLICATION_EVIDENCE_TOKEN = object()
@@ -123,6 +133,9 @@ class RegistryGateDecision(BaseModel):
     promotion_allowed: bool
     reason: str = Field(min_length=1)
     required_actions: list[str] = Field(default_factory=list)
+    policy_binding: ReadinessPolicyBinding | None = Field(
+        default=None, exclude_if=lambda binding: binding is None
+    )
 
 
 def build_model_registry_record(
@@ -136,19 +149,12 @@ def build_model_registry_record(
     critical_slice_budget_used: float | None = None,
     last_degradation_event: PerformanceDegradationEvent | None = None,
     active_incident_id: str | None = None,
+    readiness_policy: ReadinessPolicy | None = None,
     _calibration_validity_evidence: _CalibrationValidityEvidence | None = None,
 ) -> ModelRegistryReadinessRecord:
-    """Build the durable registry state described by the Phase 5 plan."""
+    """Build durable registry state using the producer's configured readiness policy."""
 
     identity_binding = _build_registry_identity_binding(
-        calibration_audit=calibration_audit,
-        metric_budget=metric_budget,
-        last_shift_event=last_shift_event,
-        last_degradation_event=last_degradation_event,
-    )
-    identity_binding_reasons = _registry_identity_binding_reasons(
-        model_id=readiness_event.model_id,
-        model_version=readiness_event.model_version,
         calibration_audit=calibration_audit,
         metric_budget=metric_budget,
         last_shift_event=last_shift_event,
@@ -166,6 +172,7 @@ def build_model_registry_record(
         data_quality_signals=data_quality_signals,
         critical_slice_budget_used=critical_slice_budget_used,
         readiness_event=readiness_event,
+        readiness_policy=_effective_readiness_policy(readiness_policy),
         effective_at=None
         if _calibration_validity_evidence is None
         else _calibration_validity_evidence.effective_at,
@@ -182,6 +189,9 @@ def build_model_registry_record(
             else _calibration_validity_evidence.report_digest
         ),
     )
+    certificate_passed = _calibration_certificate_passed(
+        calibration_audit.pass_, _calibration_validity_evidence
+    )
     record = ModelRegistryReadinessRecord(
         model_id=readiness_event.model_id,
         model_version=readiness_event.model_version,
@@ -192,7 +202,7 @@ def build_model_registry_record(
             "alpha": calibration_audit.alpha,
             "empirical_fp_upper_95": calibration_audit.empirical_fp_upper_95,
         },
-        empirical_fp_certificate=calibration_audit.pass_,
+        empirical_fp_certificate=certificate_passed,
         primary_metric_budget=_metric_budget_payload(metric_budget),
         readiness_state=readiness_event.readiness_state,
         readiness_score=readiness_event.readiness_score,
@@ -206,13 +216,12 @@ def build_model_registry_record(
         active_incident_id=active_incident_id,
         promotion_allowed=(
             readiness_event.promotion_allowed
-            and calibration_audit.pass_
+            and certificate_passed
             and _calibration_validity_is_authoritative(
                 _calibration_validity_evidence,
                 model_id=readiness_event.model_id,
                 model_version=readiness_event.model_version,
             )
-            and not identity_binding_reasons
             and applicability_evidence.is_bound
         ),
         calibration_validity=(
@@ -239,14 +248,16 @@ def rebind_calibration_validity(
     shift_events: list[ShiftRiskEvent] | None = None,
     degradation_event: PerformanceDegradationEvent | None = None,
     observation_source: FiniteCalibrationObservationSource | None = None,
+    readiness_policy: ReadinessPolicy | None = None,
 ) -> ModelRegistryReadinessRecord:
     """Recheck a persisted projection against its exact source context.
 
     A public registry payload never carries checker authority.  A caller must
     provide the exact calibration report, projected audit, effective time, and
     trigger observation context before this function can attach fresh private
-    checker evidence.  Legacy records without the projection remain
-    ``not_established`` even when source context is later available.
+    checker evidence. The independently configured mapper must match the
+    recorded policy before it recomputes readiness. Legacy records without its
+    identity remain historical even when other source context is available.
     """
 
     rebound = record.model_copy(deep=True)
@@ -272,14 +283,26 @@ def rebind_calibration_validity(
     )
     if evidence.is_bound:
         rebound.calibration_validity = evidence.projection
+    if not evidence.empirical_fp_pass:
+        rebound.empirical_fp_certificate = False
+        rebound.promotion_allowed = False
     rebound._calibration_validity_evidence = evidence
     # Rebind consumes independently resolved source bytes. Caller lists,
     # public budget projections, and re-signed digests are not a source owner.
-    if evidence.observations is not None:
+    if evidence.observations is not None and record.applicability_binding is not None:
+        expected = record.applicability_binding
+        effective_policy = _effective_readiness_policy(readiness_policy)
+        policy_reason = _readiness_policy_block_reason(
+            expected.policy_binding, _readiness_policy_binding(effective_policy)
+        )
+        if policy_reason is not None:
+            rebound._applicability_evidence = _build_applicability_evidence(
+                expected, (policy_reason,)
+            )
+            return rebound
         source_window = evidence.observations.window()
         effective_budget = source_window.metric_budget
         effective_shifts = list(source_window.shift_events)
-        from polisyos.ddm.readiness.readiness_mapper import map_readiness
 
         source_readiness = map_readiness(
             model_id=record.model_id,
@@ -288,6 +311,7 @@ def rebind_calibration_validity(
             shift_events=effective_shifts,
             data_quality_signals=list(source_window.data_quality_signals),
             critical_slice_budget_used=source_window.critical_slice_budget_used,
+            policy=effective_policy,
             timestamp=now,
         )
         applicability = _check_registry_applicability(
@@ -297,11 +321,12 @@ def rebind_calibration_validity(
             data_quality_signals=list(source_window.data_quality_signals),
             critical_slice_budget_used=source_window.critical_slice_budget_used,
             readiness_event=source_readiness,
+            readiness_policy=effective_policy,
             effective_at=now,
             last_shift_event=None if not effective_shifts else effective_shifts[-1],
             degradation_event=source_window.degradation_event,
             report_digest=evidence.report_digest,
-            expected=record.applicability_binding,
+            expected=expected,
             observations=evidence.observations,
         )
         if metric_budget is not None and metric_budget != effective_budget:
@@ -323,55 +348,52 @@ def evaluate_registry_gate(
 ) -> RegistryGateDecision:
     """Evaluate registry-promotion eligibility from DDM-15.7 state."""
 
-    if not record.empirical_fp_certificate:
-        return RegistryGateDecision(
-            model_id=record.model_id,
-            model_version=record.model_version,
-            promotion_allowed=False,
+    evidence = record._calibration_validity_evidence
+    if not _calibration_certificate_passed(record.empirical_fp_certificate, evidence):
+        return _registry_gate_decision(
+            record,
             reason="calibration_fp_certificate_failed",
             required_actions=["recalibrate_detector"],
         )
     identity_binding_reason = _durable_identity_binding_block_reason(record)
     if identity_binding_reason is not None:
-        return RegistryGateDecision(
-            model_id=record.model_id,
-            model_version=record.model_version,
-            promotion_allowed=False,
+        return _registry_gate_decision(
+            record,
             reason=identity_binding_reason,
             required_actions=["reconcile_registry_bindings"],
         )
     validity_reason = _calibration_validity_block_reason(record)
     if validity_reason is not None:
-        return RegistryGateDecision(
-            model_id=record.model_id,
-            model_version=record.model_version,
-            promotion_allowed=False,
+        return _registry_gate_decision(
+            record,
             reason=validity_reason,
             required_actions=["revalidate_calibration"],
         )
     applicability_reason = _applicability_block_reason(record)
     if applicability_reason is not None:
-        return RegistryGateDecision(
-            model_id=record.model_id,
-            model_version=record.model_version,
-            promotion_allowed=False,
+        return _registry_gate_decision(
+            record,
             reason=applicability_reason,
             required_actions=["reconcile_registry_applicability"],
         )
-    evidence = record._calibration_validity_evidence
     if (
         evidence is not None
         and evidence.observations is not None
         and evidence.observations.binding.authority_scope == "finite_replay_only"
     ):
-        return RegistryGateDecision(
-            model_id=record.model_id,
-            model_version=record.model_version,
-            promotion_allowed=False,
+        return _registry_gate_decision(
+            record,
             reason="finite_replay_observation_not_production_authority",
             required_actions=["resolve_production_observation_owner"],
         )
     return _evaluate_readiness_gate(record, owner_signoff=owner_signoff)
+
+
+def _calibration_certificate_passed(
+    projected_pass: bool, evidence: _CalibrationValidityEvidence | None
+) -> bool:
+    # The report-derived veto also applies when the audit fails binding.
+    return projected_pass and (evidence is None or evidence.empirical_fp_pass)
 
 
 def _evaluate_readiness_gate(
@@ -379,36 +401,49 @@ def _evaluate_readiness_gate(
 ) -> RegistryGateDecision:
     """Apply the existing precedence only after observation/applicability gates."""
 
+    actions = [] if record.required_action is None else [record.required_action]
     if record.readiness_state in {ReadinessState.R4, ReadinessState.R3}:
         if not record.promotion_allowed:
-            return RegistryGateDecision(
-                model_id=record.model_id,
-                model_version=record.model_version,
-                promotion_allowed=False,
+            return _registry_gate_decision(
+                record,
                 reason="persisted_readiness_veto",
-                required_actions=[] if record.required_action is None else [record.required_action],
+                required_actions=actions,
             )
-        return RegistryGateDecision(
-            model_id=record.model_id,
-            model_version=record.model_version,
+        return _registry_gate_decision(
+            record,
             promotion_allowed=True,
             reason=f"{record.readiness_state.value}_promotion_allowed",
-            required_actions=[] if record.required_action is None else [record.required_action],
+            required_actions=actions,
         )
     if record.readiness_state is ReadinessState.R2 and owner_signoff:
-        return RegistryGateDecision(
-            model_id=record.model_id,
-            model_version=record.model_version,
+        return _registry_gate_decision(
+            record,
             promotion_allowed=True,
             reason="R2_owner_signoff_allows_limited_expansion",
-            required_actions=[] if record.required_action is None else [record.required_action],
+            required_actions=actions,
         )
+    return _registry_gate_decision(
+        record,
+        reason=f"{record.readiness_state.value}_blocks_promotion",
+        required_actions=actions,
+    )
+
+
+def _registry_gate_decision(
+    record: ModelRegistryReadinessRecord,
+    *,
+    reason: str,
+    required_actions: list[str],
+    promotion_allowed: bool = False,
+) -> RegistryGateDecision:
+    binding = record.applicability_binding
     return RegistryGateDecision(
         model_id=record.model_id,
         model_version=record.model_version,
-        promotion_allowed=False,
-        reason=f"{record.readiness_state.value}_blocks_promotion",
-        required_actions=[] if record.required_action is None else [record.required_action],
+        promotion_allowed=promotion_allowed,
+        reason=reason,
+        required_actions=required_actions,
+        policy_binding=None if binding is None else binding.policy_binding,
     )
 
 
@@ -433,38 +468,36 @@ def _calibration_validity_is_authoritative(
     )
 
 
-def _registry_identity_binding_reasons(
+def _window_input_identity_mismatches(
     *,
     model_id: str,
     model_version: str,
-    calibration_audit: CalibrationAudit,
-    metric_budget: MetricBudgetPolicy,
-    last_shift_event: ShiftRiskEvent | None,
-    last_degradation_event: PerformanceDegradationEvent | None,
+    metric_budget: MetricBudgetPolicy | None,
+    shift_events: list[ShiftRiskEvent],
+    degradation_event: PerformanceDegradationEvent | None,
+    data_quality_signals: list[DataQualitySignal] | None,
 ) -> tuple[str, ...]:
-    """Return fail-closed reasons for foreign or legacy window inputs."""
+    """Locate every window input that belongs to a different model subject."""
 
-    reasons: list[str] = []
-    if calibration_audit.model_id is None or calibration_audit.model_version is None:
-        reasons.append("calibration_model_identity_not_established")
-    elif calibration_audit.model_id != model_id or calibration_audit.model_version != model_version:
-        reasons.append("calibration_model_identity_mismatch")
-
-    if metric_budget.model_id != model_id or metric_budget.model_version != model_version:
-        reasons.append("metric_budget_model_identity_mismatch")
-
-    if last_shift_event is not None and (
-        last_shift_event.model_id != model_id or last_shift_event.model_version != model_version
+    subject = (model_id, model_version)
+    mismatches: list[str] = []
+    if (
+        metric_budget is not None
+        and (metric_budget.model_id, metric_budget.model_version) != subject
     ):
-        reasons.append("shift_event_model_identity_mismatch")
-
-    if last_degradation_event is not None and (
-        last_degradation_event.model_id != model_id
-        or last_degradation_event.model_version != model_version
+        mismatches.append("metric_budget")
+    for index, event in enumerate(shift_events):
+        if (event.model_id, event.model_version) != subject:
+            mismatches.append(f"shift_events[{index}]")
+    if (
+        degradation_event is not None
+        and (degradation_event.model_id, degradation_event.model_version) != subject
     ):
-        reasons.append("degradation_event_model_identity_mismatch")
-
-    return tuple(dict.fromkeys(reasons))
+        mismatches.append("degradation_event")
+    for index, signal in enumerate(data_quality_signals or []):
+        if (signal.model_id, signal.model_version) != subject:
+            mismatches.append(f"data_quality_signals[{index}]")
+    return tuple(mismatches)
 
 
 def _build_registry_identity_binding(
@@ -633,6 +666,7 @@ def _check_registry_applicability(
     data_quality_signals: list[DataQualitySignal] | None,
     critical_slice_budget_used: float | None,
     readiness_event: ReadinessStateEvent,
+    readiness_policy: ReadinessPolicy,
     effective_at: datetime | None,
     degradation_event: PerformanceDegradationEvent | None,
     report_digest: str | None,
@@ -662,10 +696,32 @@ def _check_registry_applicability(
             None if degradation_event is None else _degradation_digest(degradation_event)
         ),
         metric_budget_digest=_digest_model(metric_budget),
+        policy_binding=readiness_event.policy_binding,
     )
     reasons: list[str] = []
     if report_digest is None:
         reasons.append("calibration_report_digest_not_established")
+    policy_reason = _readiness_policy_block_reason(
+        readiness_event.policy_binding, _readiness_policy_binding(readiness_policy)
+    )
+    if policy_reason is not None:
+        reasons.append(policy_reason)
+    subject = (readiness_event.model_id, readiness_event.model_version)
+    if calibration_audit.model_id is None or calibration_audit.model_version is None:
+        reasons.append("calibration_model_identity_not_established")
+    elif (calibration_audit.model_id, calibration_audit.model_version) != subject:
+        reasons.append("calibration_model_identity_mismatch")
+    reasons.extend(
+        f"window_input_model_identity_mismatch:{field}"
+        for field in _window_input_identity_mismatches(
+            model_id=readiness_event.model_id,
+            model_version=readiness_event.model_version,
+            metric_budget=metric_budget,
+            shift_events=shift_events,
+            degradation_event=degradation_event,
+            data_quality_signals=data_quality_signals,
+        )
+    )
     expected_last = None if not shift_events else shift_events[-1]
     if last_shift_event != expected_last:
         reasons.append("last_shift_event_not_in_consumed_basis")
@@ -673,11 +729,11 @@ def _check_registry_applicability(
         reasons.append("window_source_basis_not_established")
     else:
         source = observations.window()
+        if (source.model_id, source.model_version) != subject:
+            reasons.append("window_source_model_identity_mismatch")
         if effective_at is None:
             reasons.append("readiness_effective_context_not_established")
         else:
-            from polisyos.ddm.readiness.readiness_mapper import map_readiness
-
             recomputed_readiness = map_readiness(
                 model_id=source.model_id,
                 model_version=source.model_version,
@@ -685,6 +741,7 @@ def _check_registry_applicability(
                 shift_events=list(source.shift_events),
                 data_quality_signals=list(source.data_quality_signals),
                 critical_slice_budget_used=source.critical_slice_budget_used,
+                policy=readiness_policy,
                 timestamp=effective_at,
             )
             # Compare the complete typed producer projection. Only an explicit
@@ -695,7 +752,9 @@ def _check_registry_applicability(
             actual_readiness = readiness_event.model_dump(
                 mode="json", exclude={"promotion_allowed"}
             )
-            if actual_readiness != expected_readiness:
+            if actual_readiness != expected_readiness or (
+                readiness_event.promotion_allowed and not recomputed_readiness.promotion_allowed
+            ):
                 reasons.append("window_source_readiness_projection_mismatch")
         if list(source.shift_events) != shift_events:
             reasons.append("window_source_shift_basis_mismatch")
@@ -751,11 +810,17 @@ def _check_registry_applicability(
             reasons.append("degradation_budget_consumption_mismatch")
     if expected is not None and expected != binding:
         reasons.append("registry_applicability_projection_mismatch")
+    return _build_applicability_evidence(binding, tuple(dict.fromkeys(reasons)))
+
+
+def _build_applicability_evidence(
+    binding: RegistryApplicabilityBinding, reasons: tuple[str, ...]
+) -> _RegistryApplicabilityEvidence:
     return _RegistryApplicabilityEvidence(
         issuer_token=_APPLICATION_EVIDENCE_TOKEN,
         binding=binding,
         binding_digest=_digest_model(binding),
-        reasons=tuple(dict.fromkeys(reasons)),
+        reasons=reasons,
     )
 
 

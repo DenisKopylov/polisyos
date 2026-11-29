@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from polisyos.ddm.calibration.calibrate import UnavailableStationaryHoldout
 from polisyos.ddm.calibration.observations import FiniteCalibrationObservationSource
 from polisyos.ddm.integration.events import CalibrationAudit, CalibrationValidityProjection
 
@@ -54,6 +55,7 @@ class _CalibrationValidityEvidence:
     report_digest: str
     effective_at: datetime
     status: CalibrationInvalidationStatus
+    empirical_fp_pass: bool
     projection: CalibrationValidityProjection
     projection_digest: str
     audit_binding_reasons: tuple[str, ...]
@@ -73,6 +75,17 @@ def build_calibration_audit(
 ) -> CalibrationAudit:
     """Project a calibration report into the runtime audit output."""
 
+    holdout = report.empirical_stationary_holdout
+    if isinstance(holdout, UnavailableStationaryHoldout):
+        raise ValueError("stationary holdout unavailable; audit measurement omitted")
+
+    projected_pass = holdout.pass_
+    if (
+        report.input_provenance is not None
+        and report.input_provenance.profile in {"finite_csv", "finite_csv_unresolved"}
+    ):
+        projected_pass = False
+
     return CalibrationAudit(
         model_id=report.model_id,
         model_version=report.model_version,
@@ -82,9 +95,9 @@ def build_calibration_audit(
         horizon=report.fp_target.horizon,
         alpha=report.fp_target.alpha,
         ert=report.fp_target.ert,
-        empirical_fp_rate=report.empirical_stationary_holdout.empirical_fp_rate,
-        empirical_fp_upper_95=report.empirical_stationary_holdout.confidence_interval_95[1],
-        pass_=report.empirical_stationary_holdout.pass_,
+        empirical_fp_rate=holdout.empirical_fp_rate,
+        empirical_fp_upper_95=holdout.confidence_interval_95[1],
+        pass_=projected_pass,
     )
 
 
@@ -225,17 +238,28 @@ def _check_bound_calibration_validity(
         now=now,
         observed_invalidation_triggers=effective_triggers,
     )
-    expected_audit = build_calibration_audit(
-        calibration_id=calibration_id,
-        report=report,
+    holdout_unavailable = isinstance(
+        report.empirical_stationary_holdout, UnavailableStationaryHoldout
     )
-    expected_payload = expected_audit.model_dump(mode="json", by_alias=True)
-    actual_payload = audit.model_dump(mode="json", by_alias=True)
-    binding_reasons = observation_reasons + [
-        f"calibration_audit_{field}_mismatch"
-        for field in sorted(set(expected_payload) | set(actual_payload))
-        if expected_payload.get(field) != actual_payload.get(field)
-    ]
+    expected_audit = None
+    if not holdout_unavailable:
+        expected_audit = build_calibration_audit(
+            calibration_id=calibration_id,
+            report=report,
+        )
+    binding_reasons = observation_reasons
+    if holdout_unavailable:
+        binding_reasons.append("calibration_holdout_unavailable")
+    elif expected_audit is None:
+        binding_reasons.append("calibration_audit_expectation_unavailable")
+    else:
+        expected_payload = expected_audit.model_dump(mode="json", by_alias=True)
+        actual_payload = audit.model_dump(mode="json", by_alias=True)
+        binding_reasons.extend(
+            f"calibration_audit_{field}_mismatch"
+            for field in sorted(set(expected_payload) | set(actual_payload))
+            if expected_payload.get(field) != actual_payload.get(field)
+        )
     if expected_projection is not None:
         expected_projection_payload = expected_projection.model_dump(mode="json")
         projection_payload = projection.model_dump(mode="json")
@@ -252,6 +276,7 @@ def _check_bound_calibration_validity(
         report_digest=projection.report_digest,
         effective_at=now,
         status=status,
+        empirical_fp_pass=(expected_audit is not None and expected_audit.pass_),
         projection=projection,
         projection_digest=hashlib.sha256(projection.model_dump_json().encode()).hexdigest(),
         audit_binding_reasons=tuple(binding_reasons),

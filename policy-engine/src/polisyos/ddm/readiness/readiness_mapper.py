@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.ddm.contracts.events import (
     DataQualitySignal,
     MetricDirection,
     PerformanceDegradationEvent,
+    ReadinessPolicyBinding,
     ReadinessState,
     ReadinessStateEvent,
     ShiftRiskEvent,
@@ -28,17 +31,59 @@ __all__ = [
 class ReadinessPolicy(BaseModel):
     """Configurable thresholds for the readiness mapper."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", revalidate_instances="always")
 
     ready_threshold: float = Field(default=0.25, gt=0.0, lt=1.0)
     investigate_threshold: float = Field(default=0.50, gt=0.0, lt=1.0)
-    exhausted_threshold: float = Field(default=1.0, gt=0.0)
+    exhausted_threshold: float = Field(default=1.0, gt=0.0, le=1.0)
     shift_risk_weight: float = Field(default=0.35, ge=0.0, le=1.0)
     high_risk_shift_threshold: float = Field(default=0.80, ge=0.0, le=1.0)
     state_ttl_days: int = Field(default=7, ge=1)
 
+    @model_validator(mode="after")
+    def _thresholds_in_readiness_order(self) -> Self:
+        if not self.ready_threshold < self.investigate_threshold < self.exhausted_threshold:
+            raise ValueError("readiness thresholds must increase from ready to exhausted")
+        return self
+
 
 DEFAULT_READINESS_POLICY = ReadinessPolicy()
+_DEFAULT_READINESS_POLICY_PARAMETERS = DEFAULT_READINESS_POLICY.model_dump_json()
+_READINESS_POLICY_VERSION = "v1"
+_READINESS_POLICY_IDS = {
+    "default": "ddm_15_7_default_readiness_policy_v1",
+    "configured": "ddm_15_7_configured_readiness_policy_v1",
+}
+
+
+def _effective_readiness_policy(policy: ReadinessPolicy | None) -> ReadinessPolicy:
+    return ReadinessPolicy.model_validate(DEFAULT_READINESS_POLICY if policy is None else policy)
+
+
+def _readiness_policy_binding(policy: ReadinessPolicy) -> ReadinessPolicyBinding:
+    parameters = policy.model_dump_json()
+    profile = "default" if parameters == _DEFAULT_READINESS_POLICY_PARAMETERS else "configured"
+    return ReadinessPolicyBinding(
+        policy_id=_READINESS_POLICY_IDS[profile],
+        semantic_version=_READINESS_POLICY_VERSION,
+        profile=profile,
+        parameters_sha256=hashlib.sha256(parameters.encode()).hexdigest(),
+    )
+
+
+def _readiness_policy_block_reason(
+    binding: ReadinessPolicyBinding | None, effective: ReadinessPolicyBinding
+) -> str | None:
+    if binding is None:
+        return "readiness_policy_not_established"
+    if (
+        binding.semantic_version != _READINESS_POLICY_VERSION
+        or _READINESS_POLICY_IDS.get(binding.profile) != binding.policy_id
+    ):
+        return "readiness_policy_profile_not_supported"
+    if binding != effective:
+        return "readiness_policy_binding_mismatch"
+    return None
 
 
 def metric_budget_used(
@@ -88,7 +133,7 @@ def map_readiness(
 ) -> ReadinessStateEvent:
     """Convert drift, degradation, and data-quality evidence into registry state."""
 
-    effective_policy = policy or DEFAULT_READINESS_POLICY
+    effective_policy = _effective_readiness_policy(policy)
     effective_timestamp = timestamp or datetime.now(UTC)
     shifts = [event for event in shift_events or [] if not event.diagnostic_only]
     quality_signals = list(data_quality_signals or [])
@@ -99,7 +144,7 @@ def map_readiness(
     weighted_shift_score = _clip(effective_policy.shift_risk_weight * shift_score)
     data_quality_risk = max((signal.risk_score for signal in quality_signals), default=0.0)
     hard_data_quality_failure = any(signal.hard_failure for signal in quality_signals)
-    high_risk_shift = shift_score >= effective_policy.high_risk_shift_threshold
+    high_risk_shift = bool(shifts) and shift_score >= effective_policy.high_risk_shift_threshold
 
     readiness_risk = max(
         performance_budget,
@@ -135,6 +180,7 @@ def map_readiness(
         required_actions=actions,
         expires_at=effective_timestamp + timedelta(days=effective_policy.state_ttl_days),
         promotion_allowed=state in {ReadinessState.R4, ReadinessState.R3},
+        policy_binding=_readiness_policy_binding(effective_policy),
     )
 
 

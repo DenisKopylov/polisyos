@@ -25,13 +25,19 @@ from polisyos.ddm.integration.incident import (
 )
 from polisyos.ddm.integration.model_registry import (
     ModelRegistryReadinessRecord,
+    _window_input_identity_mismatches,
     build_model_registry_record,
 )
-from polisyos.ddm.readiness.readiness_mapper import MetricBudgetPolicy, map_readiness
+from polisyos.ddm.readiness.readiness_mapper import (
+    MetricBudgetPolicy,
+    _effective_readiness_policy,
+    map_readiness,
+)
 
 if TYPE_CHECKING:
     from polisyos.ddm.calibration.calibrate import CalibrationReport
     from polisyos.ddm.calibration.observations import FiniteCalibrationObservationSource
+    from polisyos.ddm.readiness.readiness_mapper import ReadinessPolicy
 
 _PYDANTIC_RUNTIME_TYPES = (
     CalibrationAudit,
@@ -62,9 +68,13 @@ class DriftAndDegradationMonitor:
     """Compose shift, degradation, quality, readiness, and incident outputs."""
 
     def __init__(
-        self, *, observation_source: FiniteCalibrationObservationSource | None = None
+        self,
+        *,
+        observation_source: FiniteCalibrationObservationSource | None = None,
+        readiness_policy: ReadinessPolicy | None = None,
     ) -> None:
         self._observation_source = observation_source
+        self._readiness_policy = _effective_readiness_policy(readiness_policy)
 
     def evaluate_window(
         self,
@@ -92,7 +102,7 @@ class DriftAndDegradationMonitor:
 
         effective_timestamp = timestamp or datetime.now(UTC)
         shift_risks = [adapt_shift_event(event) for event in shift_events or []]
-        _validate_window_input_identities(
+        mismatches = _window_input_identity_mismatches(
             model_id=model_id,
             model_version=model_version,
             metric_budget=metric_budget,
@@ -100,6 +110,8 @@ class DriftAndDegradationMonitor:
             degradation_event=degradation_event,
             data_quality_signals=data_quality_signals,
         )
+        if mismatches:
+            raise ValueError("monitor input model identity mismatch: " + ", ".join(mismatches))
         readiness = map_readiness(
             model_id=model_id,
             model_version=model_version,
@@ -107,6 +119,7 @@ class DriftAndDegradationMonitor:
             shift_events=shift_risks,
             data_quality_signals=data_quality_signals,
             critical_slice_budget_used=critical_slice_budget_used,
+            policy=self._readiness_policy,
             timestamp=effective_timestamp,
         )
         enriched_degradation = _attach_readiness(degradation_event, readiness)
@@ -145,6 +158,7 @@ class DriftAndDegradationMonitor:
                 critical_slice_budget_used=critical_slice_budget_used,
                 last_degradation_event=enriched_degradation,
                 active_incident_id=active_incident_id,
+                readiness_policy=self._readiness_policy,
                 _calibration_validity_evidence=validity_evidence,
             )
         return DDMWindowResult(
@@ -155,36 +169,6 @@ class DriftAndDegradationMonitor:
             incident_payload=incident,
             registry_record=registry_record,
         )
-
-
-def _validate_window_input_identities(
-    *,
-    model_id: str,
-    model_version: str,
-    metric_budget: MetricBudgetPolicy | None,
-    shift_events: list[ShiftRiskEvent],
-    degradation_event: PerformanceDegradationEvent | None,
-    data_quality_signals: list[DataQualitySignal] | None,
-) -> None:
-    """Reject window evidence belonging to a different model subject."""
-
-    mismatches: list[str] = []
-    if metric_budget is not None and (
-        metric_budget.model_id != model_id or metric_budget.model_version != model_version
-    ):
-        mismatches.append("metric_budget")
-    for index, event in enumerate(shift_events):
-        if event.model_id != model_id or event.model_version != model_version:
-            mismatches.append(f"shift_events[{index}]")
-    if degradation_event is not None and (
-        degradation_event.model_id != model_id or degradation_event.model_version != model_version
-    ):
-        mismatches.append("degradation_event")
-    for index, signal in enumerate(data_quality_signals or []):
-        if signal.model_id != model_id or signal.model_version != model_version:
-            mismatches.append(f"data_quality_signals[{index}]")
-    if mismatches:
-        raise ValueError("monitor input model identity mismatch: " + ", ".join(mismatches))
 
 
 def _attach_readiness(

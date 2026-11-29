@@ -43,3 +43,22 @@ validity never grants production promotion. The default monitor has no admitted
 production observation source and therefore fails closed. Production integration
 still needs the actual source owner, its selected stream/window, delivery and
 coverage basis, and currentness evidence; this module does not invent them.
+
+## Calibration input and holdout
+
+Run `python -m polisyos.ddm.calibration.calibrate` with the selected
+`--statistic-csv` and declared calibration and holdout periods. The normal
+CSV columns are `statistic`, `stream_id`, `observation_id`, and `observed_at`.
+Timestamps include a time zone. The report binds the input bytes and rows
+selected into each start-inclusive, end-exclusive period. A missing or
+unresolved holdout keeps the research threshold and reports the false-positive
+measurement as unavailable.
+
+The default method is `raw_empirical_quantile`. Selecting
+`--calibration-method moving_block_bootstrap_quantile` binds the actual
+resampling plan to the CSV coordinates, block length and seed. Finite inputs
+carry unqualified provenance. Their numeric diagnostics cannot establish the
+stationarity, independence or current production coverage required for an
+empirical production certificate.
+Saved reports without input provenance stay readable. Their method names
+remain historical labels. Update consumers before writing the new profile.

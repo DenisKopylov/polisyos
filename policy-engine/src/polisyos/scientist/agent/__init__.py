@@ -39,6 +39,10 @@ from polisyos.scientist.agent.protocols import (
 
 if TYPE_CHECKING:
     # Optional exports (loaded lazily at runtime to avoid circular imports).
+    from polisyos.scientist.agent._drafter_orchestrator import (
+        ManagedN4InvocationError,
+        ManagedN4ResponseInvalidError,
+    )
     from polisyos.scientist.agent.base import BaseAgent, MockAgent
     from polisyos.scientist.agent.code_verifier import CodeVerificationSandbox, SandboxConfig
     from polisyos.scientist.agent.constitution import (
@@ -168,6 +172,8 @@ __all__ = [
     "LLMDrafterAgent",
     "LLMFormalizerAgent",
     "LLMPIAgent",
+    "ManagedN4InvocationError",
+    "ManagedN4ResponseInvalidError",
     "MockAgent",
     "MockCriticAgent",
     "MockDataNeedExtractorAgent",
@@ -262,6 +268,14 @@ def __getattr__(name: str) -> object:
             "create_mock_problem_frame",
         ),
         # drafter
+        "ManagedN4InvocationError": (
+            "polisyos.scientist.agent._drafter_orchestrator",
+            "ManagedN4InvocationError",
+        ),
+        "ManagedN4ResponseInvalidError": (
+            "polisyos.scientist.agent._drafter_orchestrator",
+            "ManagedN4ResponseInvalidError",
+        ),
         "LLMDrafterAgent": ("polisyos.scientist.agent.drafter", "LLMDrafterAgent"),
         "MockDrafterAgent": ("polisyos.scientist.agent.drafter", "MockDrafterAgent"),
         "MockLLM": ("polisyos.scientist.agent.drafter", "MockLLM"),

@@ -2652,7 +2652,7 @@ async def _generate_design_candidate_bundle_under_a(
 
     draft_call_start = len(recording_client.calls)
     from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError
-    from polisyos.scientist.agent._drafter_orchestrator import (
+    from polisyos.scientist.agent import (
         ManagedN4InvocationError,
         ManagedN4ResponseInvalidError,
     )

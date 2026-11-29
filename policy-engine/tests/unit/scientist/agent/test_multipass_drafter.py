@@ -152,7 +152,7 @@ def test_actual_managed_drafter_has_no_outer_timeout_retry_or_fallback(
     import polisyos.scientist.agent._drafter_orchestrator as orchestrator_module
     from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError
     from polisyos.runtime.quality.design_generation import RecordingLLMClient
-    from polisyos.scientist.agent._drafter_orchestrator import (
+    from polisyos.scientist.agent import (
         ManagedN4InvocationError,
         ManagedN4ResponseInvalidError,
     )

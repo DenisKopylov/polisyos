@@ -5269,9 +5269,8 @@ def _write_acquired_candidate_fabric_snapshot(
 ) -> Path:
     """Publish one exact acquired world from a private Fabric database."""
     from polisyos.core.canon import to_canonical_bytes
-    from polisyos.fabric import file_lock
+    from polisyos.fabric import file_lock, get_world_branch, resolve_world_snapshot
     from polisyos.fabric.world import WorldSnapshotWriteRequest, write_world_snapshot
-    from polisyos.fabric.world.store import get_world_branch, resolve_world_snapshot
 
     if not snapshot_id or snapshot_id in {".", ".."} or Path(snapshot_id).name != snapshot_id:
         raise DataStateSubstrateError("acquisition_world_snapshot_id_invalid")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -78,7 +79,7 @@ def test_explain_and_persist_persists_aliases_for_fresh_berl_phase5_and_runtime_
         evaluate_warrant_berl_reliability,
     )
 
-    request = _request()
+    request = _request(methods=("tree_shap", "kernel_shap"))
     store_root = tmp_path / "service-cas"
     ref = explain_and_persist(_model, request, FileSystemCAS(store_root))
 
@@ -95,11 +96,18 @@ def test_explain_and_persist_persists_aliases_for_fresh_berl_phase5_and_runtime_
         "kernel_shap",
         "kernel_shap",
     ]
+    assert loaded.methods[0].fallback is True
+    assert "empirical" in str(loaded.methods[0].fallback_reason)
+    assert loaded.methods[0].assumptions["tree_exactness_claimed"] is False
+    assert loaded.methods[1].fallback is False
+    assert loaded.methods[1].fallback_reason is None
+    assert loaded.methods[1].params["reused_method_index"] == 0
     # The two requests share one effective adapter run, so the existing producer has
     # no disagreement report; its diagnostic-only profile must survive persistence.
     assert loaded.disagreement is None
     assert loaded.display_policy == "diagnostic_only"
     assert loaded.faithfulness_claim == "unbounded"
+    assert loaded.analyst_warning == "alias_only_no_independent_disagreement"
 
     # Phase 5 independently opens CAS and preserves the same fail-closed result.
     phase5 = _phase5_result(store_root, ref, "phase5-berl-service-bridge")
@@ -110,7 +118,9 @@ def test_explain_and_persist_persists_aliases_for_fresh_berl_phase5_and_runtime_
     )
     assert phase5.validation_report.verdict == "blocked"
     assert phase5_explanation.status == "blocked"
-    assert any("missing_disagreement_report" in item for item in phase5_explanation.blockers)
+    assert any(
+        "alias_only_no_independent_disagreement" in item for item in phase5_explanation.blockers
+    )
 
     # The inline candidate is deliberately contradictory; Runtime must resolve the stored ref.
     inline_candidate = loaded.model_dump(mode="json")
@@ -148,7 +158,8 @@ def test_explain_and_persist_persists_aliases_for_fresh_berl_phase5_and_runtime_
     assert candidate_diagnostics["source"] == "selected_cas_bundle"
     assert candidate_diagnostics["threshold_decision"]["display_policy"] == loaded.display_policy
     assert (
-        "missing_disagreement_report" in candidate_diagnostics["threshold_decision"]["violations"]
+        "alias_only_no_independent_disagreement"
+        in candidate_diagnostics["threshold_decision"]["violations"]
     )
     assert (
         "conditional_feature_law_unverified"
@@ -167,6 +178,206 @@ def test_explain_and_persist_persists_aliases_for_fresh_berl_phase5_and_runtime_
     assert not any(
         "conditional_feature_law_unverified" in issue.message for issue in runtime_result.issues
     )
+
+
+@pytest.mark.parametrize(
+    ("methods", "include_disagreement", "residual_cap", "compared", "expected_refusals"),
+    [
+        (
+            ("tree_shap", "kernel_shap"),
+            True,
+            0.6,
+            None,
+            {
+                "alias_only_no_independent_disagreement",
+                "p95_infidelity_upper_bound_exceeds_tolerance",
+            },
+        ),
+        (
+            ("kernel_shap", "gradient"),
+            True,
+            0.05,
+            ["kernel_shap", "finite_difference_gradient"],
+            set(),
+        ),
+        (
+            ("kernel_shap", "gradient"),
+            False,
+            0.05,
+            None,
+            {"missing_disagreement_report"},
+        ),
+        (
+            ("kernel_shap", "gradient"),
+            True,
+            0.6,
+            ["kernel_shap", "finite_difference_gradient"],
+            {"p95_infidelity_upper_bound_exceeds_tolerance"},
+        ),
+    ],
+)
+def test_selected_display_uses_actual_independent_comparison_and_heldout_bounds(
+    tmp_path: Path,
+    methods: tuple[str, ...],
+    include_disagreement: bool,
+    residual_cap: float,
+    compared: list[str] | None,
+    expected_refusals: set[str],
+) -> None:
+    from polisyos.berl import (
+        explain_and_persist,
+        load_explanation_bundle,
+        validate_persisted_explanation_bundle_payload,
+    )
+    from polisyos.berl.contracts import can_show_bare_bar_chart
+
+    request = replace(
+        _request(methods=methods),
+        include_disagreement=include_disagreement,
+        residual_cap=residual_cap,
+    )
+    root = tmp_path / "selected"
+    ref = explain_and_persist(_model, request, FileSystemCAS(root))
+    loaded = load_explanation_bundle(FileSystemCAS(root), ref)
+    parsed, result = validate_persisted_explanation_bundle_payload(loaded.model_dump(mode="json"))
+
+    assert parsed == loaded
+    assert set(result.violations) == expected_refusals
+    assert can_show_bare_bar_chart(loaded) is (not expected_refusals)
+    assert (loaded.disagreement.methods_compared if loaded.disagreement else None) == compared
+    if compared:
+        assert loaded.disagreement is not None
+        assert loaded.disagreement.top_k_jaccard_median == pytest.approx(1.0)
+    for method in loaded.methods:
+        assert method.infidelity is not None
+        assert method.infidelity.confidence == pytest.approx(0.975)
+        assert method.infidelity.upper_bound == pytest.approx(
+            0.04488273508858168 if residual_cap < 0.1 else 0.53859282106298
+        )
+    phase5 = _phase5_result(root, ref, "phase5-berl-display-truth-table")
+    component = next(
+        item for item in phase5.validation_report.phase5_components if item.name == "explanation"
+    )
+    assert component.status == ("blocked" if expected_refusals else "pass")
+    for reason in expected_refusals:
+        assert any(reason in item for item in component.blockers)
+
+
+def test_alias_display_requires_bound_reuse_evidence_and_refuses_fabricated_comparison() -> None:
+    from polisyos.berl import ExplanationOrchestrator, validate_persisted_explanation_bundle_payload
+
+    bundle = ExplanationOrchestrator().explain(_model, _request())
+    payload = bundle.model_dump(mode="json")
+    method = payload["methods"][1]
+    assert method["params"]["reused_method_index"] == 0
+    for absent_or_invalid in (None, False, 1):
+        method["params"].pop("reused_method_index", None)
+        if absent_or_invalid is not None:
+            method["params"]["reused_method_index"] = absent_or_invalid
+        parsed, validation = validate_persisted_explanation_bundle_payload(payload)
+        assert parsed is not None
+        assert "missing_disagreement_report" in validation.violations
+        assert "alias_only_no_independent_disagreement" not in validation.violations
+
+    method["params"]["reused_method_index"] = 0
+    original = method["attributions"][0]["value"]
+    method["attributions"][0]["value"] = original + 1.0
+    _, validation = validate_persisted_explanation_bundle_payload(payload)
+    assert "missing_disagreement_report" in validation.violations
+
+    method["attributions"][0]["value"] = original
+    payload.update(
+        faithfulness_claim="bounded",
+        display_policy="analyst_display",
+        disagreement={
+            "methods_compared": ["kernel_shap_marginal", "kernel_shap"],
+            "top_k_jaccard_median": 1.0,
+        },
+    )
+    _, validation = validate_persisted_explanation_bundle_payload(payload)
+    assert not validation.passed
+    assert validation.violations == ("alias_only_no_independent_disagreement",)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected_error"),
+    [
+        ("wire_type", "explanation_bundle_persisted_payload_invalid"),
+        ("wire_version", "explanation_bundle_manifest_contract_mismatch"),
+        ("blob_digest", "explanation_bundle_persisted_payload_invalid"),
+    ],
+)
+def test_selected_wire_refusal_reaches_fresh_phase5_and_runtime(
+    tmp_path: Path, mutation: str, expected_error: str
+) -> None:
+    from polisyos.berl import explain_and_persist, load_explanation_bundle
+    from polisyos.berl.contracts.schema import explanation_bundle_schema_id
+    from polisyos.core.artifacts.manifest import SchemaInfo
+    from polisyos.core.artifacts.store import PutOptions
+    from polisyos.core.canon import CanonSpec
+    from polisyos.ir import ExplanationBundleRef
+    from polisyos.runtime.quality.explanation_reliability import (
+        build_berl_warrant_reliability_record,
+        evaluate_warrant_berl_reliability,
+    )
+
+    root = tmp_path / "selected"
+    store = FileSystemCAS(root)
+    positive_ref = explain_and_persist(_model, _request(methods=("kernel_shap",)), store)
+    original = load_explanation_bundle(FileSystemCAS(root), positive_ref)
+    invalid = original.model_dump(mode="json", round_trip=True)
+    invalid["bundle_id"] = "independent-invalid-variant"
+    if mutation == "wire_type":
+        invalid["prediction"]["raw_score"] = str(original.prediction.raw_score)
+    if mutation == "wire_version":
+        invalid["schema_version"] = "9.9.9"
+    stored = store.put_json(
+        invalid,
+        PutOptions(
+            kind="scientist.explanation_bundle",
+            media_type="application/json",
+            schema=SchemaInfo(name=explanation_bundle_schema_id(), version=original.schema_version),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    assert stored.manifest_profile_sha256 is not None
+    bad_ref = ExplanationBundleRef(
+        artifact_id=stored.artifact_id, manifest_profile_sha256=stored.manifest_profile_sha256
+    )
+    if mutation == "blob_digest":
+        store._member_path(stored.artifact_id, "blob", None).write_bytes(b"{}")
+
+    with pytest.raises(ValueError, match=expected_error):
+        load_explanation_bundle(FileSystemCAS(root), bad_ref)
+    blocked = _phase5_result(root, bad_ref, "phase5-berl-wire-refused")
+    assert not blocked.publishable
+    assert any(expected_error in item for item in blocked.validation_report.gate_failures)
+
+    record = build_berl_warrant_reliability_record(
+        reliability_id="berl-wire-refusal",
+        claim_id="claim-1",
+        explanation_bundle_ref=bad_ref.model_dump_json(),
+        validation_thresholds={"max_p95_infidelity_upper_bound": 0.05},
+        explanation_bundle=original.model_dump(mode="json"),
+    )
+    assert record["candidate_diagnostics_status"] == "pass"
+    failed = evaluate_warrant_berl_reliability(
+        {"warrant_reliability_records": [record]},
+        {
+            "claim_id": "claim-1",
+            "warrant_id": "warrant-1",
+            "berl_reliability_refs": [record["reliability_id"]],
+        },
+        claim_id="claim-1",
+        artifact_store=FileSystemCAS(root),
+    )
+    assert failed.records[0]["threshold_decision"]["status"] == "fail"
+    assert any(
+        issue.code == "policy_design_warrant_berl_bundle_unresolved" for issue in failed.issues
+    )
+    assert load_explanation_bundle(FileSystemCAS(root), positive_ref) == original
+    assert _phase5_result(root, positive_ref, "phase5-berl-wire-restored").publishable
 
 
 def test_explanation_orchestrator_explain_keeps_its_in_memory_bundle_contract() -> None:

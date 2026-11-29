@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError as JsonSchemaValidationError
 from pydantic import ValidationError as PydanticValidationError
 
+from polisyos.berl import validate_explanation_bundle
 from polisyos.berl.adapters.protocol import (
     AssumptionReport,
     ExplanationContext,
@@ -26,7 +27,10 @@ from polisyos.berl.adapters.protocol import (
 from polisyos.berl.adapters.shap_kernel import KernelSHAPAdapter
 from polisyos.berl.adapters.shap_tree import TreeSHAPAdapter
 from polisyos.berl.contracts.explanation_bundle import ExplanationBundle
-from polisyos.berl.contracts.schema import generated_explanation_bundle_schema
+from polisyos.berl.contracts.schema import (
+    generated_explanation_bundle_schema,
+    write_explanation_bundle_schema,
+)
 from polisyos.berl.service import (
     _BUILTIN_EFFECTIVE_METHODS,
     ExplanationOrchestrator,
@@ -277,7 +281,11 @@ class _SelfLabelingKernelAdapter(KernelSHAPAdapter):
             raw,
             method_id="adapter-claimed-method",
             effective_method_id="adapter-claimed-effective",
-            params={**raw.params, "effective_method_id": "adapter-claimed-effective"},
+            params={
+                **raw.params,
+                "effective_method_id": "adapter-claimed-effective",
+                "reused_method_index": 0,
+            },
         )
 
 
@@ -520,10 +528,16 @@ def test_construction_input_profile_keeps_supported_defaults_explicitly_distinct
         _persisted_validator().validate(payload)
 
 
-def test_generated_schema_matches_persisted_schema_content() -> None:
-    persisted = json.loads(PERSISTED_SCHEMA_PATH.read_text(encoding="utf-8"))
+def test_generated_schema_matches_persisted_schema_content(tmp_path: Path) -> None:
+    persisted_bytes = PERSISTED_SCHEMA_PATH.read_bytes()
+    persisted = json.loads(persisted_bytes)
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    write_explanation_bundle_schema(first)
+    write_explanation_bundle_schema(second)
 
     assert generated_explanation_bundle_schema() == persisted
+    assert first.read_bytes() == second.read_bytes() == persisted_bytes
 
 
 def test_nested_empty_objects_are_rejected_by_both_profiles() -> None:
@@ -905,6 +919,7 @@ def test_service_uses_selected_adapter_identity_not_raw_self_label() -> None:
     assert method.effective_method_id == "kernel_shap"
     assert method.params["effective_method_id"] == "kernel_shap"
     assert "adapter-claimed-effective" not in method.model_dump_json()
+    assert "reused_method_index" not in method.params
 
 
 def test_alias_cache_keeps_distinct_adapter_configuration_separate() -> None:
@@ -935,6 +950,8 @@ def test_alias_cache_keeps_distinct_adapter_configuration_separate() -> None:
     assert all(method.effective_method_id == "kernel_shap" for method in bundle.methods)
     assert bundle.disagreement is None
     assert len(model.calls) > len(baseline_model.calls)
+    assert all("reused_method_index" not in method.params for method in bundle.methods)
+    assert "missing_disagreement_report" in validate_explanation_bundle(bundle).violations
 
 
 def test_distinct_opaque_adapter_configs_do_not_share_cached_results() -> None:
@@ -1135,6 +1152,31 @@ def test_marginal_alias_dedup_preserves_claim_confidence_and_validation_posture(
     assert one_claim_bundle.display_policy == "analyst_display"
     assert two_claim_bundle.faithfulness_claim == "unbounded"
     assert two_claim_bundle.display_policy == "diagnostic_only"
+    assert two_claim_bundle.methods[1].params["reused_method_index"] == 0
+    assert (
+        "alias_only_no_independent_disagreement"
+        in validate_explanation_bundle(two_claim_bundle).violations
+    )
+
+
+def test_unavailable_requested_method_keeps_missing_evidence_despite_alias_reuse() -> None:
+    request = _request(
+        methods=("missing_adapter", "kernel_shap", "kernel_shap_marginal"),
+        feature_dependence_policy="marginal_interventional",
+    )
+    bundle = ExplanationOrchestrator().explain(_CountingModel(), request)
+    unavailable, source, alias = bundle.methods
+
+    assert unavailable.effective_method_id is None
+    assert unavailable.infidelity is None
+    assert alias.attributions == source.attributions
+    assert alias.params["reused_method_index"] == 1
+    assert bundle.disagreement is None
+    assert bundle.display_policy == "diagnostic_only"
+    assert bundle.analyst_warning is not None
+    assert "method_missing_infidelity_bound" in bundle.analyst_warning
+    assert "missing_disagreement_report" in bundle.analyst_warning
+    assert "alias_only_no_independent_disagreement" not in bundle.analyst_warning
 
 
 def test_unsupported_backend_keeps_requested_id_and_existing_diagnostic() -> None:

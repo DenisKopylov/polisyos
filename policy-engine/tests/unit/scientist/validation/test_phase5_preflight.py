@@ -361,6 +361,7 @@ def _present_berl_payload() -> dict[str, object]:
     """Portable real BERL contract input, independently bounded heldout evidence."""
     return {
         "kind": "scientist.explanation_bundle",
+        "schema_version": "1.0.0",
         "bundle_id": "portable-berl",
         "created_at": "2026-10-08T00:00:00Z",
         "faithfulness_claim": "bounded",
@@ -399,6 +400,7 @@ def _present_berl_payload() -> dict[str, object]:
             }
         ],
         "audit": {"code_version": "fixture@1", "random_seeds": [1]},
+        "validity": {"support_check": {}},
     }
 
 
@@ -414,6 +416,34 @@ def test_preflight_runs_present_berl_input_and_ignores_success_marker() -> None:
         _ctx(), _state(), artifact_payload=payload, artifact_kind="scientist.explanation_bundle"
     )
     assert any("p95_infidelity_upper_bound_exceeds_tolerance" in x for x in report.gate_failures)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "wire_error"),
+    [
+        ("unknown_version", "explanation_bundle_manifest_contract_mismatch"),
+        ("omitted_version", "explanation_bundle_persisted_field_missing"),
+        ("coercible_score", "explanation_bundle_persisted_payload_invalid"),
+    ],
+)
+def test_preflight_refuses_construction_only_persisted_explanation_inputs(
+    mutation: str, wire_error: str
+) -> None:
+    payload = _present_berl_payload()
+    if mutation == "unknown_version":
+        payload["schema_version"] = "9.9.9"
+    elif mutation == "omitted_version":
+        del payload["schema_version"]
+    else:
+        payload["prediction"]["raw_score"] = "1.0"
+
+    report = build_phase5_validation_report(
+        _ctx(), _state(), artifact_payload=payload, artifact_kind="scientist.explanation_bundle"
+    )
+    component = next(c for c in report.phase5_components if c.name == "explanation")
+
+    assert component.status == "blocked"
+    assert any(wire_error in blocker for blocker in component.blockers)
 
 
 @pytest.mark.parametrize(
@@ -494,7 +524,7 @@ def test_preflight_fails_closed_when_actual_berl_validation_is_unavailable(
     )
     expected_reason = {
         "marker_only": "feature_dependence_profile_malformed",
-        "malformed": "explanation_bundle_invalid",
+        "malformed": "explanation_bundle_persisted_payload_invalid",
         "unavailable": "validation unavailable or input malformed",
     }[mutation]
     assert any(expected_reason in x for x in report.gate_failures)

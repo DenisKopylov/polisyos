@@ -7,8 +7,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
-from polisyos.berl import load_explanation_bundle, persist_explanation_bundle
+from polisyos.berl import (
+    load_explanation_bundle,
+    persist_explanation_bundle,
+    validate_persisted_explanation_bundle_payload,
+)
 from polisyos.berl.contracts.explanation_bundle import (
     EXPLANATION_BUNDLE_SCHEMA_VERSION,
     AuditReport,
@@ -425,6 +430,9 @@ def _assert_rejected_with_positive_restored(
     with pytest.raises(ValueError) as error:
         load_explanation_bundle(FileSystemCAS(store.root), reference)
     assert str(error.value) == expected_error, f"wrong rejection for {label!r}"
+    validated, verdict = validate_persisted_explanation_bundle_payload(payload)
+    assert validated is None and not verdict.passed, f"public validation accepted {label!r}"
+    assert expected_error in verdict.violations, f"public refusal differed for {label!r}"
     assert (
         load_explanation_bundle(FileSystemCAS(baseline_store.root), baseline_reference) == baseline
     ), f"baseline selected positive failed after {label!r}"
@@ -440,21 +448,81 @@ def _wrong_scalar(type_name: str) -> object:
 
 
 def test_writer_output_reopens_from_fresh_selected_reader(tmp_path) -> None:
-    root = tmp_path / "cas"
-    reference = persist_explanation_bundle(FileSystemCAS(root), _bundle())
-    assert load_explanation_bundle(FileSystemCAS(root), reference) == _bundle()
+    bundle, _, _, payload = _writer_wire_payload(tmp_path)
+    validated, verdict = validate_persisted_explanation_bundle_payload(payload)
+    assert validated == bundle
+    # The persisted structural profile is independent of semantic display eligibility.
+    Draft202012Validator(generated_explanation_bundle_schema()).validate(payload)
+    assert not verdict.passed
+    assert "p95_infidelity_upper_bound_exceeds_tolerance" in verdict.violations
 
 
 @pytest.mark.parametrize("wire_value", ["1.25", True])
 def test_reader_refuses_coercible_non_numeric_raw_score(tmp_path, wire_value: object) -> None:
     bundle, baseline_store, baseline_reference, payload = _writer_wire_payload(tmp_path)
-    payload = deepcopy(payload)
     payload["prediction"]["raw_score"] = wire_value
-    store, reference = _store_payload(tmp_path, payload)
+    _assert_rejected_with_positive_restored(
+        tmp_path,
+        payload,
+        "explanation_bundle_persisted_payload_invalid",
+        baseline_store,
+        baseline_reference,
+        bundle,
+        wire_value,
+    )
 
-    with pytest.raises(ValueError, match="explanation_bundle_persisted_payload_invalid"):
-        load_explanation_bundle(FileSystemCAS(store.root), reference)
-    assert load_explanation_bundle(FileSystemCAS(baseline_store.root), baseline_reference) == bundle
+
+def test_persisted_timestamp_format_is_checked_by_schema_and_both_consumers(tmp_path) -> None:
+    bundle, baseline_store, baseline_reference, payload = _writer_wire_payload(tmp_path)
+    validator = Draft202012Validator(
+        generated_explanation_bundle_schema(),
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
+    )
+    validator.validate(payload)
+    for valid in ("2026-11-29t10:20:30.123z", "2026-11-29T10:20:30+02:00"):
+        payload["created_at"] = valid
+        validator.validate(payload)
+        store, ref = _store_payload(tmp_path, payload)
+        typed, _ = validate_persisted_explanation_bundle_payload(payload)
+        assert typed is not None
+        assert load_explanation_bundle(FileSystemCAS(store.root), ref) == typed
+
+    for malformed in (
+        "2026-02-30T00:00:00Z",
+        "1789547458",
+        "2026-11-29 10:20:30Z",
+        "2026-11-29T10:20:30+0200",
+        "2026-11-29T10:20:30,123Z",
+        "2026-11-29T10:20Z",
+    ):
+        payload["created_at"] = malformed
+        errors = list(validator.iter_errors(payload))
+        assert [(list(error.path), error.validator) for error in errors] == [
+            (["created_at"], "format")
+        ]
+        _assert_rejected_with_positive_restored(
+            tmp_path,
+            payload,
+            "explanation_bundle_persisted_payload_invalid",
+            baseline_store,
+            baseline_reference,
+            bundle,
+            malformed,
+        )
+
+
+def test_both_persisted_consumers_refuse_unknown_wire_version(tmp_path) -> None:
+    bundle, baseline_store, baseline_reference, payload = _writer_wire_payload(tmp_path)
+    payload["schema_version"] = "9.9.9"
+    _assert_rejected_with_positive_restored(
+        tmp_path,
+        payload,
+        "explanation_bundle_manifest_contract_mismatch",
+        baseline_store,
+        baseline_reference,
+        bundle,
+        "unknown version",
+    )
 
 
 def test_reader_rejects_every_reachable_owner_required_field_deletion(tmp_path) -> None:

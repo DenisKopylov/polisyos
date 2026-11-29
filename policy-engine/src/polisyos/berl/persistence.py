@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, TypeVar, cast
 
 from polisyos.berl.contracts.explanation_bundle import (
@@ -12,7 +10,7 @@ from polisyos.berl.contracts.explanation_bundle import (
 )
 from polisyos.berl.contracts.schema import (
     explanation_bundle_schema_id,
-    generated_explanation_bundle_schema,
+    parse_persisted_explanation_bundle_payload,
 )
 from polisyos.core.artifacts import ArtifactStore as CoreArtifactStore
 from polisyos.core.artifacts import ensure_ir_artifact_store
@@ -30,6 +28,8 @@ from polisyos.ir import (
 from polisyos.ir.analytics import ExplanationBundleRef
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
     from polisyos.ir import ArtifactSelector
 
 from pydantic import ValidationError
@@ -175,28 +175,7 @@ def load_explanation_bundle(
         raise ValueError("explanation_bundle_persisted_payload_invalid") from exc
     except (TypeError, ValueError) as exc:
         raise ValueError("explanation_bundle_persisted_payload_invalid") from exc
-    if not isinstance(payload, Mapping):
-        raise ValueError("explanation_bundle_persisted_payload_invalid")
-
-    schema_required = generated_explanation_bundle_schema().get("required")
-    if not isinstance(schema_required, list) or any(
-        not isinstance(field_name, str) for field_name in schema_required
-    ):
-        raise TypeError("generated ExplanationBundle schema has invalid required fields")
-    if any(field_name not in payload for field_name in schema_required):
-        raise ValueError("explanation_bundle_persisted_field_missing")
-    if payload.get("schema_version") != EXPLANATION_BUNDLE_SCHEMA_VERSION:
-        raise ValueError("explanation_bundle_manifest_contract_mismatch")
-
-    try:
-        # Validate with Pydantic's strict JSON path: unlike ``model_validate`` this
-        # retains JSON-native datetime parsing while refusing Python coercions
-        # (for example numeric strings and booleans in numeric wire slots).
-        return ExplanationBundle.model_validate_json(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")), strict=True
-        )
-    except (TypeError, ValidationError, ValueError) as exc:
-        raise ValueError("explanation_bundle_persisted_payload_invalid") from exc
+    return parse_persisted_explanation_bundle_payload(payload)
 
 
 def _reference_payload(

@@ -86,4 +86,19 @@ caller, production store availability, or currentness. Conditional-law evidence 
 
 ## Persisted Consumer Validation
 
-`validate_persisted_explanation_bundle_payload` is available from both `polisyos.berl` and `polisyos.berl.contracts`. It validates the raw supplied feature-dependence profile before model parsing and returns the established refusal result for malformed or unknown profiles; a reference or self-declared profile still cannot replace a verified law resolver.
+`validate_persisted_explanation_bundle_payload` uses the same known-version, required-field
+and strict JSON parser as the selected CAS reader. It reports structural refusals and preserves
+relevant feature-profile diagnostics. Use `ExplanationBundle.model_validate` for in-memory
+construction and `validate_explanation_bundle` for semantic display eligibility. A persisted
+record can satisfy the wire contract and still fail the display gate.
+
+## Display with Shared Evaluations
+
+Two requested explanations remain two confidence claims even when their compatible requests reuse
+one evaluation. Successful reuse records the zero-based source method index in
+`methods[].params.reused_method_index`. The display gate checks the link and the shared numerical
+basis. When all requested methods share one evaluation, the display stays diagnostic with
+`alias_only_no_independent_disagreement`. Distinct or unverified methods with an absent report
+receive `missing_disagreement_report`, including a request where some methods share an evaluation
+and another method is unavailable. The available results and confidence allocation remain visible
+for inspection. Independent comparisons still have to meet the existing thresholds.

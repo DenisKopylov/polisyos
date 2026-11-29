@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Literal
 from polisyos.berl.adapters.shap_kernel import KernelSHAPAdapter
 from polisyos.berl.adapters.shap_tree import TREE_SHAP_FALLBACK_REASON, TreeSHAPAdapter
 from polisyos.berl.contracts.explanation_bundle import MethodExplanation
+from polisyos.berl.contracts.validation_rules import _REUSED_METHOD_INDEX_PARAM
 from polisyos.berl.metrics.redundancy import detect_redundancy_clusters
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ def _reidentify_method(
     adapter: ExplanationAdapter,
     requested_method_id: str,
     effective_method_id: str | None,
+    reused_method_index: int,
 ) -> MethodExplanation:
     params = dict(method.params)
     params["requested_method_id"] = requested_method_id
@@ -38,6 +40,7 @@ def _reidentify_method(
             }
         )
 
+    params[_REUSED_METHOD_INDEX_PARAM] = reused_method_index
     assumptions = dict(method.assumptions)
     fallback = method.fallback
     fallback_reason = method.fallback_reason

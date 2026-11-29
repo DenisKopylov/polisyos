@@ -41,6 +41,7 @@ _EXPECTED_ROOT_EXPORTS = (
     "ValidationThresholds",
     "empirical_bernstein_upper_bound",
     "estimate_local_infidelity",
+    "explain_and_persist",
     "hoeffding_upper_bound",
     "load_explanation_bundle",
     "persist_explanation_bundle",
@@ -56,6 +57,7 @@ def test_berl_root_exports_and_old_module_objects_keep_identity() -> None:
     assert (
         berl.ExplanationOrchestrator is service.ExplanationOrchestrator is ExplanationOrchestrator
     )
+    assert berl.explain_and_persist is service.explain_and_persist
     assert ExplanationRequest.__module__ == "polisyos.berl.service"
     assert ExplanationOrchestrator.__module__ == "polisyos.berl.service"
     assert FeatureConstraint.__module__ == "polisyos.berl.perturbations"

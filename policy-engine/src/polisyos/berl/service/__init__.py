@@ -48,6 +48,7 @@ from polisyos.berl.contracts.explanation_bundle import (
     ValidityReport,
 )
 from polisyos.berl.contracts.validation_rules import (
+    _REUSED_METHOD_INDEX_PARAM,
     ValidationThresholds,
     validate_explanation_bundle,
 )
@@ -172,6 +173,7 @@ class _CachedAdapterRun:
 
     method: MethodExplanation
     vector: AttributionVector | None
+    method_index: int
 
 
 class ExplanationOrchestrator:
@@ -250,7 +252,7 @@ class ExplanationOrchestrator:
                     redundancy=redundancy,
                     perturbations=perturbations,
                 )
-                cached = _CachedAdapterRun(method=method, vector=vector)
+                cached = _CachedAdapterRun(method=method, vector=vector, method_index=len(methods))
                 if cache_key is not None:
                     effective_cache[cache_key] = cached
             else:
@@ -262,6 +264,7 @@ class ExplanationOrchestrator:
                     effective_method_id=(
                         cached.vector.method_id if cached.vector is not None else None
                     ),
+                    reused_method_index=cached.method_index,
                 )
                 vector = None
             methods.append(method)
@@ -382,6 +385,7 @@ class ExplanationOrchestrator:
             "fallback_reason",
         )
         params = dict(raw.params)
+        params.pop(_REUSED_METHOD_INDEX_PARAM, None)
         params["requested_method_id"] = requested_method_id
         params["effective_method_id"] = effective_method_id
         if raw_fallback:

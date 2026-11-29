@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from polisyos.berl.contracts.validation_rules import ValidationThresholds
+from polisyos.berl.contracts.validation_rules import validate_explanation_bundle
 
 if TYPE_CHECKING:
     from polisyos.berl.contracts.explanation_bundle import ExplanationBundle
+    from polisyos.berl.contracts.validation_rules import ValidationThresholds
 
 
 def can_show_bare_bar_chart(
@@ -17,7 +18,6 @@ def can_show_bare_bar_chart(
 ) -> bool:
     """Return true only when the plan's bare-bar-chart UI rules are satisfied."""
 
-    active_thresholds = thresholds or ValidationThresholds()
     if not bundle.methods or any(method.infidelity is None for method in bundle.methods):
         return False
     if not bundle.prediction.output_scale:
@@ -26,13 +26,11 @@ def can_show_bare_bar_chart(
         return False
     if not bundle.assumptions.feature_dependence_policy.primary:
         return False
-    if bundle.disagreement is not None:
-        agreement = bundle.disagreement.top_k_jaccard_median
-        if agreement is not None and agreement < active_thresholds.min_median_top_k_agreement:
-            return False
-        if "feature_level_non_identifiable" in bundle.disagreement.flags:
-            return False
-    return True
+    if bundle.disagreement is not None and (
+        "feature_level_non_identifiable" in bundle.disagreement.flags
+    ):
+        return False
+    return validate_explanation_bundle(bundle, thresholds=thresholds).passed
 
 
 def explanation_limitation_message(bundle: ExplanationBundle) -> str | None:

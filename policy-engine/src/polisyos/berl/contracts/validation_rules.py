@@ -6,14 +6,19 @@ from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from polisyos.berl.contracts.schema import parse_persisted_explanation_bundle_payload
+
 if TYPE_CHECKING:
-    from polisyos.berl.contracts.explanation_bundle import ExplanationBundle
+    from collections.abc import Sequence
+
+    from polisyos.berl.contracts.explanation_bundle import ExplanationBundle, MethodExplanation
 
 
 _SUPPORTED_FEATURE_DEPENDENCE_PROFILES = frozenset(
     {"marginal", "marginal_interventional", "conditional_observational"}
 )
 _CONDITIONAL_FEATURE_PROFILE = "conditional_observational"
+_REUSED_METHOD_INDEX_PARAM = "reused_method_index"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,9 +78,12 @@ def validate_explanation_bundle(
         if p95 > active_thresholds.max_p95_infidelity_upper_bound:
             violations.append("p95_infidelity_upper_bound_exceeds_tolerance")
 
-    if bundle.disagreement is None and len(bundle.methods) > 1:
+    alias_only = len(bundle.methods) > 1 and _all_methods_share_an_evaluation(bundle.methods)
+    if alias_only:
+        violations.append("alias_only_no_independent_disagreement")
+    elif bundle.disagreement is None and len(bundle.methods) > 1:
         violations.append("missing_disagreement_report")
-    if bundle.disagreement is not None:
+    elif bundle.disagreement is not None:
         agreement = bundle.disagreement.top_k_jaccard_median
         if agreement is not None and agreement < active_thresholds.min_median_top_k_agreement:
             violations.append("median_top_k_method_agreement_below_threshold")
@@ -107,26 +115,44 @@ def validate_persisted_explanation_bundle_payload(
     *,
     thresholds: ValidationThresholds | None = None,
 ) -> tuple[ExplanationBundle | None, ExplanationValidationResult]:
-    """Validate a persisted bundle before accepting its declared law profile.
+    """Apply persisted wire admission before evaluating display eligibility.
 
-    The raw profile is checked before Pydantic parsing so a malformed or unknown
-    supplied profile receives the same typed refusal at each persisted consumer.
-    A reference or self-declared profile cannot substitute for a verified law
-    resolver.
+    A wire refusal retains any diagnostics about the supplied feature profile.
+    Feature laws still require verification beyond a profile declaration.
     """
-
-    from pydantic import ValidationError
-
-    from polisyos.berl.contracts.explanation_bundle import ExplanationBundle
-
-    profile_violations = _feature_dependence_profile_violations(payload)
     try:
-        bundle = ExplanationBundle.model_validate(payload)
-    except (ValidationError, TypeError, ValueError):
-        return None, _refused_explanation_validation(
-            profile_violations or ("explanation_bundle_invalid",)
+        bundle = parse_persisted_explanation_bundle_payload(payload)
+    except ValueError as exc:
+        profile_violations = (
+            _feature_dependence_profile_violations(payload)
+            if isinstance(payload, MappingABC)
+            else ()
         )
+        return None, _refused_explanation_validation((str(exc), *profile_violations))
     return bundle, validate_explanation_bundle(bundle, thresholds=thresholds)
+
+
+def _all_methods_share_an_evaluation(methods: Sequence[MethodExplanation]) -> bool:
+    first = methods[0]
+    if (
+        first.effective_method_id is None
+        or first.infidelity is None
+        or _REUSED_METHOD_INDEX_PARAM in first.params
+    ):
+        return False
+    # The successful first run must be the source of every later row. Declared
+    # effective names alone do not resolve the request's actual reuse.
+    return all(
+        type(method.params.get(_REUSED_METHOD_INDEX_PARAM)) is int
+        and method.params[_REUSED_METHOD_INDEX_PARAM] == 0
+        and method.effective_method_id == first.effective_method_id
+        and method.scope == first.scope
+        and method.attributions == first.attributions
+        and method.group_attributions == first.group_attributions
+        and method.infidelity == first.infidelity
+        and method.stability == first.stability
+        for method in methods[1:]
+    )
 
 
 def _feature_dependence_profile_violations(

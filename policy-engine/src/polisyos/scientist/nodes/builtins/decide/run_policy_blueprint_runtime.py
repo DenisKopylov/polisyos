@@ -171,6 +171,7 @@ from polisyos.scientist.nodes.builtins.decide.policy_runtime_state import (
     policy_runtime_input_signature,
 )
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
+    _CURRENT_POLICY_OUTPUT_ARTIFACT_KEYS,
     PolicyRuntimeEvaluationArtifact,
     ProductionPolicyEvaluationBackend,
     _require_policy_runtime_registry_root,
@@ -284,6 +285,7 @@ _SPEC = NodeSpec(
         "params.funnel_outcome",
         "params._funnel_outcome",
         "params.policy_level5_gate",
+        "params.policy_candidate_ref",
         "params.policy_evaluation",
         "params.policy_evaluation_ref",
         "params.policy_promotion_result",
@@ -305,15 +307,14 @@ _SPEC = NodeSpec(
         "params.actionable_side_information_refs",
         "params.voi_run_report_ref",
         "params.strategic_response",
+        "params.strategic_response_source",
+        *(f"artifacts_index.{key}" for key in _CURRENT_POLICY_OUTPUT_ARTIFACT_KEYS),
         f"artifacts_index.{ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF}",
         f"artifacts_index.{ARTIFACT_PROMOTION_EVIDENCE_BUNDLE_REF}",
-        f"artifacts_index.{ARTIFACT_REPLAYABLE_AUDIT_BUNDLE_REF}",
         f"artifacts_index.{ARTIFACT_PLATFORM_META_EVALUATION_REPORT_REF}",
         f"artifacts_index.{ARTIFACT_STRESS_TEST_REPORT_REF}",
         f"artifacts_index.{ARTIFACT_STRATEGIC_SCM_REF}",
         f"artifacts_index.{ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF}",
-        f"artifacts_index.{ARTIFACT_DECISION_READINESS_CONTRACT_REF}",
-        f"artifacts_index.{ARTIFACT_POLICY_FRONTIER_REPORT_REF}",
         f"artifacts_index.{ARTIFACT_VOI_RUN_REPORT_REF}",
     ],
     produces=[

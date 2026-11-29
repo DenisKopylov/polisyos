@@ -1110,39 +1110,14 @@ def finalize_runtime_session(session: _RuntimeSession) -> NodeOutcome:
     )
     voi_report_ref = owner.persist_voi_run_report(ctx.store, voi_report)
 
-    new_state = owner.branch_state(
-        state,
-        write_paths=(
-            "artifacts_index",
-            "policy_output_bundle_ref",
-            "policy_brief_ref",
-            "champion_policy_dossier_ref",
-            "params.policy_promotion_result",
-            "params.judge_verdict",
-            "params.decision_readiness_contract",
-            "params.promotion_decision",
-            "params.policy_promotion_projection_status",
-            "params.reported_policy_promotion_history",
-            "params.policy_brief",
-            "params.translator_compliance",
-            "params.policy_candidate_ref",
-            "params.policy_evaluation",
-            "params.policy_evaluation_ref",
-            "params.promotion_evidence_bundle_ref",
-            "params.replay_bundle_ref",
-            "params.replay_verification_ref",
-            "params.funnel_outcome",
-            "params._funnel_outcome",
-            "params.policy_level5_gate",
-            "params.policy_runtime_source_statuses",
-            "params.audit_refs",
-            "params.actionable_side_information_refs",
-            "params.voi_run_report_ref",
-            "params.strategic_response",
-            "params.strategic_response_source",
-        ),
-    ).state
-    new_state.artifacts_index.update(session.runtime_artifacts_index)
+    new_state = owner.branch_state(state, write_paths=owner._SPEC.state_writes).state
+    for key in (
+        owner.ARTIFACT_OPTIMIZATION_AMBIGUITY_CERTIFICATE_REF,
+        owner.ARTIFACT_STRATEGIC_SCM_REF,
+        owner.ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
+    ):
+        if key in session.runtime_artifacts_index:
+            new_state.artifacts_index[key] = session.runtime_artifacts_index[key]
     new_state.params["policy_candidate_ref"] = session.candidate_ref.model_dump(mode="json")
     new_state.params["policy_evaluation"] = final_evaluation_vector.model_dump(mode="json")
     if final_evaluation_ref is not None:

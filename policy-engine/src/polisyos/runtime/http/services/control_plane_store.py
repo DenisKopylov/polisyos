@@ -39,6 +39,12 @@ from polisyos.core.contracts.control import (
     ExecutionProfile,
     OperatorDiagnostic,
 )
+from polisyos.core.contracts.protected_promotion import (
+    ProtectedPromotionEffectReceipt,
+    ProtectedPromotionRequest,
+    ProtectedPromotionResult,
+    ProtectedPromotionScope,
+)
 from polisyos.core.contracts import (
     CONTROL_PRE_ADMISSION_SETTLEMENT_REQUIRED_PROFILES,
     NO_CALL_REASON_VALUES,
@@ -48,6 +54,8 @@ from polisyos.core.contracts import (
 from polisyos.core.contracts.runtime import ApiMeta
 
 if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
     from polisyos.runtime.quality.acquisition_evaluation import (
         GenericModelInputEvaluationBasisV1,
         GenericModelInputEvaluationDecisionV1,
@@ -93,6 +101,13 @@ from polisyos.runtime.quality.evidence_spine_handoff import (
     append_evidence_spine_handoff,
     control_plane_handoff,
 )
+from polisyos.runtime.quality.promotion_permit import (
+    N9PromotionAppointment,
+    N9ProtectedPromotionPermit,
+    ProtectedPromotionHead,
+    ProtectedPromotionRefusalError,
+    read_promotion_selection,
+)
 
 
 _NATIVE_CUSTODY_RECOVERY_EVENT = "native_acquisition_custody_recovery_requested"
@@ -105,6 +120,24 @@ _NATIVE_MODEL_INPUT_RESULT_CUSTODY_FAILURE = (
 _CANDIDATE_TERMINAL_CUSTODY_EVENT = "candidate_experiment_terminal_custody_settled"
 _CANDIDATE_REENTRY_CUSTODY_EVENT = "candidate_experiment_reentry_custody_settled"
 _ORDINARY_TERMINAL_CUSTODY_EVENT = "ordinary_acquisition_terminal_custody_settled"
+
+_PROTECTED_PROMOTION_HEAD_DDL = """
+    CREATE TABLE IF NOT EXISTS runtime_protected_promotion_heads (
+        scope_ref TEXT PRIMARY KEY,
+        head_json TEXT NOT NULL
+    )
+"""
+_PROTECTED_PROMOTION_EFFECT_DDL = """
+    CREATE TABLE IF NOT EXISTS runtime_protected_promotion_effects (
+        scope_ref TEXT NOT NULL REFERENCES runtime_protected_promotion_heads(scope_ref),
+        attempt_id TEXT NOT NULL,
+        receipt_ref TEXT NOT NULL UNIQUE,
+        receipt_json TEXT NOT NULL,
+        permit_json TEXT NOT NULL,
+        admitted_head_json TEXT NOT NULL,
+        PRIMARY KEY (scope_ref, attempt_id)
+    )
+"""
 
 _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC = "control.decision_validity.hte_source_update"
 _CANDIDATE_EXPERIMENT_EXECUTE_ACTION_KIND = (
@@ -168,6 +201,11 @@ def _completed_hte_source_invalidation_dedupe_key(
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _protected_promotion_now() -> datetime:
+    """Compare signed permit boundaries at their original subsecond precision."""
+    return datetime.now(timezone.utc)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -3054,6 +3092,183 @@ class ControlPlaneStore:
         with self._postgres_mutation_cursor() as cur:
             cur.execute(self._translate_sql(sql), params)
             return cur.rowcount == 1
+
+    def get_protected_promotion_head(
+        self, scope: ProtectedPromotionScope
+    ) -> ProtectedPromotionHead | None:
+        """Read current scoped authority, selection and predecessor without a write."""
+        return self._read_protected_promotion_head(scope, lock=False)
+
+    def _read_protected_promotion_head(
+        self, scope: ProtectedPromotionScope, *, lock: bool
+    ) -> ProtectedPromotionHead | None:
+        sql = "SELECT head_json FROM runtime_protected_promotion_heads WHERE scope_ref = ?"
+        if lock and self.backend == "postgres":
+            sql += " FOR UPDATE"
+        row = self._fetchone(sql, (scope.scope_ref,))
+        if row is None:
+            return None
+        head = ProtectedPromotionHead.model_validate_json(row["head_json"])
+        if head.appointment.scope != scope:
+            raise ProtectedPromotionRefusalError("protected_promotion_head_scope_mismatch")
+        return head
+
+    def _update_protected_promotion_head(self, head: ProtectedPromotionHead) -> None:
+        count = self._execute(
+            "UPDATE runtime_protected_promotion_heads SET head_json = ? WHERE scope_ref = ?",
+            (head.model_dump_json(), head.appointment.scope.scope_ref),
+        )
+        if count != 1:
+            raise ProtectedPromotionRefusalError("protected_promotion_head_disappeared")
+
+    def install_protected_promotion_selection(
+        self,
+        *,
+        appointment: N9PromotionAppointment,
+        selected_source_ref: SelectedArtifactRef,
+        candidate_ref: SelectedArtifactRef,
+        expected_generation: int | None,
+    ) -> ProtectedPromotionHead:
+        """Register a server-appointed N9 and selected source for a scoped action.
+
+        Deployment selection code owns this operation. Generation CAS composes
+        re-selection with revocation.
+        """
+        appointment.build_verifier()
+        scope = appointment.scope
+        with self._job_transaction():
+            current = self._read_protected_promotion_head(scope, lock=True)
+            if expected_generation != (None if current is None else current.authority_generation):
+                raise ProtectedPromotionRefusalError("protected_promotion_authority_generation_changed")
+            head = ProtectedPromotionHead(
+                appointment=appointment,
+                selected_source_ref=selected_source_ref,
+                candidate_ref=candidate_ref,
+                authority_generation=1 if current is None else current.authority_generation + 1,
+                current_effect_ref=None if current is None else current.current_effect_ref,
+            )
+            if current is None:
+                count = self._execute(
+                    """
+                    INSERT INTO runtime_protected_promotion_heads (scope_ref, head_json)
+                    VALUES (?, ?) ON CONFLICT (scope_ref) DO NOTHING
+                    """,
+                    (scope.scope_ref, head.model_dump_json()),
+                )
+                if count != 1:
+                    raise ProtectedPromotionRefusalError("protected_promotion_authority_generation_changed")
+            else:
+                self._update_protected_promotion_head(head)
+            return head
+
+    def revoke_protected_promotion_appointment(
+        self, scope: ProtectedPromotionScope, *, expected_generation: int
+    ) -> ProtectedPromotionHead:
+        """Retire the active generation in the same lock domain as effect commits."""
+        with self._job_transaction():
+            head = self._read_protected_promotion_head(scope, lock=True)
+            if head is None or head.authority_generation != expected_generation or head.revoked:
+                raise ProtectedPromotionRefusalError("protected_promotion_authority_generation_changed")
+            revoked = head.model_copy(
+                update={"authority_generation": head.authority_generation + 1, "revoked": True}
+            )
+            self._update_protected_promotion_head(revoked)
+            return revoked
+
+    def get_protected_promotion_receipt(
+        self, request: ProtectedPromotionRequest
+    ) -> ProtectedPromotionEffectReceipt | None:
+        """Read the committed attempt identified by the exact original request."""
+        receipt = self.get_protected_promotion_attempt(request.scope, attempt_id=request.attempt_id)
+        if receipt is not None and receipt.request != request:
+            raise ProtectedPromotionRefusalError("protected_promotion_attempt_conflict")
+        return receipt
+
+    def get_protected_promotion_attempt(
+        self, scope: ProtectedPromotionScope, *, attempt_id: str
+    ) -> ProtectedPromotionEffectReceipt | None:
+        """Resolve the initial binding and signed permit for an admitted prior attempt."""
+        row = self._fetchone(
+            """
+            SELECT receipt_ref, receipt_json, permit_json, admitted_head_json
+            FROM runtime_protected_promotion_effects WHERE scope_ref = ? AND attempt_id = ?
+            """,
+            (scope.scope_ref, attempt_id),
+        )
+        if row is None:
+            return None
+        receipt = ProtectedPromotionEffectReceipt.model_validate_json(row["receipt_json"])
+        permit = N9ProtectedPromotionPermit.model_validate_json(row["permit_json"])
+        admitted_head = ProtectedPromotionHead.model_validate_json(row["admitted_head_json"])
+        if (
+            receipt.request.scope != scope
+            or receipt.request.attempt_id != attempt_id
+            or receipt.receipt_ref != row["receipt_ref"]
+            or receipt.permit_ref != permit.permit_ref
+            or permit.claims.request != receipt.request
+            or permit.claims.authority_generation != receipt.authority_generation
+            or permit.claims.issuer_identity != receipt.issuer_identity
+        ):
+            raise ProtectedPromotionRefusalError("protected_promotion_receipt_binding_invalid")
+        permit.verify_live(receipt.request, head=admitted_head, now=receipt.committed_at)
+        return receipt
+
+    def commit_protected_promotion(
+        self,
+        request: ProtectedPromotionRequest,
+        *,
+        permit: N9ProtectedPromotionPermit,
+        source_store: ArtifactStore,
+    ) -> ProtectedPromotionResult:
+        """Atomically write one protected status and its exact signed permit receipt."""
+        if type(permit) is not N9ProtectedPromotionPermit or permit.claims.request != request:
+            raise ProtectedPromotionRefusalError("protected_promotion_permit_request_mismatch")
+        wrote_effect = False
+
+        def check_expiry_at_commit() -> None:
+            if wrote_effect:
+                permit.require_current_window(now=_protected_promotion_now())
+
+        with self._job_transaction(commit_admission=check_expiry_at_commit):
+            head = self._read_protected_promotion_head(request.scope, lock=True)
+            if head is None:
+                raise ProtectedPromotionRefusalError("protected_promotion_appointment_unavailable")
+            past = self.get_protected_promotion_receipt(request)
+            if past is not None:
+                return ProtectedPromotionResult(
+                    status="replayed", reason="protected_promotion_replayed", receipt=past
+                )
+            permit.verify_live(request, head=head, now=_protected_promotion_now())
+            read_promotion_selection(source_store, request)
+            receipt = ProtectedPromotionEffectReceipt(
+                request=request,
+                permit_ref=permit.permit_ref,
+                issuer_identity=permit.claims.issuer_identity,
+                authority_generation=head.authority_generation,
+                committed_at=_protected_promotion_now(),
+            )
+            self._execute(
+                """
+                INSERT INTO runtime_protected_promotion_effects (
+                    scope_ref, attempt_id, receipt_ref, receipt_json, permit_json, admitted_head_json
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    request.scope.scope_ref,
+                    request.attempt_id,
+                    receipt.receipt_ref,
+                    receipt.model_dump_json(),
+                    permit.model_dump_json(),
+                    head.model_dump_json(),
+                ),
+            )
+            self._update_protected_promotion_head(
+                head.model_copy(update={"current_effect_ref": receipt.receipt_ref})
+            )
+            wrote_effect = True
+        return ProtectedPromotionResult(
+            status="committed", reason="protected_promotion_committed", receipt=receipt
+        )
 
     def consume_step_up_assertion(
         self,
@@ -13636,6 +13851,8 @@ class ControlPlaneStore:
                 )
                 conn.execute("BEGIN IMMEDIATE")
                 try:
+                    conn.execute(_PROTECTED_PROMOTION_HEAD_DDL)
+                    conn.execute(_PROTECTED_PROMOTION_EFFECT_DDL)
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO control_search_hte_delivery_order (
@@ -13802,6 +14019,8 @@ class ControlPlaneStore:
 
     def _ensure_postgres_schema(self) -> None:
         with self._postgres_cursor() as cur:
+            cur.execute(_PROTECTED_PROMOTION_HEAD_DDL)
+            cur.execute(_PROTECTED_PROMOTION_EFFECT_DDL)
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS control_jobs (

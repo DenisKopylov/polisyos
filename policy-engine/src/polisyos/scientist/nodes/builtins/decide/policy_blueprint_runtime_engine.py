@@ -7,12 +7,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import ModuleType
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from polisyos.core.artifacts import ArtifactRef, InputRef
 from polisyos.core.contracts.owned_attempt_anchor import (
     OwnedAttemptAnchorAssociation,
     OwnedAttemptAnchorRef,
+    SelectedArtifactRef,
 )
 from polisyos.scientist.methods.autotune.models import BenchmarkEvaluation
 from polisyos.scientist.methods.search.benchmark_registry import BenchmarkRegistry
@@ -58,6 +59,9 @@ from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+
+if TYPE_CHECKING:
+    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRequest
 
 
 @dataclass(slots=True)
@@ -634,6 +638,16 @@ def run_runtime_funnel(session: _RuntimeSession) -> None:
     candidate_ref = session.candidate_ref
     calibration_report = session.calibration_report
     predictive_voi = session.predictive_voi
+    protected_promotion = ctx.protected_promotion
+
+    def prepare_protected_promotion() -> ProtectedPromotionRequest | None:
+        if protected_promotion is None or candidate_ref.manifest_profile_sha256 is None:
+            return None
+        selected_candidate = SelectedArtifactRef.model_validate(
+            candidate_ref.model_dump(mode="json")
+        )
+        return protected_promotion.prepare(candidate_ref=selected_candidate)
+
     stages = [
         owner.Level0StaticValidator(),
         owner.Level1CheapHeuristic(),
@@ -677,6 +691,10 @@ def run_runtime_funnel(session: _RuntimeSession) -> None:
                     candidate_ref,
                     context,
                 )
+            ),
+            promotion_port=protected_promotion,
+            prepare_protected_promotion=(
+                None if protected_promotion is None else prepare_protected_promotion
             ),
             store=ctx.store,
         ),

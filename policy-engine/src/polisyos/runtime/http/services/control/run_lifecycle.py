@@ -2058,6 +2058,7 @@ if TYPE_CHECKING:
     from polisyos.core.contracts.owned_attempt_anchor import (
         OwnedHTERequestContextV1 as _OwnedHTERequestContextV1,
     )
+    from polisyos.core.contracts.protected_promotion import ProtectedPromotionPurpose
     from polisyos.core.contracts.runtime import (
         CompletedExAnteCandidateRanking,
         CompletedExAnteComparisonRequest,
@@ -2173,6 +2174,7 @@ if TYPE_CHECKING:
         GenericCycleSimulationContextHandoffV1,
     )
     from polisyos.runtime.quality.native_settled_draft import NativeSettledDraftRecovery
+    from polisyos.runtime.quality.promotion_permit import RuntimeProtectedPromotion
     from polisyos.runtime.quality.recursive_generation_cycle import (
         ExecutionIntent,
         RecursiveCycleBudget,
@@ -8444,6 +8446,8 @@ class ControlPlaneService(
         decision_validity_service: DecisionValidityService | None = None,
         epoch_certificate_issuance_owner: DecisionPacketEpochIssuanceOwner | None = None,
         promotion_runtime: PromotionRuntime | None = None,
+        protected_promotion_runtime: RuntimeProtectedPromotion | None = None,
+        protected_promotion_purpose: ProtectedPromotionPurpose = "internal_policy_status_promotion",
         epoch_claim_lifecycle_bridge: EpochClaimLifecycleBridgeService | None = None,
         evaluation_safety_persistence_service: EvaluationSafetyPersistenceService | None = None,
         evaluation_safety_authorities_source: EvaluationSafetyAuthoritiesSource | None = None,
@@ -8665,6 +8669,17 @@ class ControlPlaneService(
             )
         else:
             self._control_store = control_store
+        if protected_promotion_runtime is not None:
+            from polisyos.runtime.quality.promotion_permit import RuntimeProtectedPromotion
+
+            if type(protected_promotion_runtime) is not RuntimeProtectedPromotion:
+                raise ValueError("protected_promotion_runtime_owner_invalid")
+            if not protected_promotion_runtime.uses_control_store(self._control_store):
+                raise ValueError("protected_promotion_runtime_control_store_mismatch")
+            if not protected_promotion_runtime.uses_artifact_store(self._artifact_store):
+                raise ValueError("protected_promotion_runtime_artifact_store_mismatch")
+        self._protected_promotion_runtime = protected_promotion_runtime
+        self._protected_promotion_purpose = protected_promotion_purpose
         (
             self._method_registry,
             self._observational_method_registrations,
@@ -17920,18 +17935,33 @@ class ControlPlaneService(
                 attempt=job.attempt,
                 lease_owner=job.lease_owner,
             )
+        protected_promotion = None
+        if job is not None and self._protected_promotion_runtime is not None:
+            from polisyos.runtime.http.services.control.workflow_protected_promotion import (
+                bind_workflow_protected_promotion,
+            )
+
+            protected_promotion = bind_workflow_protected_promotion(
+                control_store=self._control_store,
+                artifact_store=self._artifact_store,
+                runtime=self._protected_promotion_runtime,
+                job=job,
+                purpose=self._protected_promotion_purpose,
+            )
         try:
             with self._workflow_checkpoint_execution_scope():
                 budget_middleware = self._configured_workflow_budget_middleware()
-                budget_kwargs: dict[str, Any] = (
+                execution_kwargs: dict[str, Any] = (
                     {"budget_middleware": budget_middleware}
                     if budget_middleware is not None
                     else {}
                 )
                 if self._workflow_continuation_profile == "single_owner_local_v1":
-                    budget_kwargs["strict_budget_attempts"] = True
+                    execution_kwargs["strict_budget_attempts"] = True
                 if self._workflow_continuation_profile is not None:
-                    budget_kwargs["capture_workflow_execution_admission"] = True
+                    execution_kwargs["capture_workflow_execution_admission"] = True
+                if protected_promotion is not None:
+                    execution_kwargs["protected_promotion"] = protected_promotion
                 final_state = run_experiment(
                     execution_payload,
                     store=self._artifact_store,
@@ -17945,7 +17975,7 @@ class ControlPlaneService(
                     ),
                     method_metric_selection_owner=self if job is not None else None,
                     completed_method_hte_selection_owner=self if job is not None else None,
-                    **budget_kwargs,
+                    **execution_kwargs,
                 )
             if not isinstance(final_state, dict):
                 raise TypeError("legacy_scientist_workflow_final_state_not_mapping")

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.common.logger import get_logger
+from polisyos.core.contracts.protected_promotion import (
+    ProtectedPromotionRequest,
+    ProtectedPromotionResult,
+)
 from polisyos.ir import FailureSeverity, TypedFailureCard
 from polisyos.scientist.methods.search.actionable_side_information import (
     ActionableSideInformation,
@@ -23,6 +27,9 @@ from polisyos.scientist.methods.search.objective import (
 )
 from polisyos.scientist.methods.search.uncertainty import UncertaintyEnvelope
 
+if TYPE_CHECKING:
+    from polisyos.core.contracts.protected_promotion import ProtectedPromotionPort
+
 logger = get_logger(__name__)
 
 _PromotionRunner = Callable[[dict[str, Any], dict[str, Any]], Any]
@@ -30,7 +37,7 @@ _PromotionOwnerRecheck = Callable[[dict[str, Any], dict[str, Any]], Any]
 
 
 class Level6PromotionStage(FunnelStage):
-    """Terminal funnel stage that interprets promotion results generically."""
+    """Consume an owner-appointed internal effect or interpret legacy read-only feedback."""
 
     def __init__(
         self,
@@ -40,6 +47,8 @@ class Level6PromotionStage(FunnelStage):
         cost_per_second_usd: float = 0.002,
         allow_noop_complete: bool = False,
         promotion_owner_recheck: _PromotionOwnerRecheck | None = None,
+        promotion_port: ProtectedPromotionPort | None = None,
+        prepare_protected_promotion: Callable[[], ProtectedPromotionRequest | None] | None = None,
         store=None,
     ) -> None:
         self._promotion_runner = promotion_runner
@@ -47,6 +56,10 @@ class Level6PromotionStage(FunnelStage):
         self._cost_per_second_usd = float(cost_per_second_usd)
         self._allow_noop_complete = bool(allow_noop_complete)
         self._promotion_owner_recheck = promotion_owner_recheck
+        if (promotion_port is None) != (prepare_protected_promotion is None):
+            raise ValueError("protected_promotion_preparation_and_port_required")
+        self._promotion_port = promotion_port
+        self._prepare_protected_promotion = prepare_protected_promotion
         self._store = store
 
     @property
@@ -80,6 +93,7 @@ class Level6PromotionStage(FunnelStage):
         if score_status is not ObjectiveScoreStatus.AVAILABLE:
             objective_value = None
         promotion_payload = context.get("promotion_result")
+        protected_result: ProtectedPromotionResult | None = None
         failure_cards: list[TypedFailureCard] = []
         terminal_action = "complete"
         audit_refs = list(getattr(prior_result, "audit_refs", []))
@@ -91,16 +105,17 @@ class Level6PromotionStage(FunnelStage):
             "no_promotion",
             "reduced_judge",
             "auto_cap",
+            "freeze_frontier",
         }
 
         if (
             promotion_payload is None
+            and self._promotion_port is None
             and self._promotion_runner is not None
             and not preflight_blocked
         ):
-            # No promotion-purpose issuer/verifier and revoke-serialized commit
-            # port is integrated here. A callback or retained bool is preflight
-            # self-attestation, not current admission at the protected writer.
+            # The legacy callback and boolean recheck cannot exercise the
+            # appointed N9 permit and protected Runtime transaction.
             terminal_action = "defer_to_human"
             failure_cards.append(_owner_recheck_failure_card())
             feedback["promotion_admission_status"] = "bridge_missing"
@@ -130,6 +145,21 @@ class Level6PromotionStage(FunnelStage):
             if promotion_payload is not None:
                 feedback["promotion_result"] = _promotion_payload_for_feedback(promotion_payload)
                 feedback["promotion_result_read_only"] = True
+        elif promotion_payload is None and self._promotion_port is not None:
+            if score_status is ObjectiveScoreStatus.AVAILABLE:
+                prepare = self._prepare_protected_promotion
+                assert prepare is not None
+                protected_result = _submit_protected_promotion(prepare, self._promotion_port)
+                if protected_result.status == "blocked":
+                    terminal_action = "defer_to_human"
+                    failure_cards.append(
+                        TypedFailureCard(
+                            judge_name="L6_promotion",
+                            failure_type="protected_promotion_denied",
+                            severity=FailureSeverity.WARNING,
+                            description=protected_result.reason,
+                        )
+                    )
         elif _looks_like_policy_promotion_result(promotion_payload):
             judge_verdict = promotion_payload.judge_verdict
             promotion_decision = promotion_payload.promotion_decision
@@ -217,6 +247,14 @@ class Level6PromotionStage(FunnelStage):
                     ),
                 )
             )
+
+        # Only this invocation's typed Runtime result may occupy this field.
+        # Legacy payloads may contain arbitrary, historically recorded keys.
+        feedback.pop("protected_promotion_result", None)
+        if protected_result is not None:
+            feedback["protected_promotion_result"] = protected_result.model_dump(mode="json")
+        if promotion_payload is not None:
+            feedback["promotion_result_read_only"] = True
 
         if terminal_action == "complete" and score_status is not ObjectiveScoreStatus.AVAILABLE:
             terminal_action = "reject" if score_status is ObjectiveScoreStatus.INVALID else "defer"
@@ -308,6 +346,27 @@ class Level6PromotionStage(FunnelStage):
             actionable_side_information_ref=side_information_ref,
             terminal_action=terminal_action,
         )
+
+
+def _submit_protected_promotion(
+    prepare: Callable[[], ProtectedPromotionRequest | None],
+    port: ProtectedPromotionPort,
+) -> ProtectedPromotionResult:
+    request = prepare()
+    if type(request) is not ProtectedPromotionRequest:
+        return ProtectedPromotionResult(
+            status="blocked", reason="protected_promotion_preparation_unavailable"
+        )
+    result = port(request)
+    if type(result) is not ProtectedPromotionResult:
+        return ProtectedPromotionResult(
+            status="blocked", reason="protected_promotion_runtime_result_invalid"
+        )
+    if result.receipt is not None and result.receipt.request != request:
+        return ProtectedPromotionResult(
+            status="blocked", reason="protected_promotion_receipt_binding_invalid"
+        )
+    return result
 
 
 def _prior_result(context: dict[str, Any]) -> FunnelStageResult | None:

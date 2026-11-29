@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactTenantContextInfo
+    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRunPort
     from polisyos.core.security import AuditLog
     from polisyos.data_forge.read_api.academic import PreparedSKGRead
     from polisyos.pdc import EvalSafetyVerifierPort, EvaluationExecutionContext
@@ -285,6 +286,11 @@ class ExecutionContext:
         repr=False,
     )
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+    )
+    protected_promotion: ProtectedPromotionRunPort | None = field(
         default=None,
         kw_only=True,
         repr=False,

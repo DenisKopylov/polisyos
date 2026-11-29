@@ -15,6 +15,7 @@ import copy
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from weakref import WeakKeyDictionary
@@ -35,6 +36,7 @@ from polisyos.data_forge.read_api import catalog as catalog_api
 from polisyos.fabric.retrieval.providers import RetrievalProviders  # noqa: TC001
 
 if TYPE_CHECKING:
+    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRequest
     from polisyos.runtime.quality.data_forge_binding import MeasurementRootExecutionBinding
 
 # The former TC001-suppressed posture DTOs remain eager for Pydantic runtime resolution.
@@ -139,6 +141,13 @@ from polisyos.runtime.quality.open_world_risk import (
     OpenWorldRiskResolutionNonReceipt,
     PromotionRuntime,
     VerifiedOpenWorldRiskVector,
+)
+from polisyos.runtime.quality.promotion_permit import (
+    N9ProtectedPromotionPermit,
+    ProtectedPromotionHead,
+    ProtectedPromotionRefusalError,
+    _sign_n9_permit,
+    read_promotion_selection,
 )
 from polisyos.runtime.quality.promotion_safety import (
     PROMOTION_SAFETY_REQUEST_SCHEMA,
@@ -4031,6 +4040,7 @@ class CanonicalN9PromotionPort:
         measurement_catalog: catalog_api.DatasetCatalogGraph | None = None,
         measurement_providers: RetrievalProviders | None = None,
         execution_scope_binding: MeasurementRootExecutionBinding | None = None,
+        protected_promotion_signer: core_artifacts.Ed25519Signer | None = None,
     ) -> None:
         source = (
             promotion_runtime.promotion_evidence_source if promotion_runtime is not None else None
@@ -4084,6 +4094,51 @@ class CanonicalN9PromotionPort:
         self._epoch_n9_evidence_resolver = runtime_epoch_resolver
         self._repo_root = repo_root
         self._ledger_root = (repo_root or Path(__file__).resolve().parents[4]).resolve()
+        self._protected_promotion_signer = protected_promotion_signer
+
+    @property
+    def protected_promotion_artifacts(self) -> core_artifacts.ArtifactStore:
+        """Return the actual artifact store bound to this N9 instance."""
+        if self._promotion_runtime is None:
+            raise ProtectedPromotionRefusalError("protected_promotion_n9_source_owner_unavailable")
+        return self._promotion_runtime.store
+
+    def issue_protected_promotion_permit(
+        self, request: ProtectedPromotionRequest, *, head: ProtectedPromotionHead
+    ) -> N9ProtectedPromotionPermit:
+        """Issue an exact permit after resolving the appointed action and live evidence."""
+        signer = self._protected_promotion_signer
+        if signer is None:
+            raise ProtectedPromotionRefusalError("protected_promotion_n9_issuer_unavailable")
+        head.require_live_request(request, now=datetime.now(UTC))
+        payload = read_promotion_selection(self.protected_promotion_artifacts, request)
+        if request.scope.purpose == "internal_policy_status_promotion":
+            try:
+                source = CanonicalPromotionReceipt.model_validate(payload)
+            except ValueError as exc:
+                raise ProtectedPromotionRefusalError(
+                    "protected_promotion_canonical_source_invalid"
+                ) from exc
+            owner = source.owner_projection
+            if (
+                owner.design_problem_binding.design_problem_id != request.scope.subject_id
+                or owner.candidate_summary.content_hash != str(request.candidate_ref.artifact_id)
+                or not source.consumer_promotable
+                or not source.promoted
+                or source.promotion_lane != "production"
+                or source.non_promotable_reason is not None
+                or validate_canonical_promotion_receipt(
+                    source,
+                    repo_root=self._repo_root,
+                    open_world_resolver=self.open_world_resolver,
+                    epoch_validity_resolver=self.epoch_validity_resolver,
+                    promotion_evidence_resolver=self.promotion_evidence_resolver,
+                )
+            ):
+                raise ProtectedPromotionRefusalError(
+                    "protected_promotion_canonical_source_not_current"
+                )
+        return _sign_n9_permit(request=request, head=head, signer=signer, now=datetime.now(UTC))
 
     @property
     def open_world_resolver(self) -> OpenWorldRiskArtifactResolver | None:

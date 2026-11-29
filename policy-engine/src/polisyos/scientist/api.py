@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import ArtifactRef
     from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRunPort
     from polisyos.core.governance.passes.base import ValidatorPass
     from polisyos.pdc import EvalSafetyVerifierPort, EvaluationExecutionContext
     from polisyos.scientist.governance.pipeline import ValidationPipeline
@@ -236,6 +237,7 @@ def run_experiment(
     epoch_certificate_issuance_owner: EpochCertificateIssuanceOwner | None = None,
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
+    protected_promotion: ProtectedPromotionRunPort | None = None,
     budget_middleware: BudgetMiddleware | None = None,
     strict_budget_attempts: bool = False,
     capture_workflow_execution_admission: bool = False,
@@ -262,6 +264,8 @@ def run_experiment(
         completed_method_hte_selection_owner: Separate Runtime-owned completed HTE source
             lookup installed for an authorized follow-up policy-design run; never read from
             workflow state.
+        protected_promotion: Job-bound protected writer installed by trusted Runtime
+            composition. It is never loaded from or persisted as workflow state.
         budget_middleware: Trusted existing workflow ledger enforcement for the supported
             local default workflow; never derived from experiment-state monetary claims.
         strict_budget_attempts: Explicit serial invocation-accounting profile chosen by trusted
@@ -360,6 +364,7 @@ def run_experiment(
                     epoch_certificate_issuance_owner=epoch_certificate_issuance_owner,
                     method_metric_selection_owner=method_metric_selection_owner,
                     completed_method_hte_selection_owner=(completed_method_hte_selection_owner),
+                    protected_promotion=protected_promotion,
                     **budget_kwargs,
                 )
             final_state = result.state

@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from typing import Protocol
 
     from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRunPort
     from polisyos.core.security import AuditLog
     from polisyos.pdc import EvalSafetyVerifierPort, EvaluationExecutionContext
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
@@ -321,6 +322,7 @@ def build_execution_context(
     epoch_certificate_issuance_owner: EpochCertificateIssuanceOwner | None = None,
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
+    protected_promotion: ProtectedPromotionRunPort | None = None,
 ) -> ClaimCapableExecutionContext:
     """Create the engine execution context shared by all nodes in one run.
 
@@ -397,6 +399,7 @@ def build_execution_context(
             epoch_certificate_issuance_owner=epoch_certificate_issuance_owner,
             method_metric_selection_owner=method_metric_selection_owner,
             completed_method_hte_selection_owner=completed_method_hte_selection_owner,
+            protected_promotion=protected_promotion,
             memory=memory,
             claim_ledger_owner=build_default_claim_ledger_owner(store=store),
         )
@@ -602,6 +605,7 @@ def run_selected_workflow(
     epoch_certificate_issuance_owner: EpochCertificateIssuanceOwner | None = None,
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
+    protected_promotion: ProtectedPromotionRunPort | None = None,
     budget_middleware: BudgetMiddleware | None = None,
     strict_budget_attempts: bool = False,
     capture_workflow_execution_admission: bool = False,
@@ -658,6 +662,7 @@ def run_selected_workflow(
             epoch_certificate_issuance_owner=epoch_certificate_issuance_owner,
             method_metric_selection_owner=method_metric_selection_owner,
             completed_method_hte_selection_owner=completed_method_hte_selection_owner,
+            protected_promotion=protected_promotion,
         )
     if workflow_id == "scientist_discovery":
         return run_discovery_workflow(
@@ -771,6 +776,7 @@ def run_policy_design_workflow(
     epoch_certificate_issuance_owner: EpochCertificateIssuanceOwner | None = None,
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
+    protected_promotion: ProtectedPromotionRunPort | None = None,
 ) -> WorkflowExecutionResult:
     """Execute the policy-design DAG with search and translation stages.
 
@@ -839,6 +845,7 @@ def run_policy_design_workflow(
             epoch_certificate_issuance_owner=epoch_certificate_issuance_owner,
             method_metric_selection_owner=method_metric_selection_owner,
             completed_method_hte_selection_owner=completed_method_hte_selection_owner,
+            protected_promotion=protected_promotion,
         )
         _propagate_runtime_run_metadata(ctx, state)
 

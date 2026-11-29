@@ -300,9 +300,9 @@ def test_historical_report_without_backend_metadata_stays_readable(tmp_path: Pat
     loaded = load_norm_impact_report(FileSystemCAS(cas.root), str(ref.artifact_id))
     assert loaded.diff_binding == "legacy_absent"
     assert loaded.report.metadata == legacy.metadata
-    assert "backend or its evaluation scope is not established" in render_impact_markdown(
-        loaded.report
-    )
+    markdown = render_impact_markdown(loaded.report)
+    assert "This report has no linked norm diff" in markdown
+    assert "backend or its evaluation scope is not established" in markdown
 
 
 def test_legacy_report_id_is_coarse_while_diff_and_report_cas_ids_bind_content(

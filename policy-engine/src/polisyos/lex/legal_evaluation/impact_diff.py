@@ -23,6 +23,9 @@ from polisyos.core.governance import LegalPass, PassContext, SafetyPass, Validat
 from polisyos.ir import NormPack, RuleType, stable_world_id_from_canon
 from polisyos.lex.normpack.diff import NormChangeType, NormDiff, diff_norm_packs
 
+_TYPED_ISSUE_PATH_PROFILE = "typed_segments_v1"
+type _IssueGroupKey = tuple[str, str, str, tuple[str | int, ...], str]
+
 
 class ComplianceTransition(str, Enum):
     """How a compliance issue changed after a norm-pack mutation."""
@@ -272,6 +275,7 @@ class NormImpactAnalyzer:
             metadata={
                 "old_issues_total": len(old_issues),
                 "new_issues_total": len(new_issues),
+                "issue_path_profile": _TYPED_ISSUE_PATH_PROFILE,
                 "profile": self._profile.level.value,
                 "legal_backend": legal_backend,
                 "legal_evaluation_scope": legal_evaluation_scope,
@@ -316,11 +320,13 @@ class NormImpactAnalyzer:
         old_issues: list[ComplianceIssue],
         new_issues: list[ComplianceIssue],
         norm_diff: NormDiff,
+        *,
+        legacy_issue_paths: bool = False,
     ) -> list[ComplianceDelta]:
         changed_norm_ids = set(norm_diff.affected_norm_ids)
-        old_grouped = _group_issues(old_issues)
-        new_grouped = _group_issues(new_issues)
-        all_keys = sorted(set(old_grouped) | set(new_grouped))
+        old_grouped = _group_issues(old_issues, legacy_issue_paths=legacy_issue_paths)
+        new_grouped = _group_issues(new_issues, legacy_issue_paths=legacy_issue_paths)
+        all_keys = sorted(set(old_grouped) | set(new_grouped), key=_issue_group_sort_key)
 
         deltas: list[ComplianceDelta] = []
         for key in all_keys:
@@ -614,7 +620,18 @@ def _reconcile_selected_report(report: NormImpactReport, diff: NormDiff) -> None
     new_issues = [delta.new_issue for delta in deltas if delta.new_issue is not None]
     if any(issue.pass_id not in passes for issue in (*old_issues, *new_issues)):
         raise ValueError("report_issue_pass_plan_mismatch")
-    if NormImpactAnalyzer._compute_compliance_delta(old_issues, new_issues, recomputed) != deltas:
+    legacy_issue_paths = "issue_path_profile" not in report.metadata
+    if (
+        not legacy_issue_paths
+        and report.metadata["issue_path_profile"] != _TYPED_ISSUE_PATH_PROFILE
+    ):
+        raise ValueError("report_issue_path_profile_unsupported")
+    if (
+        NormImpactAnalyzer._compute_compliance_delta(
+            old_issues, new_issues, recomputed, legacy_issue_paths=legacy_issue_paths
+        )
+        != deltas
+    ):
         raise ValueError("report_compliance_delta_inconsistent")
     for metadata_key, observed in (
         ("old_issues_total", len(old_issues)),
@@ -645,22 +662,35 @@ def _reconcile_selected_report(report: NormImpactReport, diff: NormDiff) -> None
 
 
 def _group_issues(
-    issues: list[ComplianceIssue],
-) -> dict[tuple[str, str, str, str, str], list[ComplianceIssue]]:
-    grouped: dict[tuple[str, str, str, str, str], list[ComplianceIssue]] = defaultdict(list)
+    issues: list[ComplianceIssue], *, legacy_issue_paths: bool
+) -> dict[_IssueGroupKey, list[ComplianceIssue]]:
+    grouped: dict[_IssueGroupKey, list[ComplianceIssue]] = defaultdict(list)
     for issue in issues:
-        norm_id = _extract_norm_id(issue.path)
+        path = tuple(issue.path)
+        if legacy_issue_paths:
+            # Historical selected 1.1 reports must replay their original grouping.
+            path = ("/".join(str(segment) for segment in path),)
         key = (
             issue.pass_id,
             issue.code or "",
-            norm_id,
-            "/".join(str(segment) for segment in issue.path),
+            _extract_norm_id(issue.path),
+            path,
             issue.message,
         )
         grouped[key].append(issue)
     for bucket in grouped.values():
         bucket.sort(key=lambda item: item.severity.value)
     return grouped
+
+
+def _issue_group_sort_key(
+    key: _IssueGroupKey,
+) -> tuple[str, str, str, str, str, tuple[tuple[str, bool], ...]]:
+    pass_id, code, norm_id, path, message = key
+    typed_path = tuple((str(segment), isinstance(segment, int)) for segment in path)
+    # Preserve historical row order where the display paths do not collide.
+    display_path = "/".join(segment for segment, _ in typed_path)
+    return pass_id, code, norm_id, display_path, message, typed_path
 
 
 def _extract_norm_id(path: list[str | int]) -> str:

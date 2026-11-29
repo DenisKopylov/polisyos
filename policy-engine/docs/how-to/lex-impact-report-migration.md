@@ -35,6 +35,19 @@ comparison-context, or publication authority.
    schema, or selected refs differ. Logical `report_id` is not content-unique;
    use the issued CAS reference for the selected persisted view.
 
+New reports declare `issue_path_profile: typed_segments_v1` in `metadata`.
+Comparison groups issues by their full path, including segment boundaries
+and integer versus string segments. Existing fingerprint values retain their
+historical encoding. In 1.0 the profile records the producer's grouping and
+the diff remains unbound. A selected 1.1 reader uses the declared profile to
+replay the carried transitions. It replays original grouping for selected 1.1
+reports issued without this metadata. Upgrade selected readers before
+issuing the new profile. An earlier 1.1 reader can refuse transitions that
+its slash-joined grouping cannot reproduce.
+
+A number and its string form can share a historical fingerprint. The typed
+`path` distinguishes those issue records.
+
 The report's jurisdiction field has historically represented the old pack.
 New reports record both input-pack declarations in metadata. A 1.1 persisted
 write refuses differing declared scopes before issuing artifacts; 1.0 retains

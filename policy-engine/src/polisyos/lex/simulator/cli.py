@@ -79,13 +79,13 @@ def render_impact_markdown(report: NormImpactReport) -> str:
             ]
         )
 
-    if report.schema_version == "1.0" and report.norm_diff_ref is not None:
-        lines.extend(
-            [
-                "**Diff view limitation:** Legacy report does not bind the issued manifest profile.",
-                "",
-            ]
+    if report.schema_version == "1.0":
+        diff_limitation = (
+            "This report has no linked norm diff."
+            if report.norm_diff_ref is None
+            else "Legacy report does not bind the issued manifest profile."
         )
+        lines.extend([f"**Diff view limitation:** {diff_limitation}", ""])
 
     if "legal" in report.passes_executed:
         backend = report.metadata.get("legal_backend")
@@ -112,6 +112,10 @@ def render_impact_markdown(report: NormImpactReport) -> str:
             lines.append(
                 f"- `{delta.norm_id}` {delta.transition.value} [{delta.pass_id}] - {message}"
             )
+            for label, issue in (("Previous", delta.old_issue), ("New", delta.new_issue)):
+                if issue is not None:
+                    issue_path = json.dumps(issue.path, ensure_ascii=False).replace("`", r"\u0060")
+                    lines.append(f"  - {label} finding: {issue.severity.value} at `{issue_path}`")
         lines.append("")
 
     if report.affected_kpis:

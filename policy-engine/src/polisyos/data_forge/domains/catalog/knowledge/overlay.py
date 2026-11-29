@@ -27,10 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 import polisyos.fabric.data_plane as fabric_data_plane
 from polisyos.core import artifacts, canon, contracts, scan_secret_and_pii
-from polisyos.fabric.connectors.types.fixed_units import (
-    FixedUnitFactorError,
-    resolve_fixed_unit_factor,
-)
+from polisyos.fabric.connectors import FixedUnitFactorError, resolve_fixed_unit_factor
 
 ArtifactID = artifacts.ArtifactID
 ArtifactRef = artifacts.ArtifactRef

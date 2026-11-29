@@ -20,10 +20,7 @@ from polisyos.core.contracts.variable_binding import (
     compare_measurement_representation_axes,
     load_variable_representation,
 )
-from polisyos.fabric.connectors.types.fixed_units import (
-    FixedUnitFactorError,
-    resolve_fixed_unit_factor,
-)
+from polisyos.fabric.connectors import FixedUnitFactorError, resolve_fixed_unit_factor
 from polisyos.ir.analytics.backtest_pooling import (
     BacktestFixedUnitTransform,
     BacktestPoolingMeasure,

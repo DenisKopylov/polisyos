@@ -169,6 +169,11 @@ from polisyos.fabric.connectors.types import (
     ValidationResult,
     ValidationSeverity,
 )
+from polisyos.fabric.connectors.types.fixed_units import (
+    FixedUnitFactor,
+    FixedUnitFactorError,
+    resolve_fixed_unit_factor,
+)
 
 # Validation helpers (schema coercion)
 from polisyos.fabric.connectors.validation import (
@@ -253,6 +258,8 @@ __all__ = [
     "FetchRequest",
     "FetchResult",
     "FileTabularConnector",
+    "FixedUnitFactor",
+    "FixedUnitFactorError",
     "FreshnessResult",
     "FreshnessStatus",
     "HealthStatus",
@@ -329,6 +336,7 @@ __all__ = [
     "resolve_async_iterator",
     "resolve_connection_config",
     "resolve_execution_policy",
+    "resolve_fixed_unit_factor",
     "resolve_resilience_config",
     "validate_connector_governance_metadata",
     # === Validation Helpers ===

@@ -1,0 +1,15 @@
+id = "2026-11-30-e02-fabric-fixed-unit-facade"
+title = "Expose fixed-unit conversion through the Fabric connectors facade"
+type = "added"
+component = "fabric"
+owner = "team-polisyos"
+summary = "The supported Fabric connectors facade exposes the fixed-unit factor, error, and resolver used by Catalog overlays and Scientist backtesting."
+evidence = ["src/polisyos/fabric/connectors/__init__.py", "src/polisyos/data_forge/domains/catalog/knowledge/overlay.py", "src/polisyos/scientist/methods/backtesting/pooling.py"]
+compatibility = "The facade re-exports the existing class, error and function objects. Fixed-unit arithmetic and unsupported currency refusal retain the existing behavior."
+change_class = "additive"
+surface_classification = "public_stable: polisyos.fabric.connectors"
+migration = "Import fixed-unit conversion objects from polisyos.fabric.connectors. Existing supported import addresses continue to resolve."
+generated_client_compatibility = "not_applicable"
+public_surface_inventory_reviewed = true
+migration_docs = ["docs/reference/public-surface.md"]
+runbook_docs = []

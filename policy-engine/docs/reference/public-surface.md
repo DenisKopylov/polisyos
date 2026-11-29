@@ -93,7 +93,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
-| `polisyos.fabric` | `public_stable` | `lazy_facade` | 55 | `team-polisyos` | `src/polisyos/fabric/README.md` |
+| `polisyos.fabric` | `public_stable` | `lazy_facade` | 56 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 31 | `team-polisyos` | `src/polisyos/foundry/README.md` |
 | `polisyos.scientist` | `public_stable` | `lazy_facade` | 49 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
@@ -4936,9 +4936,9 @@ write_participation_requirement_bundle
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 55 |
-| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 55 |
-| `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 141 |
+| `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 56 |
+| `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 56 |
+| `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 144 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `eager_exports` | conditional (41/59) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 17 |
@@ -4952,7 +4952,7 @@ write_participation_requirement_bundle
 - Facade: `lazy_facade`
 - Summary: Stable Fabric facade for connector ingestion, world-query, and catalog APIs.
 
-<details><summary>Entrypoint exports (55)</summary>
+<details><summary>Entrypoint exports (56)</summary>
 
 ```text
 AccessRef
@@ -4997,6 +4997,7 @@ fabric_get_data
 fabric_get_fresh_registered_sql_data
 file_lock
 freeze_federation_request
+get_world_branch
 prepare_federation_core_payload
 project_data_requirement_to_catalog_needs
 query_claims
@@ -5020,7 +5021,7 @@ world
 - Facade: `eager_exports`
 - Summary: Explicit public Fabric API facade and connector bridge.
 
-<details><summary>Entrypoint exports (55)</summary>
+<details><summary>Entrypoint exports (56)</summary>
 
 ```text
 AccessRef
@@ -5065,6 +5066,7 @@ fabric_get_data
 fabric_get_fresh_registered_sql_data
 file_lock
 freeze_federation_request
+get_world_branch
 prepare_federation_core_payload
 project_data_requirement_to_catalog_needs
 query_claims
@@ -5088,7 +5090,7 @@ world
 - Facade: `eager_exports`
 - Summary: Data Fabric Connectors - Protocol Foundation & Registry Architecture.
 
-<details><summary>Entrypoint exports (141)</summary>
+<details><summary>Entrypoint exports (144)</summary>
 
 ```text
 API_PROTOCOL_CONNECTOR_CONTRACT
@@ -5149,6 +5151,8 @@ FetchError
 FetchRequest
 FetchResult
 FileTabularConnector
+FixedUnitFactor
+FixedUnitFactorError
 FreshnessResult
 FreshnessStatus
 HealthStatus
@@ -5222,6 +5226,7 @@ requires_capability
 resolve_async_iterator
 resolve_connection_config
 resolve_execution_policy
+resolve_fixed_unit_factor
 resolve_resilience_config
 validate_connector_governance_metadata
 validate_fetch_result_against_schema
@@ -5587,7 +5592,7 @@ evidence_paths_from_fabric_decision_data
 
 </details>
 
-<details><summary>Supported exports (55)</summary>
+<details><summary>Supported exports (56)</summary>
 
 ```text
 AccessRef
@@ -5632,6 +5637,7 @@ fabric_get_data
 fabric_get_fresh_registered_sql_data
 file_lock
 freeze_federation_request
+get_world_branch
 prepare_federation_core_payload
 project_data_requirement_to_catalog_needs
 query_claims
@@ -6824,7 +6830,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.replay` | `src/polisyos/scientist/replay/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
-| `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 102 |
+| `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
 | `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 107 |
 
 #### `polisyos.scientist`
@@ -7403,7 +7409,7 @@ resolve_current_verified_policy_report
 - Facade: `lazy_facade`
 - Summary: Scientist Agent Layer
 
-<details><summary>Entrypoint exports (102)</summary>
+<details><summary>Entrypoint exports (104)</summary>
 
 ```text
 AGENT_PROTOCOLS
@@ -7439,6 +7445,8 @@ LLMDataNeedExtractorAgent
 LLMDrafterAgent
 LLMFormalizerAgent
 LLMPIAgent
+ManagedN4InvocationError
+ManagedN4ResponseInvalidError
 MockAgent
 MockCriticAgent
 MockDataNeedExtractorAgent

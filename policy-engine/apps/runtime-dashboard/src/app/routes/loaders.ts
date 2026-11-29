@@ -57,6 +57,6 @@ export const loadRunDetail = createRunDetailLoader();
 
 export async function loadEvidenceWorkspace({ request }: LoaderFunctionArgs) {
   return instrumentRouteLoader("evidence.fabric", async () =>
-    primeEvidenceWorkspace(request.url),
+    primeEvidenceWorkspace(request.url, "navigation"),
   );
 }

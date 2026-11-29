@@ -126,7 +126,10 @@ export default function EvidenceFabric() {
   );
 
   const profileRows = profilesQuery.data?.profiles;
-  const connectorRows = connectorsQuery.data?.connectors;
+  const connectorResponse = connectorsQuery.isError
+    ? undefined
+    : connectorsQuery.data;
+  const connectorRows = connectorResponse?.connectors;
   const profileInventory =
     Array.isArray(profileRows) &&
     profileRows.every((row) => typeof asRecord(row)?.profile_id === "string")
@@ -285,14 +288,14 @@ export default function EvidenceFabric() {
         generatedAt:
           runContextQuery.data?.meta?.generated_at ??
           promotionCandidatesQuery.data?.meta?.generated_at ??
-          connectorsQuery.data?.meta?.generated_at ??
+          connectorResponse?.meta?.generated_at ??
           null,
         profiles,
         runContext,
       }),
     [
       connectors,
-      connectorsQuery.data?.meta?.generated_at,
+      connectorResponse?.meta?.generated_at,
       profiles,
       promotionCandidatesQuery.data?.meta?.generated_at,
       runContext,

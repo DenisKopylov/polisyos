@@ -36,9 +36,11 @@ type RunTabQueryOptions =
 
 const RUN_DETAIL_BOOTSTRAP_ATTEMPTS = 8;
 
-function ensureQueryData(
-  options: RunTabQueryOptions | ReturnType<typeof buildBootstrapQueryOptions>,
-) {
+type RouteQueryOptions =
+  | RunTabQueryOptions
+  | ReturnType<typeof buildBootstrapQueryOptions>;
+
+function ensureQueryData(options: RouteQueryOptions) {
   return queryClient.ensureQueryData(options as never);
 }
 
@@ -165,21 +167,60 @@ export async function primeRunTab(runId: string, tabKey: RunTabKey) {
   return { runBootstrapPending: !runReady, runId, tabKey };
 }
 
-export async function primeEvidenceWorkspace(urlLike: string | URL) {
+type EvidenceWorkspaceRead = "navigation" | "prefetch";
+
+async function readEvidenceQuery(
+  options: RouteQueryOptions,
+  mode: EvidenceWorkspaceRead,
+  allowUnavailable = false,
+) {
+  if (mode === "prefetch") {
+    return ensureQueryData(options);
+  }
+  try {
+    // A cached success cannot establish access or availability for this entry.
+    return await queryClient.fetchQuery({ ...options, staleTime: 0 } as never);
+  } catch (error) {
+    if (
+      allowUnavailable &&
+      isRuntimeApiRequestError(error) &&
+      (error.status === 404 || error.status === 503)
+    ) {
+      // The mounted panel observes the query's original typed error.
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+export async function primeEvidenceWorkspace(
+  urlLike: string | URL,
+  mode: EvidenceWorkspaceRead = "prefetch",
+) {
+  const search = parseEvidenceSearchParams(resolveUrl(urlLike));
   const workspacePrefetchKeys =
     resolveRoutePrefetchEntry("/evidence")?.entry.handle.prefetch ?? [];
-  await primeWorkspace(workspacePrefetchKeys);
-  await ensureQueryData(
-    capabilitySearchQueryOptions(
-      createCapabilitySearchRequest(
-        "evidence",
-        "evidence-capability-discovery",
+  await Promise.all(
+    workspacePrefetchKeys.map((key) =>
+      readEvidenceQuery(
+        buildBootstrapQueryOptions(key),
+        mode,
+        key === "connectors" || key === "dataIndexStats",
       ),
     ),
   );
-  const search = parseEvidenceSearchParams(resolveUrl(urlLike));
+  await readEvidenceQuery(
+    capabilitySearchQueryOptions(
+      createCapabilitySearchRequest(
+        search.capability ?? "evidence",
+        "evidence-capability-discovery",
+      ),
+    ),
+    mode,
+    true,
+  );
   if (search.runId) {
-    await ensureQueryData(runEvidenceContextQueryOptions(search.runId));
+    await readEvidenceQuery(runEvidenceContextQueryOptions(search.runId), mode);
   }
   return search;
 }

@@ -383,6 +383,33 @@ describe("EvidenceFabricPage", () => {
     );
   });
 
+  it.each(["freshness-braid", "connector-cards"])(
+    "withholds rejected cached connector rows from %s",
+    (surface) => {
+      useConnectorsMock.mockReturnValue({
+        data: {
+          connectors: [
+            {
+              connector_id: "stale-cached-connector",
+              namespace: "stale-cached-connector",
+              version: "1.0",
+              loaded: true,
+            },
+          ],
+        },
+        error: new Error("Connector registry unavailable"),
+        isError: true,
+        isLoading: false,
+      });
+
+      renderEvidencePage(`/evidence?surface=${surface}`, "en");
+
+      expect(screen.getByTestId("evidence-page")).toBeVisible();
+      expect(screen.getByText("Unable to load connectors")).toBeVisible();
+      expect(screen.queryAllByText(/stale-cached-connector/i)).toHaveLength(0);
+    },
+  );
+
   it("reports zero from an empty registry or an observed update and uses the selected Ukrainian plural", () => {
     useConnectorsMock.mockReturnValue({
       data: { connectors: [] },

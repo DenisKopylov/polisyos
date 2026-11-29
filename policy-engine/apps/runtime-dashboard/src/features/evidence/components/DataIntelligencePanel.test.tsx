@@ -4,6 +4,10 @@ import userEvent from "@testing-library/user-event";
 
 import { RuntimeApiRequestError } from "@/api/http";
 import type {
+  DataDiscoverRequest,
+  DataDiscoverResponse,
+} from "@/api/hooks/useDiscoverDataSources";
+import type {
   DataPreviewRequest,
   DataPreviewResponse,
 } from "@/api/hooks/usePreviewFetchPlan";
@@ -258,6 +262,7 @@ describe("DataIntelligencePanel", () => {
       },
       error: null,
       isPending: false,
+      isSuccess: true,
       mutate: discoverMutateMock,
     });
     usePreviewFetchPlanMock.mockReturnValue({
@@ -581,9 +586,61 @@ describe("DataIntelligencePanel", () => {
       for (const group of lastRunGroups) {
         expect(within(group).getByText(expected)).toBeVisible();
       }
-      expect(screen.getByText("42")).toBeVisible();
+      expect(screen.queryByText("42") !== null).toBe(!isError);
+      const sourceAtlas = within(
+        screen.getByTestId("evidence-source-atlas-panel"),
+      );
+      expect(sourceAtlas.queryAllByText("3")).toHaveLength(isError ? 0 : 2);
     },
   );
+
+  it("keeps the successful discovery summary when the index read fails", async () => {
+    const user = userEvent.setup();
+    const discover = vi.fn<
+      (request: DataDiscoverRequest) => Promise<DataDiscoverResponse>
+    >(async () => ({
+      meta: { request_id: "req-discover" },
+      candidates: [
+        {
+          candidate_id: "discover-selected",
+          connector_id: "world-bank",
+          dataset_id: "inflation",
+          metric_id: "inflation",
+        },
+      ],
+      docs_fetched_total: 6,
+    }));
+    useDiscoverDataSourcesMock.mockImplementation(
+      function useFixtureDiscoverMutation() {
+        return useMutation({ mutationFn: discover });
+      },
+    );
+    const view = renderWithProviders(<DataIntelligencePanel />, {
+      interactiveProviders: true,
+    });
+
+    await user.type(
+      screen.getByLabelText("panels.dataIntelligence.metric"),
+      "inflation",
+    );
+    await user.click(screen.getByTestId("evidence-discover"));
+    expect(discover).toHaveBeenCalledTimes(1);
+    const summary =
+      'panels.dataIntelligence.lastDiscoverSummary:{"docs":"6","candidates":"1"}';
+    expect(await screen.findByText(summary)).toBeVisible();
+
+    useDataIndexStatsMock.mockReturnValue({
+      data: { stats: { index_docs_total: 42 } },
+      error: new RuntimeApiRequestError(null, 503, "Index stats unavailable"),
+      isError: true,
+      isLoading: false,
+    });
+    view.rerender(<DataIntelligencePanel />);
+
+    expect(screen.getByText(/Index stats unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText("42")).not.toBeInTheDocument();
+    expect(screen.getByText(summary)).toBeVisible();
+  });
 
   it("keeps catalog profile selection explicit and explains unresolved or conflicting intent", async () => {
     const user = userEvent.setup();

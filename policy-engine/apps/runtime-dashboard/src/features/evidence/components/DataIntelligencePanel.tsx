@@ -214,9 +214,20 @@ export default function DataIntelligencePanel({
   );
 
   const indexStatsQuery = useDataIndexStats();
-  const docsAddedLastRun = readObservedDocsAddedLastRun(
-    indexStatsQuery.isError ? null : indexStatsQuery.data?.stats,
-  );
+  const indexStats = indexStatsQuery.isError
+    ? undefined
+    : indexStatsQuery.data?.stats;
+  function formatIndexStat(
+    value: number | undefined,
+    format: (value: number) => string = formatNumber,
+  ) {
+    return typeof value === "number" &&
+      Number.isSafeInteger(value) &&
+      value >= 0
+      ? format(value)
+      : t("common.unknown");
+  }
+  const docsAddedLastRun = readObservedDocsAddedLastRun(indexStats);
   const docsAddedLastRunLabel = t("panels.dataIntelligence.docsAddedLastRun");
   const docsAddedLastRunValue =
     docsAddedLastRun === null
@@ -752,7 +763,7 @@ export default function DataIntelligencePanel({
               {t("panels.dataIntelligence.indexedSources")}
             </p>
             <p className="mt-1 font-semibold">
-              {formatNumber(indexStatsQuery.data?.stats.indexed_sources ?? 0)}
+              {formatIndexStat(indexStats?.indexed_sources)}
             </p>
           </div>
           <div
@@ -1047,53 +1058,51 @@ export default function DataIntelligencePanel({
         {indexStatsQuery.error ? (
           <ApiErrorAlert error={indexStatsQuery.error} />
         ) : null}
-        {indexStatsQuery.data ? (
-          <>
-            <div className="grid gap-2 md:grid-cols-4">
-              <div className="bg-surface/40 border-line rounded-lg border p-2 text-xs">
-                <p className="text-muted">
-                  {t("panels.dataIntelligence.indexDocs")}
-                </p>
-                <p className="text-sm font-semibold">
-                  {formatNumber(indexStatsQuery.data.stats.index_docs_total)}
-                </p>
-              </div>
-              <div className="bg-surface/40 border-line rounded-lg border p-2 text-xs">
-                <p className="text-muted">
-                  {t("panels.dataIntelligence.indexSize")}
-                </p>
-                <p className="text-sm font-semibold">
-                  {formatBytes(indexStatsQuery.data.stats.index_size_bytes)}
-                </p>
-              </div>
-              <div className="bg-surface/40 border-line rounded-lg border p-2 text-xs">
-                <p className="text-muted">
-                  {t("panels.dataIntelligence.indexedSources")}
-                </p>
-                <p className="text-sm font-semibold">
-                  {formatNumber(indexStatsQuery.data.stats.indexed_sources)}
-                </p>
-              </div>
-              <div
-                className="bg-surface/40 border-line rounded-lg border p-2 text-xs"
-                role="group"
-                aria-label={docsAddedLastRunLabel}
-              >
-                <p className="text-muted">{docsAddedLastRunLabel}</p>
-                <p className="text-sm font-semibold">{docsAddedLastRunValue}</p>
-              </div>
-            </div>
-            {discoverMutation.data ? (
-              <p className="text-muted text-xs">
-                {t("panels.dataIntelligence.lastDiscoverSummary", {
-                  docs: formatNumber(discoverMutation.data.docs_fetched_total),
-                  candidates: formatNumber(
-                    (discoverMutation.data.candidates ?? []).length,
-                  ),
-                })}
+        {indexStats || indexStatsQuery.isError ? (
+          <div className="grid gap-2 md:grid-cols-4">
+            <div className="bg-surface/40 border-line rounded-lg border p-2 text-xs">
+              <p className="text-muted">
+                {t("panels.dataIntelligence.indexDocs")}
               </p>
-            ) : null}
-          </>
+              <p className="text-sm font-semibold">
+                {formatIndexStat(indexStats?.index_docs_total)}
+              </p>
+            </div>
+            <div className="bg-surface/40 border-line rounded-lg border p-2 text-xs">
+              <p className="text-muted">
+                {t("panels.dataIntelligence.indexSize")}
+              </p>
+              <p className="text-sm font-semibold">
+                {formatIndexStat(indexStats?.index_size_bytes, formatBytes)}
+              </p>
+            </div>
+            <div className="bg-surface/40 border-line rounded-lg border p-2 text-xs">
+              <p className="text-muted">
+                {t("panels.dataIntelligence.indexedSources")}
+              </p>
+              <p className="text-sm font-semibold">
+                {formatIndexStat(indexStats?.indexed_sources)}
+              </p>
+            </div>
+            <div
+              className="bg-surface/40 border-line rounded-lg border p-2 text-xs"
+              role="group"
+              aria-label={docsAddedLastRunLabel}
+            >
+              <p className="text-muted">{docsAddedLastRunLabel}</p>
+              <p className="text-sm font-semibold">{docsAddedLastRunValue}</p>
+            </div>
+          </div>
+        ) : null}
+        {discoverMutation.isSuccess && discoverMutation.data ? (
+          <p className="text-muted text-xs">
+            {t("panels.dataIntelligence.lastDiscoverSummary", {
+              docs: formatNumber(discoverMutation.data.docs_fetched_total),
+              candidates: formatNumber(
+                (discoverMutation.data.candidates ?? []).length,
+              ),
+            })}
+          </p>
         ) : null}
 
         <div className="space-y-3">

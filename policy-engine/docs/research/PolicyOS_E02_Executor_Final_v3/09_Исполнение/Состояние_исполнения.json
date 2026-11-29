@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-eight named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05 and SRV-03-02 have partial evidence.",
-        "next": "Finish exact integer and fitted RNG continuation, actual authorized replicate, selected fiscal and candidate consumers, mixed provider/compute stopping, and runner checkpoint continuation. Apply the 29 November repair archive controls to their owners in the current work plan and verify the four I02 scenarios. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-eight named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05, SRV-03-02 and TRN-03-04 have partial evidence.",
+        "next": "Finish exact integer coordinates and authorized replicate, selected fiscal and candidate consumers, mixed provider/compute stopping, runner checkpoint continuation and effective indexed lesson weight. Verify the four I02 scenarios with the applied archive controls. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -41662,7 +41662,7 @@
       "track_id": "02-A",
       "track_position": 3,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "opt_sequence",
       "base_commit": "268376e68",
@@ -41717,6 +41717,13 @@
           "result": "39 scoped tests pass. Current Torch snapshot binds exact draw dtype and first-point integer state. Saved float32 and float64 resume with the opposite process default, and a cancelled live draw reopens the exact saved prefix.",
           "source_commit": "1b96056665829f2d3405f77a5fd2f0696fbe047e",
           "guard_sha256": "511ed8677610180c0786c3ba29247e78a2b287ca7ffd085f9df47389cb156eae"
+        },
+        {
+          "id": "ctl-native-cpu-owned-acquisition-cold-replay",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl02-05-native.oMAf3HSp/r2-retained-read/",
+          "result": "Actual distinct ambient-seed OS processes consume an exact Random and fitted GP checkpoint; two subsequent executable proposals and owned RNG fingerprints match, with original physical MethodJob refs and no new work in the fresh reader. Separate actual PI and joint qEI plus five malformed byte controls. Same default CPU precision.",
+          "source_commit": "d3ba5a0efa0dbb9fa60e7173d9e6f2a74634dabb",
+          "guard_sha256": "cfaafa4aeff7d8f75bc52493d7d9223bb075b8a754baa8b9729d5cdbe91a9f02"
         }
       ],
       "blockers": [],
@@ -41792,6 +41799,24 @@
           "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "ctl-portable-sobol-precision"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-CTL-02-05",
+          "test_id": "TEST-CTL-02-05",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Named CPU Python 3.14 Random and fitted single GP replay actual next inputs through registered MethodJob. Owned RNG controls stochastic acquisition and is portable across processes in the same Torch default precision. Corrupt stream and foreign model/space refuse atomically.",
+          "criterion_pointer": "04_Трассировка/CTL-02.json#/requirements/4",
+          "test_ids": [
+            "TEST-CTL-02-05"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B01"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "ctl-native-cpu-owned-acquisition-cold-replay"
           ],
           "remaining_kinds": []
         }
@@ -42882,7 +42907,7 @@
       "track_id": "02-C",
       "track_position": 1,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "QUALIFIED_NAMED_PROFILE",
+      "local_qualification": "PARTIAL",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "trn_follow",
       "base_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4",
@@ -42988,6 +43013,13 @@
           "result": "Five exact committed-source checks pass for query, fresh top_patterns, calibration report, historical snapshot and v1 reader. No dependency on unreleased report 1.2.",
           "source_commit": "44c1d6a9feed0767f901d652eeb9f351ea8b54f5",
           "guard_sha256": "75d6b6d2c44af4af859b4fd9b6aedd3dce25efbba12f0e4d075631af70fe51fb"
+        },
+        {
+          "id": "trn-indexed-current-age-weight-counterexample",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02-d-shared.Zi5Qwtqx/r3-fresh/",
+          "result": "Current effective lesson grade drops at 100 days but fresh indexed generator keeps historical weight 0.65; direct materialization gives 0.325 on the same selected scope. Exact source and inputs pinned. This qualification is reopened.",
+          "source_commit": "d3ba5a0efa0dbb9fa60e7173d9e6f2a74634dabb",
+          "guard_sha256": "1693d9ab93d86f4d745818e713da8997b8bac3c2d7e67dfa04bd1fa4c3a107ec"
         }
       ],
       "blockers": [],
@@ -43050,8 +43082,8 @@
         {
           "requirement_id": "REQ-TRN-03-04",
           "test_id": "TEST-TRN-03-04",
-          "status": "CONFIRMED_LOCAL_PROFILE",
-          "basis": "Native producer and fresh generator preserve origin and target, selected source run, stage/tags, trust, after-eligibility quota and old grade/weight. Scope and wrong source refuse without materialization, revocation withholds existing projected hints, and same-byte alternate lacking exact selected parent remains historical only.",
+          "status": "PARTIAL",
+          "basis": "Selected materialized lesson reaches report and actual generator. Fresh native D proves an effective-age mismatch for indexed weight. Preserve direct age arithmetic, apply to current indexed read and verify no double attenuation and expiry.",
           "criterion_pointer": "04_Трассировка/TRN-03.json#/requirements/3",
           "test_ids": [
             "TEST-TRN-03-04"
@@ -43060,11 +43092,15 @@
             "E02-I02-D-B04",
             "E02-X03-B03"
           ],
-          "assessment": "selected_profile_qualified",
+          "assessment": "selected_profile_partial",
           "evidence_refs": [
-            "trn03_native_hint_qualified"
+            "trn03_native_hint_qualified",
+            "trn-indexed-current-age-weight-counterexample"
           ],
-          "remaining_kinds": []
+          "remaining_kinds": [
+            "consumer_missing",
+            "verification_missing"
+          ]
         }
       ]
     },

@@ -21720,7 +21720,7 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "Four packets in scope, 21 requirements, 19 original local test contracts and one CS-004 addendum. DDM-01 confirms requirements 01–04 locally. Requirement 05 source checks pass and the installed profile remains at DA-05.",
+        "status": "Four packets in scope, 21 requirements, 19 original local test contracts and one CS-004 addendum. Eight requirements confirmed locally. DDM-01 confirms 01–04; 05 source checks pass and the installed profile remains at DA-05. LEX-01 confirms 01–04 and E02-I11-C.",
         "baseline_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
         "next": "BER and Lex are independent. DDM-01 characterization precedes DDM-02 applicability, policy and calibration. Qualify E02-I11-A/B/C on the named local profiles."
       }
@@ -44254,15 +44254,26 @@
       "lane_sequence": 11,
       "track_id": "11-C",
       "track_position": 1,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
-      "integration_qualification": "NOT_RUN",
+      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
+      "integration_qualification": "QUALIFIED_NAMED_PROFILE",
       "assigned_executor": "/root/lex11",
       "base_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
-      "integrated_commit": null,
-      "actual_write_set": [],
-      "shared_writer": null,
-      "decision_records": [],
+      "integrated_commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
+      "actual_write_set": [
+        "policy-engine/docs/how-to/lex-impact-report-migration.md",
+        "policy-engine/src/polisyos/lex/legal_evaluation/impact_diff.py",
+        "policy-engine/src/polisyos/lex/simulator/cli.py",
+        "policy-engine/tests/unit/lex/legal_evaluation/test_impact_diff.py",
+        "policy-engine/tests/unit/remediation/test_lex_impact_semantics.py"
+      ],
+      "shared_writer": "/root/lex11",
+      "decision_records": [
+        {
+          "decision_id": "DEC-LEX-01-01",
+          "resolution": "Declare typed_segments_v1 for new writers, preserve historical fingerprint and exact archived reads. Upgrade selected readers before opt-in writer."
+        }
+      ],
       "requirement_ids": [
         "REQ-LEX-01-01",
         "REQ-LEX-01-02",
@@ -44275,9 +44286,95 @@
         "TEST-LEX-01-03",
         "TEST-LEX-01-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "lex11_paths_native",
+          "output": "Primary:policy-engine/_cache/e02/lane11-lex-independent.0iwAA03O/",
+          "source_commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
+          "guard_sha256": "9c7367dbb9ab27d228eb05b371cf2553985e27a0e9a37d24444831f2819f17cc",
+          "result": "67 exact impact, NormDiff, and CLI tests pass independently. Structural slash and typed-segment controls preserve separate transitions and exact duplicate multiplicities."
+        },
+        {
+          "id": "lex11_selected_cold",
+          "output": "Primary:policy-engine/_cache/e02/lane11-lex-paths/result.json",
+          "source_commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
+          "output_sha256": "55c865e101628a56f61fd996aaa48c3ebfb8b7fcef4a1121a1abc3bf883b9df0",
+          "result": "Actual retained old selected 1.1 and historical 1.0 bytes read. Fresh JSON and Markdown recover the same selected 1.1 report, exact norm diff, rule changes, path and severity. Wrong scope and removed or unknown profile decline. Candidate topics retain unknown direction and legal/causal limits."
+        }
+      ],
       "blockers": [],
-      "deferred_ids": []
+      "deferred_ids": [],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-LEX-01-01",
+          "criterion_pointer": "04_Трассировка/LEX-01.json#/requirements/0",
+          "test_ids": [
+            "TEST-LEX-01-01"
+          ],
+          "binding_ids": [
+            "E02-I11-C-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual compliance delta grouping distinguishes literal slash from segment boundaries and distinguishes integer and string segments. Duplicate and severity semantics are preserved. Historical fingerprints and IDs are retained.",
+          "evidence_refs": [
+            "lex11_paths_native",
+            "lex11_selected_cold"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-LEX-01-02",
+          "criterion_pointer": "04_Трассировка/LEX-01.json#/requirements/1",
+          "test_ids": [
+            "TEST-LEX-01-02"
+          ],
+          "binding_ids": [
+            "E02-I11-C-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Selected NormPacks exercise all four change types and real legal-pass compliance outcomes, issue multiplicity, severity, role and shape.",
+          "evidence_refs": [
+            "lex11_paths_native",
+            "lex11_selected_cold"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-LEX-01-03",
+          "criterion_pointer": "04_Трассировка/LEX-01.json#/requirements/2",
+          "test_ids": [
+            "TEST-LEX-01-03"
+          ],
+          "binding_ids": [
+            "E02-I11-C-B02"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Fresh selected 1.1 CAS reader and CLI JSON/Markdown consume exact sources and verify the profile, counts, issues and limits. Original 1.0 and old selected 1.1 bytes remain readable within their recorded profiles.",
+          "evidence_refs": [
+            "lex11_paths_native",
+            "lex11_selected_cold"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-LEX-01-04",
+          "criterion_pointer": "04_Трассировка/LEX-01.json#/requirements/3",
+          "test_ids": [
+            "TEST-LEX-01-02",
+            "TEST-LEX-01-04"
+          ],
+          "binding_ids": [
+            "E02-I11-C-B02"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Performed AST coverage is limited to selected fixture rules, and default stub remains explicit. Candidate topics are qualitative with unknown direction. The actual authority gate refuses the report as legal/causal authority.",
+          "evidence_refs": [
+            "lex11_paths_native",
+            "lex11_selected_cold"
+          ],
+          "remaining_kinds": []
+        }
+      ]
     },
     {
       "packet_id": "DFK-01",
@@ -47038,10 +47135,25 @@
     },
     {
       "scenario_id": "E02-I11-C",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
+      "profile": "Python 3.14.3, actual synthetic NormPacks and LegalPass AST or explicitly limited stub, FileSystemCAS and separate reader-first CLI processes.",
+      "evidence": [
+        {
+          "id": "lex11_paths_native",
+          "output": "Primary:policy-engine/_cache/e02/lane11-lex-independent.0iwAA03O/",
+          "source_commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
+          "guard_sha256": "9c7367dbb9ab27d228eb05b371cf2553985e27a0e9a37d24444831f2819f17cc",
+          "result": "67 exact impact, NormDiff, and CLI tests pass independently. Structural slash and typed-segment controls preserve separate transitions and exact duplicate multiplicities."
+        },
+        {
+          "id": "lex11_selected_cold",
+          "output": "Primary:policy-engine/_cache/e02/lane11-lex-paths/result.json",
+          "source_commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
+          "output_sha256": "55c865e101628a56f61fd996aaa48c3ebfb8b7fcef4a1121a1abc3bf883b9df0",
+          "result": "Actual retained old selected 1.1 and historical 1.0 bytes read. Fresh JSON and Markdown recover the same selected 1.1 report, exact norm diff, rule changes, path and severity. Wrong scope and removed or unknown profile decline. Candidate topics retain unknown direction and legal/causal limits."
+        }
+      ],
       "binding_ids": [
         "E02-I11-C-B01",
         "E02-I11-C-B02"

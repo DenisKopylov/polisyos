@@ -77,6 +77,13 @@
     contain-intrinsic-size: 720px;
   }
 
+  @media print {
+    .monograph-section {
+      content-visibility: visible;
+      contain-intrinsic-size: none;
+    }
+  }
+
   .prose {
     position: relative;
     max-width: 68ch;

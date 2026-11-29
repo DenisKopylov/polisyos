@@ -61,4 +61,19 @@ describe("run status helpers", () => {
       { status: "running", count: 1 },
     ]);
   });
+
+  it("counts missing statuses without changing the producer groups", () => {
+    expect(
+      groupRunsByStatus([
+        { status: undefined },
+        { status: null },
+        { status: "completed" },
+        { status: "done" },
+      ]),
+    ).toEqual([
+      { status: "", count: 2 },
+      { status: "completed", count: 1 },
+      { status: "done", count: 1 },
+    ]);
+  });
 });

@@ -359,6 +359,10 @@ for (const [variable, reason] of [
   ["classification", "Typed interaction-classification label."],
   ["composition", "Typed policy-composition status."],
   ["current", "Provenance status of the current candidate basis."],
+  [
+    "dimension",
+    "DistributionalPanel and DecisionCardView format the modeled cohort partition dimension as a display label.",
+  ],
   ["entryBackend", "Joblib backend identity observed at entry."],
   ["entryDigest", "SHA-256 identity of joblib configuration at entry."],
   ["entryVersion", "Joblib implementation version observed at entry."],
@@ -394,6 +398,7 @@ for (const [variable, reason] of [
   ["stage", "Typed candidate-evaluation stage."],
   ["terminal", "Typed terminal action or outcome label."],
   ["unit", "Declared outcome unit label."],
+  ["years", "OverviewTab formats the holdout years as a single year or range."],
 ] as const) {
   NON_NUMERIC_VARIABLE_REASONS.set(variable, reason);
 }
@@ -404,16 +409,112 @@ const INTERPOLATION_VARIABLE_KEY_SET_SHA256 =
   "d0467a16ab4bad801c46289bfc1e043d54793e549e82cf02398361b6fa6dd5a3";
 const ACTIVE_LOCALE_KEY_SET_SHA256 =
   "8aff2ffc484308c2790e81e293f06b06d34f02703b5e35aaf83749ddc242b4f1";
-const ACTIVE_LOCALE_LEAF_COUNT = 3376;
+const BASE_ACTIVE_LOCALE_LEAF_COUNT = 3376;
+const E02_CLOSEOUT_LOCALE_KEYS = new Set([
+  "common.admissionRecovery.openRun",
+  "pages.runs.predictiveCalibration.intentAccepted",
+  "shared.ui.apiErrorAlert.access.next",
+  "shared.ui.apiErrorAlert.access.summary",
+  "shared.ui.apiErrorAlert.conflict.next",
+  "shared.ui.apiErrorAlert.conflict.summary",
+  "shared.ui.apiErrorAlert.missing.next",
+  "shared.ui.apiErrorAlert.missing.summary",
+  "shared.ui.apiErrorAlert.mutationUncertain",
+  "shared.ui.apiErrorAlert.mutationOutcomeTitle",
+  "shared.ui.apiErrorAlert.offline.next",
+  "shared.ui.apiErrorAlert.offline.summary",
+  "shared.ui.apiErrorAlert.server.next",
+  "shared.ui.apiErrorAlert.server.summary",
+  "shared.ui.apiErrorAlert.technicalDetails",
+  "shared.ui.apiErrorAlert.unknown.next",
+  "shared.ui.apiErrorAlert.unknown.summary",
+  "shared.ui.apiErrorAlert.validation.next",
+  "shared.ui.apiErrorAlert.validation.summary",
+  "panels.reviewCollaboration.confirmedParticipants",
+  "panels.reviewCollaboration.connectionError",
+  "panels.reviewCollaboration.disconnected",
+  "panels.reviewCollaboration.participantsUnavailable",
+  "panels.reviewCollaboration.waiting",
+  "pages.artifacts.bureaucratic.asOfNotEstablished",
+  "pages.artifacts.bureaucratic.confidenceInterval",
+  "pages.artifacts.bureaucratic.documentStatus.archived",
+  "pages.artifacts.bureaucratic.documentStatus.draft",
+  "pages.artifacts.bureaucratic.documentStatus.signed_external",
+  "pages.artifacts.bureaucratic.docxUnavailable",
+  "pages.artifacts.bureaucratic.draftNotice",
+  "pages.artifacts.bureaucratic.epistemicOrigins.evidence_filled",
+  "pages.artifacts.bureaucratic.epistemicOrigins.imported",
+  "pages.artifacts.bureaucratic.epistemicOrigins.model_generated",
+  "pages.artifacts.bureaucratic.epistemicOrigins.operator_filled",
+  "pages.artifacts.bureaucratic.epochAsOf",
+  "pages.artifacts.bureaucratic.epochStatus.contested",
+  "pages.artifacts.bureaucratic.epochStatus.current",
+  "pages.artifacts.bureaucratic.epochStatus.not_established",
+  "pages.artifacts.bureaucratic.epochStatus.revalidation_required",
+  "pages.artifacts.bureaucratic.epochStatus.stale",
+  "pages.artifacts.bureaucratic.epochUnestablished",
+  "pages.artifacts.bureaucratic.epochValidity",
+  "pages.artifacts.bureaucratic.genreNames.analitichna_zapyska",
+  "pages.artifacts.bureaucratic.genreNames.expert_vysnovok",
+  "pages.artifacts.bureaucratic.genreNames.postanova_kmu",
+  "pages.artifacts.bureaucratic.genreNames.zakonoproekt",
+  "pages.artifacts.bureaucratic.htmlDownload",
+  "pages.artifacts.bureaucratic.htmlValidationStatus",
+  "pages.artifacts.bureaucratic.print",
+  "pages.artifacts.bureaucratic.provenance",
+  "pages.artifacts.bureaucratic.revalidationRequired",
+  "pages.artifacts.bureaucratic.sourceLinkUnavailable",
+  "pages.artifacts.bureaucratic.sources",
+  "pages.artifacts.bureaucratic.validityUnestablished",
+  "pages.artifacts.decisionCard.causalReportDiagnosticsUnavailable",
+  "pages.artifacts.decisionCard.causalReportEstimate",
+  "pages.artifacts.decisionCard.causalReportEstimateUnavailable",
+  "pages.artifacts.decisionCard.causalReportIdentificationUnestablished",
+  "pages.artifacts.decisionCard.causalReportStatus",
+  "pages.artifacts.decisionCard.causalReportTitle",
+  "pages.artifacts.decisionCard.reportedIntervals",
+  "pages.artifacts.simulation.distributionalPanel.outcomeBasis",
+  "pages.evidence.estimatedDatasets",
+  "pages.evidence.knownDatasets",
+  "pages.evidence.loadedConnectors",
+  "pages.runs.candidateSimulation.modelInputContinuationN6Deferred",
+  "pages.runs.predictiveCalibration.holdoutYears",
+  "pages.runs.predictiveCalibration.outcomeRelationRef",
+  "pages.runs.predictiveCalibration.outcomeRelationUnavailable",
+  "pages.runs.predictiveCalibration.selectedOutcomeLevel",
+  "pages.runs.predictiveCalibration.seriesCoverage",
+  "pages.runs.predictiveCalibration.seriesRate",
+  "shared.charts.uncertaintyBand.levelUnknown",
+  "shared.charts.uncertaintyBand.reportedBounds",
+  "shared.charts.uncertaintyBand.semantics.confidence_interval",
+  "shared.charts.uncertaintyBand.semantics.credible_interval",
+  "shared.charts.uncertaintyBand.semantics.deterministic_bounds",
+  "shared.charts.uncertaintyBand.semantics.heuristic_range",
+  "shared.charts.uncertaintyBand.semantics.unknown",
+  "shell.header.workspaceAccessCheckRejected",
+  "shell.header.workspaceAccessChecking",
+  "shell.header.workspaceAccessUnverified",
+  "shell.header.workspaceSessionRequired",
+  "shell.liveUpdates.connected",
+  "shell.liveUpdates.degradedPolling",
+  "shell.liveUpdates.statusChanged",
+  "shell.liveUpdates.unknownStatus",
+  "shell.liveUpdates.waitingForDecision",
+  "surfaceRegistry.panels.sensitivityAvailability.description",
+  "surfaceRegistry.panels.sensitivityAvailability.label",
+  "surfaceRegistry.panels.stressTestAvailability.description",
+  "surfaceRegistry.panels.stressTestAvailability.label",
+]);
+const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
+  "9c0e86fb6be42fa8d6717123895bebdcd41d10609c69e08aefd9e79b1f7a027b";
+const ACTIVE_LOCALE_LEAF_COUNT =
+  BASE_ACTIVE_LOCALE_LEAF_COUNT + E02_CLOSEOUT_LOCALE_KEYS.size;
 const BASE_NON_COUNT_MESSAGE_COUNT = 348;
 const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
   "pages.runs.candidateSimulation.modelInputContinuationBoundary",
   "pages.runs.candidateSimulation.modelInputContinuationResultRef",
   "pages.runs.candidateSimulation.modelInputContinuationSimulation",
 ];
-const NON_COUNT_MESSAGE_COUNT =
-  BASE_NON_COUNT_MESSAGE_COUNT + MODEL_INPUT_CONTINUATION_MESSAGE_PATHS.length;
-const ACTIVE_VARIABLE_USE_COUNT = 548;
 // Keep the base interpolation census pinned separately; each admitted extension
 // is enumerated below so the historical digest remains stable and reviewable.
 const BASE_VARIABLE_USE_COUNT = 530;
@@ -452,14 +553,51 @@ const MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES = [
   "pages.runs.candidateSimulation.modelInputContinuationResultRef#{ref}",
   "pages.runs.candidateSimulation.modelInputContinuationSimulation#{status}",
 ];
+const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
+  "pages.artifacts.bureaucratic.confidenceInterval#{level}",
+  "pages.artifacts.bureaucratic.confidenceInterval#{lower}",
+  "pages.artifacts.bureaucratic.confidenceInterval#{upper}",
+  "pages.artifacts.bureaucratic.htmlValidationStatus#{ast}",
+  "pages.artifacts.bureaucratic.htmlValidationStatus#{parity}",
+  "pages.artifacts.decisionCard.causalReportEstimate#{value}",
+  "pages.artifacts.decisionCard.causalReportStatus#{status}",
+  "pages.artifacts.simulation.distributionalPanel.outcomeBasis#{dimension}",
+  "pages.artifacts.simulation.distributionalPanel.outcomeBasis#{metric}",
+  "pages.evidence.estimatedDatasets#{value}",
+  "pages.evidence.knownDatasets#{value}",
+  "pages.runs.predictiveCalibration.holdoutYears#{years}",
+  "pages.runs.predictiveCalibration.selectedOutcomeLevel#{observed}",
+  "pages.runs.predictiveCalibration.selectedOutcomeLevel#{target}",
+  "pages.runs.predictiveCalibration.selectedOutcomeLevel#{unit}",
+  "shared.charts.uncertaintyBand.reportedBounds#{lower}",
+  "shared.charts.uncertaintyBand.reportedBounds#{type}",
+  "shared.charts.uncertaintyBand.reportedBounds#{upper}",
+  "shell.liveUpdates.statusChanged#{runId}",
+  "shell.liveUpdates.statusChanged#{status}",
+  "shell.liveUpdates.waitingForDecision#{runId}",
+];
+const E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS = new Set(
+  E02_CLOSEOUT_VARIABLE_USE_IDENTITIES.map((identity) =>
+    identity.slice(0, identity.lastIndexOf("#{")),
+  ),
+);
+const NON_COUNT_MESSAGE_COUNT =
+  BASE_NON_COUNT_MESSAGE_COUNT +
+  MODEL_INPUT_CONTINUATION_MESSAGE_PATHS.length +
+  E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size;
 const ADDITIVE_VARIABLE_NAMES = new Set([
   ...MODEL_INPUT_USE_VARIABLE_NAMES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_NAMES,
+  "dimension",
+  "years",
 ]);
 const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   ...MODEL_INPUT_USE_VARIABLE_IDENTITIES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES,
+  ...E02_CLOSEOUT_VARIABLE_USE_IDENTITIES,
 ]);
+const ACTIVE_VARIABLE_USE_COUNT =
+  BASE_VARIABLE_USE_COUNT + ADDITIVE_VARIABLE_USE_IDENTITIES.size;
 const MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES = [
   "pages.runs.modelInputUse.frontier#{revision}",
 ];
@@ -751,6 +889,31 @@ NUMERIC_INVARIANT_USE_DECLARATIONS.set(
       "RunModelInputUse renders the validated integer frontier_revision beside the fixed revision label.",
   },
 );
+
+const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
+  [
+    "pages.artifacts.bureaucratic.confidenceInterval#{level}",
+    "The export renders the 80 or 95 percent interval level with its percentage sign and fixed label.",
+  ],
+  [
+    "pages.evidence.estimatedDatasets#{value}",
+    "The connector table shows the localized estimated count beside a fixed inventory label.",
+  ],
+  [
+    "pages.evidence.knownDatasets#{value}",
+    "The connector table shows the localized observed count beside a fixed inventory label.",
+  ],
+  [
+    "pages.runs.predictiveCalibration.selectedOutcomeLevel#{observed}",
+    "OverviewTab interpolates the observed outcome metric scalar in a fixed label.",
+  ],
+] as const;
+for (const [identity, reason] of E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS) {
+  NUMERIC_INVARIANT_USE_DECLARATIONS.set(identity, {
+    classification: "invariant",
+    reason,
+  });
+}
 
 const NUMERIC_INVARIANT_USE_KEY_SET_SHA256 =
   "097a86845f71728c5a1c5169949e3ffbd71825d2c13faaa641e3de14214ec9a4";
@@ -1214,14 +1377,13 @@ const RU_E02_EXTENSION_KEY_SET_SHA256 =
 const RU_E02_EXTENSION_VALUE_SHA256 =
   "c46d2c1dc6a28d37468e2073b7d68a67cd93c292686f946ba69af779e4e91774";
 
-function isRuE02ExtensionPath(path: string): boolean {
-  return RU_E02_EXTENSION_ROOTS.some(
-    (root) => path === root || path.startsWith(`${root}.`),
+function isBaselineRuE02ExtensionPath(path: string): boolean {
+  return (
+    !E02_CLOSEOUT_LOCALE_KEYS.has(path) &&
+    RU_E02_EXTENSION_ROOTS.some(
+      (root) => path === root || path.startsWith(`${root}.`),
+    )
   );
-}
-
-function collectRuE02ExtensionKeys(catalog: unknown): string[] {
-  return collectPaths(catalog).filter(isRuE02ExtensionPath).sort(comparePaths);
 }
 
 function collectCountMessages(
@@ -1526,6 +1688,18 @@ function parseNumericUseIdentity(
 
 const NON_NUMERIC_VARIABLE_USE_DECLARATIONS = new Map<string, string>([
   [
+    "pages.artifacts.bureaucratic.confidenceInterval#{lower}",
+    "The bureaucratic export supplies a locale-formatted lower bound string.",
+  ],
+  [
+    "pages.artifacts.bureaucratic.confidenceInterval#{upper}",
+    "The bureaucratic export supplies a locale-formatted upper bound string.",
+  ],
+  [
+    "pages.artifacts.decisionCard.causalReportEstimate#{value}",
+    "DecisionCardView supplies the locale-formatted point estimate string.",
+  ],
+  [
     "pages.runs.candidateSimulation.attemptBasis#{attempt}",
     "OverviewTab supplies attempt_ref, an opaque reference rather than an ordinal attempt count.",
   ],
@@ -1552,6 +1726,18 @@ const NON_NUMERIC_VARIABLE_USE_DECLARATIONS = new Map<string, string>([
   [
     "pages.runs.genericCycleSimulation.jointParentAuthoredComposition#{selected}",
     "OverviewTab supplies n8_selected_member_relationship, a relationship label rather than a profile count.",
+  ],
+  [
+    "pages.runs.predictiveCalibration.selectedOutcomeLevel#{target}",
+    "OverviewTab supplies the model outcome variable identifier.",
+  ],
+  [
+    "shared.charts.uncertaintyBand.reportedBounds#{lower}",
+    "MetricsPanel supplies a locale-formatted lower bound string.",
+  ],
+  [
+    "shared.charts.uncertaintyBand.reportedBounds#{upper}",
+    "MetricsPanel supplies a locale-formatted upper bound string.",
   ],
 ]);
 
@@ -1683,17 +1869,21 @@ describe("locale catalogs", () => {
       comparePaths,
     );
     const ukKeys = collectPaths(uk).sort(comparePaths);
-    const ruKeys = collectPaths(ru).sort(comparePaths);
     const ruLeaves = collectLeafPairs(ru).sort(([left], [right]) =>
       comparePaths(left, right),
     );
-    const ruLegacyKeys = ruKeys.filter((path) => !isRuE02ExtensionPath(path));
     const ruLegacyLeaves = ruLeaves.filter(
-      ([path]) => !isRuE02ExtensionPath(path),
+      ([path]) =>
+        !isBaselineRuE02ExtensionPath(path) &&
+        !E02_CLOSEOUT_LOCALE_KEYS.has(path),
     );
-    const ruExtensionKeys = collectRuE02ExtensionKeys(ru);
+    const ruLegacyKeys = ruLegacyLeaves.map(([path]) => path);
     const ruExtensionLeaves = ruLeaves.filter(([path]) =>
-      isRuE02ExtensionPath(path),
+      isBaselineRuE02ExtensionPath(path),
+    );
+    const ruExtensionKeys = ruExtensionLeaves.map(([path]) => path);
+    const ruCloseoutLeaves = ruLeaves.filter(([path]) =>
+      E02_CLOSEOUT_LOCALE_KEYS.has(path),
     );
 
     expect(PRIMARY_LOCALE).toBe("en");
@@ -1701,6 +1891,15 @@ describe("locale catalogs", () => {
       RU_E02_EXTENSION_ROOTS.length,
     );
     expect(ukKeys).toEqual(authoredKeys);
+    expect(ruCloseoutLeaves.map(([path]) => path)).toEqual(
+      [...E02_CLOSEOUT_LOCALE_KEYS].sort(comparePaths),
+    );
+    expect(
+      crypto
+        .createHash("sha256")
+        .update(JSON.stringify(ruCloseoutLeaves))
+        .digest("hex"),
+    ).toBe(E02_CLOSEOUT_RU_LEAF_VALUE_SHA256);
     expect(
       crypto
         .createHash("sha256")
@@ -1739,7 +1938,9 @@ describe("locale catalogs", () => {
     const candidateSimulation = runs.candidateSimulation as Catalog;
     Reflect.deleteProperty(candidateSimulation, "modelInputContinuationTitle");
 
-    const extensionKeys = collectRuE02ExtensionKeys(catalog);
+    const extensionKeys = collectPaths(catalog)
+      .filter(isBaselineRuE02ExtensionPath)
+      .sort(comparePaths);
     expect(extensionKeys).toHaveLength(RU_E02_EXTENSION_KEY_COUNT - 1);
     expect(
       crypto
@@ -2600,6 +2801,9 @@ describe("locale catalogs", () => {
       collectMessageVariables(uk, "uk-UA"),
     ];
     const activeLocaleKeys = collectPaths(en).sort(comparePaths);
+    const baseActiveLocaleKeys = activeLocaleKeys.filter(
+      (path) => !E02_CLOSEOUT_LOCALE_KEYS.has(path),
+    );
     const activeNumericUseKeys = [
       ...new Set(
         activeScans
@@ -2651,10 +2855,14 @@ describe("locale catalogs", () => {
     const baseNonNumericVariableNames = [...NON_NUMERIC_VARIABLE_REASONS.keys()]
       .filter((variable) => !ADDITIVE_VARIABLE_NAMES.has(variable))
       .sort(comparePaths);
+    const additiveNumericUseIdentities = new Set([
+      ...MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES,
+      ...E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
+    ]);
     const baseNumericInvariantUseKeys = [
       ...NUMERIC_INVARIANT_USE_DECLARATIONS.keys(),
     ]
-      .filter((identity) => !identity.startsWith("pages.runs.modelInputUse."))
+      .filter((identity) => !additiveNumericUseIdentities.has(identity))
       .sort(comparePaths);
     const activeMessagePathSets = activeScans.map(
       (scan) => new Set(scan.uses.map(([path]) => path)),
@@ -2676,7 +2884,7 @@ describe("locale catalogs", () => {
       ...QUANTITATIVE_USE_DECLARATIONS.keys(),
     ].sort(comparePaths);
     const baseAdjudicatedNumericUseKeys = adjudicatedNumericUseKeys.filter(
-      (identity) => !identity.startsWith("pages.runs.modelInputUse."),
+      (identity) => !additiveNumericUseIdentities.has(identity),
     );
     const paths = new Set(
       [...NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()].map((identity) =>
@@ -2710,7 +2918,7 @@ describe("locale catalogs", () => {
     expect(paths.size).toBe(26);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(43);
     expect(NUMERIC_VARIABLE_REASONS.size).toBe(91);
-    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(134);
+    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(136);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
@@ -2721,14 +2929,18 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(225);
-    expect(new Set(declaredVariableNames).size).toBe(225);
+    expect(declaredVariableNames).toHaveLength(227);
+    expect(new Set(declaredVariableNames).size).toBe(227);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
+    expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
+    expect(
+      activeLocaleKeys.filter((path) => E02_CLOSEOUT_LOCALE_KEYS.has(path)),
+    ).toEqual([...E02_CLOSEOUT_LOCALE_KEYS].sort(comparePaths));
     expect(
       crypto
         .createHash("sha256")
-        .update(activeLocaleKeys.join("\n"))
+        .update(baseActiveLocaleKeys.join("\n"))
         .digest("hex"),
     ).toBe(ACTIVE_LOCALE_KEY_SET_SHA256);
     expect([collectLeafPairs(en).length, collectLeafPairs(uk).length]).toEqual([
@@ -2759,6 +2971,13 @@ describe("locale catalogs", () => {
       MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES,
       MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES,
     ]);
+    for (const useKeys of activeUseKeySets) {
+      expect(
+        useKeys.filter((identity) =>
+          ADDITIVE_VARIABLE_USE_IDENTITIES.has(identity),
+        ),
+      ).toEqual([...ADDITIVE_VARIABLE_USE_IDENTITIES].sort(comparePaths));
+    }
     expect(activeUseKeySets[0]).toEqual(activeUseKeySets[1]);
     expect(
       crypto
@@ -2771,8 +2990,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(172);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(215);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(176);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(219);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -2829,7 +3048,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 10, invariant: 33 });
-    expect(allClassifications).toEqual({ pluralized: 10, invariant: 205 });
+    expect(allClassifications).toEqual({ pluralized: 10, invariant: 209 });
     expect(labelGuidedPaths.size).toBe(20);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

@@ -32,21 +32,24 @@ const LiveAnnouncerContext = createContext<LiveAnnouncerContextValue | null>(
 export function LiveAnnouncerProvider({ children }: PropsWithChildren) {
   const [politeMessage, setPoliteMessage] = useState(EMPTY_MESSAGE);
   const [assertiveMessage, setAssertiveMessage] = useState(EMPTY_MESSAGE);
-  const timeoutRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(
-    null,
-  );
+  const politeTimeoutRef = useRef<ReturnType<
+    typeof globalThis.setTimeout
+  > | null>(null);
+  const assertiveTimeoutRef = useRef<ReturnType<
+    typeof globalThis.setTimeout
+  > | null>(null);
 
   useEffect(
     () => () => {
-      if (timeoutRef.current) {
-        globalThis.clearTimeout(timeoutRef.current);
-        timeoutRef.current = null;
-      }
+      clearPendingTimer(politeTimeoutRef);
+      clearPendingTimer(assertiveTimeoutRef);
     },
     [],
   );
 
   const clearAnnouncements = useCallback(() => {
+    clearPendingTimer(politeTimeoutRef);
+    clearPendingTimer(assertiveTimeoutRef);
     setPoliteMessage(EMPTY_MESSAGE);
     setAssertiveMessage(EMPTY_MESSAGE);
   }, []);
@@ -60,17 +63,18 @@ export function LiveAnnouncerProvider({ children }: PropsWithChildren) {
 
       const setMessage =
         politeness === "assertive" ? setAssertiveMessage : setPoliteMessage;
+      const timeoutRef =
+        politeness === "assertive" ? assertiveTimeoutRef : politeTimeoutRef;
 
       setMessage((current) => ({
         nonce: current.nonce + 1,
         text: "",
       }));
 
-      if (timeoutRef.current) {
-        globalThis.clearTimeout(timeoutRef.current);
-      }
+      clearPendingTimer(timeoutRef);
 
       timeoutRef.current = globalThis.setTimeout(() => {
+        timeoutRef.current = null;
         setMessage((current) => ({
           nonce: current.nonce + 1,
           text: normalized,
@@ -103,6 +107,15 @@ export function LiveAnnouncerProvider({ children }: PropsWithChildren) {
       </div>
     </LiveAnnouncerContext.Provider>
   );
+}
+
+function clearPendingTimer(timerRef: {
+  current: ReturnType<typeof globalThis.setTimeout> | null;
+}) {
+  if (timerRef.current !== null) {
+    globalThis.clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }
 }
 
 export function useLiveAnnouncer() {

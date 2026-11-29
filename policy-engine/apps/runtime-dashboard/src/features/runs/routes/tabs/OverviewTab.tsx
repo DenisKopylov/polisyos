@@ -58,6 +58,7 @@ import {
 } from "@/shared/telemetry/performance";
 import { Badge, Card, EmptyState, PanelSkeleton } from "@polisyos/atlas-ui";
 import { AuthoredText } from "@/shared/ui/authored-text";
+import { ApiErrorAlert } from "@/shared/ui/ApiErrorAlert";
 import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
 import { presentDecisionGradeLabel } from "@/shared/ui/compounds/decisionGradePresentation";
 import {
@@ -2736,8 +2737,10 @@ function PredictiveCalibrationPanel({
   const query = useRunPredictiveCalibration(runId);
   const mutation = useCreateRunPredictiveCalibration(runId);
   const canCreate = usePermission("runs.feedback.evaluate");
-  const [lastIntent, setLastIntent] =
-    useState<PredictiveCalibrationRequest | null>(null);
+  const [lastIntent, setLastIntent] = useState<{
+    runId: string;
+    request: PredictiveCalibrationRequest;
+  } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const candidateProjection = run.candidate_simulation;
@@ -2931,17 +2934,45 @@ function PredictiveCalibrationPanel({
       request.value_data_profile_ref = valueDataProfileRef;
       request.value_data_unit_id = valueDataUnitId;
     }
-    setLastIntent(request);
+    setLastIntent({ runId, request });
     mutation.mutate(request);
   };
 
   const retrySameIntent = () => {
-    if (lastIntent && mutation.isError && !mutation.isPending) {
-      mutation.mutate(lastIntent);
+    if (canRetrySameIntent && lastIntent) {
+      mutation.mutate(lastIntent.request);
     }
   };
 
   const { association } = query.data ?? {};
+  const readbackScopeMatches = Boolean(
+    association &&
+    association.run_id === runId &&
+    typeof run.control_job_id === "string" &&
+    association.job_id === run.control_job_id,
+  );
+  const canRetrySameIntent = Boolean(
+    lastIntent?.runId === runId &&
+    canCreate &&
+    mutation.isError &&
+    !mutation.isPending &&
+    !queryUnresolved &&
+    !query.isFetching &&
+    (noSavedAssociation ||
+      (query.isSuccess && !query.error && readbackScopeMatches)),
+  );
+  const savedLastIntent = Boolean(
+    lastIntent?.runId === runId &&
+    mutation.isError &&
+    !mutation.isPending &&
+    mutation.submittedAt > 0 &&
+    query.isSuccess &&
+    !query.isFetching &&
+    !query.error &&
+    query.dataUpdatedAt > mutation.submittedAt &&
+    readbackScopeMatches &&
+    association?.intent_id === lastIntent.request.intent_id,
+  );
   const outcomeLevel = query.error
     ? undefined
     : query.data?.observed_outcome_level;
@@ -3019,6 +3050,31 @@ function PredictiveCalibrationPanel({
         <p role="alert" data-testid="overview-predictive-calibration-refused">
           {t("pages.runs.predictiveCalibration.unavailable")}
         </p>
+      ) : null}
+      {savedLastIntent ? (
+        <p
+          role="status"
+          data-testid="overview-predictive-calibration-intent-accepted"
+        >
+          {t("pages.runs.predictiveCalibration.intentAccepted")}
+        </p>
+      ) : null}
+      {mutation.isError && !savedLastIntent ? (
+        <div
+          role="alert"
+          data-testid="overview-predictive-calibration-mutation-error"
+        >
+          <ApiErrorAlert error={mutation.error} mutationOutcome="unconfirmed" />
+          {canRetrySameIntent ? (
+            <button
+              type="button"
+              onClick={retrySameIntent}
+              data-testid="overview-predictive-calibration-retry"
+            >
+              {t("pages.runs.predictiveCalibration.retrySameIntent")}
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {association ? (
         <>
@@ -3475,28 +3531,6 @@ function PredictiveCalibrationPanel({
             </p>
           ) : null}
           {formError ? <p role="alert">{formError}</p> : null}
-          {mutation.isError ? (
-            <div
-              role="alert"
-              data-testid="overview-predictive-calibration-mutation-error"
-            >
-              <p>
-                {mutation.error instanceof Error
-                  ? mutation.error.message
-                  : String(mutation.error)}
-              </p>
-              {lastIntent ? (
-                <button
-                  type="button"
-                  onClick={retrySameIntent}
-                  disabled={mutation.isPending}
-                  data-testid="overview-predictive-calibration-retry"
-                >
-                  {t("pages.runs.predictiveCalibration.retrySameIntent")}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
           <p className="text-muted text-xs">
             {t("pages.runs.predictiveCalibration.newIntentHint")}
           </p>

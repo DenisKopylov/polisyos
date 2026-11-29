@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Suspense } from "react";
 import { useLocation } from "react-router-dom";
 
-import { useAuthzDecision } from "@/app/authz/AuthzProvider";
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
 import {
   WORKSPACES,
@@ -49,7 +49,7 @@ export function WorkspaceBoundary({
 }: WorkspaceBoundaryProps) {
   const location = useLocation();
   const { t } = useI18n();
-  const authzDecision = useAuthzDecision();
+  const authz = useMaybeAuthz();
   const { flags } = useFeatureFlags();
 
   const workspace = WORKSPACES[workspaceKey];
@@ -57,8 +57,8 @@ export function WorkspaceBoundary({
     ? flags[workspace.featureFlag]
     : true;
   const workspaceAllowed =
-    authzDecision.kind === "verified" &&
-    authzDecision.isWorkspaceAllowed(workspaceKey);
+    authz?.decision.kind === "verified" &&
+    authz.decision.isWorkspaceAllowed(workspaceKey);
 
   if (!workspaceEnabled) {
     return (
@@ -72,12 +72,20 @@ export function WorkspaceBoundary({
   }
 
   if (!workspaceAllowed) {
+    const accessMessage =
+      authz?.status === "loading"
+        ? "shell.header.workspaceAccessChecking"
+        : authz?.status === "error" && authz.errorKind === "auth"
+          ? "shell.header.workspaceSessionRequired"
+          : authz?.status === "error" && authz.errorKind === "forbidden"
+            ? "shell.header.workspaceAccessCheckRejected"
+            : authz?.status === "ready" && authz.decision.kind === "verified"
+              ? "shell.header.workspaceAccessDenied"
+              : "shell.header.workspaceAccessUnverified";
+
     return (
       <Card>
-        <EmptyState
-          title={t("common.unavailable")}
-          body={t("shell.header.workspaceAccessDenied")}
-        />
+        <EmptyState title={t("common.unavailable")} body={t(accessMessage)} />
       </Card>
     );
   }

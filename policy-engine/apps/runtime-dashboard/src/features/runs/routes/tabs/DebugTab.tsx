@@ -49,20 +49,15 @@ function DebugTimelineContent({ runId }: { runId: string }) {
               render: (event) => (
                 <div>
                   <p className="font-semibold">{event.event}</p>
-                  <p className="text-muted text-xs">{event.phase}</p>
+                  <p className="text-muted text-xs">
+                    {event.phase} ·{" "}
+                    {t("pages.runs.timelineIndex", { index: event.index })}
+                  </p>
+                  <p className="text-muted text-xs">
+                    {formatDate(event.timestamp)}
+                  </p>
                 </div>
               ),
-            },
-            {
-              key: "started",
-              header: t("pages.runs.started"),
-              render: (event) => formatDate(event.timestamp),
-            },
-            {
-              key: "duration",
-              header: t("pages.runs.duration"),
-              render: (event) =>
-                t("pages.runs.timelineIndex", { index: event.index }),
             },
             {
               key: "artifacts",
@@ -85,20 +80,15 @@ function DebugTimelineContent({ runId }: { runId: string }) {
               render: (event) => (
                 <div>
                   <p className="font-semibold">{event.event}</p>
-                  <p className="text-muted text-xs">{event.phase}</p>
+                  <p className="text-muted text-xs">
+                    {event.phase} ·{" "}
+                    {t("pages.runs.timelineIndex", { index: event.index })}
+                  </p>
+                  <p className="text-muted text-xs">
+                    {formatDate(event.timestamp)}
+                  </p>
                 </div>
               ),
-            },
-            {
-              key: "started",
-              header: t("pages.runs.started"),
-              render: (event) => formatDate(event.timestamp),
-            },
-            {
-              key: "duration",
-              header: t("pages.runs.duration"),
-              render: (event) =>
-                t("pages.runs.timelineIndex", { index: event.index }),
             },
             {
               key: "artifacts",

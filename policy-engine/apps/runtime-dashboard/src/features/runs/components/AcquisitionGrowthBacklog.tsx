@@ -33,6 +33,7 @@ export function AcquisitionGrowthBacklog({
       className="space-y-4 p-4"
       data-acquisition-raw={JSON.stringify(backlog)}
       data-local-order-override={String(visible.localOrderOverride)}
+      data-ranking-score-spread={visible.scoreSpread}
       data-testid="acquisition-growth-backlog"
     >
       <header className="space-y-2">
@@ -44,16 +45,29 @@ export function AcquisitionGrowthBacklog({
             {t("pages.cycleBoard.acquisition.backlog.authorityBoundary")}
           </Badge>
         </div>
-        <p className="text-sm font-semibold">
-          {t("pages.cycleBoard.acquisition.backlog.zeroScoreBasis", {
-            confidenceCount: visible.zeroConfidenceCount,
-            scoreCount: visible.zeroScoreCount,
-            total: visible.totalCount,
-          })}
+        <p
+          className="text-sm font-semibold"
+          data-testid="acquisition-backlog-score-count"
+        >
+          {t("pages.cycleBoard.acquisition.summary.backlogRows")}:{" "}
+          {visible.totalCount};{" "}
+          {t("pages.cycleBoard.acquisition.backlog.score")}:{" "}
+          {visible.scoredCount}/{visible.totalCount}
         </p>
-        <p className="text-muted-foreground text-sm">
-          {t("pages.cycleBoard.acquisition.backlog.noGradient")}
-        </p>
+        {visible.totalCount > 0 ? (
+          <p className="text-sm font-semibold">
+            {t("pages.cycleBoard.acquisition.backlog.zeroScoreBasis", {
+              confidenceCount: visible.zeroConfidenceCount,
+              scoreCount: visible.zeroScoreCount,
+              total: visible.totalCount,
+            })}
+          </p>
+        ) : null}
+        {visible.scoreSpread === "single" || visible.scoreSpread === "tied" ? (
+          <p className="text-muted-foreground text-sm">
+            {t("pages.cycleBoard.acquisition.backlog.noGradient")}
+          </p>
+        ) : null}
         <p className="text-muted-foreground text-sm">
           {t("pages.cycleBoard.acquisition.backlog.demandSplit", {
             demandOne: visible.demandOneCount,

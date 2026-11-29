@@ -31,9 +31,16 @@ export type ReviewLease = {
   participantId: string;
 };
 
+export type ReviewConnectionStatus =
+  | "connecting"
+  | "disconnected"
+  | "live"
+  | "waiting";
+
 type ReviewPresenceSummaryProps = {
-  participants: ReviewCollaborator[];
-  status: "connecting" | "idle" | "live";
+  connectionError: boolean;
+  participants: ReviewCollaborator[] | null;
+  status: ReviewConnectionStatus;
 };
 
 type ReviewLockNoticeProps = {
@@ -45,26 +52,34 @@ type ReviewCursorLayerProps = {
 };
 
 export function ReviewPresenceSummary({
+  connectionError,
   participants,
   status,
 }: ReviewPresenceSummaryProps) {
   const { t } = useI18n();
+  const statusLabel = {
+    connecting: t("panels.reviewCollaboration.connecting"),
+    disconnected: t("panels.reviewCollaboration.disconnected"),
+    live: t("panels.reviewCollaboration.live"),
+    waiting: t("panels.reviewCollaboration.waiting"),
+  }[status];
   const summaryLabel =
-    participants.length > 1
-      ? t("panels.reviewCollaboration.reviewers", {
+    participants === null
+      ? t("panels.reviewCollaboration.participantsUnavailable")
+      : t("panels.reviewCollaboration.confirmedParticipants", {
           count: String(participants.length),
-        })
-      : t("panels.reviewCollaboration.solo");
+        });
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Badge kind={status === "live" ? "info" : "warn"}>
-        {status === "connecting"
-          ? t("panels.reviewCollaboration.connecting")
-          : t("panels.reviewCollaboration.live")}
-      </Badge>
+      <Badge kind={status === "live" ? "info" : "warn"}>{statusLabel}</Badge>
       <span className="text-muted text-xs font-semibold">{summaryLabel}</span>
-      {participants.map((participant) => (
+      {connectionError ? (
+        <span className="text-warning text-xs" role="alert">
+          {t("panels.reviewCollaboration.connectionError")}
+        </span>
+      ) : null}
+      {participants?.map((participant) => (
         <span
           key={`${participant.participantId}-${participant.sessionCount}`}
           className="border-line bg-surface/80 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold"

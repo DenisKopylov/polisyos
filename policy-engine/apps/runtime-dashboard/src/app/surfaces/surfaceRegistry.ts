@@ -372,11 +372,12 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
   {
     aliases: ["sensitivity", "e-value", "rotor", "trust threshold"],
     command: { enabled: true, group: "runSurfaces", requiresContext: "runId" },
-    descriptionKey: "surfaceRegistry.panels.sensitivityRotor.description",
+    descriptionKey:
+      "surfaceRegistry.panels.sensitivityAvailability.description",
     glyph: "counterfactual",
     id: "runs.sensitivityRotor",
     kind: "panel",
-    labelKey: "surfaceRegistry.panels.sensitivityRotor.label",
+    labelKey: "surfaceRegistry.panels.sensitivityAvailability.label",
     parentId: "runs.overview",
     placement: "panel",
     resolveHref: ({ runId }) =>
@@ -414,11 +415,11 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
   {
     aliases: ["stress", "stress scenes", "stress theatre", "block warning"],
     command: { enabled: true, group: "runSurfaces", requiresContext: "runId" },
-    descriptionKey: "surfaceRegistry.panels.stressTestTheatre.description",
+    descriptionKey: "surfaceRegistry.panels.stressTestAvailability.description",
     glyph: "blocker",
     id: "runs.stressTestTheatre",
     kind: "panel",
-    labelKey: "surfaceRegistry.panels.stressTestTheatre.label",
+    labelKey: "surfaceRegistry.panels.stressTestAvailability.label",
     parentId: "runs.governance",
     placement: "panel",
     resolveHref: ({ runId }) =>

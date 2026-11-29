@@ -140,7 +140,9 @@ export function exportCsv<Row>(
   rows: Row[],
   columns: Array<DataExportColumn<Row>>,
 ) {
-  const headers = columns.map(resolveColumnHeader);
+  const headers = columns.map((column) =>
+    escapeCsvCell(resolveColumnHeader(column)),
+  );
   const csvRows = rows.map((row) =>
     columns
       .map((column) =>

@@ -2,24 +2,38 @@ import { lazy, type ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import en from "@/shared/i18n/locales/en.json";
+
+const workspaceAccessMessages: Record<string, string> = {
+  "shell.header.workspaceAccessChecking":
+    en.shell.header.workspaceAccessChecking,
+  "shell.header.workspaceAccessUnverified":
+    en.shell.header.workspaceAccessUnverified,
+  "shell.header.workspaceSessionRequired":
+    en.shell.header.workspaceSessionRequired,
+  "shell.header.workspaceAccessCheckRejected":
+    en.shell.header.workspaceAccessCheckRejected,
+  "shell.header.workspaceAccessDenied": en.shell.header.workspaceAccessDenied,
+};
+
 const {
   isCapabilityEnabledMock,
   isRouteErrorResponseMock,
   useCapabilitiesMock,
   useFeatureFlagsMock,
-  useAuthzDecisionMock,
+  useMaybeAuthzMock,
   useRouteErrorMock,
 } = vi.hoisted(() => ({
   isCapabilityEnabledMock: vi.fn(),
   isRouteErrorResponseMock: vi.fn(),
   useCapabilitiesMock: vi.fn(),
   useFeatureFlagsMock: vi.fn(),
-  useAuthzDecisionMock: vi.fn(),
+  useMaybeAuthzMock: vi.fn(),
   useRouteErrorMock: vi.fn(),
 }));
 
 vi.mock("@/app/authz/AuthzProvider", () => ({
-  useAuthzDecision: () => useAuthzDecisionMock(),
+  useMaybeAuthz: () => useMaybeAuthzMock(),
 }));
 
 vi.mock("react-router-dom", async () => {
@@ -42,7 +56,7 @@ vi.mock("@/app/providers/FeatureFlagProvider", () => ({
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
   useI18n: () => ({
-    t: (path: string) => path,
+    t: (path: string) => workspaceAccessMessages[path] ?? path,
   }),
 }));
 
@@ -79,11 +93,15 @@ import { buildFeatureFlags } from "@/test/featureFlags";
 
 describe("route boundaries", () => {
   beforeEach(() => {
-    useAuthzDecisionMock.mockReset();
-    useAuthzDecisionMock.mockReturnValue({
-      can: () => true,
-      isWorkspaceAllowed: () => true,
-      kind: "verified",
+    useMaybeAuthzMock.mockReset();
+    useMaybeAuthzMock.mockReturnValue({
+      decision: {
+        can: () => true,
+        isWorkspaceAllowed: () => true,
+        kind: "verified",
+      },
+      errorKind: null,
+      status: "ready",
     });
     isCapabilityEnabledMock.mockReset();
     isCapabilityEnabledMock.mockReturnValue(true);
@@ -163,6 +181,90 @@ describe("route boundaries", () => {
     expect(screen.getByTestId("empty-state")).toHaveTextContent(
       "shell.header.workspaceDisabled",
     );
+  });
+
+  it("keeps protected children closed and explains each auth verification state", () => {
+    const states = [
+      {
+        context: { status: "loading", errorKind: null },
+        message: en.shell.header.workspaceAccessChecking,
+      },
+      {
+        context: { status: "error", errorKind: "network" },
+        message: en.shell.header.workspaceAccessUnverified,
+      },
+      {
+        context: { status: "error", errorKind: "transient" },
+        message: en.shell.header.workspaceAccessUnverified,
+      },
+      {
+        context: { status: "error", errorKind: "unknown" },
+        message: en.shell.header.workspaceAccessUnverified,
+      },
+      {
+        context: { status: "error", errorKind: "auth" },
+        message: en.shell.header.workspaceSessionRequired,
+      },
+      {
+        context: { status: "error", errorKind: "forbidden" },
+        message: en.shell.header.workspaceAccessCheckRejected,
+      },
+    ];
+
+    for (const { context, message } of states) {
+      useMaybeAuthzMock.mockReturnValue({
+        ...context,
+        decision: { kind: "unknown" },
+      });
+      const view = render(
+        <MemoryRouter initialEntries={["/compose"]}>
+          <WorkspaceBoundary workspaceKey="scenarioComposer">
+            <div data-testid="protected-workspace-content">
+              sensitive content
+            </div>
+          </WorkspaceBoundary>
+        </MemoryRouter>,
+      );
+
+      expect(screen.getByTestId("empty-state")).toHaveTextContent(message);
+      expect(
+        screen.queryByTestId("protected-workspace-content"),
+      ).not.toBeInTheDocument();
+      view.unmount();
+    }
+  });
+
+  it("uses role denial only for a verified identity without workspace permission", () => {
+    useMaybeAuthzMock.mockReturnValue({
+      decision: {
+        can: () => false,
+        isWorkspaceAllowed: () => false,
+        kind: "verified",
+      },
+      errorKind: null,
+      status: "ready",
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/compose"]}>
+        <WorkspaceBoundary workspaceKey="scenarioComposer">
+          <div data-testid="protected-workspace-content">sensitive content</div>
+        </WorkspaceBoundary>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByTestId("empty-state")).toHaveTextContent(
+      en.shell.header.workspaceAccessDenied,
+    );
+    expect(en.shell.header.workspaceAccessDenied).not.toBe(
+      en.shell.header.workspaceAccessCheckRejected,
+    );
+    expect(en.shell.header.workspaceAccessCheckRejected).toBe(
+      "The server refused to confirm access. This workspace stays locked.",
+    );
+    expect(
+      screen.queryByTestId("protected-workspace-content"),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps fixed workspaces available when the capability manifest is unavailable", () => {

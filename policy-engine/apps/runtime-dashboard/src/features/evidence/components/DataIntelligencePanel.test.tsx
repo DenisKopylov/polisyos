@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { RuntimeApiRequestError } from "@/api/http";
+import type { RunEvidenceContext } from "@/shared/lib/domain/evidence";
 import { renderWithProviders } from "@/test/render";
 
 const {
@@ -99,6 +100,15 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
 });
 
 import DataIntelligencePanel from "@/features/evidence/components/DataIntelligencePanel";
+
+function readExport(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Failed to read the download"));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsText(blob);
+  });
+}
 
 describe("DataIntelligencePanel", () => {
   beforeEach(() => {
@@ -213,6 +223,141 @@ describe("DataIntelligencePanel", () => {
       rejectError: null,
     });
   });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { mode: "workspace", queueScope: "workspace", useRunContext: false },
+    { mode: "context", queueScope: "run_context", useRunContext: true },
+    { mode: "context", queueScope: "workspace", useRunContext: false },
+  ] as const)(
+    "exports stable candidate IDs, UTC creation times and $queueScope in $mode mode",
+    async ({ mode, queueScope, useRunContext }) => {
+      const user = userEvent.setup();
+      const createObjectURL = vi
+        .spyOn(URL, "createObjectURL")
+        .mockReturnValue("blob:queue");
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+      const downloads: string[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+        function (this: HTMLAnchorElement) {
+          downloads.push(this.download);
+        },
+      );
+
+      const baseCandidate = {
+        connectorId: "world-bank",
+        confidence: 0.82,
+        datasetId: "inflation",
+        matchedPlanId: null,
+        metadata: {},
+        metricId: "inflation",
+        profileId: null,
+        signals: [],
+        sourceLane: "fastlane",
+        status: "pending",
+      };
+      const promotionCandidates = [
+        {
+          ...baseCandidate,
+          promotionId: "promotion-1",
+          createdAt: "2026-03-10T12:00:00.123456+02:00",
+        },
+        {
+          ...baseCandidate,
+          promotionId: "promotion-2",
+          createdAt: "2026-03-10T10:30:00Z",
+        },
+        {
+          ...baseCandidate,
+          promotionId: "promotion-3",
+          createdAt: "2026-03-10T11:00:00",
+        },
+      ];
+      const runContext: RunEvidenceContext = {
+        runId: "run-queue",
+        sourceKind: "runtime.run_evidence_context",
+        dataNeeds: [],
+        executionPlanRef: null,
+        evidenceBundleRef: null,
+        fetchPlans: [],
+        inputBindingsRef: null,
+        promotionCandidates,
+        relatedArtifacts: [],
+        warnings: [],
+        dataSnapshotRef: null,
+        dataViewRequestProfileStatus: "not_established",
+        dataViewRequestRef: null,
+        fabricRetrievalTraceRef: null,
+        materializationRefs: {},
+        productionDataEvidenceContext: {},
+      };
+      useDataPromotionCandidatesMock.mockReturnValue({
+        data: {
+          candidates: (!useRunContext
+            ? promotionCandidates
+            : [
+                {
+                  ...baseCandidate,
+                  promotionId: "foreign-queue",
+                  createdAt: null,
+                },
+              ]
+          ).map((row) => ({
+            promotion_id: row.promotionId,
+            created_at: row.createdAt,
+            connector_id: row.connectorId,
+            confidence: row.confidence,
+            dataset_id: row.datasetId,
+            metric_id: row.metricId,
+            source_lane: row.sourceLane,
+            status: row.status,
+          })),
+        },
+        error: null,
+        isLoading: false,
+      });
+      const runId = mode === "context" ? runContext.runId : null;
+      const queueRunId = useRunContext ? runContext.runId : null;
+      renderWithProviders(
+        <DataIntelligencePanel
+          mode={mode}
+          runId={runId}
+          runContext={useRunContext ? runContext : null}
+        />,
+        { interactiveProviders: true },
+      );
+
+      await user.click(
+        screen.getByRole("button", { name: "common.exportCsv" }),
+      );
+      await user.click(
+        screen.getByRole("button", { name: "common.exportJson" }),
+      );
+
+      expect(downloads).toEqual([
+        "evidence-promotion-queue.csv",
+        "evidence-promotion-queue.json",
+      ]);
+      const csv = await readExport(createObjectURL.mock.calls[0][0] as Blob);
+      expect(csv.split("\n")).toEqual([
+        "metric,connector,dataset,status,confidence,promotion_id,created_at_utc,queue_scope,run_id",
+        `inflation,world-bank,inflation,pending,0.82,promotion-1,2026-03-10T10:00:00.123456Z,${queueScope},${queueRunId ?? ""}`,
+        `inflation,world-bank,inflation,pending,0.82,promotion-2,2026-03-10T10:30:00.000Z,${queueScope},${queueRunId ?? ""}`,
+        `inflation,world-bank,inflation,pending,0.82,promotion-3,,${queueScope},${queueRunId ?? ""}`,
+      ]);
+      const json = await readExport(createObjectURL.mock.calls[1][0] as Blob);
+      expect(JSON.parse(json)).toMatchObject({
+        mode,
+        promotions: promotionCandidates,
+        queue_scope: queueScope,
+        queue_run_id: queueRunId,
+        runId,
+      });
+    },
+  );
 
   it("renders workspace intelligence controls and dispatches resolve, discover, preview, and promotion actions", async () => {
     const user = userEvent.setup();

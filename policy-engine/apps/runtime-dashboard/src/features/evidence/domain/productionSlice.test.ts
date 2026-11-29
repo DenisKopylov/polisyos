@@ -160,28 +160,33 @@ describe("Phase 3.2 production slice adapters", () => {
     });
   });
 
-  it("builds connector character cards with measured latency, cost, and lineage counts", () => {
+  it("reports registered inventory and leaves unmeasured connector telemetry unknown", () => {
     const cards = buildConnectorCharacterCards({
       connectors,
       profiles,
-      runContext,
     });
 
     expect(cards).toHaveLength(2);
     expect(cards[0]).toMatchObject({
       connectorId: "world-bank",
-      costTier: "low",
-      factsThroughConnector: 2,
-      lastGreenPull: "2026-03-10T06:00:00Z",
+      datasetCount: 3,
+      errorBudgetBurn: expect.objectContaining({
+        metric_id: "connector.world-bank.error_budget_burn",
+        point: null,
+        time: null,
+      }),
       loaded: true,
       profileCount: 1,
     });
     expect(cards[0]).not.toHaveProperty("retryProfile");
-    expect(cards[0].latencyP50Ms).toBeGreaterThan(0);
-    expect(cards[0].latencyP95Ms).toBeGreaterThan(cards[0].latencyP50Ms ?? 0);
+    expect(cards[0]).not.toHaveProperty("costTier");
+    expect(cards[0]).not.toHaveProperty("latencyP50Ms");
+    expect(cards[0]).not.toHaveProperty("latencyP95Ms");
+    expect(cards[0]).not.toHaveProperty("factsThroughConnector");
+    expect(cards[0]).not.toHaveProperty("lastGreenPull");
   });
 
-  it("keeps unavailable connector facts without synthesizing retry posture", () => {
+  it("keeps a known zero and an explicit unloaded state without assigning burn", () => {
     const cards = buildConnectorCharacterCards({
       connectors: [
         {
@@ -194,20 +199,38 @@ describe("Phase 3.2 production slice adapters", () => {
         },
       ],
       profiles: [],
-      runContext,
     });
 
     expect(cards[0]).toMatchObject({
+      datasetCount: 0,
       errorBudgetBurn: expect.objectContaining({
         metric_id: "connector.offline.error_budget_burn",
-        point: 1,
+        point: null,
         quantity_class: "decision",
       }),
-      lastGreenPull: null,
-      latencyP50Ms: null,
-      latencyP95Ms: null,
+      loaded: false,
     });
     expect(cards[0]).not.toHaveProperty("retryProfile");
+  });
+
+  it("does not promote a matching profile estimate to observed inventory", () => {
+    const cards = buildConnectorCharacterCards({
+      connectors: [
+        {
+          connector_id: "world-bank",
+          loaded: true,
+          namespace: "warehouse",
+          version: "1.4.0",
+        },
+      ],
+      profiles,
+    });
+
+    expect(cards[0]).toMatchObject({
+      datasetCount: null,
+      loaded: true,
+      profileCount: 1,
+    });
   });
 
   it("falls back to source-profile threads and cards when connector inventory is empty", () => {
@@ -219,7 +242,6 @@ describe("Phase 3.2 production slice adapters", () => {
     });
     const cards = buildConnectorCharacterCards({
       profiles,
-      runContext,
     });
 
     expect(braid.threads.map((thread) => thread.connectorId)).toEqual([
@@ -237,9 +259,9 @@ describe("Phase 3.2 production slice adapters", () => {
     });
     expect(cards[0]).toMatchObject({
       connectorId: "warehouse",
-      datasetCount: 4,
-      factsThroughConnector: 0,
-      loaded: true,
+      datasetCount: null,
+      loaded: null,
+      profileCount: 1,
       version: "profile",
     });
   });

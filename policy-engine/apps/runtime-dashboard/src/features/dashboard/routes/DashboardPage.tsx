@@ -288,7 +288,7 @@ function DashboardNarrativeContent() {
 }
 
 function DashboardStatusChartContent() {
-  const { t } = useI18n();
+  const { label, locale, t } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const runsQuery = useSuspenseRunsSample();
   const statusBreakdown = groupRunsByStatus(runsQuery.data?.runs ?? []);
@@ -302,19 +302,39 @@ function DashboardStatusChartContent() {
     );
   }
 
+  const statusLabel = (value: unknown) => {
+    const status = typeof value === "string" ? value : "";
+    return label(
+      "runStatuses",
+      status,
+      t(status.trim() ? "common.unknown" : "common.unavailable"),
+    );
+  };
+
   return (
     <div className="h-[280px]">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={statusBreakdown}>
           <CartesianGrid stroke={chartTheme.grid} vertical={false} />
-          <XAxis dataKey="status" stroke={chartTheme.axis} fontSize={12} />
+          <XAxis
+            dataKey="status"
+            stroke={chartTheme.axis}
+            fontSize={12}
+            tickFormatter={statusLabel}
+          />
           <YAxis allowDecimals={false} stroke={chartTheme.axis} fontSize={12} />
           <Tooltip
-            formatter={(value) => [
-              formatNumber(Number(value)),
-              t("pages.dashboard.runsTooltipLabel"),
-            ]}
-            labelFormatter={(value) => String(value)}
+            formatter={(value, _name, item) => {
+              const status: unknown = item?.payload?.status;
+              const countLabel = t("pages.dashboard.runsTooltipLabel");
+              return [
+                formatNumber(Number(value), undefined, locale),
+                typeof status === "string" && status.trim()
+                  ? `${countLabel} (${status})`
+                  : countLabel,
+              ];
+            }}
+            labelFormatter={statusLabel}
           />
           <Bar
             dataKey="count"

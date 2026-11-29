@@ -10,6 +10,7 @@ function row(
   variableId: string,
   rank: number,
   routeDemand: number,
+  rankingScore = 0,
 ): AcquisitionBacklogProjection {
   return {
     authority_boundary: "ranking_only_not_voi",
@@ -18,7 +19,7 @@ function row(
     gap_class: "not_established",
     rank,
     ranking_method: "interim_binding_confidence_x_route_demand",
-    ranking_score: 0,
+    ranking_score: rankingScore,
     route_demand: routeDemand,
     variable_id: variableId,
     voi_owner_fit: "metric_residual_granularity_not_supported",
@@ -48,6 +49,75 @@ describe("AcquisitionGrowthBacklog", () => {
       "polisyos.runtime.quality.acquisition_planner.plan_evidence_acquisition",
     );
   });
+
+  it.each([
+    {
+      name: "empty backlog",
+      backlog: [] as AcquisitionBacklogProjection[],
+      expectedSpread: "empty",
+      showsNoGradient: false,
+    },
+    {
+      name: "one reported score",
+      backlog: [row("a.variable", 1, 1, 0.25)],
+      expectedSpread: "single",
+      showsNoGradient: true,
+    },
+    {
+      name: "tied zero scores",
+      backlog: [row("a.variable", 1, 1), row("b.variable", 2, 1)],
+      expectedSpread: "tied",
+      showsNoGradient: true,
+    },
+    {
+      name: "tied nonzero scores",
+      backlog: [row("a.variable", 1, 1, 0.25), row("b.variable", 2, 1, 0.25)],
+      expectedSpread: "tied",
+      showsNoGradient: true,
+    },
+    {
+      name: "distinct scores",
+      backlog: [
+        row("higher.score", 2, 1, 0.75),
+        row("lower.score", 1, 1, 0.25),
+      ],
+      expectedSpread: "varies",
+      showsNoGradient: false,
+    },
+  ] as const)(
+    "renders $name without changing server rank",
+    ({ backlog, expectedSpread, showsNoGradient }) => {
+      render(
+        <LocaleProvider>
+          <AcquisitionGrowthBacklog backlog={backlog} />
+        </LocaleProvider>,
+      );
+
+      const board = screen.getByTestId("acquisition-growth-backlog");
+      expect(board).toHaveAttribute(
+        "data-ranking-score-spread",
+        expectedSpread,
+      );
+      expect(board).toHaveTextContent(/ranking only, not VOI/iu);
+      expect(
+        screen.getByTestId("acquisition-backlog-score-count"),
+      ).toHaveTextContent(
+        `Residual rows: ${backlog.length}; Ranking score: ${backlog.length}/${backlog.length}`,
+      );
+      const noGradient = screen.queryByText(
+        /There is no nonzero priority gradient/iu,
+      );
+      expect(Boolean(noGradient)).toBe(showsNoGradient);
+      expect(board).not.toHaveTextContent(/0 of 0 ranking scores/iu);
+      const renderedRows = screen.queryAllByRole("listitem");
+      expect(renderedRows).toHaveLength(backlog.length);
+      expect(renderedRows.map((item) => item.dataset.variableId)).toEqual(
+        [...backlog]
+          .sort((left, right) => left.rank - right.rank)
+          .map((item) => item.variable_id),
+      );
+    },
+  );
 
   it("labels local ordering without changing source ordinals", async () => {
     const user = userEvent.setup();

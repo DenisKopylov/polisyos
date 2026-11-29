@@ -12,6 +12,9 @@ import {
   RUNS_LIVE_HEARTBEAT_MS,
   RUNS_LIVE_RETRY_MS,
 } from "@/shared/lib/constants";
+import { LiveAnnouncerProvider } from "@/shared/a11y";
+import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { createTestQueryClient } from "@/test/queryClient";
 
 const { trackMock } = vi.hoisted(() => ({
@@ -21,12 +24,6 @@ const { trackMock } = vi.hoisted(() => ({
 vi.mock("@/app/providers/TelemetryProvider", () => ({
   useTelemetry: () => ({
     track: trackMock,
-  }),
-}));
-
-vi.mock("@/app/providers/LiveAnnouncerProvider", () => ({
-  useLiveAnnouncer: () => ({
-    announce: vi.fn(),
   }),
 }));
 
@@ -97,14 +94,21 @@ function RunsLiveProbe() {
   );
 }
 
-function renderRunsLive(initialEntries: string[]) {
+function renderRunsLive(initialEntries: string[], locale?: "en" | "uk") {
+  if (locale) {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  }
   const queryClient = createTestQueryClient();
 
   function Wrapper({ children }: PropsWithChildren) {
     return (
       <MemoryRouter initialEntries={initialEntries}>
         <QueryClientProvider client={queryClient}>
-          <RunsLiveProvider>{children}</RunsLiveProvider>
+          <LocaleProvider>
+            <LiveAnnouncerProvider>
+              <RunsLiveProvider>{children}</RunsLiveProvider>
+            </LiveAnnouncerProvider>
+          </LocaleProvider>
         </QueryClientProvider>
       </MemoryRouter>
     );
@@ -195,6 +199,95 @@ describe("RunsLiveProvider", () => {
     });
 
     nowSpy.mockRestore();
+  });
+
+  it.each([
+    {
+      locale: "en" as const,
+      connected: "Live updates connected.",
+      statusChanged: "Run run-42 status changed to Review required.",
+      unknownStatus: "Run run-42 status changed to unknown status.",
+      waiting: "Run run-42 is waiting for a human decision.",
+      degraded: "Live updates degraded. Polling fallback enabled.",
+    },
+    {
+      locale: "uk" as const,
+      connected: "Онлайн-оновлення підключено.",
+      statusChanged: "Статус запуску run-42 змінено: Потрібен review.",
+      unknownStatus: "Статус запуску run-42 змінено: невідомий статус.",
+      waiting: "Запуск run-42 очікує на рішення людини.",
+      degraded: "Онлайн-оновлення перейшли до резервного опитування.",
+    },
+  ])("announces localized live events in $locale", async (copy) => {
+    vi.useFakeTimers();
+    renderRunsLive(["/runs"], copy.locale);
+
+    const source = MockEventSource.instances[0];
+    expect(source).toBeDefined();
+
+    act(() => {
+      source?.open();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
+      copy.connected,
+    );
+
+    act(() => {
+      source?.emit("snapshot", {
+        event: "status.updated",
+        run_id: "run-42",
+        status: "review_required",
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
+      copy.statusChanged,
+    );
+
+    act(() => {
+      source?.emit("snapshot", {
+        event: "status.updated",
+        run_id: "run-42",
+        status: "new_future_status",
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
+      copy.unknownStatus,
+    );
+    expect(screen.getByTestId("live-announcer-polite")).not.toHaveTextContent(
+      "new_future_status",
+    );
+
+    act(() => {
+      source?.emit("snapshot", {
+        event: "governance.waiting",
+        run_id: "run-42",
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
+      copy.waiting,
+    );
+
+    act(() => {
+      source?.fail();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(screen.getByTestId("live-announcer-polite")).toHaveTextContent(
+      copy.degraded,
+    );
   });
 
   it("falls back to polling after heartbeat timeout and reconnects", async () => {

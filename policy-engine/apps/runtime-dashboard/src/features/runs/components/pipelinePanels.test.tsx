@@ -355,6 +355,16 @@ describe("pipeline surfaces", () => {
         "unrecognized",
       );
     }
+    expect(
+      screen.getByText((_content, element) =>
+        Boolean(
+          element?.tagName === "P" &&
+          element.textContent?.includes(
+            'panels.agentPipeline.iteration:{"count":"2"}',
+          ),
+        ),
+      ),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /Draft plan/ }));
 
@@ -396,6 +406,63 @@ describe("pipeline surfaces", () => {
     expect(
       screen.getByText("panels.agentPipeline.unavailableTitle"),
     ).toBeInTheDocument();
+  });
+
+  it("does not invent iteration one when lifecycle iteration is missing", () => {
+    normalizeAgentPipelineMock.mockReturnValue({
+      ownerControlJobAttempt: null,
+      attempts: [
+        {
+          attempt: 1,
+          status: "running",
+          verdict: null,
+          startedAt: null,
+          finishedAt: null,
+          durationMs: null,
+          costUsd: null,
+          reportedCostUsd: null,
+          estimatedCostUsd: null,
+          costOriginCounts: {},
+          settlementStatusCounts: {},
+          unattributedCostScalars: [],
+          steps: [],
+          notes: [],
+        },
+      ],
+      costOriginCounts: {},
+      costUsd: null,
+      estimatedCostUsd: null,
+      evaluator: null,
+      hasPromptData: false,
+      iterationLifecycle: { state: "running" },
+      latestVerdict: null,
+      notes: [],
+      performanceSummary: null,
+      preflight: null,
+      reproducibility: null,
+      retrieval: null,
+      source: null,
+      reportedCostUsd: null,
+      settlementStatusCounts: {},
+      totalAttempts: 1,
+      unattributedCostEvents: [],
+      unattributedCostScalars: [],
+    });
+
+    renderWithProviders(<AgentPipelinePanel payload={{}} />);
+
+    const iterationLine = screen.getByText((_content, element) =>
+      Boolean(
+        element?.tagName === "P" &&
+        element.textContent?.includes("panels.agentPipeline.iteration:"),
+      ),
+    );
+    expect(iterationLine).toHaveTextContent(
+      'panels.agentPipeline.iteration:{"count":"common.unavailable"}',
+    );
+    expect(iterationLine).not.toHaveTextContent(
+      'panels.agentPipeline.iteration:{"count":"1"}',
+    );
   });
 
   it("uses the verified owner attempt in the actual route-shaped model comparison", async () => {

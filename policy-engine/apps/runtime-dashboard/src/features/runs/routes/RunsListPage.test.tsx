@@ -72,6 +72,15 @@ function renderRunsListPage(initialEntry = "/runs") {
   );
 }
 
+function readExport(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Failed to read the download"));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsText(blob);
+  });
+}
+
 describe("RunsListPage", () => {
   beforeEach(() => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -456,6 +465,149 @@ describe("RunsListPage", () => {
       screen.getByPlaceholderText("pages.runs.searchPlaceholder"),
     ).toHaveValue("");
     expect(screen.getByRole("combobox")).toHaveValue("");
+  });
+
+  it("downloads the current filtered cursor page with units and explicit Epoch scope", async () => {
+    const user = userEvent.setup();
+    const createObjectURL = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:runs");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push(this.download);
+    });
+
+    const readyEpoch = useEpochStalenessMock.getMockImplementation();
+    useEpochStalenessMock.mockImplementation(({ runId }: { runId: string }) =>
+      runId === "epoch-unavailable"
+        ? { data: undefined, isError: true, isLoading: false }
+        : readyEpoch?.({ runId }),
+    );
+    const commonRun = {
+      cell_id: null,
+      finished_at: null,
+      has_trace: false,
+      has_workflow_report: false,
+      root_artifact_count: 0,
+      run_terminality: "not_established",
+      source_kind: "core_run",
+      started_at: "2026-03-09T10:00:00Z",
+      status: "running",
+      tenant_id: null,
+      warnings: [],
+    };
+    useRunsMock.mockImplementation(({ cursor }: { cursor?: string }) => {
+      const runs = cursor
+        ? [{ ...commonRun, run_id: "second-page", duration_ms: 4000 }]
+        : [
+            { ...commonRun, run_id: "epoch-received", duration_ms: 1400 },
+            { ...commonRun, run_id: "epoch-unavailable", duration_ms: null },
+          ];
+      return {
+        data: {
+          page: {
+            count: runs.length,
+            cursor: cursor ?? null,
+            limit: 50,
+            next_cursor: cursor ? null : "cursor-next",
+            total: 3,
+          },
+          runs,
+        },
+        error: null,
+        isError: false,
+        isLoading: false,
+      };
+    });
+    const from = "2026-03-09T08:15";
+    const to = "2026-03-09T14:45";
+    const q = "policy, reviewed";
+    const search = new URLSearchParams({ from, q, status: "running", to });
+    renderRunsListPage(`/runs?${search}`);
+    expect(screen.getByTestId("run-epoch-epoch-received")).toHaveTextContent(
+      "epochChrome.status.current",
+    );
+    expect(screen.getByTestId("run-epoch-epoch-unavailable")).toHaveTextContent(
+      "epochChrome.status.not_established",
+    );
+    expect(
+      screen.getByRole("columnheader", { name: "epochChrome.epoch" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "common.exportCsv" }));
+    await user.click(screen.getByRole("button", { name: "common.exportJson" }));
+    await user.click(screen.getByRole("button", { name: "pages.runs.next" }));
+    await screen.findByRole("link", { name: "second-page" });
+    await user.click(screen.getByRole("button", { name: "common.exportCsv" }));
+
+    expect(downloads).toEqual([
+      "runs-view.csv",
+      "runs-view.json",
+      "runs-view.csv",
+    ]);
+    const firstPageCsv = await readExport(
+      createObjectURL.mock.calls[0][0] as Blob,
+    );
+    const secondPageCsv = await readExport(
+      createObjectURL.mock.calls[2][0] as Blob,
+    );
+    const firstPageRows = firstPageCsv.split("\n");
+    const secondPageRows = secondPageCsv.split("\n");
+    expect(firstPageRows[0]).toBe(secondPageRows[0]);
+    expect(firstPageRows[0].split(",")).toEqual([
+      "pages.runs.columns.runId",
+      "pages.runs.columns.status",
+      "pages.cycleBoard.columns.lifecycleTerminality",
+      "pages.runs.columns.started",
+      "duration_ms",
+      "pages.runs.columns.artifacts",
+      "pages.runs.columns.source",
+      "export_version",
+      "export_scope",
+      "exported_row_count",
+      "page_cursor",
+      "page_total",
+      "has_next_page",
+      "applied_filters",
+      "epoch_projection_included",
+    ]);
+    const appliedFilters = {
+      q,
+      status: "running",
+      from_ts: new Date(from).toISOString(),
+      to_ts: new Date(to).toISOString(),
+    };
+    const filterCell = `"${JSON.stringify(appliedFilters).replaceAll('"', '""')}"`;
+    expect(firstPageRows.slice(1)).toEqual([
+      `epoch-received,running,not_established,2026-03-09T10:00:00Z,1400,0,core_run,runs-view.v1,current_page,2,,3,true,${filterCell},false`,
+      `epoch-unavailable,running,not_established,2026-03-09T10:00:00Z,,0,core_run,runs-view.v1,current_page,2,,3,true,${filterCell},false`,
+    ]);
+    expect(secondPageRows.slice(1)).toEqual([
+      `second-page,running,not_established,2026-03-09T10:00:00Z,4000,0,core_run,runs-view.v1,current_page,1,cursor-next,3,false,${filterCell},false`,
+    ]);
+
+    const json = await readExport(createObjectURL.mock.calls[1][0] as Blob);
+    expect(JSON.parse(json)).toMatchObject({
+      filters: { cursor: "", from, q, status: "running", to },
+      page: { count: 2, cursor: null, next_cursor: "cursor-next", total: 3 },
+      runs: [
+        { run_id: "epoch-received", duration_ms: 1400 },
+        { run_id: "epoch-unavailable", duration_ms: null },
+      ],
+      export_context: {
+        export_version: "runs-view.v1",
+        export_scope: "current_page",
+        exported_row_count: 2,
+        page_cursor: null,
+        page_total: 3,
+        has_next_page: true,
+        applied_filters: appliedFilters,
+        epoch_projection_included: false,
+      },
+    });
   });
 
   it("renders the empty state when the server-side search yields no runs", async () => {

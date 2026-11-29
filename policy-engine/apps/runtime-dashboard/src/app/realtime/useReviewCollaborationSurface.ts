@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useAuthz } from "@/app/authz/AuthzProvider";
 import type {
   ReviewCollaborator,
+  ReviewConnectionStatus,
   ReviewCursor,
   ReviewLease,
 } from "@/app/realtime/ReviewCollaborationIndicators";
@@ -25,19 +26,21 @@ type ReviewCollaborationSurfaceOptions = {
 };
 
 type ReviewCollaborationSurfaceState = {
+  connectionError: boolean;
   cursors: ReviewCursor[];
   isLockedByAnother: boolean;
   lock: ReviewLease | null;
-  participants: ReviewCollaborator[];
-  status: "connecting" | "idle" | "live";
+  participants: ReviewCollaborator[] | null;
+  status: ReviewConnectionStatus;
 };
 
 const INITIAL_STATE: ReviewCollaborationSurfaceState = {
+  connectionError: false,
   cursors: [],
   isLockedByAnother: false,
   lock: null,
-  participants: [],
-  status: "idle",
+  participants: null,
+  status: "disconnected",
 };
 
 type SurfaceRect = {
@@ -105,6 +108,8 @@ export function useReviewCollaborationSurface({
 
     setState((current) => ({
       ...current,
+      connectionError: false,
+      participants: null,
       status: "connecting",
     }));
 
@@ -121,24 +126,42 @@ export function useReviewCollaborationSurface({
           onOpen: () => {
             setState((current) => ({
               ...current,
-              status: "live",
+              connectionError: false,
+              participants: null,
+              status: "waiting",
             }));
           },
           onError: () => {
             setState((current) => ({
               ...current,
-              status: "idle",
+              connectionError: true,
+              participants: null,
+              status: "disconnected",
+            }));
+          },
+          onClose: () => {
+            setState((current) => ({
+              ...current,
+              participants: null,
+              status: "disconnected",
             }));
           },
           onMessage: (event) => {
             const snapshot = parseSnapshot(
               event.data,
             ) as ReviewPresenceSnapshot | null;
-            if (!snapshot || snapshot.type !== "presence.snapshot") {
+            if (
+              !snapshot ||
+              snapshot.type !== "presence.snapshot" ||
+              snapshot.channel !== "review.presence" ||
+              snapshot.review_id !== reviewId ||
+              !Array.isArray(snapshot.participants)
+            ) {
               return;
             }
             setState((current) => ({
               ...current,
+              connectionError: false,
               participants: snapshot.participants.map((item) => ({
                 accentColor: item.accent_color,
                 displayName: item.display_name,
@@ -147,6 +170,7 @@ export function useReviewCollaborationSurface({
                 participantId: item.participant_id,
                 sessionCount: item.session_count,
               })),
+              status: "live",
             }));
           },
         },

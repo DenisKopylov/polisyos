@@ -38,6 +38,7 @@ const overviewState = vi.hoisted(() => ({
   predictiveCalibrationMutation: {
     isPending: false,
     isError: false,
+    submittedAt: 0,
     error: undefined as Error | undefined,
     mutate: vi.fn(),
   },
@@ -1176,6 +1177,7 @@ describe("OverviewTab", () => {
     overviewState.predictiveCalibrationMutation = {
       isPending: false,
       isError: false,
+      submittedAt: 0,
       error: undefined,
       mutate: vi.fn(),
     };
@@ -1480,6 +1482,7 @@ describe("OverviewTab", () => {
     overviewState.run = {
       run_id: "run-1",
       source_kind: "core_run",
+      control_job_id: "job_fixture",
       root_artifacts: [model, policy, rule],
       root_input_artifacts: [
         observed,
@@ -1607,16 +1610,159 @@ describe("OverviewTab", () => {
     );
 
     overviewState.predictiveCalibrationMutation.isError = true;
+    overviewState.predictiveCalibrationMutation.submittedAt = 1_000;
     overviewState.predictiveCalibrationMutation.error = new Error(
       "response lost after persistence",
     );
     view.rerender(<OverviewTab />);
+    const uncertain = screen.getByTestId(
+      "overview-predictive-calibration-mutation-error",
+    );
+    expect(uncertain).toHaveTextContent("Action outcome not confirmed");
+    expect(uncertain).toHaveTextContent(
+      "Whether the action took effect is still unknown",
+    );
+    const technical = within(uncertain).getByTestId(
+      "api-error-technical-details",
+    );
+    expect(
+      within(technical).getByText("response lost after persistence"),
+    ).toBeInTheDocument();
+    expect(technical).not.toHaveAttribute("open");
     fireEvent.click(
       screen.getByTestId("overview-predictive-calibration-retry"),
     );
     expect(
       overviewState.predictiveCalibrationMutation.mutate,
     ).toHaveBeenNthCalledWith(2, submitted);
+
+    const scopedResponse = {
+      ...predictiveCalibrationResponseFixture,
+      association: {
+        ...predictiveCalibrationResponseFixture.association,
+        intent_id: submitted.intent_id,
+        run_id: "run-1",
+      },
+    };
+
+    overviewState.predictiveCalibrationQuery = {
+      isPending: false,
+      isSuccess: false,
+      isFetching: false,
+      dataUpdatedAt: 0,
+      error: { status: 503, code: "runtime_api_error" },
+      data: undefined,
+    };
+    view.rerender(<OverviewTab />);
+    expect(
+      screen.getByTestId("overview-predictive-calibration-mutation-error"),
+    ).toHaveTextContent("Action outcome not confirmed");
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-retry"),
+    ).not.toBeInTheDocument();
+
+    overviewState.predictiveCalibrationQuery = {
+      isPending: false,
+      isSuccess: true,
+      isFetching: false,
+      dataUpdatedAt: 1_001,
+      error: undefined,
+      data: {
+        ...scopedResponse,
+        association: {
+          ...scopedResponse.association,
+          intent_id: "different-intent",
+        },
+      },
+    };
+    view.rerender(<OverviewTab />);
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-intent-accepted"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("overview-predictive-calibration-retry"),
+    ).toBeInTheDocument();
+
+    overviewState.predictiveCalibrationQuery = {
+      isPending: false,
+      isSuccess: true,
+      isFetching: false,
+      dataUpdatedAt: 999,
+      error: undefined,
+      data: scopedResponse,
+    };
+    view.rerender(<OverviewTab />);
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-intent-accepted"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("overview-predictive-calibration-retry"),
+    ).toBeInTheDocument();
+
+    overviewState.predictiveCalibrationQuery = {
+      ...overviewState.predictiveCalibrationQuery,
+      isFetching: true,
+      dataUpdatedAt: 1_001,
+    };
+    view.rerender(<OverviewTab />);
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-intent-accepted"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-retry"),
+    ).not.toBeInTheDocument();
+
+    overviewState.predictiveCalibrationQuery = {
+      ...overviewState.predictiveCalibrationQuery,
+      isFetching: false,
+      data: {
+        ...scopedResponse,
+        association: {
+          ...scopedResponse.association,
+          run_id: "other-core-run",
+        },
+      },
+    };
+    view.rerender(<OverviewTab />);
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-intent-accepted"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-retry"),
+    ).not.toBeInTheDocument();
+
+    overviewState.predictiveCalibrationQuery = {
+      ...overviewState.predictiveCalibrationQuery,
+      data: {
+        ...scopedResponse,
+        association: {
+          ...scopedResponse.association,
+          job_id: "other-control-job",
+        },
+      },
+    };
+    view.rerender(<OverviewTab />);
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-intent-accepted"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-retry"),
+    ).not.toBeInTheDocument();
+
+    overviewState.predictiveCalibrationQuery = {
+      ...overviewState.predictiveCalibrationQuery,
+      data: scopedResponse,
+    };
+    view.rerender(<OverviewTab />);
+    expect(
+      screen.getByTestId("overview-predictive-calibration-intent-accepted"),
+    ).toHaveTextContent("This intent is present in the saved diagnostic.");
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-mutation-error"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("overview-predictive-calibration-retry"),
+    ).not.toBeInTheDocument();
   });
 
   it("keeps hook order and the selected profile through a mismatch-to-live transition", () => {

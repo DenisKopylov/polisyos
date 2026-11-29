@@ -6,6 +6,7 @@ import {
   asString,
   toDisplayLabel,
 } from "../parsing";
+import { jsonValueEquals } from "./jsonValueEquals";
 
 export type TrinityObjective = {
   id: string;
@@ -343,14 +344,6 @@ export function parseTrinityBundle(payload: unknown): TrinityBundleView | null {
   };
 }
 
-function jsonEquals(left: unknown, right: unknown): boolean {
-  try {
-    return JSON.stringify(left) === JSON.stringify(right);
-  } catch {
-    return String(left) === String(right);
-  }
-}
-
 export function diffTrinityBundles(
   currentPayload: unknown,
   previousPayload: unknown,
@@ -392,7 +385,7 @@ export function diffTrinityBundles(
     const changedParams: string[] = [];
     for (const key of keys) {
       if (
-        !jsonEquals(
+        !jsonValueEquals(
           currentIntervention.params[key],
           previousIntervention.params[key],
         )

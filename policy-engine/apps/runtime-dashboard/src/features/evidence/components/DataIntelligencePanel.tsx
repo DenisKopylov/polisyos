@@ -27,6 +27,7 @@ import type {
   RunEvidencePlan,
   RunEvidencePromotion,
 } from "@/shared/lib/domain/evidence";
+import { normalizeTemporalInstant } from "@/shared/lib/domain/temporal";
 import {
   operationalRequestControl,
   type OperationalRequestControl,
@@ -82,6 +83,19 @@ type DataIntelligencePanelProps = {
   degradedMessages?: string[];
   onResetContext?: () => void;
 };
+
+function promotionCreatedAtUtc(createdAt: string | null): string | null {
+  const sourceTimestamp =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(
+      createdAt ?? "",
+    );
+  const instant = sourceTimestamp ? normalizeTemporalInstant(createdAt) : null;
+  const fraction = sourceTimestamp?.[1];
+  // Date retains milliseconds. Keep any finer precision from the source.
+  return instant && fraction && fraction.length > 4
+    ? instant.replace(/\.\d{3}Z$/, `${fraction}Z`)
+    : instant;
+}
 
 function toFetchPlan(plan: RunEvidencePlan): FetchPlan {
   return {
@@ -266,24 +280,25 @@ export default function DataIntelligencePanel({
   const resolvedPlans = resolveMutation.data?.fetch_plans ?? [];
   const discoverCandidates = discoverMutation.data?.candidates ?? [];
   const selectedPreview = previewMutation.data?.preview ?? null;
-  const activePromotionQueue: RunEvidencePromotion[] =
-    mode === "context" && runContext
-      ? runContext.promotionCandidates
-      : (promotionCandidatesQuery.data?.candidates ?? []).map((candidate) => ({
-          promotionId: candidate.promotion_id,
-          metricId: candidate.metric_id,
-          connectorId: candidate.connector_id,
-          datasetId: candidate.dataset_id,
-          profileId: candidate.profile_id ?? null,
-          sourceLane: candidate.source_lane,
-          confidence: candidate.confidence ?? 0,
-          status: candidate.status ?? "pending",
-          createdAt: candidate.created_at ?? null,
-          signals: candidate.signals ?? [],
-          matchedPlanId: null,
-          metadata: candidate.metadata ?? {},
-        }));
-  const promotionQueue = activePromotionQueue;
+  const promotionRunContext = mode === "context" ? runContext : null;
+  const promotionQueue: RunEvidencePromotion[] = promotionRunContext
+    ? promotionRunContext.promotionCandidates
+    : (promotionCandidatesQuery.data?.candidates ?? []).map((candidate) => ({
+        promotionId: candidate.promotion_id,
+        metricId: candidate.metric_id,
+        connectorId: candidate.connector_id,
+        datasetId: candidate.dataset_id,
+        profileId: candidate.profile_id ?? null,
+        sourceLane: candidate.source_lane,
+        confidence: candidate.confidence ?? 0,
+        status: candidate.status ?? "pending",
+        createdAt: candidate.created_at ?? null,
+        signals: candidate.signals ?? [],
+        matchedPlanId: null,
+        metadata: candidate.metadata ?? {},
+      }));
+  const promotionQueueScope = promotionRunContext ? "run_context" : "workspace";
+  const promotionQueueRunId = promotionRunContext?.runId ?? null;
   const activePromotionForReview =
     selectedPromotion ??
     (mode === "context" ? (promotionQueue[0] ?? null) : null);
@@ -311,30 +326,51 @@ export default function DataIntelligencePanel({
       {
         key: "metric",
         header: "metric",
-        exportValue: (row: (typeof promotionQueue)[number]) => row.metricId,
+        exportValue: (row: RunEvidencePromotion) => row.metricId,
       },
       {
         key: "connector",
         header: "connector",
-        exportValue: (row: (typeof promotionQueue)[number]) => row.connectorId,
+        exportValue: (row: RunEvidencePromotion) => row.connectorId,
       },
       {
         key: "dataset",
         header: "dataset",
-        exportValue: (row: (typeof promotionQueue)[number]) => row.datasetId,
+        exportValue: (row: RunEvidencePromotion) => row.datasetId,
       },
       {
         key: "status",
         header: "status",
-        exportValue: (row: (typeof promotionQueue)[number]) => row.status,
+        exportValue: (row: RunEvidencePromotion) => row.status,
       },
       {
         key: "confidence",
         header: "confidence",
-        exportValue: (row: (typeof promotionQueue)[number]) => row.confidence,
+        exportValue: (row: RunEvidencePromotion) => row.confidence,
+      },
+      {
+        key: "promotion_id",
+        header: "promotion_id",
+        exportValue: (row: RunEvidencePromotion) => row.promotionId,
+      },
+      {
+        key: "created_at_utc",
+        header: "created_at_utc",
+        exportValue: (row: RunEvidencePromotion) =>
+          promotionCreatedAtUtc(row.createdAt),
+      },
+      {
+        key: "queue_scope",
+        header: "queue_scope",
+        exportValue: () => promotionQueueScope,
+      },
+      {
+        key: "run_id",
+        header: "run_id",
+        exportValue: () => promotionQueueRunId,
       },
     ],
-    [promotionQueue],
+    [promotionQueueRunId, promotionQueueScope],
   );
   const unresolvedGapCount = Math.max(
     0,
@@ -1163,6 +1199,8 @@ export default function DataIntelligencePanel({
                   exportJson("evidence-promotion-queue.json", {
                     mode,
                     promotions: promotionQueue,
+                    queue_scope: promotionQueueScope,
+                    queue_run_id: promotionQueueRunId,
                     runId,
                   })
                 }
@@ -1177,6 +1215,7 @@ export default function DataIntelligencePanel({
           activePromotionForReview ? (
             <div className="mb-3 space-y-2">
               <ReviewPresenceSummary
+                connectionError={promotionCollaboration.connectionError}
                 participants={promotionCollaboration.participants}
                 status={promotionCollaboration.status}
               />

@@ -13,6 +13,8 @@ import {
 
 import type { DistributionalModel } from "@/shared/lib/domain/simulation";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { formatNumber, formatPercent } from "@/shared/i18n/formatters/number";
+import { toDisplayLabel } from "@/shared/lib/parsing";
 import { Select } from "@polisyos/atlas-ui";
 import { chartTheme } from "@/shared/ui";
 
@@ -23,7 +25,7 @@ type DistributionalPanelProps = {
 export default function DistributionalPanel({
   distributional,
 }: DistributionalPanelProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [selectedDimension, setSelectedDimension] = useState<string>(
     distributional?.breakdowns[0]?.dimensionLabel ?? "",
   );
@@ -56,6 +58,10 @@ export default function DistributionalPanel({
       </section>
     );
   }
+
+  const unavailable = t("common.unavailable");
+  const { winnersCount, losersCount, winnersShare, losersShare, outcomeBasis } =
+    distributional;
 
   return (
     <section className="border-line bg-panel space-y-3 rounded-xl border p-4">
@@ -106,18 +112,40 @@ export default function DistributionalPanel({
             {t("pages.artifacts.simulation.distributionalPanel.winnersLosers")}
           </p>
           <p className="text-sm font-semibold">
-            {distributional.winnersCount ?? 0} /{" "}
-            {distributional.losersCount ?? 0}
+            {winnersCount === null
+              ? unavailable
+              : formatNumber(winnersCount, undefined, locale)}{" "}
+            /{" "}
+            {losersCount === null
+              ? unavailable
+              : formatNumber(losersCount, undefined, locale)}
           </p>
           <p className="text-muted text-xs">
             {t(
               "pages.artifacts.simulation.distributionalPanel.populationShare",
               {
-                losers: `${((distributional.losersShare ?? 0) * 100).toFixed(0)}%`,
-                winners: `${((distributional.winnersShare ?? 0) * 100).toFixed(0)}%`,
+                losers:
+                  losersShare === null
+                    ? unavailable
+                    : formatPercent(losersShare, undefined, locale),
+                winners:
+                  winnersShare === null
+                    ? unavailable
+                    : formatPercent(winnersShare, undefined, locale),
               },
             )}
           </p>
+          {outcomeBasis ? (
+            <p className="text-muted text-xs">
+              {t(
+                "pages.artifacts.simulation.distributionalPanel.outcomeBasis",
+                {
+                  dimension: toDisplayLabel(outcomeBasis.dimension),
+                  metric: toDisplayLabel(outcomeBasis.metricId),
+                },
+              )}
+            </p>
+          ) : null}
         </div>
         <div className="bg-canvas/30 border-line rounded-lg border p-3">
           <p className="text-muted text-xs uppercase">

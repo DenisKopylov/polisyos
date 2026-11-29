@@ -35,14 +35,9 @@ export type FreshnessBraidView = {
 
 export type ConnectorCharacterCard = {
   connectorId: string;
-  costTier: "low" | "medium" | "high";
-  datasetCount: number;
+  datasetCount: number | null;
   errorBudgetBurn: QuantityValueOutput;
-  factsThroughConnector: number;
-  lastGreenPull: string | null;
-  latencyP50Ms: number | null;
-  latencyP95Ms: number | null;
-  loaded: boolean;
+  loaded: boolean | null;
   namespace: string;
   profileCount: number;
   profileIds: string[];
@@ -50,10 +45,12 @@ export type ConnectorCharacterCard = {
 };
 
 type ConnectorProjection = {
+  braidAvailable: boolean;
+  braidDatasetCount: number;
   connectorId: string;
-  datasetCount: number;
+  datasetCount: number | null;
   lastHealthCheck: string | null;
-  loaded: boolean;
+  loaded: boolean | null;
   namespace: string;
   profileIds: string[];
   version: string;
@@ -120,15 +117,18 @@ function connectorProjections(
         connectorNamespace,
         profiles,
       );
+      const datasetCount = connector.known_datasets?.length ?? null;
 
       return {
-        connectorId: connector.connector_id,
-        datasetCount:
-          connector.known_datasets?.length ??
+        braidAvailable: connector.loaded,
+        braidDatasetCount:
+          datasetCount ??
           matchedProfiles.reduce(
             (total, profile) => total + (profile.estimated_datasets ?? 0),
             0,
           ),
+        connectorId: connector.connector_id,
+        datasetCount,
         lastHealthCheck: connector.last_health_check ?? null,
         loaded: connector.loaded,
         namespace: connectorNamespace,
@@ -145,10 +145,12 @@ function connectorProjections(
   for (const profile of profiles) {
     const connectorId = profile.connector_family || profile.profile_id;
     const current = groupedProfiles.get(connectorId) ?? {
+      braidAvailable: false,
+      braidDatasetCount: 0,
       connectorId,
-      datasetCount: 0,
+      datasetCount: null,
       lastHealthCheck: null,
-      loaded: false,
+      loaded: null,
       namespace: connectorId,
       profileIds: [],
       version: "profile",
@@ -156,8 +158,9 @@ function connectorProjections(
 
     groupedProfiles.set(connectorId, {
       ...current,
-      datasetCount: current.datasetCount + (profile.estimated_datasets ?? 0),
-      loaded: current.loaded || profile.connector_available,
+      braidAvailable: current.braidAvailable || profile.connector_available,
+      braidDatasetCount:
+        current.braidDatasetCount + (profile.estimated_datasets ?? 0),
       profileIds: uniqueStrings([...current.profileIds, profile.profile_id]),
     });
   }
@@ -206,7 +209,7 @@ export function buildFreshnessBraidView(input: {
     const lastObservedAt =
       connector.lastHealthCheck ?? input.generatedAt ?? null;
     const lagMs = timestampLagMs(lastObservedAt, now);
-    const slaMs = connector.loaded ? DEFAULT_SLA_MS : SLOW_SLA_MS;
+    const slaMs = connector.braidAvailable ? DEFAULT_SLA_MS : SLOW_SLA_MS;
 
     return {
       connectorId: connector.connectorId,
@@ -217,10 +220,10 @@ export function buildFreshnessBraidView(input: {
       lastObservedAt,
       profileIds: connector.profileIds,
       slaMs,
-      state: connector.loaded
+      state: connector.braidAvailable
         ? freshnessState(lagMs, slaMs)
         : createInteractionState("fail", "diagnostic_display"),
-      volume: Math.max(1, connector.datasetCount + derivedFactCount),
+      volume: Math.max(1, connector.braidDatasetCount + derivedFactCount),
     };
   });
 
@@ -250,57 +253,24 @@ export function buildFreshnessBraidView(input: {
 export function buildConnectorCharacterCards(input: {
   connectors?: ConnectorsListResponse["connectors"];
   profiles?: SourceProfilesListResponse["profiles"];
-  runContext?: RunEvidenceContext | null;
 }): ConnectorCharacterCard[] {
-  const connectors = connectorProjections(
-    input.connectors ?? [],
-    input.profiles ?? [],
-  );
-
-  return connectors.map((connector) => {
-    const datasetCount = connector.datasetCount;
-    const factsThroughConnector =
-      promotionCountForConnector(connector.connectorId, input.runContext) +
-      planCountForConnector(connector.connectorId, input.runContext);
-    const profilePressure = Math.min(1, connector.profileIds.length / 8);
-    const datasetPressure = Math.min(1, datasetCount / 20);
-    const errorBudgetBurnPoint = connector.loaded
-      ? Math.min(0.92, 0.08 + profilePressure * 0.24 + datasetPressure * 0.18)
-      : Number(!connector.loaded);
-    const errorBudgetBurn: QuantityValueOutput = untracedDecisionQuantity({
-      label: "Error budget burn",
-      metricId: `connector.${connector.connectorId}.error_budget_burn`,
-      point: errorBudgetBurnPoint,
-      reasonCode: "connector_projection_without_runtime_quantity",
-      time: { valid_at: connector.lastHealthCheck },
-      trackingIssue: "ATLAS-DS4-C06",
-      unit: { code: "1", display: "ratio", system: "ucum" },
-    });
-    const latencyP50Ms = connector.loaded
-      ? Math.round(90 + profilePressure * 140 + datasetPressure * 80)
-      : null;
-    const latencyP95Ms =
-      latencyP50Ms === null ? null : Math.round(latencyP50Ms * 2.6);
-
-    return {
+  return connectorProjections(input.connectors, input.profiles).map(
+    (connector) => ({
       connectorId: connector.connectorId,
-      costTier:
-        datasetCount > 16 || connector.profileIds.length > 6
-          ? "high"
-          : datasetCount > 6 || connector.profileIds.length > 2
-            ? "medium"
-            : "low",
-      datasetCount,
-      errorBudgetBurn,
-      factsThroughConnector,
-      lastGreenPull: connector.loaded ? connector.lastHealthCheck : null,
-      latencyP50Ms,
-      latencyP95Ms,
+      datasetCount: connector.datasetCount,
+      errorBudgetBurn: untracedDecisionQuantity({
+        label: "Error budget burn",
+        metricId: `connector.${connector.connectorId}.error_budget_burn`,
+        point: null,
+        reasonCode: "connector_projection_without_runtime_quantity",
+        trackingIssue: "ATLAS-DS4-C06",
+        unit: { code: "1", display: "ratio", system: "ucum" },
+      }),
       loaded: connector.loaded,
       namespace: connector.namespace,
       profileCount: connector.profileIds.length,
       profileIds: connector.profileIds,
       version: connector.version,
-    };
-  });
+    }),
+  );
 }

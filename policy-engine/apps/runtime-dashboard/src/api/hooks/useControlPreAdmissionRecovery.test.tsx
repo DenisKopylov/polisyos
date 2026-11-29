@@ -108,4 +108,53 @@ describe("useControlPreAdmissionRecovery", () => {
     expect(result.current.data?.attempt).toBeNull();
     expect(observeMock).not.toHaveBeenCalled();
   });
+
+  it("reconciles after an early empty lookup in a new query context", async () => {
+    byKeyMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue(attempt);
+    const beforeReload = renderRecovery();
+    await waitFor(() =>
+      expect(beforeReload.result.current.data?.attempt).toBeNull(),
+    );
+    beforeReload.unmount();
+
+    const afterReload = renderRecovery();
+    await waitFor(() =>
+      expect(afterReload.result.current.data?.attempt).toBeNull(),
+    );
+    await waitFor(
+      () =>
+        expect(afterReload.result.current.data?.attempt?.run_id).toBe("run-a"),
+      { timeout: 4_000 },
+    );
+    expect(readMock).toHaveBeenCalledTimes(3);
+    expect(byKeyMock).toHaveBeenCalledTimes(3);
+    expect(observeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a temporary 503 read in the same tab without a new launch", async () => {
+    byKeyMock
+      .mockRejectedValueOnce({ status: 503, code: "temporary_unavailable" })
+      .mockResolvedValue(attempt);
+    const { result } = renderRecovery();
+
+    await waitFor(
+      () => expect(result.current.data?.attempt?.run_id).toBe("run-a"),
+      { timeout: 3_000 },
+    );
+    expect(byKeyMock).toHaveBeenCalledTimes(2);
+    expect(observeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a confirmed read denial or attach a stale attempt", async () => {
+    byKeyMock.mockRejectedValue({ status: 403, code: "forbidden" });
+    const { result } = renderRecovery();
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(byKeyMock).toHaveBeenCalledTimes(1);
+    expect(result.current.data).toBeUndefined();
+    expect(observeMock).not.toHaveBeenCalled();
+  });
 });

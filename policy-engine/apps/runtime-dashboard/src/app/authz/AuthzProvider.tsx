@@ -6,6 +6,7 @@ import {
 } from "react";
 import type { RuntimePermission } from "@polisyos/runtime-api-client";
 
+import { classifyRuntimeApiError, type RuntimeApiErrorKind } from "@/api/http";
 import { useAuthMe } from "@/api/hooks/useAuthMe";
 import type { WorkspaceKey } from "@/app/workspaces";
 
@@ -34,6 +35,7 @@ type AuthzContextValue = {
   permissions: Set<string>;
   roles: Set<string>;
   status: "error" | "loading" | "ready";
+  errorKind: RuntimeApiErrorKind | null;
   user: ReturnType<typeof useAuthMe>["data"];
 };
 
@@ -81,6 +83,9 @@ export function AuthzProvider({ children }: PropsWithChildren) {
     : identityReady
       ? "ready"
       : "loading";
+  const errorKind = authMeQuery.isError
+    ? classifyRuntimeApiError(authMeQuery.error)
+    : null;
   const user = identityReady ? authMeQuery.data : undefined;
   const permissions = useMemo(
     () => new Set(user?.permissions ?? []),
@@ -111,9 +116,10 @@ export function AuthzProvider({ children }: PropsWithChildren) {
       permissions,
       roles,
       status: identityStatus,
+      errorKind,
       user,
     };
-  }, [identityStatus, permissions, roles, user]);
+  }, [errorKind, identityStatus, permissions, roles, user]);
 
   return (
     <AuthzContext.Provider value={value}>{children}</AuthzContext.Provider>

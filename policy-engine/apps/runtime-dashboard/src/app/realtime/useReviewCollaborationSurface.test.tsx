@@ -1,11 +1,16 @@
 import { useRef } from "react";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ReviewPresenceSummary } from "@/app/realtime/ReviewCollaborationIndicators";
 import { renderWithProviders } from "@/test/render";
 import { useReviewCollaborationSurface } from "./useReviewCollaborationSurface";
 
 const subscribeMock = vi.fn();
+const handlersByChannel = new Map<
+  string,
+  Parameters<typeof subscribeMock>[1]
+>();
 
 vi.mock("@/app/realtime/realtimeClient", () => ({
   getRealtimeClient: () => ({
@@ -15,7 +20,7 @@ vi.mock("@/app/realtime/realtimeClient", () => ({
 
 function SurfaceProbe() {
   const ref = useRef<HTMLButtonElement>(null);
-  useReviewCollaborationSurface({
+  const collaboration = useReviewCollaborationSurface({
     enabled: true,
     reviewId: "review-1",
     runId: "run-1",
@@ -23,15 +28,150 @@ function SurfaceProbe() {
   });
 
   return (
-    <button ref={ref} data-testid="review-surface" type="button">
-      review surface
-    </button>
+    <>
+      <button ref={ref} data-testid="review-surface" type="button">
+        review surface
+      </button>
+      <ReviewPresenceSummary
+        connectionError={collaboration.connectionError}
+        participants={collaboration.participants}
+        status={collaboration.status}
+      />
+    </>
   );
 }
 
 describe("useReviewCollaborationSurface", () => {
   beforeEach(() => {
     subscribeMock.mockReset();
+    handlersByChannel.clear();
+  });
+
+  it("separates connection, snapshot, and confirmed participant states", async () => {
+    subscribeMock.mockImplementation((request, handlers) => {
+      handlersByChannel.set(request.channel, handlers);
+      return { close: vi.fn(), send: vi.fn() };
+    });
+
+    renderWithProviders(<SurfaceProbe />);
+
+    expect(await screen.findByText("Connecting review stream")).toBeVisible();
+    expect(screen.getByText("Participant count unavailable")).toBeVisible();
+
+    act(() => {
+      handlersByChannel.get("review.presence")?.onOpen?.(new Event("open"));
+    });
+    expect(
+      screen.getByText("Connected, waiting for a participant snapshot"),
+    ).toBeVisible();
+
+    const onMessage = handlersByChannel.get("review.presence")?.onMessage;
+    expect(onMessage).toBeDefined();
+
+    act(() => {
+      onMessage?.({
+        data: JSON.stringify({
+          channel: "review.presence",
+          participants: [],
+          review_id: "another-review",
+          type: "presence.snapshot",
+        }),
+      } as MessageEvent<string>);
+    });
+    expect(
+      screen.getByText("Connected, waiting for a participant snapshot"),
+    ).toBeVisible();
+
+    act(() => {
+      onMessage?.({
+        data: JSON.stringify({
+          channel: "review.presence",
+          participants: [],
+          review_id: "review-1",
+          type: "presence.snapshot",
+        }),
+      } as MessageEvent<string>);
+    });
+    expect(screen.getByText("Live review")).toBeVisible();
+    expect(screen.getByText("0 confirmed participants")).toBeVisible();
+
+    act(() => {
+      onMessage?.({
+        data: JSON.stringify({
+          channel: "review.presence",
+          participants: [
+            {
+              accent_color: "#aabbcc",
+              display_name: "Reviewer One",
+              last_seen_at: "2026-11-29T20:00:00Z",
+              participant_id: "reviewer-1",
+              session_count: 1,
+            },
+          ],
+          review_id: "review-1",
+          type: "presence.snapshot",
+        }),
+      } as MessageEvent<string>);
+    });
+    expect(screen.getByText("1 confirmed participant")).toBeVisible();
+    expect(screen.getByText("Reviewer One")).toBeVisible();
+
+    act(() => {
+      onMessage?.({
+        data: JSON.stringify({
+          channel: "review.presence",
+          participants: [
+            {
+              accent_color: "#aabbcc",
+              display_name: "Reviewer One",
+              last_seen_at: "2026-11-29T20:00:00Z",
+              participant_id: "reviewer-1",
+              session_count: 1,
+            },
+            {
+              accent_color: "#ccbbaa",
+              display_name: "Reviewer Two",
+              last_seen_at: "2026-11-29T20:00:01Z",
+              participant_id: "reviewer-2",
+              session_count: 2,
+            },
+          ],
+          review_id: "review-1",
+          type: "presence.snapshot",
+        }),
+      } as MessageEvent<string>);
+    });
+    expect(screen.getByText("2 confirmed participants")).toBeVisible();
+    expect(screen.getByText("Reviewer Two")).toBeVisible();
+
+    act(() => {
+      handlersByChannel.get("review.presence")?.onClose?.(new Event("close"));
+    });
+    expect(screen.getByText("Review stream disconnected")).toBeVisible();
+    expect(screen.getByText("Participant count unavailable")).toBeVisible();
+    expect(screen.queryByText("2 confirmed participants")).toBeNull();
+  });
+
+  it("keeps a connection failure separate from the disconnected status", async () => {
+    subscribeMock.mockImplementation((request, handlers) => {
+      handlersByChannel.set(request.channel, handlers);
+      return { close: vi.fn(), send: vi.fn() };
+    });
+
+    renderWithProviders(<SurfaceProbe />);
+    await screen.findByText("Connecting review stream");
+
+    const presenceHandlers = handlersByChannel.get("review.presence");
+    act(() => {
+      presenceHandlers?.onError?.(new Event("error"));
+      presenceHandlers?.onClose?.(new Event("close"));
+    });
+
+    expect(screen.getByText("Review stream disconnected")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Could not connect to the review stream",
+    );
+    expect(screen.getByText("Participant count unavailable")).toBeVisible();
   });
 
   it("throttles cursor updates and avoids layout reads on every mouse move", () => {
@@ -41,6 +181,7 @@ describe("useReviewCollaborationSurface", () => {
     subscribeMock.mockImplementation((request, handlers) => {
       const send = vi.fn();
       sendByChannel.set(request.channel, send);
+      handlersByChannel.set(request.channel, handlers);
       if (request.channel === "review.presence") {
         handlers.onOpen?.(new Event("open"));
       }

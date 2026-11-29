@@ -290,7 +290,7 @@ describe("agents domain", () => {
       costUsd: null,
       estimatedCostUsd: null,
       iterationLifecycle: {
-        iteration: 1,
+        iteration: null,
         lastVerdict: "approve",
         notes: ["iter"],
         state: "stopped",
@@ -381,6 +381,37 @@ describe("agents domain", () => {
       unattributedCostEvents: [],
       unattributedCostScalars: [],
     });
+  });
+
+  it("preserves only observed positive integer lifecycle iterations", () => {
+    expect(
+      normalizeAgentPipeline({
+        iteration_lifecycle: { state: "running" },
+      }).iterationLifecycle,
+    ).toMatchObject({
+      iteration: null,
+      state: "running",
+    });
+
+    expect(
+      normalizeAgentPipeline({
+        iteration_lifecycle: { iteration: 1, state: "running" },
+      }).iterationLifecycle?.iteration,
+    ).toBe(1);
+
+    expect(
+      normalizeAgentPipeline({
+        iteration_lifecycle: { iteration: 2, state: "running" },
+      }).iterationLifecycle?.iteration,
+    ).toBe(2);
+
+    for (const iteration of [0, -1, 1.5]) {
+      expect(
+        normalizeAgentPipeline({
+          iteration_lifecycle: { iteration, state: "running" },
+        }).iterationLifecycle?.iteration,
+      ).toBeNull();
+    }
   });
 
   it("returns safe defaults for empty or malformed payloads", () => {

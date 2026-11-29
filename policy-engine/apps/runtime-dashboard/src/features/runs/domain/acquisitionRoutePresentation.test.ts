@@ -32,9 +32,10 @@ describe("acquisition route presentation", () => {
     expect(visible.totalCount).toBe(15);
     expect(visible.zeroConfidenceCount).toBe(15);
     expect(visible.zeroScoreCount).toBe(15);
+    expect(visible.scoredCount).toBe(15);
     expect(visible.demandTwoCount).toBe(3);
     expect(visible.demandOneCount).toBe(12);
-    expect(visible.hasNonzeroPriorityGradient).toBe(false);
+    expect(visible.scoreSpread).toBe("tied");
     expect(visible.voiEstablished).toBe(false);
 
     const changedRows = rows.map((row) => ({ ...row }));
@@ -45,7 +46,48 @@ describe("acquisition route presentation", () => {
     changed.ranking_score = 0.25;
     const recomputed = presentAcquisitionBacklog(changedRows);
     expect(recomputed.zeroScoreCount).toBe(14);
-    expect(recomputed.hasNonzeroPriorityGradient).toBe(true);
+    expect(recomputed.scoreSpread).toBe("varies");
+  });
+
+  it("distinguishes empty, singleton and tied-nonzero sets from a real spread", () => {
+    expect(presentAcquisitionBacklog([])).toMatchObject({
+      scoreSpread: "empty",
+      scoredCount: 0,
+      totalCount: 0,
+      voiEstablished: false,
+    });
+
+    expect(presentAcquisitionBacklog([backlogRows()[0]!]).scoreSpread).toBe(
+      "single",
+    );
+
+    const tiedRows = backlogRows().map((row) => ({
+      ...row,
+      ranking_score: 0.25,
+    }));
+    expect(presentAcquisitionBacklog(tiedRows)).toMatchObject({
+      scoreSpread: "tied",
+      scoredCount: tiedRows.length,
+      zeroScoreCount: 0,
+      voiEstablished: false,
+    });
+  });
+
+  it("requires one ranking method and finite scores before comparing spread", () => {
+    const rows = backlogRows()
+      .slice(0, 2)
+      .map((row) => ({ ...row }));
+    rows[0]!.ranking_score = 0.25;
+    rows[1]!.ranking_score = 0.75;
+    rows[1]!.ranking_method = "other_method";
+
+    expect(presentAcquisitionBacklog(rows).scoreSpread).toBe("not_established");
+
+    rows[1]!.ranking_method = rows[0]!.ranking_method;
+    rows[1]!.ranking_score = Number.NaN;
+    const nonFinite = presentAcquisitionBacklog(rows);
+    expect(nonFinite.scoreSpread).toBe("not_established");
+    expect(nonFinite.scoredCount).toBe(1);
   });
 
   it("marks a declared transport tier as degraded when measured decay exists", () => {
@@ -82,5 +124,20 @@ describe("acquisition route presentation", () => {
       local.rows.find((row) => row.variable_id === "government.balance")
         ?.serverRank,
     ).toBe(8);
+  });
+
+  it("preserves server rank when scores differ", () => {
+    const rows = backlogRows()
+      .slice(0, 2)
+      .map((row) => ({ ...row }));
+    rows[0]!.ranking_score = 0.25;
+    rows[1]!.ranking_score = 0.75;
+
+    const visible = presentAcquisitionBacklog(rows);
+
+    expect(visible.scoreSpread).toBe("varies");
+    expect(visible.rows.map((row) => row.rank)).toEqual([1, 2]);
+    expect(visible.rows.map((row) => row.serverRank)).toEqual([1, 2]);
+    expect(visible.voiEstablished).toBe(false);
   });
 });

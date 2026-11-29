@@ -220,4 +220,64 @@ describe("trinity domain", () => {
     });
     expect(diffTrinityBundles(current, null)).toBeNull();
   });
+
+  it("treats object key order as non-semantic while preserving array order", () => {
+    const current = createTrinityBundle();
+    const previous = createTrinityBundle();
+
+    (
+      current.policy_spec as { interventions: Record<string, unknown>[] }
+    ).interventions[0].params = {
+      configuration: { lower: 1, upper: 2 },
+      rules: [
+        { id: "first", enabled: true },
+        { id: "second", enabled: false },
+      ],
+    };
+    (
+      previous.policy_spec as { interventions: Record<string, unknown>[] }
+    ).interventions[0].params = {
+      rules: [
+        { enabled: true, id: "first" },
+        { enabled: false, id: "second" },
+      ],
+      configuration: { upper: 2, lower: 1 },
+    };
+
+    expect(diffTrinityBundles(current, previous)).toEqual({
+      addedInterventions: [],
+      changedInterventions: [],
+      removedInterventions: [],
+    });
+
+    (
+      previous.policy_spec as { interventions: Record<string, unknown>[] }
+    ).interventions[0].params = {
+      configuration: { upper: 2, lower: 1 },
+      rules: [
+        { enabled: false, id: "second" },
+        { enabled: true, id: "first" },
+      ],
+    };
+
+    expect(diffTrinityBundles(current, previous)?.changedInterventions).toEqual(
+      [{ changedParams: ["rules"], id: "int-1" }],
+    );
+  });
+
+  it("keeps numbers, strings, null, and string values distinct", () => {
+    const current = createTrinityBundle();
+    const previous = createTrinityBundle();
+
+    (
+      current.policy_spec as { interventions: Record<string, unknown>[] }
+    ).interventions[0].params = { amount: 1, label: null };
+    (
+      previous.policy_spec as { interventions: Record<string, unknown>[] }
+    ).interventions[0].params = { amount: "1", label: "null" };
+
+    expect(diffTrinityBundles(current, previous)?.changedInterventions).toEqual(
+      [{ changedParams: ["amount", "label"], id: "int-1" }],
+    );
+  });
 });

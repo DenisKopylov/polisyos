@@ -19,6 +19,7 @@ import {
 import type { RealtimeSubscription } from "@/app/realtime/types";
 import { useLiveAnnouncer } from "@/app/providers/LiveAnnouncerProvider";
 import { useTelemetry } from "@/app/providers/TelemetryProvider";
+import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
 import {
   readRunsLiveDisabledPreference,
   useRunsLivePreferenceStore,
@@ -52,6 +53,7 @@ export function RunsLiveProvider({ children }: PropsWithChildren) {
   const location = useLocation();
   const queryClient = useQueryClient();
   const { announce } = useLiveAnnouncer();
+  const { label, t } = useOptionalI18n();
   const { track } = useTelemetry();
   const disableLivePreference = useRunsLivePreferenceStore(
     (state) => state.disableLive,
@@ -64,9 +66,11 @@ export function RunsLiveProvider({ children }: PropsWithChildren) {
   const lastInvalidatedAtRef = useRef<number>(0);
   const pathnameRef = useRef(location.pathname);
   const isLoginPage = location.pathname.startsWith(LOGIN_PATH);
-  const announceLiveStatus = useEffectEvent((message: string) => {
-    announce(message, "polite");
-  });
+  const announceLiveStatus = useEffectEvent(
+    (path: string, values?: Parameters<typeof t>[1]) => {
+      announce(t(path, values), "polite");
+    },
+  );
 
   useEffect(() => {
     stateRef.current = state;
@@ -202,7 +206,7 @@ export function RunsLiveProvider({ children }: PropsWithChildren) {
             retryAttempt = 0;
             dispatch({ type: "stream-open" });
             armHeartbeat();
-            announceLiveStatus("Live updates connected.");
+            announceLiveStatus("shell.liveUpdates.connected");
             track("runs.live.connected", { path: pathnameRef.current });
           },
           onMessage: (event) => {
@@ -219,14 +223,20 @@ export function RunsLiveProvider({ children }: PropsWithChildren) {
             if (parsedEvent.runId) {
               invalidateRun(parsedEvent.runId);
               if (parsedEvent.kind === "run.status" && parsedEvent.status) {
-                announceLiveStatus(
-                  `Run ${parsedEvent.runId} status changed to ${parsedEvent.status}.`,
+                const localizedStatus = label(
+                  "runStatuses",
+                  parsedEvent.status,
+                  t("shell.liveUpdates.unknownStatus"),
                 );
+                announceLiveStatus("shell.liveUpdates.statusChanged", {
+                  runId: parsedEvent.runId,
+                  status: localizedStatus,
+                });
               }
               if (parsedEvent.kind === "governance.waiting") {
-                announceLiveStatus(
-                  `Run ${parsedEvent.runId} is waiting for a human decision.`,
-                );
+                announceLiveStatus("shell.liveUpdates.waitingForDecision", {
+                  runId: parsedEvent.runId,
+                });
               }
             }
             if (
@@ -250,9 +260,7 @@ export function RunsLiveProvider({ children }: PropsWithChildren) {
             subscription?.close();
             subscription = null;
             startPolling();
-            announceLiveStatus(
-              "Live updates degraded. Polling fallback enabled.",
-            );
+            announceLiveStatus("shell.liveUpdates.degradedPolling");
             scheduleReconnect();
           },
         },

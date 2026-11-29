@@ -1,3 +1,7 @@
+import en from "@/shared/i18n/locales/en.json";
+import ru from "@/shared/i18n/locales/ru.json";
+import uk from "@/shared/i18n/locales/uk.json";
+
 import {
   getChildSurfaces,
   getCommandPaletteSurfaceEntries,
@@ -78,6 +82,62 @@ describe("surface registry", () => {
         (surface) => surface.id === "runs.runChoreography",
       ),
     ).toBe(true);
+  });
+
+  it("presents E-value and stress ranking commands as availability checks", () => {
+    const commands = getCommandPaletteSurfaceEntries({ runId: "run-42" });
+    const cases = [
+      {
+        panel: "sensitivityRotor",
+        messages: "sensitivityAvailability",
+        en: [
+          "E-value availability",
+          "Check whether the run has a selected E-value estimate.",
+        ],
+        ru: [
+          "Доступность E-значения",
+          "Проверить, доступно ли для этого запуска E-значение.",
+        ],
+        uk: [
+          "Доступність E-значення",
+          "Перевірити, чи доступне E-значення для цього запуску.",
+        ],
+      },
+      {
+        panel: "stressTestTheatre",
+        messages: "stressTestAvailability",
+        en: [
+          "Stress-test availability",
+          "Check whether the run has a selected stress ranking.",
+        ],
+        ru: [
+          "Доступность стресс-тестирования",
+          "Проверить, доступно ли ранжирование стресс-сценариев для этого запуска.",
+        ],
+        uk: [
+          "Доступність стрес-тестування",
+          "Перевірити, чи доступне ранжування стрес-сценаріїв для цього запуску.",
+        ],
+      },
+    ] as const;
+
+    for (const entry of cases) {
+      const command = commands.find(
+        (item) => item.id === `runs.${entry.panel}`,
+      );
+      expect(command).toMatchObject({
+        labelKey: `surfaceRegistry.panels.${entry.messages}.label`,
+        descriptionKey: `surfaceRegistry.panels.${entry.messages}.description`,
+      });
+      for (const locale of ["en", "ru", "uk"] as const) {
+        const catalog = { en, ru, uk }[locale];
+        const { label, description } =
+          catalog.surfaceRegistry.panels[entry.messages];
+        expect([label, description], `${locale} ${entry.panel}`).toEqual(
+          entry[locale],
+        );
+      }
+    }
   });
 
   it("adds contextual run surfaces to the command palette only when a run is active", () => {

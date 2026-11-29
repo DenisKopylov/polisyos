@@ -6,7 +6,7 @@ import { formatDate, formatDuration } from "@/shared/lib/utils";
 import { Badge, Button, Card } from "@polisyos/atlas-ui";
 
 export default function ClerkRunSummaryPage() {
-  const { locale, t } = useI18n();
+  const { label, locale, t } = useI18n();
   const { runId } = useParams<{ runId: string }>();
   const runQuery = useRunDetails(runId ?? "", { resolveCurrentAlias: true });
   const cachedRun = runQuery.data?.run;
@@ -43,8 +43,12 @@ export default function ClerkRunSummaryPage() {
       <Card className="p-8">
         <div className="flex flex-col gap-4">
           <div className="flex items-center gap-3">
-            <Badge kind="neutral">
-              {run.status ?? t("common.unavailable")}
+            <Badge kind="neutral" title={run.status || undefined}>
+              {label(
+                "runStatuses",
+                run.status,
+                t(run.status?.trim() ? "common.unknown" : "common.unavailable"),
+              )}
             </Badge>
           </div>
 

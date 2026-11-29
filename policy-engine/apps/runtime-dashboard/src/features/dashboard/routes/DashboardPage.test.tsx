@@ -2,6 +2,16 @@ import type { PropsWithChildren, ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import en from "@/shared/i18n/locales/en.json";
+import uk from "@/shared/i18n/locales/uk.json";
+
+const { axisProps, barChartProps, tooltipProps } = vi.hoisted(() => ({
+  axisProps: vi.fn(),
+  barChartProps: vi.fn(),
+  tooltipProps: vi.fn(),
+}));
+
 const {
   useLexGraphStatsMock,
   useSuspenseCapabilitiesMock,
@@ -28,13 +38,22 @@ vi.mock("recharts", () => {
 
   return {
     Bar: Stub,
-    BarChart: Stub,
+    BarChart: (props: Record<string, unknown>) => {
+      barChartProps(props);
+      return <Stub {...props} />;
+    },
     CartesianGrid: Stub,
     Line: Stub,
     LineChart: Stub,
     ResponsiveContainer: Stub,
-    Tooltip: Stub,
-    XAxis: Stub,
+    Tooltip: (props: Record<string, unknown>) => {
+      tooltipProps(props);
+      return <Stub {...props} />;
+    },
+    XAxis: (props: Record<string, unknown>) => {
+      axisProps(props);
+      return <Stub {...props} />;
+    },
     YAxis: Stub,
   };
 });
@@ -93,10 +112,16 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
   >("@/shared/i18n/LocaleProvider");
   return {
     ...actual,
-    useI18n: () => ({
-      t: (key: string, payload?: Record<string, unknown>) =>
-        payload ? `${key}:${JSON.stringify(payload)}` : key,
-    }),
+    useI18n: () => {
+      const labels = actual.useOptionalI18n();
+      return localStorage.getItem(LOCALE_STORAGE_KEY)
+        ? labels
+        : {
+            ...labels,
+            t: (key: string, payload?: Record<string, unknown>) =>
+              payload ? `${key}:${JSON.stringify(payload)}` : key,
+          };
+    },
   };
 });
 
@@ -111,6 +136,13 @@ function renderDashboard() {
 }
 
 describe("DashboardPage", () => {
+  afterEach(() => {
+    axisProps.mockClear();
+    barChartProps.mockClear();
+    tooltipProps.mockClear();
+    localStorage.removeItem(LOCALE_STORAGE_KEY);
+  });
+
   beforeEach(() => {
     useSuspenseCapabilitiesMock.mockReset();
     useSuspenseCapabilitiesMock.mockReturnValue({
@@ -224,6 +256,60 @@ describe("DashboardPage", () => {
       screen.getAllByText("common.unavailable").length,
     ).toBeGreaterThanOrEqual(3);
   });
+
+  it.each([
+    ["en", en],
+    ["uk", uk],
+  ] as const)(
+    "labels chart ticks and tooltips using %s after grouping",
+    (locale, catalog) => {
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      useSuspenseRunsSampleMock.mockReturnValue({
+        data: {
+          runs: [
+            { run_id: "a", status: "completed" },
+            { run_id: "b", status: "completed" },
+            { run_id: "c", status: "done" },
+            { run_id: "d", status: "future_state" },
+            { run_id: "e", status: null },
+            { run_id: "f" },
+          ],
+        },
+      });
+      renderDashboard();
+      const axis = axisProps.mock.calls.find(
+        ([props]) => props.dataKey === "status",
+      )?.[0];
+      const tooltip = tooltipProps.mock.calls.find(
+        ([props]) => props.labelFormatter === axis?.tickFormatter,
+      )?.[0];
+      for (const [status, expected] of [
+        ["completed", catalog.labels.runStatuses.completed],
+        ["done", catalog.labels.runStatuses.done],
+        ["future_state", catalog.common.unknown],
+        ["", catalog.common.unavailable],
+      ]) {
+        expect(axis?.tickFormatter(status)).toBe(expected);
+        expect(tooltip?.labelFormatter(status)).toBe(expected);
+      }
+      expect(
+        tooltip?.formatter(1, "count", { payload: { status: "future_state" } }),
+      ).toEqual([
+        "1",
+        `${catalog.pages.dashboard.runsTooltipLabel} (future_state)`,
+      ]);
+      expect(barChartProps).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [
+            { status: "", count: 2 },
+            { status: "completed", count: 2 },
+            { status: "done", count: 1 },
+            { status: "future_state", count: 1 },
+          ],
+        }),
+      );
+    },
+  );
 
   it("renders an open health label neutrally without minting authority clothing", () => {
     useSuspenseHealthMock.mockReturnValue({

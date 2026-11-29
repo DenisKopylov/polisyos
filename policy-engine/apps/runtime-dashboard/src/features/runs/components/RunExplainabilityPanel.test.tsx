@@ -1,14 +1,18 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 
 import type { RunInspectorSummary } from "@/features/runs/context/RunInspectorContext";
-import type { DecisionCardViewModel } from "@/shared/lib/domain/decision";
+import {
+  parseDecisionCardPayload,
+  type DecisionCardViewModel,
+} from "@/shared/lib/domain/decision";
 import { renderWithProviders } from "@/test/render";
 import { untracedDecisionQuantity } from "@/shared/ui/quantity";
 import type { GeneratedProjectionAuthority } from "@/shared/lib/domain/projectionFailClosed";
 
 import { RunExplainabilityPanel } from "./RunExplainabilityPanel";
 
-vi.mock("@/shared/charts", () => ({
+vi.mock("@/shared/charts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/charts")>()),
   RadarChart: () => <div data-testid="synthetic-evidence-coverage" />,
 }));
 
@@ -93,6 +97,89 @@ describe("RunExplainabilityPanel authority bindings", () => {
     expect(
       screen.queryByText("Decision ready for review."),
     ).not.toBeInTheDocument();
+  });
+
+  it("withholds attribution for mixed-unit metrics on the run overview", () => {
+    const summary = summaryFixture();
+    summary.decisionView = parseDecisionCardPayload({
+      run_id: "owner-run",
+      verdict: "review_required",
+      confidence: "HIGH",
+      policy_summary: "Owner policy summary",
+      key_metrics: [
+        { name: "Annual spending", value: 1200, unit: "USD" },
+        { name: "Employment share", value: 5, unit: "%" },
+      ],
+    });
+    expect(
+      summary.decisionView?.keyMetrics.map((metric) => metric.unit),
+    ).toEqual(["USD", "%"]);
+
+    renderWithProviders(
+      <RunExplainabilityPanel level="summary" summary={summary} />,
+    );
+
+    expect(screen.queryByText("1205.0000")).not.toBeInTheDocument();
+    expect(screen.queryByText("Base prediction")).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Attribution" })).getByText(
+        "Unavailable",
+      ),
+    ).toBeVisible();
+  });
+
+  it("does not promote same-unit outcome metrics to a method decomposition", () => {
+    const summary = summaryFixture();
+    summary.decisionScore.lineage.status = "verified";
+    summary.decisionView = parseDecisionCardPayload({
+      run_id: "owner-run",
+      verdict: "review_required",
+      confidence: "HIGH",
+      policy_summary: "Owner policy summary",
+      key_metrics: [
+        { name: "First outcome", value: 100, unit: "USD" },
+        { name: "Second outcome", value: 2, unit: "USD" },
+      ],
+    });
+
+    renderWithProviders(
+      <RunExplainabilityPanel level="deep" summary={summary} />,
+    );
+
+    expect(screen.queryByText("First outcome")).not.toBeInTheDocument();
+    expect(screen.queryByText("102.0000")).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("region", { name: "Attribution" })).getByText(
+        "Unavailable",
+      ),
+    ).toBeVisible();
+    expect(
+      within(
+        screen.getByRole("region", { name: "Factor importance" }),
+      ).getByText("Unavailable"),
+    ).toBeVisible();
+  });
+
+  it("keeps cohort outcome deltas out of a feature-importance ranking", () => {
+    const summary = summaryFixture();
+    summary.impactRows = [
+      { display: "+2.25", label: "First cohort", value: 2.25 },
+      { display: "-0.75", label: "Second cohort", value: -0.75 },
+    ];
+
+    renderWithProviders(
+      <RunExplainabilityPanel level="deep" summary={summary} />,
+    );
+
+    expect(
+      screen.queryByRole("img", { name: /factors sorted by importance/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Final estimate")).not.toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole("region", { name: "Factor importance" }),
+      ).getByText("Unavailable"),
+    ).toBeVisible();
   });
 
   it("keeps preflight evaluator and reproducibility vocabularies out of decision-grade presentation", () => {

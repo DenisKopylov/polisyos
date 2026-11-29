@@ -68,6 +68,7 @@
     },
     "admissionRecovery": {
       "title": "Восстановление запуска",
+      "openRun": "Открыть восстановленный запуск",
       "pending": "Результат запуска ещё не сверен. Ключ того же запроса сохранён; это не доказывает нулевую стоимость вызова провайдера. Повторяйте только в точности тот же запрос, пока сервер не подтвердит попытку, задание или конечный результат.",
       "unverified": "Не удалось проверить состояние восстановления. Ключ запроса сохранён; эта проверка состояния не отправляла новый запуск.",
       "serverObserved": "Состояние попытки и ссылки на события получены от сервера. По этим ссылкам нельзя вывести сумму, счёт или разрешение.",
@@ -79,6 +80,13 @@
     }
   },
   "shell": {
+    "liveUpdates": {
+      "connected": "Онлайн-обновления подключены.",
+      "statusChanged": "Статус запуска {runId} изменился: {status}.",
+      "waitingForDecision": "Запуск {runId} ожидает решения человека.",
+      "degradedPolling": "Онлайн-обновления перешли на резервный опрос.",
+      "unknownStatus": "неизвестный статус"
+    },
     "eyebrow": "PolisyOS Runtime",
     "title": "Atlas",
     "subtitle": "Control room for runtime, evidence, and governance",
@@ -121,7 +129,11 @@
       "analystShell": "Atlas analyst shell",
       "shellLite": "Atlas shell-lite",
       "workspaceDisabled": "This workspace is disabled by feature flags for the current deployment.",
-      "workspaceAccessDenied": "Your role does not allow opening this workspace."
+      "workspaceAccessDenied": "Your role does not allow opening this workspace.",
+      "workspaceAccessChecking": "Проверяем доступ к рабочему пространству…",
+      "workspaceAccessUnverified": "Не удалось проверить доступ. Проверьте подключение и попробуйте ещё раз.",
+      "workspaceSessionRequired": "Войдите, чтобы проверить доступ к этому рабочему пространству.",
+      "workspaceAccessCheckRejected": "Сервер отказал в подтверждении доступа. Это рабочее пространство останется закрытым."
     },
     "shortcuts": {
       "dialogLabel": "Горячие клавиши",
@@ -637,6 +649,7 @@
         "loading": "Поиск сохранённой диагностики в событии запуска и CAS.",
         "permissionRequired": "Для создания диагностики кандидата требуется право оценки обратной связи по запуску.",
         "runInputsRequired": "В запуске отсутствует одна или несколько точных профильных ссылок на кандидата, наблюдения, модель, политику или правило калибровки.",
+        "intentAccepted": "Этот запрос зарегистрирован в сохранённой диагностике.",
         "retrySameIntent": "Повторить тот же запрос",
         "newIntentHint": "Новая отправка создаёт отдельный диагностический запрос. После неопределённого ответа повтор сохраняет прежний запрос.",
         "submitting": "Сохранение и проверка…",
@@ -1172,6 +1185,9 @@
       "totalProfiles": "{count} total curated profiles",
       "connectors": "Connectors",
       "totalConnectors": "{count, plural, one {# registered connector} other {# registered connectors}}",
+      "loadedConnectors": "Загруженные коннекторы",
+      "knownDatasets": "Известные наборы данных: {value}",
+      "estimatedDatasets": "Оценка числа наборов данных: {value}",
       "indexDocs": "Index docs",
       "docsAdded": "{count, plural, one {# doc added last run} other {# docs added last run}}",
       "promotion": "Promotion lane",
@@ -1296,9 +1312,6 @@
         "trustView": "Trust View",
         "loading": "Формируем бюрократический документ...",
         "error": "Не удалось отрендерить этот пакет как бюрократический документ.",
-        "printPdf": "Печать / PDF",
-        "docxSourceReady": "DOCX source готов",
-        "validationStatus": "AST {ast}; export parity {parity}; {filename}",
         "valid": "валиден",
         "needsReview": "нужна проверка",
         "passed": "пройдено",
@@ -1313,7 +1326,49 @@
         "signatureTitle": "Подпись уполномоченного лица",
         "signatureHint": "Внешнее подписание требуется вне PolicyOS.",
         "sealTitle": "Печать / официальное удостоверение",
-        "sealHint": "Только placeholder. Официальная печать не рендерится."
+        "sealHint": "Только placeholder. Официальная печать не рендерится.",
+        "print": "Печать",
+        "htmlDownload": "Скачать HTML",
+        "docxUnavailable": "DOCX недоступен",
+        "htmlValidationStatus": "AST {ast}, соответствие HTML {parity}",
+        "validationStatus": "AST {ast}; export parity {parity}; {filename}",
+        "printPdf": "Печать / PDF",
+        "docxSourceReady": "DOCX source готов",
+        "epochValidity": "Эпоха и действительность",
+        "epochUnestablished": "Эпоха не установлена",
+        "epochAsOf": "на момент",
+        "asOfNotEstablished": "время актуальности не установлено",
+        "validityUnestablished": "действительность не установлена",
+        "revalidationRequired": "требуется повторная проверка",
+        "sources": "Источники",
+        "provenance": "Происхождение",
+        "sourceLinkUnavailable": "Точная ссылка на источник недоступна",
+        "confidenceInterval": "{level} % доверительный интервал: [{lower}; {upper}]",
+        "draftNotice": "Создано PolicyOS / Проект / Не является официальным государственным документом",
+        "genreNames": {
+          "postanova_kmu": "Постановление Кабинета министров Украины",
+          "zakonoproekt": "Законопроект",
+          "expert_vysnovok": "Экспертное заключение",
+          "analitichna_zapyska": "Аналитическая записка"
+        },
+        "documentStatus": {
+          "draft": "Проект",
+          "signed_external": "Подписано внешней стороной",
+          "archived": "Архивный"
+        },
+        "epistemicOrigins": {
+          "evidence_filled": "Заполнено по доказательствам",
+          "model_generated": "Сгенерировано моделью",
+          "operator_filled": "Заполнено оператором",
+          "imported": "Импортировано"
+        },
+        "epochStatus": {
+          "current": "Текущая",
+          "stale": "Устаревшая",
+          "revalidation_required": "Требуется повторная проверка",
+          "contested": "Оспариваемая",
+          "not_established": "Не установлено"
+        }
       },
       "viewers": {
         "readyToRun": "Ready to run",
@@ -1364,6 +1419,12 @@
         "loadingSimulation": "Loading simulation viewer..."
       },
       "decisionCard": {
+        "causalReportTitle": "Каузальный отчёт",
+        "causalReportStatus": "Статус отчёта {status}",
+        "causalReportEstimate": "Точечная оценка из отчёта {value}",
+        "causalReportEstimateUnavailable": "Точечная оценка недоступна",
+        "causalReportDiagnosticsUnavailable": "Диагностика отчёта недоступна",
+        "causalReportIdentificationUnestablished": "В этой сводке причинная идентификация остаётся неподтверждённой.",
         "title": "Карточка решения",
         "parseError": "Не удалось разобрать decision payload. Тип артефакта: {artifactKind}",
         "readingViewShortcut": "Переключить reading view решения",
@@ -1384,6 +1445,7 @@
         "metaBlockedPasses": "Заблокированные проходы",
         "metaDuration": "Длительность",
         "keyMetrics": "Ключевые метрики",
+        "reportedIntervals": "Указанные интервалы",
         "intervalLabel": "Интервал для {metric}",
         "statTest": "Стат. тест",
         "significant": "значимо",
@@ -1528,6 +1590,7 @@
           "delta": "Дельта {value}",
           "winnersLosers": "Выигравшие / Проигравшие",
           "populationShare": "доля популяции: {winners} / {losers}",
+          "outcomeBasis": "Моделируемое распределение когорт {dimension} · {metric}",
           "breakdowns": "Срезы",
           "primaryMetricsByCohort": "Основные метрики по когортным группам",
           "deltaMetric": "Дельта {metric}",
@@ -1705,6 +1768,11 @@
   },
   "panels": {
     "reviewCollaboration": {
+      "waiting": "Соединение установлено. Ожидаем снимок участников.",
+      "disconnected": "Соединение с потоком проверки потеряно",
+      "connectionError": "Не удалось подключиться к потоку проверки",
+      "participantsUnavailable": "Количество участников недоступно",
+      "confirmedParticipants": "{count, plural, one {# подтверждённый участник} few {# подтверждённых участника} many {# подтверждённых участников} other {# подтверждённого участника}}",
       "activeTarget": "Active review target: {target}",
       "connecting": "Connecting review stream",
       "live": "Live review",
@@ -1979,7 +2047,38 @@
       "apiErrorAlert": {
         "status": "статус={status}",
         "code": "код={code}",
-        "requestId": "request_id={requestId}"
+        "requestId": "request_id={requestId}",
+        "offline": {
+          "summary": "Соединение недоступно.",
+          "next": "Восстановите соединение и проверьте текущее состояние перед повтором."
+        },
+        "access": {
+          "summary": "Для этого запроса нужен другой уровень доступа.",
+          "next": "Проверьте вход и разрешения перед повтором."
+        },
+        "missing": {
+          "summary": "Запрошенный объект не найден.",
+          "next": "Проверьте ссылку или идентификатор и обновите данные."
+        },
+        "conflict": {
+          "summary": "Запрос конфликтует с текущим состоянием.",
+          "next": "Обновите состояние и проверьте изменения перед повтором."
+        },
+        "validation": {
+          "summary": "Сервис сообщил о проблеме с входными данными.",
+          "next": "Проверьте введённые значения перед повтором."
+        },
+        "server": {
+          "summary": "Сервис сообщил о сбое сервера.",
+          "next": "Подождите немного и проверьте текущее состояние перед повтором."
+        },
+        "unknown": {
+          "summary": "Результат запроса неизвестен.",
+          "next": "Проверьте текущее состояние перед повтором."
+        },
+        "mutationUncertain": "Пока неизвестно, выполнено ли действие. Проверьте сохранённое состояние перед новым запросом.",
+        "technicalDetails": "Технические сведения",
+        "mutationOutcomeTitle": "Результат действия не подтверждён"
       },
       "command": {
         "paletteTitle": "Command palette"
@@ -2261,7 +2360,16 @@
       },
       "uncertaintyBand": {
         "label": "Uncertainty band",
-        "scalar": "scalar"
+        "scalar": "scalar",
+        "reportedBounds": "{type} [{lower}, {upper}]",
+        "levelUnknown": "Уровень неизвестен",
+        "semantics": {
+          "confidence_interval": "Доверительный интервал",
+          "credible_interval": "Байесовский интервал",
+          "deterministic_bounds": "Детерминированные границы",
+          "heuristic_range": "Эвристический диапазон",
+          "unknown": "Интервал из отчёта"
+        }
       },
       "bsts": {
         "emptyAria": "Байесовские структурные временные ряды: данные недоступны",
@@ -2562,6 +2670,10 @@
         "label": "Sensitivity rotor",
         "description": "E-value threshold control, который показывает какие decision-bearing claims гаснут при ужесточении sensitivity."
       },
+      "sensitivityAvailability": {
+        "label": "Доступность E-значения",
+        "description": "Проверить, доступно ли для этого запуска E-значение."
+      },
       "cohortTimeTraveler": {
         "label": "Cohort time traveler",
         "description": "Valid-time cohort flow с policy-overlay состояниями для изменения eligibility и risk."
@@ -2569,6 +2681,10 @@
       "stressTestTheatre": {
         "label": "Stress-test theatre",
         "description": "Детерминированные stress scenes, цитирующие какой edge case обосновывает block или warning."
+      },
+      "stressTestAvailability": {
+        "label": "Доступность стресс-тестирования",
+        "description": "Проверить, доступно ли ранжирование стресс-сценариев для этого запуска."
       },
       "disputeRegistry": {
         "label": "Dispute registry",

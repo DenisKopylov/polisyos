@@ -1,11 +1,10 @@
 import type { RunTimelinePayload, RunWorkflowPayload } from "@/api/validators";
 
 export type RunChoreographyLane = {
-  durationMs: number;
   events: RunChoreographyEvent[];
   id: string;
   retries: number;
-  status: "blocked" | "complete" | "pending" | "running";
+  status: "blocked" | "complete" | "pending" | "skipped" | "unknown";
 };
 
 export type RunChoreographyEvent = {
@@ -18,7 +17,7 @@ export type RunChoreographyEvent = {
   parentSpanId: string | null;
   retry: boolean;
   spanId: string | null;
-  status: "blocked" | "complete" | "pending" | "running";
+  status: "blocked" | "complete" | "pending" | "skipped" | "unknown";
 };
 
 export type RunChoreographyView = {
@@ -34,14 +33,49 @@ type TimelineEvent = NonNullable<
 >[number];
 type WorkflowView = RunWorkflowPayload["workflow"];
 
-function eventStatus(event: TimelineEvent): RunChoreographyEvent["status"] {
+function workflowNodeForEvent(
+  event: TimelineEvent,
+  workflow?: WorkflowView | null,
+) {
+  return workflow?.nodes?.find(
+    (node) => node.alias === event.phase || node.alias === event.event,
+  );
+}
+
+function eventStatus(
+  event: TimelineEvent,
+  workflow?: WorkflowView | null,
+): RunChoreographyEvent["status"] {
   if ((event.error_count ?? 0) > 0) {
     return "blocked";
   }
-  if ((event.warning_count ?? 0) > 0) {
-    return "running";
+
+  const eventName = event.event.toUpperCase();
+  const eventOutcome =
+    eventName === "NODE_FAIL"
+      ? "blocked"
+      : eventName === "NODE_OK"
+        ? "complete"
+        : eventName === "NODE_SKIP"
+          ? "skipped"
+          : undefined;
+  const nodeStatus = workflowNodeForEvent(event, workflow)?.status;
+  const workflowOutcome =
+    nodeStatus === "fail"
+      ? "blocked"
+      : nodeStatus === "ok"
+        ? "complete"
+        : nodeStatus === "skip"
+          ? "skipped"
+          : undefined;
+
+  if (eventOutcome === "blocked" || workflowOutcome === "blocked") {
+    return "blocked";
   }
-  return "complete";
+  if (eventOutcome && workflowOutcome && eventOutcome !== workflowOutcome) {
+    return "unknown";
+  }
+  return eventOutcome ?? workflowOutcome ?? "unknown";
 }
 
 function laneStatus(
@@ -50,23 +84,29 @@ function laneStatus(
   if (events.some((event) => event.status === "blocked")) {
     return "blocked";
   }
-  if (events.some((event) => event.status === "running")) {
-    return "running";
-  }
   if (events.length === 0) {
     return "pending";
   }
-  return "complete";
+  if (events.every((event) => event.status === "complete")) {
+    return "complete";
+  }
+  if (events.every((event) => event.status === "skipped")) {
+    return "skipped";
+  }
+  return "unknown";
 }
 
 function eventDuration(event: TimelineEvent, workflow?: WorkflowView | null) {
   if (typeof event.metrics?.duration_ms === "number") {
     return event.metrics.duration_ms;
   }
-  const matchingNode = workflow?.nodes?.find(
-    (node) => node.alias === event.phase || node.alias === event.event,
-  );
-  return matchingNode?.duration_ms ?? null;
+  const matchingNode = workflowNodeForEvent(event, workflow);
+  // The workflow contract defaults an absent duration to zero, so zero from
+  // that projection is not evidence of a measured zero. Explicit timeline
+  // metrics preserve both zero and missing as separate values.
+  return matchingNode && matchingNode.duration_ms > 0
+    ? matchingNode.duration_ms
+    : null;
 }
 
 function isRetry(event: TimelineEvent) {
@@ -109,7 +149,7 @@ export function buildRunChoreographyView(input: {
       parentSpanId: event.parent_span_id ?? null,
       retry: isRetry(event),
       spanId: event.span_id ?? null,
-      status: eventStatus(event),
+      status: eventStatus(event, input.workflow),
     };
     grouped.set(laneId, [...(grouped.get(laneId) ?? []), projected]);
   }
@@ -127,10 +167,6 @@ export function buildRunChoreographyView(input: {
   const lanes = laneOrder.map<RunChoreographyLane>((laneId) => {
     const laneEvents = grouped.get(laneId) ?? [];
     return {
-      durationMs: laneEvents.reduce(
-        (total, event) => total + (event.durationMs ?? 0),
-        0,
-      ),
       events: laneEvents,
       id: laneId,
       retries: laneEvents.filter((event) => event.retry).length,

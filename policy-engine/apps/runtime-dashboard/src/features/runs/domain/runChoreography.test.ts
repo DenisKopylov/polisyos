@@ -95,12 +95,15 @@ describe("buildRunChoreographyView", () => {
     expect(view.totalEvents).toBe(4);
     expect(view.criticalPathMs).toBe(1100);
     expect(view.lanes.find((lane) => lane.id === "parse")).toMatchObject({
-      durationMs: 240,
       retries: 0,
       status: "complete",
     });
+    expect(
+      view.lanes
+        .find((lane) => lane.id === "parse")
+        ?.events.map((event) => event.durationMs),
+    ).toEqual([120, 120]);
     expect(view.lanes.find((lane) => lane.id === "execute")).toMatchObject({
-      durationMs: 900,
       retries: 1,
       status: "blocked",
     });
@@ -110,12 +113,14 @@ describe("buildRunChoreographyView", () => {
         ?.events.some((event) => event.branch),
     ).toBe(true);
     expect(view.lanes.find((lane) => lane.id === "audit")).toMatchObject({
-      durationMs: 80,
-      status: "running",
+      status: "unknown",
     });
+    expect(
+      view.lanes.find((lane) => lane.id === "audit")?.events[0]?.durationMs,
+    ).toBe(80);
   });
 
-  it("keeps event-only lanes when no workflow node exists", () => {
+  it("keeps missing duration and unconfirmed status unknown", () => {
     const view = buildRunChoreographyView({
       timelineEvents: [
         {
@@ -130,9 +135,114 @@ describe("buildRunChoreographyView", () => {
 
     expect(view.laneOrder).toEqual(["sse"]);
     expect(view.lanes[0]).toMatchObject({
-      durationMs: 0,
       id: "sse",
+      status: "unknown",
+    });
+    expect(view.lanes[0]?.events[0]?.durationMs).toBeNull();
+  });
+
+  it("preserves explicit zero and partial event measurements without summing a lane", () => {
+    const view = buildRunChoreographyView({
+      timelineEvents: [
+        {
+          event: "zero measurement",
+          index: 1,
+          metrics: { duration_ms: 0 },
+          phase: "worker",
+          timestamp: "2026-03-09T10:00:00Z",
+        },
+        {
+          event: "measured step",
+          index: 2,
+          metrics: { duration_ms: 250 },
+          phase: "worker",
+          timestamp: "2026-03-09T10:00:01Z",
+        },
+        {
+          event: "unmeasured step",
+          index: 3,
+          phase: "worker",
+          timestamp: "2026-03-09T10:00:02Z",
+        },
+      ],
+      workflow: null,
+    });
+
+    expect(view.lanes[0]).toMatchObject({
+      id: "worker",
+      status: "unknown",
+    });
+    expect(view.lanes[0]).not.toHaveProperty("durationMs");
+    expect(view.lanes[0]?.events.map((event) => event.durationMs)).toEqual([
+      0,
+      250,
+      null,
+    ]);
+  });
+
+  it("does not treat the workflow contract's default zero as a measured duration", () => {
+    const view = buildRunChoreographyView({
+      timelineEvents: [
+        {
+          event: "NODE_OK",
+          index: 1,
+          phase: "worker",
+          timestamp: "2026-03-09T10:00:00Z",
+        },
+      ],
+      workflow: {
+        edges: [],
+        nodes: [
+          {
+            alias: "worker",
+            depth: 0,
+            duration_ms: 0,
+            status: "ok",
+          },
+        ],
+        run_id: "run-1",
+        source_kind: "core_run",
+        summary: {
+          critical_path_duration_ms: null,
+          edge_count: 0,
+          fail_count: 0,
+          max_depth: 0,
+          node_count: 1,
+          ok_count: 1,
+          skip_count: 0,
+        },
+      },
+    });
+
+    expect(view.lanes[0]?.events[0]).toMatchObject({
+      durationMs: null,
       status: "complete",
     });
+  });
+
+  it("marks a lane complete only when each event has an observed successful outcome", () => {
+    const view = buildRunChoreographyView({
+      timelineEvents: [
+        {
+          event: "NODE_OK",
+          index: 1,
+          phase: "worker",
+          timestamp: "2026-03-09T10:00:00Z",
+        },
+        {
+          event: "request accepted",
+          index: 2,
+          phase: "worker",
+          timestamp: "2026-03-09T10:00:01Z",
+        },
+      ],
+      workflow: null,
+    });
+
+    expect(view.lanes[0]?.events.map((event) => event.status)).toEqual([
+      "complete",
+      "unknown",
+    ]);
+    expect(view.lanes[0]?.status).toBe("unknown");
   });
 });

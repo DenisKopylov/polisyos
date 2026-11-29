@@ -1,5 +1,7 @@
 import { screen, within } from "@testing-library/react";
 
+import { resolveArtifactPreviewPayload } from "@/features/artifacts/domain/typedPreview";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { renderWithProviders } from "@/test/render";
 import {
   legacyLimitedProjection,
@@ -7,9 +9,16 @@ import {
 } from "@/test/fixtures/decisionPacketHte";
 
 vi.mock("@/shared/charts", () => ({
-  UncertaintyBand: ({ identifiability }: { identifiability: string }) => (
+  UncertaintyBand: ({
+    bands,
+    identifiability,
+  }: {
+    bands: Array<{ level: number }>;
+    identifiability: string;
+  }) => (
     <div
       data-identifiability={identifiability}
+      data-level={bands[0]?.level}
       data-testid="decision-metric-uncertainty"
     />
   ),
@@ -27,6 +36,232 @@ function decisionPacketWithHTE(hte: unknown) {
 }
 
 describe("DecisionCardView", () => {
+  it.each([0.8, null])(
+    "shows a reported interval with level %s even when simulation metrics are absent",
+    (level) => {
+      const artifactId = `sha256:${"a".repeat(64)}`;
+      const profile = `sha256:${"b".repeat(64)}`;
+      renderWithProviders(
+        <DecisionCardView
+          artifactKind="scientist.decision_packet"
+          payload={{
+            governance: { verdict: "review" },
+            simulation_results: null,
+            uncertainty: {
+              intervals_by_metric: {
+                causal_effect: {
+                  confidence_level: level,
+                  envelope_ref: {
+                    artifact_id: artifactId,
+                    manifest_profile_sha256: profile,
+                  },
+                  inference_method: "bootstrap",
+                  interval_semantics: "confidence_interval",
+                  lower: 1,
+                  point: 2.5,
+                  source: "causal",
+                  upper: 4,
+                },
+              },
+            },
+          }}
+        />,
+      );
+
+      const output = within(
+        screen.getByRole("region", { name: "Reported intervals" }),
+      );
+      expect(output.getByText("Causal Effect")).toBeVisible();
+      expect(
+        output.getByText(/Confidence interval.*1.*4.*bootstrap.*causal/),
+      ).toHaveTextContent(level === null ? "Level unknown" : "80%");
+      expect(output.queryByText(/95%/)).toBeNull();
+      const sourceLink = output.getByRole("link", { name: "Open artifact" });
+      const sourceUrl = new URL(
+        sourceLink.getAttribute("href") ?? "",
+        "http://localhost",
+      );
+      expect(sourceUrl.pathname).toBe(`/artifacts/${artifactId}`);
+      expect(sourceUrl.searchParams.get("manifest_profile_sha256")).toBe(
+        profile,
+      );
+      expect(output.queryByText("+2.50")).toBeNull();
+    },
+  );
+
+  it("does not offer an exact-source link when the interval has no selected profile", () => {
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{
+          governance: { verdict: "review" },
+          uncertainty: {
+            intervals_by_metric: {
+              causal_effect: {
+                confidence_level: 0.8,
+                envelope_ref: { artifact_id: `sha256:${"a".repeat(64)}` },
+                interval_semantics: "confidence_interval",
+                lower: 1,
+                upper: 4,
+              },
+            },
+          },
+        }}
+      />,
+    );
+
+    const output = within(
+      screen.getByRole("region", { name: "Reported intervals" }),
+    );
+    expect(output.getByText("Causal Effect")).toBeVisible();
+    expect(output.queryByRole("link")).toBeNull();
+  });
+
+  it("uses the selected Ukrainian locale for the interval-only section", () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+    try {
+      renderWithProviders(
+        <DecisionCardView
+          artifactKind="scientist.decision_packet"
+          payload={{
+            governance: { verdict: "review" },
+            uncertainty: {
+              intervals_by_metric: {
+                causal_effect: {
+                  confidence_level: 0.8,
+                  interval_semantics: "confidence_interval",
+                  lower: 1,
+                  upper: 4,
+                },
+              },
+            },
+          }}
+        />,
+      );
+      expect(
+        screen.getByRole("region", { name: "Зазначені інтервали" }),
+      ).toBeVisible();
+    } finally {
+      window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+    }
+  });
+
+  it("keeps an 80% interval distinct from a reported interval with unknown level", () => {
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{
+          governance: { verdict: "review" },
+          simulation_results: { budget: 0.4, employment: 0.5, trade: 0.6 },
+          uncertainty_bounds: {
+            budget_lower: 0.3,
+            budget_upper: 0.5,
+            budget_ci_level: 0.8,
+            employment_lower: 0.4,
+            employment_upper: 0.6,
+            trade_lower: 0.5,
+            trade_ci_level: 0.95,
+          },
+          uncertainty: {
+            intervals_by_metric: {
+              budget: {
+                lower: 0.3,
+                upper: 0.5,
+                confidence_level: 0.8,
+                interval_semantics: "confidence_interval",
+                point: 0.4,
+                propagation_method: "monte_carlo",
+                source: "Budget envelope",
+              },
+            },
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId("decision-metric-uncertainty")).toHaveAttribute(
+      "data-level",
+      "0.8",
+    );
+    expect(screen.getByText(/80%.*monte_carlo.*Budget envelope/)).toBeVisible();
+    expect(screen.getByText(/0\.40.*0\.60.*Level unknown/)).toBeVisible();
+    expect(screen.queryByText(/95%/)).toBeNull();
+  });
+
+  it.each(["typed", "raw"] as const)(
+    "keeps the reported estimate and diagnostic limitation in the %s card",
+    (source) => {
+      const limitation =
+        "Non-rejection cannot establish untreated potential-outcome parallel trends.";
+      const kind = "scientist.decision_packet";
+      const preview = {
+        governance: { issues: [], verdict: "review" },
+        run_id: "fg-65-card",
+        causal: {
+          status: "success",
+          point_estimate: -1.9800560336114032e-14,
+          diagnostics: [
+            {
+              test_name: "pre_trend_parallelism",
+              passed: true,
+              details: { identification_authority: false, limitation },
+            },
+          ],
+        },
+      };
+      const payload = resolveArtifactPreviewPayload({
+        kind,
+        preview: source === "raw" ? preview : { ...preview, causal: undefined },
+        decision_packet_preview: source === "typed" ? preview : undefined,
+      });
+
+      renderWithProviders(
+        <DecisionCardView artifactKind={kind} payload={payload} />,
+      );
+
+      const report = screen.getByRole("region", { name: "Causal report" });
+      expect(within(report).getByText(limitation)).toBeVisible();
+      expect(
+        within(report).getByText(/Reported point estimate -0\.0000/),
+      ).toBeVisible();
+      expect(
+        within(report).getByText(/Causal identification remains unestablished/),
+      ).toBeVisible();
+      expect(
+        within(screen.getByTestId("decision-packet-print-target")).getByText(
+          limitation,
+        ),
+      ).toBeVisible();
+    },
+  );
+
+  it("shows unavailable estimate and diagnostics without inventing a zero", () => {
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{
+          governance: { issues: [], verdict: "review" },
+          causal: {
+            status: "input_invalid",
+            status_reason: "DiD requires both treated and control groups",
+          },
+        }}
+      />,
+    );
+
+    const report = screen.getByRole("region", { name: "Causal report" });
+    expect(
+      within(report).getByText("Point estimate unavailable"),
+    ).toBeVisible();
+    expect(
+      within(report).getByText("Report diagnostics unavailable"),
+    ).toBeVisible();
+    expect(
+      within(report).getByText("DiD requires both treated and control groups"),
+    ).toBeVisible();
+    expect(within(report).queryByText(/Reported point estimate/)).toBeNull();
+  });
+
   it("renders the producer identifiability member without inferring from warnings", () => {
     const view = renderWithProviders(
       <DecisionCardView
@@ -46,6 +281,16 @@ describe("DecisionCardView", () => {
             gdp_change_ci_level: 0.95,
             gdp_change_lower: 0.1,
             gdp_change_upper: 0.14,
+          },
+          uncertainty: {
+            intervals_by_metric: {
+              gdp_change: {
+                lower: 0.1,
+                upper: 0.14,
+                confidence_level: 0.95,
+                interval_semantics: "confidence_interval",
+              },
+            },
           },
         }}
       />,
@@ -75,6 +320,16 @@ describe("DecisionCardView", () => {
           uncertainty_bounds: {
             gdp_change_lower: 0.1,
             gdp_change_upper: 0.14,
+          },
+          uncertainty: {
+            intervals_by_metric: {
+              gdp_change: {
+                lower: 0.1,
+                upper: 0.14,
+                confidence_level: 0.8,
+                interval_semantics: "confidence_interval",
+              },
+            },
           },
         }}
       />,

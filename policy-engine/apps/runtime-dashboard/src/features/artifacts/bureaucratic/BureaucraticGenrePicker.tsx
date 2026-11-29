@@ -4,7 +4,6 @@ import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
 
 import {
   BUREAUCRATIC_GENRES,
-  genreLabel,
   type BureaucraticGenre,
 } from "./ast/bureaucratic-document-ast";
 import { BUREAUCRATIC_TEMPLATE_HELP } from "./renderers/shared/bureaucratic-tokens";
@@ -42,7 +41,9 @@ export function BureaucraticGenrePicker({
           >
             <FileText className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
-              <span className="block">{genreLabel(genre)}</span>
+              <span className="block">
+                {t(`pages.artifacts.bureaucratic.genreNames.${genre}`)}
+              </span>
               <span className="block font-mono text-xs opacity-80">
                 {BUREAUCRATIC_TEMPLATE_HELP[genre]}
               </span>

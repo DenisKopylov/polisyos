@@ -39,4 +39,20 @@ describe("bureaucratic numbering", () => {
     expect(labelSection(2)).toBe("Розділ II");
     expect(labelAnnex(3)).toBe("Додаток 3");
   });
+
+  it("localizes generated numbering and preserves supplied legal numbering", () => {
+    const blocks: BureaucraticBlock[] = [
+      { ...base, id: "s1", kind: "section", title: "One" },
+      { ...base, id: "a1", kind: "article", title: "Article" },
+      { ...base, id: "c1", kind: "clause", number: "4 bis.", text: "Clause" },
+      { ...base, id: "annex", kind: "annex", title: "Annex" },
+    ];
+
+    expect(
+      numberBureaucraticBlocks(blocks, "en").map(({ number }) => number),
+    ).toEqual(["Section I", "Article 1", "4 bis.", "Annex 1"]);
+    expect(
+      numberBureaucraticBlocks(blocks, "ru").map(({ number }) => number),
+    ).toEqual(["Раздел I", "Статья 1", "4 bis.", "Приложение 1"]);
+  });
 });

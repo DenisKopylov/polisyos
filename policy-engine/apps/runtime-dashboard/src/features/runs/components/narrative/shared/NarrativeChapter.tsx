@@ -27,7 +27,7 @@ export function NarrativeChapter({
   number,
   title,
   subtitle,
-  status = "completed",
+  status,
   children,
   className,
 }: NarrativeChapterProps) {
@@ -55,12 +55,14 @@ export function NarrativeChapter({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-xl font-bold">{title}</h2>
-                <span
-                  className="text-muted text-sm"
-                  aria-label={`Status: ${status}`}
-                >
-                  {STATUS_ICON[status]}
-                </span>
+                {status !== undefined && (
+                  <span
+                    className="text-muted text-sm"
+                    aria-label={`Status: ${status}`}
+                  >
+                    {STATUS_ICON[status]}
+                  </span>
+                )}
               </div>
               {subtitle && (
                 <p className="text-muted mt-0.5 text-sm">{subtitle}</p>

@@ -1,4 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+
 import type { ControlPreAdmissionRecoveryData } from "@/api/hooks/useControlPreAdmissionRecovery";
+import { runDetailsQueryOptions } from "@/api/hooks/useRunDetails";
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 
 export function ControlPreAdmissionRecoveryNotice({
@@ -9,14 +14,49 @@ export function ControlPreAdmissionRecoveryNotice({
   error: unknown;
 }) {
   const { t } = useI18n();
+  const authz = useMaybeAuthz();
+  const attempt = data?.attempt ?? null;
+  const recoveredRunId =
+    attempt?.status === "admitted" && attempt.job_id ? attempt.run_id : null;
+  const canReadRuns = authz?.status === "ready" && authz.can("runs.view");
+  const runAccess = useQuery({
+    ...runDetailsQueryOptions(recoveredRunId ?? "unknown"),
+    queryKey: [
+      "control",
+      "pre-admission-recovered-run-access",
+      authz?.user?.tenant_id,
+      authz?.user?.cell_id,
+      authz?.user?.user_id,
+      attempt?.attempt_id,
+      recoveredRunId,
+    ],
+    enabled: Boolean(recoveredRunId && canReadRuns && !error),
+    refetchOnMount: "always",
+    refetchInterval: false,
+    staleTime: 0,
+  });
   if (data === null && !error) return null;
   const record = data?.record ?? null;
-  const attempt = data?.attempt ?? null;
   const status = attempt?.status ?? record?.status ?? "unknown";
   const attemptId = attempt?.attempt_id ?? record?.attemptId;
   const jobId = attempt?.job_id ?? record?.jobId;
   const runId = attempt?.run_id ?? record?.runId;
   const events = attempt?.producer_event_ids ?? record?.producerEventIds ?? [];
+  const readableRun = runAccess.data?.run;
+  const selectedRunId = readableRun?.run_id;
+  const canOpenRun =
+    !error &&
+    recoveredRunId !== null &&
+    canReadRuns &&
+    runAccess.isSuccess &&
+    runAccess.isFetchedAfterMount &&
+    !runAccess.isFetching &&
+    readableRun !== undefined &&
+    typeof selectedRunId === "string" &&
+    selectedRunId.trim().length > 0 &&
+    readableRun.tenant_id === authz?.user?.tenant_id &&
+    readableRun.cell_id === authz?.user?.cell_id &&
+    readableRun.control_job_id === attempt?.job_id;
 
   return (
     <section
@@ -81,6 +121,14 @@ export function ControlPreAdmissionRecoveryNotice({
           </div>
         ) : null}
       </dl>
+      {canOpenRun && selectedRunId ? (
+        <Link
+          className="mt-3 inline-flex rounded-md border border-amber-600/50 px-3 py-2 font-medium"
+          to={`/runs/${encodeURIComponent(selectedRunId)}/overview`}
+        >
+          {t("common.admissionRecovery.openRun")}
+        </Link>
+      ) : null}
     </section>
   );
 }

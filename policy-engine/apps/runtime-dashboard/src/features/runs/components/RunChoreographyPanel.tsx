@@ -11,7 +11,6 @@ import { Badge, EmptyState } from "@polisyos/atlas-ui";
 function statusKind(status: RunChoreographyView["lanes"][number]["status"]) {
   if (status === "complete") return "ok";
   if (status === "blocked") return "fail";
-  if (status === "running") return "warn";
   return "neutral";
 }
 
@@ -54,10 +53,8 @@ export function RunChoreographyPanel({ view }: { view: RunChoreographyView }) {
               <div>
                 <p className="font-semibold">{lane.id}</p>
                 <p className="text-muted text-xs">
-                  {t("phase32.choreography.laneMeta", {
-                    duration: formatDuration(lane.durationMs),
-                    events: formatNumber(lane.events.length),
-                  })}
+                  {t("phase32.choreography.events")}:{" "}
+                  {formatNumber(lane.events.length)}
                 </p>
               </div>
               <Badge kind={statusKind(lane.status)}>{lane.status}</Badge>

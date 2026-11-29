@@ -103,7 +103,6 @@ export function ToastProvider({ children }: PropsWithChildren) {
         {toasts.map((toast) => (
           <section
             key={toast.id}
-            role={toast.tone === "error" ? "alert" : "status"}
             className={`shadow-panel pointer-events-auto rounded-[var(--radius-card)] border px-4 py-3 ${toneClassName[toast.tone ?? "info"]}`}
           >
             <div className="flex items-start justify-between gap-3">

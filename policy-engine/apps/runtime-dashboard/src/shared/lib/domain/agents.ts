@@ -167,7 +167,7 @@ export type EvaluatorModel = {
 };
 
 export type IterationLifecycleModel = {
-  iteration: number;
+  iteration: number | null;
   state: string;
   stopReason: string | null;
   lastVerdict: string | null;
@@ -828,8 +828,12 @@ function normalizeIterationLifecycle(
   if (!payload) {
     return null;
   }
+  const iteration = asNumber(payload.iteration);
   return {
-    iteration: Math.max(1, asNumber(payload.iteration) ?? 1),
+    iteration:
+      iteration !== null && Number.isInteger(iteration) && iteration >= 1
+        ? iteration
+        : null,
     state: asString(payload.state) ?? "unknown",
     stopReason: asString(payload.stop_reason),
     lastVerdict: asString(payload.last_verdict),

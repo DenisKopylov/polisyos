@@ -14,7 +14,11 @@ import MetricValidationComparisonTable from "@/features/artifacts/components/Met
 import HTEOutcomeView, {
   InvalidHTEOutcomeView,
 } from "@/features/artifacts/components/HTEOutcomeView";
-import type { ArtifactView } from "@/features/artifacts/domain/searchParams";
+import { ReportedIntervalSummary } from "@/features/artifacts/components/simulation/MetricsPanel";
+import {
+  buildArtifactHref,
+  type ArtifactView,
+} from "@/features/artifacts/domain/searchParams";
 import {
   MonographLayout,
   buildDecisionPacketDocument,
@@ -32,8 +36,18 @@ import {
   type DecisionCardViewModel,
 } from "@/shared/lib/domain/decision";
 import { parseDecisionPacketHTEProjection } from "@/shared/lib/domain/decisionPacketHte";
+import {
+  getConfidenceBands,
+  getReportedInterval,
+} from "@/shared/lib/domain/simulation";
 import { useGlobalShortcut } from "@/shared/lib/hooks/useKeyboardShortcuts";
-import { formatDate, formatDuration } from "@/shared/lib/utils";
+import { toDisplayLabel } from "@/shared/lib/parsing";
+import {
+  formatDate,
+  formatDuration,
+  formatNumber,
+  formatPercent,
+} from "@/shared/lib/utils";
 import { triggerPrint } from "@/shared/export/printExport";
 
 type DecisionCardViewProps = {
@@ -81,26 +95,13 @@ function decisionEyebrowItems(
   return items;
 }
 
-function uncertaintyBands(metric: DecisionCardViewModel["keyMetrics"][number]) {
-  if (metric.ciLower === null || metric.ciUpper === null) {
-    return [];
-  }
-  return [
-    {
-      lower: metric.ciLower,
-      upper: metric.ciUpper,
-      level: metric.ciLevel ?? 0.95,
-    },
-  ];
-}
-
 export default function DecisionCardView({
   payload,
   artifactKind,
   viewMode,
   onViewModeChange,
 }: DecisionCardViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const narrativeViewEnabled = useFeatureFlag("enableNarrativeView");
   const card = useMemo(() => parseDecisionCardPayload(payload), [payload]);
   const hteProjection = useMemo(
@@ -198,6 +199,7 @@ export default function DecisionCardView({
   }
 
   const printTargetId = `decision-packet-viewer-${card.runId.replace(/[^a-z0-9_-]+/gi, "-")}`;
+  const causalReport = card.causalReport;
 
   const actions = canUseReadingView ? (
     <div className="reading-view-toggle sticky top-4 z-[var(--z-sticky)] ml-auto flex w-fit items-center gap-2 print:hidden">
@@ -315,58 +317,61 @@ export default function DecisionCardView({
         </h4>
         {card.keyMetrics.length > 0 ? (
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-            {card.keyMetrics.map((metric) => (
-              <article
-                key={metric.name}
-                className="bg-canvas/30 border-line rounded-lg border p-2 text-sm"
-              >
-                <p className="text-muted text-xs uppercase">{metric.name}</p>
-                <p className="font-semibold">
-                  {metric.formatted}
-                  {metric.unit ? ` ${metric.unit}` : ""}
-                </p>
-                {metric.ciLower !== null && metric.ciUpper !== null ? (
-                  <p className="text-muted text-xs">
-                    [{metric.ciLower.toFixed(2)}, {metric.ciUpper.toFixed(2)}]
-                    {metric.ciLevel !== null
-                      ? ` @ ${(metric.ciLevel * 100).toFixed(0)}%`
-                      : ""}
+            {card.keyMetrics.map((metric) => {
+              const interval = getReportedInterval(metric);
+              const bands = getConfidenceBands(interval);
+              return (
+                <article
+                  key={metric.name}
+                  className="bg-canvas/30 border-line rounded-lg border p-2 text-sm"
+                >
+                  <p className="text-muted text-xs uppercase">{metric.name}</p>
+                  <p className="font-semibold">
+                    {metric.formatted}
+                    {metric.unit ? ` ${metric.unit}` : ""}
                   </p>
-                ) : null}
-                {uncertaintyBands(metric).length > 0 ? (
-                  <UncertaintyBand
-                    estimate={metric.value}
-                    bands={uncertaintyBands(metric)}
-                    label={t("pages.artifacts.decisionCard.intervalLabel", {
-                      metric: metric.name,
-                    })}
-                    unit={metric.unit ? ` ${metric.unit}` : ""}
-                    disputed={Boolean(metric.assumptionWarnings?.length)}
-                    identifiability={metricIdentifiability(metric)}
-                    className="mt-3"
-                    height={78}
-                  />
-                ) : null}
-                {metric.testLabel ||
-                metric.pValue != null ||
-                metric.pAdj != null ? (
-                  <p className="text-muted text-xs">
-                    {metric.testLabel ??
-                      t("pages.artifacts.decisionCard.statTest")}
-                    {metric.pAdj != null
-                      ? `, p_adj=${metric.pAdj.toFixed(4)}`
-                      : metric.pValue != null
-                        ? `, p=${metric.pValue.toFixed(4)}`
+                  {interval ? (
+                    <ReportedIntervalSummary
+                      interval={interval}
+                      minimumFractionDigits={2}
+                      unit={metric.reportedInterval ? metric.unit : undefined}
+                    />
+                  ) : null}
+                  {bands.length > 0 ? (
+                    <UncertaintyBand
+                      estimate={interval?.point ?? metric.value}
+                      bands={bands}
+                      label={t("pages.artifacts.decisionCard.intervalLabel", {
+                        metric: metric.name,
+                      })}
+                      unit={metric.unit ? ` ${metric.unit}` : ""}
+                      disputed={Boolean(metric.assumptionWarnings?.length)}
+                      identifiability={metricIdentifiability(metric)}
+                      className="mt-3"
+                      height={78}
+                    />
+                  ) : null}
+                  {metric.testLabel ||
+                  metric.pValue != null ||
+                  metric.pAdj != null ? (
+                    <p className="text-muted text-xs">
+                      {metric.testLabel ??
+                        t("pages.artifacts.decisionCard.statTest")}
+                      {metric.pAdj != null
+                        ? `, p_adj=${metric.pAdj.toFixed(4)}`
+                        : metric.pValue != null
+                          ? `, p=${metric.pValue.toFixed(4)}`
+                          : ""}
+                      {metric.significant != null
+                        ? metric.significant
+                          ? `, ${t("pages.artifacts.decisionCard.significant")}`
+                          : `, ${t("pages.artifacts.decisionCard.notSignificant")}`
                         : ""}
-                    {metric.significant != null
-                      ? metric.significant
-                        ? `, ${t("pages.artifacts.decisionCard.significant")}`
-                        : `, ${t("pages.artifacts.decisionCard.notSignificant")}`
-                      : ""}
-                  </p>
-                ) : null}
-              </article>
-            ))}
+                    </p>
+                  ) : null}
+                </article>
+              );
+            })}
           </div>
         ) : (
           <p className="text-muted text-sm">
@@ -374,6 +379,104 @@ export default function DecisionCardView({
           </p>
         )}
       </section>
+
+      {(card.reportedIntervals?.length ?? 0) > 0 ? (
+        <section
+          aria-label={t("pages.artifacts.decisionCard.reportedIntervals")}
+          className="border-line bg-panel rounded-xl border p-4"
+        >
+          <h4 className="mb-2 text-base font-semibold">
+            {t("pages.artifacts.decisionCard.reportedIntervals")}
+          </h4>
+          <div className="grid gap-2 md:grid-cols-2">
+            {card.reportedIntervals?.map(({ metricId, interval }) => {
+              const sourceRef = interval.envelopeRef;
+              const hasSelectedSource =
+                sourceRef !== null &&
+                /^sha256:[0-9a-f]{64}$/u.test(sourceRef.artifactId) &&
+                sourceRef.manifestProfileSha256 !== null &&
+                /^sha256:[0-9a-f]{64}$/u.test(sourceRef.manifestProfileSha256);
+              return (
+                <article
+                  key={metricId}
+                  className="bg-canvas/30 border-line rounded-lg border p-2 text-sm"
+                >
+                  <p className="text-muted text-xs uppercase">
+                    {toDisplayLabel(metricId)}
+                  </p>
+                  <ReportedIntervalSummary
+                    interval={interval}
+                    minimumFractionDigits={2}
+                  />
+                  {hasSelectedSource ? (
+                    <a
+                      className="text-xs underline decoration-dotted underline-offset-2"
+                      href={buildArtifactHref(sourceRef.artifactId, {
+                        manifestProfileSha256: sourceRef.manifestProfileSha256,
+                      })}
+                    >
+                      {t("common.openArtifact")}
+                    </a>
+                  ) : null}
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      ) : null}
+
+      {causalReport ? (
+        <section
+          aria-label={t("pages.artifacts.decisionCard.causalReportTitle")}
+          className="border-line bg-panel rounded-xl border p-4"
+        >
+          <h4 className="mb-2 text-base font-semibold">
+            {t("pages.artifacts.decisionCard.causalReportTitle")}
+          </h4>
+          <p className="text-sm">
+            {causalReport.pointEstimate === null
+              ? t(
+                  "pages.artifacts.decisionCard.causalReportEstimateUnavailable",
+                )
+              : t("pages.artifacts.decisionCard.causalReportEstimate", {
+                  value: formatNumber(
+                    causalReport.pointEstimate,
+                    { maximumSignificantDigits: 5 },
+                    locale,
+                  ),
+                })}
+          </p>
+          {causalReport.status ? (
+            <p className="text-muted text-sm">
+              {t("pages.artifacts.decisionCard.causalReportStatus", {
+                status: toDisplayLabel(causalReport.status),
+              })}
+            </p>
+          ) : null}
+          {causalReport.statusReason ? (
+            <p className="text-muted text-sm">{causalReport.statusReason}</p>
+          ) : null}
+          {causalReport.limitations.length > 0 ? (
+            <ul className="mt-2 list-disc pl-5 text-sm">
+              {causalReport.limitations.map((limitation) => (
+                <li key={limitation}>{limitation}</li>
+              ))}
+            </ul>
+          ) : null}
+          {causalReport.diagnosticsAvailable ? null : (
+            <p className="text-muted text-sm">
+              {t(
+                "pages.artifacts.decisionCard.causalReportDiagnosticsUnavailable",
+              )}
+            </p>
+          )}
+          <p className="text-muted mt-2 text-sm">
+            {t(
+              "pages.artifacts.decisionCard.causalReportIdentificationUnestablished",
+            )}
+          </p>
+        </section>
+      ) : null}
 
       {htePanel}
 
@@ -427,24 +530,55 @@ export default function DecisionCardView({
                 {t("pages.artifacts.decisionCard.winnersLosers")}
               </p>
               <p className="font-semibold">
-                {card.distributional.winnersCount} /{" "}
-                {card.distributional.losersCount}
+                {card.distributional.winnersCount ?? t("common.unavailable")} /{" "}
+                {card.distributional.losersCount ?? t("common.unavailable")}
               </p>
-            </div>
-            <div className="bg-canvas/30 border-line rounded-lg border p-2 text-sm">
-              <p className="text-muted text-xs uppercase">
-                {t("pages.artifacts.decisionCard.winnerShare")}
+              <p className="text-muted text-xs">
+                {t(
+                  "pages.artifacts.simulation.distributionalPanel.populationShare",
+                  {
+                    winners:
+                      card.distributional.winnersShare === null
+                        ? t("common.unavailable")
+                        : formatPercent(
+                            card.distributional.winnersShare,
+                            undefined,
+                            locale,
+                          ),
+                    losers:
+                      card.distributional.losersShare === null
+                        ? t("common.unavailable")
+                        : formatPercent(
+                            card.distributional.losersShare,
+                            undefined,
+                            locale,
+                          ),
+                  },
+                )}
               </p>
-              <p className="font-semibold">
-                {(card.distributional.winnersShare * 100).toFixed(0)}%
-              </p>
+              {card.distributional.outcomeBasis ? (
+                <p className="text-muted text-xs">
+                  {t(
+                    "pages.artifacts.simulation.distributionalPanel.outcomeBasis",
+                    {
+                      dimension: toDisplayLabel(
+                        card.distributional.outcomeBasis.dimension,
+                      ),
+                      metric: toDisplayLabel(
+                        card.distributional.outcomeBasis.metricId,
+                      ),
+                    },
+                  )}
+                </p>
+              ) : null}
             </div>
             <div className="bg-canvas/30 border-line rounded-lg border p-2 text-sm">
               <p className="text-muted text-xs uppercase">
                 {t("pages.artifacts.decisionCard.vulnerableLosers")}
               </p>
               <p className="font-semibold">
-                {card.distributional.vulnerableLosersCount}
+                {card.distributional.vulnerableLosersCount ??
+                  t("common.unavailable")}
               </p>
             </div>
           </div>

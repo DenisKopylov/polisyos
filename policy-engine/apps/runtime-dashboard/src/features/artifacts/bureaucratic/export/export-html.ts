@@ -1,84 +1,269 @@
+import { buildArtifactHref } from "../../domain/searchParams";
 import {
   bureaucraticEpochSemantics,
   flattenBureaucraticBlocks,
   type BureaucraticBlock,
   type BureaucraticDocumentAST,
-  type BureaucraticEpistemicKind,
 } from "../ast/bureaucratic-document-ast";
-import { formatEpochSemanticsSummary } from "@/shared/lib/domain/epochSemantics";
-import { computeEpistemicSummary, epistemicLabel } from "../ast/epistemic-map";
+import { computeEpistemicSummary } from "../ast/epistemic-map";
 import { numberBureaucraticBlocks } from "../ast/numbering";
+import { BUREAUCRATIC_WATERMARK } from "../renderers/shared/bureaucratic-tokens";
+import { coreArtifactRefSchema } from "@/shared/lib/domain/evidence";
+import { formatEpochSemanticsSummary } from "@/shared/lib/domain/epochSemantics";
+import { resolveLocale, type Locale } from "@/shared/i18n/locale";
+import en from "@/shared/i18n/locales/en.json";
+import ru from "@/shared/i18n/locales/ru.json";
+import uk from "@/shared/i18n/locales/uk.json";
+import { formatIcuMessage } from "@/shared/i18n/messages/icu-messages";
+import {
+  finiteInterval,
+  finitePoint,
+} from "@/shared/ui/quantity/quantity-format";
 
-const EPISTEMIC_ORDER: BureaucraticEpistemicKind[] = [
-  "evidence_filled",
-  "model_generated",
-  "operator_filled",
-  "imported",
-];
+type BureaucraticExportLabels = typeof en.pages.artifacts.bureaucratic;
+
+export const BUREAUCRATIC_PRINT_CSS = `
+  body { margin: 0; font: 11pt/1.25 serif; overflow-wrap: anywhere; }
+  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
+  h1 { font-size: 20pt; margin: 0.7em 0 0.4em; }
+  h2 { font-size: 14pt; margin: 0.6em 0 0.35em; }
+  p, ul, dl { margin-block: 0.35em 0.55em; }
+  p { orphans: 2; widows: 2; }
+  dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 0.2em 0.65em;
+  }
+  dt { font-weight: 600; }
+  dd { margin: 0; }
+  .document-endmatter { page-break-inside: avoid; break-inside: avoid; }
+`;
+
+export type VisibleSource = {
+  ref: string | null;
+  label: string;
+  href: string | null;
+};
+
+function exportLocale(language: string): Locale {
+  return /^ru(?:-ru)?$/iu.test(language) ? "ru" : resolveLocale(language);
+}
+
+function exportLabels(locale: Locale): BureaucraticExportLabels {
+  return { en, ru, uk }[locale].pages.artifacts.bureaucratic;
+}
+
+function selectedArtifactHref(candidate: unknown, reference: string) {
+  const parsed = coreArtifactRefSchema.safeParse(candidate);
+  if (
+    !parsed.success ||
+    parsed.data.artifact_id !== reference ||
+    !parsed.data.manifest_profile_sha256
+  ) {
+    return null;
+  }
+  const href = buildArtifactHref(reference, { artifactRef: parsed.data });
+  if (typeof window === "undefined" || window.location.origin === "null") {
+    return href;
+  }
+  return new URL(href, window.location.origin).href;
+}
+
+function sourceHref(
+  document: BureaucraticDocumentAST,
+  ref: string,
+  block?: BureaucraticBlock,
+): string | null {
+  const selectedQuantity = selectedArtifactHref(
+    block?.quantity?.lineage.artifact_ref,
+    ref,
+  );
+  if (selectedQuantity) return selectedQuantity;
+  if (ref === document.packet_id) {
+    const selected = selectedArtifactHref(
+      {
+        artifact_id: document.packet_id,
+        kind: document.metadata?.source_artifact_kind,
+        media_type: document.metadata?.source_media_type,
+        manifest_profile_sha256:
+          document.metadata?.source_manifest_profile_sha256,
+      },
+      ref,
+    );
+    if (selected) return selected;
+  }
+  if (!/^https?:\/\//iu.test(ref) || !URL.canParse(ref)) return null;
+  const url = new URL(ref);
+  return url.username || url.password ? null : ref;
+}
+
+export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
+  const locale = exportLocale(document.language);
+  const labels = exportLabels(locale);
+  const epoch = bureaucraticEpochSemantics(document);
+  const epochText =
+    epoch.kind === "nonreceipt"
+      ? labels.epochUnestablished
+      : [
+          epoch.currentEpochRef ?? labels.epochUnestablished,
+          `${labels.epochAsOf} ${epoch.asOf ?? labels.asOfNotEstablished}`,
+          labels.epochStatus[epoch.status],
+          epoch.validityStatus ?? labels.validityUnestablished,
+          ...(epoch.revalidationRequired ? [labels.revalidationRequired] : []),
+        ].join(" · ");
+  return {
+    labels,
+    locale,
+    draftNotice:
+      document.watermark === BUREAUCRATIC_WATERMARK &&
+      document.status === "draft"
+        ? labels.draftNotice
+        : document.watermark,
+    packet: {
+      ref: document.packet_id,
+      label: document.packet_id,
+      href: sourceHref(document, document.packet_id),
+    },
+    details: [
+      [labels.packetHash, document.packet_hash],
+      [labels.rendered, document.render_timestamp],
+      [labels.epochValidity, epochText],
+      [labels.status, labels.documentStatus[document.status]],
+    ],
+    metadata: {
+      "document-id": document.id,
+      "packet-id": document.packet_id,
+      "packet-hash": document.packet_hash,
+      watermark: document.watermark,
+      "template-id": document.template.id,
+      "template-version": document.template.version,
+      "legal-review-status": document.template.legal_review_status,
+      "render-timestamp": document.render_timestamp,
+      "epoch-semantics": formatEpochSemanticsSummary(epoch),
+      "epoch-semantic-hash": epoch.projectionSemanticHash ?? "not_established",
+    },
+    legend: Object.entries(computeEpistemicSummary(document)).map(
+      ([origin, share]) => [
+        labels.epistemicOrigins[origin as keyof typeof labels.epistemicOrigins],
+        `${Math.round(share * 100)}%`,
+      ],
+    ),
+  };
+}
+
+export function describeBureaucraticBlock(
+  document: BureaucraticDocumentAST,
+  block: BureaucraticBlock,
+) {
+  const locale = exportLocale(document.language);
+  const labels = exportLabels(locale);
+  const formatter = new Intl.NumberFormat(locale, {
+    maximumSignificantDigits: 21,
+    useGrouping: false,
+  });
+  const quantity = block.quantity;
+  const intervals = ([95, 80] as const).flatMap((level) => {
+    const bounds = finiteInterval(
+      level === 95
+        ? quantity?.uncertainty?.ci_95
+        : quantity?.uncertainty?.ci_80,
+    );
+    return bounds
+      ? [
+          {
+            level,
+            text: formatIcuMessage(labels.confidenceInterval, locale, {
+              level,
+              lower: formatter.format(bounds[0]),
+              upper: formatter.format(bounds[1]),
+            }),
+          },
+        ]
+      : [];
+  });
+  const refs = block.raw_source_refs ?? [];
+  const lineageRef = quantity?.lineage.artifact_ref?.artifact_id;
+  const sourceRefs =
+    lineageRef && !refs.includes(lineageRef) ? [...refs, lineageRef] : refs;
+  return {
+    quantity: quantity
+      ? {
+          text: `${finitePoint(quantity.point) ? formatter.format(quantity.point) : "-"} ${quantity.unit.display ?? quantity.unit.code}`,
+          attributes: {
+            "data-quantity-metric": quantity.metric_id ?? "",
+            "data-lineage-id": quantity.lineage.id,
+            "data-quantity-class": quantity.quantity_class ?? "decision",
+            "data-quantity-unit-code": quantity.unit.code,
+            "data-quantity-unit-system": quantity.unit.system,
+          },
+          intervals,
+        }
+      : null,
+    sources: sourceRefs.map((ref) => ({
+      ref,
+      label: ref,
+      href: sourceHref(document, ref, block),
+    })),
+    provenance: (block.provenance ?? []).map((item) => ({
+      ref: item.id ?? null,
+      kind: item.kind,
+      label: item.label,
+      href: item.id ? sourceHref(document, item.id, block) : null,
+    })),
+  };
+}
 
 export function exportBureaucraticHtml(
   document: BureaucraticDocumentAST,
 ): string {
-  const numberedBlocks = numberBureaucraticBlocks(document.blocks);
-  const numberedAnnexes = numberBureaucraticBlocks(document.annexes);
+  const { labels, locale, draftNotice, packet, details, metadata, legend } =
+    describeBureaucraticHtml(document);
+  const numberedBlocks = numberBureaucraticBlocks(document.blocks, locale);
+  const numberedAnnexes = numberBureaucraticBlocks(document.annexes, locale);
   const blockIds = flattenBureaucraticBlocks({
     annexes: numberedAnnexes,
     blocks: numberedBlocks,
   })
     .map((block) => block.id)
     .join(",");
-  const summary = computeEpistemicSummary({
-    annexes: numberedAnnexes,
-    blocks: numberedBlocks,
-  });
-  const epochSemantics = formatEpochSemanticsSummary(
-    bureaucraticEpochSemantics(document),
-  );
-  const epochProjection = bureaucraticEpochSemantics(document);
+  const renderBlock = (block: BureaucraticBlock) =>
+    renderBlockHtml(document, block, labels);
   return `<!doctype html>
 <html lang="${escapeHtml(document.language)}">
 <head>
   <meta charset="utf-8">
-  <meta name="polisyos:document-id" content="${escapeHtml(document.id)}">
-  <meta name="polisyos:packet-id" content="${escapeHtml(document.packet_id)}">
-  <meta name="polisyos:packet-hash" content="${escapeHtml(document.packet_hash)}">
-  <meta name="polisyos:watermark" content="${escapeHtml(document.watermark)}">
-  <meta name="polisyos:template-id" content="${escapeHtml(document.template.id)}">
-  <meta name="polisyos:template-version" content="${escapeHtml(document.template.version)}">
-  <meta name="polisyos:legal-review-status" content="${escapeHtml(document.template.legal_review_status)}">
-  <meta name="polisyos:render-timestamp" content="${escapeHtml(document.render_timestamp)}">
-  <meta name="polisyos:epoch-semantics" content="${escapeHtml(epochSemantics)}">
-  <meta name="polisyos:epoch-semantic-hash" content="${escapeHtml(epochProjection.projectionSemanticHash ?? "not_established")}">
+  ${Object.entries(metadata)
+    .map(
+      ([key, value]) =>
+        `<meta name="polisyos:${key}" content="${escapeHtml(value)}">`,
+    )
+    .join("\n  ")}
   <title>${escapeHtml(document.title)}</title>
+  <style media="print">${BUREAUCRATIC_PRINT_CSS}</style>
 </head>
 <body data-document-id="${escapeHtml(document.id)}" data-template-id="${escapeHtml(document.template.id)}" data-block-ids="${escapeHtml(blockIds)}">
-  <article aria-labelledby="document-title">
+  <article aria-labelledby="document-title" data-document-status="${escapeHtml(document.status)}">
     <header>
-      <p role="note">${escapeHtml(document.watermark)}</p>
+      <p role="note">${escapeHtml(draftNotice)}</p>
       <p>${escapeHtml(document.template.id)} / ${escapeHtml(document.template.version)}</p>
       <dl>
-        <dt>Packet</dt><dd>${escapeHtml(document.packet_id)}</dd>
-        <dt>Packet hash</dt><dd>${escapeHtml(document.packet_hash)}</dd>
-        <dt>Rendered</dt><dd>${escapeHtml(document.render_timestamp)}</dd>
-        <dt>Epoch &amp; validity</dt><dd>${escapeHtml(epochSemantics)}</dd>
-        <dt>Status</dt><dd>${escapeHtml(document.status)}</dd>
+        <dt>${escapeHtml(labels.packet)}</dt><dd>${renderSource(packet, labels)}</dd>
+        ${renderDetails(details)}
       </dl>
     </header>
-    <h1>${escapeHtml(document.title)}</h1>
-    ${numberedBlocks.map(renderBlockHtml).join("\n")}
-    <section aria-labelledby="epistemic-map" data-block-id="epistemic-map">
-      <h2 id="epistemic-map">Epistemic legend</h2>
-      <dl>
-        ${EPISTEMIC_ORDER.map(
-          (origin) =>
-            `<dt>${escapeHtml(epistemicLabel(origin))}</dt><dd>${Math.round((summary[origin] ?? 0) * 100)}%</dd>`,
-        ).join("\n")}
-      </dl>
-    </section>
+    <h1 id="document-title">${escapeHtml(document.title)}</h1>
+    ${numberedBlocks.slice(0, -1).map(renderBlock).join("\n")}
+    <div class="document-endmatter">
+      ${numberedBlocks.slice(-1).map(renderBlock).join("")}
+      <section aria-labelledby="epistemic-map" data-block-id="epistemic-map">
+        <h2 id="epistemic-map">${escapeHtml(labels.epistemicLegend)}</h2>
+        <dl>${renderDetails(legend)}</dl>
+      </section>
+    </div>
     ${
       numberedAnnexes.length
-        ? `<section aria-labelledby="annexes"><h2 id="annexes">Annexes</h2>${numberedAnnexes
-            .map(renderBlockHtml)
+        ? `<section aria-labelledby="annexes"><h2 id="annexes">${escapeHtml(labels.annexes)}</h2>${numberedAnnexes
+            .map(renderBlock)
             .join("\n")}</section>`
         : ""
     }
@@ -87,53 +272,97 @@ export function exportBureaucraticHtml(
 </html>`;
 }
 
-function renderBlockHtml(block: BureaucraticBlock): string {
+function renderDetails(details: readonly string[][]): string {
+  return details
+    .map(
+      ([label, value]) =>
+        `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`,
+    )
+    .join("\n");
+}
+
+function renderBlockHtml(
+  document: BureaucraticDocumentAST,
+  block: BureaucraticBlock,
+  labels: BureaucraticExportLabels,
+): string {
+  const heading = Math.min(6, Math.max(2, block.level + 1));
   const title = block.title
-    ? `<h${headingLevel(block.level)}>${renderNumber(block.number)}${escapeHtml(block.title)}</h${headingLevel(block.level)}>`
+    ? `<h${heading}>${renderNumber(block.number)}${escapeHtml(block.title)}</h${heading}>`
     : "";
-  const text = block.text ? `<p>${escapeHtml(block.text)}</p>` : "";
-  const quantity = block.quantity
-    ? `<p data-quantity-metric="${escapeHtml(block.quantity.metric_id ?? "")}" data-lineage-id="${escapeHtml(block.quantity.lineage.id)}" data-quantity-class="${escapeHtml(block.quantity.quantity_class ?? "decision")}">${escapeHtml(formatQuantity(block))}</p>`
+  const text = block.text
+    ? `<p>${block.title ? "" : renderNumber(block.number)}${escapeHtml(block.text)}</p>`
+    : "";
+  const { quantity, sources, provenance } = describeBureaucraticBlock(
+    document,
+    block,
+  );
+  const values = quantity
+    ? `<p ${Object.entries(quantity.attributes)
+        .map(([key, value]) => `${key}="${escapeHtml(value)}"`)
+        .join(" ")}>${escapeHtml(quantity.text)}</p>${quantity.intervals
+        .map(
+          ({ level, text: interval }) =>
+            `<p data-confidence-level="${level}">${escapeHtml(interval)}</p>`,
+        )
+        .join("\n")}`
     : "";
   const items = block.items?.length
     ? `<ul>${block.items.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`
     : "";
-  const provenance = block.provenance?.length
-    ? `<p data-provenance-summary="${escapeHtml(
-        block.provenance
-          .map((item) => `${item.kind}:${item.label}`)
-          .join(" | "),
-      )}"></p>`
+  const sourceList = sources.length
+    ? `<ul aria-label="${escapeHtml(labels.sources)}">${sources
+        .map(
+          (source) =>
+            `<li data-source-ref="${escapeHtml(source.ref)}">${renderSource(source, labels)}</li>`,
+        )
+        .join("")}</ul>`
+    : "";
+  const provenanceList = provenance.length
+    ? `<ul aria-label="${escapeHtml(labels.provenance)}">${provenance
+        .map(
+          (source) =>
+            `<li data-provenance-kind="${escapeHtml(source.kind)}"${source.ref ? ` data-source-ref="${escapeHtml(source.ref)}"` : ""}>${renderSource(source, labels)}</li>`,
+        )
+        .join("")}</ul>`
     : "";
   const children = block.children?.length
-    ? block.children.map(renderBlockHtml).join("\n")
+    ? block.children
+        .map((child) => renderBlockHtml(document, child, labels))
+        .join("\n")
     : "";
   return `<section data-block-id="${escapeHtml(block.id)}" data-epistemic-origin="${escapeHtml(block.epistemic_origin)}" data-raw-source-refs="${escapeHtml((block.raw_source_refs ?? []).join(" "))}">
     ${title}
     ${text}
-    ${quantity}
+    ${values}
     ${items}
-    ${provenance}
+    ${sourceList}
+    ${provenanceList}
     ${children}
   </section>`;
 }
 
+function renderSource(
+  source: VisibleSource,
+  labels: BureaucraticExportLabels,
+): string {
+  const label = escapeHtml(source.label);
+  const name = source.href
+    ? `<a href="${escapeHtml(source.href)}">${label}</a>`
+    : label;
+  const reference =
+    source.ref && source.ref !== source.label
+      ? ` <code>${escapeHtml(source.ref)}</code>`
+      : "";
+  const disposition =
+    source.ref && !source.href
+      ? ` <span>${escapeHtml(labels.sourceLinkUnavailable)}</span>`
+      : "";
+  return `${name}${reference}${disposition}`;
+}
+
 function renderNumber(number?: string | null): string {
   return number ? `<span class="number">${escapeHtml(number)}</span> ` : "";
-}
-
-function headingLevel(level: number): number {
-  return Math.min(6, Math.max(2, level + 1));
-}
-
-function formatQuantity(block: BureaucraticBlock): string {
-  const quantity = block.quantity;
-  if (!quantity) {
-    return "";
-  }
-  const value = quantity.point === null ? "-" : String(quantity.point);
-  const unit = quantity.unit.display ?? quantity.unit.code;
-  return `${value} ${unit}`;
 }
 
 function escapeHtml(value: string): string {

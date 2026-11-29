@@ -87,12 +87,6 @@ export function useCreateRunPredictiveCalibration(runId: string) {
     mutationKey: ["runs", "predictive-calibration", runId],
     mutationFn: (body: PredictiveCalibrationRequest) =>
       createRunPredictiveCalibration(runId, body),
-    errorToast: {
-      title: "Predictive diagnostic failed",
-      description:
-        "The diagnostic could not be verified; the run remains unchanged.",
-      tone: "error",
-    },
     onSettled: () => {
       void queryClient.invalidateQueries({
         queryKey: queryKeys.runPredictiveCalibration(runId),

@@ -28,6 +28,10 @@ import { useEpochStaleness } from "@/features/runs/api/useEpochStaleness";
 import { buildPublicDecisionPacket } from "@/features/runs/domain/publicationPacket";
 import { metricIdentifiability } from "@/shared/lib/domain/decision";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
+import {
+  getConfidenceBands,
+  getReportedInterval,
+} from "@/shared/lib/domain/simulation";
 import { LEGACY_RUN_DETAIL_TAB_MAP } from "@/features/runs/routes/useRunDetailSummary";
 import { buildEvidenceHref } from "@/features/evidence";
 import {
@@ -41,6 +45,7 @@ import {
   formatDate,
   formatDuration,
   formatNumber,
+  formatPercent,
 } from "@/shared/lib/utils";
 import {
   PageErrorBoundary,
@@ -178,7 +183,7 @@ function RunBootstrapState({ runId }: { runId: string }) {
 }
 
 function RunInspectorContent() {
-  const { t, label } = useI18n();
+  const { t, label, locale } = useI18n();
   const { runId } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -263,34 +268,28 @@ function RunInspectorContent() {
   );
   const packetGrade = presentDecisionGradeLabel(screenDecision.primaryVerdict);
   const primaryUncertaintyMetric = useMemo(() => {
-    const metric = summary.decisionView?.keyMetrics.find(
-      (candidate) =>
-        typeof candidate.ciLower === "number" &&
-        typeof candidate.ciUpper === "number",
+    const candidates = (summary.decisionView?.keyMetrics ?? []).flatMap(
+      (metric) => {
+        const interval = getReportedInterval(metric);
+        return interval ? [{ metric, interval }] : [];
+      },
     );
-    if (
-      !metric ||
-      typeof metric.ciLower !== "number" ||
-      typeof metric.ciUpper !== "number"
-    ) {
-      return null;
-    }
-    return {
-      bands: [
-        {
-          level: metric.ciLevel ?? 0.95,
-          lower: metric.ciLower,
-          upper: metric.ciUpper,
-        },
-      ],
-      disputed: Boolean(metric.assumptionWarnings?.length),
-      estimate: metric.value,
-      identifiability: metricIdentifiability(metric),
-      label: metric.name,
-      level: metric.ciLevel ?? 0.95,
-      unit: metric.unit,
-    };
+    const [firstCandidate] = candidates;
+    return (
+      candidates.find(({ interval }) => interval.semantics !== null) ??
+      firstCandidate ??
+      null
+    );
   }, [summary.decisionView?.keyMetrics]);
+  const primaryBands = getConfidenceBands(primaryUncertaintyMetric?.interval);
+  const primaryMetric = primaryUncertaintyMetric?.metric;
+  const primaryInterval = primaryUncertaintyMetric?.interval;
+  const primaryIntervalUnit = primaryMetric?.reportedInterval
+    ? primaryMetric.unit
+    : "";
+  const formatPrimaryBound = (value: number) =>
+    formatNumber(value, { maximumFractionDigits: 3 }, locale) +
+    (primaryIntervalUnit ? ` ${primaryIntervalUnit}` : "");
   const screenDependencies = useMemo(() => {
     const dependencies = [
       ...summary.artifactRefs
@@ -882,55 +881,74 @@ function RunInspectorContent() {
                       >
                         {screenDecision.mainUncertainty}
                       </AuthoredText>
-                      {primaryUncertaintyMetric ? (
+                      {primaryInterval && primaryMetric ? (
                         <div
                           className="border-line bg-background/55 mt-4 space-y-3 rounded-2xl border p-3"
                           data-testid="run-detail-uncertainty-visual"
                         >
-                          <div className="flex flex-wrap items-start justify-between gap-3">
-                            <div>
-                              <p className="text-sm font-semibold">
-                                {primaryUncertaintyMetric.label}
-                              </p>
-                              <p className="text-muted mt-1 text-xs leading-5">
-                                {t("shared.uncertainty.defaultFraming.range", {
-                                  confidence: Math.round(
-                                    primaryUncertaintyMetric.level * 100,
-                                  ),
-                                  lower: `${primaryUncertaintyMetric.bands[0].lower.toFixed(2)}${
-                                    primaryUncertaintyMetric.unit
-                                  }`,
-                                  upper: `${primaryUncertaintyMetric.bands[0].upper.toFixed(2)}${
-                                    primaryUncertaintyMetric.unit
-                                  }`,
-                                })}
-                              </p>
-                            </div>
-                            <Badge
-                              kind={
-                                primaryUncertaintyMetric.disputed
-                                  ? "warn"
-                                  : "neutral"
-                              }
-                            >
-                              {t("pages.runs.confidenceIntervalShort", {
-                                confidence: Math.round(
-                                  primaryUncertaintyMetric.level * 100,
+                          <div>
+                            <p className="text-sm font-semibold">
+                              {primaryMetric.name}
+                            </p>
+                            <p className="text-muted mt-1 text-xs leading-5">
+                              {[
+                                t(
+                                  "shared.charts.uncertaintyBand.reportedBounds",
+                                  {
+                                    type: t(
+                                      `shared.charts.uncertaintyBand.semantics.${primaryInterval.semantics ?? "unknown"}`,
+                                    ),
+                                    lower: formatPrimaryBound(
+                                      primaryInterval.lower,
+                                    ),
+                                    upper: formatPrimaryBound(
+                                      primaryInterval.upper,
+                                    ),
+                                  },
                                 ),
-                              })}
-                            </Badge>
+                                primaryInterval.level !== null
+                                  ? formatPercent(
+                                      primaryInterval.level,
+                                      undefined,
+                                      locale,
+                                    )
+                                  : primaryInterval.semantics !==
+                                        "deterministic_bounds" &&
+                                      primaryInterval.semantics !==
+                                        "heuristic_range"
+                                    ? t(
+                                        "shared.charts.uncertaintyBand.levelUnknown",
+                                      )
+                                    : null,
+                                primaryInterval.inferenceMethod,
+                                primaryInterval.method !== "none" &&
+                                primaryInterval.method !==
+                                  primaryInterval.inferenceMethod
+                                  ? primaryInterval.method
+                                  : null,
+                                primaryInterval.source,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </p>
                           </div>
-                          <UncertaintyBand
-                            estimate={primaryUncertaintyMetric.estimate}
-                            bands={primaryUncertaintyMetric.bands}
-                            label={primaryUncertaintyMetric.label}
-                            unit={primaryUncertaintyMetric.unit}
-                            disputed={primaryUncertaintyMetric.disputed}
-                            identifiability={
-                              primaryUncertaintyMetric.identifiability
-                            }
-                            className="w-full"
-                          />
+                          {primaryBands.length > 0 ? (
+                            <UncertaintyBand
+                              estimate={
+                                primaryInterval.point ?? primaryMetric.value
+                              }
+                              bands={primaryBands}
+                              label={primaryMetric.name}
+                              unit={primaryIntervalUnit}
+                              disputed={Boolean(
+                                primaryMetric.assumptionWarnings?.length,
+                              )}
+                              identifiability={metricIdentifiability(
+                                primaryMetric,
+                              )}
+                              className="w-full"
+                            />
+                          ) : null}
                         </div>
                       ) : null}
                     </section>

@@ -71,10 +71,11 @@ export type VisibleBacklogRow = Readonly<
 export type VisibleAcquisitionBacklog = Readonly<{
   demandOneCount: number;
   demandTwoCount: number;
-  hasNonzeroPriorityGradient: boolean;
   localOrderOverride: boolean;
   order: AcquisitionBacklogOrder;
   rows: readonly VisibleBacklogRow[];
+  scoreSpread: "empty" | "not_established" | "single" | "tied" | "varies";
+  scoredCount: number;
   totalCount: number;
   voiEstablished: false;
   zeroConfidenceCount: number;
@@ -176,13 +177,27 @@ export function presentAcquisitionBacklog(
     (row) => row.binding_confidence === 0,
   ).length;
   const zeroScoreCount = rows.filter((row) => row.ranking_score === 0).length;
+  const scoredRows = rows.filter((row) => Number.isFinite(row.ranking_score));
+  const methods = new Set(scoredRows.map((row) => row.ranking_method));
+  const scores = new Set(scoredRows.map((row) => row.ranking_score));
+  const scoreSpread =
+    rows.length === 0
+      ? "empty"
+      : scoredRows.length !== rows.length || methods.size !== 1
+        ? "not_established"
+        : scores.size > 1
+          ? "varies"
+          : rows.length === 1
+            ? "single"
+            : "tied";
   return Object.freeze({
     demandOneCount: rows.filter((row) => row.route_demand === 1).length,
     demandTwoCount: rows.filter((row) => row.route_demand === 2).length,
-    hasNonzeroPriorityGradient: rows.some((row) => row.ranking_score !== 0),
     localOrderOverride: order !== "server_rank",
     order,
     rows: Object.freeze(orderedBacklog(rows, order)),
+    scoreSpread,
+    scoredCount: scoredRows.length,
     totalCount: rows.length,
     voiEstablished: false,
     zeroConfidenceCount,

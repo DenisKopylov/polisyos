@@ -69,6 +69,7 @@
     },
     "admissionRecovery": {
       "title": "Launch recovery",
+      "openRun": "Open recovered run",
       "pending": "The launch is not yet reconciled. The same request key is retained; this is not evidence that provider cost was zero. Retry only the exact same request until a server attempt, job, or terminal result is known.",
       "unverified": "Recovery status could not be verified. The same request key remains retained, and no new launch was sent by this status check.",
       "serverObserved": "Server-reported attempt and producer-event references. Amount, invoice, and permission are not inferred from these references.",
@@ -177,6 +178,13 @@
     "inspectableNoncurrent": "This claim remains inspectable; its epoch posture is not current."
   },
   "shell": {
+    "liveUpdates": {
+      "connected": "Live updates connected.",
+      "statusChanged": "Run {runId} status changed to {status}.",
+      "waitingForDecision": "Run {runId} is waiting for a human decision.",
+      "degradedPolling": "Live updates degraded. Polling fallback enabled.",
+      "unknownStatus": "unknown status"
+    },
     "eyebrow": "PolisyOS Runtime",
     "title": "Atlas",
     "subtitle": "Control room for runtime, evidence, and governance",
@@ -219,7 +227,11 @@
       "analystShell": "Atlas analyst shell",
       "shellLite": "Atlas shell-lite",
       "workspaceDisabled": "This workspace is disabled by feature flags for the current deployment.",
-      "workspaceAccessDenied": "Your role does not allow opening this workspace."
+      "workspaceAccessDenied": "Your account does not have access to this workspace.",
+      "workspaceAccessChecking": "Checking workspace access…",
+      "workspaceAccessUnverified": "Couldn’t verify workspace access. Check your connection and try again.",
+      "workspaceSessionRequired": "Sign in to verify access to this workspace.",
+      "workspaceAccessCheckRejected": "The server refused to confirm access. This workspace stays locked."
     },
     "shortcuts": {
       "dialogLabel": "Keyboard shortcuts",
@@ -908,6 +920,7 @@
         "loading": "Resolving the saved diagnostic from the run event and CAS.",
         "permissionRequired": "Run feedback-evaluation permission is required to create this candidate diagnostic.",
         "runInputsRequired": "This run lacks one or more exact profile-bound candidate, observed, model, policy, or calibration-rule references.",
+        "intentAccepted": "This intent is present in the saved diagnostic.",
         "retrySameIntent": "Retry the same intent",
         "newIntentHint": "A new submission creates a distinct diagnostic intent. Retry preserves the previous intent after an uncertain response.",
         "submitting": "Persisting and verifying…",
@@ -1592,6 +1605,9 @@
       "totalProfiles": "{count, plural, one {{count} total curated profile} other {{count} total curated profiles}}",
       "connectors": "Connectors",
       "totalConnectors": "{count, plural, one {# registered connector} other {# registered connectors}}",
+      "loadedConnectors": "Loaded connectors",
+      "knownDatasets": "Known datasets: {value}",
+      "estimatedDatasets": "Estimated datasets: {value}",
       "indexDocs": "Index docs",
       "docsAdded": "{count, plural, one {# doc added last run} other {# docs added last run}}",
       "promotion": "Promotion lane",
@@ -1723,9 +1739,6 @@
         "trustView": "Trust View",
         "loading": "Rendering bureaucratic document...",
         "error": "Could not render this packet as a bureaucratic document.",
-        "printPdf": "Print / PDF",
-        "docxSourceReady": "DOCX source ready",
-        "validationStatus": "AST {ast}; export parity {parity}; {filename}",
         "valid": "valid",
         "needsReview": "needs review",
         "passed": "passed",
@@ -1740,7 +1753,49 @@
         "signatureTitle": "Authorized signature",
         "signatureHint": "External signing required outside PolicyOS.",
         "sealTitle": "Seal / official attestation",
-        "sealHint": "Placeholder only. No official seal is rendered."
+        "sealHint": "Placeholder only. No official seal is rendered.",
+        "print": "Print",
+        "htmlDownload": "Download HTML",
+        "docxUnavailable": "DOCX unavailable",
+        "htmlValidationStatus": "AST {ast}, HTML parity {parity}",
+        "validationStatus": "AST {ast}; export parity {parity}; {filename}",
+        "printPdf": "Print / PDF",
+        "docxSourceReady": "DOCX source ready",
+        "epochValidity": "Epoch & validity",
+        "epochUnestablished": "Epoch not established",
+        "epochAsOf": "as of",
+        "asOfNotEstablished": "as-of time not established",
+        "validityUnestablished": "validity not established",
+        "revalidationRequired": "revalidation required",
+        "sources": "Sources",
+        "provenance": "Provenance",
+        "sourceLinkUnavailable": "Exact source link unavailable",
+        "confidenceInterval": "{level}% CI: [{lower}, {upper}]",
+        "draftNotice": "Generated by PolicyOS / Draft / Not an official state document",
+        "genreNames": {
+          "postanova_kmu": "Cabinet resolution",
+          "zakonoproekt": "Draft law",
+          "expert_vysnovok": "Expert opinion",
+          "analitichna_zapyska": "Analytical note"
+        },
+        "documentStatus": {
+          "draft": "Draft",
+          "signed_external": "Signed externally",
+          "archived": "Archived"
+        },
+        "epistemicOrigins": {
+          "evidence_filled": "Evidence-filled",
+          "model_generated": "Model-generated",
+          "operator_filled": "Operator-filled",
+          "imported": "Imported"
+        },
+        "epochStatus": {
+          "current": "Current",
+          "stale": "Stale",
+          "revalidation_required": "Revalidation required",
+          "contested": "Contested",
+          "not_established": "Not established"
+        }
       },
       "viewers": {
         "readyToRun": "Ready to run",
@@ -1791,6 +1846,12 @@
         "loadingSimulation": "Loading simulation viewer..."
       },
       "decisionCard": {
+        "causalReportTitle": "Causal report",
+        "causalReportStatus": "Report status {status}",
+        "causalReportEstimate": "Reported point estimate {value}",
+        "causalReportEstimateUnavailable": "Point estimate unavailable",
+        "causalReportDiagnosticsUnavailable": "Report diagnostics unavailable",
+        "causalReportIdentificationUnestablished": "Causal identification remains unestablished in this summary.",
         "title": "Decision Card",
         "parseError": "Unable to parse decision payload. Artifact kind: {artifactKind}",
         "readingViewShortcut": "Toggle decision reading view",
@@ -1811,6 +1872,7 @@
         "metaBlockedPasses": "Blocked passes",
         "metaDuration": "Duration",
         "keyMetrics": "Key metrics",
+        "reportedIntervals": "Reported intervals",
         "intervalLabel": "{metric} interval",
         "statTest": "Stat test",
         "significant": "significant",
@@ -1954,7 +2016,8 @@
           "giniRange": "{before} to {after}",
           "delta": "Delta {value}",
           "winnersLosers": "Winners / Losers",
-          "populationShare": "pop share: {winners} / {losers}",
+          "populationShare": "Modeled population shares {winners} / {losers}",
+          "outcomeBasis": "Modeled cohort partition {dimension} · {metric}",
           "breakdowns": "Breakdowns",
           "primaryMetricsByCohort": "Primary metrics by cohort groups",
           "deltaMetric": "Delta {metric}",
@@ -2141,6 +2204,11 @@
   },
   "panels": {
     "reviewCollaboration": {
+      "waiting": "Connected, waiting for a participant snapshot",
+      "disconnected": "Review stream disconnected",
+      "connectionError": "Could not connect to the review stream",
+      "participantsUnavailable": "Participant count unavailable",
+      "confirmedParticipants": "{count, plural, one {# confirmed participant} other {# confirmed participants}}",
       "activeTarget": "Active review target: {target}",
       "connecting": "Connecting review stream",
       "live": "Live review",
@@ -2415,7 +2483,38 @@
       "apiErrorAlert": {
         "status": "status={status}",
         "code": "code={code}",
-        "requestId": "request_id={requestId}"
+        "requestId": "request_id={requestId}",
+        "offline": {
+          "summary": "Connection is unavailable.",
+          "next": "Reconnect, then check the current state before trying again."
+        },
+        "access": {
+          "summary": "This request needs different access.",
+          "next": "Check your sign-in and permissions before trying again."
+        },
+        "missing": {
+          "summary": "The requested item was not found.",
+          "next": "Check the link or identifier, then reload."
+        },
+        "conflict": {
+          "summary": "The request conflicts with the current state.",
+          "next": "Refresh the current state and review changes before trying again."
+        },
+        "validation": {
+          "summary": "The service reported an input problem.",
+          "next": "Review the entered values before trying again."
+        },
+        "server": {
+          "summary": "The service reported a server problem.",
+          "next": "Wait briefly and check the current state before trying again."
+        },
+        "unknown": {
+          "summary": "The request result is not established here.",
+          "next": "Check the current state before trying again."
+        },
+        "mutationUncertain": "Whether the action took effect is still unknown. Check the saved state before sending another request.",
+        "technicalDetails": "Technical details",
+        "mutationOutcomeTitle": "Action outcome not confirmed"
       },
       "command": {
         "paletteTitle": "Command palette"
@@ -2701,7 +2800,16 @@
       },
       "uncertaintyBand": {
         "label": "Uncertainty band",
-        "scalar": "scalar"
+        "scalar": "scalar",
+        "reportedBounds": "{type} [{lower}, {upper}]",
+        "levelUnknown": "Level unknown",
+        "semantics": {
+          "confidence_interval": "Confidence interval",
+          "credible_interval": "Credible interval",
+          "deterministic_bounds": "Deterministic bounds",
+          "heuristic_range": "Heuristic range",
+          "unknown": "Reported interval"
+        }
       },
       "bsts": {
         "emptyAria": "Bayesian Structural Time Series: no data available",
@@ -3008,6 +3116,10 @@
         "label": "Sensitivity rotor",
         "description": "E-value threshold control that shows which decision-bearing claims extinguish under stricter sensitivity."
       },
+      "sensitivityAvailability": {
+        "label": "E-value availability",
+        "description": "Check whether the run has a selected E-value estimate."
+      },
       "cohortTimeTraveler": {
         "label": "Cohort time traveler",
         "description": "Valid-time cohort flow with policy-overlay states for changing eligibility and risk."
@@ -3015,6 +3127,10 @@
       "stressTestTheatre": {
         "label": "Stress-test theatre",
         "description": "Deterministic stress scenes that cite which edge case justifies a block or warning."
+      },
+      "stressTestAvailability": {
+        "label": "Stress-test availability",
+        "description": "Check whether the run has a selected stress ranking."
       },
       "disputeRegistry": {
         "label": "Dispute registry",

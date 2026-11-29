@@ -103,8 +103,9 @@ function packetFixture() {
   };
 }
 
-function clientFixture(): AcquisitionRoutesClient {
-  const packet = packetFixture();
+function clientFixture(
+  packet: unknown = packetFixture(),
+): AcquisitionRoutesClient {
   return {
     getAcquisitionGrowth: async () => ({
       packet,
@@ -134,6 +135,45 @@ describe("acquisition route governed reads", () => {
       kind: "never_cache_authority",
     });
   });
+
+  it.each(["absent", "null"] as const)(
+    "rejects an %s ranking score at ingress instead of treating it as zero",
+    async (scoreState) => {
+      const row: Record<string, unknown> = {
+        authority_boundary: "ranking_only_not_voi",
+        binding_confidence: 0,
+        classification_basis: "not_established",
+        gap_class: "not_established",
+        rank: 1,
+        ranking_method: "interim_binding_confidence_x_route_demand",
+        ranking_score: 0,
+        route_demand: 1,
+        variable_id: "residual.one",
+        voi_owner_fit: "metric_residual_granularity_not_supported",
+        voi_owner_integration: "routed_to_gy_n13b",
+        voi_owner_ref:
+          "polisyos.runtime.quality.acquisition_planner.plan_evidence_acquisition",
+      };
+      if (scoreState === "absent") {
+        delete row.ranking_score;
+      } else {
+        row.ranking_score = null;
+      }
+      const packet = packetFixture();
+      const invalidPacket = {
+        ...packet,
+        payload: {
+          ...packet.payload,
+          backlog: [row],
+          summary: { ...packet.payload.summary, backlog_count: 1 },
+        },
+      };
+
+      await expect(
+        acquisitionGrowthQueryOptions(clientFixture(invalidPacket)).queryFn(),
+      ).rejects.toThrow();
+    },
+  );
 
   it("mounts through the governed wrapper without retaining authority", async () => {
     const queryClient = new QueryClient({

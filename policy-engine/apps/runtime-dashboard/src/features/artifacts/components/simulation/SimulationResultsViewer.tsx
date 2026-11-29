@@ -2,10 +2,15 @@ import { useMemo, useState } from "react";
 
 import CalibrationReport from "@/features/artifacts/components/simulation/CalibrationReport";
 import DistributionalPanel from "@/features/artifacts/components/simulation/DistributionalPanel";
-import MetricsPanel from "@/features/artifacts/components/simulation/MetricsPanel";
+import MetricsPanel, {
+  ReportedIntervalSummary,
+} from "@/features/artifacts/components/simulation/MetricsPanel";
 import UncertaintyOverlay from "@/features/artifacts/components/simulation/UncertaintyOverlay";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
-import { normalizeSimulationPayload } from "@/shared/lib/domain/simulation";
+import {
+  getConfidenceBands,
+  normalizeSimulationPayload,
+} from "@/shared/lib/domain/simulation";
 import { UncertaintyBand } from "@/shared/charts";
 
 type SimulationResultsViewerProps = {
@@ -57,6 +62,7 @@ export default function SimulationResultsViewer({
     Object.keys(model.boundsByMetric).length > 0 ||
     model.envelope !== null ||
     model.calibration?.uncertaintyMethod;
+  const envelopeBands = getConfidenceBands(model.envelope?.reportedInterval);
 
   return (
     <div className="space-y-4">
@@ -86,18 +92,17 @@ export default function SimulationResultsViewer({
 
         {model.envelope ? (
           <div className="border-line bg-canvas/30 mt-3 space-y-3 rounded-xl border p-3">
+            {model.envelope.reportedInterval ? (
+              <ReportedIntervalSummary
+                interval={model.envelope.reportedInterval}
+                showProvenance={false}
+              />
+            ) : null}
             {model.envelope.pointEstimate !== null &&
-            model.envelope.ciLower !== null &&
-            model.envelope.ciUpper !== null ? (
+            envelopeBands.length > 0 ? (
               <UncertaintyBand
                 estimate={model.envelope.pointEstimate}
-                bands={[
-                  {
-                    lower: model.envelope.ciLower,
-                    upper: model.envelope.ciUpper,
-                    level: model.envelope.ciLevel ?? 0.95,
-                  },
-                ]}
+                bands={envelopeBands}
                 label="Simulation envelope"
                 identifiability="estimated"
                 height={82}
@@ -123,7 +128,9 @@ export default function SimulationResultsViewer({
                   {t("pages.artifacts.simulation.viewer.method")}
                 </p>
                 <p className="font-semibold">
-                  {model.envelope.propagationMethod ?? "-"}
+                  {model.envelope.reportedInterval?.inferenceMethod ??
+                    model.envelope.propagationMethod ??
+                    "-"}
                 </p>
               </div>
             </div>

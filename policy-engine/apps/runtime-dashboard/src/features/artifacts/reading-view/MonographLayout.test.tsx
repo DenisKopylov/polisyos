@@ -165,6 +165,190 @@ const packetPreview = {
 };
 
 describe("MonographLayout", () => {
+  it("retains a standalone deterministic interval in its evidence section", () => {
+    const artifactId = `sha256:${"a".repeat(64)}`;
+    const profile = `sha256:${"b".repeat(64)}`;
+    const document = buildDecisionPacketDocument({
+      governance: { verdict: "review" },
+      simulation_results: null,
+      uncertainty: {
+        intervals_by_metric: {
+          econometric_effect: {
+            confidence_level: null,
+            envelope_ref: {
+              artifact_id: artifactId,
+              manifest_profile_sha256: profile,
+            },
+            interval_semantics: "deterministic_bounds",
+            lower: 1.4,
+            source: "causal",
+            upper: 2.2,
+          },
+        },
+      },
+    });
+    const evidence = document?.sections.find(
+      (section) => section.id === "evidence",
+    );
+    expect(evidence?.highlightsTitle).toBe("Reported intervals");
+    expect(evidence?.highlights?.join(" ")).toContain(
+      "Econometric Effect · Deterministic bounds 1.4 to 2.2 · causal.",
+    );
+    expect(evidence?.highlights?.join(" ")).not.toContain("%");
+    expect(evidence?.definitions).toEqual([
+      { term: "Econometric Effect source artifact", definition: artifactId },
+      {
+        term: "Econometric Effect source manifest profile",
+        definition: profile,
+      },
+    ]);
+    render(<MonographLayout document={document!} />);
+    expect(
+      screen.getByText(
+        "Econometric Effect · Deterministic bounds 1.4 to 2.2 · causal.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText(artifactId)).toBeVisible();
+    expect(screen.getByText(profile)).toBeVisible();
+  });
+
+  it.each([0.8, null])(
+    "retains an interval-only level %s alongside causal limits in reading and print",
+    (level) => {
+      const limitation = "Parallel trends do not establish identification.";
+      const document = buildDecisionPacketDocument({
+        governance: { verdict: "review" },
+        simulation_results: null,
+        uncertainty_bounds: { causal_effect_ci_level: 0.95 },
+        uncertainty: {
+          intervals_by_metric: {
+            causal_effect: {
+              confidence_level: level,
+              inference_method: "bootstrap",
+              interval_semantics: "confidence_interval",
+              lower: 1,
+              point: 2.5,
+              source: "causal",
+              upper: 4,
+            },
+          },
+        },
+        causal: {
+          diagnostics: [{ details: { limitation }, test_name: "pre_trend" }],
+          point_estimate: 2.5,
+          status: "success",
+        },
+      });
+      const evidence = document?.sections.find(
+        (section) => section.id === "evidence",
+      );
+      expect(evidence?.highlightsTitle).toBe(
+        "Causal report and reported intervals",
+      );
+      expect(evidence?.highlights).toContain(limitation);
+      const intervalCopy = evidence?.highlights?.find((line) =>
+        line.startsWith("Causal Effect · Confidence interval"),
+      );
+      expect(intervalCopy).toContain(level === null ? "level unknown" : "80%");
+      expect(intervalCopy).not.toContain("95%");
+      expect(evidence?.lede).toBeUndefined();
+
+      render(<MonographLayout document={document!} />);
+      expect(screen.getByText(intervalCopy!)).toBeVisible();
+      expect(screen.getAllByText(limitation)).toHaveLength(2);
+    },
+  );
+
+  it.each([0.8, null])(
+    "uses only the reported level %s in reading and print copy",
+    (level) => {
+      const document = buildDecisionPacketDocument({
+        ...packetPreview,
+        uncertainty_bounds: {
+          gdp_change_ci_level: level,
+          gdp_change_lower: 0.1,
+          gdp_change_upper: 0.14,
+        },
+      });
+      const evidence = document?.sections.find(
+        (section) => section.id === "evidence",
+      );
+      const scopedCopy = [
+        evidence?.lede,
+        evidence?.marginNotes?.[0]?.body,
+      ].join(" ");
+      expect(scopedCopy).toContain(level === null ? "level unknown" : "80%");
+      expect(scopedCopy).not.toContain("95%");
+    },
+  );
+
+  it("reports modeled shares separately when a comparison is incomplete", () => {
+    const document = buildDecisionPacketDocument({
+      ...packetPreview,
+      distributional: {
+        ...packetPreview.distributional,
+        winners_count: 6,
+        winners_share: 0.12,
+        losers_count: null,
+        losers_share: null,
+      },
+    });
+    const distributional = document?.sections.find(
+      (section) => section.id === "distributional",
+    );
+    expect(distributional?.lede).toContain("Winner share 12%");
+    expect(distributional?.lede).toContain("Loser share unavailable");
+    expect(distributional?.lede).not.toContain("worsen");
+    expect(
+      distributional?.paragraphs
+        .map((paragraph) => paragraph.content)
+        .join(" "),
+    ).toContain("Loser count unavailable");
+  });
+
+  it.each([false, true])(
+    "keeps the diagnostic caveat in evidence and recommendation with authored copy %s",
+    (authored) => {
+      const limitation =
+        "Non-rejection cannot establish untreated potential-outcome parallel trends.";
+      const copy = [{ author: "human", content: "Review the estimate." }];
+      const document = buildDecisionPacketDocument({
+        ...packetPreview,
+        causal: {
+          status: "success",
+          point_estimate: 0,
+          diagnostics: [
+            {
+              test_name: "pre_trend_parallelism",
+              passed: true,
+              details: { identification_authority: false, limitation },
+            },
+          ],
+        },
+        ...(authored
+          ? { evidence_summary_blocks: copy, narrative_blocks: copy }
+          : {}),
+      });
+
+      const evidence = document?.sections.find(
+        (section) => section.id === "evidence",
+      );
+      const recommendation = document?.sections.find(
+        (section) => section.id === "policy_answer",
+      );
+      expect(evidence?.highlights).toContain("Reported point estimate 0.");
+      expect(evidence?.highlights).toContain(limitation);
+      expect(recommendation?.highlights).toContain(limitation);
+      expect(evidence?.highlights).toContain(
+        "Causal identification remains unestablished in this summary.",
+      );
+
+      render(<MonographLayout document={document!} />);
+      expect(screen.getAllByText(limitation)).toHaveLength(2);
+      expect(screen.getByText("Reported point estimate 0.")).toBeVisible();
+    },
+  );
+
   it("builds and renders a glyphed reading document from a decision packet", () => {
     const document = buildDecisionPacketDocument(packetPreview);
     expect(document).not.toBeNull();
@@ -237,5 +421,207 @@ describe("MonographLayout", () => {
       "meaning and coverage are not established",
     );
     expect(within(outcome).queryByRole("link")).not.toBeInTheDocument();
+  });
+});
+
+describe("Decision packet coverage and replay", () => {
+  function renderPacket(fields: Record<string, unknown>) {
+    const document = buildDecisionPacketDocument({
+      ...packetPreview,
+      degraded_paths: [],
+      ...fields,
+    });
+    expect(document).not.toBeNull();
+    render(<MonographLayout document={document!} />);
+    return document;
+  }
+
+  it("shows the coverage limitation on a packet without governance or source assessment", () => {
+    const document = buildDecisionPacketDocument({
+      governance: null,
+      legal_verification: null,
+      policy_summary: "A candidate for consideration.",
+      run_id: "run-coverage-unassessed",
+      schema_version: "3.4",
+      source_coverage: null,
+      verified_findings: [],
+    });
+    expect(document).not.toBeNull();
+    render(<MonographLayout document={document!} />);
+
+    expect(
+      screen.getByRole("heading", { name: "Source coverage" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Source coverage is not established."),
+    ).toBeVisible();
+  });
+
+  it.each([
+    { name: "omitted coverage", coverage: undefined },
+    { name: "empty coverage object", coverage: {} },
+    {
+      name: "malformed gap list",
+      coverage: { unresolved_critical_gaps: "bad-shape" },
+    },
+    {
+      name: "malformed gap entry",
+      coverage: { unresolved_critical_gaps: [{ description: 1 }] },
+    },
+  ])("keeps $name unestablished", ({ coverage }) => {
+    renderPacket({ source_coverage: coverage });
+
+    expect(
+      screen.getByText("Source coverage is not established."),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/lists no unresolved critical gaps/i),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/i)).not.toBeInTheDocument();
+  });
+
+  it("reports zero only for an explicit assessed empty list", () => {
+    renderPacket({
+      source_coverage: { unresolved_critical_gaps: [] },
+      degraded_paths: [
+        {
+          component: "scientist.build_decision_packet",
+          degraded: true,
+          operation: "load_verified_policy_report",
+          reason: "verified_policy_report_load_failed",
+        },
+      ],
+    });
+
+    expect(
+      screen.getByText(
+        "The source verification report lists no unresolved critical gaps.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/source verification report could not be loaded/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each([null, { unresolved_critical_gaps: [] }])(
+    "preserves a source-report load failure even when the packet carries %j",
+    (coverage) => {
+      renderPacket({
+        source_coverage: coverage,
+        degraded_paths: [
+          {
+            component: "scientist.build_decision_packet",
+            degraded: true,
+            details: { artifact_key: "source_verification_report_ref" },
+            operation: "load_source_verification_report",
+            reason: "source_verification_report_load_failed",
+          },
+        ],
+      });
+
+      expect(
+        screen.getByText(
+          "The source verification report could not be loaded. Source coverage is not established.",
+        ),
+      ).toBeVisible();
+      expect(
+        screen.queryByText(/lists no unresolved critical gaps/i),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("renders every assessed gap as an individual note", () => {
+    const gaps = Array.from({ length: 8 }, (_, index) => ({
+      category: "missing_source",
+      description: `The archive is missing appendix ${index + 1}.`,
+      gap_id: `gap-${index + 1}`,
+      severity: "critical",
+    }));
+    const document = renderPacket({
+      source_coverage: { unresolved_critical_gaps: gaps },
+    });
+
+    expect(
+      screen.getByText(
+        "The source verification report lists 8 unresolved critical gaps.",
+      ),
+    ).toBeVisible();
+    expect(
+      document?.sections.find((item) => item.id === "governance")?.footnotes,
+    ).toHaveLength(8);
+    for (const { description } of gaps) {
+      expect(screen.getByText(description)).toBeVisible();
+    }
+  });
+
+  it.each([undefined, {}, { readiness: "ready" }, { readiness: 1 }])(
+    "does not derive replay readiness from malformed or omitted declaration %j",
+    (replay) => {
+      renderPacket({ replay });
+
+      expect(
+        screen.getByText("Replay readiness is not established."),
+      ).toBeVisible();
+      expect(
+        screen.getByText("Missing replay reference fields are unestablished."),
+      ).toBeVisible();
+      expect(screen.getByText("Availability unestablished")).toBeVisible();
+      expect(screen.getByText("Execution unestablished")).toBeVisible();
+    },
+  );
+
+  it.each(["partial", "incomplete"])(
+    "keeps %s readiness and fallback visible in the summary",
+    (readiness) => {
+      const missingRefs = Array.from(
+        { length: 8 },
+        (_, index) => `ref_${index + 1}`,
+      );
+      renderPacket({
+        replay: {
+          fallback_from_decision_packet: true,
+          missing_refs: missingRefs,
+          readiness,
+        },
+      });
+
+      expect(
+        screen.getByText(
+          `The packet declares ${readiness} replay readiness. The packet declares a decision-packet fallback.`,
+        ),
+      ).toBeVisible();
+      expect(
+        screen.getByText("The packet lists 8 missing replay reference fields."),
+      ).toBeVisible();
+      for (const reference of missingRefs) {
+        expect(screen.getByText(reference)).toBeVisible();
+      }
+    },
+  );
+
+  it("shows exact declared references and leaves availability and execution unestablished", () => {
+    const registryRef = `sha256:${"a".repeat(64)}`;
+    const planRef = `sha256:${"b".repeat(64)}`;
+    renderPacket({
+      artifacts: { exec_plan_ref: planRef },
+      inputs: { registry_bundle_ref: registryRef },
+      replay: {
+        missing_refs: [],
+        readiness: "complete",
+        strategy_hint: "foundry",
+      },
+    });
+
+    expect(
+      screen.getByText("The packet declares complete replay readiness."),
+    ).toBeVisible();
+    expect(screen.getByText(registryRef)).toBeVisible();
+    expect(screen.getByText(planRef)).toBeVisible();
+    expect(
+      screen.getByText("The packet lists no missing replay reference fields."),
+    ).toBeVisible();
+    expect(screen.getByText("Availability unestablished")).toBeVisible();
+    expect(screen.getByText("Execution unestablished")).toBeVisible();
+    expect(screen.queryByText(/can be rerun/i)).not.toBeInTheDocument();
   });
 });

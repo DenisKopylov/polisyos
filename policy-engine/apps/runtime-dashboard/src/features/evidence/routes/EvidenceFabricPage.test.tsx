@@ -3,11 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { useLocation } from "react-router-dom";
 
 import { evidenceArtifactRefKey } from "@/features/evidence/domain/context";
+import { LOCALE_STORAGE_KEY, type ProductLocale } from "@/shared/i18n/locale";
 import { renderRouteWithProviders } from "@/test/routes";
 
 const {
   markUiMilestoneMock,
   measureUiLatencyMock,
+  localeMode,
   useConnectorsMock,
   useDataIndexStatsMock,
   useDataPromotionCandidatesMock,
@@ -16,6 +18,7 @@ const {
 } = vi.hoisted(() => ({
   markUiMilestoneMock: vi.fn(),
   measureUiLatencyMock: vi.fn(),
+  localeMode: { actual: false },
   useConnectorsMock: vi.fn(),
   useDataIndexStatsMock: vi.fn(),
   useDataPromotionCandidatesMock: vi.fn(),
@@ -128,15 +131,21 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
   >("@/shared/i18n/LocaleProvider");
   return {
     ...actual,
-    useI18n: () => ({
-      label: (
-        _namespace: string,
-        value: string | null | undefined,
-        fallback: string,
-      ) => fallback ?? value ?? "",
-      t: (key: string, payload?: Record<string, unknown>) =>
-        payload ? `${key}:${JSON.stringify(payload)}` : key,
-    }),
+    useI18n: () => {
+      const current = actual.useI18n();
+      return localeMode.actual
+        ? current
+        : {
+            ...current,
+            label: (
+              _namespace: string,
+              value: string | null | undefined,
+              fallback: string,
+            ) => fallback ?? value ?? "",
+            t: (key: string, payload?: Record<string, unknown>) =>
+              payload ? `${key}:${JSON.stringify(payload)}` : key,
+          };
+    },
   };
 });
 
@@ -153,7 +162,15 @@ function LocationProbe() {
   );
 }
 
-function renderEvidencePage(initialEntry = "/evidence") {
+function renderEvidencePage(
+  initialEntry = "/evidence",
+  locale?: ProductLocale,
+) {
+  if (locale) {
+    localeMode.actual = true;
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  }
+
   return renderRouteWithProviders({
     element: (
       <>
@@ -168,6 +185,7 @@ function renderEvidencePage(initialEntry = "/evidence") {
 
 describe("EvidenceFabricPage", () => {
   beforeEach(() => {
+    localeMode.actual = false;
     markUiMilestoneMock.mockReset();
     measureUiLatencyMock.mockReset();
     useConnectorsMock.mockReset();
@@ -245,6 +263,202 @@ describe("EvidenceFabricPage", () => {
     });
   });
 
+  afterEach(() => {
+    window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+  });
+
+  it("keeps seven registered connectors, four loaded and separately known and estimated datasets", () => {
+    useConnectorsMock.mockReturnValue({
+      data: {
+        connectors: Array.from({ length: 7 }, (_, index) => ({
+          connector_id: `registry-${index}`,
+          namespace: `source-${index}`,
+          version: "1.0",
+          loaded: index < 4,
+          known_datasets: [[], undefined, "bogus"][index],
+        })),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    useDataIndexStatsMock.mockReturnValue({
+      data: { stats: { index_docs_total: 5_000, docs_added_last_run: 1_234 } },
+    });
+
+    renderEvidencePage("/evidence", "en");
+
+    const metrics = within(screen.getByTestId("evidence-metric-strip"));
+    const loaded = within(
+      metrics.getByRole("group", { name: "Loaded connectors" }),
+    );
+    expect(loaded.getByText("4")).toBeInTheDocument();
+    expect(screen.getByText("7 registered connectors")).toBeInTheDocument();
+    expect(
+      screen.queryByText("4 registered connectors"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "registry-0" })).toHaveTextContent(
+      "Known datasets: 0",
+    );
+    expect(screen.getByRole("group", { name: "registry-1" })).toHaveTextContent(
+      "Known datasets: Unknown",
+    );
+    expect(screen.getByRole("group", { name: "registry-2" })).toHaveTextContent(
+      "Known datasets: Unknown",
+    );
+    expect(screen.getAllByText(/Estimated datasets: 4/)).not.toHaveLength(0);
+    expect(screen.getAllByText("1,234 docs added last run")).not.toHaveLength(
+      0,
+    );
+  });
+
+  it.each([
+    {
+      name: "missing response",
+      data: undefined,
+      isError: false,
+      isLoading: false,
+    },
+    { name: "missing list", data: {}, isError: false, isLoading: false },
+    {
+      name: "malformed list",
+      data: { connectors: "bogus" },
+      isError: false,
+      isLoading: false,
+    },
+    {
+      name: "malformed registry row",
+      data: { connectors: [null] },
+      isError: false,
+      isLoading: false,
+    },
+    { name: "loading", data: undefined, isError: false, isLoading: true },
+    {
+      name: "request error with cached empty inventory",
+      data: { connectors: [] },
+      error: new Error("registry load fixture failed"),
+      isError: true,
+      isLoading: false,
+    },
+  ])("does not report a measured zero for $name", (response) => {
+    useConnectorsMock.mockReturnValue(response);
+    useDataIndexStatsMock.mockReturnValue({
+      data: { stats: {} },
+      error: new Error("index load fixture failed"),
+      isError: true,
+    });
+
+    renderEvidencePage("/evidence", "en");
+
+    const metrics = within(screen.getByTestId("evidence-metric-strip"));
+    expect(
+      metrics.getByRole("group", { name: "Loaded connectors" }),
+    ).toHaveTextContent("Unknown");
+    expect(
+      screen.queryByText("0 registered connectors"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "No registered connectors were returned by the runtime.",
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("0 docs added last run")).not.toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Index docs" })).toHaveTextContent(
+      "Unknown",
+    );
+    expect(screen.getByText(/index load fixture failed/)).toBeInTheDocument();
+    expect(screen.queryByText("Unable to load connectors") !== null).toBe(
+      response.isError,
+    );
+    expect(screen.queryByText("Loading connectors...") !== null).toBe(
+      response.isLoading,
+    );
+  });
+
+  it("reports zero only from a returned empty list or a reported zero and uses the selected Ukrainian plural", () => {
+    useConnectorsMock.mockReturnValue({
+      data: { connectors: [] },
+      isError: false,
+      isLoading: false,
+    });
+    useDataIndexStatsMock.mockReturnValue({
+      data: { stats: { index_docs_total: 0, docs_added_last_run: 0 } },
+    });
+
+    renderEvidencePage("/evidence", "uk");
+
+    const metrics = within(screen.getByTestId("evidence-metric-strip"));
+    const loaded = within(
+      metrics.getByRole("group", { name: "Завантажені конектори" }),
+    );
+    expect(loaded.getByText("0")).toBeInTheDocument();
+    expect(screen.getByText("0 зареєстрованих конекторів")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("0 документів додано за останній run"),
+    ).not.toHaveLength(0);
+  });
+
+  it.each([
+    { name: "missing index stats", data: undefined, expected: "Unknown" },
+    { name: "empty index stats", data: { stats: {} }, expected: "Unknown" },
+    {
+      name: "malformed index stats",
+      data: { stats: { index_docs_total: "0", docs_added_last_run: -1 } },
+      expected: "Unknown",
+    },
+    {
+      name: "a valid zero with a malformed recent count",
+      data: { stats: { index_docs_total: 0, docs_added_last_run: -1 } },
+      expected: "0",
+    },
+  ])(
+    "renders only observed counts for $name and no profile list",
+    ({ data, expected }) => {
+      useSourceProfilesMock.mockReturnValue({ data: {} });
+      useDataIndexStatsMock.mockReturnValue({ data });
+
+      renderEvidencePage("/evidence", "en");
+
+      const metrics = within(screen.getByTestId("evidence-metric-strip"));
+      expect(
+        metrics.getByRole("group", { name: "Source profiles" }),
+      ).toHaveTextContent("Unknown");
+      expect(metrics.getByRole("group", { name: "Gaps" })).toHaveTextContent(
+        "Unknown",
+      );
+      const index = within(screen.getByRole("group", { name: "Index docs" }));
+      expect(index.getByText(expected)).toBeInTheDocument();
+      expect(screen.queryByText(/docs added last run/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("preserves registered and loaded counts in the mobile overview", () => {
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { value: 375 });
+    useConnectorsMock.mockReturnValue({
+      data: {
+        connectors: [
+          { connector_id: "mobile-loaded", loaded: true },
+          { connector_id: "mobile-unloaded", loaded: false },
+        ],
+      },
+      isError: false,
+      isLoading: false,
+    });
+
+    try {
+      renderEvidencePage("/evidence", "en");
+
+      const overview = within(screen.getByTestId("evidence-mobile-overview"));
+      const loaded = within(
+        overview.getByRole("group", { name: "Loaded connectors" }),
+      );
+      expect(loaded.getByText("1")).toBeInTheDocument();
+      expect(loaded.getByText("2 registered connectors")).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: previousWidth });
+    }
+  });
+
   it("renders the server-derived data-view profile-selection status", () => {
     useRunEvidenceContextMock.mockReturnValueOnce({
       data: {
@@ -313,7 +527,7 @@ describe("EvidenceFabricPage", () => {
     expect(metricStrip).toBeInTheDocument();
     expect(screen.getByText("pages.evidence.heroTitle")).toBeInTheDocument();
     expect(
-      within(metricStrip).getByText("pages.evidence.connectors"),
+      within(metricStrip).getByText("pages.evidence.loadedConnectors"),
     ).toBeInTheDocument();
     expect(
       within(metricStrip).getByText("common.confidence"),

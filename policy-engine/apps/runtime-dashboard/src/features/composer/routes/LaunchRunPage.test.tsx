@@ -2,7 +2,10 @@ import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactElement } from "react";
 
+import { runtimeApiClient } from "@/api/client";
+import type { ComposerDraftRecord } from "@/features/composer/state/composerDraftRepository";
 import { useComposerDraftStore } from "@/features/composer/state/useComposerDraftStore";
+import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
 import { renderRouteWithProviders } from "@/test/routes";
 
 const {
@@ -12,6 +15,7 @@ const {
   loadComposerDraftMock,
   saveComposerDraftMock,
   useAuthzMock,
+  useMaybeAuthzMock,
   useCapabilitiesMock,
   useLaunchNlRunMock,
   useLaunchRunMock,
@@ -28,6 +32,7 @@ const {
   loadComposerDraftMock: vi.fn(),
   saveComposerDraftMock: vi.fn(),
   useAuthzMock: vi.fn(),
+  useMaybeAuthzMock: vi.fn(),
   useCapabilitiesMock: vi.fn(),
   useLaunchNlRunMock: vi.fn(),
   useLaunchRunMock: vi.fn(),
@@ -54,7 +59,11 @@ vi.mock("@/app/authz/AuthzProvider", async () => {
   const actual = await vi.importActual<
     typeof import("@/app/authz/AuthzProvider")
   >("@/app/authz/AuthzProvider");
-  return { ...actual, useAuthz: () => useAuthzMock() };
+  return {
+    ...actual,
+    useAuthz: () => useAuthzMock(),
+    useMaybeAuthz: () => useMaybeAuthzMock(),
+  };
 });
 
 vi.mock("@/features/composer/state/composerDraftRepository", () => ({
@@ -137,6 +146,8 @@ describe("LaunchRunPage", () => {
         user_id: "reviewer-a",
       },
     });
+    useMaybeAuthzMock.mockReset();
+    useMaybeAuthzMock.mockReturnValue(null);
     useCapabilitiesMock.mockReset();
     useCapabilitiesMock.mockReturnValue({
       data: {
@@ -699,6 +710,88 @@ describe("LaunchRunPage", () => {
       { tenantId: "tenant-a", userId: "reviewer-a" },
       "nl:new",
     );
+  }, 15_000);
+
+  it("opens recovered A only on click and keeps the newer working draft B", async () => {
+    const savedDraft = { current: null as ComposerDraftRecord | null };
+    saveComposerDraftMock.mockImplementation(
+      async (_scope: unknown, draft: ComposerDraftRecord) => {
+        savedDraft.current = draft;
+        return true;
+      },
+    );
+    useMaybeAuthzMock.mockReturnValue({
+      status: "ready",
+      can: (permission: string) => permission === "runs.view",
+      user: { tenant_id: "tenant-a", cell_id: "cell-a", user_id: "reviewer-a" },
+    });
+    const mutate = vi.fn();
+    useLaunchNlRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate,
+      recovery: {
+        error: null,
+        data: {
+          record: {
+            runId: "run-A",
+            status: "admitted",
+            producerEventIds: [],
+          },
+          attempt: {
+            attempt_id: "a".repeat(32),
+            status: "admitted",
+            run_id: "run-A",
+            job_id: "job-A",
+            producer_event_ids: [],
+          },
+        },
+      },
+    });
+    const get = mockRuntimeGetSuccess({
+      meta: {
+        generated_at: "2026-11-29T10:00:00Z",
+        request_id: "request-run-A",
+        source_kinds: ["core_run"],
+      },
+      run: {
+        run_id: "core-A",
+        source_kind: "core_run",
+        status: "running",
+        tenant_id: "tenant-a",
+        cell_id: "cell-a",
+        control_job_id: "job-A",
+      },
+    });
+    const post = vi.spyOn(runtimeApiClient, "POST");
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+
+    await user.type(screen.getByTestId("composer-nl-brief"), "Working draft B");
+    await waitFor(() =>
+      expect(savedDraft.current?.values).toMatchObject({
+        nlRequest: "Working draft B",
+      }),
+    );
+    expect(screen.queryByText("Run detail page")).not.toBeInTheDocument();
+    const link = await screen.findByRole("link", {
+      name: "common.admissionRecovery.openRun",
+    });
+    expect(link).toHaveAttribute("href", "/runs/core-A/overview");
+    await user.click(link);
+
+    expect(screen.getByText("Run detail page")).toBeInTheDocument();
+    expect(savedDraft.current?.values).toMatchObject({
+      nlRequest: "Working draft B",
+    });
+    expect(deleteComposerDraftMock).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    expect(get).toHaveBeenCalledWith("/api/v1/runs/{run_id}", {
+      params: { path: { run_id: "run-A" }, query: {} },
+    });
+    post.mockRestore();
+    get.mockRestore();
   }, 15_000);
 
   it("submits a restored legacy NL draft without adding a budget scope", async () => {

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { jsonValueEquals } from "@/shared/lib/domain/jsonValueEquals";
 import { cn } from "@/shared/lib/utils";
 
 import type { CausalNodeData, CausalEdgeData, LayoutAlgorithm } from "../types";
@@ -35,6 +36,12 @@ type DiffResult = {
   removedNodes: string[];
   addedEdges: string[];
   removedEdges: string[];
+  changedNodes: Array<{
+    id: string;
+    field: string;
+    from: string;
+    to: string;
+  }>;
   changedEdges: Array<{
     id: string;
     field: string;
@@ -42,6 +49,79 @@ type DiffResult = {
     to: string;
   }>;
 };
+
+type ChangedField = {
+  id: string;
+  field: string;
+  from: string;
+  to: string;
+};
+
+const NODE_DIFF_FIELDS = [
+  "label",
+  "kind",
+  "description",
+  "estimate",
+  "ci",
+  "dataAvailable",
+  "evidenceCount",
+  "inAdjustmentSet",
+  "meta",
+] as const satisfies readonly (keyof CausalNodeData)[];
+
+const EDGE_DIFF_FIELDS = [
+  "source",
+  "target",
+  "status",
+  "estimate",
+  "ci",
+  "methodology",
+  "transportable",
+  "literatureCount",
+  "meta",
+] as const satisfies readonly (keyof CausalEdgeData)[];
+
+function formatFieldValue(value: unknown): string {
+  if (value === undefined) {
+    return "—";
+  }
+  if (value === null) {
+    return "null";
+  }
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value !== "object") {
+    return String(value);
+  }
+  try {
+    return JSON.stringify(value) ?? "—";
+  } catch {
+    return "[unavailable]";
+  }
+}
+
+function changedFields<T extends { id: string }>(
+  before: T,
+  after: T,
+  fields: readonly (keyof T)[],
+): ChangedField[] {
+  return fields.flatMap((field) => {
+    const beforeValue = before[field];
+    const afterValue = after[field];
+    if (jsonValueEquals(beforeValue, afterValue)) {
+      return [];
+    }
+    return [
+      {
+        id: before.id,
+        field: String(field),
+        from: formatFieldValue(beforeValue),
+        to: formatFieldValue(afterValue),
+      },
+    ];
+  });
+}
 
 function computeGraphDiff(a: GraphSnapshot, b: GraphSnapshot): DiffResult {
   const aNodeIds = new Set(a.nodes.map((n) => n.id));
@@ -51,28 +131,24 @@ function computeGraphDiff(a: GraphSnapshot, b: GraphSnapshot): DiffResult {
 
   const aEdgeMap = new Map(a.edges.map((e) => [e.id, e]));
   const bEdgeMap = new Map(b.edges.map((e) => [e.id, e]));
+  const aNodeMap = new Map(a.nodes.map((n) => [n.id, n]));
+  const bNodeMap = new Map(b.nodes.map((n) => [n.id, n]));
 
   const changedEdges: DiffResult["changedEdges"] = [];
   for (const id of aEdgeIds) {
     if (bEdgeIds.has(id)) {
       const ea = aEdgeMap.get(id)!;
       const eb = bEdgeMap.get(id)!;
-      if (ea.status.label !== eb.status.label) {
-        changedEdges.push({
-          id,
-          field: "status",
-          from: ea.status.label,
-          to: eb.status.label,
-        });
-      }
-      if (ea.estimate !== eb.estimate) {
-        changedEdges.push({
-          id,
-          field: "estimate",
-          from: String(ea.estimate ?? "—"),
-          to: String(eb.estimate ?? "—"),
-        });
-      }
+      changedEdges.push(...changedFields(ea, eb, EDGE_DIFF_FIELDS));
+    }
+  }
+
+  const changedNodes: DiffResult["changedNodes"] = [];
+  for (const id of aNodeIds) {
+    if (bNodeIds.has(id)) {
+      const before = aNodeMap.get(id)!;
+      const after = bNodeMap.get(id)!;
+      changedNodes.push(...changedFields(before, after, NODE_DIFF_FIELDS));
     }
   }
 
@@ -81,6 +157,7 @@ function computeGraphDiff(a: GraphSnapshot, b: GraphSnapshot): DiffResult {
     removedNodes: [...aNodeIds].filter((id) => !bNodeIds.has(id)),
     addedEdges: [...bEdgeIds].filter((id) => !aEdgeIds.has(id)),
     removedEdges: [...aEdgeIds].filter((id) => !bEdgeIds.has(id)),
+    changedNodes,
     changedEdges,
   };
 }
@@ -109,6 +186,7 @@ export function CompareGraphsPanel({
     diff.removedNodes.length +
     diff.addedEdges.length +
     diff.removedEdges.length +
+    diff.changedNodes.length +
     diff.changedEdges.length;
 
   return (
@@ -165,11 +243,11 @@ export function CompareGraphsPanel({
               -{t("causal.compare.edges", { count: diff.removedEdges.length })}
             </span>
           )}
-          {diff.changedEdges.length > 0 && (
+          {diff.changedNodes.length + diff.changedEdges.length > 0 && (
             <span className="text-[var(--chart-warning)]">
               ~
               {t("causal.compare.modified", {
-                count: diff.changedEdges.length,
+                count: diff.changedNodes.length + diff.changedEdges.length,
               })}
             </span>
           )}
@@ -246,10 +324,35 @@ export function CompareGraphsPanel({
         <div className="space-y-3">
           {totalChanges === 0 ? (
             <p className="text-muted p-4 text-center text-sm">
-              {t("causal.compare.identical")}
+              {graphA.nodes.length === 0 &&
+              graphA.edges.length === 0 &&
+              graphB.nodes.length === 0 &&
+              graphB.edges.length === 0
+                ? `${t("causal.compare.nodes", { count: 0 })}, ${t("causal.compare.edges", { count: 0 })}`
+                : t("causal.compare.identical")}
             </p>
           ) : (
             <div className="space-y-2">
+              {diff.changedNodes.map((c) => (
+                <div
+                  key={`${c.id}-${c.field}`}
+                  className="border-line rounded-lg border p-2 text-xs"
+                  style={{
+                    borderLeftWidth: 3,
+                    borderLeftColor: "var(--chart-warning)",
+                  }}
+                >
+                  <span className="font-semibold">
+                    {t("causal.compare.node")} {c.id}
+                  </span>
+                  <span className="text-muted"> · {c.field}: </span>
+                  <span className="text-[var(--chart-alert)] line-through">
+                    {c.from}
+                  </span>
+                  {" → "}
+                  <span className="text-[var(--chart-success)]">{c.to}</span>
+                </div>
+              ))}
               {diff.changedEdges.map((c) => (
                 <div
                   key={`${c.id}-${c.field}`}
@@ -268,6 +371,34 @@ export function CompareGraphsPanel({
                   </span>
                   {" → "}
                   <span className="text-[var(--chart-success)]">{c.to}</span>
+                </div>
+              ))}
+              {diff.addedEdges.map((id) => (
+                <div
+                  key={id}
+                  className="border-line rounded-lg border p-2 text-xs"
+                  style={{
+                    borderLeftWidth: 3,
+                    borderLeftColor: "var(--chart-success)",
+                  }}
+                >
+                  <span className="text-[var(--chart-success)]">+</span>{" "}
+                  {t("causal.compare.edge")}{" "}
+                  <span className="font-semibold">{id}</span>
+                </div>
+              ))}
+              {diff.removedEdges.map((id) => (
+                <div
+                  key={id}
+                  className="border-line rounded-lg border p-2 text-xs"
+                  style={{
+                    borderLeftWidth: 3,
+                    borderLeftColor: "var(--chart-alert)",
+                  }}
+                >
+                  <span className="text-[var(--chart-alert)]">-</span>{" "}
+                  {t("causal.compare.edge")}{" "}
+                  <span className="font-semibold">{id}</span>
                 </div>
               ))}
               {diff.addedNodes.map((id) => (

@@ -8,6 +8,31 @@ import {
   waitForDashboardSurface,
 } from "../helpers/runtime-dashboard";
 
+async function readOfflineRows(
+  page: Page,
+  storeName: string,
+): Promise<unknown[]> {
+  return page.evaluate(async (name) => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("runtime-dashboard-offline");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<unknown[]>((resolve, reject) => {
+        const request = database
+          .transaction(name, "readonly")
+          .objectStore(name)
+          .getAll();
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      database.close();
+    }
+  }, storeName);
+}
+
 async function prepareNlLaunch(page: Page) {
   const metadata = readFixtureMetadata();
 
@@ -44,7 +69,7 @@ test.describe("runtime-dashboard error recovery", () => {
     await expect(page).toHaveURL(/\/login\?next=%2Fcompose/);
   });
 
-  test("surfaces API outages with a runtime incident banner and recovers after reload", async ({
+  test("surfaces API outages with a runtime incident banner and accepts an explicit retry", async ({
     page,
   }) => {
     const metadata = await prepareNlLaunch(page);
@@ -77,6 +102,161 @@ test.describe("runtime-dashboard error recovery", () => {
       new RegExp(`/runs/${metadata.core_run_id}/overview`),
     );
     await waitForDashboardSurface(page, "run-overview");
+  });
+
+  test("withholds an unresolved accepted run after reload while retaining draft B", async ({
+    page,
+  }) => {
+    await prepareNlLaunch(page);
+    let postCount = 0;
+    type AcceptedLaunch = {
+      attemptId: string | null;
+      jobId: string | null;
+      key: string | null;
+      runId: string | null;
+      status: number;
+      launchStatus: unknown;
+    };
+    let accepted: AcceptedLaunch | null = null;
+    const requireAccepted = (): AcceptedLaunch => {
+      if (accepted === null)
+        throw new Error("Initial launch response not captured");
+      return accepted;
+    };
+    let afterReload = false;
+    let postReloadLookups = 0;
+    let serverAttempt: Record<string, unknown> | null = null;
+    let runReadRefusal: { status: number; code: string } | null = null;
+
+    await page.route(
+      "**/api/v1/control/admission-attempts/by-idempotency-key",
+      async (route) => {
+        // Keep the accepted A undiscovered before reload. The first subsequent
+        // lookup is also absent; the browser must retain the key and poll.
+        if (!afterReload || postReloadLookups++ === 0) {
+          await route.fulfill({
+            status: 404,
+            contentType: "application/json",
+            body: JSON.stringify({
+              code: "control_pre_admission_attempt_not_found",
+              detail: "Attempt readback has not appeared yet",
+              status: 404,
+            }),
+          });
+          return;
+        }
+        const response = await route.fetch();
+        if (response.status() === 200) {
+          serverAttempt = (await response.json()) as Record<string, unknown>;
+        }
+        await route.fulfill({ response });
+      },
+    );
+    await page.route("**/api/v1/control/runs/nl", async (route) => {
+      if (route.request().method() !== "POST") {
+        await route.continue();
+        return;
+      }
+      postCount += 1;
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      accepted = {
+        attemptId: response.headers()["x-control-admission-attempt-id"] ?? null,
+        jobId: typeof body.job_id === "string" ? body.job_id : null,
+        key: route.request().headers()["idempotency-key"] ?? null,
+        runId: typeof body.run_id === "string" ? body.run_id : null,
+        status: response.status(),
+        launchStatus: body.status,
+      };
+      // The server has accepted A; only its response to this tab is lost.
+      await route.abort("failed");
+    });
+    await page.route("**/api/v1/runs/*", async (route) => {
+      const launch = accepted;
+      const url = new URL(route.request().url());
+      if (
+        route.request().method() !== "GET" ||
+        !launch?.runId ||
+        url.pathname !== `/api/v1/runs/${encodeURIComponent(launch.runId)}`
+      ) {
+        await route.continue();
+        return;
+      }
+      const live = await route.fetch();
+      const refusal = (await live.json()) as { code?: unknown };
+      runReadRefusal = {
+        status: live.status(),
+        code: typeof refusal.code === "string" ? refusal.code : "",
+      };
+      await route.fulfill({ response: live });
+    });
+
+    await page.getByTestId("composer-launch-nl").click();
+    await expect(
+      page.getByTestId("control-pre-admission-recovery"),
+    ).toBeVisible();
+    const launch = requireAccepted();
+    expect(launch).toMatchObject({ status: 200, launchStatus: "accepted" });
+    expect(launch.attemptId).toMatch(/^[a-f0-9]{32}$/u);
+    expect(launch.key).toBeTruthy();
+    expect(launch.runId).toBeTruthy();
+    expect(launch.jobId).toBeTruthy();
+    expect(postCount).toBe(1);
+    await expect
+      .poll(async () =>
+        (await readOfflineRows(page, "control-pre-admission-recovery")).some(
+          (row) =>
+            typeof row === "object" &&
+            row !== null &&
+            "idempotencyKey" in row &&
+            row.idempotencyKey === launch.key,
+        ),
+      )
+      .toBe(true);
+
+    await page.getByTestId("composer-nl-brief").fill("Working draft B");
+    await expect
+      .poll(async () =>
+        JSON.stringify(await readOfflineRows(page, "composer-drafts")).includes(
+          "Working draft B",
+        ),
+      )
+      .toBe(true);
+    expect(postCount).toBe(1);
+
+    await page.reload();
+    await waitForDashboardSurface(page, "composer");
+    afterReload = true;
+    await expect(page.getByTestId("composer-nl-brief")).toHaveValue(
+      "Working draft B",
+    );
+    await expect(
+      page.getByRole("link", { name: "Open recovered run" }),
+    ).toHaveCount(0);
+    await expect
+      .poll(() => serverAttempt?.status, { timeout: 15_000 })
+      .toBe("admitted");
+    expect(postReloadLookups).toBeGreaterThanOrEqual(2);
+    const observed = serverAttempt as Record<string, unknown> | null;
+    if (observed === null) throw new Error("Server attempt was not read back");
+    expect(observed.attempt_id).toBe(launch.attemptId);
+    expect(observed.run_id).toBe(launch.runId);
+    expect(observed.job_id).toBe(launch.jobId);
+    expect(observed.status).toBe("admitted");
+    await expect
+      .poll(() => runReadRefusal?.code, { timeout: 15_000 })
+      .toBe("authorization_binding_run_unresolved");
+    expect(runReadRefusal).toEqual({
+      status: 403,
+      code: "authorization_binding_run_unresolved",
+    });
+    await expect(
+      page.getByRole("link", { name: "Open recovered run" }),
+    ).toHaveCount(0);
+    expect(postCount).toBe(1);
+    expect(
+      JSON.stringify(await readOfflineRows(page, "composer-drafts")),
+    ).toContain("Working draft B");
   });
 
   test("keeps empty workspace responses stable on routes that depend on catalog data", async ({

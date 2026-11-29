@@ -1,6 +1,14 @@
 import { useMemo, useRef } from "react";
 
-import { parseDecisionCardPayload } from "@/shared/lib/domain/decision";
+import {
+  parseDecisionCardPayload,
+  type DecisionMetric,
+} from "@/shared/lib/domain/decision";
+import {
+  getReportedInterval,
+  intervalSemanticsLabels,
+  type ReportedInterval,
+} from "@/shared/lib/domain/simulation";
 import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
 import {
   asArray,
@@ -43,6 +51,7 @@ import {
   sectionGlyphForType,
   sectionLabelForType,
   type DecisionPacketSectionType,
+  type ReadingViewDefinition,
   type ReadingViewDocument,
   type ReadingViewFootnote,
   type ReadingViewParagraph,
@@ -159,23 +168,50 @@ function parseOutline(payload: Record<string, unknown>) {
   return entries;
 }
 
-function metricSentence(
-  metric: NonNullable<
-    ReturnType<typeof parseDecisionCardPayload>
-  >["keyMetrics"][number],
-) {
+function reportedIntervalSentence(
+  interval: ReportedInterval,
+  unit = "",
+): string {
+  const type = intervalSemanticsLabels[interval.semantics ?? "unknown"];
+  const unitSuffix = unit ? ` ${unit}` : "";
+  const lower =
+    formatNumber(interval.lower, { maximumFractionDigits: 3 }) + unitSuffix;
+  const upper =
+    formatNumber(interval.upper, { maximumFractionDigits: 3 }) + unitSuffix;
+  const level =
+    interval.level !== null
+      ? formatPercent(interval.level)
+      : interval.semantics === "heuristic_range" ||
+          interval.semantics === "deterministic_bounds"
+        ? null
+        : "level unknown";
+  return [
+    `${type} ${lower} to ${upper}`,
+    level,
+    interval.inferenceMethod,
+    interval.method !== "none" && interval.method !== interval.inferenceMethod
+      ? interval.method
+      : null,
+    interval.source,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function intervalSentence(metric: DecisionMetric): string | undefined {
+  const interval = getReportedInterval(metric);
+  return interval
+    ? reportedIntervalSentence(
+        interval,
+        metric.reportedInterval ? metric.unit : undefined,
+      )
+    : undefined;
+}
+
+function metricSentence(metric: DecisionMetric) {
   const unit = metric.unit ? ` ${metric.unit}` : "";
-  const interval =
-    metric.ciLower !== null && metric.ciUpper !== null
-      ? ` (${formatNumber((metric.ciLevel ?? 0.95) * 100, {
-          maximumFractionDigits: 0,
-        })}% CI ${formatNumber(metric.ciLower, {
-          maximumFractionDigits: 2,
-        })} to ${formatNumber(metric.ciUpper, {
-          maximumFractionDigits: 2,
-        })})`
-      : "";
-  return `${metric.name} is estimated at ${metric.formatted}${unit}${interval}`;
+  const interval = intervalSentence(metric);
+  return `${metric.name} is estimated at ${metric.formatted}${unit}${interval ? ` (${interval})` : ""}`;
 }
 
 function buildDocumentSection(
@@ -227,6 +263,66 @@ function normalizeDescriptions(
     })
     .filter((item): item is ReadingViewFootnote => item !== null)
     .slice(0, limit);
+}
+
+function readText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function readCoverageGaps(value: unknown): ReadingViewFootnote[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+
+  const gaps = value.map((item: unknown, index) => {
+    const record = asRecord(item);
+    const body =
+      readText(record?.description) ??
+      readText(record?.message) ??
+      readText(record?.reason) ??
+      readText(item);
+    return body ? { body, id: `source-gap-${index + 1}` } : null;
+  });
+
+  return gaps.every(isDefined) ? gaps : null;
+}
+
+const replayReferenceFields = {
+  inputs: [
+    "trinity_bundle_ref",
+    "registry_bundle_ref",
+    "data_snapshot_ref",
+    "state_snapshot_ref",
+    "input_bindings_ref",
+    "norm_pack_ref",
+    "knowledge_bundle_ref",
+    "research_intent_ref",
+    "environment_manifest_ref",
+  ],
+  artifacts: ["exec_plan_ref", "lowered_ir_ref", "state_snapshot_ref"],
+} as const;
+
+function readDeclaredReplayReferences(
+  packet: Record<string, unknown>,
+): ReadingViewDefinition[] {
+  return Object.entries(replayReferenceFields).flatMap(([section, keys]) => {
+    const refs = asRecord(packet[section]);
+    const label = section === "inputs" ? "Declared input" : "Declared artifact";
+    return keys.flatMap((key) => {
+      const ref = refs?.[key];
+      return typeof ref === "string" && /^sha256:[0-9a-f]{64}$/.test(ref)
+        ? [{ definition: ref, term: `${label} ${key}` }]
+        : [];
+    });
+  });
+}
+
+function readMissingReplayFields(value: unknown): string[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  const fields = value.map(readText);
+  return fields.every(isDefined) ? fields : null;
 }
 
 function toReadingParagraph(
@@ -293,7 +389,28 @@ export function buildDecisionPacketDocument(
   const missingEvidence = normalizeStrings(policyAnswer?.missing_evidence);
   const notes = normalizeStrings(record.notes);
   const degradedPaths = normalizeDescriptions(record.degraded_paths, 6);
+  const sourceReportLoadFailed = asArray(record.degraded_paths).some(
+    (entry) => {
+      const path = asRecord(entry);
+      return (
+        path?.component === "scientist.build_decision_packet" &&
+        path.operation === "load_source_verification_report" &&
+        path.reason === "source_verification_report_load_failed" &&
+        path.degraded === true
+      );
+    },
+  );
   const documentSections: ReadingViewSection[] = [];
+  const causalReport = packet.causalReport;
+  const causalLimits = causalReport
+    ? [
+        ...causalReport.limitations,
+        ...(causalReport.diagnosticsAvailable
+          ? []
+          : ["Report diagnostics unavailable."]),
+        "Causal identification remains unestablished in this summary.",
+      ]
+    : undefined;
 
   const executiveSummary =
     asString(policyAnswer?.executive_summary) ?? packet.policySummary;
@@ -315,6 +432,8 @@ export function buildDecisionPacketDocument(
           body,
           id: `policy-answer-missing-${index + 1}`,
         })),
+        highlights: causalLimits,
+        highlightsTitle: causalLimits ? "Causal limitations" : undefined,
         id: "policy_answer",
         lede: executiveSummary ?? undefined,
         marginNotes: [
@@ -421,8 +540,9 @@ export function buildDecisionPacketDocument(
 
   if (
     packet.keyMetrics.length > 0 ||
+    (packet.reportedIntervals?.length ?? 0) > 0 ||
     packet.metricComparisons.length > 0 ||
-    asRecord(record.causal) ||
+    causalReport ||
     asRecord(record.uncertainty)
   ) {
     const metricWarnings = packet.keyMetrics.flatMap(
@@ -434,17 +554,71 @@ export function buildDecisionPacketDocument(
     const evidenceFootnotes = joinClauses(
       [...metricWarnings, ...comparisonWarnings].slice(0, 3),
     );
-    const causal = asRecord(record.causal);
-    const causalStatus = asString(causal?.status);
-    const causalEstimate = asNumber(causal?.point_estimate);
-
+    const reportedIntervals = packet.reportedIntervals ?? [];
+    const intervalHighlights = reportedIntervals.map(
+      ({ metricId, interval }) =>
+        `${toDisplayLabel(metricId)} · ${reportedIntervalSentence(interval)}.`,
+    );
+    const intervalSourceDefinitions = reportedIntervals.flatMap(
+      ({ metricId, interval }) => {
+        const sourceRef = interval.envelopeRef;
+        if (
+          !sourceRef ||
+          !/^sha256:[0-9a-f]{64}$/u.test(sourceRef.artifactId) ||
+          !sourceRef.manifestProfileSha256 ||
+          !/^sha256:[0-9a-f]{64}$/u.test(sourceRef.manifestProfileSha256)
+        ) {
+          return [];
+        }
+        const label = toDisplayLabel(metricId);
+        return [
+          {
+            term: `${label} source artifact`,
+            definition: sourceRef.artifactId,
+          },
+          {
+            term: `${label} source manifest profile`,
+            definition: sourceRef.manifestProfileSha256,
+          },
+        ];
+      },
+    );
     documentSections.push(
       buildDocumentSection(outline, {
         fallbackTitle: "Evidence and uncertainty",
         fallbackType: "evidence",
+        definitions:
+          intervalSourceDefinitions.length > 0
+            ? intervalSourceDefinitions
+            : undefined,
         footnotes: evidenceFootnotes
           ? [{ body: evidenceFootnotes, id: "evidence-assumptions" }]
           : undefined,
+        highlights:
+          causalReport || intervalHighlights.length > 0
+            ? [
+                ...(causalReport
+                  ? [
+                      causalReport.pointEstimate === null
+                        ? "Point estimate unavailable."
+                        : `Reported point estimate ${formatNumber(causalReport.pointEstimate, { maximumSignificantDigits: 5 })}.`,
+                      causalReport.status
+                        ? `Report status ${formatEnum(causalReport.status)}.`
+                        : null,
+                      causalReport.statusReason,
+                      ...(causalLimits ?? []),
+                    ]
+                  : []),
+                ...intervalHighlights,
+              ].filter(isDefined)
+            : undefined,
+        highlightsTitle: causalReport
+          ? intervalHighlights.length > 0
+            ? "Causal report and reported intervals"
+            : "Causal report"
+          : intervalHighlights.length > 0
+            ? "Reported intervals"
+            : undefined,
         id: "evidence",
         lede: packet.keyMetrics[0]
           ? `${metricSentence(packet.keyMetrics[0])}.`
@@ -453,23 +627,7 @@ export function buildDecisionPacketDocument(
           packet.keyMetrics[0]
             ? {
                 anchorId: "evidence-lede",
-                body:
-                  packet.keyMetrics[0].ciLower !== null &&
-                  packet.keyMetrics[0].ciUpper !== null
-                    ? `${formatNumber(
-                        (packet.keyMetrics[0].ciLevel ?? 0.95) * 100,
-                        {
-                          maximumFractionDigits: 0,
-                        },
-                      )}% interval ${formatNumber(
-                        packet.keyMetrics[0].ciLower,
-                        {
-                          maximumFractionDigits: 2,
-                        },
-                      )} to ${formatNumber(packet.keyMetrics[0].ciUpper, {
-                        maximumFractionDigits: 2,
-                      })}.`
-                    : "No explicit interval is attached to the lead metric.",
+                body: `${intervalSentence(packet.keyMetrics[0]) ?? "Complete reported bounds are unavailable for the lead metric"}.`,
                 id: "evidence-interval",
                 label: "Interval",
               }
@@ -493,7 +651,9 @@ export function buildDecisionPacketDocument(
                     .slice(1, 3)
                     .map((metric) => metricSentence(metric)),
                 )}.`
-              : "Only one primary metric is currently surfaced above the fold.",
+              : packet.keyMetrics.length === 1
+                ? "Only one primary metric is currently surfaced above the fold."
+                : "No primary metric is currently surfaced above the fold.",
             packet.metricComparisons.length > 0
               ? `The packet carries ${pluralize(packet.metricComparisons.length, "metric comparison")} under ${
                   packet.metricValidationFamilyAdjustment?.method
@@ -501,20 +661,11 @@ export function buildDecisionPacketDocument(
                     : "an explicit validation family"
                 }, helping the reader separate directional movement from statistically defensible movement.`
               : "No formal metric-validation family is attached, so the evidence section remains descriptive rather than adjudicative.",
-            causalStatus || causalEstimate !== null
-              ? `Causal evidence is currently reported as ${
-                  causalStatus ? formatEnum(causalStatus) : "available"
-                }${
-                  causalEstimate !== null
-                    ? ` with a point estimate of ${formatNumber(
-                        causalEstimate,
-                        {
-                          maximumFractionDigits: 3,
-                        },
-                      )}`
-                    : ""
-                }.`
-              : "No standalone causal summary is embedded in the current packet preview.",
+            ...(causalReport
+              ? []
+              : [
+                  "No standalone causal summary is embedded in the current packet preview.",
+                ]),
           ],
           "evidence",
         ),
@@ -529,9 +680,20 @@ export function buildDecisionPacketDocument(
   if (distributional) {
     const firstBreakdown = distributional.breakdowns[0];
     const exposedRows = firstBreakdown?.rows.slice(0, 4) ?? [];
-    const hardestHit = [...exposedRows].sort(
-      (left, right) => left.primaryDelta - right.primaryDelta,
-    )[0];
+    const [largestNegativeDelta] = exposedRows
+      .filter((row) => row.primaryDelta < 0)
+      .sort((left, right) => left.primaryDelta - right.primaryDelta);
+    const {
+      winnersCount,
+      losersCount,
+      winnersShare,
+      losersShare,
+      outcomeBasis,
+    } = distributional;
+    const modeledShare = (value: number | null) =>
+      value === null ? "unavailable" : formatPercent(value);
+    const cohortCount = (value: number | null) =>
+      value === null ? "unavailable" : formatNumber(value);
 
     documentSections.push(
       buildDocumentSection(outline, {
@@ -572,42 +734,47 @@ export function buildDecisionPacketDocument(
             `${row.cohortLabel} — ${formatNumber(row.primaryDelta, {
               maximumFractionDigits: 2,
               signDisplay: "always",
-            })}`,
+            })}${firstBreakdown?.primaryMetricUnit ? ` ${firstBreakdown.primaryMetricUnit}` : ""} · Modeled population share ${modeledShare(row.populationShare)}`,
         ),
         highlightsTitle: firstBreakdown
           ? `${firstBreakdown.dimensionLabel} cohorts`
           : undefined,
         id: "distributional",
-        lede: `${formatPercent(distributional.winnersShare)} of modelled cohorts improve while ${formatPercent(distributional.losersShare)} worsen.`,
+        lede: `Modeled population shares. Winner share ${modeledShare(winnersShare)}. Loser share ${modeledShare(losersShare)}.`,
         marginNotes: [
           {
             anchorId: "distributional-lede",
-            body: `${pluralize(distributional.vulnerableLosersCount, "vulnerable loser")} appear in the current preview.`,
+            body:
+              distributional.vulnerableLosersCount === null
+                ? "Vulnerable loser count unavailable."
+                : `Modeled vulnerable loser count ${formatNumber(distributional.vulnerableLosersCount)}.`,
             id: "distributional-vulnerable",
             label: "Vulnerability",
           },
-          hardestHit
+          largestNegativeDelta
             ? {
                 anchorId: "distributional-p1",
-                body: `${hardestHit.cohortLabel} is the steepest downside cohort at ${formatNumber(
-                  hardestHit.primaryDelta,
+                body: `${largestNegativeDelta.cohortLabel} has the largest negative delta in the preview at ${formatNumber(
+                  largestNegativeDelta.primaryDelta,
                   {
                     maximumFractionDigits: 2,
                     signDisplay: "always",
                   },
                 )}.`,
                 id: "distributional-hardest-hit",
-                label: "Hardest hit",
+                label: "Reported delta",
               }
             : null,
         ].filter(isDefined),
         paragraphs: normalizeParagraphs(
           undefined,
           [
-            `The distributional layer records ${pluralize(distributional.winnersCount, "winner")} and ${pluralize(distributional.losersCount, "loser")} in the current policy simulation.`,
-            hardestHit
-              ? `${hardestHit.cohortLabel} currently carries the sharpest negative delta, which is the first place an analyst should inspect for compensating policy design.`
-              : "No cohort-level downside standouts are attached to the previewed distributional bundle.",
+            `Modeled cohort counts. Winner count ${cohortCount(winnersCount)}. Loser count ${cohortCount(losersCount)}.`,
+            ...(outcomeBasis
+              ? [
+                  `Modeled cohort partition ${formatEnum(outcomeBasis.dimension)} · ${formatEnum(outcomeBasis.metricId)}.`,
+                ]
+              : []),
             distributional.giniDelta !== null
               ? `Overall inequality shifts by ${formatNumber(
                   distributional.giniDelta,
@@ -629,19 +796,29 @@ export function buildDecisionPacketDocument(
     governance ||
     legalVerification ||
     sourceCoverage ||
+    sourceReportLoadFailed ||
     verifiedFindings.length > 0
   ) {
     const verifiedClaimCount =
       asNumber(legalVerification?.verified_claim_count) ?? 0;
-    const unresolvedGaps = asArray(sourceCoverage?.unresolved_critical_gaps);
+    const unresolvedGaps = sourceReportLoadFailed
+      ? null
+      : readCoverageGaps(sourceCoverage?.unresolved_critical_gaps);
+    let coverageSummary = "Source coverage is not established.";
+    if (sourceReportLoadFailed) {
+      coverageSummary = `The source verification report could not be loaded. ${coverageSummary}`;
+    } else if (unresolvedGaps !== null) {
+      coverageSummary =
+        unresolvedGaps.length === 0
+          ? "The source verification report lists no unresolved critical gaps."
+          : `The source verification report lists ${pluralize(unresolvedGaps.length, "unresolved critical gap")}.`;
+    }
 
     documentSections.push(
       buildDocumentSection(outline, {
         fallbackTitle: "Governance and legal basis",
         fallbackType: "governance",
-        footnotes: unresolvedGaps.length
-          ? normalizeDescriptions(unresolvedGaps, 4)
-          : undefined,
+        footnotes: unresolvedGaps ?? undefined,
         highlights: verifiedFindings,
         highlightsTitle:
           verifiedFindings.length > 0 ? "Verified findings" : undefined,
@@ -660,15 +837,6 @@ export function buildDecisionPacketDocument(
             id: "governance-claims",
             label: "Claims",
           },
-          {
-            anchorId: "governance-p2",
-            body:
-              unresolvedGaps.length > 0
-                ? `${pluralize(unresolvedGaps.length, "critical gap")} remain in source coverage.`
-                : "Source coverage shows no unresolved critical gaps.",
-            id: "governance-gaps",
-            label: "Coverage",
-          },
         ],
         paragraphs: normalizeParagraphs(
           undefined,
@@ -679,9 +847,7 @@ export function buildDecisionPacketDocument(
                   0
                 } review cycle(s), which gives the packet a traceable legal spine.`
               : "No dense legal-verification bundle is surfaced in the current preview, so legal certainty still depends on supporting artifacts.",
-            unresolvedGaps.length > 0
-              ? `Source coverage still records ${pluralize(unresolvedGaps.length, "critical gap")}, so the packet should be read as operationally useful but not fully closed.`
-              : "Source coverage does not expose critical unresolved gaps in the current packet preview.",
+            coverageSummary,
             needsExpertReview
               ? "The packet still requests expert review, which should be treated as a gating signal rather than a cosmetic warning."
               : "No additional expert-review escalation is attached to the legal or governance layers.",
@@ -691,73 +857,90 @@ export function buildDecisionPacketDocument(
         provenanceItems: buildSectionProvenance("governance", packet),
       }),
     );
-  }
-
-  if (replay || asRecord(record.runtime_contracts)) {
-    const readiness = asString(replay?.readiness);
-    const missingRefs = normalizeStrings(replay?.missing_refs, 5);
-    const suggestedNextStep = asString(replay?.suggested_next_step);
-
+  } else {
     documentSections.push(
       buildDocumentSection(outline, {
-        definitions: [
-          {
-            definition: readiness ? formatEnum(readiness) : "-",
-            term: "Replay readiness",
-          },
-          {
-            definition: asString(replay?.determinism_tier) ?? "-",
-            term: "Determinism tier",
-          },
-          {
-            definition:
-              asNumber(replay?.effective_seed) !== null
-                ? String(asNumber(replay?.effective_seed))
-                : "-",
-            term: "Seed",
-          },
-        ],
-        fallbackTitle: "Replay and runtime contracts",
-        fallbackType: "reproducibility",
-        footnotes: missingRefs.map((body, index) => ({
-          body,
-          id: `replay-missing-${index + 1}`,
-        })),
-        id: "replay",
-        lede: readiness
-          ? `Replay readiness is currently ${formatEnum(readiness)}.`
-          : "Replay readiness is not explicitly declared in the previewed packet.",
-        marginNotes: [
-          {
-            anchorId: "replay-lede",
-            body:
-              suggestedNextStep ??
-              "No explicit replay next-step is attached to this packet.",
-            id: "replay-next-step",
-            label: "Next step",
-          },
-        ],
-        paragraphs: normalizeParagraphs(
-          undefined,
-          [
-            asString(replay?.strategy_hint)
-              ? `The packet currently points operators toward the ${formatEnum(
-                  asString(replay?.strategy_hint) ?? "none",
-                )} replay path.`
-              : "No replay strategy hint is exposed in the preview.",
-            missingRefs.length > 0
-              ? "Replay completeness is still limited by missing references, so exact re-execution would require additional artifact persistence."
-              : "No missing replay references are listed, which is the strongest signal that this packet can be rerun without manual reconstruction.",
-            asBoolean(replay?.fallback_from_decision_packet) === true
-              ? "The runtime is currently falling back from the decision packet rather than from full replay-grade inputs."
-              : "The preview does not indicate a fallback-from-packet replay path.",
-          ],
-          "replay",
-        ),
-        provenanceItems: buildSectionProvenance("reproducibility", packet),
+        fallbackTitle: "Source coverage",
+        fallbackType: "evidence",
+        id: "source_coverage",
+        lede: "Source coverage is not established.",
+        paragraphs: [],
       }),
     );
   }
+
+  const readiness = replay?.readiness;
+  const replaySummary = [
+    readiness === "complete" ||
+    readiness === "partial" ||
+    readiness === "incomplete"
+      ? `The packet declares ${readiness} replay readiness.`
+      : "Replay readiness is not established.",
+  ];
+  if (replay?.fallback_from_decision_packet === true) {
+    replaySummary.push("The packet declares a decision-packet fallback.");
+  }
+
+  const missingRefs = readMissingReplayFields(replay?.missing_refs);
+  const strategy = replay?.strategy_hint;
+  const replayParagraphs = [
+    missingRefs === null
+      ? "Missing replay reference fields are unestablished."
+      : missingRefs.length === 0
+        ? "The packet lists no missing replay reference fields."
+        : `The packet lists ${pluralize(missingRefs.length, "missing replay reference field")}.`,
+  ];
+  if (strategy === "scientist" || strategy === "foundry") {
+    replayParagraphs.push(
+      `The packet suggests the ${formatEnum(strategy)} replay path.`,
+    );
+  }
+
+  const suggestedNextStep = readText(replay?.suggested_next_step);
+  const seed = asNumber(replay?.effective_seed);
+  documentSections.push(
+    buildDocumentSection(outline, {
+      definitions: [
+        {
+          definition: "Availability unestablished",
+          term: "Referenced revisions",
+        },
+        {
+          definition: "Execution unestablished",
+          term: "Completed re-execution",
+        },
+        {
+          definition: asString(replay?.determinism_tier) ?? "-",
+          term: "Determinism tier",
+        },
+        {
+          definition: seed === null ? "-" : String(seed),
+          term: "Seed",
+        },
+        ...readDeclaredReplayReferences(record),
+      ],
+      fallbackTitle: "Replay and runtime contracts",
+      fallbackType: "reproducibility",
+      footnotes: missingRefs?.map((body, index) => ({
+        body,
+        id: `replay-missing-${index + 1}`,
+      })),
+      id: "replay",
+      lede: replaySummary.join(" "),
+      marginNotes: suggestedNextStep
+        ? [
+            {
+              anchorId: "replay-lede",
+              body: suggestedNextStep,
+              id: "replay-next-step",
+              label: "Next step",
+            },
+          ]
+        : undefined,
+      paragraphs: normalizeParagraphs(undefined, replayParagraphs, "replay"),
+      provenanceItems: buildSectionProvenance("reproducibility", packet),
+    }),
+  );
 
   if (analysisLimits || degradedPaths.length > 0 || notes.length > 0) {
     const labels = normalizeStrings(analysisLimits?.labels, 6);

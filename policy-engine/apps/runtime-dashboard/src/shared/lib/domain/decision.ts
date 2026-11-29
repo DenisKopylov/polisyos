@@ -13,6 +13,18 @@ import {
   parseMetricValidationComparisonRows,
   parseMetricValidationFamilyAdjustment,
 } from "./metricValidation";
+import {
+  hasDistributionalTotals,
+  metricIntervalFields,
+  parseIntervalLevel,
+  parseMetricBounds,
+  parsePopulationShare,
+  parseReportedInterval,
+  readDistributionalTotals,
+  type DistributionalTotals,
+  type MetricBound,
+  type ReportedInterval,
+} from "./simulation";
 
 const METRIC_IDENTIFIABILITY_MEMBERS = {
   assumed: true,
@@ -29,6 +41,7 @@ export type DecisionMetric = {
   ciLower: number | null;
   ciUpper: number | null;
   ciLevel: number | null;
+  reportedInterval?: ReportedInterval;
   pValue?: number | null;
   pAdj?: number | null;
   alpha?: number | null;
@@ -54,27 +67,36 @@ export type DecisionIssues = {
 
 export type DecisionDistributionalRow = {
   cohortLabel: string;
-  populationShare: number;
+  populationShare: number | null;
   primaryDelta: number;
-  direction: string;
+  direction: string | null;
   isVulnerable: boolean;
 };
 
 export type DecisionDistributionalBreakdown = {
   dimensionLabel: string;
+  primaryMetricUnit?: string;
   rows: DecisionDistributionalRow[];
 };
 
-export type DecisionDistributional = {
+export type DecisionDistributional = DistributionalTotals & {
   giniBefore: number | null;
   giniAfter: number | null;
   giniDelta: number | null;
-  winnersCount: number;
-  losersCount: number;
-  winnersShare: number;
-  losersShare: number;
-  vulnerableLosersCount: number;
   breakdowns: DecisionDistributionalBreakdown[];
+};
+
+export type DecisionCausalReport = {
+  status: string | null;
+  statusReason: string | null;
+  pointEstimate: number | null;
+  diagnosticsAvailable: boolean;
+  limitations: string[];
+};
+
+export type DecisionReportedInterval = {
+  metricId: string;
+  interval: ReportedInterval;
 };
 
 export type DecisionCardViewModel = {
@@ -86,9 +108,11 @@ export type DecisionCardViewModel = {
   policySummary: string;
   interventionCount: number;
   keyMetrics: DecisionMetric[];
+  reportedIntervals?: DecisionReportedInterval[];
   metricComparisons: MetricValidationComparisonRow[];
   metricValidationFamilyAdjustment: MetricValidationFamilyAdjustment | null;
   diagnosticsBadges: DecisionDiagnosticBadge[];
+  causalReport?: DecisionCausalReport;
   issues: DecisionIssues;
   distributional: DecisionDistributional | null;
   totalDurationMs: number;
@@ -217,14 +241,13 @@ function extractEffectSizePoint(value: unknown): number | null {
 
 function extractMetrics(
   simulationResults: Record<string, unknown> | null,
-  uncertaintyBounds: Record<string, unknown> | null,
+  bounds: Record<string, MetricBound>,
   significanceByMetric: Record<string, unknown> | null,
 ): DecisionMetric[] {
   if (!simulationResults) {
     return [];
   }
 
-  const bounds = uncertaintyBounds ?? {};
   const significance = significanceByMetric ?? {};
 
   const specs: Array<{
@@ -262,9 +285,7 @@ function extractMetrics(
       value,
       formatted: `${value >= 0 ? "+" : ""}${value.toFixed(2)}`,
       unit: spec.unit,
-      ciLower: asNumber(bounds[`${spec.key}_lower`]),
-      ciUpper: asNumber(bounds[`${spec.key}_upper`]),
-      ciLevel: asNumber(bounds[`${spec.key}_ci_level`]),
+      ...metricIntervalFields(bounds[spec.key], spec.scale),
       ...metricSignificanceFields(significanceEntry),
     });
   }
@@ -285,9 +306,7 @@ function extractMetrics(
         value: numeric,
         formatted: `${numeric >= 0 ? "+" : ""}${numeric.toFixed(2)}`,
         unit: "",
-        ciLower: asNumber(bounds[`${key}_lower`]),
-        ciUpper: asNumber(bounds[`${key}_upper`]),
-        ciLevel: asNumber(bounds[`${key}_ci_level`]),
+        ...metricIntervalFields(bounds[key]),
         ...metricSignificanceFields(significanceEntry),
       };
     })
@@ -295,12 +314,66 @@ function extractMetrics(
     .slice(0, 8);
 }
 
+function intervalSourceIdentity(interval: ReportedInterval): string | null {
+  const ref = interval.envelopeRef;
+  if (!ref?.manifestProfileSha256) {
+    return null;
+  }
+  return JSON.stringify([
+    ref.artifactId,
+    ref.manifestProfileSha256,
+    interval.source,
+    interval.method,
+    interval.inferenceMethod ?? null,
+    interval.semantics,
+    interval.lower,
+    interval.upper,
+    interval.point,
+    interval.level,
+  ]);
+}
+
+function extractReportedIntervals(
+  bounds: Record<string, MetricBound>,
+  simulationResults: Record<string, unknown> | null,
+): DecisionReportedInterval[] {
+  const representedMetrics = new Set<string>();
+  const representedSources = new Set<string>();
+  for (const [metricId, value] of Object.entries(simulationResults ?? {})) {
+    if (asNumber(value) === null) {
+      continue;
+    }
+    representedMetrics.add(metricId);
+    const interval = bounds[metricId]?.reportedInterval;
+    const source = interval ? intervalSourceIdentity(interval) : null;
+    if (source) {
+      representedSources.add(source);
+    }
+  }
+
+  const intervals: DecisionReportedInterval[] = [];
+  for (const [metricId, bound] of Object.entries(bounds)) {
+    const interval = bound.reportedInterval;
+    if (!interval || representedMetrics.has(metricId)) {
+      continue;
+    }
+    const source = intervalSourceIdentity(interval);
+    if (source && representedSources.has(source)) {
+      continue;
+    }
+    intervals.push({ metricId, interval });
+    if (source) {
+      representedSources.add(source);
+    }
+  }
+  return intervals;
+}
+
 function extractDistributionalFromCard(
   value: Record<string, unknown>,
 ): DecisionDistributional | null {
   const breakdownEntries = asArray(value.breakdowns);
   const breakdowns: DecisionDistributionalBreakdown[] = [];
-  let vulnerableLosersCount = 0;
 
   for (const entry of breakdownEntries) {
     const tuple = asArray(entry);
@@ -317,26 +390,25 @@ function extractDistributionalFromCard(
         continue;
       }
       const isVulnerable = Boolean(row.is_vulnerable);
-      if (isVulnerable && delta < -0.5) {
-        vulnerableLosersCount += 1;
-      }
       rows.push({
         cohortLabel: asString(row.cohort_label) ?? "Unknown",
-        populationShare: asNumber(row.population_share) ?? 0,
+        populationShare: parsePopulationShare(row.population_share),
         primaryDelta: delta,
-        direction: asString(row.direction) ?? "~",
+        direction: asString(row.direction),
         isVulnerable,
       });
     }
     if (rows.length > 0) {
+      const unit = asString(asRecord(rowsRaw[0])?.primary_metric_unit);
       breakdowns.push({
         dimensionLabel,
+        ...(unit ? { primaryMetricUnit: unit } : {}),
         rows,
       });
     }
   }
 
-  if (breakdowns.length === 0) {
+  if (breakdowns.length === 0 && !hasDistributionalTotals(value)) {
     return null;
   }
 
@@ -344,11 +416,7 @@ function extractDistributionalFromCard(
     giniBefore: asNumber(value.gini_before),
     giniAfter: asNumber(value.gini_after),
     giniDelta: asNumber(value.gini_delta),
-    winnersCount: Math.max(0, Math.round(asNumber(value.winners_count) ?? 0)),
-    losersCount: Math.max(0, Math.round(asNumber(value.losers_count) ?? 0)),
-    winnersShare: asNumber(value.winners_share) ?? 0,
-    losersShare: asNumber(value.losers_share) ?? 0,
-    vulnerableLosersCount,
+    ...readDistributionalTotals(value),
     breakdowns,
   };
 }
@@ -358,7 +426,6 @@ function extractDistributionalFromPacket(
 ): DecisionDistributional | null {
   const breakdownsRaw = asArray(value.breakdowns);
   const breakdowns: DecisionDistributionalBreakdown[] = [];
-  let vulnerableLosersCount = 0;
 
   for (const breakdownValue of breakdownsRaw) {
     const breakdown = asRecord(breakdownValue);
@@ -377,27 +444,26 @@ function extractDistributionalFromPacket(
         continue;
       }
       const isVulnerable = Boolean(cohort.is_vulnerable);
-      if (isVulnerable && delta < -0.5) {
-        vulnerableLosersCount += 1;
-      }
       rows.push({
         cohortLabel: asString(cohort.cohort_label) ?? "Unknown",
-        populationShare: asNumber(cohort.population_share) ?? 0,
+        populationShare: parsePopulationShare(cohort.population_share),
         primaryDelta: delta,
-        direction: asString(cohort.impact_direction) ?? "~",
+        direction: asString(cohort.impact_direction),
         isVulnerable,
       });
     }
 
     if (rows.length > 0) {
+      const unit = asString(breakdown.primary_metric_unit);
       breakdowns.push({
         dimensionLabel: asString(breakdown.dimension_label) ?? "Breakdown",
+        ...(unit ? { primaryMetricUnit: unit } : {}),
         rows,
       });
     }
   }
 
-  if (breakdowns.length === 0) {
+  if (breakdowns.length === 0 && !hasDistributionalTotals(value)) {
     return null;
   }
 
@@ -405,11 +471,7 @@ function extractDistributionalFromPacket(
     giniBefore: asNumber(value.overall_gini_before),
     giniAfter: asNumber(value.overall_gini_after),
     giniDelta: asNumber(value.overall_gini_delta),
-    winnersCount: Math.max(0, Math.round(asNumber(value.winners_count) ?? 0)),
-    losersCount: Math.max(0, Math.round(asNumber(value.losers_count) ?? 0)),
-    winnersShare: asNumber(value.winners_share) ?? 0,
-    losersShare: asNumber(value.losers_share) ?? 0,
-    vulnerableLosersCount,
+    ...readDistributionalTotals(value),
     breakdowns,
   };
 }
@@ -545,21 +607,40 @@ function parseDecisionCardRecord(
         if (numeric === null) {
           return null;
         }
-        const metricRecord = asRecord(value);
+        const reportedInterval = parseReportedInterval({
+          lower: metric.ci_lower,
+          upper: metric.ci_upper,
+          confidence_level: metric.ci_level,
+          interval_semantics: metric.interval_semantics,
+          propagation_method: metric.interval_method,
+          inference_method: metric.interval_inference_method,
+          source: metric.interval_source,
+          envelope_ref: metric.interval_envelope_ref,
+        });
+        const hasIntervalProvenance =
+          metric.interval_semantics != null ||
+          metric.interval_method != null ||
+          metric.interval_inference_method != null ||
+          metric.interval_source != null ||
+          metric.interval_envelope_ref != null;
         return {
-          name: asString(metricRecord?.name) ?? "Metric",
+          name: asString(metric.name) ?? "Metric",
           value: numeric,
           formatted:
-            asString(metricRecord?.formatted) ??
+            asString(metric.formatted) ??
             `${numeric >= 0 ? "+" : ""}${numeric.toFixed(2)}`,
-          unit: asString(metricRecord?.unit) ?? "",
-          ciLower: asNumber(metricRecord?.ci_lower),
-          ciUpper: asNumber(metricRecord?.ci_upper),
-          ciLevel: asNumber(metricRecord?.ci_level),
-          ...metricSignificanceFields(metricRecord),
+          unit: asString(metric.unit) ?? "",
+          ciLower: asNumber(metric.ci_lower),
+          ciUpper: asNumber(metric.ci_upper),
+          ciLevel: parseIntervalLevel(metric.ci_level),
+          ...(hasIntervalProvenance && reportedInterval
+            ? { reportedInterval }
+            : {}),
+          ...metricSignificanceFields(metric),
         };
       })
       .filter((item): item is DecisionMetric => item !== null),
+    reportedIntervals: [],
     metricComparisons: [],
     metricValidationFamilyAdjustment: null,
     diagnosticsBadges: deriveDiagnosticBadges(record),
@@ -583,7 +664,7 @@ function parseDecisionPacketRecord(
   const policy = derivePolicySummary(record);
 
   const simulationResults = asRecord(record.simulation_results);
-  const uncertaintyBounds = asRecord(record.uncertainty_bounds);
+  const uncertaintyBounds = parseMetricBounds(record);
   const significanceByMetric = asRecord(record.metric_significance);
 
   let duration = 0;
@@ -609,6 +690,10 @@ function parseDecisionPacketRecord(
       simulationResults,
       uncertaintyBounds,
       significanceByMetric,
+    ),
+    reportedIntervals: extractReportedIntervals(
+      uncertaintyBounds,
+      simulationResults,
     ),
     metricComparisons: parseMetricValidationComparisonRows(
       record.metric_validation_comparisons,
@@ -641,17 +726,52 @@ export function parseDecisionCardPayload(
     "key_metrics" in record &&
     ("policy_summary" in record || "issues" in record);
 
-  if (hasCardShape) {
-    return parseDecisionCardRecord(record);
-  }
-
   const hasPacketShape =
     "simulation_results" in record ||
     "governance" in record ||
     "feedback" in record;
-  if (hasPacketShape) {
-    return parseDecisionPacketRecord(record);
+  if (!hasCardShape && !hasPacketShape) {
+    return null;
   }
 
-  return null;
+  const model = hasCardShape
+    ? parseDecisionCardRecord(record)
+    : parseDecisionPacketRecord(record);
+  const causalReport = parseDecisionCausalReport(record.causal);
+  return causalReport ? { ...model, causalReport } : model;
+}
+
+function parseDecisionCausalReport(
+  value: unknown,
+): DecisionCausalReport | undefined {
+  const report = asRecord(value);
+  if (!report) {
+    return undefined;
+  }
+
+  const diagnostics = asArray(report.diagnostics).map(asRecord);
+  const limitations = new Set<string>();
+  for (const diagnostic of diagnostics) {
+    const limitation = asRecord(diagnostic?.details)?.limitation;
+    if (typeof limitation === "string" && limitation.trim()) {
+      limitations.add(limitation);
+    }
+  }
+  const estimate = report.point_estimate;
+
+  return {
+    status: typeof report.status === "string" ? asString(report.status) : null,
+    statusReason:
+      typeof report.status_reason === "string"
+        ? asString(report.status_reason)
+        : null,
+    pointEstimate:
+      typeof estimate === "number" && Number.isFinite(estimate)
+        ? estimate
+        : null,
+    diagnosticsAvailable:
+      Array.isArray(report.diagnostics) &&
+      diagnostics.every((diagnostic) => diagnostic !== null),
+    limitations: [...limitations],
+  };
 }

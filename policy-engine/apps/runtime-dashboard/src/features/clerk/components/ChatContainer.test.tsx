@@ -1,6 +1,8 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 
 import { buildFeatureFlags } from "@/test/featureFlags";
+import { createTestQueryClient } from "@/test/queryClient";
 
 const {
   useChatStoreMock,
@@ -102,7 +104,11 @@ describe("ChatContainer", () => {
   });
 
   it("renders the Atlas shell-lite brand treatment when Atlas v2 is enabled", () => {
-    render(<ChatContainer />);
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ChatContainer />
+      </QueryClientProvider>,
+    );
 
     expect(screen.getAllByRole("presentation", { hidden: true })).toHaveLength(
       2,

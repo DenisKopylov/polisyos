@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { RuntimeApiRequestError } from "@/api/http";
 
 const { useAuthMeMock } = vi.hoisted(() => ({
   useAuthMeMock: vi.fn(),
@@ -50,6 +51,7 @@ function AuthorityProbe() {
         decisionKind: decision.kind,
         decisionSymbols: Object.getOwnPropertySymbols(decision).length,
         status: authz.status,
+        errorKind: authz.errorKind,
         userId: authz.user?.user_id ?? null,
       })}
     </output>
@@ -122,6 +124,7 @@ describe("AuthzProvider", () => {
           decisionKind: "unknown",
           decisionSymbols: 0,
           status: expectedStatus,
+          errorKind: expectedStatus === "error" ? "unknown" : null,
           userId: null,
         },
         label,
@@ -151,7 +154,52 @@ describe("AuthzProvider", () => {
       decisionKind: "verified",
       decisionSymbols: 1,
       status: "ready",
+      errorKind: null,
       userId: "analyst-a",
     });
+  });
+
+  it("classifies auth endpoint failures from their typed HTTP status", () => {
+    for (const { status, expectedKind, message } of [
+      {
+        status: 401,
+        expectedKind: "auth",
+        message: "unauthenticated",
+      },
+      {
+        status: 403,
+        expectedKind: "forbidden",
+        message: "forbidden",
+      },
+      {
+        status: 0,
+        expectedKind: "network",
+        message: "server said 403, but the connection failed",
+      },
+      {
+        status: 408,
+        expectedKind: "transient",
+        message: "request timed out",
+      },
+    ]) {
+      useAuthMeMock.mockReturnValue({
+        data: undefined,
+        error: new RuntimeApiRequestError(null, status, message),
+        isError: true,
+        isFetching: false,
+        isLoading: false,
+        isSuccess: false,
+      });
+
+      const { readAuthority, unmount } = renderAuthz();
+
+      expect(readAuthority()).toMatchObject({
+        decisionKind: "unknown",
+        errorKind: expectedKind,
+        status: "error",
+        userId: null,
+      });
+      unmount();
+    }
   });
 });

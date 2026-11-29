@@ -13,6 +13,7 @@ import {
   renderKnownConfidenceWithoutScoreConsumer,
   renderTypedFixtureAuthorityConsumer,
   renderUntracedNumericScoreConsumer,
+  retiredAttributionBaselineIdentities,
   typedFixtureAuthority,
 } from "@/test/contracts/quantityDecisionProducerHarness";
 import { renderWithProviders } from "@/test/render";
@@ -71,7 +72,10 @@ function c06OriginalDiagnostics(): Diagnostic[] {
   }
 
   const c06Paths = new Set(
-    quantityDecisionProducerProbes.map((probe) => probe.path),
+    [
+      ...quantityDecisionProducerProbes,
+      ...retiredAttributionBaselineIdentities,
+    ].map(({ path }) => path),
   );
   const controls = new Set(quantityControlIdentities.map(identityKey));
   const files =
@@ -118,10 +122,13 @@ function expectDecisionQuantity(
 }
 
 describe("quantity decision producers", () => {
-  it("emits and consumes every manifest-owned decision-bearing value as QuantityValue", () => {
+  it("reconciles every manifest-owned decision value with its live or retired origin", () => {
     const diagnostics = c06OriginalDiagnostics();
-    expect(diagnostics).toHaveLength(quantityDecisionProducerProbes.length);
-    expect(quantityDecisionProducerProbes.map(identityKey).sort()).toEqual(
+    const accountedOrigins = [
+      ...quantityDecisionProducerProbes,
+      ...retiredAttributionBaselineIdentities,
+    ];
+    expect(accountedOrigins.map(identityKey).sort()).toEqual(
       diagnostics.map(identityKey).sort(),
     );
 
@@ -150,6 +157,16 @@ describe("quantity decision producers", () => {
       ).toBe(true);
       view.unmount();
     }
+  });
+
+  it("keeps the score and drops the retired attribution baseline quantity", () => {
+    renderWithProviders(renderUntracedNumericScoreConsumer());
+
+    const metrics = screen
+      .getAllByTestId("quantity")
+      .map((quantity) => quantity.getAttribute("data-quantity-metric-id"));
+    expect(metrics).toContain("run.decision_score");
+    expect(metrics).not.toContain("run.attribution.baseline");
   });
 
   it("content-binds every removed authority guess to the manifest", () => {

@@ -69,6 +69,7 @@
     },
     "admissionRecovery": {
       "title": "Відновлення запуску",
+      "openRun": "Відкрити відновлений запуск",
       "pending": "Результат запуску ще не звірено. Ключ того самого запиту збережено; це не доводить нульову вартість виклику провайдера. Повторюйте лише точно такий самий запит, доки сервер не підтвердить спробу, завдання або кінцевий результат.",
       "unverified": "Не вдалося перевірити стан відновлення. Ключ запиту збережено; ця перевірка стану не надсилала нового запуску.",
       "serverObserved": "Стан спроби та посилання на події отримано від сервера. За цими посиланнями не можна вивести суму, рахунок чи дозвіл.",
@@ -177,6 +178,13 @@
     "inspectableNoncurrent": "Твердження залишається доступним для перевірки; його епохальний стан не є поточним."
   },
   "shell": {
+    "liveUpdates": {
+      "connected": "Онлайн-оновлення підключено.",
+      "statusChanged": "Статус запуску {runId} змінено: {status}.",
+      "waitingForDecision": "Запуск {runId} очікує на рішення людини.",
+      "degradedPolling": "Онлайн-оновлення перейшли до резервного опитування.",
+      "unknownStatus": "невідомий статус"
+    },
     "eyebrow": "PolisyOS Runtime",
     "title": "Atlas",
     "subtitle": "Операційна панель для runtime, evidence та governance",
@@ -219,7 +227,11 @@
       "analystShell": "Atlas analyst shell",
       "shellLite": "Atlas shell-lite",
       "workspaceDisabled": "Цей workspace вимкнений feature flags для поточного deployment.",
-      "workspaceAccessDenied": "Ваша роль не дозволяє відкривати цей workspace."
+      "workspaceAccessDenied": "Ваш обліковий запис не має доступу до цієї робочої області.",
+      "workspaceAccessChecking": "Перевіряємо доступ до робочої області…",
+      "workspaceAccessUnverified": "Не вдалося перевірити доступ. Перевірте з’єднання та спробуйте ще раз.",
+      "workspaceSessionRequired": "Увійдіть, щоб перевірити доступ до цієї робочої області.",
+      "workspaceAccessCheckRejected": "Сервер відмовив у підтвердженні доступу. Ця робоча область залишається заблокованою."
     },
     "shortcuts": {
       "dialogLabel": "Клавіатурні скорочення",
@@ -908,6 +920,7 @@
         "loading": "Пошук збереженої діагностики у події запуску та CAS.",
         "permissionRequired": "Для створення діагностики кандидата потрібен дозвіл оцінювання зворотного зв’язку запуску.",
         "runInputsRequired": "У запуску бракує одного чи кількох точних профільних посилань на кандидата, спостереження, модель, політику або правило калібрування.",
+        "intentAccepted": "Цей намір присутній у збереженій діагностиці.",
         "retrySameIntent": "Повторити той самий запит",
         "newIntentHint": "Надсилання створює окремий діагностичний запит. Після невизначеної відповіді повтор зберігає попередній запит.",
         "submitting": "Збереження та перевірка…",
@@ -1592,6 +1605,9 @@
       "totalProfiles": "{count, plural, one {{count} curated profile загалом} few {{count} curated profiles загалом} many {{count} curated profiles загалом} other {{count} curated profiles загалом}}",
       "connectors": "Конектори",
       "totalConnectors": "{count, plural, one {# зареєстрований конектор} few {# зареєстровані конектори} many {# зареєстрованих конекторів} other {# зареєстрованого конектора}}",
+      "loadedConnectors": "Завантажені конектори",
+      "knownDatasets": "Відомі набори даних: {value}",
+      "estimatedDatasets": "Орієнтовна кількість наборів даних: {value}",
       "indexDocs": "Документи в індексі",
       "docsAdded": "{count, plural, one {# документ додано за останній run} few {# документи додано за останній run} many {# документів додано за останній run} other {# документа додано за останній run}}",
       "promotion": "Promotion lane",
@@ -1723,9 +1739,6 @@
         "trustView": "Trust View",
         "loading": "Формуємо бюрократичний документ...",
         "error": "Не вдалося відрендерити цей пакет як бюрократичний документ.",
-        "printPdf": "Друк / PDF",
-        "docxSourceReady": "DOCX source готовий",
-        "validationStatus": "AST {ast}; export parity {parity}; {filename}",
         "valid": "валідний",
         "needsReview": "потребує перевірки",
         "passed": "пройдено",
@@ -1740,7 +1753,49 @@
         "signatureTitle": "Підпис уповноваженої особи",
         "signatureHint": "Зовнішнє підписання потрібне поза PolicyOS.",
         "sealTitle": "Печатка / офіційне засвідчення",
-        "sealHint": "Лише placeholder. Офіційна печатка не рендериться."
+        "sealHint": "Лише placeholder. Офіційна печатка не рендериться.",
+        "print": "Друк",
+        "htmlDownload": "Завантажити HTML",
+        "docxUnavailable": "DOCX недоступний",
+        "htmlValidationStatus": "AST {ast}, відповідність HTML {parity}",
+        "validationStatus": "AST {ast}; export parity {parity}; {filename}",
+        "printPdf": "Друк / PDF",
+        "docxSourceReady": "DOCX source готовий",
+        "epochValidity": "Епоха й чинність",
+        "epochUnestablished": "Епоху не встановлено",
+        "epochAsOf": "станом на",
+        "asOfNotEstablished": "час актуальності не встановлено",
+        "validityUnestablished": "чинність не встановлено",
+        "revalidationRequired": "потрібна повторна перевірка",
+        "sources": "Джерела",
+        "provenance": "Походження",
+        "sourceLinkUnavailable": "Точне посилання на джерело недоступне",
+        "confidenceInterval": "{level} % довірчий інтервал: [{lower}; {upper}]",
+        "draftNotice": "Створено PolicyOS / Проєкт / Не є офіційним державним документом",
+        "genreNames": {
+          "postanova_kmu": "Постанова КМУ",
+          "zakonoproekt": "Законопроєкт",
+          "expert_vysnovok": "Експертний висновок",
+          "analitichna_zapyska": "Аналітична записка"
+        },
+        "documentStatus": {
+          "draft": "Проєкт",
+          "signed_external": "Підписано зовні",
+          "archived": "Архівний"
+        },
+        "epistemicOrigins": {
+          "evidence_filled": "Заповнено доказами",
+          "model_generated": "Згенеровано моделлю",
+          "operator_filled": "Заповнено оператором",
+          "imported": "Імпортовано"
+        },
+        "epochStatus": {
+          "current": "Поточна",
+          "stale": "Застаріла",
+          "revalidation_required": "Потрібна повторна перевірка",
+          "contested": "Оспорювана",
+          "not_established": "Не встановлено"
+        }
       },
       "viewers": {
         "readyToRun": "Готовність до запуску",
@@ -1791,6 +1846,12 @@
         "loadingSimulation": "Завантаження simulation viewer..."
       },
       "decisionCard": {
+        "causalReportTitle": "Каузальний звіт",
+        "causalReportStatus": "Статус звіту {status}",
+        "causalReportEstimate": "Точкова оцінка зі звіту {value}",
+        "causalReportEstimateUnavailable": "Точкова оцінка недоступна",
+        "causalReportDiagnosticsUnavailable": "Діагностика звіту недоступна",
+        "causalReportIdentificationUnestablished": "У цьому підсумку каузальна ідентифікація залишається непідтвердженою.",
         "title": "Картка рішення",
         "parseError": "Не вдалося розібрати decision payload. Тип артефакту: {artifactKind}",
         "readingViewShortcut": "Перемкнути reading view рішення",
@@ -1811,6 +1872,7 @@
         "metaBlockedPasses": "Заблоковані проходи",
         "metaDuration": "Тривалість",
         "keyMetrics": "Ключові метрики",
+        "reportedIntervals": "Зазначені інтервали",
         "intervalLabel": "Інтервал для {metric}",
         "statTest": "Стат. тест",
         "significant": "значуще",
@@ -1957,7 +2019,8 @@
           "giniRange": "{before} до {after}",
           "delta": "Дельта {value}",
           "winnersLosers": "Переможці / Ті, хто програв",
-          "populationShare": "частка популяції: {winners} / {losers}",
+          "populationShare": "Модельовані частки населення {winners} / {losers}",
+          "outcomeBasis": "Модельований розподіл когорт {dimension} · {metric}",
           "breakdowns": "Зрізи",
           "primaryMetricsByCohort": "Основні метрики за групами когорт",
           "deltaMetric": "Дельта {metric}",
@@ -2144,6 +2207,11 @@
   },
   "panels": {
     "reviewCollaboration": {
+      "waiting": "З’єднання встановлено. Очікуємо знімок учасників.",
+      "disconnected": "З’єднання з потоком перевірки втрачено",
+      "connectionError": "Не вдалося підключитися до потоку перевірки",
+      "participantsUnavailable": "Кількість учасників недоступна",
+      "confirmedParticipants": "{count, plural, one {# підтверджений учасник} few {# підтверджених учасники} many {# підтверджених учасників} other {# підтвердженого учасника}}",
       "activeTarget": "Активна ціль review: {target}",
       "connecting": "Підключення review stream",
       "live": "Live review",
@@ -2418,7 +2486,38 @@
       "apiErrorAlert": {
         "status": "статус={status}",
         "code": "код={code}",
-        "requestId": "request_id={requestId}"
+        "requestId": "request_id={requestId}",
+        "offline": {
+          "summary": "З’єднання недоступне.",
+          "next": "Відновіть з’єднання й перевірте поточний стан, перш ніж повторювати запит."
+        },
+        "access": {
+          "summary": "Для цього запиту потрібен інший рівень доступу.",
+          "next": "Перевірте вхід і дозволи, перш ніж повторювати запит."
+        },
+        "missing": {
+          "summary": "Запитаний об’єкт не знайдено.",
+          "next": "Перевірте посилання або ідентифікатор, а потім оновіть дані."
+        },
+        "conflict": {
+          "summary": "Запит суперечить поточному стану.",
+          "next": "Оновіть поточний стан і перегляньте зміни, перш ніж повторювати запит."
+        },
+        "validation": {
+          "summary": "Сервіс повідомив про проблему з вхідними даними.",
+          "next": "Перевірте введені значення, перш ніж повторювати запит."
+        },
+        "server": {
+          "summary": "Сервіс повідомив про збій сервера.",
+          "next": "Зачекайте трохи й перевірте поточний стан, перш ніж повторювати запит."
+        },
+        "unknown": {
+          "summary": "Результат запиту тут не встановлено.",
+          "next": "Перевірте поточний стан, перш ніж повторювати запит."
+        },
+        "mutationUncertain": "Поки невідомо, чи виконано дію. Перевірте збережений стан, перш ніж надсилати інший запит.",
+        "technicalDetails": "Технічні відомості",
+        "mutationOutcomeTitle": "Результат дії не підтверджено"
       },
       "command": {
         "paletteTitle": "Command palette"
@@ -2704,7 +2803,16 @@
       },
       "uncertaintyBand": {
         "label": "Uncertainty band",
-        "scalar": "scalar"
+        "scalar": "scalar",
+        "reportedBounds": "{type} [{lower}, {upper}]",
+        "levelUnknown": "Рівень невідомий",
+        "semantics": {
+          "confidence_interval": "Довірчий інтервал",
+          "credible_interval": "Баєсівський інтервал",
+          "deterministic_bounds": "Детерміновані межі",
+          "heuristic_range": "Евристичний діапазон",
+          "unknown": "Інтервал зі звіту"
+        }
       },
       "bsts": {
         "emptyAria": "Байєсівські структурні часові ряди: дані недоступні",
@@ -3011,6 +3119,10 @@
         "label": "Sensitivity rotor",
         "description": "E-value threshold control, який показує які decision-bearing claims згасають за жорсткішої sensitivity."
       },
+      "sensitivityAvailability": {
+        "label": "Доступність E-значення",
+        "description": "Перевірити, чи доступне E-значення для цього запуску."
+      },
       "cohortTimeTraveler": {
         "label": "Cohort time traveler",
         "description": "Valid-time cohort flow з policy-overlay станами для зміни eligibility та risk."
@@ -3018,6 +3130,10 @@
       "stressTestTheatre": {
         "label": "Stress-test theatre",
         "description": "Детерміновані stress scenes, що цитують який edge case обгрунтовує block або warning."
+      },
+      "stressTestAvailability": {
+        "label": "Доступність стрес-тестування",
+        "description": "Перевірити, чи доступне ранжування стрес-сценаріїв для цього запуску."
       },
       "disputeRegistry": {
         "label": "Dispute registry",

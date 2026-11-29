@@ -4,7 +4,7 @@ import { formatDate } from "@/shared/lib/utils";
 import { Badge, Button, Card } from "@polisyos/atlas-ui";
 
 export function ClerkHistoryList() {
-  const { locale, t } = useI18n();
+  const { label, locale, t } = useI18n();
   const runsQuery = useRuns({ limit: 20 });
 
   if (runsQuery.isLoading) {
@@ -42,8 +42,16 @@ export function ClerkHistoryList() {
         <Card key={run.run_id} className="p-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <Badge kind="neutral">
-                {run.status ?? t("common.unavailable")}
+              <Badge kind="neutral" title={run.status || undefined}>
+                {label(
+                  "runStatuses",
+                  run.status,
+                  t(
+                    run.status?.trim()
+                      ? "common.unknown"
+                      : "common.unavailable",
+                  ),
+                )}
               </Badge>
               <span className="text-sm font-semibold text-[var(--ink)]">
                 {run.run_id.slice(0, 12)}...

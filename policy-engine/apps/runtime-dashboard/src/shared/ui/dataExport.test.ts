@@ -135,6 +135,55 @@ describe("dataExport", () => {
     );
   });
 
+  it("escapes CSV headings containing commas, quotes, and line feeds", async () => {
+    const row = {
+      amount: 12,
+      status: "review",
+      note: "line 1\nline 2",
+      date: "2026-11-29",
+    };
+    const csvColumns = [
+      {
+        key: "amount",
+        exportHeader: "Обсяг, грн",
+        header: "Amount",
+        exportValue: (candidate: typeof row) => candidate.amount,
+      },
+      {
+        key: "status",
+        exportHeader: 'Статус "перевірки"',
+        header: "Status",
+        exportValue: (candidate: typeof row) => candidate.status,
+      },
+      {
+        key: "note",
+        exportHeader: "Примітка\nдата",
+        header: "Note",
+        exportValue: (candidate: typeof row) => candidate.note,
+      },
+      {
+        key: "date",
+        header: "Date",
+        exportValue: (candidate: typeof row) => candidate.date,
+      },
+    ];
+    const createObjectUrlMock = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:csv-headers");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
+    );
+
+    exportCsv("headings.csv", [row], csvColumns);
+
+    const blob = createObjectUrlMock.mock.calls[0]?.[0];
+    expect(blob).toBeInstanceOf(Blob);
+    await expect(readBlobText(blob as Blob)).resolves.toBe(
+      '"Обсяг, грн","Статус ""перевірки""","Примітка\nдата",Date\n12,review,"line 1\nline 2",2026-11-29',
+    );
+  });
+
   it("exports captured response bytes without JSON reserialization", async () => {
     const captured = new TextEncoder().encode('{ "z": 1,\n"a": [2] }');
     const createObjectUrlMock = vi

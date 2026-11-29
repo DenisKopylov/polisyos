@@ -1,12 +1,19 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { epochNonreceipt } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 
 import type { BureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 
 const { useBureaucraticRenderMock } = vi.hoisted(() => ({
   useBureaucraticRenderMock: vi.fn(),
 }));
+
+const { exportCapturedResponseBytesMock, printBureaucraticHtmlMock } =
+  vi.hoisted(() => ({
+    exportCapturedResponseBytesMock: vi.fn(),
+    printBureaucraticHtmlMock: vi.fn(),
+  }));
 
 vi.mock("@/api/hooks/useBureaucraticRender", () => ({
   useBureaucraticRender: (...args: unknown[]) =>
@@ -28,17 +35,29 @@ vi.mock("@/shared/ui/quantity", () => ({
   ),
 }));
 
+vi.mock("@/shared/ui/dataExport", () => ({
+  exportCapturedResponseBytes: exportCapturedResponseBytesMock,
+}));
+
+vi.mock("./export/export-pdf", () => ({
+  printBureaucraticHtml: printBureaucraticHtmlMock,
+}));
+
 import { BureaucraticArtifactView } from "./BureaucraticArtifactView";
 
 describe("BureaucraticArtifactView", () => {
   beforeEach(() => {
     useBureaucraticRenderMock.mockReset();
+    exportCapturedResponseBytesMock.mockReset();
+    printBureaucraticHtmlMock.mockReset();
     useBureaucraticRenderMock.mockReturnValue({
       data: { document: fixtureDocument("postanova_kmu") },
       isError: false,
       isLoading: false,
     });
   });
+
+  afterEach(() => window.localStorage.removeItem(LOCALE_STORAGE_KEY));
 
   it("renders genre picker, watermark, quantity and AST/export validation", () => {
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
@@ -68,7 +87,7 @@ describe("BureaucraticArtifactView", () => {
     const user = userEvent.setup();
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);
 
-    await user.click(screen.getByRole("radio", { name: /Законопроект/ }));
+    await user.click(screen.getByRole("radio", { name: /Draft law/ }));
     const trustView = screen.getByLabelText("Trust View");
     expect(trustView).toHaveClass("atlas-checkbox");
     await user.click(trustView);
@@ -82,6 +101,57 @@ describe("BureaucraticArtifactView", () => {
       },
       trustView: true,
     });
+  });
+
+  it("uses the interface locale for genre controls independently of the document", () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+    render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+
+    expect(screen.getByRole("radio", { name: /Законопроєкт/ })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Друк" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "DOCX недоступний" }),
+    ).toBeDisabled();
+  });
+
+  it("passes the same checked HTML to browser printing and download", async () => {
+    render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+
+    expect(screen.getByRole("button", { name: "Print" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "DOCX unavailable" }),
+    ).toBeDisabled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Download HTML" }),
+    );
+
+    expect(exportCapturedResponseBytesMock).toHaveBeenCalledOnce();
+    const [filename, bytes, mediaType] =
+      exportCapturedResponseBytesMock.mock.calls[0];
+    expect(filename).toBe("postanova_kmu-abcdef123456.html");
+    expect(mediaType).toBe("text/html;charset=utf-8");
+    const html = new TextDecoder().decode(bytes);
+    expect(html).toContain('<html lang="uk">');
+    expect(html).toContain('aria-labelledby="document-title"');
+    expect(html).toContain('<h1 id="document-title">Test document</h1>');
+    expect(html).toContain("<dt>Пакет</dt>");
+    await userEvent.click(screen.getByRole("button", { name: "Print" }));
+    expect(printBureaucraticHtmlMock).toHaveBeenCalledExactlyOnceWith(html);
+  });
+
+  it("disables print and download for a structurally invalid document", () => {
+    const fixture = { ...fixtureDocument("postanova_kmu"), title: "" };
+    useBureaucraticRenderMock.mockReturnValue({
+      data: { document: fixture },
+      isError: false,
+      isLoading: false,
+    });
+    render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+
+    expect(screen.getByRole("button", { name: "Print" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Download HTML" }),
+    ).toBeDisabled();
   });
 
   it("forwards the selected full artifact ref to the render query", () => {

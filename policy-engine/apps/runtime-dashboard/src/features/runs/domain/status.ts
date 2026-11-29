@@ -29,10 +29,7 @@ export function getAverageRunDuration(runs: AnyRun[]): number | null {
 export function groupRunsByStatus(runs: AnyRun[]) {
   const counts = new Map<string, number>();
   for (const run of runs) {
-    if (typeof run.status !== "string") {
-      continue;
-    }
-    const status = run.status;
+    const status = run.status ?? "";
     counts.set(status, (counts.get(status) ?? 0) + 1);
   }
   return Array.from(counts.entries())

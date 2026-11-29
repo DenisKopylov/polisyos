@@ -1,9 +1,7 @@
 import { useMemo } from "react";
-import type { QuantityValueOutput } from "@polisyos/runtime-api-client";
 
 import {
   ExplainabilityCard,
-  type ExplainabilityFactor,
   type ExplainabilityGovernance,
   type ExplainabilityLevel,
 } from "@/shared/ui/compounds/ExplainabilityCard";
@@ -16,60 +14,19 @@ import {
   type ProvenanceStep,
 } from "@/shared/ui/compounds/ProvenanceChain";
 import {
-  AttributionWaterfall,
-  type AttributionStep,
-} from "@/shared/ui/compounds/AttributionWaterfall";
-import {
-  FactorImportanceChart,
-  type ImportanceFactor,
-} from "@/shared/ui/compounds/FactorImportanceChart";
-import {
   ReasoningChainDisplay,
   type ReasoningStep,
 } from "@/shared/ui/compounds/ReasoningChainDisplay";
 import type { RunInspectorSummary } from "@/features/runs/context/RunInspectorContext";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { BlockerCard } from "@/shared/ui/compounds/BlockerCard";
-import { Quantity, untracedDecisionQuantity } from "@/shared/ui/quantity";
+import { Quantity } from "@/shared/ui/quantity";
 import { Card } from "@polisyos/atlas-ui";
 
 type RunExplainabilityPanelProps = {
   summary: RunInspectorSummary;
   level?: ExplainabilityLevel;
 };
-
-type AttributionAdapter = {
-  baseValue: QuantityValueOutput;
-  contributions: AttributionStep[];
-};
-
-export function buildRunExplainabilityDecisionQuantities(
-  summary: Pick<RunInspectorSummary, "decisionView">,
-): {
-  attributionBaseline: QuantityValueOutput;
-} {
-  const time = { valid_at: summary.decisionView?.generatedAt ?? null };
-  return {
-    attributionBaseline: untracedDecisionQuantity({
-      label: "Attribution baseline",
-      metricId: "run.attribution.baseline",
-      point: 0,
-      reasonCode: "explainability_baseline_without_runtime_quantity",
-      time,
-      trackingIssue: "ATLAS-DS4-C06",
-    }),
-  };
-}
-
-function factorDirection(value: number): ImportanceFactor["direction"] {
-  if (value > 0) {
-    return "positive";
-  }
-  if (value < 0) {
-    return "negative";
-  }
-  return "neutral";
-}
 
 function buildRecordedExplainabilityCard(summary: RunInspectorSummary) {
   if (summary.decisionScore.lineage.status !== "verified") {
@@ -83,25 +40,6 @@ function buildRecordedExplainabilityCard(summary: RunInspectorSummary) {
       summary.primaryIssue?.message ??
       summary.decisionHeadline,
   };
-}
-
-function buildExplainabilityFactors(
-  summary: RunInspectorSummary,
-): ExplainabilityFactor[] {
-  const impactRows = summary.impactRows ?? [];
-  if (impactRows.length > 0) {
-    return impactRows.map((row) => ({
-      direction: factorDirection(row.value),
-      label: row.label,
-      value: row.display,
-    }));
-  }
-
-  return (summary.decisionView?.keyMetrics ?? []).slice(0, 5).map((metric) => ({
-    direction: factorDirection(metric.value),
-    label: metric.name,
-    value: `${metric.formatted}${metric.unit}`,
-  }));
 }
 
 function buildProvenanceSteps(summary: RunInspectorSummary): ProvenanceStep[] {
@@ -219,54 +157,6 @@ function buildExplainabilityGovernance(
   };
 }
 
-function buildAttribution(summary: RunInspectorSummary): AttributionAdapter {
-  const { attributionBaseline } =
-    buildRunExplainabilityDecisionQuantities(summary);
-  const metricContributions = (summary.decisionView?.keyMetrics ?? [])
-    .slice(0, 5)
-    .map<AttributionStep>((metric) => ({
-      detail: `${metric.formatted}${metric.unit}`,
-      label: metric.name,
-      value: metric.value,
-    }));
-
-  if (metricContributions.length > 0) {
-    return {
-      baseValue: attributionBaseline,
-      contributions: metricContributions,
-    };
-  }
-
-  return {
-    baseValue: attributionBaseline,
-    contributions: (summary.impactRows ?? []).map((row) => ({
-      detail: row.display,
-      label: row.label,
-      value: row.value,
-    })),
-  };
-}
-
-function buildImportanceFactors(
-  summary: RunInspectorSummary,
-): ImportanceFactor[] {
-  if (summary.decisionView?.keyMetrics?.length) {
-    return summary.decisionView.keyMetrics.slice(0, 6).map((metric) => ({
-      detail: `${metric.formatted}${metric.unit}`,
-      direction: factorDirection(metric.value),
-      importance: Math.abs(metric.value),
-      label: metric.name,
-    }));
-  }
-
-  return (summary.impactRows ?? []).slice(0, 6).map((row) => ({
-    detail: row.display,
-    direction: factorDirection(row.value),
-    importance: Math.abs(row.value),
-    label: row.label,
-  }));
-}
-
 function buildReasoningSteps(summary: RunInspectorSummary): ReasoningStep[] {
   const steps: ReasoningStep[] = [
     {
@@ -317,10 +207,6 @@ export function RunExplainabilityPanel({
     () => buildRecordedExplainabilityCard(summary),
     [summary],
   );
-  const explainabilityFactors = useMemo(
-    () => buildExplainabilityFactors(summary),
-    [summary],
-  );
   const provenanceSteps = useMemo(
     () => buildProvenanceSteps(summary),
     [summary],
@@ -333,12 +219,10 @@ export function RunExplainabilityPanel({
     () => buildExplainabilityGovernance(governancePasses, summary),
     [governancePasses, summary],
   );
-  const attribution = useMemo(() => buildAttribution(summary), [summary]);
-  const importanceFactors = useMemo(
-    () => buildImportanceFactors(summary),
-    [summary],
-  );
   const reasoningSteps = useMemo(() => buildReasoningSteps(summary), [summary]);
+  const hasCandidateMetrics =
+    (summary.decisionView?.keyMetrics.length ?? 0) > 0 ||
+    (summary.impactRows?.length ?? 0) > 0;
   const producerBlockers =
     summary.run?.policy_design_case_projection?.closeout_truth.blockers ?? [];
 
@@ -347,7 +231,6 @@ export function RunExplainabilityPanel({
       {explainabilityCard ? (
         <ExplainabilityCard
           governance={governance}
-          keyFactors={explainabilityFactors}
           level={level}
           methodology={summary.pipeline?.source ?? undefined}
           verdict={explainabilityCard}
@@ -391,15 +274,16 @@ export function RunExplainabilityPanel({
             </Card>
           )}
 
-          {attribution.contributions.length > 0 && (
-            <Card className="p-4">
+          {hasCandidateMetrics && (
+            <Card
+              aria-label={t("pages.runs.explainability.attribution")}
+              className="p-4"
+              role="region"
+            >
               <p className="mb-3 text-xs font-semibold">
                 {t("pages.runs.explainability.attribution")}
               </p>
-              <AttributionWaterfall
-                baseValue={attribution.baseValue}
-                contributions={attribution.contributions}
-              />
+              <p className="text-muted text-sm">{t("common.unavailable")}</p>
             </Card>
           )}
         </div>
@@ -407,12 +291,16 @@ export function RunExplainabilityPanel({
 
       {level === "deep" && (
         <div className="grid gap-4 lg:grid-cols-2">
-          {importanceFactors.length > 0 && (
-            <Card className="p-4">
+          {hasCandidateMetrics && (
+            <Card
+              aria-label={t("pages.runs.explainability.factorImportance")}
+              className="p-4"
+              role="region"
+            >
               <p className="mb-3 text-xs font-semibold">
                 {t("pages.runs.explainability.factorImportance")}
               </p>
-              <FactorImportanceChart factors={importanceFactors} />
+              <p className="text-muted text-sm">{t("common.unavailable")}</p>
             </Card>
           )}
 

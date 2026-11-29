@@ -4,6 +4,201 @@ import {
 } from "@/shared/lib/domain/decision";
 
 describe("decision domain", () => {
+  it("projects admitted interval-only reports as evidence without creating a key metric", () => {
+    const envelope_ref = {
+      artifact_id: `sha256:${"a".repeat(64)}`,
+      manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+    };
+    const interval = {
+      confidence_level: 0.8,
+      envelope_ref,
+      inference_method: "bootstrap",
+      interval_semantics: "confidence_interval",
+      lower: 1,
+      point: 2.5,
+      source: "causal",
+      upper: 4,
+    };
+    const packet = {
+      governance: { verdict: "review" },
+      simulation_results: null,
+      uncertainty_bounds: { causal_effect_ci_level: 0.95 },
+      uncertainty: { intervals_by_metric: { causal_effect: interval } },
+    };
+    const read = parseDecisionCardPayload(packet);
+    expect(read?.keyMetrics).toEqual([]);
+    expect(read?.reportedIntervals).toEqual([
+      {
+        metricId: "causal_effect",
+        interval: {
+          lower: 1,
+          upper: 4,
+          point: 2.5,
+          level: 0.8,
+          semantics: "confidence_interval",
+          method: null,
+          inferenceMethod: "bootstrap",
+          source: "causal",
+          envelopeRef: {
+            artifactId: envelope_ref.artifact_id,
+            manifestProfileSha256: envelope_ref.manifest_profile_sha256,
+          },
+        },
+      },
+    ]);
+
+    const withExistingMetric = parseDecisionCardPayload({
+      ...packet,
+      simulation_results: { gdp_change: 0.025 },
+      uncertainty: {
+        intervals_by_metric: {
+          gdp_change: interval,
+          causal_effect: interval,
+          econometric_effect: {
+            ...interval,
+            envelope_ref: {
+              ...envelope_ref,
+              manifest_profile_sha256: `sha256:${"c".repeat(64)}`,
+            },
+          },
+          alternate_method: { ...interval, inference_method: "bayesian" },
+        },
+      },
+    });
+    expect(
+      withExistingMetric?.reportedIntervals?.map((row) => row.metricId),
+    ).toEqual(["econometric_effect", "alternate_method"]);
+
+    const missingLevel = parseDecisionCardPayload({
+      ...packet,
+      uncertainty: {
+        intervals_by_metric: {
+          causal_effect: { ...interval, confidence_level: null },
+        },
+      },
+    });
+    expect(missingLevel?.reportedIntervals?.[0]?.interval.level).toBeNull();
+    expect(
+      parseDecisionCardPayload({
+        ...packet,
+        uncertainty: {
+          intervals_by_metric: {
+            causal_effect: { ...interval, upper: null },
+          },
+        },
+      })?.reportedIntervals,
+    ).toEqual([]);
+  });
+
+  it.each(["card", "packet"])(
+    "preserves missing group totals, explicit zero and cohort shares in a %s",
+    (artifact) => {
+      const rows = [
+        {
+          cohort_label: "Observed zero",
+          population_share: 0,
+          delta: 1,
+          primary_delta: 1,
+        },
+        {
+          cohort_label: "Unreported share",
+          population_share: null,
+          delta: -1,
+          primary_delta: -1,
+        },
+      ];
+      const totals = {
+        winners_count: 6,
+        winners_share: 0.12,
+        losers_count: null,
+        losers_share: 0,
+      };
+      const payload =
+        artifact === "card"
+          ? {
+              confidence: "medium",
+              key_metrics: [],
+              policy_summary: "Sparse group totals.",
+              verdict: "review",
+              distributional: { ...totals, breakdowns: [["Group", rows]] },
+            }
+          : {
+              governance: { verdict: "review" },
+              distributional: {
+                ...totals,
+                breakdowns: [{ dimension_label: "Group", cohorts: rows }],
+              },
+            };
+
+      expect(parseDecisionCardPayload(payload)?.distributional).toMatchObject({
+        winnersCount: 6,
+        winnersShare: 0.12,
+        losersCount: null,
+        losersShare: 0,
+        breakdowns: [
+          { rows: [{ populationShare: 0 }, { populationShare: null }] },
+        ],
+      });
+    },
+  );
+
+  it("preserves a near-zero reported estimate and the exact diagnostic limitation", () => {
+    const parsed = parseDecisionCardPayload({
+      governance: { verdict: "review" },
+      causal: {
+        status: "success",
+        point_estimate: -1.9800560336114032e-14,
+        diagnostics: [
+          {
+            test_name: "pre_trend_parallelism",
+            passed: true,
+            details: {
+              identification_authority: false,
+              limitation:
+                "Non-rejection cannot establish untreated potential-outcome parallel trends.",
+            },
+          },
+        ],
+      },
+    });
+
+    expect(parsed?.causalReport).toEqual({
+      status: "success",
+      statusReason: null,
+      pointEstimate: -1.9800560336114032e-14,
+      diagnosticsAvailable: true,
+      limitations: [
+        "Non-rejection cannot establish untreated potential-outcome parallel trends.",
+      ],
+    });
+  });
+
+  it("distinguishes an unavailable report from missing and explicitly empty diagnostics", () => {
+    const packet = { governance: { verdict: "review" } };
+    const causal = {
+      status: "input_invalid",
+      status_reason: "DiD requires both treated and control groups",
+      point_estimate: null,
+    };
+
+    expect(parseDecisionCardPayload(packet)?.causalReport).toBeUndefined();
+    expect(
+      parseDecisionCardPayload({ ...packet, causal })?.causalReport,
+    ).toEqual({
+      status: "input_invalid",
+      statusReason: "DiD requires both treated and control groups",
+      pointEstimate: null,
+      diagnosticsAvailable: false,
+      limitations: [],
+    });
+    expect(
+      parseDecisionCardPayload({
+        ...packet,
+        causal: { ...causal, diagnostics: [] },
+      })?.causalReport?.diagnosticsAvailable,
+    ).toBe(true);
+  });
+
   it("preserves opaque owner verdict labels without guessing a decision grade", () => {
     const novel = parseDecisionCardPayload({
       confidence: "medium",
@@ -137,6 +332,7 @@ describe("decision domain", () => {
         losers_count: "2",
         losers_share: "0.2",
         winners_count: "10",
+        vulnerable_losers_count: 1,
         winners_share: "0.8",
       },
       generated_at: "2026-03-09T10:00:00Z",
@@ -227,6 +423,7 @@ describe("decision domain", () => {
       ],
       metricComparisons: [],
       metricValidationFamilyAdjustment: null,
+      reportedIntervals: [],
       policySummary: "Explicit summary",
       runId: "run-card",
       sourceKind: "decision_card",
@@ -271,6 +468,7 @@ describe("decision domain", () => {
         overall_gini_before: "0.4",
         overall_gini_delta: "-0.05",
         winners_count: "12",
+        vulnerable_losers_count: 1,
         winners_share: "0.75",
       },
       feedback: {
@@ -467,6 +665,7 @@ describe("decision domain", () => {
         hypothesesTotal: 1,
         method: "holm",
       },
+      reportedIntervals: [],
       policySummary: "Policy with 2 intervention(s)",
       runId: "run-packet",
       sourceKind: "decision_packet",

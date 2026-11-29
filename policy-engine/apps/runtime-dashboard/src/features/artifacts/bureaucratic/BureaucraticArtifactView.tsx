@@ -5,6 +5,7 @@ import { useBureaucraticRender } from "@/api/hooks/useBureaucraticRender";
 import type { EvidenceArtifactRef } from "@/shared/lib/domain/evidence";
 import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
 import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
+import { exportCapturedResponseBytes } from "@/shared/ui/dataExport";
 import { Button, Checkbox } from "@polisyos/atlas-ui";
 
 import {
@@ -13,9 +14,8 @@ import {
 } from "./ast/bureaucratic-document-ast";
 import { validateBureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 import { BureaucraticGenrePicker } from "./BureaucraticGenrePicker";
-import { buildBureaucraticDocxSource } from "./export/export-docx";
 import { exportBureaucraticHtml } from "./export/export-html";
-import { exportBureaucraticPdf } from "./export/export-pdf";
+import { printBureaucraticHtml } from "./export/export-pdf";
 import { checkBureaucraticExportParity } from "./export/parity-check";
 import { AnalitichnaZapyskaRenderer } from "./renderers/AnalitichnaZapyskaRenderer";
 import { ExpertVysnovokRenderer } from "./renderers/ExpertVysnovokRenderer";
@@ -60,11 +60,7 @@ export function BureaucraticArtifactView({
     () => (document ? validateBureaucraticDocumentAST(document) : undefined),
     [document],
   );
-  const docxSource = useMemo(
-    () =>
-      document ? buildBureaucraticDocxSource(document, htmlSource) : undefined,
-    [document, htmlSource],
-  );
+  const canExport = Boolean(validation?.valid && parity?.passed);
 
   return (
     <section className="border-line bg-panel space-y-4 rounded-xl border p-4">
@@ -106,24 +102,37 @@ export function BureaucraticArtifactView({
               size="sm"
               type="button"
               variant="ghost"
-              onClick={() =>
-                exportBureaucraticPdf(document, `#${printTargetId}`)
-              }
+              disabled={!canExport}
+              onClick={() => printBureaucraticHtml(htmlSource)}
             >
               <Printer className="size-4" aria-hidden="true" />
-              {t("pages.artifacts.bureaucratic.printPdf")}
+              {t("pages.artifacts.bureaucratic.print")}
+            </Button>
+            <Button
+              size="sm"
+              type="button"
+              variant="ghost"
+              disabled={!canExport}
+              onClick={() =>
+                exportCapturedResponseBytes(
+                  `${document.genre}-${document.packet_hash.slice(0, 12)}.html`,
+                  new TextEncoder().encode(htmlSource),
+                  "text/html;charset=utf-8",
+                )
+              }
+            >
+              <Download className="size-4" aria-hidden="true" />
+              {t("pages.artifacts.bureaucratic.htmlDownload")}
             </Button>
             <Button size="sm" type="button" variant="ghost" disabled>
-              <Download className="size-4" aria-hidden="true" />
-              {t("pages.artifacts.bureaucratic.docxSourceReady")}
+              {t("pages.artifacts.bureaucratic.docxUnavailable")}
             </Button>
             <span className="text-muted inline-flex items-center gap-1 text-xs">
               <FileCheck2 className="size-4" aria-hidden="true" />
-              {t("pages.artifacts.bureaucratic.validationStatus", {
+              {t("pages.artifacts.bureaucratic.htmlValidationStatus", {
                 ast: validation?.valid
                   ? t("pages.artifacts.bureaucratic.valid")
                   : t("pages.artifacts.bureaucratic.needsReview"),
-                filename: docxSource?.filename ?? "-",
                 parity: parity?.passed
                   ? t("pages.artifacts.bureaucratic.passed")
                   : t("pages.artifacts.bureaucratic.needsReview"),

@@ -248,8 +248,41 @@ export default function RunsList() {
     [label, locale, t],
   );
 
+  function runsExportContext() {
+    const page = runsQuery.data?.page;
+
+    return {
+      export_version: "runs-view.v1",
+      export_scope: "current_page",
+      exported_row_count: displayedRuns.length,
+      page_cursor: page?.cursor ?? null,
+      page_total: page?.total ?? null,
+      has_next_page: Boolean(page?.next_cursor),
+      applied_filters: {
+        q: runsFilters.q ?? null,
+        status: runsFilters.status ?? null,
+        from_ts: runsFilters.from_ts ?? null,
+        to_ts: runsFilters.to_ts ?? null,
+      },
+      epoch_projection_included: false,
+    };
+  }
+
   function exportRunsCsv() {
-    exportCsv("runs-view.csv", displayedRuns, columns);
+    const runColumns = columns
+      .filter((column) => column.key !== "epoch")
+      .map((column) =>
+        column.key === "duration"
+          ? { ...column, exportHeader: "duration_ms" }
+          : column,
+      );
+    const contextColumns = Object.entries(runsExportContext()).map(
+      ([key, value]) => ({ key, header: key, exportValue: () => value }),
+    );
+    exportCsv("runs-view.csv", displayedRuns, [
+      ...runColumns,
+      ...contextColumns,
+    ]);
   }
 
   function exportRunsJson() {
@@ -263,6 +296,7 @@ export default function RunsList() {
       },
       page: runsQuery.data?.page ?? null,
       runs: displayedRuns,
+      export_context: runsExportContext(),
     });
   }
 

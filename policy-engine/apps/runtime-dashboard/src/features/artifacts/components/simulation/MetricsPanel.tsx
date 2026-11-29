@@ -16,15 +16,19 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { UncertaintyBand } from "@/shared/charts";
 import { Select } from "@polisyos/atlas-ui";
 import { chartTheme } from "@/shared/ui";
-import type {
-  SimulationMetric,
-  TimeSeries,
+import {
+  getConfidenceBands,
+  getReportedInterval,
+  type ReportedInterval,
+  type SimulationMetric,
+  type TimeSeries,
 } from "@/shared/lib/domain/simulation";
 import type {
   MetricValidationComparisonRow,
   MetricValidationFamilyAdjustment,
 } from "@/shared/lib/domain/metricValidation";
 import { clamp } from "@/shared/lib/parsing";
+import { formatNumber, formatPercent } from "@/shared/i18n/formatters/number";
 
 type MetricsPanelProps = {
   metrics: SimulationMetric[];
@@ -41,17 +45,51 @@ function normalizeMagnitude(value: number, max: number): number {
   return clamp(Math.abs(value) / max, 0.1, 1);
 }
 
-function uncertaintyBands(metric: SimulationMetric) {
-  if (metric.ciLower === null || metric.ciUpper === null) {
-    return [];
-  }
-  return [
-    {
-      lower: metric.ciLower,
-      upper: metric.ciUpper,
-      level: metric.ciLevel ?? 0.95,
-    },
-  ];
+export function ReportedIntervalSummary({
+  interval,
+  minimumFractionDigits,
+  showProvenance = true,
+  unit,
+}: {
+  interval: ReportedInterval;
+  minimumFractionDigits?: number;
+  showProvenance?: boolean;
+  unit?: string;
+}) {
+  const { locale, t } = useI18n();
+  const boundFormat = { minimumFractionDigits, maximumFractionDigits: 3 };
+  const formatBound = (bound: number) =>
+    `${formatNumber(bound, boundFormat, locale)}${unit ? ` ${unit}` : ""}`;
+  const level =
+    interval.level !== null
+      ? formatPercent(interval.level, undefined, locale)
+      : interval.semantics !== "deterministic_bounds" &&
+          interval.semantics !== "heuristic_range"
+        ? t("shared.charts.uncertaintyBand.levelUnknown")
+        : null;
+  return (
+    <p className="text-muted text-xs">
+      {[
+        t("shared.charts.uncertaintyBand.reportedBounds", {
+          type: t(
+            `shared.charts.uncertaintyBand.semantics.${interval.semantics ?? "unknown"}`,
+          ),
+          lower: formatBound(interval.lower),
+          upper: formatBound(interval.upper),
+        }),
+        level,
+        showProvenance ? interval.inferenceMethod : null,
+        showProvenance &&
+        interval.method !== "none" &&
+        interval.method !== interval.inferenceMethod
+          ? interval.method
+          : null,
+        showProvenance ? interval.source : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    </p>
+  );
 }
 
 export default function MetricsPanel({
@@ -97,6 +135,8 @@ export default function MetricsPanel({
           <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
             {metrics.slice(0, 8).map((metric) => {
               const width = `${Math.round(normalizeMagnitude(metric.value, maxMetricMagnitude) * 100)}%`;
+              const interval = getReportedInterval(metric);
+              const bands = getConfidenceBands(interval);
               return (
                 <article
                   key={metric.key}
@@ -107,16 +147,11 @@ export default function MetricsPanel({
                     {metric.formatted}
                     {metric.unit ? ` ${metric.unit}` : ""}
                   </p>
-                  {metric.ciLower !== null && metric.ciUpper !== null ? (
-                    <p className="text-muted text-xs">
-                      {t("pages.artifacts.simulation.metricsPanel.ciRange", {
-                        lower: metric.ciLower.toFixed(3),
-                        upper: metric.ciUpper.toFixed(3),
-                      })}
-                      {metric.ciLevel !== null
-                        ? ` @ ${(metric.ciLevel * 100).toFixed(0)}%`
-                        : ""}
-                    </p>
+                  {interval ? (
+                    <ReportedIntervalSummary
+                      interval={interval}
+                      unit={metric.reportedInterval ? metric.unit : undefined}
+                    />
                   ) : null}
                   {metric.testLabel ||
                   metric.pValue != null ||
@@ -141,10 +176,10 @@ export default function MetricsPanel({
                       {metric.assumptionWarnings.join(", ")}
                     </p>
                   ) : null}
-                  {uncertaintyBands(metric).length > 0 ? (
+                  {bands.length > 0 ? (
                     <UncertaintyBand
-                      estimate={metric.value}
-                      bands={uncertaintyBands(metric)}
+                      estimate={interval?.point ?? metric.value}
+                      bands={bands}
                       label={`${metric.label} interval`}
                       unit={metric.unit ? ` ${metric.unit}` : ""}
                       disputed={Boolean(metric.assumptionWarnings?.length)}

@@ -5,6 +5,34 @@ import type { SimulationMetric } from "@/shared/lib/domain/simulation";
 import { renderWithProviders } from "@/test/render";
 
 describe("MetricsPanel", () => {
+  it("retains the numeric bounds of an unknown interval without a confidence-band label", () => {
+    const metric: SimulationMetric = {
+      ciLevel: null,
+      ciLower: 0.2,
+      ciUpper: 0.5,
+      formatted: "+0.40",
+      key: "observed",
+      label: "Observed",
+      unit: "",
+      value: 0.4,
+    };
+
+    renderWithProviders(
+      <MetricsPanel
+        metricComparisons={[]}
+        metricValidationFamilyAdjustment={null}
+        metrics={[metric]}
+        showUncertainty
+        timeSeries={[]}
+      />,
+    );
+
+    expect(screen.getByText(/0\.2.*0\.5.*Level unknown/)).toBeVisible();
+    expect(
+      screen.queryByRole("img", { name: /95% confidence interval/i }),
+    ).toBeNull();
+  });
+
   it("renders metric quantity without local severity metadata", () => {
     const metric: SimulationMetric = {
       assumptionWarnings: [],

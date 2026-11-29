@@ -38,6 +38,7 @@ import {
   resolveDefaultEvidenceFocus,
 } from "@/shared/lib/domain/evidence";
 import { parseEvidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
+import { asRecord } from "@/shared/lib/parsing";
 import { formatDate, formatNumber, formatPercent } from "@/shared/lib/utils";
 import {
   markUiMilestone,
@@ -81,8 +82,14 @@ const evidenceHeroProvenance: ProvenanceItem[] = [
   },
 ];
 
+function readCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null;
+}
+
 export default function EvidenceFabric() {
-  const { t, label } = useI18n();
+  const { t, label, locale } = useI18n();
   const isMobile = useIsMobile();
   const [searchParams, setSearchParams] = useSearchParams();
   const {
@@ -117,12 +124,73 @@ export default function EvidenceFabric() {
     Boolean(runId),
   );
 
-  const profiles = profilesQuery.data?.profiles ?? [];
-  const connectors = connectorsQuery.data?.connectors ?? [];
+  const profileRows = profilesQuery.data?.profiles;
+  const connectorRows = connectorsQuery.data?.connectors;
+  const profileInventory =
+    Array.isArray(profileRows) &&
+    profileRows.every((row) => typeof asRecord(row)?.profile_id === "string")
+      ? profileRows
+      : null;
+  const connectorInventory =
+    Array.isArray(connectorRows) &&
+    connectorRows.every(
+      (row) => typeof asRecord(row)?.connector_id === "string",
+    )
+      ? connectorRows
+      : null;
+  const profiles = profileInventory ?? [];
+  const connectors = connectorInventory ?? [];
   const availableProfiles = profiles.filter(
-    (profile) => profile.connector_available,
+    (profile) =>
+      typeof profile.connector_available === "boolean" &&
+      profile.connector_available,
   );
-  const loadedConnectors = connectors.filter((connector) => connector.loaded);
+  const registeredConnectorCount =
+    !connectorsQuery.isLoading && !connectorsQuery.isError
+      ? (connectorInventory?.length ?? null)
+      : null;
+  const loadedConnectorCount =
+    registeredConnectorCount !== null &&
+    connectors.every((connector) => typeof connector.loaded === "boolean")
+      ? connectors.filter((connector) => connector.loaded).length
+      : null;
+  const profileCount =
+    !profilesQuery.isLoading && !profilesQuery.isError
+      ? (profileInventory?.length ?? null)
+      : null;
+  const availableProfileCount =
+    profileCount !== null &&
+    profiles.every(
+      (profile) => typeof profile.connector_available === "boolean",
+    )
+      ? availableProfiles.length
+      : null;
+  const sourceGapCount =
+    profileCount !== null && availableProfileCount !== null
+      ? profileCount - availableProfileCount
+      : null;
+  const indexStats = indexStatsQuery.isError
+    ? null
+    : indexStatsQuery.data?.stats;
+  const indexDocCount = readCount(indexStats?.index_docs_total);
+  const docsAddedCount = readCount(indexStats?.docs_added_last_run);
+
+  function formatCount(count: number | null) {
+    return count === null
+      ? t("common.unknown")
+      : formatNumber(count, undefined, locale);
+  }
+
+  const registeredConnectorsLabel =
+    registeredConnectorCount === null
+      ? null
+      : t("pages.evidence.totalConnectors", {
+          count: registeredConnectorCount,
+        });
+  const docsAddedLabel =
+    docsAddedCount === null
+      ? null
+      : t("pages.evidence.docsAdded", { count: docsAddedCount });
   const runContext = useMemo(
     () => normalizeRunEvidenceContext(runContextQuery.data?.context),
     [runContextQuery.data],
@@ -202,10 +270,6 @@ export default function EvidenceFabric() {
           metadata: candidate.metadata ?? {},
         }))
   ).slice(0, 3);
-  const sourceGapCount = Math.max(
-    profiles.length - availableProfiles.length,
-    0,
-  );
   const averagePromotionConfidence =
     featuredPromotions.length > 0
       ? featuredPromotions.reduce(
@@ -239,9 +303,8 @@ export default function EvidenceFabric() {
       buildConnectorCharacterCards({
         connectors,
         profiles,
-        runContext,
       }),
-    [connectors, profiles, runContext],
+    [connectors, profiles],
   );
   const activeProductionSurface = surface ?? "freshness-braid";
 
@@ -359,13 +422,6 @@ export default function EvidenceFabric() {
             <p className="topbar-subtitle">{t("pages.evidence.subtitle")}</p>
           </div>
           <div className="topbar-actions">
-            {loadedConnectors.length > 0 ? (
-              <Badge kind="ok">
-                {t("pages.evidence.totalConnectors", {
-                  count: formatNumber(loadedConnectors.length),
-                })}
-              </Badge>
-            ) : null}
             {runId && runContext ? (
               <Badge kind="warn">
                 {t("pages.evidence.runContextSummary", {
@@ -466,17 +522,29 @@ export default function EvidenceFabric() {
           className="grid gap-3 md:grid-cols-2 xl:grid-cols-4"
           data-testid="evidence-metric-strip"
         >
-          <div className="compact-metric">
-            <span>{t("pages.evidence.connectors")}</span>
-            <strong>{formatNumber(loadedConnectors.length)}</strong>
+          <div
+            aria-label={t("pages.evidence.loadedConnectors")}
+            className="compact-metric"
+            role="group"
+          >
+            <span>{t("pages.evidence.loadedConnectors")}</span>
+            <strong>{formatCount(loadedConnectorCount)}</strong>
           </div>
-          <div className="compact-metric">
+          <div
+            aria-label={t("pages.evidence.sourceProfiles")}
+            className="compact-metric"
+            role="group"
+          >
             <span>{t("pages.evidence.sourceProfiles")}</span>
-            <strong>{formatNumber(availableProfiles.length)}</strong>
+            <strong>{formatCount(availableProfileCount)}</strong>
           </div>
-          <div className="compact-metric">
+          <div
+            aria-label={t("common.gaps")}
+            className="compact-metric"
+            role="group"
+          >
             <span>{t("common.gaps")}</span>
-            <strong>{formatNumber(sourceGapCount)}</strong>
+            <strong>{formatCount(sourceGapCount)}</strong>
           </div>
           <div className="compact-metric">
             <span>{t("common.confidence")}</span>
@@ -530,26 +598,32 @@ export default function EvidenceFabric() {
                 </p>
                 <h4>{t("pages.evidence.sourceAtlasTitle")}</h4>
               </div>
-              <Badge kind="neutral">
-                {t("pages.evidence.docsAdded", {
-                  count: formatNumber(
-                    indexStatsQuery.data?.stats.docs_added_last_run ?? 0,
-                  ),
-                })}
-              </Badge>
+              {docsAddedLabel ? (
+                <Badge kind="neutral">{docsAddedLabel}</Badge>
+              ) : null}
             </div>
+            {indexStatsQuery.isError ? (
+              <ApiErrorAlert error={indexStatsQuery.error} />
+            ) : null}
             <div className="grid grid-cols-3 gap-3">
-              <div className="compact-metric">
-                <span>{t("pages.evidence.connectors")}</span>
-                <strong>{formatNumber(loadedConnectors.length)}</strong>
+              <div
+                aria-label={t("pages.evidence.loadedConnectors")}
+                className="compact-metric"
+                role="group"
+              >
+                <span>{t("pages.evidence.loadedConnectors")}</span>
+                <strong>{formatCount(loadedConnectorCount)}</strong>
+                {registeredConnectorsLabel ? (
+                  <span>{registeredConnectorsLabel}</span>
+                ) : null}
               </div>
               <div className="compact-metric">
                 <span>{t("pages.evidence.sourceProfiles")}</span>
-                <strong>{formatNumber(availableProfiles.length)}</strong>
+                <strong>{formatCount(availableProfileCount)}</strong>
               </div>
               <div className="compact-metric">
                 <span>{t("common.gaps")}</span>
-                <strong>{formatNumber(sourceGapCount)}</strong>
+                <strong>{formatCount(sourceGapCount)}</strong>
               </div>
             </div>
           </Card>
@@ -628,13 +702,11 @@ export default function EvidenceFabric() {
                     {t("pages.evidence.sourceAtlasBody")}
                   </p>
                 </div>
-                <span className="text-muted font-mono text-[11px] tracking-[0.18em] uppercase">
-                  {t("pages.evidence.docsAdded", {
-                    count: formatNumber(
-                      indexStatsQuery.data?.stats.docs_added_last_run ?? 0,
-                    ),
-                  })}
-                </span>
+                {docsAddedLabel ? (
+                  <span className="text-muted font-mono text-[11px] tracking-[0.18em] uppercase">
+                    {docsAddedLabel}
+                  </span>
+                ) : null}
               </div>
               <div className="grid gap-3">
                 {featuredProfiles.map((profile) => (
@@ -646,15 +718,15 @@ export default function EvidenceFabric() {
                     <p className="text-muted mt-2 text-sm">
                       {profile.source_organization} · {profile.connector_family}{" "}
                       ·{" "}
-                      {profile.estimated_datasets != null
-                        ? t("pages.evidence.datasetsCount", {
-                            count: formatNumber(profile.estimated_datasets),
-                          })
-                        : t("common.unavailable")}
+                      {t("pages.evidence.estimatedDatasets", {
+                        value: formatCount(
+                          readCount(profile.estimated_datasets),
+                        ),
+                      })}
                     </p>
                   </div>
                 ))}
-                {featuredProfiles.length === 0 ? (
+                {featuredProfiles.length === 0 && profilesQuery.isLoading ? (
                   <div className="bg-surface/75 border-line rounded-2xl border p-4">
                     <strong>{t("pages.evidence.sourceProfiles")}</strong>
                     <p className="text-muted mt-2 text-sm">
@@ -664,16 +736,16 @@ export default function EvidenceFabric() {
                 ) : null}
                 <div className="grid gap-3 md:grid-cols-3">
                   <div className="compact-metric">
-                    <span>{t("pages.evidence.connectors")}</span>
-                    <strong>{formatNumber(loadedConnectors.length)}</strong>
+                    <span>{t("pages.evidence.loadedConnectors")}</span>
+                    <strong>{formatCount(loadedConnectorCount)}</strong>
                   </div>
                   <div className="compact-metric">
                     <span>{t("pages.evidence.sourceProfiles")}</span>
-                    <strong>{formatNumber(availableProfiles.length)}</strong>
+                    <strong>{formatCount(availableProfileCount)}</strong>
                   </div>
                   <div className="compact-metric">
                     <span>{t("common.gaps")}</span>
-                    <strong>{formatNumber(sourceGapCount)}</strong>
+                    <strong>{formatCount(sourceGapCount)}</strong>
                   </div>
                 </div>
               </div>
@@ -803,43 +875,40 @@ export default function EvidenceFabric() {
                 {t("pages.evidence.sourceProfiles")}
               </p>
               <p className="text-2xl font-semibold">
-                {formatNumber(availableProfiles.length)}
+                {formatCount(availableProfileCount)}
               </p>
-              <p className="text-muted text-xs">
-                {t("pages.evidence.totalProfiles", {
-                  count: formatNumber(profiles.length),
-                })}
-              </p>
+              {profileCount !== null ? (
+                <p className="text-muted text-xs">
+                  {t("pages.evidence.totalProfiles", { count: profileCount })}
+                </p>
+              ) : null}
             </Card>
             <Card>
               <p className="text-muted text-xs uppercase">
-                {t("pages.evidence.connectors")}
+                {t("pages.evidence.loadedConnectors")}
               </p>
               <p className="text-2xl font-semibold">
-                {formatNumber(loadedConnectors.length)}
+                {formatCount(loadedConnectorCount)}
               </p>
-              <p className="text-muted text-xs">
-                {t("pages.evidence.totalConnectors", {
-                  count: formatNumber(connectors.length),
-                })}
-              </p>
+              {registeredConnectorsLabel ? (
+                <p className="text-muted text-xs">
+                  {registeredConnectorsLabel}
+                </p>
+              ) : null}
             </Card>
-            <Card>
+            <Card aria-label={t("pages.evidence.indexDocs")} role="group">
               <p className="text-muted text-xs uppercase">
                 {t("pages.evidence.indexDocs")}
               </p>
               <p className="text-2xl font-semibold">
-                {formatNumber(
-                  indexStatsQuery.data?.stats.index_docs_total ?? 0,
-                )}
+                {formatCount(indexDocCount)}
               </p>
-              <p className="text-muted text-xs">
-                {t("pages.evidence.docsAdded", {
-                  count: formatNumber(
-                    indexStatsQuery.data?.stats.docs_added_last_run ?? 0,
-                  ),
-                })}
-              </p>
+              {docsAddedLabel ? (
+                <p className="text-muted text-xs">{docsAddedLabel}</p>
+              ) : null}
+              {indexStatsQuery.isError ? (
+                <ApiErrorAlert error={indexStatsQuery.error} />
+              ) : null}
             </Card>
             <Card>
               <p className="text-muted text-xs uppercase">
@@ -1134,13 +1203,13 @@ export default function EvidenceFabric() {
                         <span className="border-line rounded-full border px-2 py-1">
                           {profile.connector_family}
                         </span>
-                        {profile.estimated_datasets != null ? (
-                          <span className="border-line rounded-full border px-2 py-1">
-                            {t("pages.evidence.datasetsCount", {
-                              count: formatNumber(profile.estimated_datasets),
-                            })}
-                          </span>
-                        ) : null}
+                        <span className="border-line rounded-full border px-2 py-1">
+                          {t("pages.evidence.estimatedDatasets", {
+                            value: formatCount(
+                              readCount(profile.estimated_datasets),
+                            ),
+                          })}
+                        </span>
                       </div>
                     </div>
                   ))}
@@ -1168,39 +1237,64 @@ export default function EvidenceFabric() {
             ) : null}
             {!connectorsQuery.isLoading && !connectorsQuery.isError ? (
               <div className="mt-3 space-y-2">
-                {connectors.slice(0, 6).map((connector) => (
-                  <div
-                    key={connector.connector_id}
-                    className="bg-surface/80 border-line rounded-xl border p-3 text-sm"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold">{connector.connector_id}</p>
-                      <Badge kind={connector.loaded ? "ok" : "warn"}>
-                        {connector.loaded ? "healthy" : "unavailable"}
-                      </Badge>
-                    </div>
-                    <p className="text-muted mt-1 text-xs">
-                      {t("pages.evidence.connectorVersion", {
-                        namespace: connector.namespace,
-                        version: connector.version,
-                      })}
-                    </p>
-                    <p className="text-muted mt-1 text-xs">
-                      {t("pages.evidence.datasetsCount", {
-                        count: formatNumber(
-                          connector.known_datasets?.length ?? 0,
-                        ),
-                      })}
-                    </p>
-                    {connector.last_health_check ? (
+                {connectors.length === 0 ? (
+                  <p className="text-muted text-sm">
+                    {registeredConnectorCount === 0
+                      ? t("phase32.connectors.emptyBody")
+                      : t("common.unknown")}
+                  </p>
+                ) : null}
+                {connectors.slice(0, 6).map((connector) => {
+                  const datasets = connector.known_datasets;
+                  const loadStatus =
+                    typeof connector.loaded === "boolean"
+                      ? connector.loaded
+                      : null;
+                  const knownDatasetCount =
+                    Array.isArray(datasets) &&
+                    datasets.every((dataset) => typeof dataset === "string")
+                      ? datasets.length
+                      : null;
+                  return (
+                    <div
+                      key={connector.connector_id}
+                      aria-label={connector.connector_id}
+                      className="bg-surface/80 border-line rounded-xl border p-3 text-sm"
+                      role="group"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold">
+                          {connector.connector_id}
+                        </p>
+                        <Badge kind={loadStatus ? "ok" : "neutral"}>
+                          {loadStatus === null
+                            ? t("common.unknown")
+                            : loadStatus
+                              ? t("phase32.connectors.loaded")
+                              : t("phase32.connectors.unavailable")}
+                        </Badge>
+                      </div>
                       <p className="text-muted mt-1 text-xs">
-                        {t("pages.evidence.checkedAt", {
-                          date: formatDate(connector.last_health_check),
+                        {t("pages.evidence.connectorVersion", {
+                          namespace: connector.namespace,
+                          version: connector.version,
                         })}
                       </p>
-                    ) : null}
-                  </div>
-                ))}
+                      <p className="text-muted mt-1 text-xs">
+                        {t("pages.evidence.knownDatasets", {
+                          value: formatCount(knownDatasetCount),
+                        })}
+                      </p>
+                      {connector.last_health_check ? (
+                        <p className="text-muted mt-1 text-xs">
+                          {t("pages.evidence.checkedAt", {
+                            date: formatDate(connector.last_health_check),
+                          })}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </Card>

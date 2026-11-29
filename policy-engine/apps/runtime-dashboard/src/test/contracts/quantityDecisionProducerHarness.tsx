@@ -7,7 +7,7 @@ import {
 } from "@/features/evidence/domain/productionSlice";
 import { AtlasRunDeck } from "@/features/runs/components/AtlasRunDeck";
 import { PublicSectorReadinessPanel } from "@/features/runs/components/PublicSectorReadinessPanel";
-import * as explainabilityModule from "@/features/runs/components/RunExplainabilityPanel";
+import { RunExplainabilityPanel } from "@/features/runs/components/RunExplainabilityPanel";
 import { PublicationPacketPanel } from "@/features/runs/components/PublicationPacketPanel";
 import { ATLAS_STANDALONE_DECK_TEMPLATE } from "@/features/runs/domain/deckTemplate";
 import {
@@ -74,23 +74,7 @@ function offlineConnectorCards(): ConnectorCharacterCard[] {
       },
     ],
     profiles: [],
-    runContext: null,
   });
-}
-
-function explainabilityQuantities(): UnknownRecord {
-  const candidate = explainabilityModule as UnknownRecord;
-  const builder = candidate.buildRunExplainabilityDecisionQuantities;
-  if (typeof builder !== "function") {
-    return {};
-  }
-  return builder({
-    ...baseDecisionView,
-    blockerCount: 0,
-    decisionScore: null,
-    decisionView: baseDecisionView,
-    impactRows: [],
-  }) as UnknownRecord;
 }
 
 function runDecisionScore(input: {
@@ -116,7 +100,7 @@ function runExplainabilityConsumer(input: {
 }): ReactElement {
   const decisionScore = runDecisionScore(input);
   return (
-    <explainabilityModule.RunExplainabilityPanel
+    <RunExplainabilityPanel
       level="deep"
       summary={
         {
@@ -175,33 +159,13 @@ export const quantityDecisionProducerProbes: QuantityProducerProbe[] = [
   {
     column: 9,
     expectedMetricId: "connector.offline.error_budget_burn",
-    expectedPoint: 1,
+    expectedPoint: null,
     line: 264,
     path: productionPath,
     read: () => offlineConnectorCards()[0]?.errorBudgetBurn,
     renderConsumer: () => (
       <ConnectorCharacterCards cards={offlineConnectorCards()} />
     ),
-  },
-  {
-    column: 18,
-    expectedMetricId: "run.attribution.baseline",
-    expectedPoint: 0,
-    line: 323,
-    path: explainabilityPath,
-    read: () => explainabilityQuantities().attributionBaseline,
-    renderConsumer: () =>
-      runExplainabilityConsumer({ confidence: "HIGH", point: 0.84 }),
-  },
-  {
-    column: 16,
-    expectedMetricId: "run.attribution.baseline",
-    expectedPoint: 0,
-    line: 329,
-    path: explainabilityPath,
-    read: () => explainabilityQuantities().attributionBaseline,
-    renderConsumer: () =>
-      runExplainabilityConsumer({ confidence: "HIGH", point: 0.84 }),
   },
   {
     column: 20,
@@ -246,6 +210,12 @@ export const quantityDecisionProducerProbes: QuantityProducerProbe[] = [
     ),
   },
 ];
+
+// FG-20 retires both C06 origins for the invented zero prediction baseline.
+export const retiredAttributionBaselineIdentities = [
+  { column: 18, line: 323, path: explainabilityPath },
+  { column: 16, line: 329, path: explainabilityPath },
+] as const;
 
 export const removedAuthorityGuessIdentities = [
   {

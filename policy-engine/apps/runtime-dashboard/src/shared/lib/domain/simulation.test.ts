@@ -1,6 +1,71 @@
 import { normalizeSimulationPayload } from "@/shared/lib/domain/simulation";
 
 describe("simulation domain", () => {
+  it("uses a content-bound 80% interval and ignores a broken typed record before legacy fallback", () => {
+    const envelopeRef = {
+      artifact_id: `sha256:${"a".repeat(64)}`,
+      manifest_profile_sha256: "b".repeat(64),
+    };
+    const model = normalizeSimulationPayload("scientist.decision_packet", {
+      simulation_results: { documented: 0.4, legacy: 0.4 },
+      uncertainty_bounds: {
+        documented_lower: 0.15,
+        documented_upper: 0.65,
+        documented_ci_level: 0.95,
+        legacy_lower: 0.2,
+        legacy_upper: 0.6,
+        legacy_ci_level: 0.8,
+      },
+      uncertainty: {
+        intervals_by_metric: {
+          documented: {
+            lower: 0.2,
+            upper: 0.6,
+            point: 0.4,
+            confidence_level: 0.8,
+            interval_semantics: "credible_interval",
+            propagation_method: "monte_carlo",
+            source: "calibration",
+            envelope_ref: envelopeRef,
+          },
+          legacy: {
+            lower: 0.6,
+            upper: 0.2,
+            confidence_level: 0.95,
+            interval_semantics: "confidence_interval",
+          },
+        },
+      },
+    });
+    expect(
+      model?.metrics.find((metric) => metric.key === "documented"),
+    ).toMatchObject({
+      ciLower: 0.2,
+      ciUpper: 0.6,
+      ciLevel: 0.8,
+      reportedInterval: {
+        lower: 0.2,
+        upper: 0.6,
+        point: 0.4,
+        level: 0.8,
+        semantics: "credible_interval",
+        method: "monte_carlo",
+        source: "calibration",
+        envelopeRef: {
+          artifactId: envelopeRef.artifact_id,
+          manifestProfileSha256: envelopeRef.manifest_profile_sha256,
+        },
+      },
+    });
+    expect(
+      model?.metrics.find((metric) => metric.key === "legacy"),
+    ).toMatchObject({
+      ciLower: 0.2,
+      ciUpper: 0.6,
+      ciLevel: 0.8,
+    });
+  });
+
   it("normalizes metrics payloads with bounds, series, and embedded distributional data", () => {
     const model = normalizeSimulationPayload("foundry.metrics", {
       distributional: {

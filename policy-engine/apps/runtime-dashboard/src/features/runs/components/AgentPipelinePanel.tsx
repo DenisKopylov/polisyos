@@ -747,9 +747,10 @@ export default function AgentPipelinePanel({
                 )}{" "}
                 (
                 {t("panels.agentPipeline.iteration", {
-                  count: formatNumber(
-                    pipeline.iterationLifecycle?.iteration ?? 1,
-                  ),
+                  count:
+                    pipeline.iterationLifecycle?.iteration == null
+                      ? t("common.unavailable")
+                      : formatNumber(pipeline.iterationLifecycle.iteration),
                 })}
                 )
               </p>

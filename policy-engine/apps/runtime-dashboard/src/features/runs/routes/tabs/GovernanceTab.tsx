@@ -59,6 +59,7 @@ function GovernanceTabContent({ runId }: { runId: string }) {
       {collaborationEnabled ? (
         <div className="space-y-2">
           <ReviewPresenceSummary
+            connectionError={collaboration.connectionError}
             participants={collaboration.participants}
             status={collaboration.status}
           />

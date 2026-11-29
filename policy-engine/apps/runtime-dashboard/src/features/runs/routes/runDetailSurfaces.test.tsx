@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { RuntimeApiRequestError } from "@/api/http";
 import { policyDiffFixture } from "@/features/runs/compare/fixtures";
+import { parseDecisionCardPayload } from "@/shared/lib/domain/decision";
 import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
@@ -1407,6 +1408,65 @@ describe("run detail surfaces", () => {
     });
   });
 
+  it("picks a complete typed 80% interval ahead of unusable 95% bounds", async () => {
+    const decisionView = parseDecisionCardPayload({
+      governance: { verdict: "review" },
+      simulation_results: { invalid: 0.4, observed: 0.5 },
+      uncertainty_bounds: {
+        invalid_ci_level: 0.95,
+        invalid_lower: 0.8,
+        invalid_upper: 0.2,
+      },
+      uncertainty: {
+        intervals_by_metric: {
+          observed: {
+            lower: 0.2,
+            upper: 0.8,
+            confidence_level: 0.8,
+            interval_semantics: "confidence_interval",
+            point: 0.5,
+            source: "calibration",
+          },
+        },
+      },
+    });
+    useRunInspectorMock.mockReturnValue(createSummary({ decisionView }));
+
+    renderNestedRunDetail("/runs/run-1/overview");
+
+    const summary = within(
+      await screen.findByTestId("run-detail-uncertainty-visual"),
+    );
+    expect(summary.getAllByText("Observed").length).toBeGreaterThan(0);
+    expect(
+      summary.getAllByRole("img", { name: /80% confidence interval/i }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      summary.queryByRole("img", { name: /95% confidence interval/i }),
+    ).toBeNull();
+  });
+
+  it("renders complete untyped bounds with an explicit unknown level and no confidence chart", async () => {
+    const decisionView = parseDecisionCardPayload({
+      governance: { verdict: "review" },
+      simulation_results: { observed: 0.5 },
+      uncertainty_bounds: { observed_lower: 0.2, observed_upper: 0.8 },
+    });
+    useRunInspectorMock.mockReturnValue(createSummary({ decisionView }));
+
+    renderNestedRunDetail("/runs/run-1/overview");
+
+    const summary = within(
+      await screen.findByTestId("run-detail-uncertainty-visual"),
+    );
+    expect(
+      summary.getByText(/shared\.charts\.uncertaintyBand\.levelUnknown/),
+    ).toBeInTheDocument();
+    expect(
+      summary.queryByRole("img", { name: /confidence interval/i }),
+    ).toBeNull();
+  });
+
   it("label text shape blocker count timestamp and truthiness do not change posture", async () => {
     useRunInspectorMock.mockReturnValue(
       createSummary({
@@ -1884,6 +1944,21 @@ describe("run detail surfaces", () => {
     renderRoute("/runs/run-1/debug", "/runs/:runId/:tab", <DebugTab />);
 
     expect(screen.getByTestId("run-tab-debug")).toBeInTheDocument();
+    const timelineTable = screen.getByRole("table");
+    expect(
+      within(timelineTable).getByText((_content, element) =>
+        Boolean(
+          element?.tagName === "P" &&
+          element.textContent?.includes("pages.runs.timelineIndex"),
+        ),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(timelineTable).queryByText("pages.runs.duration"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(timelineTable).queryByText("pages.runs.started"),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByText("pages.runs.workflowTimelineFallback"),
     ).toHaveAttribute("role", "status");

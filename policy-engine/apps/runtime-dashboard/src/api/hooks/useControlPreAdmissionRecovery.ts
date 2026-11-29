@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { queryKeys } from "../queryKeys";
+import { classifyRuntimeApiError } from "../http";
 import {
   controlPreAdmissionRecoveryRepository,
   type ControlPreAdmissionRecoveryScope,
@@ -52,7 +53,11 @@ export function useControlPreAdmissionRecovery(
     },
     refetchInterval: (query) =>
       query.state.data?.record.idempotencyKey ? 2_000 : false,
-    retry: false,
+    // A transient read failure says nothing about whether the launch was
+    // admitted. Retry only the read; never submit the launch again here.
+    retry: (failureCount, error) =>
+      classifyRuntimeApiError(error) === "transient" && failureCount < 2,
+    retryDelay: (attempt) => Math.min(500 * 2 ** attempt, 1_000),
     refetchOnMount: "always",
     staleTime: 0,
   });

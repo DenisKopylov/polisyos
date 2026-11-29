@@ -15,6 +15,7 @@ from polisyos.scientist.methods.search.cold_start import (
     load_burn_in_report,
     run_burn_in,
 )
+from polisyos.scientist.methods.search.frontier import policy_candidate_hash
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
 from polisyos.scientist.methods.search.funnel.types import (
     CheapSignalVector,
@@ -23,7 +24,12 @@ from polisyos.scientist.methods.search.funnel.types import (
     TypedFailureCard,
     UncertaintyEnvelope,
 )
-from polisyos.scientist.methods.search.lessons import LessonRegistry
+from polisyos.scientist.methods.search.lessons import (
+    LessonKind,
+    LessonRegistry,
+    load_lesson_card,
+)
+from polisyos.scientist.methods.search.objective import GDPGrowthObjective, ObjectiveScoreStatus
 from polisyos.scientist.methods.search.stages import CorrelationTracker
 from tools.ops_runners import runtime_cli
 
@@ -36,11 +42,26 @@ def _make_stage_result(
     cheap_signal: CheapSignalVector | None = None,
     failure_cards: list[TypedFailureCard] | None = None,
 ) -> FunnelStageResult:
+    objective_value = 0.1 if is_promising else 0.9
+    unit = "fixture-unit"
+    simulation_results = {
+        "gdp_change": objective_value,
+        "budget_deficit": 0.1,
+        "metric_units": {"gdp_change": unit, "budget_deficit": unit},
+    }
+    score_assessment = (
+        GDPGrowthObjective(expected_unit=unit).evaluate(simulation_results).score_assessment
+    )
+    assert score_assessment is not None
     return FunnelStageResult(
         policy_candidate={},
-        objective_value=0.1 if is_promising else 0.9,
+        objective_value=objective_value,
         is_promising=is_promising,
         stage_name=name,
+        score_status=ObjectiveScoreStatus.AVAILABLE,
+        score_assessment=score_assessment,
+        simulation_results=simulation_results,
+        feedback={"verdict": "APPROVE" if is_promising else "DEFER"},
         uncertainty_envelope=UncertaintyEnvelope.deterministic(),
         cheap_signal=cheap_signal,
         failure_cards=list(failure_cards or []),
@@ -61,6 +82,41 @@ def test_run_burn_in_bypasses_cheap_rejection_but_seeds_lessons(tmp_path) -> Non
     store = FileSystemCAS(tmp_path / ".polisyos")
     tracker = CorrelationTracker()
     lesson_registry = LessonRegistry(root=tmp_path / "registry" / "lessons", store=store)
+    # Both candidates fail L1: calibration must bypass its cheap rejection, while the
+    # lesson-seeding cohort must stop there and persist that failure.
+    calibration_candidate = {
+        "bad": True,
+        "semantic": {"interventions": [{"type": "tax"}], "objectives": [{"name": "gdp"}]},
+    }
+    lesson_seed_candidate = {
+        "bad": True,
+        "semantic": {"interventions": [{"type": "bad"}], "objectives": [{"name": "gdp"}]},
+    }
+    l1_results: list[tuple[dict[str, object], FunnelStageResult]] = []
+
+    def evaluate_l1(candidate: dict[str, object], _context: dict[str, object]) -> FunnelStageResult:
+        result = _make_stage_result(
+            level=1,
+            name="L1",
+            is_promising=not candidate.get("bad", False),
+            cheap_signal=CheapSignalVector(structural_validity=0.2)
+            if candidate.get("bad", False)
+            else CheapSignalVector(structural_validity=1.0, causal_identifiability=0.8),
+            failure_cards=(
+                [
+                    TypedFailureCard(
+                        judge_name="L1",
+                        failure_type="canonical_failure",
+                        severity="warning",
+                        description="Known bad candidate pattern.",
+                    )
+                ]
+                if candidate.get("bad", False)
+                else []
+            ),
+        )
+        l1_results.append((candidate, result))
+        return result
 
     l0 = _stage(
         0,
@@ -70,28 +126,7 @@ def test_run_burn_in_bypasses_cheap_rejection_but_seeds_lessons(tmp_path) -> Non
     l1 = _stage(
         1,
         "L1",
-        lambda candidate, context: (
-            _make_stage_result(
-                level=1,
-                name="L1",
-                is_promising=not candidate.get("bad", False),
-                cheap_signal=CheapSignalVector(structural_validity=0.2)
-                if candidate.get("bad", False)
-                else CheapSignalVector(structural_validity=1.0, causal_identifiability=0.8),
-                failure_cards=(
-                    [
-                        TypedFailureCard(
-                            judge_name="L1",
-                            failure_type="canonical_failure",
-                            severity="warning",
-                            description="Known bad candidate pattern.",
-                        )
-                    ]
-                    if candidate.get("bad", False)
-                    else []
-                ),
-            )
-        ),
+        evaluate_l1,
     )
     l2 = _stage(
         2,
@@ -123,18 +158,8 @@ def test_run_burn_in_bypasses_cheap_rejection_but_seeds_lessons(tmp_path) -> Non
         orchestrator=orchestrator,
         config=BurnInConfig(
             run_id="burn-in-1",
-            regular_candidates=[
-                {"semantic": {"interventions": [{"type": "tax"}], "objectives": [{"name": "gdp"}]}}
-            ],
-            dumb_candidates=[
-                {
-                    "bad": True,
-                    "semantic": {
-                        "interventions": [{"type": "bad"}],
-                        "objectives": [{"name": "gdp"}],
-                    },
-                }
-            ],
+            regular_candidates=[calibration_candidate],
+            dumb_candidates=[lesson_seed_candidate],
         ),
         correlation_tracker=tracker,
         lesson_registry=lesson_registry,
@@ -143,9 +168,37 @@ def test_run_burn_in_bypasses_cheap_rejection_but_seeds_lessons(tmp_path) -> Non
 
     assert report.actual_level4_candidates == 1
     assert report.cohort_sizes["calibration"] == 1
-    assert report.lesson_card_refs
-    assert lesson_registry.top_patterns(limit=5)
+    assert l1.evaluate.call_count == 2
+    assert l2.evaluate.call_count == 1
+    assert len(l1_results) == 2
+    assert l1_results[0][0] == calibration_candidate
+    assert l1_results[1][0] == lesson_seed_candidate
+    calibration_l1_result = l1_results[0][1]
+    assert calibration_l1_result.is_promising is False
+    assert calibration_l1_result.cheap_signal is not None
+    assert calibration_l1_result.cheap_signal.routing_decision() == "reject"
     assert l4.evaluate.call_count == 1
+    assert l4.evaluate.call_args.args[0] == calibration_candidate
+    assert l4.evaluate.call_args.args[1]["burn_in_cohort"] == "calibration"
+    assert report.lesson_card_refs
+    lesson_cards = [load_lesson_card(store, ref) for ref in report.lesson_card_refs]
+    calibration_hash = policy_candidate_hash(calibration_candidate)
+    lesson_seed_hash = policy_candidate_hash(lesson_seed_candidate)
+    assert any(
+        card.kind is LessonKind.SUCCESS
+        and card.candidate_hash == calibration_hash
+        and card.fidelity_level == 4
+        for card in lesson_cards
+    )
+    assert any(
+        card.kind is LessonKind.FAILURE
+        and card.candidate_hash == lesson_seed_hash
+        and card.stage_name == "L1"
+        and card.failure_type == "canonical_failure"
+        for card in lesson_cards
+    )
+    patterns = lesson_registry.top_patterns(limit=5)
+    assert {pattern.kind for pattern in patterns} == {LessonKind.FAILURE, LessonKind.SUCCESS}
 
 
 def test_burn_in_cli_happy_path_and_invalid_config(tmp_path) -> None:

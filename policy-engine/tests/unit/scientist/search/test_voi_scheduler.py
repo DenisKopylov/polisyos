@@ -4,8 +4,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from types import SimpleNamespace
 
+import pytest
+
 from polisyos.scientist.methods.search.funnel.types import CheapSignalVector, FunnelStageResult
 from polisyos.scientist.methods.search.pareto_registry import (
+    CandidateIdentityUnavailableError,
     ParetoRegistry,
     ParetoRegistryEntry,
     ParetoRegistrySnapshot,
@@ -212,7 +215,7 @@ def test_limited_frontier_snapshot_does_not_receive_frontier_score() -> None:
     assert decision.recommended_action == "advance"
 
 
-def test_source_bound_v1_registry_frontier_stays_unassessed_through_voi_scheduler(tmp_path) -> None:
+def test_unbound_v1_registry_refuses_read_and_preserves_stored_snapshot(tmp_path) -> None:
     candidate_hash = "sha256:" + "b" * 64
     evaluation = PolicyEvaluationVector(
         candidate_id="legacy-candidate",
@@ -244,41 +247,19 @@ def test_source_bound_v1_registry_frontier_stays_unassessed_through_voi_schedule
         entries={candidate_hash: entry},
         frontiers={"global_feasible": [candidate_hash]},
     )
+    # Transfer scope identifies the source organization, not the subject of this old score.
     registry = ParetoRegistry(root=tmp_path / "pareto")
     registry._write_snapshot("legacy-loop", historical)
     snapshot_path = registry._snapshot_path("legacy-loop")
     historical_bytes = snapshot_path.read_bytes()
 
-    loaded = registry.get_snapshot("legacy-loop", transfer_context=source_context)
-    voi_snapshot = registry.to_voi_snapshot("legacy-loop", transfer_context=source_context)
-    ticket = _ticket(
-        candidate_hash=candidate_hash,
-        next_level=3,
-        expected_value_proxy=0.9,
-        expected_information_gain=0.2,
-    )
-    scheduler = SimpleVOIScheduler(stage_costs={3: Decimal("0.5")})
-    decision = scheduler.prioritize([ticket], _budget(), voi_snapshot)[0]
-    current_basis_control = scheduler.prioritize(
-        [ticket],
-        _budget(),
-        ParetoSnapshot(
-            frontier_candidate_hashes=frozenset({candidate_hash}),
-            assessment_status="complete",
-        ),
-    )[0]
+    with pytest.raises(
+        CandidateIdentityUnavailableError,
+        match="^legacy_evaluation_subject_unbound$",
+    ):
+        registry.get_snapshot("legacy-loop", transfer_context=source_context)
 
-    assert loaded.schema_version == "1.0"
-    assert loaded.source_scope == TransferSourceScope.from_context(source_context)
     assert snapshot_path.read_bytes() == historical_bytes
-    assert voi_snapshot.assessment_status == "legacy_limited"
-    assert candidate_hash in voi_snapshot.unassessed_candidate_hashes
-    assert candidate_hash not in voi_snapshot.frontier_candidate_hashes
-    assert decision.economics.current_pareto_position == "unassessed"
-    assert decision.economics.expected_governance_value < (
-        current_basis_control.economics.expected_governance_value
-    )
-    assert decision.recommended_action == "advance"
 
 
 def test_voi_requests_retry_cheaper_on_high_timeout_risk_before_level4() -> None:

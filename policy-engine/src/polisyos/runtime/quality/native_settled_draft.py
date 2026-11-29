@@ -620,7 +620,7 @@ def _native_n4_context_matches(
     request_digest: str | None,
 ) -> bool:
     """Check the active prepared N4 request against a selected event identity."""
-    from polisyos.core.llm.traced_client import TracedLLMClient
+    from polisyos.core.llm import TracedLLMClient
 
     if type(client) is not TracedLLMClient or client._cache_settlement_hooks:
         return False
@@ -640,7 +640,7 @@ def _native_n4_context_matches(
 
 def _native_n4_managed_direct_call(client: object) -> bool:
     """Require the live Trace owner's actual managed prepared transport."""
-    from polisyos.core.llm.traced_client import TracedLLMClient
+    from polisyos.core.llm import TracedLLMClient
 
     if type(client) is not TracedLLMClient:
         return False
@@ -772,7 +772,7 @@ def _adopt_settled_n4(
             or adoption.latest_proof is None
         ):
             raise ValueError("native_settled_n4_new_managed_stage_required")
-        from polisyos.core.llm.traced_client import TracedLLMClient
+        from polisyos.core.llm import TracedLLMClient
 
         if type(client) is not TracedLLMClient:
             raise ValueError("native_settled_n4_new_managed_stage_required")
@@ -825,8 +825,8 @@ def _adopt_settled_draft(
         return _adopt_settled_n4(client, kwargs, producer_context)
     if producer_context is None:
         raise ValueError("native_settled_draft_producer_context_missing")
+    from polisyos.core.llm import TracedLLMClient
     from polisyos.core.llm.settlement import LLMSettledResponse
-    from polisyos.core.llm.traced_client import TracedLLMClient
     from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
 
     with adoption.lock:

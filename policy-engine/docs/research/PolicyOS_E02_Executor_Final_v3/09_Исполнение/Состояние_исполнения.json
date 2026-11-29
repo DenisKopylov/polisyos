@@ -44333,10 +44333,25 @@
     },
     {
       "scenario_id": "E02-I02-C",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "PARTIAL_NAMED_PROFILE",
+      "commit": "5aeb27d6e",
+      "profile": "Configured actual retained AD01 intervention and stock Funnel with appointed sandbox N9/Runtime. Controlled EvalSafety and descriptive synthetic calibration/stress, no production authority.",
+      "evidence": [
+        {
+          "id": "fun_i02_c_scope_split_and_revoke",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02c-intervention.4JKG8njJ/joined-r6/",
+          "result": "Bound split retains ticket and records early recheck costs; stable selected score/calibration and signed one-write/replay/revoke verified. Actual L3/L4 work packet reader rejects all four despite readable bytes, and L4 config needs a positive bound current comparison.",
+          "source_commit": "5aeb27d6e",
+          "guard_sha256": "e1114342f84253b83da932f818738b7154b116c84bf4f69a0a7c14e7ee7233dc"
+        },
+        {
+          "id": "fun_i02_c_retained_source_successor",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02c-intervention.4JKG8njJ/source-successor-r7/",
+          "result": "Actual source removal defers without actions; exact restore authorizes one linked successor and no new ExAnte work. Earlier ticket and completed original remain intact.",
+          "source_commit": "5aeb27d6e",
+          "guard_sha256": "90c6b9df6ece8798683efc55899d41d8b8c550709e23738ee1ea6eb9e0528a8d"
+        }
+      ],
       "binding_ids": [
         "E02-I02-C-B01",
         "E02-I02-C-B02",

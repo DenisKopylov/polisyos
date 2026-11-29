@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import math
 import os
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +29,8 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, from_canonical_bytes
 from polisyos.core.contracts.fabric import DataSnapshot
+from polisyos.core.security import AccessScope, reset_current_access_scope, set_current_access_scope
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.foundry.methods import (
     ComplexityClass,
     ComputeBackend,
@@ -84,6 +89,7 @@ from polisyos.scientist.methods.search.strategies.transfer import (
     RunFingerprint,
     TransferLearningManager,
 )
+from polisyos.scientist.methods.search.strategies.types import AcquisitionType
 
 
 class _V5Mutation(MutationArtifact):
@@ -133,6 +139,27 @@ class _V5NativeGPScoreMethod(_V5ScoreMethod):
             "score": float(state["value"]) + float(params.get("offset", 0.0)),
             "metric_units": {"score": "dimensionless"},
         }
+
+
+class _V5ConditionedGPScoreMethod(_V5NativeGPScoreMethod):
+    signature: ClassVar[MethodSignature] = replace(
+        _V5NativeGPScoreMethod.signature, name="v5_conditioned_gp_score"
+    )
+
+    @staticmethod
+    def pure_step(state: Any, params: dict[str, Any]) -> dict[str, Any]:
+        value = float(state["value"])
+        score = 1.0 - (value - 0.32) ** 2 + 0.015 * math.cos(10.0 * value)
+        return {
+            "score": score + float(params.get("offset", 0.0)),
+            "metric_units": {"score": "dimensionless"},
+        }
+
+
+class _V5ConditionedGPScoreMethodV2(_V5ConditionedGPScoreMethod):
+    signature: ClassVar[MethodSignature] = replace(
+        _V5ConditionedGPScoreMethod.signature, version="2.0.0"
+    )
 
 
 class _V5DeclaredUnitScoreMethod(_V5ScoreMethod):
@@ -1547,40 +1574,145 @@ def test_initial_candidate_profile_marker_does_not_create_a_source_receipt(tmp_p
     assert "warm_start_compatibility" not in rehydrated[0].metadata
 
 
+@pytest.fixture
+def transfer_owner() -> Iterator[AccessScope]:
+    scope = AccessScope.for_service(
+        tenant_id="native-gp-transfer", cell_id=None, spiffe_id="spiffe://test/native-gp-transfer"
+    )
+    token = set_current_access_scope(scope)
+    try:
+        with tenant_scope(None, tenant_id=scope.tenant_id):
+            yield scope
+    finally:
+        reset_current_access_scope(token)
+
+
+def test_holdout_benchmark_candidate_idea_gets_new_target_measurement(
+    tmp_path: Path, transfer_owner: AccessScope
+) -> None:
+    MethodRegistry.get_instance().register(_V5NativeGPScoreMethod, override=True)
+    root = tmp_path / "cas"
+    store = FileSystemCAS(root).for_tenant(transfer_owner.tenant_id)
+    source_suite = persist_benchmark_suite(
+        store, BenchmarkSuite(suite_id="source_holdout", kind="method_job")
+    )
+    target_suite = persist_benchmark_suite(
+        store, BenchmarkSuite(suite_id="new_target_selection", kind="method_job")
+    )
+
+    def measure(
+        suite_ref: ArtifactRef, split: BenchmarkSplit, value: float, offset: float
+    ) -> ArtifactRef:
+        spec = SearchLoopSpec(
+            loop_id="v5_search",
+            mutation_codec=PydanticMutationCodec(_V5Mutation),
+            candidate_generator=SequenceCandidateGenerator([]),
+            benchmark_evaluator=MethodJobBenchmarkEvaluator(
+                method_fqn=_V5NativeGPScoreMethod.signature.fqn,
+                method_version=_V5NativeGPScoreMethod.signature.version,
+                method_params={"offset": offset},
+                candidate_input_bindings={"value": "value"},
+                split=split,
+            ),
+            promotion_policy=_policy(unit="dimensionless").model_copy(
+                update={"compare_split": split}
+            ),
+        )
+        reader = FileSystemCAS(root).for_tenant(transfer_owner.tenant_id)
+        registry = ChampionRegistry(root=tmp_path / "champions", store=reader)
+        result = SearchLoopRunner(store=reader, registry=registry).run(
+            spec,
+            suite_ref=suite_ref,
+            initial_candidate={"loop_id": "v5_search", "value": value},
+            max_iterations=1,
+        )
+        stage_b = result.history[0].stage_b_result
+        assert stage_b is not None
+        return _selected_evaluation_ref(stage_b)
+
+    old_refs = [measure(source_suite, BenchmarkSplit.HOLDOUT, value, 0.0) for value in (0.8, 0.6)]
+    reader = FileSystemCAS(root).for_tenant(transfer_owner.tenant_id)
+    old_measurements = [load_model_artifact(reader, ref, BenchmarkEvaluation) for ref in old_refs]
+    first, second = old_measurements
+    assert first.candidate_ref != second.candidate_ref
+    assert all(
+        eval_.resolved_runtime_split_type() is BenchmarkSplit.HOLDOUT for eval_ in old_measurements
+    )
+    assert first.holdout_metrics == {"score": 0.8} and second.holdout_metrics == {"score": 0.6}
+    assert first.selection_metrics == second.selection_metrics == {}
+    oldest_bytes = [reader.get_bytes(ref) for ref in old_refs]
+    for ref in old_refs:
+        assert (
+            input_ref_from_artifact_ref(source_suite, role="benchmark_suite")
+            in reader.get_manifest(ref).inputs
+        )
+
+    idea = load_model_artifact(reader, first.candidate_ref, _V5Mutation)
+    target_ref = measure(target_suite, BenchmarkSplit.SELECTION, idea.value, 0.5)
+    fresh = FileSystemCAS(root).for_tenant(transfer_owner.tenant_id)
+    target = load_model_artifact(fresh, target_ref, BenchmarkEvaluation)
+    assert target_ref not in old_refs and target.method_result_ref != first.method_result_ref
+    assert target.resolved_runtime_split_type() is BenchmarkSplit.SELECTION
+    assert target.selection_metrics["score"] == pytest.approx(1.3)
+    assert set(target.selection_metrics) == {"score"} and target.holdout_metrics == {}
+    assert target.method_result_ref is not None and target.method_evidence_ref is not None
+    assert first.method_result_ref is not None and first.method_evidence_ref is not None
+    assert target.search_source_profile is None and not target.promotable
+    assert load_model_artifact(fresh, target.candidate_ref, _V5Mutation).value == idea.value
+    assert (
+        input_ref_from_artifact_ref(target_suite, role="benchmark_suite")
+        in fresh.get_manifest(target_ref).inputs
+    )
+    assert [fresh.get_bytes(ref) for ref in old_refs] == oldest_bytes
+
+
 @pytest.mark.skipif(
     os.environ.get("POLISYOS_RUN_NATIVE_GP_HEAVY") != "1",
     reason="reserved single native GP fit slot",
 )
-def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path) -> None:
-    _register_method()
-    MethodRegistry.get_instance().register(_V5ScoreMethodV2, override=True)
-    MethodRegistry.get_instance().register(_V5NativeGPScoreMethod, override=True)
-    store = FileSystemCAS(tmp_path / "cas")
+def test_fitted_native_gp_profile_round_trips_into_same_context_search(
+    tmp_path: Path,
+    transfer_owner: AccessScope,
+) -> None:
+    MethodRegistry.get_instance().register(_V5ConditionedGPScoreMethodV2, override=True)
+    MethodRegistry.get_instance().register(_V5ConditionedGPScoreMethod, override=True)
+    root = tmp_path / "cas"
+    tenant_id = transfer_owner.tenant_id
+    store = FileSystemCAS(root).for_tenant(tenant_id)
     registry = ChampionRegistry(root=tmp_path / "search_registry", store=store)
     suite_ref = persist_benchmark_suite(
         store,
         BenchmarkSuite(suite_id="v5_native_gp_suite", kind="method_job"),
     )
-    generator = BayesianCandidateGenerator(
-        SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}]),
-        primary_metric="score",
-        direction=MetricDirection.MAXIMIZE,
-        unit="dimensionless",
-        compare_split=BenchmarkSplit.SELECTION,
-        n_initial=3,
-        seed=31,
-    )
-    generator._optimizer._config.num_restarts = 1
-    generator._optimizer._config.raw_samples = 16
-    generator._optimizer._config.refit_interval = 1
+
+    def new_generator(seed: int, *, n_initial: int = 3) -> BayesianCandidateGenerator:
+        selected = BayesianCandidateGenerator(
+            SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}]),
+            primary_metric="score",
+            direction=MetricDirection.MAXIMIZE,
+            unit="dimensionless",
+            compare_split=BenchmarkSplit.SELECTION,
+            n_initial=n_initial,
+            seed=seed,
+        )
+        optimizer = selected._optimizer
+        assert optimizer is not None
+        optimizer._config.num_restarts = 1
+        optimizer._config.raw_samples = 16
+        optimizer._config.refit_interval = 50
+        optimizer._config.acquisition = AcquisitionType.UCB
+        optimizer._config.ucb_beta = 6.0
+        return selected
+
+    generator = new_generator(31, n_initial=8)
     policy = _policy(unit="dimensionless")
     spec = SearchLoopSpec(
         loop_id="v5_search",
         mutation_codec=PydanticMutationCodec(_V5Mutation),
         candidate_generator=generator,
         benchmark_evaluator=MethodJobBenchmarkEvaluator(
-            method_fqn=_V5NativeGPScoreMethod.signature.fqn,
-            method_version=_V5NativeGPScoreMethod.signature.version,
+            method_fqn=_V5ConditionedGPScoreMethod.signature.fqn,
+            method_version=_V5ConditionedGPScoreMethod.signature.version,
             method_params={"offset": 0.0},
             candidate_input_bindings={"value": "value"},
             split=BenchmarkSplit.SELECTION,
@@ -1597,19 +1729,36 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
         spec,
         suite_ref=suite_ref,
         context=source_context,
-        max_iterations=4,
+        max_iterations=10,
     )
 
     assert source_context == original_context
     assert generator._source_store is runner._store
     assert generator._optimizer._model is not None
+    assert len(source_result.history) == 10
+    assert source_result.history[-2].candidate["_strategy_metadata"]["source"] == (
+        "bayesian_acquisition"
+    )
     assert source_result.history[-1].candidate["_strategy_metadata"]["source"] == (
         "bayesian_acquisition"
     )
     source_stage_b = source_result.history[-1].stage_b_result
     assert source_stage_b is not None
     source_evaluation_ref = _selected_evaluation_ref(source_stage_b)
-    source_reader = FileSystemCAS(tmp_path / "cas")
+    source_reader = FileSystemCAS(root).for_tenant(tenant_id)
+    full_stage_b = source_result.history[-2].stage_b_result
+    assert full_stage_b is not None
+    full_evaluation_ref = _selected_evaluation_ref(full_stage_b)
+    full_evaluation = load_model_artifact(source_reader, full_evaluation_ref, BenchmarkEvaluation)
+    full_basis_ref = ArtifactRef.model_validate(full_evaluation.metadata["search_gp_fit_basis_ref"])
+    full_basis = load_model_artifact(source_reader, full_basis_ref, SearchGPFitBasis)
+    assert full_basis.schema_version == "2" and full_basis.conditioning_lineage is None
+    assert "conditioning_lineage" not in load_json_artifact(source_reader, full_basis_ref)
+    assert full_basis.training_observation_count == full_basis.acquisition_observation_count == 8
+    full_manifest = source_reader.get_manifest(full_basis_ref)
+    assert (
+        full_manifest.artifact_schema is not None and full_manifest.artifact_schema.version == "2.0"
+    )
     source_evaluation = load_model_artifact(
         source_reader,
         source_evaluation_ref,
@@ -1653,7 +1802,7 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     assert source_profile.noise_model_fingerprint == "GaussianLikelihood[inferred]"
     assert source_profile.noise_model_state_fingerprint
     assert source_profile.warm_start_eligible is True
-    assert source_profile.training_observation_count == 3
+    assert source_profile.training_observation_count == 9
     assert source_profile.context_fingerprint == generator._search_run_context_fingerprint
     fit_basis_ref = ArtifactRef.model_validate(
         source_evaluation.metadata["search_gp_fit_basis_ref"]
@@ -1663,12 +1812,15 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     assert fit_basis_manifest.kind == "scientist.autotune.search_gp_fit_basis"
     assert fit_basis_manifest.artifact_schema is not None
     assert fit_basis_manifest.artifact_schema.name.endswith("SearchGPFitBasis")
+    assert fit_basis_manifest.artifact_schema.version == "3.0"
     assert all(
         item.manifest_profile_sha256 is not None
         for item in fit_basis_manifest.inputs
         if item.role == "training_evaluation"
     )
     source_manifest = source_reader.get_manifest(source_evaluation_ref)
+    assert source_reader.ownership_scope_evidence() == {"tenant_id": tenant_id}
+    assert source_reader.verify(source_evaluation_ref).ok
     assert {item.role for item in source_manifest.inputs} >= {
         "candidate",
         "benchmark_suite",
@@ -1686,6 +1838,29 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     source_evaluation_artifact_ref = source_evaluation_ref
     fit_basis = load_model_artifact(source_reader, fit_basis_ref, SearchGPFitBasis)
     assert isinstance(fit_basis, SearchGPFitBasis)
+    assert fit_basis.schema_version == "3"
+    assert fit_basis.conditioning_lineage is not None
+    assert fit_basis.conditioning_lineage.initial_fit_count == 8
+    assert fit_basis.conditioning_lineage.append_end_counts == [9]
+    assert fit_basis.training_observation_count == fit_basis.acquisition_observation_count == 9
+    assert fit_basis.training_evaluation_refs == [
+        *full_basis.training_evaluation_refs,
+        full_evaluation_ref,
+    ]
+    assert fit_basis.training_evaluation_refs == fit_basis.acquisition_evaluation_refs
+    print(
+        json.dumps(
+            {
+                "source_cas": str(root),
+                "tenant_id": tenant_id,
+                "full_fit": full_basis_ref.model_dump(mode="json"),
+                "full_evaluation": full_evaluation_ref.model_dump(mode="json"),
+                "conditioned_fit": fit_basis_ref.model_dump(mode="json"),
+                "conditioned_evaluation": source_evaluation_ref.model_dump(mode="json"),
+                "conditioning_split": fit_basis.conditioning_lineage.model_dump(mode="json"),
+            }
+        )
+    )
     source_receipt = source_evaluation.metadata["search_source_profile_receipt"]
     proposal_uncertainty = SearchGPProposalUncertainty.model_validate(
         source_receipt["proposal_uncertainty"]
@@ -1827,137 +2002,183 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     finally:
         fitted_optimizer._model = original_model
     assert fitted_optimizer._fitted_model_state_fingerprint() == recorded_state_fingerprint
-    corrupted_training_refs = list(fit_basis.training_evaluation_refs)
-    corrupted_training_refs[-1] = source_evaluation_artifact_ref
-    forged_basis = fit_basis.model_copy(
-        update={"training_evaluation_refs": corrupted_training_refs}
-    )
-    forged_fit_basis_ref = store.put_json(
-        forged_basis,
-        ArtifactWriteOptions(
-            kind="scientist.autotune.search_gp_fit_basis",
-            media_type="application/json",
-            schema=SchemaInfo(
-                name="polisyos.scientist.methods.autotune.SearchGPFitBasis",
-                version="2.0",
-            ),
-            inputs=[
-                input_ref_from_artifact_ref(ref, role="training_evaluation")
-                for ref in corrupted_training_refs
-            ]
-            + [
-                input_ref_from_artifact_ref(ref, role="acquisition_evaluation")
-                for ref in fit_basis.acquisition_evaluation_refs
-            ],
-        ),
-        canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=False),
-        return_selected_profile=True,
-    )
-    forged_receipt = dict(source_evaluation.metadata["search_source_profile_receipt"])
-    forged_receipt["fit_basis_ref"] = forged_fit_basis_ref.model_dump(mode="json")
-    forged_receipt.pop("receipt_sha256", None)
-    forged_receipt["receipt_sha256"] = _search_source_fingerprint(forged_receipt)
-    forged_evaluation = source_evaluation.model_copy(
-        update={
-            "metadata": {
-                **source_evaluation.metadata,
-                "search_source_profile_receipt": forged_receipt,
-                "search_gp_fit_basis_ref": forged_fit_basis_ref.model_dump(mode="json"),
-            }
-        }
-    )
-    forged_evaluation_ref = _persist_search_benchmark_evaluation(
-        store,
-        forged_evaluation,
-        suite_ref=suite_ref,
-    )
-    assert forged_fit_basis_ref.manifest_profile_sha256 is not None
-    assert forged_evaluation_ref.manifest_profile_sha256 is not None
-    assert (
-        _verify_search_source_profile_receipt(
-            store=store,
-            evaluation_ref=forged_evaluation_ref,
-            expected_receipt=forged_receipt,
-            expected_profile=source_profile.model_dump(mode="json", exclude_none=True),
-            expected_method_run_profile=fit_basis.run_profile,
-            require_warm_start_eligible=True,
-        )
-        is None
-    )
 
-    altered_state_basis = fit_basis.model_copy(update={"fitted_model_state_fingerprint": "0" * 64})
-    altered_state_basis_ref = store.put_json(
-        altered_state_basis,
-        ArtifactWriteOptions(
-            kind="scientist.autotune.search_gp_fit_basis",
-            media_type="application/json",
-            schema=SchemaInfo(
-                name="polisyos.scientist.methods.autotune.SearchGPFitBasis",
-                version="2.0",
+    def assert_basis_is_refused(variant: SearchGPFitBasis) -> None:
+        variant_basis_ref = store.put_json(
+            variant,
+            ArtifactWriteOptions(
+                kind=fit_basis_ref.kind,
+                media_type=fit_basis_ref.media_type,
+                schema=fit_basis_manifest.artifact_schema,
+                producer=fit_basis_manifest.producer,
+                inputs=[
+                    input_ref_from_artifact_ref(ref, role="training_evaluation")
+                    for ref in variant.training_evaluation_refs
+                ]
+                + [
+                    input_ref_from_artifact_ref(ref, role="acquisition_evaluation")
+                    for ref in variant.acquisition_evaluation_refs
+                ],
             ),
-            inputs=[
-                input_ref_from_artifact_ref(ref, role="training_evaluation")
-                for ref in fit_basis.training_evaluation_refs
-            ]
-            + [
-                input_ref_from_artifact_ref(ref, role="acquisition_evaluation")
-                for ref in fit_basis.acquisition_evaluation_refs
-            ],
-        ),
-        canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=False),
-        return_selected_profile=True,
-    )
-    altered_state_receipt = dict(source_evaluation.metadata["search_source_profile_receipt"])
-    altered_state_receipt["fit_basis_ref"] = altered_state_basis_ref.model_dump(mode="json")
-    altered_state_receipt.pop("receipt_sha256", None)
-    altered_state_receipt["receipt_sha256"] = _search_source_fingerprint(altered_state_receipt)
-    altered_state_evaluation = source_evaluation.model_copy(
-        update={
-            "metadata": {
-                **source_evaluation.metadata,
-                "search_source_profile_receipt": altered_state_receipt,
-                "search_gp_fit_basis_ref": altered_state_basis_ref.model_dump(mode="json"),
-            }
-        }
-    )
-    altered_state_evaluation_ref = _persist_search_benchmark_evaluation(
-        store, altered_state_evaluation, suite_ref=suite_ref
-    )
-    assert (
-        _verify_search_source_profile_receipt(
-            store=store,
-            evaluation_ref=altered_state_evaluation_ref,
-            expected_receipt=altered_state_receipt,
-            expected_profile=source_profile.model_dump(mode="json", exclude_none=True),
-            expected_method_run_profile=fit_basis.run_profile,
-            require_warm_start_eligible=True,
+            canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=False),
+            return_selected_profile=True,
         )
-        is None
+        assert variant_basis_ref.manifest_profile_sha256 is not None
+        basis_view = variant_basis_ref.model_dump(mode="json")
+        variant_receipt = {
+            **source_receipt,
+            "fit_basis_ref": basis_view,
+            "proposal_uncertainty": {
+                **source_receipt["proposal_uncertainty"],
+                "fit_basis_ref": basis_view,
+                "fitted_model_state_fingerprint": variant.fitted_model_state_fingerprint,
+            },
+        }
+        variant_receipt.pop("receipt_sha256")
+        variant_receipt["receipt_sha256"] = _search_source_fingerprint(variant_receipt)
+        variant_evaluation = source_evaluation.model_copy(
+            update={
+                "metadata": {
+                    **source_evaluation.metadata,
+                    "search_source_profile_receipt": variant_receipt,
+                    "search_gp_fit_basis_ref": basis_view,
+                }
+            }
+        )
+        variant_evaluation_ref = _persist_search_benchmark_evaluation(
+            store, variant_evaluation, suite_ref=suite_ref
+        )
+        assert variant_evaluation_ref.manifest_profile_sha256 is not None
+        assert (
+            _verify_search_source_profile_receipt(
+                store=source_reader,
+                evaluation_ref=variant_evaluation_ref,
+                expected_receipt=variant_receipt,
+                expected_profile=source_profile.model_dump(mode="json", exclude_none=True),
+                expected_method_run_profile=fit_basis.run_profile,
+                require_warm_start_eligible=True,
+            )
+            is None
+        )
+
+    corrupted_training_refs = [
+        *fit_basis.training_evaluation_refs[:-1],
+        source_evaluation_artifact_ref,
+    ]
+    assert_basis_is_refused(
+        fit_basis.model_copy(update={"training_evaluation_refs": corrupted_training_refs})
+    )
+    assert_basis_is_refused(
+        fit_basis.model_copy(update={"fitted_model_state_fingerprint": "0" * 64})
+    )
+    reordered_refs = [
+        *fit_basis.training_evaluation_refs[:-2],
+        *reversed(fit_basis.training_evaluation_refs[-2:]),
+    ]
+    assert_basis_is_refused(
+        fit_basis.model_copy(
+            update={
+                "training_evaluation_refs": reordered_refs,
+                "acquisition_evaluation_refs": reordered_refs,
+            }
+        )
     )
 
     source_evaluations = generator._history_to_evaluations(source_result.history)
-    transfer = TransferLearningManager(store, _V5VectorIndex())
+    assert len(source_evaluations) == 10
+    initial_evaluations = source_evaluations[:8]
+    full_observation, conditioned_observation = source_evaluations[-2:]
+    assert full_observation.metadata[
+        "search_source_evaluation_ref"
+    ] == full_evaluation_ref.model_dump(mode="json")
+    assert conditioned_observation.metadata[
+        "search_source_evaluation_ref"
+    ] == source_evaluation_ref.model_dump(mode="json")
+    index = _V5VectorIndex()
+    transfer = TransferLearningManager(store, index)
     source_fingerprint = RunFingerprint(
         run_id="v5-native-source-run",
         space_hash=generator._search_space._native.sobol_space_fingerprint(),
         objective_names=[policy.primary_metric],
         bounds={"value": {"lower": 0.0, "upper": 1.0}},
         split=BenchmarkSplit.SELECTION.value,
-        units={},
+        units={policy.primary_metric: "dimensionless"},
         origin="v5-native-methodjob-test",
-        tenant_id=None,
+        tenant_id=tenant_id,
         objective_directions={policy.primary_metric: OptimizationDirection.MINIMIZE.value},
         objective_rule_specs={
             policy.primary_metric: _configured_search_metric_rule_spec(
-                policy.primary_metric, generator._direction.value
+                policy.primary_metric, generator._direction.value, "dimensionless"
             )
             or ""
         },
         embedding=[1.0],
-        num_evaluations=len(source_evaluations),
+        num_evaluations=9,
     )
-    assert transfer.register_run(source_fingerprint, source_evaluations) is not None
-    bridge = WarmStartBridge(transfer)
+    full_history_ref = transfer.register_run(
+        source_fingerprint, [*initial_evaluations, full_observation]
+    )
+    assert full_history_ref is not None and full_history_ref.manifest_profile_sha256 is not None
+    history_ref = transfer.register_run(
+        source_fingerprint, [*initial_evaluations, conditioned_observation]
+    )
+    assert history_ref is not None and history_ref.manifest_profile_sha256 is not None
+    assert history_ref != full_history_ref
+    assert source_reader.verify(history_ref).ok
+    source_read = TransferLearningManager(source_reader, index)
+    bridge = WarmStartBridge(source_read)
+    target_fingerprint = source_fingerprint.model_copy(update={"run_id": "v5-native-target-run"})
+    [selected_run] = source_read.find_similar_runs(target_fingerprint, top_k=1)
+    assert selected_run.history_ref == history_ref
+    full_snapshot = source_fingerprint.model_copy(update={"history_ref": full_history_ref})
+    full_profiles = bridge.load_warm_start(target_fingerprint, similar_runs=[full_snapshot])
+    [legacy_full_observation] = [
+        item
+        for item in full_profiles
+        if item.metadata.get("warm_start_compatibility", {}).get("warm_start_eligible") is True
+    ]
+    assert legacy_full_observation.candidate_id == full_observation.candidate_id
+    legacy_target = new_generator(37)
+    legacy_target.set_search_run_context(original_context)
+    legacy_target._configure_source_store(source_reader)
+    legacy_target_profile = _build_search_method_run_profile(
+        store=source_reader,
+        generator=legacy_target,
+        spec=replace(spec, candidate_generator=legacy_target),
+        suite_ref=suite_ref,
+        context=original_context,
+    )
+    assert legacy_target_profile == full_basis.run_profile
+    legacy_target.set_search_method_run_profile(legacy_target_profile)
+    legacy_target.warm_start_for_context(
+        [legacy_full_observation, deepcopy(legacy_full_observation)],
+        context=original_context,
+    )
+    assert legacy_target._warm_start_accepted_count == 1
+    assert len(legacy_target._optimizer._warm_evals) == 1
+
+    transferred_profiles = bridge.load_warm_start(target_fingerprint, similar_runs=[selected_run])
+    native_source_evaluations = [
+        item
+        for item in transferred_profiles
+        if item.metadata.get("warm_start_compatibility", {}).get("warm_start_eligible") is True
+    ]
+    [native_source_evaluation] = native_source_evaluations
+    fitted_source_ids = {native_source_evaluation.candidate_id}
+    for field, value in (
+        ("bounds", {"value": {"lower": 0.0, "upper": 2.0}}),
+        ("split", BenchmarkSplit.HIDDEN_HOLDOUT.value),
+        ("units", {"score": "seconds"}),
+        ("origin", "another-method"),
+        ("tenant_id", "another-tenant"),
+        ("objective_directions", {"score": OptimizationDirection.MAXIMIZE.value}),
+        (
+            "objective_rule_specs",
+            {"score": _configured_search_metric_rule_spec("score", "minimize", "dimensionless")},
+        ),
+    ):
+        drift = target_fingerprint.model_copy(update={field: value})
+        assert bridge.load_warm_start(drift) == [], field
 
     def assert_target_method_mismatch_is_refused(
         *,
@@ -1968,20 +2189,24 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
         expected_method_params: dict[str, Any],
         expected_profile_update: dict[str, Any],
         expected_score_offset: float,
+        reuse_idea: bool = False,
     ) -> None:
-        mismatch_generator = BayesianCandidateGenerator(
-            SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}]),
-            n_initial=3,
-            seed=47,
-        )
+        mismatch_generator = new_generator(47)
         mismatch_fingerprint = source_fingerprint.model_copy(update={"run_id": run_id})
-        mismatch_result = SearchLoopRunner(store=store, registry=registry).run(
+        target_reader = FileSystemCAS(root).for_tenant(tenant_id)
+        idea = (
+            {"loop_id": spec.loop_id, "value": native_source_evaluation.params["value"]}
+            if reuse_idea
+            else None
+        )
+        mismatch_result = SearchLoopRunner(store=target_reader, registry=registry).run(
             replace(
                 spec,
                 candidate_generator=mismatch_generator,
                 benchmark_evaluator=evaluator,
             ),
             suite_ref=suite_ref,
+            initial_candidate=idea,
             context=original_context,
             max_iterations=1,
             warm_start_bridge=bridge,
@@ -2003,10 +2228,10 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
 
         stage_b = mismatch_result.history[-1].stage_b_result
         assert stage_b is not None
-        target_reader = FileSystemCAS(tmp_path / "cas")
+        target_evaluation_ref = _selected_evaluation_ref(stage_b)
         target_evaluation = load_model_artifact(
             target_reader,
-            _selected_evaluation_ref(stage_b),
+            target_evaluation_ref,
             BenchmarkEvaluation,
         )
         assert target_evaluation.status == "measured_candidate"
@@ -2017,9 +2242,21 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
         assert actual_job_spec["method_version"] == expected_method_version
         assert actual_job_spec["method_params"] == expected_method_params
         target_output = load_json_artifact(target_reader, target_evaluation.method_result_ref)
-        assert target_output["score"] == pytest.approx(
-            float(mismatch_result.history[-1].candidate["value"]) + expected_score_offset
-        )
+        value = float(mismatch_result.history[-1].candidate["value"])
+        expected_score = 1.0 - (value - 0.32) ** 2 + 0.015 * math.cos(10.0 * value)
+        assert target_output["score"] == pytest.approx(expected_score + expected_score_offset)
+        if idea is not None:
+            assert mismatch_result.history[-1].candidate["value"] == idea["value"]
+            assert target_evaluation_ref != source_evaluation_ref
+            assert target_evaluation.method_result_ref != source_evaluation.method_result_ref
+            assert target_evaluation.selection_metrics["score"] == pytest.approx(
+                source_evaluation.selection_metrics["score"] + expected_score_offset
+            )
+            assert target_evaluation.holdout_metrics == {}
+            assert target_evaluation.search_source_profile is None
+            assert load_model_artifact(
+                target_reader, source_evaluation_ref, BenchmarkEvaluation
+            ) == (source_evaluation)
 
     # Foundry's canonical FQN contains the semver suffix, so selecting the actual
     # v2 MethodJob changes both version-bound profile fields; the helper asserts
@@ -2027,55 +2264,41 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     assert_target_method_mismatch_is_refused(
         run_id="v5-native-method-version-mismatch",
         evaluator=MethodJobBenchmarkEvaluator(
-            method_fqn=_V5ScoreMethodV2.signature.fqn,
-            method_version=_V5ScoreMethodV2.signature.version,
+            method_fqn=_V5ConditionedGPScoreMethodV2.signature.fqn,
+            method_version=_V5ConditionedGPScoreMethodV2.signature.version,
             method_params={"offset": 0.0},
             candidate_input_bindings={"value": "value"},
             split=BenchmarkSplit.SELECTION,
         ),
-        expected_method_fqn=_V5ScoreMethodV2.signature.fqn,
-        expected_method_version=_V5ScoreMethodV2.signature.version,
+        expected_method_fqn=_V5ConditionedGPScoreMethodV2.signature.fqn,
+        expected_method_version=_V5ConditionedGPScoreMethodV2.signature.version,
         expected_method_params={"offset": 0.0},
         expected_profile_update={
-            "method_fqn": _V5ScoreMethodV2.signature.fqn,
-            "method_version": _V5ScoreMethodV2.signature.version,
+            "method_fqn": _V5ConditionedGPScoreMethodV2.signature.fqn,
+            "method_version": _V5ConditionedGPScoreMethodV2.signature.version,
         },
         expected_score_offset=0.0,
     )
     assert_target_method_mismatch_is_refused(
         run_id="v5-native-method-params-mismatch",
         evaluator=MethodJobBenchmarkEvaluator(
-            method_fqn=_V5ScoreMethod.signature.fqn,
-            method_version=_V5ScoreMethod.signature.version,
+            method_fqn=_V5ConditionedGPScoreMethod.signature.fqn,
+            method_version=_V5ConditionedGPScoreMethod.signature.version,
             method_params={"offset": 0.5},
             candidate_input_bindings={"value": "value"},
             split=BenchmarkSplit.SELECTION,
         ),
-        expected_method_fqn=_V5ScoreMethod.signature.fqn,
-        expected_method_version=_V5ScoreMethod.signature.version,
+        expected_method_fqn=_V5ConditionedGPScoreMethod.signature.fqn,
+        expected_method_version=_V5ConditionedGPScoreMethod.signature.version,
         expected_method_params={"offset": 0.5},
         expected_profile_update={
             "method_params_fingerprint": _search_source_fingerprint({"offset": 0.5})
         },
         expected_score_offset=0.5,
+        reuse_idea=True,
     )
 
-    target_generator = BayesianCandidateGenerator(
-        SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}]),
-        n_initial=3,
-        seed=37,
-    )
-    target_generator._optimizer._config.num_restarts = 1
-    target_generator._optimizer._config.raw_samples = 16
-    target_fingerprint = source_fingerprint.model_copy(update={"run_id": "v5-native-target-run"})
-    transferred_profiles = bridge.load_warm_start(target_fingerprint)
-    fitted_source_ids = {
-        evaluation.candidate_id
-        for evaluation in transferred_profiles
-        if evaluation.metadata.get("warm_start_compatibility", {}).get("warm_start_eligible")
-        is True
-    }
-    assert len(fitted_source_ids) == 1
+    target_generator = new_generator(37)
     training_candidate_ids: list[list[str]] = []
     prepare_training_data = target_generator._optimizer._prepare_training_data
 
@@ -2084,7 +2307,7 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
         return prepare_training_data(evaluations)
 
     target_generator._optimizer._prepare_training_data = observe_training_data
-    target_result = SearchLoopRunner(store=store, registry=registry).run(
+    target_result = SearchLoopRunner(store=source_reader, registry=registry).run(
         replace(spec, candidate_generator=target_generator),
         suite_ref=suite_ref,
         context=original_context,
@@ -2096,7 +2319,7 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     assert target_result.history
     assert target_generator._warm_start_accepted_count == 1
     assert len(target_generator._optimizer._warm_evals) == 1
-    assert len(target_generator._warm_start_rejections) == 3
+    assert len(target_generator._warm_start_rejections) == len(transferred_profiles) - 1
     assert len(training_candidate_ids) == 1
     assert fitted_source_ids.issubset(set(training_candidate_ids[0]))
     assert len(training_candidate_ids[0]) == 3
@@ -2106,7 +2329,7 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     target_stage_b = target_result.history[-1].stage_b_result
     assert target_stage_b is not None
     target_evaluation = load_model_artifact(
-        FileSystemCAS(tmp_path / "cas"),
+        FileSystemCAS(root).for_tenant(tenant_id),
         _selected_evaluation_ref(target_stage_b),
         BenchmarkEvaluation,
     )
@@ -2119,13 +2342,6 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
 
     # Reuse the same eligible source evaluation and CAS receipt, changing only one
     # load-bearing context value on a fresh target generator.
-    native_source_evaluations = [
-        evaluation
-        for evaluation in transferred_profiles
-        if evaluation.candidate_id in fitted_source_ids
-    ]
-    assert len(native_source_evaluations) == 1
-    native_source_evaluation = native_source_evaluations[0]
     assert native_source_evaluation.metadata["search_source_evaluation_ref"] == (
         source_evaluation_ref.model_dump(mode="json")
     )
@@ -2143,13 +2359,7 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     changed_context = {"policy_context": {**original_context["policy_context"], "year": 2033}}
     assert changed_context["policy_context"]["unit"] == original_context["policy_context"]["unit"]
     assert changed_context["policy_context"]["year"] != original_context["policy_context"]["year"]
-    changed_context_generator = BayesianCandidateGenerator(
-        SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}]),
-        n_initial=3,
-        seed=37,
-    )
-    changed_context_generator._optimizer._config.num_restarts = 1
-    changed_context_generator._optimizer._config.raw_samples = 16
+    changed_context_generator = new_generator(37)
     changed_context_generator.set_search_run_context(changed_context)
     changed_context_generator._configure_source_store(runner._store)
     assert changed_context_generator._source_store is runner._store
@@ -2181,6 +2391,18 @@ def test_fitted_native_gp_profile_round_trips_into_same_context_search(tmp_path)
     assert changed_context_generator._warm_start_rejections == [
         {"reason": "source profile receipt or CAS chain invalid"}
     ]
+    print(
+        json.dumps(
+            {
+                "conditioned_history": history_ref.model_dump(mode="json"),
+                "target_evaluation": _selected_evaluation_ref(target_stage_b).model_dump(
+                    mode="json"
+                ),
+                "admitted_warm_observations": target_generator._warm_start_accepted_count,
+                "target_fit_rows": len(training_candidate_ids[0]),
+            }
+        )
+    )
 
 
 def test_reported_method_unit_must_match_selected_run_unit(tmp_path) -> None:

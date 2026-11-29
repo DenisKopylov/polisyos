@@ -251,6 +251,7 @@ class BayesianOptimizer(BaseSearchStrategy):
         self._fitted_train_y_bo: Any = None
         self._last_refit_iteration: int = -1
         self._last_train_size: int = 0
+        self._conditioning_append_end_counts: tuple[int, ...] | None = None
 
         try:
             require_botorch()
@@ -639,8 +640,11 @@ class BayesianOptimizer(BaseSearchStrategy):
             and self._fitted_train_y_bo.shape[0] == self._last_fitted_training_observation_count
         )
 
-    def _record_fitted_training_corpus(self, evaluations: list[Evaluation]) -> None:
+    def _record_fitted_training_corpus(
+        self, evaluations: list[Evaluation], *, require_previous_source_prefix: bool = False
+    ) -> None:
         """Fingerprint source rows and numeric training data actually used by the GP."""
+        previous_source_refs = self._last_fitted_training_evaluation_refs
         self._last_fitted_training_corpus_fingerprint = None
         self._last_fitted_training_observation_count = None
         self._last_fitted_training_evaluation_refs = None
@@ -706,6 +710,12 @@ class BayesianOptimizer(BaseSearchStrategy):
             seen_source_refs.add(identity)
             source_refs.append(selected_ref.model_dump(mode="json"))
         if len(source_refs) != count:
+            return
+        if require_previous_source_prefix and (
+            not previous_source_refs
+            or source_refs[: len(previous_source_refs)] != previous_source_refs
+        ):
+            logger.info("Bayesian GP has no matching selected source prefix for reuse")
             return
         corpus_fingerprint = _profile_fingerprint(
             {
@@ -977,8 +987,10 @@ class BayesianOptimizer(BaseSearchStrategy):
 
             try:
                 X, y_bo = self._prepare_training_data(train_set)
-                self._fit_gp(X, y_bo)
-                self._record_fitted_training_corpus(train_set)
+                full_refit = self._fit_gp(X, y_bo)
+                self._record_fitted_training_corpus(
+                    train_set, require_previous_source_prefix=not full_refit
+                )
                 preferred = self._acquisition_proposals(
                     y_bo, training_corpus, soft_limit=soft, batch_size=batch_size
                 )
@@ -1053,7 +1065,7 @@ class BayesianOptimizer(BaseSearchStrategy):
             and self._fitted_train_X is not None
             and self._fitted_train_y_bo is not None
         ):
-            metadata["gp_continuation"] = {
+            continuation = {
                 "version": "1.0",
                 "space_fingerprint": self._space.sobol_space_fingerprint(),
                 "fitted_train_X": self._fitted_train_X.tolist(),
@@ -1061,6 +1073,10 @@ class BayesianOptimizer(BaseSearchStrategy):
                 "last_refit_iteration": self._last_refit_iteration,
                 "last_train_size": self._last_train_size,
             }
+            if self._conditioning_append_end_counts:
+                continuation["version"] = "2.0"
+                continuation["append_end_counts"] = list(self._conditioning_append_end_counts)
+            metadata["gp_continuation"] = continuation
 
         rng_state = super().get_state().rng_state
         if self._torch_rng is not None:
@@ -1119,8 +1135,12 @@ class BayesianOptimizer(BaseSearchStrategy):
             rejection_history_complete = rejection_history["complete"]
         continuation = state.metadata.get("gp_continuation")
         last_refit_iteration, last_train_size = -1, 0
+        append_end_counts: tuple[int, ...] | None = None
         if state.model_state is not None:
-            if not isinstance(continuation, Mapping) or continuation.get("version") != "1.0":
+            if not isinstance(continuation, Mapping) or continuation.get("version") not in (
+                "1.0",
+                "2.0",
+            ):
                 raise ValueError("GP continuation basis/refit history not established in snapshot")
             if continuation.get("space_fingerprint") != self._space.sobol_space_fingerprint():
                 raise ValueError("GP continuation search space differs from the snapshot")
@@ -1156,6 +1176,24 @@ class BayesianOptimizer(BaseSearchStrategy):
                     role="fitted",
                     min_rows=last_train_size,
                 )
+                if continuation["version"] == "2.0":
+                    ends = continuation.get("append_end_counts")
+                    if (
+                        not isinstance(ends, list)
+                        or not ends
+                        or any(type(count) is not int for count in ends)
+                        or ends[-1] != fitted_X.shape[0]
+                        or any(
+                            before >= after
+                            for before, after in zip(
+                                (last_train_size, *ends[:-1]), ends, strict=True
+                            )
+                        )
+                    ):
+                        raise ValueError("GP continuation append boundaries are malformed")
+                    append_end_counts = tuple(ends)
+                elif last_train_size == fitted_X.shape[0]:
+                    append_end_counts = ()
                 model = SingleTaskGP(
                     train_X=fitted_X,
                     train_Y=fitted_y,
@@ -1180,6 +1218,7 @@ class BayesianOptimizer(BaseSearchStrategy):
         self._train_X, self._train_y_bo = train_X, train_y
         self._fitted_train_X, self._fitted_train_y_bo = fitted_X, fitted_y
         self._last_refit_iteration, self._last_train_size = last_refit_iteration, last_train_size
+        self._conditioning_append_end_counts = append_end_counts
         self._last_fitted_training_corpus_fingerprint = None
         self._last_fitted_training_observation_count = None
         self._last_fitted_training_evaluation_refs = None
@@ -1417,7 +1456,8 @@ class BayesianOptimizer(BaseSearchStrategy):
         self._train_y_bo = y_bo
         return X, y_bo
 
-    def _fit_gp(self, X, y_bo) -> None:
+    def _fit_gp(self, X, y_bo) -> bool:
+        """Update the native GP and report whether a full refit established its basis."""
         current_train_size = X.shape[0]
         should_refit = (
             self._model is None
@@ -1425,10 +1465,20 @@ class BayesianOptimizer(BaseSearchStrategy):
             or current_train_size > self._last_train_size * 1.2
         )
 
-        if should_refit:
-            self._fit_full_gp(X, y_bo)
-            return
+        if not should_refit:
+            try:
+                if self._condition_gp(X, y_bo):
+                    return False
+                logger.info(
+                    "Bayesian GP corpus changed outside append-only update; refitting model"
+                )
+            except Exception as exc:
+                logger.warning("Bayesian GP conditioning unavailable; using bounded refit: {}", exc)
+        self._fit_full_gp(X, y_bo)
+        return True
 
+    def _condition_gp(self, X, y_bo) -> bool:
+        """Retain or condition the fitted model on an exact prefix without falling back to refit."""
         previous_X = self._model_train_x()
         if (
             previous_X is None
@@ -1437,32 +1487,28 @@ class BayesianOptimizer(BaseSearchStrategy):
             or not self._model_train_x_matches_fitted(previous_X)
             or not self._is_append_update(X, y_bo)
         ):
-            logger.info("Bayesian GP corpus changed outside append-only update; refitting model")
-            self._fit_full_gp(X, y_bo)
-            return
+            return False
 
         previous_size = previous_X.shape[0]
-        if previous_size == current_train_size:
-            return
+        current_size = X.shape[0]
+        if previous_size == current_size:
+            return True
 
-        try:
-            # GPyTorch's supported fantasy update requires an evaluation-mode
-            # prediction cache.  Acquisition optimization normally creates it,
-            # but keep this invariant local so a caller that updates the model
-            # before requesting a posterior is still handled safely.
-            self._model.eval()
-            if getattr(self._model, "prediction_strategy", None) is None:
-                with self._torch.no_grad():
-                    self._model(X[:1])
-            self._model = self._model.condition_on_observations(
-                X=X[previous_size:],
-                Y=y_bo[previous_size:],
-            )
-            self._fitted_train_X = X.detach().clone()
-            self._fitted_train_y_bo = y_bo.detach().clone()
-        except Exception as exc:
-            logger.warning("Bayesian GP conditioning unavailable; using bounded refit: {}", exc)
-            self._fit_full_gp(X, y_bo)
+        # GPyTorch's fantasy update needs the prediction cache, including when
+        # replay begins from a fresh model that has never served a proposal.
+        self._model.eval()
+        if getattr(self._model, "prediction_strategy", None) is None:
+            with self._torch.no_grad():
+                self._model(X[:1])
+        self._model = self._model.condition_on_observations(
+            X=X[previous_size:],
+            Y=y_bo[previous_size:],
+        )
+        self._fitted_train_X = X.detach().clone()
+        self._fitted_train_y_bo = y_bo.detach().clone()
+        if self._conditioning_append_end_counts is not None:
+            self._conditioning_append_end_counts += (current_size,)
+        return True
 
     def _fit_full_gp(self, X, y_bo) -> None:
         """Fit a fresh model and record the full-refit boundary."""
@@ -1478,6 +1524,7 @@ class BayesianOptimizer(BaseSearchStrategy):
         self._fitted_train_y_bo = y_bo.detach().clone()
         self._last_refit_iteration = self._iteration
         self._last_train_size = X.shape[0]
+        self._conditioning_append_end_counts = ()
 
     def _model_train_x(self):
         """Read the model's raw training inputs in the two-dimensional GP shape."""

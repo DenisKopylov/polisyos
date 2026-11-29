@@ -210,9 +210,14 @@ artifact. It records the exact selected benchmark-evaluation refs used by the fi
 the strict search bounds and optimizer configuration, and the resolved
 MethodJob/data run profile (including the selected DataSnapshot/data refs and
 recomputed source sample count when data slots are used). The receiver verifies
-every bound evaluation and MethodJob chain, then reruns the canonical native GP
-fit from those CAS-backed observations and compares the complete finite model-state
-fingerprint and recomputed profile before admitting rows. The reader never loads or
+every bound evaluation and MethodJob chain, then reproduces the native model from
+those CAS-backed observations. A full fit uses the historical v2 basis. A v3
+conditioned basis records its initial fit prefix and the ordered end positions of
+each appended batch in the exact source refs. The receiver fits that prefix and
+applies the same native conditioning step to each tail before comparing the model
+state fingerprint, recomputed profile, and proposal uncertainty. Continued local
+models whose source prefix cannot be established can still produce candidate
+proposals. Reuse requires a newly established full fit. The reader never loads or
 executes stored model weights. A caller-created profile or a copied fitted-model marker cannot
 open that path; direct raw `BayesianOptimizer.warm_start` rejects native-GP
 profile claims without the shared verifier handoff. If a selected ref, method or

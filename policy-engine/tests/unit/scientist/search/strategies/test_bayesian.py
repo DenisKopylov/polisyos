@@ -5,9 +5,12 @@ import json
 import math
 from copy import deepcopy
 from dataclasses import asdict, replace
+from pathlib import Path
 
 import pytest
 
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.scientist.methods.search.objective import (
     _configured_search_metric_profile_fingerprint,
 )
@@ -533,7 +536,7 @@ def test_whole_and_warm_split_use_the_same_permitted_acquisition_plan(
 
         def observe_fit(x, y_bo):
             observed["fit"].append((x.tolist(), y_bo.tolist()))
-            fit(x, y_bo)
+            return fit(x, y_bo)
 
         def observe_select(records, y_bo):
             observed["planning"].append([e.candidate_id for e in records])
@@ -1285,9 +1288,9 @@ def test_bayesian_no_refit_preserves_learned_gp_state_with_new_observation(
 def test_restored_append_preserves_actual_full_refit_boundary_and_learned_basis(
     simple_space: SearchSpace,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Real GP state continuation conditions before the actual scheduled refit."""
-    from dataclasses import replace
 
     config = BayesianConfig(
         n_initial=1,
@@ -1315,7 +1318,25 @@ def test_restored_append_preserves_actual_full_refit_boundary_and_learned_basis(
         )
         for i in range(8)
     ]
+    store = FileSystemCAS(tmp_path / "source")
+
+    def selected_source(coordinate: str) -> dict[str, object]:
+        return store.put_json(
+            {"candidate": coordinate},
+            ArtifactWriteOptions(
+                kind="tests.gp_candidate_observation", media_type="application/json"
+            ),
+            return_selected_profile=True,
+        ).model_dump(mode="json")
+
+    for observation in observations:
+        observation.metadata["search_source_evaluation_ref"] = selected_source(
+            observation.candidate_id
+        )
     assert original.suggest(observations).source_strategy == "bayesian_acquisition"
+    assert original._last_fitted_training_evaluation_refs == [
+        observation.metadata["search_source_evaluation_ref"] for observation in observations
+    ]
     state = original.get_state()
     learned = {name: value.detach().clone() for name, value in original._model.named_parameters()}
     restored = BayesianOptimizer(simple_space, config)
@@ -1326,6 +1347,7 @@ def test_restored_append_preserves_actual_full_refit_boundary_and_learned_basis(
             candidate_id="state-new", params={"x": 4.0}, score=0.25, space=simple_space
         ),
     ]
+    expanded[-1].metadata["search_source_evaluation_ref"] = selected_source("state-new")
     assert restored.suggest(expanded).source_strategy == "bayesian_acquisition"
     assert fit_sizes == [8]
     assert restored._last_refit_iteration == original._last_refit_iteration == 8
@@ -1333,12 +1355,52 @@ def test_restored_append_preserves_actual_full_refit_boundary_and_learned_basis(
     for name, parameter in restored._model.named_parameters():
         assert restored._torch.equal(parameter.detach(), learned[name])
     conditioned_state = restored.get_state()
-    assert len(conditioned_state.metadata["gp_continuation"]["fitted_train_X"]) == 9
-    assert conditioned_state.metadata["gp_continuation"]["last_train_size"] == 8
+    continuation = conditioned_state.metadata["gp_continuation"]
+    assert len(continuation["fitted_train_X"]) == 9
+    assert continuation["last_train_size"] == 8
+    assert continuation["version"] == "2.0"
+    assert continuation["append_end_counts"] == [9]
+    assert restored._last_fitted_training_evaluation_refs is None
     second_restore = BayesianOptimizer(simple_space, config)
-    second_restore.set_state(conditioned_state)
+    second_restore.set_state(StrategyState.from_artifact(conditioned_state.to_artifact()))
     assert second_restore.suggest(expanded).source_strategy == "bayesian_acquisition"
+    assert second_restore.get_state().metadata["gp_continuation"]["append_end_counts"] == [9]
     assert fit_sizes == [8]
+
+    # Equal training tensors can preserve the numerical model while failing
+    # source custody if an earlier selected CAS profile has changed.
+    replacement = replace(
+        expanded[0],
+        metadata={
+            "search_source_evaluation_ref": selected_source("different-selected-observation")
+        },
+    )
+    original.suggest([replacement, *expanded[1:]])
+    assert original._conditioning_append_end_counts == (9,)
+    assert original._last_fitted_training_evaluation_refs is None
+    assert fit_sizes == [8]
+
+    legacy_continuation = dict(continuation, version="1.0")
+    del legacy_continuation["append_end_counts"]
+    second_restore.set_state(
+        replace(
+            conditioned_state,
+            metadata={**conditioned_state.metadata, "gp_continuation": legacy_continuation},
+        )
+    )
+    assert second_restore._conditioning_append_end_counts is None
+    assert second_restore.suggest(expanded).source_strategy == "bayesian_acquisition"
+    assert second_restore._last_fitted_training_evaluation_refs is None
+    assert fit_sizes == [8]
+
+    invalid_continuation = dict(continuation, append_end_counts=[8, 9])
+    with pytest.raises(ValueError, match="append boundaries"):
+        second_restore.set_state(
+            replace(
+                conditioned_state,
+                metadata={**conditioned_state.metadata, "gp_continuation": invalid_continuation},
+            )
+        )
     # Original missing counter bytes cannot be inferred from current row count.
     legacy = replace(
         state, metadata={k: v for k, v in state.metadata.items() if k != "gp_continuation"}

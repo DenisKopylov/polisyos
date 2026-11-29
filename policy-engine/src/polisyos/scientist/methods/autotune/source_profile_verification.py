@@ -914,7 +914,7 @@ def _recompute_search_gp_fit_basis(
     proposal_uncertainty: SearchGPProposalUncertainty | None,
     expected_method_run_profile: SearchMethodRunProfile | None,
 ) -> bool:
-    """Recompute the fitted native GP from exact CAS-backed MethodJob observations."""
+    """Replay the fitted native GP from exact CAS-backed MethodJob observations."""
     from polisyos.core.artifacts import load_core_json_artifact
 
     try:
@@ -932,16 +932,20 @@ def _recompute_search_gp_fit_basis(
         ):
             return False
         fit_manifest = reader.get_manifest(fit_basis_ref)
+        artifact_schema = fit_manifest.artifact_schema
         if (
             fit_manifest.kind != "scientist.autotune.search_gp_fit_basis"
+            or artifact_schema is None
+            or artifact_schema.version not in ("2.0", "3.0")
             or not _search_source_manifest_schema_matches(
                 fit_manifest,
                 name="polisyos.scientist.methods.autotune.SearchGPFitBasis",
-                version="2.0",
             )
         ):
             return False
         fit_basis = SearchGPFitBasis.model_validate(load_core_json_artifact(reader, fit_basis_ref))
+        if artifact_schema.version != f"{fit_basis.schema_version}.0":
+            return False
         run_profile = fit_basis.run_profile
         if (
             (expected_method_run_profile is not None and run_profile != expected_method_run_profile)
@@ -1149,7 +1153,15 @@ def _recompute_search_gp_fit_basis(
         if len(training_evaluations) != fit_basis.training_observation_count:
             return False
         train_x, train_y = optimizer._prepare_training_data(training_evaluations)
-        optimizer._fit_full_gp(train_x, train_y)
+        lineage = fit_basis.conditioning_lineage
+        initial_rows = (
+            fit_basis.training_observation_count if lineage is None else lineage.initial_fit_count
+        )
+        optimizer._fit_full_gp(train_x[:initial_rows], train_y[:initial_rows])
+        if lineage is not None:
+            for end in lineage.append_end_counts:
+                if not optimizer._condition_gp(train_x[:end], train_y[:end]):
+                    return False
         if optimizer._fitted_model_state_fingerprint() != fit_basis.fitted_model_state_fingerprint:
             return False
         optimizer._record_fitted_training_corpus(training_evaluations)

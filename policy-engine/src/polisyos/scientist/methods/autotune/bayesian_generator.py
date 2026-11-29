@@ -6,12 +6,12 @@ import logging
 import math
 from collections.abc import Mapping
 from dataclasses import asdict, is_dataclass, replace
-from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from polisyos.common.timestamps import parse_iso_datetime
 from polisyos.core.artifacts import (
     ArtifactID,
     ArtifactRef,
@@ -26,6 +26,12 @@ from polisyos.core.artifacts import (
     require_return_selected_profile_writer as _require_return_selected_profile_writer,
 )
 from polisyos.core.canon import CanonSpec, fingerprint
+from polisyos.scientist.methods.search.contracts import (
+    GenerationNotice,
+    GenerationTransition,
+    SearchIteration,
+    _policy_result_allows_score,
+)
 from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreStatus,
     _assess_search_metric,
@@ -33,6 +39,10 @@ from polisyos.scientist.methods.search.objective import (
     _configured_search_metric_profile_fingerprint,
     _evaluation_matches_selected_objectives,
     _unestablished_score_assessment,
+)
+from polisyos.scientist.methods.search.strategies.errors import (
+    BayesianProposalExhaustedError,
+    OptionalDependencyUnavailableError,
 )
 from polisyos.scientist.methods.search.strategies.space import (
     SearchSpace as NativeSearchSpace,
@@ -47,6 +57,7 @@ from .models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
     MetricDirection,
+    SearchGPConditioningLineage,
     SearchGPFitBasis,
     SearchGPFitBound,
     SearchGPFitConfig,
@@ -113,6 +124,12 @@ def _finite_float(value: Any) -> float | object:
     except (TypeError, ValueError):
         return _INVALID
     return result if math.isfinite(result) else _INVALID
+
+
+def _retain_proposal_vector(metadata: dict[str, Any]) -> None:
+    previous_vector = metadata.get("params_normalized")
+    if "proposal_vector" not in metadata and isinstance(previous_vector, (list, tuple)):
+        metadata["proposal_vector"] = list(previous_vector)
 
 
 def _try_import_bayesian():
@@ -201,6 +218,10 @@ class SearchSpace:
         """Normalize parameters through the canonical strategy implementation."""
         return self._native.normalize(params)
 
+    def normalize_execution(self, params: Mapping[str, Any]) -> tuple[float, ...]:
+        """Validate and normalize the physical coordinates through the native space."""
+        return self._native.normalize_execution(params)
+
     def denormalize(self, vector: tuple[float, ...]) -> dict[str, Any]:
         """Resolve a relaxed vector to the effective typed execution."""
         return self._native.denormalize(vector)
@@ -215,14 +236,11 @@ class SearchSpace:
 
 
 class BayesianCandidateGenerator:
-    """CandidateGenerator backed by GP-based Bayesian optimization.
-
-    Falls back to returning the last known best when botorch is unavailable.
-    """
+    """Generate through the native strategy with explicit fallback outcomes."""
 
     def __init__(
         self,
-        search_space: SearchSpace | None = None,
+        search_space: SearchSpace | NativeSearchSpace | None = None,
         *,
         primary_metric: str = "score",
         direction: MetricDirection = MetricDirection.MAXIMIZE,
@@ -263,14 +281,20 @@ class BayesianCandidateGenerator:
         ] = {}
         self._search_method_run_profile: SearchMethodRunProfile | None = None
 
-        deps = _try_import_bayesian()
+        deps = _try_import_bayesian() if search_space is not None else None
+        self._unavailable_reason: Literal["backend_unavailable", "wiring_error"] = (
+            "backend_unavailable" if deps is None and search_space is not None else "wiring_error"
+        )
         if deps is not None and search_space is not None:
             BayesianConfig, BayesianOptimizer, _, _, _, _, _ = deps
+            native_space = (
+                search_space._native if isinstance(search_space, SearchSpace) else search_space
+            )
             try:
                 cfg = BayesianConfig(n_initial=n_initial, seed=seed)
                 objective_name, _, _ = self._selected_objective_binding
                 self._optimizer = BayesianOptimizer(
-                    search_space._native,
+                    native_space,
                     config=cfg,
                     objective_name=objective_name,
                     objective_source_direction=direction.value,
@@ -278,11 +302,24 @@ class BayesianCandidateGenerator:
                 )
                 self._botorch_available = True
             except Exception as exc:
+                if isinstance(exc, OptionalDependencyUnavailableError):
+                    self._unavailable_reason = "backend_unavailable"
                 logger.warning("BayesianCandidateGenerator: optimizer init failed: %s", exc)
 
     @property
     def botorch_available(self) -> bool:
+        """Return whether the strategy was constructed for the legacy caller."""
         return self._botorch_available
+
+    @property
+    def native_gp_ready(self) -> bool:
+        """Return whether the exact native optimizer can use the optional GP backend."""
+        deps = _try_import_bayesian()
+        return bool(
+            deps is not None
+            and type(self._optimizer) is deps[1]
+            and self._optimizer.native_gp_ready
+        )
 
     def warm_start(self, evaluations: list[Any]) -> None:
         """Queue historical evaluations for context-bound admission on generation."""
@@ -328,7 +365,7 @@ class BayesianCandidateGenerator:
         # generator/runner boundary. Drop any proposal a prior caller did not use.
         self._issued_source_profiles.clear()
         if not self._botorch_available or self._optimizer is None:
-            return self._fallback_generate(history, current_best, context)
+            raise self._fallback_generate(history, current_best, reason=self._unavailable_reason)
 
         if self._search_run_context_fingerprint is None:
             self._search_run_context_fingerprint = self._profile_fingerprint(context)
@@ -343,6 +380,8 @@ class BayesianCandidateGenerator:
                 candidate = native_optimizer_type.suggest(
                     self._optimizer, evals, attempted_count=len(history)
                 )
+                if candidate.params_normalized is not None:
+                    candidate.metadata["proposal_vector"] = list(candidate.params_normalized)
             else:
                 candidate = self._optimizer.suggest(evals)
             profile = self._build_source_profile(
@@ -375,9 +414,18 @@ class BayesianCandidateGenerator:
                     },
                 )
             return candidate_payload
+        except BayesianProposalExhaustedError as exc:
+            raise GenerationNotice(exc.transition, exc.reason) from exc
+        except GenerationNotice:
+            raise
         except Exception as exc:
             logger.warning("BayesianCandidateGenerator: suggest failed: %s", exc)
-            return self._fallback_generate(history, current_best, context)
+            reason = (
+                "backend_unavailable"
+                if isinstance(exc, OptionalDependencyUnavailableError)
+                else "wiring_error"
+            )
+            raise self._fallback_generate(history, current_best, reason=reason) from exc
 
     def _apply_warm_start(self, context: dict[str, Any]) -> None:
         """Admit only source profiles compatible with this configured target run."""
@@ -424,6 +472,7 @@ class BayesianCandidateGenerator:
             )
             return
         compatible_profiles: list[Any] = []
+        compatible_measurements: set[tuple[str, str]] = set()
         from .source_profile_verification import _verify_search_source_profile_receipt
 
         target_method_run_profile = self._search_method_run_profile
@@ -484,6 +533,14 @@ class BayesianCandidateGenerator:
                     {"reason": "source profile receipt or CAS chain invalid"}
                 )
                 continue
+            _, source_receipt, _ = verified
+            measurement = (
+                source_receipt["method_job_key"],
+                source_receipt["method_result_ref"]["artifact_id"],
+            )
+            if measurement in compatible_measurements:
+                continue
+            compatible_measurements.add(measurement)
             compatible_profiles.append(evaluation)
 
         objective_fingerprint = self._objective_profile_fingerprint()
@@ -640,7 +697,7 @@ class BayesianCandidateGenerator:
             self._set_optimizer_run_profile(self._search_run_context_fingerprint)
 
     def _persist_gp_fit_basis(self, profile: BayesianSourceProfile) -> ArtifactRef | None:
-        """Persist the selected, complete rows required for a fresh native GP refit."""
+        """Persist the selected MethodJob rows and any observed native conditioning boundaries."""
         optimizer = self._optimizer
         source_store = self._source_store
         if (
@@ -657,6 +714,9 @@ class BayesianCandidateGenerator:
             return None
         refs = getattr(optimizer, "_last_fitted_training_evaluation_refs", None)
         if not isinstance(refs, list) or len(refs) != profile.training_observation_count:
+            return None
+        append_end_counts = optimizer._conditioning_append_end_counts
+        if append_end_counts is None:
             return None
         acquisition_refs = getattr(
             optimizer,
@@ -705,8 +765,16 @@ class BayesianCandidateGenerator:
             selected_acquisition_refs = [
                 ArtifactRef.model_validate(ref) for ref in acquisition_refs
             ]
+            lineage = (
+                SearchGPConditioningLineage(
+                    initial_fit_count=optimizer._last_train_size,
+                    append_end_counts=list(append_end_counts),
+                )
+                if append_end_counts
+                else None
+            )
             basis = SearchGPFitBasis(
-                schema_version="2",
+                schema_version="3" if lineage is not None else "2",
                 run_profile=self._search_method_run_profile,
                 fit_config=fit_config,
                 bounds=bounds,
@@ -718,7 +786,9 @@ class BayesianCandidateGenerator:
                 fitted_model_state_fingerprint=model_state_fingerprint,
                 proposal_source=profile.proposal_source,
                 profile=profile,
+                conditioning_lineage=lineage,
             )
+            wire_version = f"{basis.schema_version}.0"
             basis_ref = source_store.put_json(
                 basis,
                 ArtifactWriteOptions(
@@ -726,11 +796,11 @@ class BayesianCandidateGenerator:
                     media_type="application/json",
                     schema=SchemaInfo(
                         name="polisyos.scientist.methods.autotune.SearchGPFitBasis",
-                        version="2.0",
+                        version=wire_version,
                     ),
                     producer=ProducerInfo(
                         component="polisyos.scientist.methods.autotune.bayesian_generator",
-                        version="2.0",
+                        version=wire_version,
                     ),
                     inputs=[
                         input_ref_from_artifact_ref(ref, role="training_evaluation")
@@ -870,15 +940,32 @@ class BayesianCandidateGenerator:
         self,
         history: list[Any],
         current_best: dict[str, Any] | None,
-        context: dict[str, Any],
-    ) -> dict[str, Any]:
-        if current_best is not None:
-            return dict(current_best)
-        if history:
-            last = history[-1]
-            if isinstance(last, dict):
-                return dict(last)
-        return dict(context) if context else {}
+        *,
+        reason: Literal["backend_unavailable", "wiring_error"],
+    ) -> GenerationNotice:
+        reuse: Literal["reuse_current_best", "reuse_history"] | None = None
+        if self._has_retained_candidate_shape(current_best):
+            reuse = "reuse_current_best"
+        elif history and self._has_retained_candidate_shape(self._history_parts(history[-1])[0]):
+            reuse = "reuse_history"
+        return GenerationNotice(GenerationTransition.REPAIR_REQUIRED, reason, reuse=reuse)
+
+    def _has_retained_candidate_shape(self, candidate: Mapping[str, Any] | None) -> bool:
+        space = self._search_space
+        if space is None or candidate is None:
+            return False
+        params = candidate.get("params")
+        if not isinstance(params, Mapping):
+            params = {
+                bound.name: candidate[bound.name]
+                for bound in space.bounds
+                if bound.name in candidate
+            }
+        try:
+            space.normalize_execution(params)
+        except (ArithmeticError, TypeError, ValueError):
+            return False
+        return True
 
     @staticmethod
     def _history_parts(
@@ -908,28 +995,14 @@ class BayesianCandidateGenerator:
         candidate: dict[str, Any],
         stage_b_result: dict[str, Any],
         entry_mapping: dict[str, Any],
+        parameter_names: set[str],
     ) -> dict[str, Any]:
         for source in (stage_b_result, candidate, entry_mapping):
             explicit = source.get("params")
             if isinstance(explicit, Mapping):
                 return dict(explicit)
 
-        reserved = {
-            self._primary_metric,
-            "candidate",
-            "stage_b_result",
-            "objective_value",
-            "objective_details",
-            "is_promising",
-            "stage_a_passed",
-            "duration_seconds",
-            "timestamp",
-            "policy_evaluation",
-            "semantic",
-            "_strategy_metadata",
-            "metadata",
-        }
-        return {key: value for key, value in candidate.items() if key not in reserved}
+        return {name: candidate[name] for name in parameter_names if name in candidate}
 
     def _history_score(
         self,
@@ -1011,18 +1084,13 @@ class BayesianCandidateGenerator:
                 candidate=candidate,
                 stage_b_result=stage_b_result,
                 entry_mapping=entry_mapping,
+                parameter_names=required_names,
             )
-            if not required_names.issubset(params):
-                logger.warning(
-                    "Skipping history entry %s: candidate params are incomplete for the search space",
-                    idx,
-                )
-                continue
             try:
-                normalized = tuple(self._search_space.normalize(params))
-            except (TypeError, ValueError):
+                normalized = self._search_space.normalize_execution(params)
+            except (ArithmeticError, TypeError, ValueError):
                 logger.warning(
-                    "Skipping history entry %s: candidate params cannot be normalized",
+                    "Skipping history entry %s: candidate params do not match the execution space",
                     idx,
                 )
                 continue
@@ -1165,19 +1233,30 @@ class BayesianCandidateGenerator:
             stage_a_passed = bool(
                 getattr(entry, "stage_a_passed", entry_mapping.get("stage_a_passed", True))
             )
+            policy_status = getattr(
+                entry, "policy_evaluation_status", entry_mapping.get("policy_evaluation_status")
+            )
+            if policy_status == "valid" and not isinstance(entry, SearchIteration):
+                policy_status = "source_unverified"
+            policy_score_allowed = _policy_result_allows_score(policy_status, stage_b_result)
             feedback = _as_mapping(stage_b_result.get("feedback"))
             reported_status = str(
                 feedback.get("status") or stage_b_result.get("status") or ""
             ).lower()
             if not stage_a_passed:
                 status = EvaluationStatus.STAGE_A_REJECT
-            elif not has_score or reported_status in {
-                "error",
-                "failed",
-                "invalid",
-                "source_profile_conflict",
-                EvaluationStatus.STAGE_B_ERROR.value,
-            }:
+            elif (
+                not policy_score_allowed
+                or not has_score
+                or reported_status
+                in {
+                    "error",
+                    "failed",
+                    "invalid",
+                    "source_profile_conflict",
+                    EvaluationStatus.STAGE_B_ERROR.value,
+                }
+            ):
                 status = EvaluationStatus.STAGE_B_ERROR
             else:
                 status = EvaluationStatus.SUCCESS
@@ -1185,6 +1264,7 @@ class BayesianCandidateGenerator:
             metadata = dict(entry_metadata)
             metadata.update(_as_mapping(candidate.get("_strategy_metadata")))
             metadata.update(stage_b_metadata)
+            _retain_proposal_vector(metadata)
             for key in (
                 "warm_start_compatibility",
                 "search_source_profile_receipt",
@@ -1198,6 +1278,10 @@ class BayesianCandidateGenerator:
                     "params_normalized": list(normalized),
                 }
             )
+            if not policy_score_allowed:
+                metadata["policy_evaluation_status"] = (
+                    "invalid" if policy_status == "invalid" else "source_unverified"
+                )
             if not method_job_claimed and persisted_evaluation is not None:
                 metadata["search_source_assurance"] = "generic_producer_declared_candidate_only"
             for key, value in identity.items():
@@ -1207,9 +1291,13 @@ class BayesianCandidateGenerator:
                     assessment.limitation or f"primary_metric_{assessment.status.value}"
                 )
 
-            timestamp = getattr(entry, "timestamp", None)
-            if not isinstance(timestamp, datetime):
-                timestamp = datetime.now(UTC)
+            # The initial-evaluation bootstrap assigns a SearchIteration clock
+            # during projection. The source history row has no verified clock.
+            timestamp = (
+                None
+                if getattr(entry, "iteration", 0) == -1
+                else parse_iso_datetime(getattr(entry, "timestamp", entry_mapping.get("timestamp")))
+            )
             duration = getattr(
                 entry, "duration_seconds", entry_mapping.get("duration_seconds", 0.0)
             )
@@ -1276,13 +1364,14 @@ class BayesianCandidateGenerator:
                 profile, receipt, source_candidate_ref = verified
                 evaluation.candidate_id = str(source_candidate_ref.artifact_id)
                 evaluation.provenance_ref = str(receipt["method_result_ref"]["artifact_id"])
-                evaluation.metadata["warm_start_compatibility"] = profile.model_dump(
-                    mode="json", exclude_none=True
-                )
-                evaluation.metadata["search_source_profile_receipt"] = receipt
-                evaluation.metadata["search_source_evaluation_ref"] = ArtifactRef.model_validate(
-                    evaluation_ref_payload
-                ).model_dump(mode="json")
+                if policy_score_allowed:
+                    evaluation.metadata["warm_start_compatibility"] = profile.model_dump(
+                        mode="json", exclude_none=True
+                    )
+                    evaluation.metadata["search_source_profile_receipt"] = receipt
+                    evaluation.metadata["search_source_evaluation_ref"] = (
+                        ArtifactRef.model_validate(evaluation_ref_payload).model_dump(mode="json")
+                    )
             evaluations.append(evaluation)
         return evaluations
 
@@ -1294,7 +1383,7 @@ def benchmark_to_evaluation(
     direction: MetricDirection = MetricDirection.MAXIMIZE,
     split: BenchmarkSplit = BenchmarkSplit.HOLDOUT,
     dim: int = 0,
-    search_space: Any | None = None,
+    search_space: SearchSpace | NativeSearchSpace | None = None,
     expected_unit: str | None = None,
 ) -> Any | None:
     """Convert a BenchmarkEvaluation to a methods.search strategy Evaluation."""
@@ -1327,21 +1416,26 @@ def benchmark_to_evaluation(
     if not isinstance(raw_params, Mapping):
         return None
     params = dict(raw_params)
+    if not params:
+        return None
 
     if search_space is not None:
         try:
-            params_normalized = tuple(search_space.normalize(params))
-        except (TypeError, ValueError):
+            params_normalized = search_space.normalize_execution(params)
+        except (ArithmeticError, TypeError, ValueError):
             return None
+        _retain_proposal_vector(benchmark_metadata)
     else:
+        # Without a declared search space this caller provides candidate-only
+        # coordinates, which the native strategy must validate before fitting.
         raw_normalized = benchmark_metadata.get("params_normalized")
         if not isinstance(raw_normalized, (list, tuple)):
             return None
         try:
             params_normalized = tuple(float(item) for item in raw_normalized)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
-        if not all(math.isfinite(item) for item in params_normalized):
+        if not all(0.0 <= item <= 1.0 for item in params_normalized):
             return None
     if dim and len(params_normalized) != dim:
         return None

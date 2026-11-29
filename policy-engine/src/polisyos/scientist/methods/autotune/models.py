@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+from itertools import pairwise
 from math import isfinite
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, TypeVar
@@ -468,12 +469,30 @@ class SearchGPFitConfig(_PydanticBaseModel):
     warm_start_noise_factor: float
 
 
-class SearchGPFitBasis(_PydanticBaseModel):
-    """Persisted candidate-only basis for a fresh canonical GP refit."""
+class SearchGPConditioningLineage(_PydanticBaseModel):
+    """Partition the ordered fitted rows into the initial fit and successive append batches."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
-    schema_version: Literal["1", "2"] = "1"
+    initial_fit_count: int = Field(..., ge=3)
+    append_end_counts: list[int] = Field(..., min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_partitions(self) -> SearchGPConditioningLineage:
+        if any(
+            before >= after
+            for before, after in pairwise((self.initial_fit_count, *self.append_end_counts))
+        ):
+            raise ValueError("Search GP conditioning batches must append strictly ordered rows")
+        return self
+
+
+class SearchGPFitBasis(_PydanticBaseModel):
+    """Persisted candidate-only basis for canonical native GP replay."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1", "2", "3"] = "1"
     authority_purpose: Literal["candidate_gp_fit_recomputation_basis"] = (
         "candidate_gp_fit_recomputation_basis"
     )
@@ -489,6 +508,9 @@ class SearchGPFitBasis(_PydanticBaseModel):
     fitted_model_state_fingerprint: str = Field(..., pattern=r"^[0-9a-f]{64}$")
     proposal_source: str = Field(..., min_length=1, max_length=128)
     profile: BayesianSourceProfile
+    conditioning_lineage: SearchGPConditioningLineage | None = Field(
+        default=None, exclude_if=lambda lineage: lineage is None
+    )
 
     @model_validator(mode="after")
     def _validate_complete_basis(self) -> SearchGPFitBasis:
@@ -506,7 +528,7 @@ class SearchGPFitBasis(_PydanticBaseModel):
             (str(ref.artifact_id), ref.manifest_profile_sha256)
             for ref in self.acquisition_evaluation_refs
         ]
-        if self.schema_version == "2":
+        if self.schema_version in ("2", "3"):
             if (
                 not self.acquisition_evaluation_refs
                 or self.acquisition_observation_count != len(self.acquisition_evaluation_refs)
@@ -529,6 +551,17 @@ class SearchGPFitBasis(_PydanticBaseModel):
                 )
         elif self.acquisition_evaluation_refs or self.acquisition_observation_count:
             raise ValueError("legacy Search GP fit bases cannot claim acquisition source rows")
+        lineage = self.conditioning_lineage
+        if self.schema_version == "3":
+            if (
+                lineage is None
+                or lineage.append_end_counts[-1] != self.training_observation_count
+                or self.training_observation_count > self.fit_config.max_train_size
+                or self.training_observation_count > lineage.initial_fit_count * 1.2
+            ):
+                raise ValueError("Search GP conditioning lineage must cover the bounded fit basis")
+        elif lineage is not None:
+            raise ValueError("Only version 3 Search GP fit bases can claim conditioning lineage")
         if (
             not self.profile.warm_start_eligible
             or self.profile.training_observation_count != self.training_observation_count

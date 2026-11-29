@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.manifest import ArtifactRef, input_ref_from_artifact_ref
+from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.scientist.methods.autotune.bayesian_generator import (
     BayesianCandidateGenerator,
     benchmark_to_evaluation,
@@ -19,15 +22,34 @@ from polisyos.scientist.methods.autotune.bayesian_generator import (
 from polisyos.scientist.methods.autotune.models import (
     BenchmarkEvaluation,
     BenchmarkSplit,
+    BenchmarkSuite,
     MetricDirection,
+    MutationArtifact,
     SearchMethodRunProfile,
+    persist_benchmark_evaluation,
+    persist_benchmark_suite,
+    persist_mutation_artifact,
 )
-from polisyos.scientist.methods.search.controller import SearchIteration
+from polisyos.scientist.methods.search.contracts import (
+    GenerationNotice,
+    GenerationTransition,
+    SearchResult,
+)
+from polisyos.scientist.methods.search.controller import (
+    SearchConfig,
+    SearchController,
+    SearchIteration,
+)
 from polisyos.scientist.methods.search.objective import (
+    BudgetDeficitObjective,
+    CompositeObjective,
     ObjectiveScoreStatus,
     ObjectiveValue,
     OptimizationDirection,
+    _ConfiguredSearchMetricObjective,
 )
+from polisyos.scientist.methods.search.stopping import MaxIterations
+from polisyos.scientist.methods.search.strategies.errors import OptionalDependencyUnavailableError
 from polisyos.scientist.methods.search.strategies.space import SearchSpace
 from polisyos.scientist.methods.search.strategies.types import (
     EvaluationStatus,
@@ -48,23 +70,107 @@ def _native_space() -> SearchSpace:
     return SearchSpace(bounds=[ParameterBounds(name="x", lower=0.0, upper=10.0)])
 
 
+def _run_fiscal_search(
+    generator: BayesianCandidateGenerator,
+    *,
+    coordinate: str = "x",
+    initial_candidate: dict[str, Any] | None = None,
+) -> tuple[SearchResult, list[int | float]]:
+    measured: list[int | float] = []
+
+    def stage_b(candidate, _context):
+        value = candidate[coordinate]
+        measured.append(value)
+        return {
+            "simulation_results": {
+                "budget_deficit": value,
+                "metric_units": {"budget_deficit": "EUR"},
+            },
+            "feedback": {"verdict": "APPROVE"},
+        }
+
+    controller = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(5),
+            objective=CompositeObjective([BudgetDeficitObjective(expected_unit="EUR")]),
+        ),
+        candidate_generator=generator,
+        stage_a_evaluator=lambda _candidate, _context: (0.0, True),
+        stage_b_evaluator=stage_b,
+    )
+    return controller.run({coordinate: 8}, initial_candidate=initial_candidate), measured
+
+
+def _without_native_gp(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable() -> None:
+        raise OptionalDependencyUnavailableError("controlled optional BoTorch absence")
+
+    monkeypatch.setattr(
+        "polisyos.scientist.methods.search.strategies.bayesian.require_botorch", unavailable
+    )
+
+
 class TestBayesianCandidateGeneratorFallback:
-    """Tests when botorch is NOT available (fallback mode)."""
+    @pytest.mark.parametrize("reason", ["backend_unavailable", "wiring_error"])
+    def test_served_fallback_marks_reuse_without_new_measurement(self, monkeypatch, reason):
+        wiring_attempts = []
+        if reason == "backend_unavailable":
+            monkeypatch.setattr(
+                "polisyos.scientist.methods.autotune.bayesian_generator._try_import_bayesian",
+                lambda: None,
+            )
+        generator = BayesianCandidateGenerator(search_space=_native_space(), n_initial=1)
+        if reason == "wiring_error":
 
-    def test_generate_returns_current_best(self):
-        gen = BayesianCandidateGenerator(search_space=None)
-        result = gen.generate([], {"x": 1.0}, {})
-        assert result == {"x": 1.0}
+            def fail_proposal_wiring(_profile):
+                wiring_attempts.append(True)
+                raise ValueError("controlled failure recording the proposal source")
 
-    def test_generate_returns_last_history(self):
-        gen = BayesianCandidateGenerator(search_space=None)
-        result = gen.generate([{"a": 1}, {"b": 2}], None, {})
-        assert result == {"b": 2}
+            monkeypatch.setattr(generator, "_persist_gp_fit_basis", fail_proposal_wiring)
 
-    def test_generate_returns_context_when_empty(self):
-        gen = BayesianCandidateGenerator(search_space=None)
-        result = gen.generate([], None, {"default": True})
-        assert result == {"default": True}
+        result, measured = _run_fiscal_search(generator, initial_candidate={"x": 7.0})
+
+        assert measured == [7.0]
+        assert result.best_candidate == {"x": 7.0}
+        assert result.best_objective == 7.0
+        assert len(wiring_attempts) == (1 if reason == "wiring_error" else 0)
+        assert len(result.history) == result.stage_b_evaluations == 1
+        assert result.stopping_reason == "generation_repair_required"
+        transition = result.telemetry["generation_transition"]
+        assert transition["kind"] == "repair_required"
+        assert transition["source_reason"] == reason
+        assert transition["reuse"] == "reuse_current_best"
+
+    def test_backend_fallback_checks_retained_candidate_shape(self, monkeypatch):
+        monkeypatch.setattr(
+            "polisyos.scientist.methods.autotune.bayesian_generator._try_import_bayesian",
+            lambda: None,
+        )
+        generator = BayesianCandidateGenerator(search_space=_native_space())
+        with pytest.raises(GenerationNotice) as raised:
+            generator.generate([{"candidate": {"x": 7.0}}], {"x": 11.0}, {"x": 8.0})
+
+        assert raised.value.transition is GenerationTransition.REPAIR_REQUIRED
+        assert raised.value.reason == "backend_unavailable"
+        assert raised.value.reuse == "reuse_history"
+        assert raised.value.candidates == ()
+
+        with pytest.raises(GenerationNotice) as invalid:
+            generator.generate([{"candidate": {"x": False}}], {}, {"x": 8.0})
+        assert invalid.value.reuse is None
+        assert invalid.value.candidates == ()
+
+    def test_context_never_becomes_a_fallback_candidate(self):
+        result, measured = _run_fiscal_search(BayesianCandidateGenerator())
+
+        assert measured == []
+        assert result.history == []
+        assert result.best_candidate is None
+        assert result.stage_b_evaluations == 0
+        transition = result.telemetry["generation_transition"]
+        assert transition["kind"] == "repair_required"
+        assert transition["source_reason"] == "wiring_error"
+        assert "reuse" not in transition
 
     def test_botorch_not_available(self):
         gen = BayesianCandidateGenerator(search_space=None)
@@ -74,21 +180,66 @@ class TestBayesianCandidateGeneratorFallback:
         gen = BayesianCandidateGenerator(search_space=None)
         gen.warm_start([])  # should not raise
 
-    def test_generate_protocol_compliance(self):
-        """Generator satisfies the CandidateGenerator protocol."""
 
-        gen = BayesianCandidateGenerator(search_space=None)
-        # Structural check: has generate method with correct signature
-        assert hasattr(gen, "generate")
-        result = gen.generate([], None, {"ctx": True})
-        assert isinstance(result, dict)
+def test_native_random_gives_working_candidate_with_gp_unavailable(monkeypatch) -> None:
+    _without_native_gp(monkeypatch)
+    generator = BayesianCandidateGenerator(search_space=_native_space(), n_initial=0, seed=7)
+
+    proposal = generator.generate([], None, {})
+
+    assert generator.botorch_available is True
+    assert generator.native_gp_ready is False
+    assert 0.0 <= proposal["x"] <= 10.0
+    assert proposal["_strategy_metadata"]["source"] == "random_no_botorch"
+    assert not proposal["_strategy_metadata"]["warm_start_compatibility"]["warm_start_eligible"]
+
+
+@pytest.mark.parametrize(
+    ("upper", "measured", "transition", "reason", "stop"),
+    [
+        (1, [0, 1], "exhausted", "finite_domain_exhausted", "generation_source_exhausted"),
+        (
+            99,
+            [0],
+            "attempt_limit",
+            "proposal_search_budget_exhausted",
+            "generation_source_attempt_limit",
+        ),
+    ],
+)
+def test_single_generation_keeps_actual_domain_outcome_through_search(
+    monkeypatch, upper, measured, transition, reason, stop
+) -> None:
+    _without_native_gp(monkeypatch)
+    space = SearchSpace(bounds=[ParameterBounds("n", 0, upper, ParameterType.INTEGER)])
+    generator = BayesianCandidateGenerator(search_space=space, n_initial=0, seed=7)
+    draws = 0
+
+    def duplicate_draw():
+        nonlocal draws
+        draws += 1
+        return 0.0
+
+    monkeypatch.setattr(generator._optimizer._rng, "random", duplicate_draw)
+    result, actually_measured = _run_fiscal_search(
+        generator, coordinate="n", initial_candidate={"n": 0}
+    )
+
+    assert actually_measured == measured
+    assert result.stage_b_evaluations == len(measured)
+    assert result.stopping_reason == stop
+    outcome = result.telemetry["generation_transition"]
+    assert outcome["kind"] == transition
+    assert outcome["source_reason"] == reason
+    assert "reuse" not in outcome
+    assert draws == (40 if upper == 1 else 20)
 
 
 def test_first_sobol_candidate_uses_native_search_space_protocol() -> None:
     """The autotune wrapper must drive the native mixed-type SearchSpace protocol."""
     native_space = SearchSpace(
         bounds=[
-            ParameterBounds(name="tax_rate", lower=0.0, upper=1.0),
+            ParameterBounds(name="tax_rate", lower=0.0, upper=10.0),
             ParameterBounds(
                 name="budget_steps",
                 lower=0,
@@ -98,27 +249,21 @@ def test_first_sobol_candidate_uses_native_search_space_protocol() -> None:
             ParameterBounds(
                 name="regime",
                 dtype=ParameterType.CATEGORICAL,
-                categories=("A", "B", "C"),
+                categories=("A", "B"),
             ),
+            ParameterBounds(name="scale", lower=1.0, upper=100.0, log_scale=True),
+        ]
+    )
+    autotune_space = AutotuneSearchSpace(
+        [
+            {"name": "tax_rate", "lower": 0.0, "upper": 10.0},
+            {"name": "budget_steps", "lower": 0, "upper": 1, "dtype": ParameterType.INTEGER},
+            {"name": "regime", "dtype": ParameterType.CATEGORICAL, "categories": ("A", "B")},
+            {"name": "scale", "lower": 1.0, "upper": 100.0, "log_scale": True},
         ]
     )
     generator = BayesianCandidateGenerator(
-        search_space=AutotuneSearchSpace(
-            [
-                {"name": "tax_rate", "lower": 0.0, "upper": 1.0},
-                {
-                    "name": "budget_steps",
-                    "lower": 0,
-                    "upper": 1,
-                    "dtype": ParameterType.INTEGER,
-                },
-                {
-                    "name": "regime",
-                    "dtype": ParameterType.CATEGORICAL,
-                    "categories": ("A", "B", "C"),
-                },
-            ]
-        ),
+        search_space=autotune_space,
         n_initial=1,
         seed=7,
     )
@@ -128,6 +273,16 @@ def test_first_sobol_candidate_uses_native_search_space_protocol() -> None:
     expected_params = native_space.denormalize(expected_vector)
 
     assert {name: candidate[name] for name in expected_params} == expected_params
+    assert candidate["_strategy_metadata"]["source"] == "sobol_init"
+    assert autotune_space.normalize(
+        {"tax_rate": 5, "budget_steps": 0, "regime": "B", "scale": 10}
+    ) == (
+        0.5,
+        0.0,
+        0.0,
+        1.0,
+        0.5,
+    )
 
 
 def test_injected_optimizer_is_not_admitted_as_native_gp_profile() -> None:
@@ -402,6 +557,91 @@ def test_history_identity_conflicts_fail_closed(identity_field: str) -> None:
     assert not any(evaluation.is_valid for evaluation in evaluations)
 
 
+def test_policy_invalid_history_retains_resolved_score_outside_training(tmp_path: Path) -> None:
+    class Mutation(MutationArtifact):
+        x: float
+
+    store = FileSystemCAS(tmp_path / "cas")
+    suite = BenchmarkSuite(suite_id="policy-status", kind="generic")
+    suite_ref = persist_benchmark_suite(store, suite, return_selected_profile=True)
+    edges = [input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")]
+    generator = BayesianCandidateGenerator(
+        search_space=_native_space(),
+        direction=MetricDirection.MINIMIZE,
+        unit="dimensionless",
+        compare_split=BenchmarkSplit.SELECTION,
+    )
+    generator._configure_source_store(store)
+    measurements = iter((-100.0, 5.0))
+
+    def measure(candidate: dict[str, Any], _context: dict[str, Any]) -> dict[str, Any]:
+        score = next(measurements)
+        mutation = Mutation(loop_id="policy-history", x=float(candidate["x"]))
+        candidate_ref = persist_mutation_artifact(
+            store, mutation, inputs=edges, return_selected_profile=True
+        )
+        evaluation = BenchmarkEvaluation(
+            loop_id=mutation.loop_id,
+            suite_id=suite.suite_id,
+            suite_version=suite.suite_version,
+            candidate_ref=candidate_ref,
+            selection_metrics={"score": score},
+            metadata={"metric_unit": "dimensionless"},
+            runtime_split_type=BenchmarkSplit.SELECTION,
+        )
+        evaluation_ref = persist_benchmark_evaluation(
+            store, evaluation, inputs=edges, return_selected_profile=True
+        )
+        result = {
+            "simulation_results": {"score": score, "metric_units": {"score": "dimensionless"}},
+            "metadata": {"evaluation_artifact_ref": evaluation_ref.model_dump(mode="json")},
+            "feedback": {"status": evaluation.status, "verdict": "APPROVE"},
+        }
+        if score == -100.0:
+            result["policy_evaluation"] = None
+        return result
+
+    result = SearchController(
+        config=SearchConfig(
+            stopping=MaxIterations(2),
+            objective=CompositeObjective(
+                [
+                    _ConfiguredSearchMetricObjective(
+                        "score", "minimize", expected_unit="dimensionless"
+                    )
+                ]
+            ),
+            enable_stage_a=False,
+        ),
+        candidate_generator=generator,
+        stage_a_evaluator=lambda _candidate, _context: (0.0, True),
+        stage_b_evaluator=measure,
+    ).run({})
+    invalid, optional = result.history
+    assert (invalid.policy_evaluation_status, optional.policy_evaluation_status) == (
+        "invalid",
+        "missing",
+    )
+    assert result.best_objective == 5.0
+    unverified_mapping = {
+        "candidate": invalid.candidate,
+        "stage_b_result": invalid.stage_b_result,
+        "policy_evaluation_status": "valid",
+        "timestamp": invalid.timestamp,
+    }
+    observations = generator._history_to_evaluations([invalid, optional, unverified_mapping])
+    assert [row.scalar_score for row in observations] == [-100.0, 5.0, -100.0]
+    assert all(row.score_status is ObjectiveScoreStatus.AVAILABLE for row in observations)
+    assert [row.status for row in observations] == [
+        EvaluationStatus.STAGE_B_ERROR,
+        EvaluationStatus.SUCCESS,
+        EvaluationStatus.STAGE_B_ERROR,
+    ]
+    assert observations[0].metadata["policy_evaluation_status"] == "invalid"
+    assert observations[2].metadata["policy_evaluation_status"] == "source_unverified"
+    assert generator._optimizer._effective_training_corpus(observations) == [observations[1]]
+
+
 def test_history_without_score_is_not_a_successful_zero_observation() -> None:
     generator = BayesianCandidateGenerator(search_space=_native_space())
 
@@ -412,6 +652,41 @@ def test_history_without_score_is_not_a_successful_zero_observation() -> None:
         not (evaluation.status is EvaluationStatus.SUCCESS and evaluation.scalar_score == 0.0)
         for evaluation in evaluations
     )
+
+
+def test_history_normalizes_executed_integer_and_retains_relaxed_proposal() -> None:
+    space = SearchSpace(bounds=[ParameterBounds("n", 0, 1, ParameterType.INTEGER)])
+    generator = BayesianCandidateGenerator(search_space=space)
+    valid = {
+        "candidate": {"n": 0, "_strategy_metadata": {"proposal_vector": [0.9]}},
+        "stage_b_result": {"simulation_results": {"score": 0.25}},
+        "timestamp": "2026-01-10T12:34:56Z",
+    }
+    invalid = [
+        {"candidate": {"params": params}, "stage_b_result": valid["stage_b_result"]}
+        for params in ({}, {"n": True}, {"n": 2}, {"n": 0, "extra": 1})
+    ]
+
+    evaluations = generator._history_to_evaluations([valid, *invalid])
+
+    assert len(evaluations) == 1
+    (evaluation,) = evaluations
+    assert evaluation.params == {"n": 0}
+    assert evaluation.params_normalized == (0.0,)
+    assert evaluation.metadata["proposal_vector"] == [0.9]
+    assert evaluation.timestamp == datetime(2026, 1, 10, 12, 34, 56, tzinfo=UTC)
+    assert evaluation.scalar_score is None
+
+
+def test_unbound_history_keeps_unknown_historical_time() -> None:
+    generator = BayesianCandidateGenerator(search_space=_native_space())
+    (evaluation,) = generator._history_to_evaluations([{"x": 7.0, "score": 0.5}])
+
+    assert evaluation.timestamp is None
+    assert evaluation.params == {"x": 7.0}
+    assert evaluation.objectives[0].raw_value == -0.5
+    assert generator._optimizer._effective_training_corpus([evaluation]) == []
+    assert generator._optimizer._proposal_occupancy([evaluation], pending=None) == []
 
 
 def test_primary_metric_admission_uses_source_rule_and_retains_unbound_diagnostics() -> None:
@@ -477,6 +752,40 @@ def test_primary_metric_admission_uses_source_rule_and_retains_unbound_diagnosti
 
 
 class TestBenchmarkToEvaluation:
+    def test_uses_typed_physical_coordinates_and_retains_supplied_proposal_vector(self):
+        bench = BenchmarkEvaluation(
+            loop_id="typed-physical",
+            suite_id="floating-endpoints",
+            candidate_ref=_ref(),
+            holdout_metrics={"score": 0.8},
+            runtime_split_type=BenchmarkSplit.HOLDOUT,
+            metadata={"metric_unit": "dimensionless", "params_normalized": [0.9]},
+        )
+        integer_space = SearchSpace(bounds=[ParameterBounds("n", 0, 1, ParameterType.INTEGER)])
+
+        def convert(params, space):
+            return benchmark_to_evaluation(
+                bench.model_copy(update={"metadata": {**bench.metadata, "params": params}}),
+                primary_metric="score",
+                search_space=space,
+                expected_unit="dimensionless",
+            )
+
+        integer = convert({"n": 0}, integer_space)
+        assert integer is not None and integer.is_valid
+        assert integer.params_normalized == (0.0,)
+        assert integer.metadata["proposal_vector"] == [0.9]
+        for params in ({}, {"n": 2}, {"n": True}, {"n": 0.5}):
+            assert convert(params, integer_space) is None
+
+        continuous_space = _native_space()
+        low = convert({"x": 0}, continuous_space)
+        high = convert({"x": 10}, continuous_space)
+        assert low is not None and high is not None
+        assert low.params_normalized == (0.0,)
+        assert high.params_normalized == (1.0,)
+        assert low.scalar_score == high.scalar_score == -0.8
+
     def test_converts_evaluation(self):
         bench = BenchmarkEvaluation(
             loop_id="loop1",

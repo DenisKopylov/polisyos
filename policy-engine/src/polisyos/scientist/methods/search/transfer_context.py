@@ -328,34 +328,72 @@ def compute_provenance_weight(
         return 0.0
     same_scope = source.tenant_hash == target.tenant_hash
     same_domain = source.domain == target.domain
-
-    if same_scope and same_domain:
-        base = 1.0
-    elif same_scope and active_policy.allow_cross_domain:
-        base = 0.65
-    elif (
+    if not same_domain and not active_policy.allow_cross_domain:
+        return 0.0
+    if not same_scope and not (
         active_policy.allow_cross_tenant
         and active_policy.allow_cross_domain
         and target.cross_tenant_opt_in
         and source.tenant_scope_status is TransferTenantScopeStatus.AUTHENTICATED
-        and target.tenant_scope_status is TransferTenantScopeStatus.AUTHENTICATED
     ):
-        base = 0.35
-    else:
         return 0.0
 
+    base = _scope_provenance_weight(same_scope=same_scope, same_domain=same_domain)
     if created_at is None:
         return base
+    return _provenance_weight_at_age(
+        base, created_at=created_at, as_of=target.timestamp, ttl_days=active_policy.ttl_days
+    )
 
+
+def _scope_provenance_weight(*, same_scope: bool, same_domain: bool) -> float:
+    if not same_scope:
+        return 0.35
+    return 1.0 if same_domain else 0.65
+
+
+def _provenance_weight_at_age(
+    base: float, *, created_at: datetime, as_of: datetime, ttl_days: int
+) -> float:
     evidence_time = parse_iso_datetime(created_at)
     if evidence_time is None:
         return 0.0
-    age = max(timedelta(), ensure_utc(target.timestamp) - evidence_time)
-    if age > timedelta(days=active_policy.ttl_days * 2):
+    age = max(timedelta(), ensure_utc(as_of) - evidence_time)
+    if age > timedelta(days=ttl_days * 2):
         return 0.0
-    if age > timedelta(days=active_policy.ttl_days):
+    if age > timedelta(days=ttl_days):
         return base * 0.5
     return base
+
+
+def _retained_transfer_provenance_weight(
+    chain: list[TransferAuditHop], *, created_at: datetime, as_of: datetime, ttl_days: int
+) -> float:
+    """Project the weakest scope of an already verified chain at an evidence cutoff."""
+    base = 1.0
+    admitted_cap = 1.0
+    for hop in chain:
+        same_scope = hop.source_tenant_hash == hop.target_tenant_hash
+        if (
+            hop.from_task_family != hop.to_task_family
+            or hop.source_tenant_scope_status is not hop.target_tenant_scope_status
+            or (
+                not same_scope
+                and hop.source_tenant_scope_status is not TransferTenantScopeStatus.AUTHENTICATED
+            )
+        ):
+            return 0.0
+        base = min(
+            base,
+            _scope_provenance_weight(
+                same_scope=same_scope, same_domain=hop.from_domain == hop.to_domain
+            ),
+        )
+        admitted_cap = min(admitted_cap, hop.provenance_weight)
+    return min(
+        admitted_cap,
+        _provenance_weight_at_age(base, created_at=created_at, as_of=as_of, ttl_days=ttl_days),
+    )
 
 
 def resolve_transfer_context(

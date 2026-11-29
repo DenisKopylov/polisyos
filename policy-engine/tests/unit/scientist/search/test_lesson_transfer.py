@@ -515,6 +515,39 @@ def test_authenticated_cross_tenant_transfer_keeps_both_source_scopes(tmp_path) 
             entry.origin_tenant_scope_status is TransferTenantScopeStatus.AUTHENTICATED
             for entry in target_snapshot.entries
         )
+        [entry] = target_snapshot.entries
+        historical = load_lesson_card(fresh._store, entry.artifact_ref)
+        aged_at = materialized.created_at + timedelta(days=100)
+        query = LessonQuery(task_family="policy", domain="labor", as_of=aged_at)
+        [retained] = fresh.query(query)
+        assert retained.lesson_id == materialized.lesson_id
+        assert retained.provenance_weight == pytest.approx(0.175)
+        assert retained.confidence == 0.5
+        assert historical.provenance_weight == hop.provenance_weight == 0.35
+
+        current_at = materialized.created_at + timedelta(seconds=1)
+        next_scope = target.model_copy(
+            update={"domain": "labor-review", "run_id": "onward", "timestamp": current_at}
+        )
+        onward_query = query.model_copy(update={"as_of": current_at})
+        selected_bytes = fresh._store.get_bytes(entry.artifact_ref)
+        [preview] = fresh.find_transfer_candidates(
+            onward_query, target_context=next_scope
+        ).candidates
+        onward = fresh.materialize_transfer(preview, target_context=next_scope, query=onward_query)
+        assert onward is not None
+        assert (preview.provenance_weight, onward.provenance_weight) == (0.35, 0.35)
+        assert len(onward.transfer_chain) == 2
+        assert onward.transfer_chain[0] == hop
+        assert onward.transfer_chain[1].provenance_weight == 0.35
+        [aged_onward] = _registry(tmp_path).query(
+            query.model_copy(update={"domain": "labor-review"})
+        )
+        assert aged_onward.provenance_weight == pytest.approx(0.175)
+        assert fresh._store.get_bytes(entry.artifact_ref) == selected_bytes
+
+        expired = query.model_copy(update={"as_of": materialized.created_at + timedelta(days=181)})
+        assert fresh.query(expired) == []
     finally:
         reset_current_access_scope(target_token)
 
@@ -1756,6 +1789,15 @@ def test_direct_transfer_preserves_lower_candidate_grade(tmp_path) -> None:
     assert result.trust_level is LessonTrustLevel.LOW_CONFIDENCE
     assert result.provenance_weight == pytest.approx(0.65)
     assert load_lesson_card(registry._store, source_ref).confidence == 0.9
+
+    # Another run in the same namespace can consume this card directly. A
+    # self-transfer would replace its own active parent with an unresolved edge.
+    another_run = target.model_copy(update={"run_id": "same-namespace-run"})
+    snapshot = registry.index_snapshot(context=target)
+    before = sorted(map(str, registry._store.iter_artifact_ids()))
+    assert registry.materialize_transfer(result, target_context=another_run) is None
+    assert registry.index_snapshot(context=target) == snapshot
+    assert sorted(map(str, registry._store.iter_artifact_ids())) == before
 
 
 def test_transfer_older_selected_card_keeps_conservative_restart_age(tmp_path) -> None:

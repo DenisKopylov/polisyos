@@ -39,6 +39,7 @@ from polisyos.scientist.methods.search.transfer_context import (
     TransferScopeRefusedError,
     TransferSourceScope,
     TransferTenantScopeStatus,
+    _retained_transfer_provenance_weight,
     build_transfer_hop,
     compute_provenance_weight,
     decode_transfer_scope_path,
@@ -311,7 +312,7 @@ def _pattern_from_entry(
         task_family=entry.task_family,
         domain=entry.domain,
         origin_tenant_scope_status=entry.origin_tenant_scope_status,
-        provenance_weight=entry.provenance_weight,
+        provenance_weight=grade.provenance_weight,
         tags=list(entry.tags),
         remediation_hint=entry.remediation_hint,
         last_seen=entry.last_seen,
@@ -1138,21 +1139,22 @@ class LessonRegistry:
                     continue
                 if card is None:
                     continue
-                weight = compute_provenance_weight(
-                    source_context,
-                    target_context,
-                    created_at=card.created_at,
-                    policy=active_policy,
+                weight = min(
+                    card.provenance_weight,
+                    compute_provenance_weight(
+                        source_context,
+                        target_context,
+                        created_at=card.created_at,
+                        policy=active_policy,
+                    ),
                 )
                 if weight <= 0.0:
                     continue
                 if not self._revalidate_transfer(card, context, target_context=target_context):
                     continue
-                normalized = self._normalize_card(
-                    card.model_copy(update={"provenance_weight": weight}),
-                    resolved_context=source_context,
+                matches.append(
+                    (weight, card.created_at, card.model_copy(update={"provenance_weight": weight}))
                 )
-                matches.append((weight, card.created_at, normalized))
 
         matches.sort(key=lambda item: (item[0], item[1].timestamp()), reverse=True)
         blocking_refusals = [
@@ -1201,6 +1203,10 @@ class LessonRegistry:
             )
         source_scope, source_entry = source_binding
         source_context = source_scope.context(run_id=card.origin_run_id or card.source_run_id)
+        if self._index_path_for_context(source_context) == self._index_path_for_context(
+            target_context
+        ):
+            return None
         effective_card = self._materialize_query_card(
             source_entry,
             now=now,
@@ -1221,11 +1227,14 @@ class LessonRegistry:
                 ),
             }
         )
-        weight = compute_provenance_weight(
-            source_context,
-            target_context,
-            created_at=effective_card.created_at,
-            policy=active_policy,
+        weight = min(
+            effective_card.provenance_weight,
+            compute_provenance_weight(
+                source_context,
+                target_context,
+                created_at=effective_card.created_at,
+                policy=active_policy,
+            ),
         )
         if weight <= 0.0:
             return None
@@ -1746,11 +1755,28 @@ class LessonRegistry:
         evidence_anchor = self._evidence_anchor(entry, normalized)
         if evidence_anchor is None or evidence_anchor > now:
             return None
+        active_ttl_days = self._transfer_policy.ttl_days if ttl_days is None else ttl_days
+        provenance_weight = entry.provenance_weight
+        if selected_transfer_source is not None:
+            # Apply the age law once to the weakest verified scope in the chain.
+            # Historical admission weights cap the result without ageing twice.
+            provenance_weight = min(
+                provenance_weight,
+                card.provenance_weight,
+                _retained_transfer_provenance_weight(
+                    normalized.transfer_chain,
+                    created_at=evidence_anchor,
+                    as_of=now,
+                    ttl_days=active_ttl_days,
+                ),
+            )
+            if provenance_weight <= 0.0:
+                return None
         # A transfer carries the selected card without the source aggregate's other occurrences.
         age = now - (normalized.created_at if for_transfer else evidence_anchor)
         trust_level = normalized.trust_level
         confidence = normalized.confidence
-        if age > timedelta(days=self._transfer_policy.ttl_days if ttl_days is None else ttl_days):
+        if age > timedelta(days=active_ttl_days):
             trust_level = LessonTrustLevel.LOW_CONFIDENCE
             confidence = min(confidence, 0.5)
         return normalized.model_copy(
@@ -1758,7 +1784,7 @@ class LessonRegistry:
                 "trust_level": trust_level,
                 "confidence": confidence,
                 "last_accessed_at": accessed_at or datetime.now(UTC),
-                "provenance_weight": entry.provenance_weight,
+                "provenance_weight": provenance_weight,
             }
         )
 
@@ -2043,9 +2069,11 @@ class LessonRegistry:
 
     @staticmethod
     def _evidence_anchor(entry: LessonIndexEntry, card: LessonCard) -> datetime | None:
-        """Return the newest producer/evidence timestamp, never an access time."""
-        last_seen = parse_iso_datetime(entry.last_seen)
+        """Use the selected transfer or latest local evidence time, never usage time."""
         created_at = parse_iso_datetime(card.created_at)
+        if card.transfer_chain:
+            return created_at
+        last_seen = parse_iso_datetime(entry.last_seen)
         return (
             max(last_seen, created_at) if last_seen is not None and created_at is not None else None
         )

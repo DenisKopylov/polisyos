@@ -1211,17 +1211,35 @@ class TestFunnelOrchestrator:
                 timestamp=source.created_at + timedelta(days=100),
             )
             assert not read_generator_context(later, selector).get("lesson_hints")
-            aged = read_generator_context(
-                later,
-                selector.model_copy(
-                    update={
-                        "min_confidence": 0.5,
-                        "trust_levels": [LessonTrustLevel.LOW_CONFIDENCE],
-                    }
-                ),
-            )["lesson_hints"][0]
+            aged_selector = selector.model_copy(
+                update={
+                    "min_confidence": 0.5,
+                    "trust_levels": [LessonTrustLevel.LOW_CONFIDENCE],
+                }
+            )
+            [aged] = read_generator_context(later, aged_selector)["lesson_hints"]
             assert aged["trust_level"] == "low_confidence" and aged["confidence"] == 0.5
             assert aged["provenance_weight"] == 0.325
+
+            aged_target = target.model_copy(update={"timestamp": later.timestamp})
+            before_age_read = contents(store_root)
+            [retained] = read_generator_context(aged_target, aged_selector)["lesson_hints"]
+            assert retained["trust_level"] == aged["trust_level"]
+            assert retained["confidence"] == aged["confidence"]
+            assert retained["provenance_weight"] == aged["provenance_weight"]
+            [pattern] = registry.top_patterns(context=aged_target, as_of=later.timestamp)
+            assert pattern.grade_basis == "current_effective"
+            assert pattern.artifact_ref == selected_ref
+            assert pattern.evidence_anchor == source.created_at
+            assert pattern.provenance_weight == retained["provenance_weight"]
+            assert load_lesson_card(store, selected_ref).provenance_weight == 0.65
+
+            expired_at = source.created_at + timedelta(days=181)
+            expired = target.model_copy(update={"timestamp": expired_at})
+            assert not read_generator_context(expired, aged_selector).get("lesson_hints")
+            [historical] = registry.top_patterns(context=expired, as_of=expired_at)
+            assert historical.grade_basis == "historical" and historical.provenance_weight == 0.65
+            assert contents(store_root) == before_age_read
 
             assert registry.invalidate(source.lesson_id, "withdrawn-source")
             before_invalidated_read = contents(store_root), contents(registry_root)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -281,6 +281,27 @@ def test_missing_state_load_is_detected_with_checkpoint_markers_present(
     assert not np.allclose(actual_covariance, expected_covariance, rtol=1e-6, atol=1e-8)
 
 
+def test_fitted_checkpoint_rejects_nonbyte_torch_rng_atomically(scene: _Scene) -> None:
+    """A malformed encoded RNG must not be coerced into a different valid stream."""
+    restored = _restore(scene, scene.artifact)
+    state = restored.get_state()
+    model = restored._model
+    model_fingerprint = restored._fitted_model_state_fingerprint()
+    torch_bytes = state.rng_state["torch"]
+    for value in (torch_bytes[0] + 0.5, True, str(torch_bytes[0]), -1, 256):
+        corrupt = [value, *torch_bytes[1:]]
+        replacement = replace(
+            state,
+            iteration=state.iteration + 1,
+            rng_state={**state.rng_state, "torch": corrupt},
+        )
+        with pytest.raises(ValueError, match="Torch random state is incompatible"):
+            restored.set_state(StrategyState.from_artifact(replacement.to_artifact()))
+        assert restored._model is model
+        assert restored._fitted_model_state_fingerprint() == model_fingerprint
+        assert restored.get_state().to_artifact() == state.to_artifact()
+
+
 def test_scheduled_refit_runs_after_restore(scene: _Scene, monkeypatch: pytest.MonkeyPatch) -> None:
     """The no-refit continuation rule does not suppress a genuinely due full fit."""
     restored = _restore(scene, scene.artifact)
@@ -296,3 +317,62 @@ def test_scheduled_refit_runs_after_restore(scene: _Scene, monkeypatch: pytest.M
     assert candidate.source_strategy == "bayesian_acquisition"
     assert calls == [8]
     assert restored._last_refit_iteration == 58
+
+
+@pytest.mark.parametrize("batch_size", [None, 2], ids=["flat_pi", "joint_ei"])
+def test_conditioned_checkpoint_controls_native_acquisition_randomness(
+    scene: _Scene, monkeypatch: pytest.MonkeyPatch, batch_size: int | None
+) -> None:
+    """The saved Torch stream controls real restarts without changing the process RNG."""
+    torch = require_torch()
+    expanded = [
+        *scene.evaluations,
+        make_evaluation(candidate_id="appended", params={"x": 0.82}, score=0.7, space=scene.space),
+    ]
+    _forbid_refit(monkeypatch)
+    producer = _restore(scene, scene.artifact)
+    producer._config.acquisition = AcquisitionType.PI
+    train_x, train_y = producer._prepare_training_data(expanded)
+    assert producer._fit_gp(train_x, train_y) is False
+    fitted_fingerprint = producer._fitted_model_state_fingerprint()
+    state = producer.get_state()
+    receiver = _restore(scene, state.to_artifact())
+    receiver._config.acquisition = AcquisitionType.PI
+
+    def next_proposals(strategy: BayesianOptimizer) -> tuple[list[tuple[Any, ...]], list[int]]:
+        proposals = (
+            [strategy.suggest(expanded)]
+            if batch_size is None
+            else strategy.suggest_batch(expanded, batch_size)
+        )
+        source = "bayesian_acquisition" if batch_size is None else "batch_qei"
+        assert any(proposal.source_strategy == source for proposal in proposals)
+        assert strategy._fitted_model_state_fingerprint() == fitted_fingerprint
+        return [
+            (
+                proposal.params,
+                proposal.source_strategy,
+                proposal.predicted_mean,
+                proposal.predicted_std,
+                proposal.acquisition_value,
+            )
+            for proposal in proposals
+        ], strategy.get_state().rng_state["torch"]
+
+    trajectories = []
+    with torch.random.fork_rng(devices=[]):
+        for seed, strategy in ((113, producer), (219, receiver)):
+            torch.manual_seed(seed)
+            ambient = torch.random.get_rng_state()
+            first, first_rng = next_proposals(strategy)
+            second, second_rng = next_proposals(strategy)
+            assert torch.equal(torch.random.get_rng_state(), ambient)
+            assert first_rng != state.rng_state["torch"]
+            assert second_rng != first_rng
+            trajectories.append((first, second, first_rng, second_rng))
+    continuous, resumed = trajectories
+    assert continuous[2:] == resumed[2:]
+    for uninterrupted, restored in zip(continuous[:2], resumed[:2], strict=True):
+        for expected, actual in zip(uninterrupted, restored, strict=True):
+            assert expected[:2] == actual[:2]
+            assert actual[2:] == pytest.approx(expected[2:], abs=1e-12, rel=1e-12)

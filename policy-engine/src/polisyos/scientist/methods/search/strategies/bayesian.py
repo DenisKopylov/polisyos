@@ -8,6 +8,7 @@ import math
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from functools import partial
 from itertools import chain, product
 from typing import TYPE_CHECKING, Any
 
@@ -1013,33 +1014,58 @@ class BayesianOptimizer(BaseSearchStrategy):
         soft_limit: bool,
         batch_size: int | None,
     ) -> list[PolicyCandidate]:
-        if batch_size is not None:
-            restarts, raw_samples = self._effective_optim_params(soft_limit=soft_limit)
-            acq = qExpectedImprovement(model=self._model, best_f=y_bo.max())
-            candidates, _ = optimize_acqf(
-                acq_function=acq,
-                bounds=self._space.to_botorch_bounds().to(self._device),
-                q=batch_size,
-                num_restarts=restarts,
-                raw_samples=raw_samples,
-            )
-            return [
-                self._tensor_to_candidate(candidate, source="batch_qei") for candidate in candidates
-            ]
+        q = 1 if batch_size is None else batch_size
+        restarts, raw_samples = self._effective_optim_params(soft_limit=soft_limit)
+        bounds = self._space.to_botorch_bounds().to(self._device)
+        rng = None
+        initializer = None
+        sampler = None
+        if (
+            self._device == "cpu"
+            and self._torch_rng is not None
+            and q <= self._torch.quasirandom.SobolEngine.MAXDIM
+        ):
+            rng = self._torch.Generator()
+            rng.set_state(self._torch_rng.get_state())
+            initializer = partial(self._native_acquisition_restarts, generator=rng)
+            if batch_size is not None:
+                from botorch.sampling.normal import SobolQMCNormalSampler
 
-        self._record_acquisition_training_corpus(training_corpus)
-        candidate, _, acquisition_type = self._optimize_acquisition(
-            y_bo=y_bo, soft_limit=soft_limit, evaluations=training_corpus
+                sampler = SobolQMCNormalSampler(
+                    sample_shape=self._torch.Size([512]), seed=self._acquisition_seed(rng)
+                )
+        if batch_size is not None:
+            acquisition = qExpectedImprovement(
+                model=self._model, best_f=y_bo.max(), sampler=sampler
+            )
+        else:
+            self._record_acquisition_training_corpus(training_corpus)
+            acquisition, acquisition_type = self._acquisition_function(y_bo, training_corpus)
+        candidates, _ = optimize_acqf(
+            acq_function=acquisition,
+            bounds=bounds,
+            q=q,
+            num_restarts=restarts,
+            raw_samples=raw_samples,
+            ic_generator=initializer,
         )
-        result = self._tensor_to_candidate(
-            candidate.squeeze(0), source="bayesian_acquisition", acquisition_type=acquisition_type
-        )
-        prediction = self.proposal_prediction(params=result.params, evaluations=training_corpus)
-        result.predicted_mean = prediction["predicted_mean"]
-        result.predicted_std = prediction["predicted_std"]
-        result.acquisition_value = prediction["acquisition_value"]
-        result.metadata["acquisition_type"] = prediction["acquisition_type"]
-        return [result]
+        if batch_size is not None:
+            proposals = [self._tensor_to_candidate(item, source="batch_qei") for item in candidates]
+        else:
+            result = self._tensor_to_candidate(
+                candidates.squeeze(0),
+                source="bayesian_acquisition",
+                acquisition_type=acquisition_type,
+            )
+            prediction = self.proposal_prediction(params=result.params, evaluations=training_corpus)
+            result.predicted_mean = prediction["predicted_mean"]
+            result.predicted_std = prediction["predicted_std"]
+            result.acquisition_value = prediction["acquisition_value"]
+            result.metadata["acquisition_type"] = prediction["acquisition_type"]
+            proposals = [result]
+        if rng is not None:
+            self._torch_rng.set_state(rng.get_state())
+        return proposals
 
     def get_state(self) -> StrategyState:
         model_state: bytes | None = None
@@ -1228,6 +1254,10 @@ class BayesianOptimizer(BaseSearchStrategy):
     def _stage_torch_rng(self, raw: object) -> Any:
         if not self._botorch_ready or self._torch_rng is None or raw is None:
             return self._torch_rng
+        if not isinstance(raw, list) or any(
+            type(word) is not int or not 0 <= word <= 255 for word in raw
+        ):
+            raise ValueError("Torch random state is incompatible")
         staged = self._torch.Generator()
         try:
             staged.set_state(self._torch.tensor(raw, dtype=self._torch.uint8))
@@ -1613,19 +1643,91 @@ class BayesianOptimizer(BaseSearchStrategy):
 
         return AcquisitionType.EI
 
-    def _optimize_acquisition(
-        self, y_bo, soft_limit: bool, evaluations: list[Evaluation] | None = None
-    ):
-        acq, acquisition_type = self._acquisition_function(y_bo, evaluations or [])
-        restarts, raw_samples = self._effective_optim_params(soft_limit=soft_limit)
-        candidate, value = optimize_acqf(
-            acq_function=acq,
-            bounds=self._space.to_botorch_bounds().to(self._device),
-            q=1,
-            num_restarts=restarts,
-            raw_samples=raw_samples,
+    def _acquisition_seed(self, generator: Any) -> int:
+        return int(self._torch.randint(2**31, (), generator=generator, device="cpu").item())
+
+    def _native_acquisition_restarts(
+        self,
+        *,
+        acq_function: Any,
+        bounds: Any,
+        q: int,
+        num_restarts: int,
+        raw_samples: int,
+        generator: Any,
+        **_: Any,
+    ) -> Any:
+        """BoTorch initializer for this owner's unconstrained CPU scalar GP."""
+        from botorch.optim.initializers import is_nonnegative
+        from botorch.utils.sampling import draw_sobol_samples
+
+        if num_restarts > raw_samples:
+            raise ValueError("acquisition restart count exceeds the raw sample budget")
+        torch = self._torch
+        nonnegative = is_nonnegative(acq_function)
+        dim = bounds.shape[-1]
+        for factor in range(1, 5):
+            count = raw_samples * factor
+            if q * dim <= torch.quasirandom.SobolEngine.MAXDIM:
+                pool = draw_sobol_samples(
+                    bounds=bounds, n=count, q=q, seed=self._acquisition_seed(generator)
+                )
+            else:
+                uniform = torch.rand(
+                    (count, q, dim), dtype=bounds.dtype, device="cpu", generator=generator
+                )
+                pool = bounds[0] + uniform * (bounds[1] - bounds[0])
+            if count == num_restarts:
+                return pool
+            with torch.no_grad():
+                values = acq_function(pool)
+            if values.shape != (count,) or not torch.isfinite(values).all():
+                raise ValueError("acquisition restart scores must be finite scalars")
+            selected = self._select_acquisition_restarts(
+                values, num_restarts, nonnegative, generator
+            )
+            if selected is not None:
+                return pool[selected]
+        logger.warning(
+            "Bayesian acquisition has no informative restart weights; using uniform restarts"
         )
-        return candidate, value, acquisition_type
+        return pool[torch.randperm(count, generator=generator, device="cpu")[:num_restarts]]
+
+    def _select_acquisition_restarts(
+        self, values: Any, count: int, nonnegative: bool, generator: Any
+    ) -> Any:
+        """Downselect by the native restart distributions using only the owned stream."""
+        from botorch.utils.sampling import batched_multinomial
+        from botorch.utils.transforms import standardize
+
+        torch = self._torch
+        maximum, best = values.max(dim=0)
+        if nonnegative:
+            if maximum <= 0:
+                return None
+            positive = values > 0
+            positive_count = int(positive.sum().item())
+            if positive_count < count:
+                remaining = (~positive).nonzero(as_tuple=True)[0]
+                extra = torch.randperm(len(remaining), generator=generator, device="cpu")
+                positive[remaining[extra[: count - positive_count]]] = True
+                return positive.nonzero(as_tuple=True)[0]
+            alpha = 1e-4
+            eligible = values >= alpha * maximum
+            while eligible.sum() < count:
+                alpha *= 0.1
+                eligible = values >= alpha * maximum
+            indexes = eligible.nonzero(as_tuple=True)[0]
+            weights = torch.exp(values[indexes] / maximum - 1)
+            selected = indexes[batched_multinomial(weights, count, generator=generator)]
+        else:
+            if values.std() == 0:
+                return None
+            weights = torch.softmax(standardize(values), dim=0)
+            selected = batched_multinomial(weights, count, generator=generator)
+        if best not in selected:
+            selected[-1] = best
+        return selected
 
     def _acquisition_function(self, y_bo, evaluations: list[Evaluation]):
         """Build the exact single-objective acquisition used by this optimizer."""

@@ -11,20 +11,18 @@ from typing import TYPE_CHECKING, Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, model_validator
 
 from polisyos.core.artifacts import (
+    ArtifactRef,
     ArtifactWriteOptions,
     CoreArtifactOwnerProfile,
-    validate_core_model_json_artifact,
-    validate_owned_core_model_json_artifact,
-)
-from polisyos.core.artifacts.manifest import (
-    ArtifactRef,
     InputRef,
     ProducerInfo,
     SchemaInfo,
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
+    resolve_manifest_by_profile,
+    validate_core_model_json_artifact,
+    validate_owned_core_model_json_artifact,
 )
-from polisyos.core.artifacts.protocol import resolve_manifest_by_profile
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.scientist.methods.autotune.models import (
     _BENCHMARK_EVALUATION_SCHEMA_NAME,

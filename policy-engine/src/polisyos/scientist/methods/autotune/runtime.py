@@ -690,7 +690,7 @@ class MethodJobBenchmarkEvaluator:
                 capture_dispatch_binding=True,
             )
         else:
-            from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+            from polisyos.core.contracts import SelectedArtifactRef
 
             outcome = paid_executor.run_once(
                 spec=spec,

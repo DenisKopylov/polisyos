@@ -18,6 +18,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
+    ArtifactRef,
     ArtifactWriteOptions,
     CoreJSONArtifactStore,
     ProducerInfo,
@@ -26,9 +27,8 @@ from polisyos.core.artifacts import (
     resolve_manifest_by_profile,
     validate_core_model_json_artifact,
 )
-from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.canon import CanonSpec, fingerprint
-from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.foundry.methods import ComputeBackend, MethodRegistry, MethodSignature
 from polisyos.scientist.compute.job_spec import JobKey, JobResult, JobSpec
 from polisyos.scientist.methods.autotune.execution_work import (

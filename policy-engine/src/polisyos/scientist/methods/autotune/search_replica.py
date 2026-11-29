@@ -11,20 +11,18 @@ from typing import ClassVar, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import (
-    ArtifactWriteOptions,
-    CoreJSONArtifactStore,
-    validate_core_model_json_artifact,
-)
-from polisyos.core.artifacts.manifest import (
     ArtifactManifest,
     ArtifactRef,
+    ArtifactWriteOptions,
+    CoreJSONArtifactStore,
     InputRef,
     ProducerInfo,
     SchemaInfo,
     input_ref_from_artifact_ref,
+    validate_core_model_json_artifact,
 )
 from polisyos.core.canon import CanonSpec
-from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.scientist.compute.job_spec import JobSpec
 
 from .models import (

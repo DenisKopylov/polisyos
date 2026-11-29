@@ -8,18 +8,16 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from polisyos.core.artifacts import (
-    CoreJSONArtifactStore,
-    read_core_manifest_profile,
-    validate_core_model_json_artifact,
-)
-from polisyos.core.artifacts.manifest import (
     ArtifactRef,
+    ArtifactWriteOptions,
+    CoreJSONArtifactStore,
     InputRef,
     ProducerInfo,
     SchemaInfo,
     input_ref_from_artifact_ref,
+    read_core_manifest_profile,
+    validate_core_model_json_artifact,
 )
-from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
 
 from .models import (

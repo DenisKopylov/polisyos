@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-six named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05 and SRV-03-02 have partial evidence.",
-        "next": "Finish exact integer and fitted RNG continuation, actual authorized replicate, selected paid/fiscal source and candidate consumers, runner checkpoint continuation, and report routing. Then qualify the four shared local I02 scenarios. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-eight named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05 and SRV-03-02 have partial evidence.",
+        "next": "Finish exact integer and fitted RNG continuation, actual authorized replicate, selected paid/fiscal source and candidate consumers, and runner checkpoint continuation. Verify the four shared local I02 scenarios. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -42499,6 +42499,12 @@
           "result": "Fresh configured Runtime reopens the exact qualified candidate and comparison basis. Candidate-only measured zero survives; mismatched vector, subject, contract and missing selected source refuse with no calculation or original CAS changes.",
           "source_commit": "923b2470e",
           "guard_sha256": "1942ad10de3be444befb8d1b18e96e00c0365f7c95831b61dedf6e009babedb4"
+        },
+        {
+          "id": "ctl-exact-observed-paid-methodjob",
+          "output": "Primary:policy-engine/_cache/e02/ctl03-04-paid-methodjob-input-binding-r2/",
+          "result": "Actual exact paid MethodJob settles 0.125 once and fresh owner reopens the same result and receipt; same JobKey with captured input drift refuses spend finalization. Four guarded tests and exact source review.",
+          "source_commit": "604fc23ca"
         }
       ],
       "blockers": [],
@@ -42562,7 +42568,7 @@
           "requirement_id": "REQ-CTL-03-04",
           "test_id": "TEST-CTL-03-04",
           "status": "PARTIAL",
-          "basis": "One exact live producer scope can create a durable compute reservation. Charge and selected CAS receipt profile commit together, and a stale copied authorization cannot reenter. Configured actual paid MethodJob and mixed-budget consumer remain under local verification.",
+          "basis": "Actual trusted-tariff MethodJob proves one exact reservation and settled result plus receipt, with grant liveness, same-JobKey input drift refusal and fresh replay. Stock AutoTune registry read and one-revision mixed-budget stopping consumer remain open.",
           "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/3",
           "test_ids": [
             "TEST-CTL-03-04"
@@ -42574,7 +42580,8 @@
           "evidence_refs": [
             "ctl-single-creator-compute-reservation",
             "ctl-compute-settlement-selected-receipt",
-            "ctl-live-budget-attempt-identity"
+            "ctl-live-budget-attempt-identity",
+            "ctl-exact-observed-paid-methodjob"
           ],
           "remaining_kinds": [
             "bridge_missing",
@@ -43649,7 +43656,7 @@
       "track_id": "02-D",
       "track_position": 3,
       "implementation_status": "NOT_STARTED",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": null,
       "base_commit": null,
@@ -43716,6 +43723,12 @@
           "result": "Fresh ordinary Runtime/Blueprint/Funnel reopens a real CausalForest candidate-interval event with exact source, generation and profile. Independent risk 0.8 and historical rating remain visible. Same-generation contest and old-generation-only receipt have separate retained runs under the same parent directory.",
           "source_commit": "b40371f2bcf9e18278b2d60c4a0b9807c22ee211",
           "guard_sha256": "3d94fdb2cb2449a366d2685137c3a2579b7b5dc47dd2647b00452278b22ac315"
+        },
+        {
+          "id": "fun-paired-descriptive-selected-report",
+          "output": "Primary:policy-engine/_cache/e02/fun03-same-state-r2/",
+          "result": "56 deciding tests pass. Real burn-in observations preserve paired scope and distinct observed FOR/FNR; fresh report and stock benchmark preparation deny authority for missing, short and constant cases despite forged same-state metrics. Source manifest 8b9736afadb6033f166d3b435baf7650f868c06272907df33b04c44bf2575c89.",
+          "source_commit": "fab57373f"
         }
       ],
       "blockers": [],
@@ -43738,6 +43751,42 @@
             "fun-blueprint-owned-profile",
             "fun-blueprint-native-assessment-read",
             "fun-retained-generation-assessment"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-FUN-03-02",
+          "test_id": "TEST-FUN-03-02",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Stock Funnel and CAS stages pair exact observations before reporting correlation. Zero remains observed, absent/nonfinite does not become zero, and short or constant has no promotable correlation. Fresh selected v1.2 report controls the same-state runtime route, while earlier report formats remain readable.",
+          "criterion_pointer": "04_Трассировка/FUN-03.json#/requirements/1",
+          "test_ids": [
+            "TEST-FUN-03-02"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B03"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "fun-paired-descriptive-selected-report"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-FUN-03-03",
+          "test_id": "TEST-FUN-03-03",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The typed burn-in artifact, dated report and actual fresh benchmark preparation distinguish descriptive observed FN/(FN+TN) from FNR and show denominator and cohort scope. Missing denominator, short and constant cases route no_promotion with no protected writes. Population inference remains unestablished.",
+          "criterion_pointer": "04_Трассировка/FUN-03.json#/requirements/2",
+          "test_ids": [
+            "TEST-FUN-03-03"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B03"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "fun-paired-descriptive-selected-report"
           ],
           "remaining_kinds": []
         },

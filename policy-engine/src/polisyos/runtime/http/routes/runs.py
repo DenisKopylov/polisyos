@@ -9231,7 +9231,13 @@ if router is not None:
         ctx: RuntimeApiContext = Depends(get_runtime_api_context),
     ) -> RunDetailsResponse:
         review_scope = require_access_scope(request)
-        run = _resolve_method_execution_indexed_run(ctx, request, review_scope, run_id)
+        run = _resolve_method_execution_indexed_run(
+            ctx,
+            request,
+            review_scope,
+            run_id,
+            allow_completed_nl_alias=True,
+        )
         enforce_run_tenant_access(request, ctx=ctx, run=run)
         temporal_scope = _resolve_temporal_scope(
             ctx,
@@ -9258,7 +9264,7 @@ if router is not None:
             resource_id=run_id,
             tenant_id=run.details.tenant_id,
         )
-        add_run_link_relations(response, run_id=run_id)
+        add_run_link_relations(response, run_id=run.run_id)
         run_details = ctx.temporal.project_run_details(run.details, temporal_scope)
 
         # These enrichments are current views with no independently bound record-time.

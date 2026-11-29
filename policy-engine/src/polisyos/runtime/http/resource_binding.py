@@ -2178,10 +2178,13 @@ def _resolve_method_execution_indexed_run(
     request: Request,
     scope: AccessScope,
     value: str,
+    *,
+    allow_completed_nl_alias: bool = False,
 ) -> IndexedRunRecord:
-    """Resolve the selected-method path to its actual Core trace under current ownership."""
+    """Resolve an owned selector to its actual Core trace under current ownership."""
     run_id = _required_string(value, field_name="run_id")
     used_control_alias = False
+    completed_nl_binding: _OwnedRunBinding | None = None
     try:
         indexed_run = ctx.run_index.get_run(run_id)
     except KeyError, TypeError, ValueError:
@@ -2198,6 +2201,19 @@ def _resolve_method_execution_indexed_run(
                 tenant_id=scope.tenant_id,
                 cell_id=scope.cell_id,
             )
+            if binding is None and allow_completed_nl_alias:
+                selected_run_id, selected_tenant_id, completed_nl_binding = (
+                    _resolve_completed_nl_control_alias(request, ctx, scope, control_run_id=run_id)
+                )
+                if selected_run_id != run_id or selected_tenant_id != scope.tenant_id:
+                    raise forbidden(
+                        "Run resource could not be resolved",
+                        code="authorization_binding_run_unresolved",
+                    )
+                binding = (
+                    completed_nl_binding.core_run_id,
+                    completed_nl_binding.control_job_id,
+                )
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
             raise forbidden(
                 "Run resource could not be resolved",
@@ -2219,11 +2235,29 @@ def _resolve_method_execution_indexed_run(
         try:
             ctx.run_index.refresh(force=True)
             indexed_run = ctx.run_index.get_run(core_run_id)
-            confirmed_binding = resolve_binding(
-                control_run_id=run_id,
-                tenant_id=scope.tenant_id,
-                cell_id=scope.cell_id,
-            )
+            if completed_nl_binding is None:
+                confirmed_binding = resolve_binding(
+                    control_run_id=run_id,
+                    tenant_id=scope.tenant_id,
+                    cell_id=scope.cell_id,
+                )
+            else:
+                confirmed_run_id, confirmed_tenant_id, confirmed_nl_binding = (
+                    _resolve_completed_nl_control_alias(request, ctx, scope, control_run_id=run_id)
+                )
+                if (
+                    confirmed_run_id != run_id
+                    or confirmed_tenant_id != scope.tenant_id
+                    or confirmed_nl_binding != completed_nl_binding
+                ):
+                    raise forbidden(
+                        "Run resource ownership changed during resolution",
+                        code="authorization_binding_run_unresolved",
+                    )
+                confirmed_binding = (
+                    confirmed_nl_binding.core_run_id,
+                    confirmed_nl_binding.control_job_id,
+                )
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
             raise forbidden(
                 "Run resource could not be resolved",
@@ -2243,6 +2277,14 @@ def _resolve_method_execution_indexed_run(
             or indexed_run.summary.source_kind != "core_run"
             or indexed_run.summary.tenant_id != scope.tenant_id
             or indexed_run.summary.cell_id != scope.cell_id
+            or (
+                completed_nl_binding is not None
+                and (
+                    indexed_run.details.manifest_ref is None
+                    or indexed_run.details.manifest_ref.model_dump(mode="json")
+                    != dict(completed_nl_binding.core_manifest_ref)
+                )
+            )
         ):
             raise forbidden(
                 "Run resource is not the actual Core attempt selected by the owner",

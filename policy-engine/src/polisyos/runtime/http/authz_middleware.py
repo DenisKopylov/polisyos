@@ -122,6 +122,49 @@ def _recheck_optional_run_owner(
     return None
 
 
+def _is_current_completed_nl_run_details_alias(
+    request: Request,
+    matched_request: Request,
+    route: APIRoute,
+    requirement: RouteAuthorizationRequirement,
+) -> bool:
+    """Allow only an exact owned NL alias to keep the base run read available."""
+    if (
+        request.method != "GET"
+        or route.path != "/api/v1/runs/{run_id}"
+        or requirement.permission is not RuntimePermission.RUNS_REVIEW
+        or requirement.resource_binding.resource_kind != "runtime.run.method_execution_selection"
+    ):
+        return False
+    run_id = matched_request.path_params.get("run_id")
+    scope = getattr(request.state, "authz_effective_scope", None)
+    if not isinstance(scope, AccessScope):
+        scope = getattr(request.state, "access_scope", None)
+    if not isinstance(run_id, str) or not run_id or not isinstance(scope, AccessScope):
+        return False
+    from polisyos.runtime.http.dependencies import get_runtime_api_context
+    from polisyos.runtime.http.resource_binding import _resolve_completed_nl_control_alias
+
+    try:
+        selected_run_id, tenant_id, binding = _resolve_completed_nl_control_alias(
+            matched_request,
+            get_runtime_api_context(request),
+            scope,
+            control_run_id=run_id,
+        )
+    except RuntimeHTTPError:
+        return False
+    return (
+        selected_run_id == run_id
+        and tenant_id == scope.tenant_id
+        and binding.control_run_id == run_id
+        and binding.tenant_id == scope.tenant_id
+        and binding.cell_id == scope.cell_id
+        and bool(binding.core_run_id)
+        and bool(binding.control_job_id)
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class RuntimePrincipalAuthzInput(AuthzInput):
     """Extend the core OPA envelope with exact deployment principal grants."""
@@ -1870,6 +1913,32 @@ class AuthzMiddleware:
                     response=_response_for_runtime_error(request, owner_error),
                     reason=owner_error.code or owner_error.error,
                 )
+            completed_nl_alias = await to_thread.run_sync(
+                partial(
+                    _is_current_completed_nl_run_details_alias,
+                    request,
+                    matched_request,
+                    route,
+                    requirement,
+                )
+            )
+            if completed_nl_alias:
+                audit_failure = await self._audit_optional_action(
+                    request,
+                    route=route,
+                    child_scope=child_scope,
+                    requirement=requirement,
+                    bound_resource=None,
+                    outcome=RuntimeAuthorizationOutcome.DENY,
+                    denial_reason="completed_nl_run_has_no_method_selection",
+                )
+                if audit_failure is not None:
+                    return None, audit_failure
+                return OptionalActionPermissionResult(
+                    requirement=requirement,
+                    allowed=False,
+                    denial_class="policy_denied",
+                ), None
             audit_failure = await self._audit_optional_action(
                 request,
                 route=route,

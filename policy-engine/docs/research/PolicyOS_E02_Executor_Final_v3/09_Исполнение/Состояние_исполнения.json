@@ -21714,15 +21714,18 @@
     {
       "lane_id": "LANE-11",
       "sequence": 11,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "implementation_status": "LOCAL_IMPLEMENTATION_COMPLETE_WITH_DECLARED_REMAINDERS",
+      "local_qualification": "QUALIFIED_NAMED_PROFILES_WITH_DECLARED_REMAINDERS",
       "capability_acceptance": "NOT_RUN",
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "Four packets in scope, 21 requirements, 19 original local test contracts and one CS-004 addendum. Thirteen requirements confirmed locally. BER-01 confirms 01–05 and E02-I11-A. DDM-01 confirms 01–04; 05 source checks pass and the installed profile remains at DA-05. LEX-01 confirms 01–04 and E02-I11-C.",
+        "status": "20 of 21 fully confirmed on the named local profiles. All four packet implementations and E02-I11-A/B/C qualified. REQ-DDM-01-05 passes source checks and awaits final installed profile.",
         "baseline_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
-        "next": "BER and Lex are independent. DDM-01 characterization precedes DDM-02 applicability, policy and calibration. Qualify E02-I11-A/B/C on the named local profiles."
+        "cohort_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+        "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+        "next": "DA-05 final installed DDM-01-05 consumer at E02-I12-A-B02, DA-08 cross-lane freeze including X04-B05, and independent G. LANE-12 is not started.",
+        "declared_boundary": "C122-G01 production source owner is missing. The local bounded alternative in REQ-DDM-02-03 is qualified. Production applicability retains finite_replay_only. Broad architecture inventory and import baseline require final delivery reconciliation."
       }
     },
     {
@@ -44061,7 +44064,8 @@
         "policy-engine/tests/unit/berl/test_package_fqn_identity.py",
         "policy-engine/tests/unit/berl/test_persisted_wire_profile.py",
         "policy-engine/tests/unit/remediation/test_ber_01.py",
-        "policy-engine/tests/unit/scientist/validation/test_phase5_preflight.py"
+        "policy-engine/tests/unit/scientist/validation/test_phase5_preflight.py",
+        "policy-engine/tests/unit/runtime/quality/test_berl_warrant_reliability.py"
       ],
       "shared_writer": "/root/ber11",
       "decision_records": [
@@ -44096,6 +44100,16 @@
           "output": "Primary:policy-engine/_cache/e02/lane11-ber-01-20261129/fresh-process-final.log",
           "source_commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
           "result": "Separate interpreter reads selected tree-first fallback and alias artifact. Tree alone and tree-first aliases each use 30 real model calls. Raw score 3; both two-claim profiles retain 0.975 confidence. Actual independent Jaccard 1.0 passes Phase5. Missing comparison and aliased same execution produce separate conservative statuses."
+        },
+        {
+          "id": "lane11_frozen_common",
+          "output": "Primary:policy-engine/_cache/e02/lane11-integrated-final.psaBMGKL/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "source_tree": "223b0c81f1a255a20126d3ce797c44c5367413ee",
+          "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+          "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
+          "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
+          "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
         }
       ],
       "blockers": [],
@@ -44201,7 +44215,7 @@
       "track_position": 1,
       "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION_WITH_DECLARED_REMAINDER",
       "local_qualification": "QUALIFIED_NAMED_PROFILES_WITH_DECLARED_REMAINDERS",
-      "integration_qualification": "NOT_RUN",
+      "integration_qualification": "QUALIFIED_NAMED_PROFILE",
       "assigned_executor": "/root/ddm_contracts11",
       "base_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
       "integrated_commit": "a28423fa5dc2ab08824a7633a966d1cc26acdde8",
@@ -44238,6 +44252,16 @@
           "output": "Primary:policy-engine/_cache/e02/lane11-ddm01/",
           "source_commit": "a28423fa5dc2ab08824a7633a966d1cc26acdde8",
           "result": "Six scoped mypy modules pass after two facade errors reproduced. Current/pre-move source and fixture census has no trusted archived event/budget writer bytes. Retained old names and synthetic replay; actual installed origin DA-05 pending."
+        },
+        {
+          "id": "lane11_frozen_common",
+          "output": "Primary:policy-engine/_cache/e02/lane11-integrated-final.psaBMGKL/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "source_tree": "223b0c81f1a255a20126d3ce797c44c5367413ee",
+          "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+          "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
+          "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
+          "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
         }
       ],
       "blockers": [],
@@ -44340,15 +44364,41 @@
       "lane_sequence": 11,
       "track_id": "11-B",
       "track_position": 2,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
-      "integration_qualification": "NOT_RUN",
+      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION_WITH_DECLARED_REMAINDER",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
+      "integration_qualification": "QUALIFIED_NAMED_PROFILE_WITH_EXACT_LIMITS",
       "assigned_executor": "/root/ddm_gate11",
       "base_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
-      "integrated_commit": null,
-      "actual_write_set": [],
-      "shared_writer": null,
-      "decision_records": [],
+      "integrated_commit": "395b3358f6b1c897f17693ffc45ef8049a9e81ef",
+      "actual_write_set": [
+        "policy-engine/src/polisyos/ddm/README.md",
+        "policy-engine/src/polisyos/ddm/calibration/audit.py",
+        "policy-engine/src/polisyos/ddm/calibration/calibrate.py",
+        "policy-engine/src/polisyos/ddm/calibration/calibration_report.schema.json",
+        "policy-engine/src/polisyos/ddm/contracts/events.py",
+        "policy-engine/src/polisyos/ddm/integration/model_registry.py",
+        "policy-engine/src/polisyos/ddm/integration/model_registry_gate.md",
+        "policy-engine/src/polisyos/ddm/integration/model_registry_record.schema.json",
+        "policy-engine/src/polisyos/ddm/integration/monitor.py",
+        "policy-engine/src/polisyos/ddm/integration/readiness_state.schema.json",
+        "policy-engine/src/polisyos/ddm/readiness/readiness_mapper.py",
+        "policy-engine/tests/unit/ddm/test_calibration_source_provenance.py",
+        "policy-engine/tests/unit/ddm/test_full_acceptance.py",
+        "policy-engine/tests/unit/ddm/test_observation_source_admission.py",
+        "policy-engine/tests/unit/ddm/test_readiness_mapping.py",
+        "policy-engine/tests/integration/ddm/test_calibration_registry_readback.py"
+      ],
+      "shared_writer": "/root/ddm_gate11",
+      "decision_records": [
+        {
+          "decision_id": "DEC-DDM-02-01",
+          "resolution": "Qualify the specified bounded finite path and retain the independently censused production producer_missing boundary."
+        },
+        {
+          "decision_id": "DEC-DDM-02-02",
+          "resolution": "Use typed default_v1 and configured_v1 readiness profiles with exact parameter binding. Read historic missing profiles as unestablished. Unknown or mismatched profile has no current admission."
+        }
+      ],
       "requirement_ids": [
         "REQ-DDM-02-01",
         "REQ-DDM-02-02",
@@ -44368,9 +44418,170 @@
         "TEST-DDM-02-07",
         "TEST-DDM-02-08"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "ddm02_registry_finite",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ddm02-gate-r2/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "result": "Documented producer census; actual monitor, selected observation source, direct and serialized fresh rebind. Earlier foreign nested inputs, stale or changed checkpoint/source, policy mismatch and copied certificate bit refuse. Real finite conditional R2 eligibility and protected promotion remain separate."
+        },
+        {
+          "id": "ddm02_calibration_source",
+          "output": "Primary:policy-engine/_cache/e02/lane11-calib-cli-final.2U77ATz0/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "result": "Actual CLI report schema and selected bytes. Raw threshold 6, 6 fit and 6 holdout source coordinates. Named MBB seeds lead distinct plans with 3 draws/18 samples. Missing, reused and unresolved rows yield explicit unavailable holdout with no rate. Independent retained old report canonical digest and negative MBB verifier controls pass."
+        },
+        {
+          "id": "lane11_frozen_common",
+          "output": "Primary:policy-engine/_cache/e02/lane11-integrated-final.psaBMGKL/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "source_tree": "223b0c81f1a255a20126d3ce797c44c5367413ee",
+          "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+          "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
+          "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
+          "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
+        }
+      ],
       "blockers": [],
-      "deferred_ids": []
+      "deferred_ids": [],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-DDM-02-01",
+          "criterion_pointer": "04_Трассировка/DDM-02.json#/requirements/0",
+          "test_ids": [
+            "TEST-DDM-02-01",
+            "TEST-DDM-02-02"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B02",
+            "E02-X04-B05"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Every consumed shift, degradation and data-quality event is compared by model ID and version. Earlier foreign inputs fail in the direct builder and fresh rebind. The exact same-model source binds.",
+          "evidence_refs": [
+            "ddm02_registry_finite",
+            "ddm02_calibration_source",
+            "lane11_frozen_common"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-02-02",
+          "criterion_pointer": "04_Трассировка/DDM-02.json#/requirements/1",
+          "test_ids": [
+            "TEST-DDM-02-02",
+            "TEST-DDM-02-03"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B02",
+            "E02-X04-B05"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The public projection contains no private authority. Report, consumed basis, validity, exact closed checkpoint and live source bytes are independently checked. Source removal, changes and cutoff mismatch refuse.",
+          "evidence_refs": [
+            "ddm02_registry_finite",
+            "ddm02_calibration_source",
+            "lane11_frozen_common"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-02-03",
+          "criterion_pointer": "04_Трассировка/DDM-02.json#/requirements/2",
+          "test_ids": [
+            "TEST-DDM-02-04",
+            "TEST-DDM-02-08"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B03",
+            "E02-X04-B05"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The finite route is executable through the selected file and fresh registry. Independent tracked-owner inventories specify the unavailable entity: a production owner of selected model-specific stream/checkpoint, proved coverage, observation interval and currentness. This satisfies the specified bounded missing-owner outcome and preserves finite_replay_only.",
+          "evidence_refs": [
+            "ddm02_registry_finite",
+            "ddm02_calibration_source",
+            "lane11_frozen_common"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-02-04",
+          "criterion_pointer": "04_Трассировка/DDM-02.json#/requirements/3",
+          "test_ids": [
+            "TEST-DDM-02-05"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B03"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual mapped, selected finite records exercise R2 conditional eligibility and the R4/R3 veto, R1/R0 and failed-certificate matrix. A tampered audit or public pass bit cannot override a resolved report failure. The finite production veto remains in force.",
+          "evidence_refs": [
+            "ddm02_registry_finite",
+            "ddm02_calibration_source",
+            "lane11_frozen_common"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-02-05",
+          "criterion_pointer": "04_Трассировка/DDM-02.json#/requirements/4",
+          "test_ids": [
+            "TEST-DDM-02-06"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B03"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Mapper, stored projection, fresh rebind and gate carry the same typed policy ID, semantic version, profile and parameter digest. Same numeric readiness from different policies still refuses. Unknown and legacy missing bindings do not default.",
+          "evidence_refs": [
+            "ddm02_registry_finite",
+            "ddm02_calibration_source",
+            "lane11_frozen_common"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-02-06",
+          "criterion_pointer": "04_Трассировка/DDM-02.json#/requirements/5",
+          "test_ids": [
+            "TEST-DDM-02-07",
+            "TEST-DDM-02-08"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B04"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual producer and active schema bind finite CSV bytes and half-open observation coordinates. Raw threshold and executed named MBB have distinct methods. Seed-dependent index lineage survives cold replay and forgery checks. Missing/reused holdout has no rate. The separate synthetic 100-window calculation gives threshold 0.13, zero alerts and Wilson upper 0.0369948074760019. Audit, real R2 monitor and cold registry rebind preserve scope and numeric output.",
+          "evidence_refs": [
+            "ddm02_registry_finite",
+            "ddm02_calibration_source",
+            "lane11_frozen_common"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DDM-02-07",
+          "criterion_pointer": "04_Трассировка/DDM-02.json#/requirements/6",
+          "test_ids": [
+            "TEST-DDM-02-03",
+            "TEST-DDM-02-04",
+            "TEST-DDM-02-06"
+          ],
+          "binding_ids": [
+            "E02-I11-B-B02",
+            "E02-X04-B05"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Prior report bytes retain the exact canonical digest and audit arithmetic. Historic registry snapshots without a policy binding remain readable with explicit unavailable applicability, and retained shift, degradation, readiness and incident/ref views stay accessible.",
+          "evidence_refs": [
+            "ddm02_registry_finite",
+            "ddm02_calibration_source",
+            "lane11_frozen_common"
+          ],
+          "remaining_kinds": []
+        }
+      ]
     },
     {
       "packet_id": "LEX-01",
@@ -44424,6 +44635,16 @@
           "source_commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
           "output_sha256": "55c865e101628a56f61fd996aaa48c3ebfb8b7fcef4a1121a1abc3bf883b9df0",
           "result": "Actual retained old selected 1.1 and historical 1.0 bytes read. Fresh JSON and Markdown recover the same selected 1.1 report, exact norm diff, rule changes, path and severity. Wrong scope and removed or unknown profile decline. Candidate topics retain unknown direction and legal/causal limits."
+        },
+        {
+          "id": "lane11_frozen_common",
+          "output": "Primary:policy-engine/_cache/e02/lane11-integrated-final.psaBMGKL/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "source_tree": "223b0c81f1a255a20126d3ce797c44c5367413ee",
+          "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+          "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
+          "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
+          "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
         }
       ],
       "blockers": [],
@@ -47236,8 +47457,8 @@
     {
       "scenario_id": "E02-I11-A",
       "status": "QUALIFIED_NAMED_PROFILE",
-      "commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
-      "profile": "Python 3.14.3 with Pydantic 2.12.5 and active jsonschema date-time checker. Actual fixed-seed numerical BER model, selected CAS, Phase5 and Runtime display.",
+      "commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+      "profile": "Frozen local Python 3.14.3, actual typed source/profile, stores and named normal consumers, fixed fixture clock or seed, fresh selected replay. Shared installed and independent G checks are separate. Strict BERL wire to actual Phase5/Runtime and fresh selected display.",
       "evidence": [
         {
           "id": "ber11_native_wire",
@@ -47251,6 +47472,16 @@
           "output": "Primary:policy-engine/_cache/e02/lane11-ber-01-20261129/fresh-process-final.log",
           "source_commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
           "result": "Separate interpreter reads selected tree-first fallback and alias artifact. Tree alone and tree-first aliases each use 30 real model calls. Raw score 3; both two-claim profiles retain 0.975 confidence. Actual independent Jaccard 1.0 passes Phase5. Missing comparison and aliased same execution produce separate conservative statuses."
+        },
+        {
+          "id": "lane11_frozen_common",
+          "output": "Primary:policy-engine/_cache/e02/lane11-integrated-final.psaBMGKL/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "source_tree": "223b0c81f1a255a20126d3ce797c44c5367413ee",
+          "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+          "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
+          "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
+          "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
         }
       ],
       "binding_ids": [
@@ -47260,10 +47491,33 @@
     },
     {
       "scenario_id": "E02-I11-B",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "QUALIFIED_NAMED_PROFILE_WITH_EXACT_LIMITS",
+      "commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+      "profile": "Frozen local Python 3.14.3, actual typed source/profile, stores and named normal consumers, fixed fixture clock or seed, fresh selected replay. Shared installed and independent G checks are separate. Actual finite CSV calibration and selected monitor/registry using bounded source. Production monitoring authority remains unestablished.",
+      "evidence": [
+        {
+          "id": "ddm02_registry_finite",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ddm02-gate-r2/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "result": "Documented producer census; actual monitor, selected observation source, direct and serialized fresh rebind. Earlier foreign nested inputs, stale or changed checkpoint/source, policy mismatch and copied certificate bit refuse. Real finite conditional R2 eligibility and protected promotion remain separate."
+        },
+        {
+          "id": "ddm02_calibration_source",
+          "output": "Primary:policy-engine/_cache/e02/lane11-calib-cli-final.2U77ATz0/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "result": "Actual CLI report schema and selected bytes. Raw threshold 6, 6 fit and 6 holdout source coordinates. Named MBB seeds lead distinct plans with 3 draws/18 samples. Missing, reused and unresolved rows yield explicit unavailable holdout with no rate. Independent retained old report canonical digest and negative MBB verifier controls pass."
+        },
+        {
+          "id": "lane11_frozen_common",
+          "output": "Primary:policy-engine/_cache/e02/lane11-integrated-final.psaBMGKL/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "source_tree": "223b0c81f1a255a20126d3ce797c44c5367413ee",
+          "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+          "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
+          "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
+          "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
+        }
+      ],
       "binding_ids": [
         "E02-I11-B-B01",
         "E02-I11-B-B02",
@@ -47274,8 +47528,8 @@
     {
       "scenario_id": "E02-I11-C",
       "status": "QUALIFIED_NAMED_PROFILE",
-      "commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
-      "profile": "Python 3.14.3, actual synthetic NormPacks and LegalPass AST or explicitly limited stub, FileSystemCAS and separate reader-first CLI processes.",
+      "commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+      "profile": "Frozen local Python 3.14.3, actual typed source/profile, stores and named normal consumers, fixed fixture clock or seed, fresh selected replay. Shared installed and independent G checks are separate. NormPack comparison, actual legal pass and fresh selected CLI.",
       "evidence": [
         {
           "id": "lex11_paths_native",
@@ -47290,6 +47544,16 @@
           "source_commit": "c75c03ebcd853e79054e79f23dd52cd1ba986e88",
           "output_sha256": "55c865e101628a56f61fd996aaa48c3ebfb8b7fcef4a1121a1abc3bf883b9df0",
           "result": "Actual retained old selected 1.1 and historical 1.0 bytes read. Fresh JSON and Markdown recover the same selected 1.1 report, exact norm diff, rule changes, path and severity. Wrong scope and removed or unknown profile decline. Candidate topics retain unknown direction and legal/causal limits."
+        },
+        {
+          "id": "lane11_frozen_common",
+          "output": "Primary:policy-engine/_cache/e02/lane11-integrated-final.psaBMGKL/",
+          "source_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
+          "source_tree": "223b0c81f1a255a20126d3ce797c44c5367413ee",
+          "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
+          "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
+          "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
+          "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
         }
       ],
       "binding_ids": [

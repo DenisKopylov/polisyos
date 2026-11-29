@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
+from defusedxml.ElementTree import fromstring
 
 import tools.cli as unified_cli
 import tools.registry as registry_module
@@ -334,7 +335,64 @@ def test_common_output_formatters_are_structured() -> None:
     assert format_tool_result(result, "json").endswith("\n")
     assert '"status": "failed"' in format_tool_result(result, "json")
     assert '"version": "2.1.0"' in format_tool_result(result, "sarif")
-    assert "<testsuite" in format_tool_result(result, "junit")
+    junit = fromstring(format_tool_result(result, "junit"))
+    assert junit.attrib["tests"] == junit.attrib["failures"] == "1"
+    assert [item.get("message") for item in junit.findall("./testcase/failure")] == ["bad thing"]
+
+
+def test_registered_tool_summary_failure_reaches_junit(tmp_path: Path, capsys) -> None:
+    policy = tmp_path / "invalid.toml"
+    policy.write_text("policy = [", encoding="utf-8")
+    args = ["lint", "lint-imports", "--policy", str(policy), "--output", str(tmp_path)]
+
+    assert main([*args, "--output-format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    report = json.loads(captured.err)
+    assert report["tool"] == "lint.lint-imports"
+    assert report["status"] == "failed"
+    assert report["exit_code"] == 1
+    assert report["messages"] == []
+    assert "IsADirectoryError" in report["summary"]
+
+    assert main([*args, "--output-format", "junit"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    junit = fromstring(captured.err)
+    assert junit.attrib["tests"] == junit.attrib["failures"] == "1"
+    assert junit.attrib["skipped"] == "0"
+    (failure,) = junit.findall("./testcase/failure")
+    assert "IsADirectoryError" in failure.get("message", "")
+    assert failure.text == failure.get("message")
+
+
+@pytest.mark.parametrize(
+    ("status", "messages", "test_count", "failure_count", "skip_count"),
+    [
+        ("ok", (), 1, 0, 0),
+        ("failed", (ToolMessage("warning", "partial output"),), 2, 1, 0),
+        ("skipped", (), 1, 0, 1),
+        ("skipped", (ToolMessage("warning", "partial output"),), 2, 0, 1),
+    ],
+)
+def test_junit_summary_outcome_preserves_message_cases(
+    status: str,
+    messages: tuple[ToolMessage, ...],
+    test_count: int,
+    failure_count: int,
+    skip_count: int,
+) -> None:
+    result = ToolResult(tool="example", status=status, summary="summary", messages=messages)
+
+    junit = fromstring(format_tool_result(result, "junit"))
+
+    assert len(junit.findall("./testcase")) == int(junit.attrib["tests"]) == test_count
+    failures = junit.findall("./testcase/failure")
+    skipped = junit.findall("./testcase/skipped")
+    assert len(failures) == int(junit.attrib["failures"]) == failure_count
+    assert len(skipped) == int(junit.attrib["skipped"]) == skip_count
+    for item in (*failures, *skipped):
+        assert item.text == item.get("message") == "summary"
 
 
 def test_legacy_statuses_are_explicit() -> None:

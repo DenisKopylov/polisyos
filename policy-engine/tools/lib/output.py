@@ -123,36 +123,39 @@ def _format_sarif(result: ToolResult) -> str:
 
 
 def _format_junit(result: ToolResult) -> str:
-    skipped_count = sum(1 for message in result.messages if message.level == "skipped")
-    if result.status == "skipped" and skipped_count == 0:
-        skipped_count = 1
-    testsuite = ET.Element(
-        "testsuite",
-        {
-            "name": result.tool,
-            "tests": str(max(len(result.messages), 1)),
-            "failures": str(
-                sum(1 for message in result.messages if message.level in {"error", "failed"})
-            ),
-            "errors": "0",
-            "skipped": str(skipped_count),
-        },
-    )
-    if not result.messages:
+    failure_levels = {"error", "failed"}
+    summary_tag = None
+    if result.status == "failed" and not any(
+        message.level in failure_levels for message in result.messages
+    ):
+        summary_tag = "failure"
+    elif result.status == "skipped" and not any(
+        message.level == "skipped" for message in result.messages
+    ):
+        summary_tag = "skipped"
+
+    testsuite = ET.Element("testsuite", {"name": result.tool})
+    if summary_tag is not None or not result.messages:
         testcase = ET.SubElement(testsuite, "testcase", {"name": result.summary or result.tool})
-        if result.status == "skipped":
-            skipped = ET.SubElement(testcase, "skipped", {"message": result.summary or "skipped"})
-            skipped.text = result.summary or "skipped"
+        if summary_tag is not None:
+            summary = result.summary or result.status
+            outcome = ET.SubElement(testcase, summary_tag, {"message": summary})
+            outcome.text = summary
     for idx, message in enumerate(result.messages, start=1):
         testcase = ET.SubElement(
             testsuite, "testcase", {"name": message.rule_id or f"message-{idx}"}
         )
-        if message.level in {"error", "failed"}:
+        if message.level in failure_levels:
             failure = ET.SubElement(testcase, "failure", {"message": message.message})
             failure.text = message.message
         elif message.level == "skipped":
             skipped = ET.SubElement(testcase, "skipped", {"message": message.message})
             skipped.text = message.message
+
+    testsuite.set("tests", str(len(testsuite)))
+    testsuite.set("failures", str(len(testsuite.findall("./testcase/failure"))))
+    testsuite.set("errors", "0")
+    testsuite.set("skipped", str(len(testsuite.findall("./testcase/skipped"))))
     return ET.tostring(testsuite, encoding="unicode") + "\n"
 
 

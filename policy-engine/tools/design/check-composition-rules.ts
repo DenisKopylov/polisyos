@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { getPolicyEngineRoot } from "./_a11yColor.ts";
 
@@ -15,6 +16,17 @@ const WAVE2_COMPOSITION_SURFACES = [
   "apps/runtime-dashboard/src/shared/ui/trust-view",
   "apps/runtime-dashboard/src/styles",
 ];
+const NON_PRODUCTION_DIRECTORY_NAMES = new Set([
+  "__fixtures__",
+  "__tests__",
+  ".storybook",
+  "fixtures",
+  "stories",
+  "storybook",
+  "test",
+  "tests",
+]);
+const NON_PRODUCTION_FILE_SUFFIX = /\.(?:spec|story|stories|test)\.(?:css|ts|tsx)$/iu;
 const FORBIDDEN_PATTERNS: Array<{
   pattern: RegExp;
   reason: string;
@@ -40,33 +52,47 @@ function assertNoRawSourceLeak(relativePath: string) {
 }
 
 function walk(directory: string, files: string[] = []) {
-  if (!fs.existsSync(directory)) {
-    return files;
-  }
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
+      if (NON_PRODUCTION_DIRECTORY_NAMES.has(entry.name.toLowerCase())) {
+        continue;
+      }
       walk(fullPath, files);
       continue;
     }
-    if (/\.(css|ts|tsx)$/u.test(entry.name)) {
+    if (
+      /\.(css|ts|tsx)$/iu.test(entry.name) &&
+      !NON_PRODUCTION_FILE_SUFFIX.test(entry.name)
+    ) {
       files.push(fullPath);
     }
   }
   return files;
 }
 
-function assertNoForbiddenCompositionTokens() {
-  const files = WAVE2_COMPOSITION_SURFACES.flatMap((surface) =>
-    walk(path.join(policyEngineRoot, surface)),
-  );
+/**
+ * Finds composition violations in production sources beneath the selected surfaces.
+ *
+ * Test, fixture, and Storybook sources are excluded by their canonical paths.
+ * Filesystem read errors propagate so an incomplete scan cannot pass silently.
+ *
+ * @param root Root of the PolicyOS product tree.
+ * @param surfaces Production source directories relative to `root`.
+ * @returns Human-readable violations with paths relative to `root`.
+ */
+export function findForbiddenCompositionViolations(
+  root: string,
+  surfaces: readonly string[] = WAVE2_COMPOSITION_SURFACES,
+): string[] {
+  const files = surfaces.flatMap((surface) => walk(path.join(root, surface)));
   const failures: string[] = [];
   for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
     for (const rule of FORBIDDEN_PATTERNS) {
       if (rule.pattern.test(source)) {
         failures.push(
-          `${path.relative(policyEngineRoot, file)} contains ${rule.reason}`,
+          `${path.relative(root, file)} contains ${rule.reason}`,
         );
       }
     }
@@ -77,10 +103,15 @@ function assertNoForbiddenCompositionTokens() {
       !source.includes("TrustInspector")
     ) {
       failures.push(
-        `${path.relative(policyEngineRoot, file)} stacks provenance and trust without inspector collapse.`,
+        `${path.relative(root, file)} stacks provenance and trust without inspector collapse.`,
       );
     }
   }
+  return failures;
+}
+
+function assertNoForbiddenCompositionTokens() {
+  const failures = findForbiddenCompositionViolations(policyEngineRoot);
   if (failures.length > 0) {
     throw new Error(`Composition rule violations:\n${failures.join("\n")}`);
   }
@@ -120,4 +151,9 @@ function main() {
   console.log("Composition rule checks passed.");
 }
 
-main();
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+) {
+  main();
+}

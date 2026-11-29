@@ -190,6 +190,20 @@ def _make_available_score_stage(
     return stage
 
 
+def _requested_unresolved_ad01_context() -> dict[str, object]:
+    """Return a complete requested AD01 owner capsule with no selected source."""
+    return {
+        "_funnel_method_metric_projection_identity": {
+            "request_status": "requested",
+            "requested_source_run_id": "unavailable-ad01-fixture",
+            "resolved_status": "verification_missing",
+        },
+        "_funnel_method_metric_projection_basis": None,
+        "_funnel_method_metric_score_required": True,
+        "_funnel_method_metric_source_request_status": "requested",
+    }
+
+
 class TestFunnelOrchestrator:
     def test_unknown_stage_cost_stays_unknown_in_trace_and_outcome(self):
         stage = _make_stage(0, "L0")
@@ -462,6 +476,8 @@ class TestFunnelOrchestrator:
             lesson_registry=lesson_registry,
         )
         context = {"promotion_result": {"decision": "complete", "promoted": True}}
+        if metric_units:
+            context.update(_requested_unresolved_ad01_context())
         candidate = {"semantic": {"interventions": [], "objectives": []}}
 
         stage_a = orchestrator.as_stage_a_callable()(candidate, context)
@@ -472,7 +488,9 @@ class TestFunnelOrchestrator:
         assert stage_a.is_promising is (expected_stage_a_status is ObjectiveScoreStatus.AVAILABLE)
         assert stage_a.stage_a_passed is True
 
-        stage_b = orchestrator.as_stage_b_callable()(candidate, context)
+        stage_b = orchestrator.as_stage_b_callable().with_proposal(
+            candidate, context, None, stage_a.metadata["funnel_ticket_id"]
+        )
         outcome = stage_b["_funnel_outcome"]
         assert outcome.final_action == expected_action
         assert outcome.final_action == "defer"
@@ -566,7 +584,9 @@ class TestFunnelOrchestrator:
             level4,
         ]
         orchestrator = FunnelOrchestrator(stages)
-        outcome = orchestrator.advance(orchestrator.submit(candidate, {}), policy="full")
+        outcome = orchestrator.advance(
+            orchestrator.submit(candidate, _requested_unresolved_ad01_context()), policy="full"
+        )
 
         assert set(range(5)).issubset(outcome.stage_results)
         for level in range(3):
@@ -591,12 +611,8 @@ class TestFunnelOrchestrator:
         assert full.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
         assert full.is_promising is False
         assert outcome.final_action != "complete"
-        if remove_l4_assessment:
-            assert full.score_assessment is None
-        else:
-            assert full.score_assessment is None or (
-                full.score_assessment.status is ObjectiveScoreStatus.NOT_ESTABLISHED
-            )
+        assert full.score_assessment is not None
+        assert full.score_assessment.status is ObjectiveScoreStatus.NOT_ESTABLISHED
 
         assert medium_workflow.calls == 1
         assert full_workflow.calls == 1
@@ -681,7 +697,7 @@ class TestFunnelOrchestrator:
         assert "objective_value" in result
         assert "is_promising" in result
 
-    def test_stage_b_reuses_cached_stage_a_progress(self):
+    def test_stage_b_rechecks_gates_for_explicit_stage_a_attempt(self):
         stages = [
             _make_stage(0, "L0"),
             _make_stage(1, "L1"),
@@ -702,11 +718,13 @@ class TestFunnelOrchestrator:
         assert stages[2].evaluate.call_count == 1
         assert stages[3].evaluate.call_count == 0
 
-        result = stage_b({"candidate": 1}, {})
+        prior_ticket_id = stage_a_result.metadata["funnel_ticket_id"]
+        result = stage_b.with_proposal({"candidate": 1}, {}, None, prior_ticket_id)
+        assert result["_funnel_outcome"].ticket_id == prior_ticket_id
         assert result["feedback"]["funnel_cache"] == "hit"
-        assert stages[0].evaluate.call_count == 1
-        assert stages[1].evaluate.call_count == 1
-        assert stages[2].evaluate.call_count == 1
+        assert stages[0].evaluate.call_count == 2
+        assert stages[1].evaluate.call_count == 2
+        assert stages[2].evaluate.call_count == 2
         assert stages[3].evaluate.call_count == 1
 
     def test_stage_b_cache_miss_falls_back_to_full_execution(self):
@@ -724,7 +742,7 @@ class TestFunnelOrchestrator:
         for stage in stages:
             stage.evaluate.assert_called_once()
 
-    def test_submit_cache_is_scoped_to_effective_context(self):
+    def test_context_distinct_independent_submits_do_not_reuse_aggregate_results(self):
         stage = _make_stage(0, "L0")
 
         def evaluate(candidate, context):
@@ -772,12 +790,19 @@ class TestFunnelOrchestrator:
         assert outcome_v1.final_result.feedback["dataset_score_diagnostic"] == 1.0
         assert outcome_v2.final_result.feedback["dataset_score_diagnostic"] == 2.0
 
-        cached_ticket = orch.submit(candidate, context_v1)
-        assert cached_ticket is ticket_v1
-        assert cached_ticket.submitted_via_cache is True
-        assert stage.evaluate.call_count == 2
+        fresh_ticket = orch.submit(candidate, context_v1)
+        assert fresh_ticket is not ticket_v1
+        assert fresh_ticket is not ticket_v2
+        assert fresh_ticket.submitted_via_cache is False
+        assert fresh_ticket.parent_ticket_id is None
+        assert fresh_ticket.stage_results == {}
+        assert fresh_ticket.trace == []
+        fresh_outcome = orch.advance(fresh_ticket, policy="full")
+        assert fresh_outcome.final_result is not None
+        assert fresh_outcome.final_result.feedback["dataset_score_diagnostic"] == 1.0
+        assert stage.evaluate.call_count == 3
 
-    def test_freeze_mode_continuation_preserves_partial_progress(self):
+    def test_route_freeze_does_not_implicitly_resume_prior_budget_defer(self):
         class _Tracker:
             mode = "normal"
 
@@ -819,20 +844,26 @@ class TestFunnelOrchestrator:
         assert ticket.last_scheduling_decision.recommended_action == "defer"
         prior_stage_results = dict(ticket.stage_results)
         prior_trace = list(ticket.trace)
-        prior_cost = sum(step.compute_cost_usd or 0.0 for step in ticket.trace)
 
         tracker.mode = "freeze_frontier"
-        successor = orch.submit(candidate, context)
+        repeated = orch.as_stage_b_callable().with_proposal(
+            candidate, context, None, ticket.ticket_id
+        )
+        assert repeated["_funnel_outcome"].ticket_id == ticket.ticket_id
+        assert repeated["_funnel_outcome"].final_action == outcome.final_action
+        fresh = orch.submit(candidate, context)
 
-        assert successor is not ticket
-        assert successor.parent_ticket_id == ticket.ticket_id
-        assert successor.lineage[:-1] == ticket.lineage
-        assert successor.continuation_reason is not None
-        assert successor.stage_results == prior_stage_results
-        assert successor.trace == prior_trace
-        assert sum(step.compute_cost_usd or 0.0 for step in successor.trace) == prior_cost
+        assert fresh is not ticket
+        assert fresh.parent_ticket_id is None
+        assert fresh.lineage == (fresh.ticket_id,)
+        assert fresh.continuation_reason is None
+        assert fresh.submitted_via_cache is False
+        assert fresh.stage_results == {}
+        assert fresh.trace == []
+        assert ticket.stage_results == prior_stage_results
+        assert ticket.trace == prior_trace
 
-    def test_retry_cheaper_continuation_preserves_partial_progress(self):
+    def test_direct_submit_after_retry_cheaper_starts_a_fresh_attempt(self):
         stages = [
             _make_stage(0, "L0"),
             _make_stage(1, "L1"),
@@ -860,20 +891,26 @@ class TestFunnelOrchestrator:
         assert ticket.last_scheduling_decision.recommended_action == "retry_cheaper"
         prior_stage_results = dict(ticket.stage_results)
         prior_trace = list(ticket.trace)
-        prior_cost = sum(step.compute_cost_usd or 0.0 for step in ticket.trace)
 
         budget.record_spend("run", Decimal("0.01"))
-        successor = orch.submit(candidate, context)
+        repeated = orch.as_stage_b_callable().with_proposal(
+            candidate, context, None, ticket.ticket_id
+        )
+        assert repeated["_funnel_outcome"].ticket_id == ticket.ticket_id
+        assert repeated["_funnel_outcome"].final_action == "retry_cheaper"
+        fresh = orch.submit(candidate, context)
 
-        assert successor is not ticket
-        assert successor.parent_ticket_id == ticket.ticket_id
-        assert successor.lineage[:-1] == ticket.lineage
-        assert successor.continuation_reason is not None
-        assert successor.stage_results == prior_stage_results
-        assert successor.trace == prior_trace
-        assert sum(step.compute_cost_usd or 0.0 for step in successor.trace) == prior_cost
+        assert fresh is not ticket
+        assert fresh.parent_ticket_id is None
+        assert fresh.lineage == (fresh.ticket_id,)
+        assert fresh.continuation_reason is None
+        assert fresh.submitted_via_cache is False
+        assert fresh.stage_results == {}
+        assert fresh.trace == []
+        assert ticket.stage_results == prior_stage_results
+        assert ticket.trace == prior_trace
 
-    def test_stage_defer_continuation_without_scheduler_decision(self):
+    def test_direct_submit_after_stage_owned_defer_starts_a_fresh_attempt(self):
         stages = [_make_stage(0, "L0"), _make_stage(1, "L1"), _make_stage(2, "L2")]
         for stage, cost in zip(stages[:2], (0.1, 0.2), strict=True):
             stage.evaluate.return_value.compute_cost_usd = cost
@@ -891,20 +928,27 @@ class TestFunnelOrchestrator:
         assert ticket.last_scheduling_decision is None
         prior_stage_results = dict(ticket.stage_results)
         prior_trace = list(ticket.trace)
-        prior_cost = sum(step.compute_cost_usd or 0.0 for step in ticket.trace)
 
         budget.record_spend("run", Decimal("0.01"))
-        successor = orch.submit(candidate, context)
+        repeated = orch.as_stage_b_callable().with_proposal(
+            candidate, context, None, ticket.ticket_id
+        )
+        assert repeated["_funnel_outcome"].ticket_id == ticket.ticket_id
+        assert repeated["_funnel_outcome"].final_action == "defer"
+        fresh = orch.submit(candidate, context)
 
-        assert successor is not ticket
-        assert successor.parent_ticket_id == ticket.ticket_id
-        assert successor.lineage[:-1] == ticket.lineage
-        assert successor.continuation_reason is not None
-        assert successor.stage_results == prior_stage_results
-        assert successor.trace == prior_trace
-        assert sum(step.compute_cost_usd or 0.0 for step in successor.trace) == prior_cost
+        assert ticket.last_scheduling_decision is None
+        assert fresh is not ticket
+        assert fresh.parent_ticket_id is None
+        assert fresh.lineage == (fresh.ticket_id,)
+        assert fresh.continuation_reason is None
+        assert fresh.submitted_via_cache is False
+        assert fresh.stage_results == {}
+        assert fresh.trace == []
+        assert ticket.stage_results == prior_stage_results
+        assert ticket.trace == prior_trace
 
-    def test_interleaved_context_continuation_uses_exact_context_predecessor(self):
+    def test_interleaved_stage_owned_defers_start_fresh_context_bound_attempts(self):
         stages = [_make_stage(0, "L0"), _make_stage(1, "L1"), _make_stage(2, "L2")]
 
         def evaluate_stage(candidate, context, *, level):
@@ -940,7 +984,6 @@ class TestFunnelOrchestrator:
         assert outcome_a.final_action == "defer"
         prior_a_results = dict(ticket_a.stage_results)
         prior_a_trace = list(ticket_a.trace)
-        prior_a_cost = sum(step.compute_cost_usd or 0.0 for step in ticket_a.trace)
 
         ticket_b = orch.submit(candidate, context_b)
         outcome_b = orch.advance(ticket_b, policy="full")
@@ -949,17 +992,23 @@ class TestFunnelOrchestrator:
         assert ticket_b.stage_results[1].feedback["context_score_diagnostic"] == 2.0
 
         budget.record_spend("run", Decimal("0.01"))
-        successor_a = orch.submit(candidate, context_a)
+        repeated_a = orch.as_stage_b_callable().with_proposal(
+            candidate, context_a, None, ticket_a.ticket_id
+        )
+        assert repeated_a["_funnel_outcome"].ticket_id == ticket_a.ticket_id
+        assert repeated_a["_funnel_outcome"].final_action == outcome_a.final_action
+        fresh_a = orch.submit(candidate, context_a)
 
-        assert successor_a is not ticket_a
-        assert successor_a.parent_ticket_id == ticket_a.ticket_id
-        assert successor_a.parent_ticket_id != ticket_b.ticket_id
-        assert successor_a.lineage[:-1] == ticket_a.lineage
-        assert successor_a.stage_results == prior_a_results
-        assert successor_a.stage_results[1].objective_value is None
-        assert successor_a.stage_results[1].feedback["context_score_diagnostic"] == 1.0
-        assert successor_a.trace == prior_a_trace
-        assert sum(step.compute_cost_usd or 0.0 for step in successor_a.trace) == prior_a_cost
+        assert fresh_a is not ticket_a
+        assert fresh_a.parent_ticket_id is None
+        assert fresh_a.parent_ticket_id != ticket_b.ticket_id
+        assert fresh_a.lineage == (fresh_a.ticket_id,)
+        assert fresh_a.context["dataset_version"] == "dataset-a"
+        assert fresh_a.submitted_via_cache is False
+        assert fresh_a.stage_results == {}
+        assert fresh_a.trace == []
+        assert ticket_a.stage_results == prior_a_results
+        assert ticket_a.trace == prior_a_trace
 
     def test_burn_in_policy_bypasses_cheap_rejection_until_level4(self):
         reject_signal = CheapSignalVector(structural_validity=0.3)
@@ -1271,9 +1320,13 @@ class TestFunnelOrchestrator:
             estimated_cost_usd=0.2,
         )
         orchestrator = FunnelOrchestrator([stage], voi_scheduler=scheduler)
-        ticket = orchestrator.submit(
-            {}, {"run_id": "run-controlled-voi", "task_family": "policy", "domain": "fiscal"}
-        )
+        scheduler_context = {
+            "run_id": "run-controlled-voi",
+            "task_family": "policy",
+            "domain": "fiscal",
+            **_requested_unresolved_ad01_context(),
+        }
+        ticket = orchestrator.submit({}, scheduler_context)
 
         outcome = orchestrator.advance(ticket, target_level=4)
         result = outcome.stage_results[4]

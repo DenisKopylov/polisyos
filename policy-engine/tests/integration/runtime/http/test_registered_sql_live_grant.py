@@ -852,6 +852,311 @@ def test_live_grant_timed_out_cas_write_keeps_source_stripe(source_grant_env, mo
         assert store.verify(replay_ref).ok
 
 
+def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_lease(
+    source_grant_env, tmp_path, monkeypatch
+):
+    """The existing served worker crosses C105 and binds one real selected method transfer."""
+    import numpy as np
+
+    from polisyos.core.artifacts import (
+        CoreJsonReadLimits,
+        ensure_ir_artifact_store,
+        input_ref_from_artifact_ref,
+        validate_core_model_json_artifact,
+    )
+    from polisyos.core.contracts.control import (
+        RegisteredSQLGraphInputSelection,
+        WorkflowRunRequest,
+    )
+    from polisyos.core.contracts.decision_validity import RegisteredSQLAdmissionBinding
+    from polisyos.core.contracts.execution_plan import ExecutionPlan, MethodDagNode
+    from polisyos.core.contracts.foundry import (
+        FoundryExecutionInputBasis,
+        MethodExecutionBundle,
+        SimulationResult,
+    )
+    from polisyos.core.contracts.method_input import (
+        MethodOutputInputPortSource,
+        RegistrySlotInputPortSource,
+    )
+    from polisyos.core.contracts.model_input_requirements import load_model_input_port_declaration
+    from polisyos.core.contracts.runtime import GraphMethodExecutionSelection
+    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.foundry.data_plane.bindings import load_input_bindings
+    from polisyos.foundry.data_plane.method_output_values import read_selected_method_output_value
+    from polisyos.foundry.data_plane.selected_tensors import selected_tensor_value_sha256
+    from polisyos.foundry.execute.executor import load_state_snapshot
+    from polisyos.foundry.methods.registry import MethodRegistry
+    from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
+    from polisyos.scientist.policy_design.schema import (
+        PolicyCandidateSchema,
+        persist_policy_candidate_schema,
+    )
+    from tests._helpers.control_worker import (
+        dispatch_one_control_job,
+        stop_embedded_control_worker,
+    )
+    from tests._helpers.program_graph_tax_subsidy_input import (
+        prepare_program_graph_tax_subsidy_input_case,
+    )
+    from tests._helpers.selected_method_output_input import SELECTED_METHOD_OUTPUT_CALLS
+    from tests.integration.core_runtime.test_registered_sql_semantic_bindings import (
+        _calendar_year_stock_declaration,
+    )
+    from tests.unit.foundry.runtime.test_method_output_inputs import (
+        _SQLStockConsumer,
+        _SQLStockProducer,
+    )
+
+    external, _, client, token, body, _ = source_grant_env
+    service = client.app.state._control_service
+    store = client.app.state.runtime_container.runtime_api_context.store
+    stop_embedded_control_worker(service)
+    source_headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": TENANT}
+    analyst_headers = {
+        "Authorization": f"Bearer {external.tokens['acquisition-operator']}",
+        "X-Tenant-ID": TENANT,
+    }
+    genesis = client.post(
+        "/api/v1/control/registered-sql/registrations",
+        headers=source_headers,
+        json={"slot_id": "source-a", "event_id": "source-genesis-a"},
+    )
+    assert genesis.status_code == 200, genesis.text
+    admitted = _post(
+        client,
+        token,
+        {**body, "expected_predecessor": genesis.json()["registration"]["event_ref"]},
+    )
+    assert admitted.status_code == 200, admitted.text
+    source_ref = ArtifactRef.model_validate(admitted.json()["binding_ref"])
+    with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+        source = validate_core_model_json_artifact(RegisteredSQLAdmissionBinding, store, source_ref)
+        snapshot_ref = source.materialization.snapshot_ref
+        case = prepare_program_graph_tax_subsidy_input_case(
+            tmp_path / "compiled",
+            opening_balance_usd=None,
+            subsidy_targets=(),
+            model_input_port_declaration_builder=_calendar_year_stock_declaration,
+            store=store,
+        )
+        bundle = validate_core_model_json_artifact(TrinityBundle, store, case.trinity_ref)
+        bundle = bundle.model_copy(
+            update={
+                "model_spec": bundle.model_spec.model_copy(
+                    update={"data_snapshot_ref": str(snapshot_ref.artifact_id)}
+                )
+            }
+        )
+        port_declaration = bundle.model_spec.model_input_port_declaration_ref
+        assert port_declaration is not None
+        declaration_ref = ArtifactRef.model_validate(port_declaration.model_dump())
+        (port,) = load_model_input_port_declaration(store, declaration_ref).ports
+        candidate = validate_core_model_json_artifact(
+            PolicyCandidateSchema, store, case.policy_candidate_ref
+        ).model_copy(update={"trinity_bundle": bundle})
+        candidate_ref = persist_policy_candidate_schema(
+            store,
+            candidate,
+            inputs=[
+                input_ref_from_artifact_ref(snapshot_ref, role="world_model_data_snapshot"),
+                input_ref_from_artifact_ref(case.registry_bundle_ref, role="world_model_registry"),
+            ],
+            return_selected_profile=True,
+        )
+        trinity_ref = ArtifactRef.model_validate(
+            persist_trinity_bundle_artifact(
+                ensure_ir_artifact_store(store),
+                bundle,
+                inputs=[
+                    input_ref_from_artifact_ref(candidate_ref, role="policy_candidate"),
+                    input_ref_from_artifact_ref(
+                        declaration_ref, role="model_input_port_declaration"
+                    ),
+                ],
+            ).model_dump()
+        )
+
+    producer, consumer = _SQLStockProducer.signature, _SQLStockConsumer.signature
+    plan = ExecutionPlan(
+        schema_version="1.2",
+        plan_id="sql-graph-input-served",
+        method_dag=[
+            MethodDagNode(
+                node_id="stock.project",
+                method_fqn=producer.fqn,
+                method_version=producer.version,
+                backend=producer.execution_backend.value,
+                reads_slots=["opening_stock"],
+                writes_slots=["result"],
+                input_ports={
+                    "opening_stock": RegistrySlotInputPortSource(
+                        source_kind="registry_slot", slot_id="government.balance"
+                    )
+                },
+            ),
+            MethodDagNode(
+                node_id="stock.summarize",
+                method_fqn=consumer.fqn,
+                method_version=consumer.version,
+                backend=consumer.execution_backend.value,
+                reads_slots=["projected_stock"],
+                writes_slots=["summary"],
+                input_ports={
+                    "projected_stock": MethodOutputInputPortSource(
+                        source_kind="method_output",
+                        producer_node_id="stock.project",
+                        output_slot_id="result",
+                    )
+                },
+            ),
+        ],
+    )
+    request = WorkflowRunRequest(
+        data_source={"registered_sql_admission_ref": source_ref},
+        trinity_bundle_ref=trinity_ref,
+        registry_bundle_ref=case.registry_bundle_ref,
+        registered_sql_model_input=RegisteredSQLGraphInputSelection(
+            port_id=port.port_id,
+            source_path="0.scenario",
+            source_definition_ref=port.semantic_definition_ref,
+            source_representation_ref=port.representation_ref,
+            source_scope=port.scope,
+            declared_release="fixture:sql-graph-input-served",
+        ),
+        params={
+            "control_plane_transition": "legacy_shadow",
+            "foundry_input_binding_rules": [
+                {
+                    "binding_id": "predecessor-baseline",
+                    "source_path": "baseline",
+                    "target_slot_id": "agents.income",
+                }
+            ],
+            "execution_plan": plan.model_dump(mode="json"),
+        },
+    ).model_dump(mode="json", exclude_none=True)
+
+    def launch(payload):
+        return client.post("/api/v1/control/runs", headers=analyst_headers, json=payload)
+
+    unsupported = copy.deepcopy(request)
+    unsupported["params"]["control_plane_transition"] = "workspace_loop"
+    refused = launch(unsupported)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "registered_sql_graph_input_workflow_profile_not_supported"
+
+    registry = MethodRegistry.get_instance()
+    registry.register(_SQLStockProducer, override=True)
+    registry.register(_SQLStockConsumer, override=True)
+    SELECTED_METHOD_OUTPUT_CALLS.clear()
+
+    def dispatch(payload):
+        assert (
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=payload["job_id"],
+            )
+            == payload["job_id"]
+        )
+        job = service._control_store.get_job(payload["job_id"])
+        assert job is not None
+        return job
+
+    try:
+        accepted = launch(request)
+        assert accepted.status_code == 200, accepted.text
+        launched = accepted.json()
+        job = dispatch(launched)
+        assert job.state == "completed", job.progress.get("failure")
+        assert job.progress["authority_result"] == "candidate_only"
+        with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+            selected = service.get_method_execution_selection(
+                run_id=launched["run_id"], tenant_id=TENANT, cell_id=CELL
+            )
+            assert isinstance(selected, GraphMethodExecutionSelection), job.progress
+            simulation = validate_core_model_json_artifact(
+                SimulationResult, store, selected.simulation_result_ref
+            )
+            assert simulation.execution_input_basis_ref is not None
+            basis = validate_core_model_json_artifact(
+                FoundryExecutionInputBasis, store, simulation.execution_input_basis_ref
+            )
+            binding = load_input_bindings(store, basis.input_bindings_ref)
+            assert binding.schema_version == "1.3"
+            assert binding.registered_sql_admission_ref == source_ref
+            assert basis.data_snapshot_ref == binding.data_snapshot_ref == snapshot_ref
+            assert basis.candidate_ref == candidate_ref
+            executed = validate_core_model_json_artifact(
+                MethodExecutionBundle, store, selected.method_execution_bundle_ref
+            )
+            (transfer,) = executed.method_output_consumptions or ()
+            assert transfer.producer_node_id == "stock.project"
+            assert transfer.consumer_node_id == "stock.summarize"
+            by_occurrence = {item.occurrence_id: item for item in executed.occurrences}
+            dispatch_record = by_occurrence[transfer.producer_occurrence_id].dispatch
+            assert dispatch_record is not None
+            assert dispatch_record.input_state_source_ref == basis.base_state_snapshot_ref
+            state = load_state_snapshot(store, snapshot_ref=basis.base_state_snapshot_ref)
+            stock = np.asarray(state.government_balance)
+            (actual_input,) = dispatch_record.input_slot_values
+            assert actual_input.slot_id == "opening_stock" and actual_input.status == "captured"
+            assert stock.shape == actual_input.runtime_shape == ()
+            assert stock.item() == 11.0 and stock.dtype.str == actual_input.runtime_dtype
+            assert actual_input.value_sha256 == selected_tensor_value_sha256(
+                stock.dtype, stock.shape, stock.tobytes(order="C")
+            )
+            limits = CoreJsonReadLimits(16384, 24, 512, 16384)
+            value = read_selected_method_output_value(
+                store,
+                transfer.producer_output_ref,
+                limits=limits,
+            )
+            assert value.value.item() == 22.0
+            completed_consumer = by_occurrence[transfer.consumer_occurrence_id]
+            (summary,) = completed_consumer.output_slots
+            assert summary.slot_id == "summary" and summary.output_ref is not None
+            value = read_selected_method_output_value(
+                store,
+                summary.output_ref,
+                limits=limits,
+            )
+            assert value.value.item() == 66.0
+        assert SELECTED_METHOD_OUTPUT_CALLS == [("producer", 11.0), ("consumer", 22.0)]
+
+        # Open the same stored request under a genuine replacement lease.
+        monkeypatch.setattr(
+            service,
+            "_workflow_continuation_access_scope",
+            AccessScope.for_service(
+                tenant_id=TENANT, cell_id=CELL, spiffe_id="spiffe://polisyos-test/sql-checkpoint"
+            ),
+        )
+        monkeypatch.setattr(service, "_workflow_continuation_profile", "reconciled_local_v1")
+        accepted = launch(request)
+        assert accepted.status_code == 200, accepted.text
+        reopened = accepted.json()
+        lease = service._control_store.lease_next_job(worker_id="sql-original", lease_seconds=1)
+        assert lease is not None and lease.job_id == reopened["job_id"] and lease.attempt == 1
+        assert lease.lease_expires_at is not None
+        time.sleep(max(0.0, (lease.lease_expires_at - datetime.now(UTC)).total_seconds()) + 0.01)
+        replacement = dispatch(reopened)
+        assert (replacement.attempt, replacement.state) == (2, "failed"), replacement.progress
+        assert replacement.progress["authority_result"] == "candidate_only"
+        assert replacement.progress["effect_state"] == "outcome_unknown"
+        assert (
+            replacement.progress["failure"]["message"]
+            == "registered_sql_graph_input_checkpoint_handover_not_supported"
+        )
+        assert replacement.method_execution_selection is None
+        assert SELECTED_METHOD_OUTPUT_CALLS == [("producer", 11.0), ("consumer", 22.0)]
+    finally:
+        registry.unregister(producer.fqn)
+        registry.unregister(consumer.fqn)
+        SELECTED_METHOD_OUTPUT_CALLS.clear()
+
+
 def test_real_sql_workflows_recheck_current_use_on_every_debug_get(
     source_grant_env, tmp_path, monkeypatch
 ):

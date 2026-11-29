@@ -274,6 +274,9 @@ class ControlJobScopeAdmissionMixin:
 
         from polisyos.core import errors as core_errors
         from polisyos.core.security import get_current_access_scope_or_none
+        from polisyos.runtime.http.services.control.run_lifecycle import (
+            _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY,
+        )
         from polisyos.scientist.orchestration.engine import ExperimentState, WorkflowSpec
         from polisyos.scientist.orchestration.engine.checkpoint import (
             load_checkpoint,
@@ -354,10 +357,13 @@ class ControlJobScopeAdmissionMixin:
             if (
                 payload.get("run_id") != job.run_id
                 or payload.get("checkpoint_policy") != "strict"
+                or not isinstance(state_payload, Mapping)
                 or not isinstance(params, Mapping)
                 or params.get("control_plane_transition") != "legacy_shadow"
             ):
                 refuse("checkpoint_handover_original_payload_not_admitted")
+            if _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in state_payload:
+                refuse("registered_sql_graph_input_checkpoint_handover_not_supported")
             root = getattr(self._artifact_store, "root", None)
             if (
                 not isinstance(root, (str, Path))

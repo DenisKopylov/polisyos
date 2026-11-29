@@ -35,6 +35,11 @@ from .fabric import DataSnapshotRef, DataViewRequestRef, EvidenceBundleRef
 from .foundry import FoundryInputBindingsRef
 from .policy_design_case_projection import PolicyDesignCaseProjection
 from .runtime import ApiMeta, TemporalScope
+from .variable_binding import (
+    ModelInputScope,
+    VariableRepresentationRef,
+    VariableSemanticDefinitionRef,
+)
 
 # ---------------------------------------------------------------------------
 # Type aliases
@@ -686,6 +691,42 @@ _OBSERVATIONAL_INPUT_CONSUMED_REQUEST_FIELDS = frozenset(
 )
 
 
+class RegisteredSQLGraphInputSelection(BaseModel):
+    """Request candidate semantics for one captured SQL cell and compiled model port."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    port_id: str = Field(min_length=1, max_length=256)
+    source_path: str = Field(
+        max_length=512,
+        pattern=r"^(0|[1-9][0-9]*)\.[^.\r\n]+$",
+    )
+    source_definition_ref: VariableSemanticDefinitionRef
+    source_representation_ref: VariableRepresentationRef
+    source_scope: ModelInputScope
+    declared_release: str = Field(min_length=1, max_length=256)
+
+    @field_validator("source_scope", mode="before")
+    @classmethod
+    def _parse_wire_scope(cls, value: object) -> object:
+        if isinstance(value, dict) and all(
+            isinstance(value.get(key), str) for key in ("period_start", "period_end")
+        ):
+            # FastAPI supplies a Python mapping even for a JSON request.
+            return ModelInputScope.model_validate_json(json.dumps(value))
+        return value
+
+    @model_validator(mode="after")
+    def _require_explicit_selection(self) -> Self:
+        if any(
+            value != value.strip() or not value
+            for value in (self.port_id, self.source_path.split(".")[1], self.declared_release)
+        ) or self.source_scope.period_basis not in {"calendar_year", "fiscal_year"}:
+            raise ValueError("registered_sql_graph_input_selection_invalid")
+        return self
+
+
 class WorkflowRunRequest(BaseModel):
     """POST /api/v1/control/runs — launch a workflow run."""
 
@@ -694,6 +735,9 @@ class WorkflowRunRequest(BaseModel):
     mode: RunMode = "workflow"
     data_source: WorkflowDataSourceBinding | None = None
     observational_input: ObservationalRunInput | None = None
+    registered_sql_model_input: RegisteredSQLGraphInputSelection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     trinity_bundle_ref: ArtifactRef | str | None = None
     registry_bundle_ref: ArtifactRef | None = None
     policy_spec_ref: str | None = None
@@ -768,6 +812,13 @@ class WorkflowRunRequest(BaseModel):
             raise ValueError("workflow_data_source_explicit_null")
         if "observational_input" in fields_set and self.observational_input is None:
             raise ValueError("observational_input_explicit_null")
+        if "registered_sql_model_input" in fields_set and (
+            self.registered_sql_model_input is None
+            or self.observational_input is not None
+            or self.data_source is None
+            or self.data_source.registered_sql_admission_ref is None
+        ):
+            raise ValueError("workflow_registered_sql_graph_input_requires_source")
 
         if self.observational_input is None:
             if self.data_source is None:

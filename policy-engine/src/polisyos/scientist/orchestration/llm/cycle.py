@@ -409,13 +409,15 @@ def persist_execution_plan(
     tenant_context: ArtifactTenantContextInfo | None = None,
 ) -> ExecutionPlanRef:
     """Persist an execution plan and retain the profile selected by this write."""
+    if plan.schema_version not in ExecutionPlan.SUPPORTED_SCHEMA_VERSIONS:
+        raise ValueError("execution_plan_schema_unsupported")
     require_return_selected_profile_writer(store, "put_json")
     payload_ref = store.put_json(
         plan,
         ArtifactWriteOptions(
             kind="scientist.execution_plan",
             media_type="application/json",
-            schema=SchemaInfo(name="polisyos.core.ExecutionPlan", version="1.0"),
+            schema=SchemaInfo(name="polisyos.core.ExecutionPlan", version=plan.schema_version),
             inputs=list(inputs or []),
             tenant_context=tenant_context,
         ),

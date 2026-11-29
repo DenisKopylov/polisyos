@@ -104,6 +104,7 @@ from polisyos.core.contracts.control import (
     PromotionCandidatesResponse,
     PromotionDecisionRequest,
     PromotionDecisionResponse,
+    RegisteredSQLGraphInputSelection,
     RunLaunchResponse,
     SourceProfileInfo,
     SourceProfilesListResponse,
@@ -513,6 +514,7 @@ def _build_control_nl_producer_budget_reconciler(
 
 
 _SCIENTIST_RUNTIME_ONLY_STATE_KEYS = frozenset({"job_id", "tenant_id", "cell_id"})
+_REGISTERED_SQL_GRAPH_INPUT_STATE_KEY = "_registered_sql_model_input_selection"
 _EXECUTION_INTENT_BINDING_SCHEMA = "polisyos.runtime.control_execution_intent.v2"
 _NL_AUTHORIZATION_RECEIPT_KEY = "nl_authorization_receipt"
 _NL_REQUEST_SNAPSHOT_KEY = "nl_request_snapshot"
@@ -1408,6 +1410,7 @@ class _RuntimeOriginCapturingFoundryPort:
         run_id: str,
         attempt: int,
         lease_owner: str,
+        registered_sql_input: RegisteredSQLGraphInput | None = None,
     ) -> None:
         if not job_id or not run_id or type(attempt) is not int or attempt < 1 or not lease_owner:
             raise ValueError("runtime_graph_producer_scope_not_established")
@@ -1416,13 +1419,18 @@ class _RuntimeOriginCapturingFoundryPort:
         self._run_id = run_id
         self._attempt = attempt
         self._lease_owner = lease_owner
+        self._registered_sql_input = registered_sql_input
+        self.registered_sql_result_captured = False
         self._emissions: list[tuple[ArtifactRef, ArtifactRef, ArtifactRef]] = []
         self._diagnostics: list[_RuntimeGraphProducerEmission] = []
         self._inventory_truncated = False
 
     def compile(self, store: ArtifactStore, request: CompileRequest) -> CompileResult:
         """Forward compilation to the server-selected Foundry port."""
-        return self._delegate.compile(store, request)
+        result = self._delegate.compile(store, request)
+        if self._registered_sql_input is not None:
+            self._registered_sql_input.capture_compiled(request, result)
+        return result
 
     def execute(
         self,
@@ -1432,6 +1440,15 @@ class _RuntimeOriginCapturingFoundryPort:
         derived_tenant_context: ArtifactTenantContextInfo | None = None,
     ) -> ExecuteResult:
         """Capture actual ExecuteResult refs without retaining payloads or arrays."""
+        if self._registered_sql_input is not None:
+            from polisyos.core.artifacts.protocol import matches_runtime_protocol
+
+            selected_store = _configured_core_read_owner(store)
+            if not matches_runtime_protocol(selected_store, CoreJSONArtifactStore):
+                raise ValueError("registered_sql_graph_input_store_not_established")
+            request = self._registered_sql_input.prepare_execution(
+                selected_store, request, derived_tenant_context=derived_tenant_context
+            )
         if derived_tenant_context is None:
             result = self._delegate.execute(store, request)
         else:
@@ -1439,6 +1456,12 @@ class _RuntimeOriginCapturingFoundryPort:
                 store, request, derived_tenant_context=derived_tenant_context
             )
         self._capture_execute_result(result)
+        if self._registered_sql_input is not None:
+            self.registered_sql_result_captured = (
+                result.ok
+                and result.simulation_result_ref is not None
+                and result.method_execution_bundle_ref is not None
+            )
         return result
 
     def producer_receipt(self) -> _RuntimeGraphProducerReceipt | None:
@@ -2226,6 +2249,7 @@ if TYPE_CHECKING:
     from ..control_registry_providers import ControlRegistryProviders
     from ..scenario_heads import ScenarioHeadStore
     from .capability_discovery import CapabilityDiscoveryService
+    from .registered_sql_graph_input import RegisteredSQLGraphInput
 
     class _HumanDecisionSignedArtifactStore(Protocol):
         def get_manifest_bytes(
@@ -17353,6 +17377,21 @@ class ControlPlaneService(
         This admits the source at this read point only. The completed result
         must independently query the actual execution basis on every fresh read.
         """
+        if (
+            principal is None
+            or not principal.authenticated
+            or not principal.tenant_id
+            or not principal.cell_id
+        ):
+            raise ValueError("registered_sql_workflow_source_not_established")
+        return self._resolve_registered_sql_workflow_source_for_scope(
+            ref, tenant_id=principal.tenant_id, cell_id=principal.cell_id
+        )
+
+    def _resolve_registered_sql_workflow_source_for_scope(
+        self, ref: ArtifactRef, *, tenant_id: str, cell_id: str
+    ) -> DataSnapshotRef:
+        """Reconcile the selected original source and its live C105 fence."""
         from collections import Counter
 
         from polisyos.core.contracts.decision_validity import (
@@ -17372,27 +17411,20 @@ class ControlPlaneService(
         )
 
         if (
-            principal is None
-            or not principal.authenticated
-            or not principal.tenant_id
-            or not principal.cell_id
-            or ref.manifest_profile_sha256 is None
+            ref.manifest_profile_sha256 is None
             or ref.kind != RegisteredSQLAdmissionBinding.ARTIFACT_KIND
             or ref.media_type != RegisteredSQLAdmissionBinding.ARTIFACT_MEDIA_TYPE
         ):
             raise ValueError("registered_sql_workflow_source_not_established")
         _require_runtime_ambient_ownership(self._artifact_store)
-        with tenant_scope(None, tenant_id=principal.tenant_id, cell_id=principal.cell_id):
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
             reader = _BoundedExecutionSourceReader(
                 cast("Any", self._artifact_store), _ProjectionReadBudget()
             )
             manifest, binding, _, _ = reader.read_typed_model(RegisteredSQLAdmissionBinding, ref)
             materialization = binding.materialization
             carrier = binding.receipt.carrier
-            if carrier is None or (carrier.tenant_id, carrier.cell_id) != (
-                principal.tenant_id,
-                principal.cell_id,
-            ):
+            if carrier is None or (carrier.tenant_id, carrier.cell_id) != (tenant_id, cell_id):
                 raise ValueError("registered_sql_workflow_source_not_established")
             _, snapshot, _, _ = reader.read_typed_model(
                 DataSnapshotOwnerBound, materialization.snapshot_ref
@@ -17495,6 +17527,22 @@ class ControlPlaneService(
         ds_key, ds_ref, data_view_request_intent = _resolve_workflow_data_source(
             workflow_data_source
         )
+        selected_sql_input = request.registered_sql_model_input
+        if selected_sql_input is not None and (
+            ds_key != "registered_sql_admission_ref"
+            or request.mode != "workflow"
+            or policy.effective_profile not in {"dev", "research"}
+            or request.params.get("control_plane_transition") != "legacy_shadow"
+            or request.params.get("backtest_native_forecast_request_ref") is not None
+            or request.production_case_intake_ref is not None
+            or request.params.get("production_case_intake_ref") is not None
+            or not isinstance(request.trinity_bundle_ref, ArtifactRef)
+            or request.registry_bundle_ref is None
+        ):
+            raise unprocessable_entity(
+                "This input requires a registered SQL source and a selected candidate workflow",
+                code="registered_sql_graph_input_workflow_profile_not_supported",
+            )
         inputs[ds_key] = ds_ref
         if ds_key == "registered_sql_admission_ref":
             try:
@@ -17525,6 +17573,10 @@ class ControlPlaneService(
             "inputs": inputs,
             "params": dict(request.params),
         }
+        if selected_sql_input is not None:
+            state_payload[_REGISTERED_SQL_GRAPH_INPUT_STATE_KEY] = selected_sql_input.model_dump(
+                mode="json"
+            )
         payload = {
             "run_id": run_id,
             "state_payload": state_payload,
@@ -17999,6 +18051,47 @@ class ControlPlaneService(
             ),
         }
 
+    def _bind_registered_sql_graph_input(
+        self,
+        *,
+        job: ControlJobRecord,
+        inputs: Mapping[str, Any],
+        raw_selection: object,
+    ) -> RegisteredSQLGraphInput:
+        """Bind the candidate input to the authenticated creation scope and live lease."""
+        from .registered_sql_graph_input import RegisteredSQLGraphInput
+
+        original = self._control_store.current_execution_job_admission()
+        scope = original.scope
+        tenant_id, cell_id = scope.tenant_id, scope.cell_id
+        if (
+            not original.matches_job_record(job)
+            or job.effective_execution_profile not in {"dev", "research"}
+            or scope.status != "established"
+            or not scope.actor_authenticated
+            or not scope.actor_subject
+            or not tenant_id
+            or not cell_id
+        ):
+            raise ValueError("registered_sql_graph_input_worker_scope_not_established")
+        admission_ref = ArtifactRef.model_validate(inputs["registered_sql_admission_ref"])
+
+        def current_snapshot() -> DataSnapshotRef:
+            active = self._control_store.current_execution_job_admission()
+            if not original.same_execution_identity(active):
+                raise ControlJobLeaseLostError("registered_sql_graph_input_worker_scope_changed")
+            return self._resolve_registered_sql_workflow_source_for_scope(
+                admission_ref, tenant_id=tenant_id, cell_id=cell_id
+            )
+
+        return RegisteredSQLGraphInput(
+            selection=RegisteredSQLGraphInputSelection.model_validate(raw_selection),
+            registered_sql_admission_ref=admission_ref,
+            current_snapshot=current_snapshot,
+            tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+            run_id=str(job.run_id),
+        )
+
     def _run_legacy_scientist_workflow(
         self,
         state_payload: dict[str, Any],
@@ -18014,6 +18107,15 @@ class ControlPlaneService(
         # identifiers and receives tenant/cell scope from the installed context.
         for key in _SCIENTIST_RUNTIME_ONLY_STATE_KEYS:
             execution_payload.pop(key, None)
+        registered_sql_input = None
+        if _REGISTERED_SQL_GRAPH_INPUT_STATE_KEY in execution_payload:
+            raw_selection = execution_payload.pop(_REGISTERED_SQL_GRAPH_INPUT_STATE_KEY)
+            raw_inputs = execution_payload.get("inputs")
+            if job is None or not isinstance(raw_inputs, Mapping):
+                raise ValueError("registered_sql_graph_input_worker_scope_not_established")
+            registered_sql_input = self._bind_registered_sql_graph_input(
+                job=job, inputs=raw_inputs, raw_selection=raw_selection
+            )
         raw_context = execution_payload.pop(
             _EVALUATION_SAFETY_EXECUTION_CONTEXT_KEY,
             None,
@@ -18036,9 +18138,14 @@ class ControlPlaneService(
                 run_id=str(job.run_id),
                 attempt=job.attempt,
                 lease_owner=job.lease_owner,
+                registered_sql_input=registered_sql_input,
             )
         protected_promotion = None
-        if job is not None and self._protected_promotion_runtime is not None:
+        if (
+            job is not None
+            and registered_sql_input is None
+            and self._protected_promotion_runtime is not None
+        ):
             from polisyos.runtime.http.services.control.workflow_protected_promotion import (
                 bind_workflow_protected_promotion,
             )
@@ -18081,6 +18188,19 @@ class ControlPlaneService(
                 )
             if not isinstance(final_state, dict):
                 raise TypeError("legacy_scientist_workflow_final_state_not_mapping")
+            graph_output_refs = _scientist_graph_output_refs(final_state)
+            if registered_sql_input is not None and (
+                job is None
+                or foundry_capture is None
+                or not foundry_capture.registered_sql_result_captured
+                or self._selected_graph_source_refs(
+                    graph_output_refs,
+                    job=job,
+                    producer_receipt=foundry_capture.producer_receipt(),
+                )
+                is None
+            ):
+                raise ValueError("registered_sql_graph_input_numerical_result_not_established")
         except Exception as exc:
             if foundry_capture is None:
                 raise
@@ -18092,7 +18212,6 @@ class ControlPlaneService(
                 str(exc),
                 graph_producer_receipt=foundry_capture.producer_receipt(),
             ) from exc
-        graph_output_refs = _scientist_graph_output_refs(final_state)
         if job is not None:
             source_experiment_state_ref = self._legacy_scientist_final_state_ref(job=job)
         del final_state

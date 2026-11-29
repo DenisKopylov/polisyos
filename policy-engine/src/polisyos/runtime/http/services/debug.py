@@ -600,26 +600,42 @@ class DebugService:
             )
 
         from polisyos.core.contracts.runtime import ExAnteSourceUseDebugView
+        from polisyos.core.contracts.variable_binding import REGISTERED_SQL_MEASUREMENT_LIMITATIONS
         from polisyos.runtime.http.services.debug_registered_sql import (
+            read_registered_sql_graph_source_use,
             read_registered_sql_source_use,
         )
 
-        source_use = (
-            read_registered_sql_source_use(
-                store=self._store,
-                control=self._source_use_control_service,
-                run=run,
-                simulation_ref=state_ref,
-            )
-            if self._source_use_control_service is not None
-            else ExAnteSourceUseDebugView(
+        control = self._source_use_control_service
+        source_use = None
+        graph_source_use = None
+        if control is None:
+            source_use = ExAnteSourceUseDebugView(
                 status="unknown",
                 method_replay_status="verification_missing",
                 limitations=("registered_sql_runtime_owner_not_established",),
             )
-        )
+        elif all(
+            f"semantic_input_limitation:{code}" in simulation_result.notes
+            for code in REGISTERED_SQL_MEASUREMENT_LIMITATIONS
+        ):
+            # Route by the persisted profile's notes. The reader replays the actual selection.
+            graph_source_use = read_registered_sql_graph_source_use(
+                store=self._store,
+                control=control,
+                run=run,
+                simulation_ref=state_ref,
+            )
+        else:
+            source_use = read_registered_sql_source_use(
+                store=self._store,
+                control=control,
+                run=run,
+                simulation_ref=state_ref,
+            )
         return SimulationResultCandidateView(
             exante_source_use=source_use,
+            registered_sql_graph_source_use=graph_source_use,
             run_id=run.run_id,
             node_alias=alias,
             node_id=record.node_id,

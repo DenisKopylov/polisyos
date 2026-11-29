@@ -53,7 +53,7 @@ from .feedback import (
     DecisionMonitoringReport,
     DecisionReissuePlan,
 )
-from .foundry import EquilibriumMultiplicityReport, SimulationResult
+from .foundry import EquilibriumMultiplicityReport, MethodOutputRef, SimulationResult
 from .owned_attempt_anchor import (
     OwnedAttemptAnchorProjectionAssociation,
     OwnedAttemptAnchorRef,
@@ -9444,6 +9444,106 @@ class ExAnteSourceUseDebugView(BaseModel):
         return self
 
 
+class RegisteredSQLGraphOutputUse(BaseModel):
+    """Historical output identity and its available candidate value in this read."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    slot_id: str = Field(min_length=1, max_length=256)
+    historical_output_ref: MethodOutputRef
+    available_candidate_value: float | None = Field(
+        default=None, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _require_selected_output(self) -> RegisteredSQLGraphOutputUse:
+        if self.historical_output_ref.manifest_profile_sha256 is None:
+            raise ValueError("registered_sql_graph_output_unselected")
+        return self
+
+
+class RegisteredSQLGraphOccurrenceUse(BaseModel):
+    """Source applicability of one verified method occurrence in a saved graph."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    occurrence_id: str = Field(min_length=1, max_length=512)
+    node_id: str = Field(min_length=1, max_length=256)
+    dependency: Literal["direct", "transitive", "independent_of_selected_source"]
+    status: Literal["available", "source_withdrawn"]
+    outputs: tuple[RegisteredSQLGraphOutputUse, ...] = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _bind_output_availability(self) -> RegisteredSQLGraphOccurrenceUse:
+        if len({row.slot_id for row in self.outputs}) != len(self.outputs):
+            raise ValueError("registered_sql_graph_occurrence_duplicate_output")
+        available = self.status == "available"
+        if any((row.available_candidate_value is not None) != available for row in self.outputs):
+            raise ValueError("registered_sql_graph_occurrence_value_availability_mismatch")
+        if self.dependency == "independent_of_selected_source" and not available:
+            raise ValueError("registered_sql_graph_independent_occurrence_withdrawn")
+        return self
+
+
+class RegisteredSQLGraphSourceUseDebugView(BaseModel):
+    """Project one refreshed source fence over the verified saved method dependencies."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    status: Literal["current", "withdrawn", "unknown"]
+    source_basis_ref: ArtifactRef | None = None
+    method_execution_bundle_ref: ArtifactRef | None = None
+    owner_current_use: SourceCurrentUseProjection | None = None
+    occurrences: tuple[RegisteredSQLGraphOccurrenceUse, ...] = Field(default=(), max_length=128)
+    limitations: tuple[str, ...] = Field(default=(), max_length=16)
+    projection_class: Literal["candidate_reference_only"] = "candidate_reference_only"
+    authority_status: Literal["non_authority"] = "non_authority"
+
+    @model_validator(mode="after")
+    def _bind_source_and_affected_occurrences(self) -> RegisteredSQLGraphSourceUseDebugView:
+        refs = (
+            (self.source_basis_ref, "fabric.registered_sql_admission_binding"),
+            (self.method_execution_bundle_ref, "foundry.method_execution_bundle"),
+        )
+        if self.status == "unknown":
+            if (
+                self.occurrences
+                or self.owner_current_use is not None
+                or any(ref is not None for ref, _ in refs)
+                or not self.limitations
+            ):
+                raise ValueError("registered_sql_graph_unknown_projection_invalid")
+            return self
+        if (
+            self.limitations
+            or not self.occurrences
+            or self.owner_current_use is None
+            or self.owner_current_use.status != self.status
+            or self.owner_current_use.selection_checked
+            or self.owner_current_use.basis_digest is None
+            or self.owner_current_use.committed_root is None
+            or self.owner_current_use.generation < 1
+            or any(
+                ref is None
+                or ref.kind != kind
+                or ref.media_type != "application/json"
+                or ref.manifest_profile_sha256 is None
+                for ref, kind in refs
+            )
+            or len({row.occurrence_id for row in self.occurrences}) != len(self.occurrences)
+            or not any(row.dependency == "direct" for row in self.occurrences)
+        ):
+            raise ValueError("registered_sql_graph_source_projection_unbound")
+        for row in self.occurrences:
+            affected = (
+                self.status == "withdrawn" and row.dependency != "independent_of_selected_source"
+            )
+            if (row.status == "source_withdrawn") != affected:
+                raise ValueError("registered_sql_graph_occurrence_source_status_mismatch")
+        return self
+
+
 class SimulationResultCandidateView(BaseModel):
     """Candidate-only simulation result bound to one persisted run node.
 
@@ -9464,6 +9564,9 @@ class SimulationResultCandidateView(BaseModel):
     authority_status: Literal["non_authority"] = "non_authority"
     integrity_status: Literal["verified"] = "verified"
     exante_source_use: ExAnteSourceUseDebugView | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    registered_sql_graph_source_use: RegisteredSQLGraphSourceUseDebugView | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     notes: list[str] = Field(default_factory=list)

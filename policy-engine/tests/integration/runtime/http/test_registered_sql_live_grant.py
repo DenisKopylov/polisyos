@@ -855,7 +855,9 @@ def test_live_grant_timed_out_cas_write_keeps_source_stripe(source_grant_env, mo
 def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_lease(
     source_grant_env, tmp_path, monkeypatch
 ):
-    """The existing served worker crosses C105 and binds one real selected method transfer."""
+    """The served graph keeps its saved results and withdraws only reached occurrences."""
+    from dataclasses import replace
+
     import numpy as np
 
     from polisyos.core.artifacts import (
@@ -888,6 +890,7 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
     from polisyos.foundry.execute.executor import load_state_snapshot
     from polisyos.foundry.methods.registry import MethodRegistry
     from polisyos.ir.trinity import TrinityBundle, persist_trinity_bundle_artifact
+    from polisyos.runtime.http.services.control_plane_store import ControlJobLeaseLostError
     from polisyos.scientist.policy_design.schema import (
         PolicyCandidateSchema,
         persist_policy_candidate_schema,
@@ -908,7 +911,7 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
         _SQLStockProducer,
     )
 
-    external, _, client, token, body, _ = source_grant_env
+    external, deployment, client, token, body, _ = source_grant_env
     service = client.app.state._control_service
     store = client.app.state.runtime_container.runtime_api_context.store
     stop_embedded_control_worker(service)
@@ -929,7 +932,8 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
         {**body, "expected_predecessor": genesis.json()["registration"]["event_ref"]},
     )
     assert admitted.status_code == 200, admitted.text
-    source_ref = ArtifactRef.model_validate(admitted.json()["binding_ref"])
+    admitted_source = admitted.json()
+    source_ref = ArtifactRef.model_validate(admitted_source["binding_ref"])
     with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
         source = validate_core_model_json_artifact(RegisteredSQLAdmissionBinding, store, source_ref)
         snapshot_ref = source.materialization.snapshot_ref
@@ -977,39 +981,96 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
             ).model_dump()
         )
 
-    producer, consumer = _SQLStockProducer.signature, _SQLStockConsumer.signature
+    class ScaleStock(_SQLStockProducer):
+        signature = replace(_SQLStockProducer.signature, name="stock_triple")
+        metadata = replace(
+            _SQLStockProducer.metadata,
+            description="Triple the selected synthetic treasury stock.",
+            equations={"result": "opening_stock * 3"},
+        )
+
+        @staticmethod
+        def pure_step(state, params):
+            assert set(state) == {"opening_stock"}
+            value = float(np.asarray(state["opening_stock"]).item())
+            SELECTED_METHOD_OUTPUT_CALLS.append(("scale", value))
+            return {"result": np.float64(value * 3)}
+
+    stock_input_slot = next(iter(_SQLStockConsumer.signature.input_slots))
+
+    class SumStock(_SQLStockConsumer):
+        signature = replace(
+            _SQLStockConsumer.signature,
+            name="stock_sum",
+            input_slots=frozenset(
+                {replace(stock_input_slot, name=name) for name in ("projected", "scaled")}
+            ),
+        )
+        metadata = replace(
+            _SQLStockConsumer.metadata,
+            description="Sum both selected synthetic stock projections.",
+            equations={"summary": "projected + scaled"},
+        )
+
+        @staticmethod
+        def pure_step(state, params):
+            assert set(state) == {"projected", "scaled"}
+            value = sum(float(np.asarray(item).item()) for item in state.values())
+            SELECTED_METHOD_OUTPUT_CALLS.append(("sum", value))
+            return {"summary": np.float64(value)}
+
+    class IndependentStock(_SQLStockProducer):
+        signature = replace(
+            _SQLStockProducer.signature, name="stock_constant", input_slots=frozenset()
+        )
+        metadata = replace(
+            _SQLStockProducer.metadata,
+            description="Emit a constant synthetic treasury stock with no input.",
+            equations={"result": "7"},
+        )
+
+        @staticmethod
+        def pure_step(state, params):
+            assert not state
+            SELECTED_METHOD_OUTPUT_CALLS.append(("constant", 7.0))
+            return {"result": np.float64(7)}
+
+    def node(node_id, method, input_ports):
+        signature = method.signature
+        return MethodDagNode(
+            node_id=node_id,
+            method_fqn=signature.fqn,
+            method_version=signature.version,
+            backend=signature.execution_backend.value,
+            reads_slots=sorted(signature.input_slot_names),
+            writes_slots=sorted(signature.output_slot_names),
+            state_writes=[],
+            input_ports=input_ports,
+        )
+
+    def from_output(producer_id):
+        return MethodOutputInputPortSource(
+            source_kind="method_output", producer_node_id=producer_id, output_slot_id="result"
+        )
+
+    from_stock = {
+        "opening_stock": RegistrySlotInputPortSource(
+            source_kind="registry_slot", slot_id="government.balance"
+        )
+    }
     plan = ExecutionPlan(
         schema_version="1.2",
         plan_id="sql-graph-input-served",
         method_dag=[
-            MethodDagNode(
-                node_id="stock.project",
-                method_fqn=producer.fqn,
-                method_version=producer.version,
-                backend=producer.execution_backend.value,
-                reads_slots=["opening_stock"],
-                writes_slots=["result"],
-                input_ports={
-                    "opening_stock": RegistrySlotInputPortSource(
-                        source_kind="registry_slot", slot_id="government.balance"
-                    )
-                },
+            node("p.project", _SQLStockProducer, from_stock),
+            node("q.scale", ScaleStock, from_stock),
+            node(
+                "r.sum",
+                SumStock,
+                {"projected": from_output("p.project"), "scaled": from_output("q.scale")},
             ),
-            MethodDagNode(
-                node_id="stock.summarize",
-                method_fqn=consumer.fqn,
-                method_version=consumer.version,
-                backend=consumer.execution_backend.value,
-                reads_slots=["projected_stock"],
-                writes_slots=["summary"],
-                input_ports={
-                    "projected_stock": MethodOutputInputPortSource(
-                        source_kind="method_output",
-                        producer_node_id="stock.project",
-                        output_slot_id="result",
-                    )
-                },
-            ),
+            node("d.constant", IndependentStock, {}),
+            node("d.summarize", _SQLStockConsumer, {"projected_stock": from_output("d.constant")}),
         ],
     )
     request = WorkflowRunRequest(
@@ -1047,15 +1108,22 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
     assert refused.json()["code"] == "registered_sql_graph_input_workflow_profile_not_supported"
 
     registry = MethodRegistry.get_instance()
-    registry.register(_SQLStockProducer, override=True)
-    registry.register(_SQLStockConsumer, override=True)
+    methods = (_SQLStockProducer, ScaleStock, SumStock, IndependentStock, _SQLStockConsumer)
+    for method in methods:
+        registry.register(method, override=True)
     SELECTED_METHOD_OUTPUT_CALLS.clear()
 
+    leases = {}
+
     def dispatch(payload):
+        def run(job):
+            leases[job.job_id] = (job.lease_owner, job.attempt)
+            service._process_control_job(job)
+
         assert (
             dispatch_one_control_job(
                 store=service._control_store,
-                handler=service._process_control_job,
+                handler=run,
                 expected_job_id=payload["job_id"],
             )
             == payload["job_id"]
@@ -1063,6 +1131,36 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
         job = service._control_store.get_job(payload["job_id"])
         assert job is not None
         return job
+
+    runtime_config = client.app.state.runtime_container.config
+
+    def fresh_graph_result(run_id):
+        reader_app = create_runtime_api_app(
+            cas_root=runtime_config.cas_root,
+            core_runs_root=runtime_config.core_runs_root,
+            deployment_security=deployment,
+            enable_security_middlewares=True,
+            repo_root=runtime_config.repo_root,
+            catalog_source_selection=runtime_config.catalog_source_selection,
+        )
+        with TestClient(reader_app, raise_server_exceptions=False) as reader:
+            assert reader.app.state._control_service is not service
+            stop_embedded_control_worker(reader.app.state._control_service)
+            response = reader.get(
+                f"/api/v1/debug/runs/{run_id}/nodes/run_simulation/simulation-result",
+                headers=analyst_headers,
+            )
+            assert response.status_code == 200, response.text
+            return response.json()["debug"]
+
+    expected_outputs = {
+        "p.project": 22.0,
+        "q.scale": 33.0,
+        "r.sum": 55.0,
+        "d.constant": 7.0,
+        "d.summarize": 21.0,
+    }
+    affected_nodes = {"p.project", "q.scale", "r.sum"}
 
     try:
         accepted = launch(request)
@@ -1091,39 +1189,49 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
             executed = validate_core_model_json_artifact(
                 MethodExecutionBundle, store, selected.method_execution_bundle_ref
             )
-            (transfer,) = executed.method_output_consumptions or ()
-            assert transfer.producer_node_id == "stock.project"
-            assert transfer.consumer_node_id == "stock.summarize"
-            by_occurrence = {item.occurrence_id: item for item in executed.occurrences}
-            dispatch_record = by_occurrence[transfer.producer_occurrence_id].dispatch
-            assert dispatch_record is not None
-            assert dispatch_record.input_state_source_ref == basis.base_state_snapshot_ref
+            assert {
+                (row.producer_node_id, row.consumer_node_id)
+                for row in executed.method_output_consumptions or ()
+            } == {
+                ("p.project", "r.sum"),
+                ("q.scale", "r.sum"),
+                ("d.constant", "d.summarize"),
+            }
+            by_node = {item.node_id: item for item in executed.occurrences}
             state = load_state_snapshot(store, snapshot_ref=basis.base_state_snapshot_ref)
             stock = np.asarray(state.government_balance)
-            (actual_input,) = dispatch_record.input_slot_values
-            assert actual_input.slot_id == "opening_stock" and actual_input.status == "captured"
-            assert stock.shape == actual_input.runtime_shape == ()
-            assert stock.item() == 11.0 and stock.dtype.str == actual_input.runtime_dtype
-            assert actual_input.value_sha256 == selected_tensor_value_sha256(
-                stock.dtype, stock.shape, stock.tobytes(order="C")
-            )
-            limits = CoreJsonReadLimits(16384, 24, 512, 16384)
-            value = read_selected_method_output_value(
-                store,
-                transfer.producer_output_ref,
-                limits=limits,
-            )
-            assert value.value.item() == 22.0
-            completed_consumer = by_occurrence[transfer.consumer_occurrence_id]
-            (summary,) = completed_consumer.output_slots
-            assert summary.slot_id == "summary" and summary.output_ref is not None
-            value = read_selected_method_output_value(
-                store,
-                summary.output_ref,
-                limits=limits,
-            )
-            assert value.value.item() == 66.0
-        assert SELECTED_METHOD_OUTPUT_CALLS == [("producer", 11.0), ("consumer", 22.0)]
+            for node_id in ("p.project", "q.scale"):
+                dispatch_record = by_node[node_id].dispatch
+                assert dispatch_record is not None and (
+                    dispatch_record.input_state_source_ref == basis.base_state_snapshot_ref
+                )
+                (actual_input,) = dispatch_record.input_slot_values
+                assert actual_input.slot_id == "opening_stock" and actual_input.status == "captured"
+                assert stock.shape == actual_input.runtime_shape == ()
+                assert stock.item() == 11.0 and stock.dtype.str == actual_input.runtime_dtype
+                assert actual_input.value_sha256 == selected_tensor_value_sha256(
+                    stock.dtype, stock.shape, stock.tobytes(order="C")
+                )
+            original_outputs = {}
+            for node_id, expected in expected_outputs.items():
+                (output,) = by_node[node_id].output_slots
+                assert output.output_ref is not None
+                value = read_selected_method_output_value(
+                    store, output.output_ref, limits=CoreJsonReadLimits(16384, 24, 512, 16384)
+                )
+                assert value.value.item() == expected
+                original_outputs[node_id] = (output.output_ref, store.get_bytes(output.output_ref))
+            original_result = store.get_bytes(selected.simulation_result_ref)
+        calls = tuple(SELECTED_METHOD_OUTPUT_CALLS)
+        assert sorted(calls) == sorted(
+            [
+                ("producer", 11.0),
+                ("scale", 11.0),
+                ("sum", 55.0),
+                ("constant", 7.0),
+                ("consumer", 7.0),
+            ]
+        )
 
         # Open the same stored request under a genuine replacement lease.
         monkeypatch.setattr(
@@ -1150,10 +1258,88 @@ def test_selected_sql_graph_input_uses_actual_compiled_candidate_and_worker_leas
             == "registered_sql_graph_input_checkpoint_handover_not_supported"
         )
         assert replacement.method_execution_selection is None
-        assert SELECTED_METHOD_OUTPUT_CALLS == [("producer", 11.0), ("consumer", 22.0)]
+
+        first = fresh_graph_result(launched["run_id"])
+        first_use = first["registered_sql_graph_source_use"]
+        assert first_use["status"] == "current", first_use
+        assert first_use["authority_status"] == "non_authority"
+        assert first_use["source_basis_ref"] == source_ref.model_dump(mode="json")
+        before = {row["node_id"]: row for row in first_use["occurrences"]}
+        assert set(before) == set(expected_outputs)
+        assert [before[node_id]["dependency"] for node_id in sorted(affected_nodes)] == [
+            "direct",
+            "direct",
+            "transitive",
+        ]
+        for node_id, expected in expected_outputs.items():
+            (output,) = before[node_id]["outputs"]
+            assert before[node_id]["status"] == "available"
+            assert output["available_candidate_value"] == expected
+            assert output["historical_output_ref"] == original_outputs[node_id][0].model_dump(
+                mode="json"
+            )
+
+        receipt = admitted_source["receipt"]
+        withdrawal = client.post(
+            "/api/v1/control/registered-sql/withdrawals",
+            headers=source_headers,
+            json={
+                "slot_id": "source-a",
+                "event_id": "x04-withdraw-source",
+                "expected_predecessor": receipt["event_ref"],
+                "target": receipt["carrier"],
+            },
+        )
+        assert withdrawal.status_code == 200, withdrawal.text
+        assert withdrawal.json()["receipt"]["operation"] == "withdraw"
+        old_worker, old_attempt = leases[launched["job_id"]]
+        with pytest.raises(ControlJobLeaseLostError, match=r"terminal|lease"):
+            service._control_store.complete_job(
+                job_id=launched["job_id"],
+                run_id=launched["run_id"],
+                method_execution_selection=selected,
+                expected_lease_owner=old_worker,
+                expected_attempt=old_attempt,
+            )
+
+        after = fresh_graph_result(launched["run_id"])
+        assert after["artifact_ref"] == first["artifact_ref"]
+        assert after["simulation_result"] == first["simulation_result"]
+        after_use = after["registered_sql_graph_source_use"]
+        assert after_use["status"] == "withdrawn", after_use
+        assert after_use["source_basis_ref"] == first_use["source_basis_ref"]
+        assert after_use["method_execution_bundle_ref"] == first_use["method_execution_bundle_ref"]
+        assert (
+            after_use["owner_current_use"]["generation"]
+            > first_use["owner_current_use"]["generation"]
+        )
+        assert (
+            after_use["owner_current_use"]["basis_digest"]
+            == first_use["owner_current_use"]["basis_digest"]
+        )
+        after_rows = {row["node_id"]: row for row in after_use["occurrences"]}
+        assert set(after_rows) == set(before)
+        for node_id, previous in before.items():
+            changed = after_rows[node_id]
+            assert changed["occurrence_id"] == previous["occurrence_id"]
+            if node_id in affected_nodes:
+                assert changed["status"] == "source_withdrawn"
+                (outcome,) = changed["outputs"]
+                assert "available_candidate_value" not in outcome
+                assert (
+                    outcome["historical_output_ref"]
+                    == previous["outputs"][0]["historical_output_ref"]
+                )
+            else:
+                assert changed == previous
+                assert changed["dependency"] == "independent_of_selected_source"
+        with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+            assert store.get_bytes(selected.simulation_result_ref) == original_result
+            assert all(store.get_bytes(ref) == raw for ref, raw in original_outputs.values())
+        assert tuple(SELECTED_METHOD_OUTPUT_CALLS) == calls
     finally:
-        registry.unregister(producer.fqn)
-        registry.unregister(consumer.fqn)
+        for method in methods:
+            registry.unregister(method.signature.fqn)
         SELECTED_METHOD_OUTPUT_CALLS.clear()
 
 

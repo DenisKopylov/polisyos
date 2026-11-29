@@ -24,7 +24,7 @@ from pydantic import (
 
 from polisyos.core.artifacts import ArtifactStore, InputRef, VerifiableArtifactReader
 from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
-from polisyos.core.contracts.variable_binding import ModelInputScope
+from polisyos.core.contracts import ModelInputScope
 from polisyos.ir.kernel import UnitSpecType
 
 _MISSING = object()
@@ -140,8 +140,7 @@ def _persist_candidate_direct_catalog_projection(
     projection_value: Any,
 ) -> ArtifactRef:
     """Persist one Catalog-owner-selected direct period observation for replay."""
-    from polisyos.core.artifacts import ProducerInfo, SchemaInfo
-    from polisyos.core.artifacts.store import PutOptions
+    from polisyos.core.artifacts import ProducerInfo, PutOptions, SchemaInfo
 
     projection, scope, _ = _catalog_direct_period_source_details(projection_value)
     for ref in (projection.receipt_ref, projection.passport_ref):
@@ -548,16 +547,14 @@ def _recompute_candidate_period_deficit_projection(
         artifact_manifest_profile_sha256,
         validate_core_model_json_artifact,
     )
-    from polisyos.core.contracts.model_input_requirements import load_model_input_obligation_set
-    from polisyos.core.contracts.semantic_composition_binding import (
+    from polisyos.core.contracts import (
+        MeasurementBindingProfile,
+        VariableSemanticDefinition,
+        load_model_input_obligation_set,
         load_registered_derived_input_context,
         load_registered_derived_input_correspondence,
         load_registered_derived_input_profile,
-    )
-    from polisyos.core.contracts.semantic_input_binding import load_resolved_input_binding_manifest
-    from polisyos.core.contracts.variable_binding import (
-        MeasurementBindingProfile,
-        VariableSemanticDefinition,
+        load_resolved_input_binding_manifest,
         load_variable_representation,
     )
     from polisyos.foundry.data_plane import load_input_bindings, replay_selected_method_input_facts
@@ -802,8 +799,7 @@ def _persist_candidate_period_deficit_projection(
     direct_catalog_projection_ref: ArtifactRef | None = None,
 ) -> ArtifactRef:
     """Persist a selected-source-backed candidate projection with exact input edges."""
-    from polisyos.core.artifacts.manifest import ProducerInfo, SchemaInfo
-    from polisyos.core.artifacts.store import PutOptions
+    from polisyos.core.artifacts import ProducerInfo, PutOptions, SchemaInfo
 
     projection = _recompute_candidate_period_deficit_projection(
         store,

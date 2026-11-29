@@ -42,6 +42,7 @@ from polisyos.data_forge.kernel.testing import (
     compare_domain_drift_suite,
     compare_domain_metrics,
 )
+from tools.quality.validation import decomposition_preflight as preflight
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS_ROOT = REPO_ROOT / "schemas"
@@ -340,12 +341,34 @@ def test_phase7_fabric_and_runtime_consumer_contracts_are_read_api_only() -> Non
         (REPO_ROOT / "src" / "polisyos" / "runtime", REPO_ROOT / "src" / "polisyos" / "fabric"),
         ("polisyos.data_forge.kernel", "polisyos.data_forge.domains"),
     )
-    dynamic_violations = _dynamic_reference_violations(
+    dynamic_violations = _dynamic_import_violations(
         (REPO_ROOT / "src" / "polisyos" / "runtime", REPO_ROOT / "src" / "polisyos" / "fabric"),
         ("polisyos.data_forge.kernel", "polisyos.data_forge.domains"),
     )
     assert violations == []
     assert dynamic_violations == []
+
+
+def test_phase7_dynamic_import_check_distinguishes_provenance_from_loader_call(
+    tmp_path: Path,
+) -> None:
+    consumer = tmp_path / "consumer.py"
+    blocked_prefixes = ("polisyos.data_forge.domains",)
+    module_name = "polisyos.data_forge.domains.catalog.source_registry"
+    source = (
+        "from importlib import import_module as load_module\n"
+        f"source_ref = {module_name!r}\n"
+        "load_module('polisyos.data_forge.read_api.catalog')\n"
+    )
+    consumer.write_text(source, encoding="utf-8")
+
+    assert _dynamic_import_violations((tmp_path,), blocked_prefixes, repository_root=tmp_path) == []
+
+    consumer.write_text(source + "load_module(name=source_ref)\n", encoding="utf-8")
+
+    assert _dynamic_import_violations((tmp_path,), blocked_prefixes, repository_root=tmp_path) == [
+        f"consumer.py:4: {module_name}"
+    ]
 
 
 def _artifact_ref() -> ArtifactRef:
@@ -506,18 +529,28 @@ def _direct_import_violations(
     return violations
 
 
-def _dynamic_reference_violations(
+def _dynamic_import_violations(
     roots: tuple[Path, ...],
-    blocked_fragments: tuple[str, ...],
+    blocked_prefixes: tuple[str, ...],
+    *,
+    repository_root: Path = REPO_ROOT,
 ) -> list[str]:
     violations: list[str] = []
     for root in roots:
         for path in sorted(item for item in root.rglob("*.py") if "__pycache__" not in item.parts):
-            text = path.read_text(encoding="utf-8")
-            for fragment in blocked_fragments:
-                if fragment in text:
-                    violations.append(f"{path.relative_to(REPO_ROOT).as_posix()}: {fragment}")
-    return violations
+            source = path.read_text(encoding="utf-8")
+            if not any(prefix in source for prefix in blocked_prefixes):
+                continue
+            relative_path = path.relative_to(repository_root).as_posix()
+            scanner = preflight._DynamicImportSourceScanner(path, relative_path=relative_path)
+            for entry in scanner.scan(ast.parse(source, filename=relative_path)):
+                for target in entry["allowed_targets"]:
+                    if any(
+                        target == prefix or target.startswith(f"{prefix}.")
+                        for prefix in blocked_prefixes
+                    ):
+                        violations.append(f"{relative_path}:{entry['line']}: {target}")
+    return sorted(set(violations))
 
 
 def _import_name(node: ast.AST) -> str:

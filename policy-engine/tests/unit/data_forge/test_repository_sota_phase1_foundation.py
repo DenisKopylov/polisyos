@@ -73,7 +73,9 @@ def test_data_forge_public_facade_exports_phase1_foundation_contracts() -> None:
     assert set(data_forge.read_api.available_surfaces()) == {
         "academic",
         "catalog",
+        "compliance",
         "legal",
+        "provenance",
         "ukraine",
     }
 

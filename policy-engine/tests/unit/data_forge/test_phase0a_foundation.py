@@ -41,8 +41,9 @@ def _artifact_ref(uri: str, sha256: str) -> ArtifactRef:
 
 def test_public_surface_imports_runtime_safe_read_api_modules() -> None:
     assert __version__
-    assert set(read_api.available_surfaces()) == {"academic", "catalog", "legal", "ukraine"}
-    assert {"academic", "catalog", "legal", "surfaces", "ukraine"}.issubset(read_api.__all__)
+    surfaces = {"academic", "catalog", "compliance", "legal", "provenance", "ukraine"}
+    assert set(read_api.available_surfaces()) == surfaces
+    assert surfaces | {"surfaces"} <= set(read_api.__all__)
 
 
 def test_version_matches_installed_distribution_metadata() -> None:

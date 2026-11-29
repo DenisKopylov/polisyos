@@ -22,7 +22,9 @@ READ_API_MODULES = (
     "polisyos.data_forge.read_api",
     "polisyos.data_forge.read_api.academic",
     "polisyos.data_forge.read_api.catalog",
+    "polisyos.data_forge.read_api.compliance",
     "polisyos.data_forge.read_api.legal",
+    "polisyos.data_forge.read_api.provenance",
     "polisyos.data_forge.read_api.ukraine",
 )
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -42,7 +44,14 @@ BLOCKED_IMPORT_PREFIXES = (
 
 
 def test_read_api_surface_registry_is_runtime_safe() -> None:
-    assert read_api.available_surfaces() == ("academic", "catalog", "legal", "ukraine")
+    assert read_api.available_surfaces() == (
+        "academic",
+        "catalog",
+        "compliance",
+        "legal",
+        "provenance",
+        "ukraine",
+    )
     assert read_api.surface_module("academic") == "polisyos.data_forge.read_api.academic"
     assert read_api.get_surface("catalog").summary
     assert "surfaces" in read_api.__all__

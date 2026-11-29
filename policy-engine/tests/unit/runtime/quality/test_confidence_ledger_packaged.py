@@ -238,8 +238,11 @@ def test_removing_currentness_guard_with_markers_retained_turns_red(
     site_packages, quality_root = _installed_leaf_overlay(tmp_path)
     source = CONFIDENCE_LEDGER.read_text(encoding="utf-8")
     guard = "if not _IMPORT_TIME_LOADED_CODE_CONSISTENT:"
-    assert source.count(guard) == 1
-    mutant = source.replace(guard, "if False:", 1)
+    start = source.index("def capture_loaded_deployment_identity(")
+    end = source.index("\ndef inspect_packaged_deployment_identity(", start)
+    capture = source[start:end]
+    assert capture.count(guard) == 1
+    mutant = source[:start] + capture.replace(guard, "if False:", 1) + source[end:]
     for marker in (
         "LoadedDeploymentIdentityObservation",
         'status="established"',

@@ -458,6 +458,59 @@ def _methodjob_source_admission_failure(
             fit_basis_ref,
             role="search_gp_fit_basis",
         )
+    compute_receipt = None
+    if "method_job_compute_receipt_ref" in metadata:
+        from .paid_methodjob import MethodJobComputeReceipt, _receipt_manifest_matches
+
+        try:
+            receipt_ref = ArtifactRef.model_validate(metadata["method_job_compute_receipt_ref"])
+            if receipt_ref.manifest_profile_sha256 is None:
+                return "methodjob_compute_receipt_selected_profile_required"
+            receipt_manifest = store.get_manifest(receipt_ref)
+            compute_receipt = validate_core_model_json_artifact(
+                MethodJobComputeReceipt, store, receipt_ref
+            )
+            raw_paid_request = {
+                name: value
+                for name, value in request_basis.items()
+                if name != "method_inputs_only_basis"
+            }
+            if (
+                receipt_manifest.kind != receipt_ref.kind
+                or receipt_manifest.media_type != receipt_ref.media_type
+                or len(receipt_manifest.inputs) != len(compute_receipt.subject_refs) + 3
+                or not _receipt_manifest_matches(receipt_manifest, receipt=compute_receipt)
+                or compute_receipt.method_job_key != evaluation.method_job_key
+                or compute_receipt.method_fqn != job_spec.method_fqn
+                or compute_receipt.method_version != job_spec.method_version
+                or compute_receipt.job_spec_sha256
+                != _fingerprint_method_request_material(
+                    job_spec.model_dump(mode="json", exclude_none=True)
+                )
+                or compute_receipt.request_basis_sha256
+                != _fingerprint_method_request_material(raw_paid_request)
+                or compute_receipt.method_state_sha256 != source_state_fingerprint
+                or {
+                    name: artifact_ref_identity_key(ref)
+                    for name, ref in compute_receipt.subject_refs.items()
+                }
+                != {
+                    name: artifact_ref_identity_key(ref)
+                    for name, ref in expected_input_refs.items()
+                }
+                or artifact_ref_identity_key(compute_receipt.method_result_ref)
+                != artifact_ref_identity_key(evaluation.method_result_ref)
+                or artifact_ref_identity_key(compute_receipt.method_evidence_ref)
+                != artifact_ref_identity_key(evaluation.method_evidence_ref)
+            ):
+                return "methodjob_compute_receipt_source_mismatch"
+        except (KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError):
+            return "methodjob_compute_receipt_source_unavailable"
+        # This binds the optional selected artifact to the measured candidate.
+        # The ledger owner separately verifies whether the charge settled.
+        expected_evaluation_inputs["method_job_compute_receipt"] = input_ref_from_artifact_ref(
+            receipt_ref, role="method_job_compute_receipt"
+        )
     if evaluation_ref is not None:
         evaluation_manifest = store.get_manifest(evaluation_ref)
         evaluation_inputs = {item.role: item for item in evaluation_manifest.inputs}
@@ -528,6 +581,10 @@ def _methodjob_source_admission_failure(
         or dispatch_binding.input_state_fingerprints != expected_input_state_fingerprints
     ):
         return "methodjob_dispatch_source_mismatch"
+    if compute_receipt is not None and compute_receipt.method_dispatch_binding.model_dump(
+        mode="json"
+    ) != dispatch_binding.model_dump(mode="json"):
+        return "methodjob_compute_receipt_dispatch_mismatch"
     if source_data_ref is None:
         try:
             expected_method_inputs_only_basis = _methodjob_method_inputs_only_basis(

@@ -124,6 +124,10 @@ if TYPE_CHECKING:
     )
 
     from .execution_work import MethodJobExecutionWorkPacket
+    from .paid_methodjob import PaidMethodJobExecutor
+
+
+_METHOD_JOB_COMPUTE_RECEIPT_KEY = "method_job_compute_receipt_ref"
 
 
 def _is_core_json_artifact_store(value: object) -> TypeGuard[CoreJSONArtifactStore]:
@@ -328,6 +332,7 @@ class MethodJobBenchmarkEvaluator:
         search_parameter_bindings: Mapping[str, str] | None = None,
         split: BenchmarkSplit = BenchmarkSplit.SELECTION,
         seed: int = 0,
+        paid_methodjob_executor: PaidMethodJobExecutor | None = None,
     ) -> None:
         if not method_fqn.strip():
             raise ValueError("method_fqn must be non-empty")
@@ -338,6 +343,11 @@ class MethodJobBenchmarkEvaluator:
             raise ValueError("MethodJob evaluation supports selection or holdout splits")
         if isinstance(seed, bool):
             raise TypeError("seed must be an integer")
+        if paid_methodjob_executor is not None:
+            from .paid_methodjob import PaidMethodJobExecutor
+
+            if type(paid_methodjob_executor) is not PaidMethodJobExecutor:
+                raise TypeError("methodjob_compute_requires_exact_executor")
         resolved_method_params = dict(method_params or {})
         resolved_search_bindings = dict(search_parameter_bindings or {})
         if any(
@@ -361,6 +371,7 @@ class MethodJobBenchmarkEvaluator:
         self._search_parameter_bindings = resolved_search_bindings
         self._split = split
         self._seed = int(seed)
+        self._paid_methodjob_executor = paid_methodjob_executor
 
     @property
     def requires_source_bound_execution_work_packet(self) -> bool:
@@ -396,9 +407,13 @@ class MethodJobBenchmarkEvaluator:
         context: dict[str, Any],
     ) -> BenchmarkEvaluation:
         """Execute one MethodJob and return the exact measured output with its refs."""
-        from polisyos.scientist.compute.job_spec import JobSpec
+        from polisyos.scientist.compute.job_spec import JobResult, JobSpec
         from polisyos.scientist.compute.runner import run_job
 
+        paid_executor = self._paid_methodjob_executor
+        if paid_executor is not None:
+            context = dict(context)
+            _bind_paid_methodjob_run_context(paid_executor, context)
         store = context.get("store")
         policy = context.get("policy")
         loop_id = context.get("loop_id")
@@ -659,13 +674,34 @@ class MethodJobBenchmarkEvaluator:
                 raise ValueError("methodjob_store_root_mismatch")
             return store
 
-        job_result = run_job(
-            spec,
-            cas_root=cas_root,
-            method_state=method_state,
-            store_factory=same_root_store_factory,
-            capture_dispatch_binding=True,
-        )
+        compute_receipt_ref = None
+        if paid_executor is None:
+            job_result = run_job(
+                spec,
+                cas_root=cas_root,
+                method_state=method_state,
+                store_factory=same_root_store_factory,
+                capture_dispatch_binding=True,
+            )
+        else:
+            from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+
+            outcome = paid_executor.run_once(
+                spec=spec,
+                method_state=method_state,
+                request_basis=method_request_basis,
+                subject_refs={
+                    role: SelectedArtifactRef.model_validate(ref.model_dump(mode="python"))
+                    for role, ref in spec.input_refs.items()
+                },
+                cas_root=cas_root,
+                store_factory=same_root_store_factory,
+                run_job=run_job,
+            )
+            # The paid receipt requires selected ref subclasses. The ordinary
+            # benchmark contract compares its canonical base refs with evidence.
+            job_result = JobResult.model_validate(outcome.job_result.model_dump(mode="python"))
+            compute_receipt_ref = outcome.receipt_ref
 
         refs = {
             "method_result_ref": job_result.method_result_ref,
@@ -680,6 +716,10 @@ class MethodJobBenchmarkEvaluator:
             "method_input_bindings": dict(self._candidate_input_bindings),
             "method_request_basis": method_request_basis,
         }
+        if compute_receipt_ref is not None:
+            base_metadata[_METHOD_JOB_COMPUTE_RECEIPT_KEY] = compute_receipt_ref.model_dump(
+                mode="json"
+            )
         if job_result.issues or job_result.method_result_ref is None:
             return self._empty_evaluation(
                 loop_id=loop_id,
@@ -1732,8 +1772,14 @@ def _persist_search_benchmark_evaluation(
     evaluation: BenchmarkEvaluation,
     *,
     suite_ref: ArtifactRef,
+    compute_receipt_ref: ArtifactRef | None = None,
 ) -> ArtifactRef:
     """Persist an evaluation with its exact selected producer source edges."""
+    inputs = _benchmark_evaluation_input_refs(evaluation, suite_ref=suite_ref)
+    if compute_receipt_ref is not None:
+        inputs.append(
+            input_ref_from_artifact_ref(compute_receipt_ref, role="method_job_compute_receipt")
+        )
     return store.put_json(
         evaluation,
         ArtifactWriteOptions(
@@ -1747,7 +1793,7 @@ def _persist_search_benchmark_evaluation(
                 component="polisyos.scientist.methods.autotune.benchmark_evaluator",
                 version="2.0",
             ),
-            inputs=_benchmark_evaluation_input_refs(evaluation, suite_ref=suite_ref),
+            inputs=inputs,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
         return_selected_profile=True,
@@ -1759,6 +1805,17 @@ def _is_method_job_benchmark_evaluator(
 ) -> TypeGuard[MethodJobBenchmarkEvaluator]:
     """Narrow an evaluator without admitting subclasses to protected provenance paths."""
     return type(evaluator) is MethodJobBenchmarkEvaluator
+
+
+def _bind_paid_methodjob_run_context(
+    executor: PaidMethodJobExecutor, context: dict[str, Any]
+) -> None:
+    """Bind the evaluator's ordinary run ID to the configured compute owner."""
+    run_id = executor.run_binding.run_id
+    requested_run_id = context.get("run_id")
+    if requested_run_id is not None and requested_run_id != run_id:
+        raise ValueError("methodjob_compute_run_binding_conflict")
+    context["run_id"] = run_id
 
 
 def _search_method_split_label(
@@ -1896,6 +1953,8 @@ class SearchLoopRunner:
         if failure is None:
             if policy.loop_id != loop_id:
                 failure = "policy_loop_mismatch"
+            elif not isfinite(policy.min_improvement):
+                failure = "invalid_min_improvement"
             elif policy.compare_split is BenchmarkSplit.SENTINEL:
                 failure = "sentinel_evaluation_ineligible"
             elif suite_ref.manifest_profile_sha256 is None:
@@ -1948,6 +2007,10 @@ class SearchLoopRunner:
                     runtime_context["_search_method_run_profile"] = profile.model_dump(
                         mode="json", exclude_none=True
                     )
+        if _is_method_job_benchmark_evaluator(evaluator):
+            paid_executor = evaluator._paid_methodjob_executor
+            if paid_executor is not None:
+                _bind_paid_methodjob_run_context(paid_executor, runtime_context)
         runtime_context.setdefault("run_id", f"search-comparison:{uuid4().hex}")
         result = self._evaluate_candidate(
             spec,
@@ -1994,6 +2057,19 @@ class SearchLoopRunner:
             )
         search_context = dict(context or {})
         runtime_context = dict(search_context)
+        evaluator = spec.benchmark_evaluator
+        paid_executor = (
+            evaluator._paid_methodjob_executor
+            if _is_method_job_benchmark_evaluator(evaluator)
+            else None
+        )
+        if paid_executor is not None:
+            if producer_settlement_store is not None and (
+                not paid_executor.uses_budget_owner(producer_settlement_store)
+                or paid_executor.run_binding != producer_run_binding
+            ):
+                raise ValueError("methodjob_compute_run_binding_conflict")
+            _bind_paid_methodjob_run_context(paid_executor, runtime_context)
         if producer_run_binding is not None:
             supplied_run_id = runtime_context.get("run_id")
             if supplied_run_id is not None and supplied_run_id != producer_run_binding.run_id:
@@ -2223,6 +2299,19 @@ class SearchLoopRunner:
         evaluation_metadata = dict(evaluation.metadata)
         evaluation_metadata.pop(_SEARCH_SOURCE_RECEIPT_KEY, None)
         evaluation_metadata.pop("comparison_measurement", None)
+        raw_compute_receipt = evaluation_metadata.pop(_METHOD_JOB_COMPUTE_RECEIPT_KEY, None)
+        compute_receipt_ref = None
+        if (
+            raw_compute_receipt is not None
+            and method_job_evaluator is not None
+            and method_job_evaluator._paid_methodjob_executor is not None
+        ):
+            compute_receipt_ref = ArtifactRef.model_validate(raw_compute_receipt)
+            if compute_receipt_ref.manifest_profile_sha256 is None:
+                raise ValueError("methodjob_compute_selected_receipt_required")
+            evaluation_metadata[_METHOD_JOB_COMPUTE_RECEIPT_KEY] = compute_receipt_ref.model_dump(
+                mode="json"
+            )
         if comparison_predecessor is not None:
             evaluation_metadata["comparison_measurement"] = {
                 "evaluation_id": evaluation_id,
@@ -2533,6 +2622,7 @@ class SearchLoopRunner:
             self._store,
             evaluation,
             suite_ref=suite_ref,
+            compute_receipt_ref=compute_receipt_ref,
         )
         if comparison_predecessor is None:
             decision = self._registry.consider_promotion(

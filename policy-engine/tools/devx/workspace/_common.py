@@ -8,7 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,7 +19,40 @@ from tools.lib.imports import repo_root_from
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-PRODUCT_ROOT = repo_root_from(__file__)
+
+def _workspace_product_root() -> tuple[Path, bool]:
+    """Resolve the selected workspace and whether the executing tool belongs to it."""
+    source_module = Path(__file__).resolve()
+    relative_module = "tools/devx/workspace/_common.py"
+    try:
+        source_root = repo_root_from(source_module)
+    except ValueError:
+        source_root = None
+    if source_root is not None and source_root / relative_module == source_module:
+        return source_root, True
+
+    try:
+        installed = distribution("policy-engine")
+    except PackageNotFoundError:
+        raise ValueError(f"Could not infer repository root from {source_module!r}") from None
+    workspace_module = next(
+        (entry for entry in installed.files or () if entry.as_posix() == relative_module),
+        None,
+    )
+    if workspace_module is None or Path(str(workspace_module.locate())).resolve() != source_module:
+        raise ValueError(f"Could not infer repository root from {source_module!r}")
+
+    workspace = Path.cwd().resolve()
+    if repo_root_from(workspace) != workspace:
+        raise ValueError("Run installed workspace commands from the PolicyOS workspace root.")
+    with (workspace / "pyproject.toml").open("rb") as stream:
+        project = tomllib.load(stream).get("project")
+    if not isinstance(project, dict) or project.get("name") != "policy-engine":
+        raise ValueError("The selected PolicyOS workspace must declare project policy-engine.")
+    return workspace, False
+
+
+PRODUCT_ROOT, _WORKSPACE_TOOL_IS_SOURCE = _workspace_product_root()
 
 
 def git_root_from(start: Path) -> Path:
@@ -44,7 +79,7 @@ def git_root_from(start: Path) -> Path:
     return Path(resolved).resolve()
 
 
-GIT_ROOT = git_root_from(PRODUCT_ROOT)
+GIT_ROOT = git_root_from(PRODUCT_ROOT) if _WORKSPACE_TOOL_IS_SOURCE else PRODUCT_ROOT
 FRONTEND_WORKSPACES: tuple[Path, ...] = (
     PRODUCT_ROOT / "apps" / "runtime-dashboard",
     PRODUCT_ROOT / "packages" / "runtime-api-client",

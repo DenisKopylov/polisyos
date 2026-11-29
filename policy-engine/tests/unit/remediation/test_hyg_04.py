@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tomllib
@@ -248,6 +249,9 @@ def test_repo_root_resolution_rejects_malformed_sentinel_layouts(
 ) -> None:
     """Root lookup requires expected file and directory types, not just names."""
 
+    (tmp_path / "pyproject.toml").touch()
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "src").mkdir()
     fake_root = tmp_path / f"malformed-{malformed_sentinel.replace('.', '-')}"
     fake_root.mkdir()
     for sentinel in ("pyproject.toml", "tools", "src"):
@@ -265,14 +269,67 @@ def test_repo_root_resolution_rejects_malformed_sentinel_layouts(
     fake_module = fake_root / "fake_module.py"
     fake_module.touch()
 
-    with pytest.raises(ValueError, match="Could not infer repository root"):
-        tool_imports.repo_root_from(fake_module)
+    assert tool_imports.repo_root_from(fake_module) == tmp_path.resolve()
 
 
 def test_repo_root_resolution_accepts_current_product_layout() -> None:
     """The actual product source path still resolves to its workspace root."""
 
     assert tool_imports.repo_root_from(__file__) == REPO_ROOT
+
+
+def test_installed_workspace_root_requires_owned_origin_and_explicit_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An installed helper resolves the selected PolicyOS workspace."""
+    subprocess.run(["git", "init", "--quiet", str(tmp_path)], check=True)
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "policy-engine"\n', encoding="utf-8"
+    )
+    site_packages = tmp_path / "site-packages"
+    module_name = "tools/devx/workspace/_common.py"
+    selected_module = site_packages / module_name
+    selected_module.parent.mkdir(parents=True)
+    selected_module.write_bytes((REPO_ROOT / module_name).read_bytes())
+    dist_info = site_packages / "policy_engine-0.1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: policy-engine\nVersion: 0.1.0\n",
+        encoding="utf-8",
+    )
+    record = dist_info / "RECORD"
+    record.write_text(f"{module_name},,\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(site_packages))
+
+    workspace = tmp_path / "unpacked"
+    (workspace / "tools").mkdir(parents=True)
+    (workspace / "src").mkdir()
+    project = workspace / "pyproject.toml"
+    project.write_text('[project]\nname = "policy-engine"\n', encoding="utf-8")
+    monkeypatch.chdir(workspace)
+
+    module = runpy.run_path(str(selected_module))
+    assert module["PRODUCT_ROOT"] == workspace.resolve()
+    assert module["git_root_from"](workspace) == tmp_path.resolve()
+    assert module["GIT_ROOT"] == workspace.resolve()
+    assert module["FRONTEND_ROOT"] == workspace.resolve() / "apps/runtime-dashboard"
+
+    for invalid_root in (site_packages, workspace / "src"):
+        monkeypatch.chdir(invalid_root)
+        with pytest.raises(ValueError, match=r"repository root|workspace root"):
+            runpy.run_path(str(selected_module))
+
+    monkeypatch.chdir(workspace)
+    project.write_text('[project]\nname = "unrelated"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="PolicyOS workspace"):
+        runpy.run_path(str(selected_module))
+
+    project.write_text('[project]\nname = "policy-engine"\n', encoding="utf-8")
+    record.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError, match="Could not infer repository root"):
+        runpy.run_path(str(selected_module))
 
 
 def test_benchmark_shims_preserve_canonical_object_identity() -> None:
@@ -1348,18 +1405,25 @@ def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:
         }.isdisjoint({row["path"] for row in fail_closed["unresolved"]})
 
 
+@pytest.mark.parametrize(
+    "address_expression",
+    [
+        '"tools.research.benchmarks.harness"',
+        '"tools.research." + "benchmarks.harness"',
+        '"tools.research.benchmarks.harness" if enabled else "builtins"',
+    ],
+)
 def test_hyg_calltarget_transfer_is_consumed_and_opaque_return_refuses(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    address_expression: str,
 ) -> None:
-    """The real HYG consumer sees formal call-target transfer and unknown returns."""
+    """The HYG consumer sees formal transfer of closed strings and refuses open values."""
 
     source_path = tmp_path / "higher_order.py"
+    caller = "import importlib\ndef invoke(loader, name):\n    loader(name)\n"
     source_path.write_text(
-        "import importlib\n"
-        "def invoke(loader, name):\n"
-        "    loader(name)\n"
-        'invoke(importlib.import_module, "tools.research.benchmarks.harness")\n',
+        caller + f"invoke(importlib.import_module, {address_expression})\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(
@@ -1410,6 +1474,19 @@ def test_hyg_calltarget_transfer_is_consumed_and_opaque_return_refuses(
     assert returned["status"] == "BOUNDED_INCOMPLETE"
     assert any(row.get("kind") == "unknown call target" for row in returned["unresolved"])
     assert any(row.get("kind") == "unsupported call target" for row in returned["unresolved"])
+
+    source_path.write_text(
+        caller
+        + "invoke(importlib.import_module, "
+        + '"tools.research.benchmarks.harness" if enabled else unknown_name)\n',
+        encoding="utf-8",
+    )
+    mixed = _scan_tracked_python_callers(tmp_path, target_modules, inventory)
+    assert mixed["status"] == "BOUNDED_INCOMPLETE"
+    assert any(
+        row.get("reason") == "source value contains unknown alternative"
+        for row in mixed["unresolved"]
+    )
 
 
 @pytest.mark.parametrize(

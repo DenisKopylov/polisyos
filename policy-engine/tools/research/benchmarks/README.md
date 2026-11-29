@@ -1,7 +1,7 @@
 # tools/research/benchmarks
 
-Canonical benchmark entry points live under `tools/research/benchmarks/`; the root
-`benchmarks/` package remains a backend library plus compatibility wrappers.
+The root `benchmarks/` package owns the harness, metrics, and suite registry.
+Operational launchers live in `tools/research/benchmarks/`.
 
 ## Scripts
 
@@ -19,6 +19,24 @@ Canonical benchmark entry points live under `tools/research/benchmarks/`; the ro
 - supporting engineering JAX/Lex smoke probes;
 - local source of baseline measurements for `tests/unit/foundry/benchmarks/*`.
 - canonical `run-all.py` writes reports to `tools/research/benchmarks/_reports/` unless `BENCH_JSON_DIR` overrides it.
+
+## Retained benchmark addresses
+
+The checkout and source distribution retain these forwarding modules for
+compatibility with callers outside the finite repository census.
+
+| Retained address | Canonical owner | Supported behavior |
+|---|---|---|
+| `tools.research.benchmarks.harness` | `benchmarks.harness` | The same harness objects. |
+| `tools.research.benchmarks.metrics` | `benchmarks.metrics` | The same metric objects. |
+| `tools.research.benchmarks.suite_registry` | `benchmarks.suite_registry` | The same registry objects and CLI output and exit status. |
+
+Repository jobs such as `run_all_benchmarks.sh`, `run_local_sota_profile.sh`,
+and `run_parallel.py` use the canonical suite registry. Retire each forwarding
+module after its remaining supported callers can use its canonical address.
+The wheel ships `tools/`. The source distribution also ships the
+`benchmarks/` package and provides the workspace for the repository benchmark
+launchers and forwarding modules.
 
 ## Limitations
 

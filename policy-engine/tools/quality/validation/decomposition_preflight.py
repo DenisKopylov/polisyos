@@ -16022,7 +16022,16 @@ class _RuntimeImportCollector(ast.NodeVisitor):
 
     def _knowledge_for_expression(self, node: ast.AST) -> _BindingKnowledge:
         knowledge = self._target_knowledge_for_expression(node)
-        return replace(knowledge, source_value=self._source_value_for_expression(node))
+        source_value = self._source_value_for_expression(node)
+        if not knowledge.known_possible_targets and _source_value_is_closed_string(source_value):
+            # A closed string has a known value and cannot be a callable target.
+            return replace(
+                knowledge,
+                possible_unknown=False,
+                builtin_value_kinds=frozenset({"str"}),
+                source_value=source_value,
+            )
+        return replace(knowledge, source_value=source_value)
 
     def _target_knowledge_for_expression(self, node: ast.AST) -> _BindingKnowledge:
         if isinstance(node, ast.Name):

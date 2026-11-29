@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty-one named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05, TRN-01-04, FUN-01-03 and FUN-03-01 have partial evidence.",
-        "next": "Complete the composed native GP transfer, selected paid and fiscal sources, and stock Funnel and Runtime replays. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty-five named local requirements qualify. OPT-01-05, OPT-02-01, OPT-03-04, CTL-03-04/05, TRN-01-04, FUN-01-02 and FUN-03-01 have partial evidence.",
+        "next": "Finish selected paid and fiscal consumers, duplicate-safe native GP transfer, typed AutoTune control/resume, and the prepared Blueprint calibration input path. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -41710,6 +41710,13 @@
           "result": "One actual Bayesian state roundtrip passes with compatible base RNG/Sobol state.",
           "source_commit": "acf6fe5fcef3eeb629281732c712599281bb1f27",
           "guard_sha256": "d434096aa4f8f894eef2477d22669b87136f6569e50fcbaba29ba65fc313f9f8"
+        },
+        {
+          "id": "ctl-portable-sobol-precision",
+          "output": "Primary:policy-engine/_cache/e02/ctl02-04-precision-coordinate-final-20261129/",
+          "result": "39 scoped tests pass. Current Torch snapshot binds exact draw dtype and first-point integer state. Saved float32 and float64 resume with the opposite process default, and a cancelled live draw reopens the exact saved prefix.",
+          "source_commit": "1b96056665829f2d3405f77a5fd2f0696fbe047e",
+          "guard_sha256": "511ed8677610180c0786c3ba29247e78a2b287ca7ffd085f9df47389cb156eae"
         }
       ],
       "blockers": [],
@@ -41769,6 +41776,24 @@
             "ctl02_exact_rng_sobol_compatibility"
           ],
           "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-CTL-02-04",
+          "test_id": "TEST-CTL-02-04",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Stock portable Sobol carries backend/version/precision and exact accepted prefix; restore performs only needed future work and retains the original stream across dtype changes. Unique historical prefixes resume; ambiguous historical prefixes remain readable with continuation withheld. Native cancellation cannot skip a point.",
+          "criterion_pointer": "04_Трассировка/CTL-02.json#/requirements/3",
+          "test_ids": [
+            "TEST-CTL-02-04"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B01"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "ctl-portable-sobol-precision"
+          ],
+          "remaining_kinds": []
         }
       ]
     },
@@ -41813,6 +41838,12 @@
           "result": "Actual 8-row full fit, condition to 9, fresh restore and due refit at 12; independent NumPy Cholesky witness confirms posterior mean/covariance/UCB. Retains separate timing for fit and condition.",
           "source_commit": "a2d3b64d1503e4ada982303b87ec272aad236fe8",
           "guard_sha256": "035b76d903cc3c92d384a0e929f2b22d50196b81081c4b881667ff73ac75f93c"
+        },
+        {
+          "id": "opt-gp-current-conditioned-cold-reader",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt03-local.MVsuBvTe/fresh-independent-cas/",
+          "result": "The retained native producer result reopens three views in a new process with zero additional MethodJobs. Actual loaded full training prefix eight is conditioned to nine without a nine-row refit. Historical full fit bytes remain exact.",
+          "guard_sha256": "d658f55d9b4d02077ff5e6729b055e65125b1c987baa88ad2940d10509a388df"
         }
       ],
       "blockers": [],
@@ -41872,6 +41903,26 @@
             "opt-gp-conditional-timing"
           ],
           "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-OPT-03-04",
+          "test_id": "TEST-OPT-03-04",
+          "status": "PARTIAL",
+          "basis": "An independent current CAS reader reconstructs a real eight-row fit and ninth observation from the retained ordered lineage. The composed run exposed duplicate verified warm-admission counting before the ordinary corpus deduplication. Target continuation and corpus readback still need the repair.",
+          "criterion_pointer": "04_Трассировка/OPT-03.json#/requirements/3",
+          "test_ids": [
+            "TEST-OPT-03-04"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B02"
+          ],
+          "assessment": "selected_profile_partial",
+          "evidence_refs": [
+            "opt-gp-current-conditioned-cold-reader"
+          ],
+          "remaining_kinds": [
+            "semantic_test_missing"
+          ]
         }
       ]
     },
@@ -43067,16 +43118,68 @@
           "result": "42 scoped tests pass. The real audit bundle owner and a fresh read-only CAS preserve live continuation reason, parent ticket, attempt lineage and cost without a result-reuse source. Separate historical result-reuse and legacy missing-field controls pass.",
           "source_commit": "4f8874075eb50755a0d66f0cf30f359e4fa09517",
           "guard_sha256": "ac19ae56913e5f3b94ce7c1bace3d776549b2a05191c31cce5cc6c507c07f5ad"
+        },
+        {
+          "id": "fun-current-attempt-source",
+          "output": "Primary:policy-engine/_cache/e02/lane02-fun01-composed-r7.VJI0OCVd/budget/",
+          "result": "79 pass with 23 stable pins. Actual compiled Foundry emits two distinct selected source bundles, one physical call each; full, split and linked attempts reconcile current source and charges. Fresh CAS sees exact audit. Withdrawal and restoration leave numerical trace intact.",
+          "source_commit": "3f702e9bd4906a34a3a1e863f73813469984116d",
+          "guard_sha256": "6a3fd60b653471a27e7c7aaaa1b8dc54c9f735dade97d68c4f10a3cb9f2a4b0a"
+        },
+        {
+          "id": "fun-owner-linked-audit",
+          "output": "Primary:policy-engine/_cache/e02/lane02-fun01-composed-r7.VJI0OCVd/budget/",
+          "result": "79 pass with 23 stable pins. Actual compiled Foundry emits two distinct selected source bundles, one physical call each; full, split and linked attempts reconcile current source and charges. Fresh CAS sees exact audit. Withdrawal and restoration leave numerical trace intact.",
+          "source_commit": "3f702e9bd4906a34a3a1e863f73813469984116d",
+          "guard_sha256": "6a3fd60b653471a27e7c7aaaa1b8dc54c9f735dade97d68c4f10a3cb9f2a4b0a"
         }
       ],
       "blockers": [],
       "deferred_ids": [],
       "requirement_results": [
         {
+          "requirement_id": "REQ-FUN-01-01",
+          "test_id": "TEST-FUN-01-01",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Full and owner-bound A/B perform fresh stage gates and retain exact immutable Foundry work under one registered completed-source scope. Two legitimate data versions have separate source results, and current recheck refuses revoked or removed selected evidence.",
+          "criterion_pointer": "04_Трассировка/FUN-01.json#/requirements/0",
+          "test_ids": [
+            "TEST-FUN-01-01"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B01"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "fun-current-attempt-source"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-FUN-01-02",
+          "test_id": "TEST-FUN-01-02",
+          "status": "PARTIAL",
+          "basis": "Stock owner budget and freeze changes create a linked continuation and preserve the terminal predecessor and permanent rejection. A cheaper permitted plan is bounded. The new availability-driven reentry after restored exact source remains under local qualification.",
+          "criterion_pointer": "04_Трассировка/FUN-01.json#/requirements/1",
+          "test_ids": [
+            "TEST-FUN-01-02"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B01"
+          ],
+          "assessment": "selected_profile_partial",
+          "evidence_refs": [
+            "fun-current-attempt-source"
+          ],
+          "remaining_kinds": [
+            "semantic_test_missing"
+          ]
+        },
+        {
           "requirement_id": "REQ-FUN-01-03",
           "test_id": "TEST-FUN-01-03",
-          "status": "PARTIAL",
-          "basis": "The typed serializer and stock audit owner preserve read-only reason, parent and complete attempt cost across fresh CAS without manufacturing a result reuse. The actual new continuation producer still needs the composed stock owner qualification.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual linked and bound attempts carry parent, reason, lineage and historical/current cost through normal state serialization and a cold audit reader. Current continuation without a reused result and legacy optional-field absence remain distinct.",
           "criterion_pointer": "04_Трассировка/FUN-01.json#/requirements/2",
           "test_ids": [
             "TEST-FUN-01-03"
@@ -43084,13 +43187,31 @@
           "binding_ids": [
             "E02-I02-C-B01"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
-            "fun-lineage-audit-fresh"
+            "fun-lineage-audit-fresh",
+            "fun-owner-linked-audit"
           ],
-          "remaining_kinds": [
-            "semantic_test_missing"
-          ]
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-FUN-01-04",
+          "test_id": "TEST-FUN-01-04",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The bounded current selected objective, full and split scheduling, zero-budget deferral, funded continuation and readback reproduce physical work identities, independently rechecked costs and scope. The numerical fixture retains candidate-only authority and refusal in the older VOI reader.",
+          "criterion_pointer": "04_Трассировка/FUN-01.json#/requirements/3",
+          "test_ids": [
+            "TEST-FUN-01-04"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B01"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "fun-current-attempt-source",
+            "fun-owner-linked-audit"
+          ],
+          "remaining_kinds": []
         }
       ]
     },

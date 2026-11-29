@@ -10,6 +10,7 @@ from polisyos.scientist.methods.search.pareto_registry import (
     ParetoRegistryEntry,
     ParetoRegistrySnapshot,
 )
+from polisyos.scientist.methods.search.stages import CorrelationTracker, StageResult
 from polisyos.scientist.methods.search.transfer_context import TransferContext, TransferSourceScope
 from polisyos.scientist.methods.search.uncertainty import UncertaintyEnvelope
 from polisyos.scientist.methods.search.voi_scheduler import (
@@ -420,6 +421,63 @@ def test_predictive_voi_falls_back_under_drift() -> None:
     )[0]
 
     assert decision.economics.scheduler_mode == "simple"
+
+
+def test_predictive_voi_falls_back_on_tracker_short_and_constant_windows() -> None:
+    cases = {
+        "short": ((1.0, 1.0),),
+        "constant": ((1.0, 2.0), (1.0, 3.0), (1.0, 4.0)),
+    }
+    for case_name, score_pairs in cases.items():
+        tracker = CorrelationTracker()
+        for index, (score_a, score_b) in enumerate(score_pairs):
+            tracker.record(
+                StageResult(
+                    policy_candidate={},
+                    objective_value=1.0,
+                    predicted_score=score_a,
+                    is_promising=True,
+                    stage_name="L2",
+                ),
+                StageResult(
+                    policy_candidate={},
+                    objective_value=1.0,
+                    actual_score=score_b,
+                    is_promising=True,
+                    stage_name="L4",
+                ),
+                f"{case_name}-{index}",
+            )
+
+        metrics = tracker.compute_metrics()
+        assert metrics["calibration_state"] == "not_established"
+        assert metrics["promotion_ban_active"] is False
+        assert metrics["routing_mode"] == "no_promotion"
+        assert any(
+            alert.code == "CALIBRATION_INSUFFICIENT_EVIDENCE" for alert in tracker.drift_alerts()
+        )
+
+        scheduler = PredictiveVOIScheduler(
+            stage_costs={4: Decimal("1.0")},
+            training_config=VOITrainingConfig(
+                min_stage_observations=2,
+                min_promotion_observations=2,
+            ),
+        )
+        scheduler.update_calibration_state(metrics)
+        decision = scheduler.prioritize(
+            [
+                _ticket(
+                    candidate_hash=case_name,
+                    next_level=4,
+                    expected_value_proxy=0.9,
+                    expected_information_gain=0.2,
+                )
+            ],
+            _budget(),
+            ParetoSnapshot(),
+        )[0]
+        assert decision.economics.scheduler_mode == "simple"
 
 
 def test_predictive_voi_requests_retry_cheaper_when_model_support_is_too_low() -> None:

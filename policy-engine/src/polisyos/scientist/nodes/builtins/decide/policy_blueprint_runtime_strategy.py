@@ -72,17 +72,14 @@ def _ensure_calibration_report(
     if (ref := state.inputs.get(INPUT_CALIBRATION_REPORT_REF)) is not None:
         return ref
     report = build_calibration_report()
-    state_metrics = _resolve_runtime_correlation_metrics(state, None)
-    if state_metrics:
-        report = report.model_copy(
-            update={
-                "current_mode": str(state_metrics.get("routing_mode", report.current_mode)),
-                "routing_health": {
-                    **report.routing_health,
-                    **state_metrics,
-                },
-            }
-        )
+    state_metrics = state.params.get("correlation_metrics")
+    if isinstance(state_metrics, Mapping) and state_metrics:
+        report.metadata["state_correlation_metrics_advisory"] = {
+            "contract_version": "1.0",
+            "authority": "advisory_only",
+            "binding_status": "not_bound_to_report_tracker_snapshot",
+            "metrics": dict(state_metrics),
+        }
     return persist_funnel_calibration_report(ctx.store, report)
 
 
@@ -92,7 +89,73 @@ def _resolve_runtime_correlation_metrics(
 ) -> dict[str, Any]:
     """Reuse the current calibration projection already attached to the run."""
 
+    def descriptive_measurement_state(metrics: Mapping[str, Any]) -> str | None:
+        """Project whether the v2 rolling correlation is actually measurable."""
+        if "descriptive_metrics" not in metrics:
+            return None
+        descriptive = metrics.get("descriptive_metrics")
+        if not isinstance(descriptive, Mapping):
+            return "not_established"
+        rolling = descriptive.get("rolling_window")
+        if not isinstance(rolling, Mapping):
+            return "not_established"
+        window_metrics = rolling.get("metrics")
+        if not isinstance(window_metrics, Mapping):
+            return "not_established"
+        spearman = window_metrics.get("spearman_correlation")
+        if not isinstance(spearman, Mapping):
+            return "not_established"
+        return "observed" if spearman.get("status") == "observed" else "not_established"
+
     state_metrics = state.params.get("correlation_metrics")
+    if getattr(calibration_report, "schema_version", None) == "1.2":
+        # A current report is replay-bound to its tracker snapshot. The state
+        # projection has no such binding, so it may remain visible only as an
+        # advisory and must not win routing for the same runtime invocation.
+        raw_report_health = getattr(calibration_report, "routing_health", {}) or {}
+        metrics = dict(raw_report_health) if isinstance(raw_report_health, Mapping) else {}
+        try:
+            sample_count = int(metrics.get("sample_count", 0) or 0)
+        except (TypeError, ValueError):
+            sample_count = 0
+        if sample_count <= 0:
+            metrics["calibration_state"] = "not_established"
+            metrics["promotion_ban_active"] = False
+            metrics["routing_mode"] = "no_promotion"
+        else:
+            v2_state = descriptive_measurement_state(metrics)
+            if v2_state != "observed":
+                metrics["calibration_state"] = "not_established"
+                metrics["promotion_ban_active"] = False
+                metrics["routing_mode"] = "no_promotion"
+            else:
+                metrics["calibration_state"] = "observed"
+                metrics.setdefault("promotion_ban_active", False)
+                metrics["routing_mode"] = str(
+                    getattr(calibration_report, "current_mode", None) or "no_promotion"
+                )
+
+        state_advisory: Mapping[str, Any] | None = None
+        if isinstance(state_metrics, Mapping) and state_metrics:
+            state_advisory = {
+                "contract_version": "1.0",
+                "authority": "advisory_only",
+                "binding_status": "not_bound_to_report_tracker_snapshot",
+                "metrics": dict(state_metrics),
+            }
+        if state_advisory is None:
+            metadata = getattr(calibration_report, "metadata", {}) or {}
+            advisory = (
+                metadata.get("state_correlation_metrics_advisory")
+                if isinstance(metadata, Mapping)
+                else None
+            )
+            if isinstance(advisory, Mapping):
+                state_advisory = advisory
+        if state_advisory is not None:
+            metrics["state_correlation_metrics_advisory"] = dict(state_advisory)
+        return metrics
+
     if isinstance(state_metrics, Mapping) and state_metrics:
         metrics = dict(state_metrics)
         raw_sample_count = metrics.get("sample_count")
@@ -106,8 +169,18 @@ def _resolve_runtime_correlation_metrics(
             metrics["calibration_state"] = "not_established"
             metrics["routing_mode"] = "no_promotion"
             metrics["promotion_ban_active"] = False
-        elif sample_count is not None and sample_count > 0:
-            metrics.setdefault("calibration_state", "observed")
+        else:
+            v2_state = descriptive_measurement_state(metrics)
+            if v2_state == "not_established":
+                metrics["calibration_state"] = v2_state
+                metrics["routing_mode"] = "no_promotion"
+                metrics["promotion_ban_active"] = False
+            elif v2_state == "observed":
+                metrics["calibration_state"] = v2_state
+                metrics.setdefault("promotion_ban_active", False)
+                metrics.setdefault("routing_mode", "no_promotion")
+            else:
+                metrics.setdefault("calibration_state", "observed")
         return metrics
     if calibration_report is None:
         return {}
@@ -121,11 +194,25 @@ def _resolve_runtime_correlation_metrics(
         metrics["promotion_ban_active"] = False
         metrics["routing_mode"] = "no_promotion"
     else:
-        metrics["calibration_state"] = "observed"
-        metrics.setdefault("promotion_ban_active", False)
-        metrics["routing_mode"] = str(
-            getattr(calibration_report, "current_mode", None) or "no_promotion"
-        )
+        v2_state = descriptive_measurement_state(metrics)
+        if v2_state == "not_established":
+            metrics["calibration_state"] = v2_state
+            metrics["promotion_ban_active"] = False
+            metrics["routing_mode"] = "no_promotion"
+        else:
+            metrics["calibration_state"] = v2_state or "observed"
+            metrics.setdefault("promotion_ban_active", False)
+            metrics["routing_mode"] = str(
+                getattr(calibration_report, "current_mode", None) or "no_promotion"
+            )
+    metadata = getattr(calibration_report, "metadata", {}) or {}
+    advisory = (
+        metadata.get("state_correlation_metrics_advisory")
+        if isinstance(metadata, Mapping)
+        else None
+    )
+    if isinstance(advisory, Mapping):
+        metrics["state_correlation_metrics_advisory"] = dict(advisory)
     return metrics
 
 

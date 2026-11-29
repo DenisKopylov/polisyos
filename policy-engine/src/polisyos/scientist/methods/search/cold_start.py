@@ -5,15 +5,20 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.artifacts import (
+    artifact_ref_for_manifest,
+    load_core_json_artifact,
+    read_core_manifest_profile,
+)
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.scientist.methods.autotune.cheap_stage import write_correlation_dataset
-from polisyos.scientist.methods.autotune.models import BenchmarkSuite, load_model_artifact
+from polisyos.scientist.methods.autotune.models import BenchmarkSuite
 from polisyos.scientist.methods.search.funnel import (
     FunnelOrchestrator,
     Level0StaticValidator,
@@ -33,12 +38,17 @@ from polisyos.scientist.methods.search.sentinels import (
     load_sentinel_set,
     strip_internal_candidate_metadata,
 )
-from polisyos.scientist.methods.search.stages import CorrelationTracker
+from polisyos.scientist.methods.search.stages import (
+    CorrelationTracker,
+    CorrelationTrackerSnapshot,
+    DescriptiveCorrelationMetricsV2,
+    LegacyCorrelationMetricsV1,
+)
 
 _BURN_IN_REPORT_KIND = "scientist.search.burn_in_report"
 _BURN_IN_REPORT_SCHEMA = SchemaInfo(
     name="polisyos.scientist.search.BurnInRunReport",
-    version="1.0",
+    version="1.1",
 )
 
 
@@ -67,24 +77,99 @@ class BurnInRunReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: str = Field(default="1.0", pattern=r"^\d+\.\d+$")
+    schema_version: Literal["1.0", "1.1"] = "1.0"
     run_id: str
     generated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     cohort_sizes: dict[str, int] = Field(default_factory=dict)
     baseline_level4_candidates: int = Field(ge=0)
     actual_level4_candidates: int = Field(ge=0)
-    level4_execution_rate: float = Field(ge=0.0, le=1.0)
-    expensive_stage_load_reduction: float = Field(ge=0.0, le=1.0)
-    false_negative_rate: float = Field(ge=0.0, le=1.0)
-    spearman_correlation: float = Field(ge=-1.0, le=1.0)
-    sentinel_pass_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    level4_execution_rate: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    expensive_stage_load_reduction: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    false_negative_rate: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    spearman_correlation: float = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
+    sentinel_pass_rate: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
     degradation_mode: str = Field(default="normal", min_length=1)
     lesson_card_refs: list[ArtifactRef] = Field(default_factory=list)
     lessons_snapshot_ref: ArtifactRef | None = None
     correlation_dataset_suite: BenchmarkSuite | None = None
     sentinel_observations: list[SentinelObservation] = Field(default_factory=list)
     acceptance_criteria: dict[str, bool | None] = Field(default_factory=dict)
+    legacy_acceptance_criteria_v1: dict[str, bool | None] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    legacy_metrics_v1: LegacyCorrelationMetricsV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    descriptive_metrics_v2: DescriptiveCorrelationMetricsV2 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    correlation_tracker_snapshot: CorrelationTrackerSnapshot | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_v11_projection(self) -> BurnInRunReport:
+        if self.schema_version == "1.1":
+            if (
+                self.legacy_acceptance_criteria_v1 is None
+                or self.legacy_metrics_v1 is None
+                or self.descriptive_metrics_v2 is None
+                or self.correlation_tracker_snapshot is None
+            ):
+                raise ValueError("burn-in report 1.1 requires versioned correlation projections")
+            if self.acceptance_criteria.get("false_negative_rate_lt_2pct") is not None or (
+                self.acceptance_criteria.get("spearman_gt_0_6") is not None
+            ):
+                raise ValueError("burn-in report 1.1 cannot qualify unscoped correlation metrics")
+            if len(self.correlation_tracker_snapshot.records) != (
+                self.descriptive_metrics_v2.full_window.paired_record_count
+            ):
+                raise ValueError("burn-in tracker snapshot does not match descriptive record count")
+            metrics = CorrelationTracker.from_snapshot(
+                self.correlation_tracker_snapshot
+            ).compute_metrics()
+            if metrics["legacy_metrics_v1"] != self.legacy_metrics_v1.model_dump(
+                mode="python"
+            ) or metrics["descriptive_metrics"] != self.descriptive_metrics_v2.model_dump(
+                mode="python"
+            ):
+                raise ValueError("burn-in correlation projections do not match tracker snapshot")
+            expected_execution_rate = (
+                self.actual_level4_candidates / self.baseline_level4_candidates
+                if self.baseline_level4_candidates
+                else 0.0
+            )
+            expected_expense_reduction = (
+                1.0 - expected_execution_rate if self.baseline_level4_candidates else 0.0
+            )
+            if (
+                self.false_negative_rate != metrics["false_negative_rate"]
+                or self.spearman_correlation != metrics["spearman_correlation"]
+                or self.degradation_mode != metrics["routing_mode"]
+                or self.level4_execution_rate != expected_execution_rate
+                or self.expensive_stage_load_reduction != expected_expense_reduction
+                or self.metadata.get("record_count") != metrics["sample_count"]
+                or self.metadata.get("rolling_sample_count") != metrics["rolling_sample_count"]
+            ):
+                raise ValueError("burn-in report values do not match its retained run inputs")
+            expected_legacy = {
+                "false_negative_rate_lt_2pct": metrics["false_negative_rate"] < 0.02,
+                "spearman_gt_0_6": metrics["spearman_correlation"] > 0.6,
+                "expensive_stage_load_reduction_gt_50pct": expected_expense_reduction > 0.5,
+                "sentinel_pass_rate_gt_95pct": (
+                    None if self.sentinel_pass_rate is None else self.sentinel_pass_rate > 0.95
+                ),
+            }
+            actual_legacy = self.legacy_acceptance_criteria_v1
+            expected_current = {
+                **expected_legacy,
+                "false_negative_rate_lt_2pct": None,
+                "spearman_gt_0_6": None,
+            }
+            if actual_legacy != expected_legacy or self.acceptance_criteria != expected_current:
+                raise ValueError("burn-in historical correlation criteria do not match tracker")
+        return self
 
 
 class _EmbeddedResultsWorkflowEngine:
@@ -154,7 +239,7 @@ def persist_burn_in_report(
         PutOptions(
             kind=_BURN_IN_REPORT_KIND,
             media_type="application/json",
-            schema=_BURN_IN_REPORT_SCHEMA,
+            schema=SchemaInfo(name=_BURN_IN_REPORT_SCHEMA.name, version=report.schema_version),
             inputs=list(inputs or []),
         ),
         canon_spec=CanonSpec(forbid_floats=False),
@@ -254,7 +339,7 @@ def run_burn_in(
     expensive_stage_load_reduction = (
         1.0 - level4_execution_rate if baseline_level4_candidates else 0.0
     )
-    acceptance_criteria = {
+    legacy_acceptance_criteria = {
         "false_negative_rate_lt_2pct": float(metrics.get("false_negative_rate", 0.0)) < 0.02,
         "spearman_gt_0_6": float(metrics.get("spearman_correlation", 0.0)) > 0.6,
         "expensive_stage_load_reduction_gt_50pct": expensive_stage_load_reduction > 0.5,
@@ -262,8 +347,14 @@ def run_burn_in(
             None if sentinel_pass_rate is None else float(sentinel_pass_rate) > 0.95
         ),
     }
+    acceptance_criteria = {
+        **legacy_acceptance_criteria,
+        "false_negative_rate_lt_2pct": None,
+        "spearman_gt_0_6": None,
+    }
 
     return BurnInRunReport(
+        schema_version="1.1",
         run_id=config.run_id,
         cohort_sizes={
             BurnInCohort.CALIBRATION.value: len(calibration_candidates),
@@ -282,6 +373,12 @@ def run_burn_in(
         correlation_dataset_suite=dataset_suite,
         sentinel_observations=sentinel_observations,
         acceptance_criteria=acceptance_criteria,
+        legacy_acceptance_criteria_v1=legacy_acceptance_criteria,
+        legacy_metrics_v1=LegacyCorrelationMetricsV1.model_validate(metrics["legacy_metrics_v1"]),
+        descriptive_metrics_v2=DescriptiveCorrelationMetricsV2.model_validate(
+            metrics["descriptive_metrics"]
+        ),
+        correlation_tracker_snapshot=tracker.to_snapshot(),
         metadata={
             "record_count": len(tracker.records()),
             "rolling_sample_count": metrics.get("rolling_sample_count", 0),
@@ -291,7 +388,22 @@ def run_burn_in(
 
 def load_burn_in_report(store: FileSystemCAS, ref: ArtifactRef | str) -> BurnInRunReport:
     """Load burn in report."""
-    return load_model_artifact(store, ref, BurnInRunReport)
+    manifest, _ = read_core_manifest_profile(store, ref)
+    schema = manifest.artifact_schema
+    if (
+        manifest.kind != _BURN_IN_REPORT_KIND
+        or manifest.media_type != "application/json"
+        or schema is None
+        or schema.name != _BURN_IN_REPORT_SCHEMA.name
+        or schema.version not in {"1.0", "1.1"}
+    ):
+        raise ValueError("burn_in_report_manifest_schema_mismatch")
+    report = BurnInRunReport.model_validate(
+        load_core_json_artifact(store, artifact_ref_for_manifest(manifest))
+    )
+    if report.schema_version != schema.version:
+        raise ValueError("burn_in_report_payload_schema_mismatch")
+    return report
 
 
 def _record_outcome_for_correlation(

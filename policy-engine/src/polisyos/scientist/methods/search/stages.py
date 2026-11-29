@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from math import isclose, isfinite
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.common.logger import get_logger
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
@@ -307,14 +308,24 @@ class DriftAlert:
     recommended_action: str | None = None
 
 
+def _is_finite_correlation_score(value: object) -> bool:
+    """Return whether a score is a finite real scalar rather than a bool or sentinel."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return isfinite(value)
+    except OverflowError:
+        return False
+
+
 class CorrelationRecordSnapshot(BaseModel):
     """Serializable snapshot record for correlation tracker persistence."""
 
     model_config = ConfigDict(extra="forbid")
 
     candidate_hash: str
-    stage_a_score: float
-    stage_b_score: float
+    stage_a_score: float = Field(allow_inf_nan=False)
+    stage_b_score: float = Field(allow_inf_nan=False)
     stage_a_passed: bool
     stage_b_approved: bool
     timestamp: datetime
@@ -335,6 +346,230 @@ class CorrelationTrackerSnapshot(BaseModel):
     false_negative_ceiling: float
     sentinel_pass_floor: float
     records: list[CorrelationRecordSnapshot] = Field(default_factory=list)
+
+
+class LegacyCorrelationDefinitionsV1(BaseModel):
+    """Historical metric names and formulas retained without reinterpretation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    false_positive_rate: Literal["FP/(TP+FP) [legacy false discovery rate]"]
+    true_positive_rate: Literal["TP/(TP+FP) [legacy precision]"]
+    false_negative_rate: Literal["FN/(FN+TN) [legacy false omission rate]"]
+    spearman_correlation: Literal["legacy 0.0 for short windows or constant ranks"]
+
+
+class LegacyCorrelationWindowBasisV1(BaseModel):
+    """Historical window selection for the legacy correlation fields."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    false_positive_rate: Literal["full_window"]
+    true_positive_rate: Literal["full_window"]
+    false_negative_rate: Literal["rolling_window"]
+    spearman_correlation: Literal["full_window"]
+
+
+class LegacyCorrelationMetricsV1(BaseModel):
+    """Typed compatibility projection for historical correlation fields."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    contract_version: Literal["1.0"]
+    definitions: LegacyCorrelationDefinitionsV1
+    window_basis: LegacyCorrelationWindowBasisV1
+    false_positive_rate: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    true_positive_rate: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    false_negative_rate: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    spearman_correlation: float = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
+
+
+class CorrelationConfusionCountsV2(BaseModel):
+    """Strict observed confusion counts in a descriptive correlation window."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    true_positive: int = Field(ge=0)
+    false_positive: int = Field(ge=0)
+    false_negative: int = Field(ge=0)
+    true_negative: int = Field(ge=0)
+
+
+class CorrelationRateMetricV2(BaseModel):
+    """A descriptive rate with an explicit numerator, denominator and availability."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    value: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    numerator: int = Field(ge=0)
+    denominator: int = Field(ge=0)
+    status: Literal["observed", "unavailable"]
+    reason: Literal["zero_denominator"] | None
+    formula: Literal[
+        "FP/(TP+FP)",
+        "TP/(TP+FP)",
+        "FN/(FN+TN)",
+        "TN/(FN+TN)",
+        "FP/(FP+TN)",
+        "TP/(TP+FN)",
+        "FN/(TP+FN)",
+    ]
+
+    @model_validator(mode="after")
+    def _validate_denominator(self) -> CorrelationRateMetricV2:
+        if self.numerator > self.denominator:
+            raise ValueError("correlation rate numerator exceeds denominator")
+        if self.denominator == 0:
+            if (
+                self.status != "unavailable"
+                or self.value is not None
+                or self.reason != "zero_denominator"
+            ):
+                raise ValueError("zero-denominator correlation rate must be unavailable")
+            return self
+        expected = self.numerator / self.denominator
+        if (
+            self.status != "observed"
+            or self.value is None
+            or self.reason is not None
+            or not isclose(self.value, expected, rel_tol=1e-12, abs_tol=1e-12)
+        ):
+            raise ValueError("observed correlation rate does not match its denominator")
+        return self
+
+
+class CorrelationSpearmanMetricV2(BaseModel):
+    """Spearman observation with short and constant windows explicitly unavailable."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    value: float | None = Field(default=None, ge=-1.0, le=1.0, allow_inf_nan=False)
+    paired_record_count: int = Field(ge=0)
+    status: Literal["observed", "insufficient_window", "undefined_variation"]
+    reason: str | None
+
+    @model_validator(mode="after")
+    def _validate_availability(self) -> CorrelationSpearmanMetricV2:
+        if self.paired_record_count < 3:
+            if (
+                self.status != "insufficient_window"
+                or self.value is not None
+                or self.reason != "fewer_than_3_paired_records"
+            ):
+                raise ValueError("short-window Spearman must be explicitly unavailable")
+        elif self.status == "observed":
+            if self.value is None or self.reason is not None:
+                raise ValueError("observed Spearman requires a finite value without a reason")
+        elif self.status == "undefined_variation":
+            if self.value is not None or not (
+                self.reason
+                and self.reason.startswith("constant_rank_input:")
+                and set(self.reason.removeprefix("constant_rank_input:").split(","))
+                <= {"stage_a_score", "stage_b_score"}
+            ):
+                raise ValueError("constant-rank Spearman must be explicitly unavailable")
+        else:
+            raise ValueError("Spearman status is inconsistent with the window size")
+        return self
+
+
+class CorrelationWindowMetricSetV2(BaseModel):
+    """Named descriptive metrics for one paired-record window."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    false_discovery_rate: CorrelationRateMetricV2
+    precision: CorrelationRateMetricV2
+    false_omission_rate: CorrelationRateMetricV2
+    negative_predictive_value: CorrelationRateMetricV2
+    false_positive_rate: CorrelationRateMetricV2
+    true_positive_rate: CorrelationRateMetricV2
+    false_negative_rate: CorrelationRateMetricV2
+    spearman_correlation: CorrelationSpearmanMetricV2
+
+
+class CorrelationWindowMetricsV2(BaseModel):
+    """Validated window-level correlation projections."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    paired_record_count: int = Field(ge=0)
+    confusion_counts: CorrelationConfusionCountsV2
+    metrics: CorrelationWindowMetricSetV2
+
+    @model_validator(mode="after")
+    def _validate_rates_and_counts(self) -> CorrelationWindowMetricsV2:
+        counts = self.confusion_counts
+        if (
+            counts.true_positive
+            + counts.false_positive
+            + counts.false_negative
+            + counts.true_negative
+            != self.paired_record_count
+        ):
+            raise ValueError("correlation confusion counts do not match paired records")
+        expected = {
+            "false_discovery_rate": (
+                counts.false_positive,
+                counts.true_positive + counts.false_positive,
+                "FP/(TP+FP)",
+            ),
+            "precision": (
+                counts.true_positive,
+                counts.true_positive + counts.false_positive,
+                "TP/(TP+FP)",
+            ),
+            "false_omission_rate": (
+                counts.false_negative,
+                counts.false_negative + counts.true_negative,
+                "FN/(FN+TN)",
+            ),
+            "negative_predictive_value": (
+                counts.true_negative,
+                counts.false_negative + counts.true_negative,
+                "TN/(FN+TN)",
+            ),
+            "false_positive_rate": (
+                counts.false_positive,
+                counts.false_positive + counts.true_negative,
+                "FP/(FP+TN)",
+            ),
+            "true_positive_rate": (
+                counts.true_positive,
+                counts.true_positive + counts.false_negative,
+                "TP/(TP+FN)",
+            ),
+            "false_negative_rate": (
+                counts.false_negative,
+                counts.true_positive + counts.false_negative,
+                "FN/(TP+FN)",
+            ),
+        }
+        for name, (numerator, denominator, formula) in expected.items():
+            metric = getattr(self.metrics, name)
+            if (metric.numerator, metric.denominator, metric.formula) != (
+                numerator,
+                denominator,
+                formula,
+            ):
+                raise ValueError(f"{name} does not match its confusion-count denominator")
+        spearman = self.metrics.spearman_correlation
+        if spearman.paired_record_count != self.paired_record_count:
+            raise ValueError("Spearman window count does not match paired records")
+        return self
+
+
+class DescriptiveCorrelationMetricsV2(BaseModel):
+    """Versioned descriptive metrics that do not qualify population performance."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    contract_version: Literal["2.0"]
+    evidence_scope: Literal["observed_paired_records"]
+    qualification_status: Literal["insufficient_evidence"]
+    qualification_reason: Literal["sampling_design_not_established"]
+    full_window: CorrelationWindowMetricsV2
+    rolling_window: CorrelationWindowMetricsV2
 
 
 class CorrelationTracker:
@@ -380,10 +615,25 @@ class CorrelationTracker:
         if stage_b_result is None:
             return
 
+        stage_a_score = (
+            stage_a_result.predicted_score
+            if stage_a_result.predicted_score is not None
+            else stage_a_result.objective_value
+        )
+        stage_b_score = (
+            stage_b_result.actual_score
+            if stage_b_result.actual_score is not None
+            else stage_b_result.objective_value
+        )
+        if not _is_finite_correlation_score(stage_a_score) or not _is_finite_correlation_score(
+            stage_b_score
+        ):
+            return
+
         record = CorrelationRecord(
             candidate_hash=candidate_hash,
-            stage_a_score=stage_a_result.predicted_score or stage_a_result.objective_value,
-            stage_b_score=stage_b_result.actual_score or stage_b_result.objective_value,
+            stage_a_score=float(stage_a_score),
+            stage_b_score=float(stage_b_score),
             stage_a_passed=stage_a_result.is_promising,
             stage_b_approved=stage_b_result.is_promising,
             is_sentinel=bool(is_sentinel),
@@ -400,6 +650,7 @@ class CorrelationTracker:
         *,
         window_size: int | None = None,
     ) -> float:
+        """Return legacy FN/(FN+TN) under the historical false-negative method name."""
         records = self._window(window_size)
         rejected = [record for record in records if not record.stage_a_passed]
         if not rejected:
@@ -432,29 +683,49 @@ class CorrelationTracker:
         sentinel_pass_rate = self.sentinel_pass_rate(window_size=len(records))
         alerts: list[DriftAlert] = []
 
-        spearman = float(metrics.get("spearman_correlation", 0.0))
-        if spearman < self._promotion_ban_threshold:
+        spearman_observation = self._descriptive_metrics_for_records(records)["metrics"][
+            "spearman_correlation"
+        ]
+        if spearman_observation["status"] != "observed":
             alerts.append(
                 DriftAlert(
-                    code="PROMOTION_BAN",
-                    severity="critical",
-                    message="Cheap-to-expensive correlation dropped below promotion-ban threshold.",
-                    metrics={"spearman_correlation": spearman},
-                    recommended_action="Disable promotions and run calibration burn-in.",
-                )
-            )
-        elif spearman < self._spearman_warning_threshold:
-            alerts.append(
-                DriftAlert(
-                    code="CALIBRATION_DRIFT",
+                    code="CALIBRATION_INSUFFICIENT_EVIDENCE",
                     severity="warning",
-                    message="Cheap-to-expensive correlation dropped below warning threshold.",
-                    metrics={"spearman_correlation": spearman},
+                    message="Correlation calibration cannot be measured from this window.",
+                    metrics={
+                        "paired_record_count": spearman_observation["paired_record_count"],
+                        "spearman_status": spearman_observation["status"],
+                        "spearman_reason": spearman_observation["reason"],
+                    },
                     recommended_action=(
-                        "Disable VOI and route survivors sequentially through medium fidelity."
+                        "Collect paired evaluations with score variation before enabling VOI routing."
                     ),
                 )
             )
+        else:
+            spearman = float(spearman_observation["value"])
+            if spearman < self._promotion_ban_threshold:
+                alerts.append(
+                    DriftAlert(
+                        code="PROMOTION_BAN",
+                        severity="critical",
+                        message="Cheap-to-expensive correlation dropped below promotion-ban threshold.",
+                        metrics={"spearman_correlation": spearman},
+                        recommended_action="Disable promotions and run calibration burn-in.",
+                    )
+                )
+            elif spearman < self._spearman_warning_threshold:
+                alerts.append(
+                    DriftAlert(
+                        code="CALIBRATION_DRIFT",
+                        severity="warning",
+                        message="Cheap-to-expensive correlation dropped below warning threshold.",
+                        metrics={"spearman_correlation": spearman},
+                        recommended_action=(
+                            "Disable VOI and route survivors sequentially through medium fidelity."
+                        ),
+                    )
+                )
 
         false_negative_rate = float(metrics.get("false_negative_rate", 0.0))
         if false_negative_rate > self._false_negative_ceiling:
@@ -493,6 +764,11 @@ class CorrelationTracker:
             # Keep the explicit no-promotion route aligned with compute_metrics
             # while reporting the reason as not-established rather than drift.
             return "no_promotion"
+        spearman = self._descriptive_metrics_for_records(self._window(window_size))["metrics"][
+            "spearman_correlation"
+        ]
+        if spearman["status"] != "observed":
+            return "no_promotion"
         if self.promotion_ban_active(window_size=window_size):
             return "no_promotion"
         if self.drift_alerts(window_size=window_size):
@@ -504,14 +780,12 @@ class CorrelationTracker:
         *,
         window_size: int | None = None,
     ) -> dict[str, Any]:
-        """Compute legacy metrics plus drift-aware rolling-window fields."""
+        """Compute legacy projections plus versioned descriptive observations."""
         if not self._records:
+            legacy_metrics = self._metrics_for_records([])
             return {
                 "sample_count": 0,
-                "false_positive_rate": 0.0,
-                "true_positive_rate": 0.0,
-                "spearman_correlation": 0.0,
-                "false_negative_rate": 0.0,
+                **legacy_metrics,
                 "rolling_window_size": 0,
                 "rolling_sample_count": 0,
                 "rolling_spearman_correlation": 0.0,
@@ -520,11 +794,23 @@ class CorrelationTracker:
                 "promotion_ban_active": False,
                 "calibration_state": "not_established",
                 "routing_mode": self.routing_mode(window_size=window_size),
+                "legacy_metrics_v1": self._legacy_metrics_projection(
+                    full_metrics=legacy_metrics,
+                    rolling_metrics=legacy_metrics,
+                ),
+                "descriptive_metrics": self._descriptive_metrics_projection(
+                    full_window=[],
+                    rolling_window=[],
+                ),
             }
 
         full_metrics = self._metrics_for_records(self._records)
         window_records = self._window(window_size)
         rolling_metrics = self._metrics_for_records(window_records)
+        descriptive = self._descriptive_metrics_projection(
+            full_window=self._records,
+            rolling_window=window_records,
+        )
         alerts = self.drift_alerts(window_size=len(window_records))
         sentinel_rate = self.sentinel_pass_rate(window_size=len(window_records))
 
@@ -540,12 +826,50 @@ class CorrelationTracker:
             "sentinel_pass_rate": sentinel_rate,
             "alert_count": len(alerts),
             "promotion_ban_active": any(alert.code == "PROMOTION_BAN" for alert in alerts),
-            "calibration_state": "observed",
+            "calibration_state": (
+                "observed"
+                if descriptive["rolling_window"]["metrics"]["spearman_correlation"]["status"]
+                == "observed"
+                else "not_established"
+            ),
             "routing_mode": self.routing_mode(window_size=window_size),
+            "legacy_metrics_v1": self._legacy_metrics_projection(
+                full_metrics=full_metrics,
+                rolling_metrics=rolling_metrics,
+            ),
+            "descriptive_metrics": descriptive,
         }
 
+    @staticmethod
+    def _legacy_metrics_projection(
+        *,
+        full_metrics: dict[str, float],
+        rolling_metrics: dict[str, float],
+    ) -> dict[str, Any]:
+        """Name historical formulas and window semantics without reinterpreting them."""
+        payload = {
+            "contract_version": "1.0",
+            "definitions": {
+                "false_positive_rate": "FP/(TP+FP) [legacy false discovery rate]",
+                "true_positive_rate": "TP/(TP+FP) [legacy precision]",
+                "false_negative_rate": "FN/(FN+TN) [legacy false omission rate]",
+                "spearman_correlation": "legacy 0.0 for short windows or constant ranks",
+            },
+            "window_basis": {
+                "false_positive_rate": "full_window",
+                "true_positive_rate": "full_window",
+                "false_negative_rate": "rolling_window",
+                "spearman_correlation": "full_window",
+            },
+            "false_positive_rate": full_metrics["false_positive_rate"],
+            "true_positive_rate": full_metrics["true_positive_rate"],
+            "false_negative_rate": rolling_metrics["false_negative_rate"],
+            "spearman_correlation": full_metrics["spearman_correlation"],
+        }
+        return LegacyCorrelationMetricsV1.model_validate(payload).model_dump(mode="python")
+
     def records(self) -> list[CorrelationRecord]:
-        return list(self._records)
+        return [replace(record, metadata=dict(record.metadata)) for record in self._records]
 
     def to_snapshot(self) -> CorrelationTrackerSnapshot:
         """Serialize tracker state for CAS-backed reporting workflows."""
@@ -711,6 +1035,144 @@ class CorrelationTracker:
             "true_positive_rate": tp_rate,
             "false_negative_rate": fn_rate,
             "spearman_correlation": correlation,
+        }
+
+    def _descriptive_metrics_projection(
+        self,
+        *,
+        full_window: list[CorrelationRecord],
+        rolling_window: list[CorrelationRecord],
+    ) -> dict[str, Any]:
+        """Return versioned descriptive metrics without population qualification."""
+        payload = {
+            "contract_version": "2.0",
+            "evidence_scope": "observed_paired_records",
+            "qualification_status": "insufficient_evidence",
+            "qualification_reason": "sampling_design_not_established",
+            "full_window": self._descriptive_metrics_for_records(full_window),
+            "rolling_window": self._descriptive_metrics_for_records(rolling_window),
+        }
+        return DescriptiveCorrelationMetricsV2.model_validate(payload).model_dump(mode="python")
+
+    def _descriptive_metrics_for_records(
+        self,
+        records: list[CorrelationRecord],
+    ) -> dict[str, Any]:
+        """Describe paired classifications with explicit denominators and availability."""
+        true_positives = sum(
+            1 for record in records if record.stage_a_passed and record.stage_b_approved
+        )
+        false_positives = sum(
+            1 for record in records if record.stage_a_passed and not record.stage_b_approved
+        )
+        false_negatives = sum(
+            1 for record in records if not record.stage_a_passed and record.stage_b_approved
+        )
+        true_negatives = sum(
+            1 for record in records if not record.stage_a_passed and not record.stage_b_approved
+        )
+
+        def rate(
+            *,
+            numerator: int,
+            denominator: int,
+            formula: str,
+        ) -> dict[str, Any]:
+            available = denominator > 0
+            return {
+                "value": numerator / denominator if available else None,
+                "numerator": numerator,
+                "denominator": denominator,
+                "status": "observed" if available else "unavailable",
+                "reason": None if available else "zero_denominator",
+                "formula": formula,
+            }
+
+        spearman_status: str
+        spearman_reason: str | None
+        spearman_value: float | None
+        if len(records) < 3:
+            spearman_status = "insufficient_window"
+            spearman_reason = "fewer_than_3_paired_records"
+            spearman_value = None
+        else:
+            constant_inputs = [
+                name
+                for name, scores in (
+                    ("stage_a_score", [record.stage_a_score for record in records]),
+                    ("stage_b_score", [record.stage_b_score for record in records]),
+                )
+                if len(set(scores)) < 2
+            ]
+            if constant_inputs:
+                spearman_status = "undefined_variation"
+                spearman_reason = "constant_rank_input:" + ",".join(constant_inputs)
+                spearman_value = None
+            else:
+                spearman_status = "observed"
+                spearman_reason = None
+                spearman_value = min(
+                    1.0,
+                    max(
+                        -1.0,
+                        self._spearman(
+                            [record.stage_a_score for record in records],
+                            [record.stage_b_score for record in records],
+                        ),
+                    ),
+                )
+
+        return {
+            "paired_record_count": len(records),
+            "confusion_counts": {
+                "true_positive": true_positives,
+                "false_positive": false_positives,
+                "false_negative": false_negatives,
+                "true_negative": true_negatives,
+            },
+            "metrics": {
+                "false_discovery_rate": rate(
+                    numerator=false_positives,
+                    denominator=true_positives + false_positives,
+                    formula="FP/(TP+FP)",
+                ),
+                "precision": rate(
+                    numerator=true_positives,
+                    denominator=true_positives + false_positives,
+                    formula="TP/(TP+FP)",
+                ),
+                "false_omission_rate": rate(
+                    numerator=false_negatives,
+                    denominator=false_negatives + true_negatives,
+                    formula="FN/(FN+TN)",
+                ),
+                "negative_predictive_value": rate(
+                    numerator=true_negatives,
+                    denominator=false_negatives + true_negatives,
+                    formula="TN/(FN+TN)",
+                ),
+                "false_positive_rate": rate(
+                    numerator=false_positives,
+                    denominator=false_positives + true_negatives,
+                    formula="FP/(FP+TN)",
+                ),
+                "true_positive_rate": rate(
+                    numerator=true_positives,
+                    denominator=true_positives + false_negatives,
+                    formula="TP/(TP+FN)",
+                ),
+                "false_negative_rate": rate(
+                    numerator=false_negatives,
+                    denominator=true_positives + false_negatives,
+                    formula="FN/(TP+FN)",
+                ),
+                "spearman_correlation": {
+                    "value": spearman_value,
+                    "paired_record_count": len(records),
+                    "status": spearman_status,
+                    "reason": spearman_reason,
+                },
+            },
         }
 
     @staticmethod

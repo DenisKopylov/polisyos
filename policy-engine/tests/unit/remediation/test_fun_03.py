@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.evidence.sources import EvidenceSourcesConfig
 from polisyos.scientist.methods.search.calibration_report import (
     FunnelCalibrationReport,
+    build_calibration_report,
     load_funnel_calibration_report,
     persist_funnel_calibration_report,
 )
@@ -34,7 +36,8 @@ from polisyos.scientist.methods.search.funnel.types import (
     UncertaintyEnvelope,
     UncertaintyEstimate,
 )
-from polisyos.scientist.methods.search.stages import CorrelationTracker
+from polisyos.scientist.methods.search.objective import GDPGrowthObjective, ObjectiveScoreStatus
+from polisyos.scientist.methods.search.stages import CorrelationTracker, StageResult
 from polisyos.scientist.nodes.builtins.decide import run_policy_blueprint_runtime as runtime
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_request import PolicyRuntimeRequest
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
@@ -80,10 +83,15 @@ def _envelope(*, statistical: float, model: float) -> UncertaintyEnvelope:
 
 
 def _stage_result(level: int, envelope: UncertaintyEnvelope) -> FunnelStageResult:
+    source = {"gdp_change": 0.5, "metric_units": {"gdp_change": "fraction"}}
+    score = GDPGrowthObjective(expected_unit="fraction").evaluate(source)
     return FunnelStageResult(
         policy_candidate={"candidate_id": "fun-03"},
-        objective_value=0.5,
+        objective_value=score.raw_value,
         is_promising=True,
+        score_status=score.score_status,
+        score_assessment=score.score_assessment,
+        simulation_results=source,
         stage_name=f"L{level}",
         uncertainty_envelope=envelope,
         fidelity_level=level,
@@ -152,8 +160,10 @@ def test_unbound_refinement_is_unavailable_while_history_keeps_unknown_risk() ->
     # retained above; it must not become a bound current scientific result.
     assert current.feedback["uncertainty_current"] is None
     assert current.feedback["uncertainty_current_status"] == "not_established"
-    assert current.feedback["uncertainty_refinement_status"] == "producer_law_not_established"
+    assert outcome.search_uncertainty_current_read is None
+    assert outcome.uncertainty_intake_failures == ["pre_dispatch_owner_context_or_store_missing"]
     assert outcome.stage_results[4].feedback["uncertainty_current"] is None
+    assert "source_owned_interval" not in outcome.stage_results[4].feedback
 
 
 @pytest.mark.parametrize(
@@ -205,6 +215,16 @@ def test_empty_tracker_has_one_explicit_not_established_routing_state() -> None:
     assert metrics["routing_mode"] == "no_promotion"
     assert metrics["promotion_ban_active"] is False
     assert tracker.drift_alerts() == []
+    assert metrics["false_negative_rate"] == 0.0
+    assert metrics["legacy_metrics_v1"]["false_negative_rate"] == 0.0
+    assert metrics["descriptive_metrics"]["qualification_status"] == "insufficient_evidence"
+    false_omission = metrics["descriptive_metrics"]["full_window"]["metrics"]["false_omission_rate"]
+    assert false_omission["value"] is None
+    assert false_omission["status"] == "unavailable"
+    assert false_omission["reason"] == "zero_denominator"
+    spearman = metrics["descriptive_metrics"]["full_window"]["metrics"]["spearman_correlation"]
+    assert spearman["value"] is None
+    assert spearman["status"] == "insufficient_window"
 
 
 def test_persisted_empty_report_fails_closed_over_stale_normal_mode(tmp_path) -> None:
@@ -231,6 +251,263 @@ def test_persisted_empty_report_fails_closed_over_stale_normal_mode(tmp_path) ->
     )
 
 
+def test_ensure_calibration_report_keeps_unbound_state_metrics_advisory(tmp_path) -> None:
+    run_id = "fun-03-state-only-calibration"
+    store = FileSystemCAS(tmp_path / ".polisyos")
+    registry = build_default_registry_bundle(store)
+    run = RunContext.start(store=store, registry_bundle=registry.bundle_ref, run_id=run_id)
+    ctx = ExecutionContext(
+        store=store,
+        run=run,
+        logger=logging.getLogger(f"test.{run_id}"),
+    )
+
+    tracker = CorrelationTracker()
+    for index, score in enumerate((1.0, 2.0, 3.0)):
+        tracker.record(
+            StageResult(
+                policy_candidate={},
+                objective_value=1.0,
+                predicted_score=score,
+                is_promising=True,
+                stage_name="L2",
+            ),
+            StageResult(
+                policy_candidate={},
+                objective_value=1.0,
+                actual_score=score,
+                is_promising=True,
+                stage_name="L4",
+            ),
+            f"state-only-{index}",
+        )
+    state_metrics = tracker.compute_metrics()
+    assert state_metrics["sample_count"] == 3
+    assert state_metrics["routing_mode"] == "normal"
+
+    state = ExperimentState(
+        run_id=run_id,
+        params={"correlation_metrics": state_metrics},
+    )
+    report_ref = runtime._ensure_calibration_report(ctx, state)
+    fresh_report = load_funnel_calibration_report(FileSystemCAS(tmp_path / ".polisyos"), report_ref)
+
+    advisory = fresh_report.metadata["state_correlation_metrics_advisory"]
+    assert advisory["contract_version"] == "1.0"
+    assert advisory["authority"] == "advisory_only"
+    assert advisory["binding_status"] == "not_bound_to_report_tracker_snapshot"
+    assert advisory["metrics"]["sample_count"] == 3
+    assert advisory["metrics"]["routing_mode"] == "normal"
+    assert fresh_report.current_mode == "no_promotion"
+    assert fresh_report.routing_health["sample_count"] == 0
+    assert fresh_report.metadata["correlation_tracker_snapshot"]["records"] == []
+    assert (
+        fresh_report.routing_health["descriptive_metrics"]["qualification_status"]
+        == "insufficient_evidence"
+    )
+
+    fresh_metrics = runtime._resolve_runtime_correlation_metrics(
+        ExperimentState(run_id="fun-03-fresh-state-only-reader"),
+        fresh_report,
+    )
+    assert fresh_metrics["sample_count"] == 0
+    assert fresh_metrics["calibration_state"] == "not_established"
+    assert fresh_metrics["routing_mode"] == "no_promotion"
+    assert fresh_metrics["state_correlation_metrics_advisory"] == advisory
+    assert (
+        runtime._resolve_degradation_mode(
+            ExperimentState(run_id="fun-03-fresh-state-only-degradation"),
+            calibration_report=fresh_report,
+        )
+        == "no_promotion"
+    )
+
+
+@pytest.mark.parametrize(
+    ("report_pairs", "expected_status"),
+    [
+        (((1.0, 1.0),), "insufficient_window"),
+        (((1.0, 2.0), (1.0, 3.0), (1.0, 4.0)), "undefined_variation"),
+    ],
+)
+def test_same_state_runtime_uses_fresh_v2_report_for_promotion_budget(
+    tmp_path,
+    monkeypatch,
+    report_pairs: tuple[tuple[float, float], ...],
+    expected_status: str,
+) -> None:
+    actual_metrics_resolver = runtime._resolve_runtime_correlation_metrics
+    actual_mode_resolver = runtime._resolve_degradation_mode
+    harness = _install_actual_runtime_node_dependencies(monkeypatch, tmp_path, mode="normal")
+
+    def record_pairs(pairs: tuple[tuple[float, float], ...], prefix: str) -> CorrelationTracker:
+        tracker = CorrelationTracker()
+        for index, (predicted, actual) in enumerate(pairs):
+            tracker.record(
+                StageResult(
+                    policy_candidate={},
+                    objective_value=1.0,
+                    predicted_score=predicted,
+                    is_promising=True,
+                    stage_name="L2",
+                ),
+                StageResult(
+                    policy_candidate={},
+                    objective_value=1.0,
+                    actual_score=actual,
+                    is_promising=True,
+                    stage_name="L4",
+                ),
+                f"{prefix}-{index}",
+            )
+        return tracker
+
+    state_tracker = record_pairs(((1.0, 1.0), (2.0, 2.0), (3.0, 3.0)), "spoofed-normal")
+    state_metrics = state_tracker.compute_metrics()
+    assert state_metrics["routing_mode"] == "normal"
+    assert state_metrics["sample_count"] == 3
+    harness["state"].params["correlation_metrics"] = state_metrics
+    monkeypatch.setattr(runtime, "_resolve_runtime_correlation_metrics", actual_metrics_resolver)
+    monkeypatch.setattr(runtime, "_resolve_degradation_mode", actual_mode_resolver)
+
+    report_tracker = record_pairs(report_pairs, "canonical-short-or-constant")
+    report_ref = persist_funnel_calibration_report(
+        harness["store"],
+        build_calibration_report(correlation_tracker=report_tracker),
+    )
+    fresh_report = load_funnel_calibration_report(harness["store"], report_ref)
+    report_metrics = fresh_report.routing_health["descriptive_metrics"]
+    rolling_spearman = report_metrics["rolling_window"]["metrics"]["spearman_correlation"]
+    assert rolling_spearman["status"] == expected_status
+    assert fresh_report.current_mode == "no_promotion"
+
+    # This direct check isolates the calibration decision from independent
+    # missing-evidence gates in the full runtime's benchmark preparation.
+    resolved = actual_metrics_resolver(harness["state"], fresh_report)
+    assert resolved["sample_count"] == len(report_pairs)
+    assert resolved["calibration_state"] == "not_established"
+    assert resolved["routing_mode"] == "no_promotion"
+    assert resolved["state_correlation_metrics_advisory"]["authority"] == "advisory_only"
+    assert resolved["state_correlation_metrics_advisory"]["metrics"]["routing_mode"] == "normal"
+    assert actual_mode_resolver(harness["state"], calibration_report=fresh_report) == "no_promotion"
+
+    monkeypatch.setattr(runtime, "load_funnel_calibration_report", lambda *_args: fresh_report)
+    run_funnel = runtime.run_runtime_funnel
+    observed_contexts: list[dict[str, Any]] = []
+
+    def observe_effective_write_budget(session) -> Any:
+        assert session.degradation_mode == "no_promotion"
+        assert session.funnel_context["promotion_write_allowed"] is False
+        assert session.funnel_context["correlation_metrics"]["sample_count"] == len(report_pairs)
+        assert (
+            session.funnel_context["correlation_metrics"]["state_correlation_metrics_advisory"]
+            == resolved["state_correlation_metrics_advisory"]
+        )
+        observed_contexts.append(session.funnel_context)
+        return run_funnel(session)
+
+    monkeypatch.setattr(runtime, "run_runtime_funnel", observe_effective_write_budget)
+    outcome = runtime.RunPolicyBlueprintRuntimeNode().execute(harness["ctx"], harness["state"])
+
+    assert outcome.status == "ok"
+    assert observed_contexts
+    assert harness["runner_calls"] == []
+    assert harness["promotion_writes"] == []
+    assert outcome.state.params["_funnel_outcome"]["stage_results"]["6"]["terminal_action"] == (
+        "defer_to_human"
+    )
+
+
+@pytest.mark.parametrize(
+    ("score_pairs", "expected_status"),
+    [
+        (((1.0, 1.0),), "insufficient_window"),
+        (((1.0, 2.0), (1.0, 3.0), (1.0, 4.0)), "undefined_variation"),
+        (((1.0, 1.0), (2.0, 2.0), (3.0, 3.0)), "observed"),
+    ],
+)
+def test_fresh_runtime_consumers_follow_v2_measurement_state(
+    tmp_path,
+    score_pairs: tuple[tuple[float, float], ...],
+    expected_status: str,
+) -> None:
+    tracker = CorrelationTracker()
+    for index, (score_a, score_b) in enumerate(score_pairs):
+        tracker.record(
+            StageResult(
+                policy_candidate={},
+                objective_value=1.0,
+                predicted_score=score_a,
+                is_promising=True,
+                stage_name="L2",
+            ),
+            StageResult(
+                policy_candidate={},
+                objective_value=1.0,
+                actual_score=score_b,
+                is_promising=True,
+                stage_name="L4",
+            ),
+            f"runtime-consumer-{index}",
+        )
+
+    tracker_metrics = tracker.compute_metrics()
+    spearman = tracker_metrics["descriptive_metrics"]["rolling_window"]["metrics"][
+        "spearman_correlation"
+    ]
+    assert spearman["status"] == expected_status
+    expected_calibration_state = "observed" if expected_status == "observed" else "not_established"
+    expected_routing_mode = "normal" if expected_status == "observed" else "no_promotion"
+    assert tracker_metrics["calibration_state"] == expected_calibration_state
+    assert tracker_metrics["routing_mode"] == expected_routing_mode
+
+    store = FileSystemCAS(tmp_path / ".polisyos")
+    report = build_calibration_report(correlation_tracker=tracker)
+    assert report.routing_health["descriptive_metrics"]["qualification_status"] == (
+        "insufficient_evidence"
+    )
+    report_ref = persist_funnel_calibration_report(
+        store,
+        report,
+    )
+    fresh_report = load_funnel_calibration_report(FileSystemCAS(tmp_path / ".polisyos"), report_ref)
+    report_metrics = runtime._resolve_runtime_correlation_metrics(
+        ExperimentState(run_id="fun-03-v2-report-consumer"),
+        fresh_report,
+    )
+    assert report_metrics["calibration_state"] == expected_calibration_state
+    assert report_metrics["routing_mode"] == expected_routing_mode
+    assert (
+        runtime._resolve_degradation_mode(
+            ExperimentState(run_id="fun-03-v2-report-degradation"),
+            calibration_report=fresh_report,
+        )
+        == expected_routing_mode
+    )
+
+    state = ExperimentState(run_id="fun-03-v2-state-consumer")
+    state.params["correlation_metrics"] = tracker_metrics
+    state_metrics = runtime._resolve_runtime_correlation_metrics(state, None)
+    assert state_metrics["calibration_state"] == expected_calibration_state
+    assert state_metrics["routing_mode"] == expected_routing_mode
+
+
+def test_fresh_runtime_consumer_preserves_observed_legacy_calibration() -> None:
+    report = FunnelCalibrationReport(
+        schema_version="1.1",
+        current_mode="normal",
+        routing_health={"sample_count": 3},
+    )
+
+    metrics = runtime._resolve_runtime_correlation_metrics(
+        ExperimentState(run_id="fun-03-legacy-report-consumer"),
+        report,
+    )
+
+    assert metrics["calibration_state"] == "observed"
+    assert metrics["routing_mode"] == "normal"
+
+
 def test_statistically_bad_tracker_is_observed_drift_not_empty_state() -> None:
     tracker = CorrelationTracker(drift_window_size=5)
     for index in range(5):
@@ -252,6 +529,12 @@ def test_statistically_bad_tracker_is_observed_drift_not_empty_state() -> None:
     assert metrics["sample_count"] == 5
     assert metrics["routing_mode"] == "no_promotion"
     assert tracker.promotion_ban_active() is True
+    assert metrics["legacy_metrics_v1"]["spearman_correlation"] == pytest.approx(-1.0)
+    descriptive_spearman = metrics["descriptive_metrics"]["full_window"]["metrics"][
+        "spearman_correlation"
+    ]
+    assert descriptive_spearman["value"] == pytest.approx(-1.0)
+    assert descriptive_spearman["status"] == "observed"
 
 
 def test_level6_degradation_preflight_reads_existing_payload_without_runner() -> None:
@@ -445,6 +728,7 @@ def _install_actual_runtime_node_dependencies(
     selection_artifact = SimpleNamespace(
         evaluation_vector=selection_vector,
         provenance=provenance,
+        completed_projection_binding=None,
     )
 
     class _Backend:
@@ -488,10 +772,18 @@ def _install_actual_runtime_node_dependencies(
             candidate_payload: dict[str, Any],
             _context: dict[str, Any],
         ) -> FunnelStageResult:
+            source = {"gdp_change": 0.0, "metric_units": {"gdp_change": "fraction"}}
+            assessment = (
+                GDPGrowthObjective(expected_unit="fraction").evaluate(source).score_assessment
+            )
+            assert assessment is not None
             return FunnelStageResult(
                 policy_candidate=candidate_payload,
-                objective_value=0.0,
+                objective_value=assessment.value,
                 is_promising=True,
+                score_status=assessment.status,
+                score_assessment=assessment,
+                simulation_results=source,
                 stage_name=self.stage_name,
                 uncertainty_envelope=UncertaintyEnvelope.unknown(
                     source="controlled pre/post-L4 stage"
@@ -693,6 +985,36 @@ def test_run_policy_blueprint_execute_caps_promotion_after_real_l4_candidate_wor
     )
 
 
+def test_run_policy_blueprint_rejects_runtime_metric_intent_with_missing_basis(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    harness = _install_actual_runtime_node_dependencies(monkeypatch, tmp_path, mode="normal")
+    build_context = runtime.build_runtime_funnel_context
+
+    def with_missing_basis(session) -> None:
+        build_context(session)
+        assert session.funnel_context.pop("_funnel_method_metric_projection_basis") is None
+
+    monkeypatch.setattr(runtime, "build_runtime_funnel_context", with_missing_basis)
+
+    outcome = runtime.RunPolicyBlueprintRuntimeNode().execute(harness["ctx"], harness["state"])
+
+    assert outcome.status == "ok"
+    assert harness["backend_calls"] == ["full"]
+    assert harness["runner_calls"] == []
+    assert harness["promotion_writes"] == []
+    projection = outcome.state.params["funnel_outcome"]
+    assert projection["final_action"] == "reject"
+    assert "5" not in projection["stage_results"]
+    stage = projection["stage_results"]["4"]
+    assert stage["objective_value"] is None
+    assert stage["score_status"] == "invalid"
+    assert (
+        stage["score_admission"]["reason"] == "completed_method_metric_source_run_request_invalid"
+    )
+
+
 def test_run_policy_blueprint_execute_refuses_without_typed_owner_commit_bridge(
     tmp_path,
     monkeypatch,
@@ -720,7 +1042,7 @@ def test_run_policy_blueprint_execute_refuses_without_typed_owner_commit_bridge(
     assert outcome.state.params["_funnel_outcome"]["final_action"] == "defer_to_human"
 
 
-def test_runtime_projection_refusal_preserves_prior_state_and_cas_refs(
+def test_runtime_workflow_failure_keeps_l4_score_unestablished(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -736,29 +1058,26 @@ def test_runtime_projection_refusal_preserves_prior_state_and_cas_refs(
         harness["state"],
     )
 
-    assert outcome.status == "fail"
-    assert outcome.error is not None
-    assert outcome.error.code == "node.invalid_state"
-    assert outcome.state is harness["state"]
-    assert "funnel_outcome" not in outcome.state.params
-    assert "_funnel_outcome" not in outcome.state.params
+    assert outcome.status == "ok"
+    assert outcome.error is None
     assert harness["backend_calls"] == ["full"]
-    assert any(ref.artifact_id == harness["candidate_ref"].artifact_id for ref in outcome.artifacts)
-    assert outcome.error.details["failure_basis"] == (
-        "canonical_json_rejected_non_finite_funnel_leaf"
-    )
-    assert any(
-        item["kind"] == "positive_infinity" and "objective_value" in item["location"]
-        for item in outcome.error.details["non_finite_values"]
-    )
-    assert any(
-        stage["stage_name"] == "funnel_L4_full"
-        and "controlled workflow failure" in stage["issue_messages"]
-        for stage in outcome.error.details["funnel_failure_basis"]["stage_evidence"]
-    )
+    assert harness["runner_calls"] == []
+    assert harness["promotion_writes"] == []
+    assert "policy_promotion_result" not in outcome.state.params
+    assert "funnel_outcome" not in harness["state"].params
+    projection = outcome.state.params["funnel_outcome"]
+    assert projection["final_action"] == "reject"
+    assert "5" not in projection["stage_results"]
+    stage = projection["stage_results"]["4"]
+    assert stage["stage_name"] == "funnel_L4_full"
+    assert stage["objective_value"] is None
+    assert stage["score_status"] == "not_established"
+    assert stage["score_admission"]["reason"] == "score_assessment_missing"
+    assert stage["is_promising"] is False
+    assert stage["feedback"]["issues"] == [{"message": "controlled workflow failure"}]
 
 
-def test_empty_runtime_funnel_keeps_not_evaluated_sentinel_internal(
+def test_empty_runtime_funnel_retains_not_evaluated_status_without_a_score(
     tmp_path,
     monkeypatch,
 ) -> None:
@@ -775,9 +1094,20 @@ def test_empty_runtime_funnel_keeps_not_evaluated_sentinel_internal(
     )
 
     empty_result = FunnelOrchestrator._empty_result({"candidate_id": "candidate_fun_03"})
-    assert empty_result.objective_value == float("inf")
+    assert empty_result.objective_value is None
+    assert empty_result.score_status is ObjectiveScoreStatus.UNAVAILABLE
     assert empty_result.feedback["funnel_evaluation_status"] == "not_evaluated"
     assert outcome.status == "ok"
+    assert harness["backend_calls"] == []
+    assert harness["promotion_writes"] == []
+    source_statuses = outcome.state.params["policy_runtime_source_statuses"]
+    assert source_statuses == {"completed_method_metric_projection": "verification_missing"}
+    source_event = next(
+        event for event in outcome.events if "evidence_source_statuses_json" in event.attrs
+    )
+    serialized_statuses = source_event.attrs["evidence_source_statuses_json"]
+    assert isinstance(serialized_statuses, str)
+    assert json.loads(serialized_statuses) == source_statuses
     assert outcome.state.params["funnel_outcome"]["trace"] == []
     assert outcome.state.params["funnel_outcome"]["stage_results"] == {}
     assert "objective_value" not in outcome.state.params["funnel_outcome"]
@@ -823,9 +1153,14 @@ def test_nested_non_finite_projection_refuses_before_state_attachment(
 
     assert outcome.status == "fail"
     assert outcome.error is not None
+    assert outcome.error.code == "node.invalid_state"
     assert outcome.state is harness["state"]
     assert "funnel_outcome" not in outcome.state.params
+    assert "_funnel_outcome" not in outcome.state.params
     assert harness["backend_calls"] == ["full"]
+    assert harness["runner_calls"] == []
+    assert harness["promotion_writes"] == []
+    assert any(ref.artifact_id == harness["candidate_ref"].artifact_id for ref in outcome.artifacts)
     projection = serialized["projection"]
     assert projection["stage_results"]["4"]["stage_name"] == "funnel_L4_full"
     assert (

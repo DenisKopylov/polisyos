@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +12,7 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.security import AccessScope, reset_current_access_scope, set_current_access_scope
 from polisyos.scientist.methods.search.calibration_report import (
+    FunnelCalibrationReport,
     build_calibration_report,
     load_funnel_calibration_report,
     persist_funnel_calibration_report,
@@ -29,6 +32,10 @@ from polisyos.scientist.methods.search.transfer_context import (
     TransferContext,
     TransferScopeRefusalReason,
     TransferScopeRefusedError,
+)
+from polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_strategy import (
+    _resolve_runtime_correlation_metrics,
+    _resolve_runtime_correlation_tracker,
 )
 
 
@@ -124,9 +131,258 @@ def test_calibration_report_builds_from_tracker_lessons_and_burn_in(tmp_path) ->
     )
     assert manifest.kind == "scientist.search.calibration_report"
     assert manifest.artifact_schema is not None
-    assert manifest.artifact_schema.version == report.schema_version == "1.1"
+    assert manifest.artifact_schema.version == report.schema_version == "1.2"
     loaded = load_funnel_calibration_report(store, ref)
     assert loaded.current_mode == report.current_mode
+    assert (
+        loaded.routing_health["descriptive_metrics"] == report.routing_health["descriptive_metrics"]
+    )
+
+
+def test_report_preserves_unavailable_descriptive_metrics_through_fresh_runtime_consumer(
+    tmp_path,
+) -> None:
+    store = FileSystemCAS(tmp_path / ".polisyos")
+    report = build_calibration_report(correlation_tracker=CorrelationTracker())
+
+    descriptive = report.routing_health["descriptive_metrics"]
+    false_omission = descriptive["full_window"]["metrics"]["false_omission_rate"]
+    legacy_acceptance = {
+        criterion.name: criterion for criterion in report.legacy_correlation_acceptance_v1
+    }
+    current_acceptance = {criterion.name: criterion for criterion in report.acceptance_criteria}
+
+    assert report.schema_version == "1.2"
+    assert report.routing_health["legacy_metrics_v1"]["contract_version"] == "1.0"
+    assert descriptive["contract_version"] == "2.0"
+    assert descriptive["qualification_status"] == "insufficient_evidence"
+    assert descriptive["qualification_reason"] == "sampling_design_not_established"
+    assert false_omission["value"] is None
+    assert false_omission["status"] == "unavailable"
+    assert false_omission["reason"] == "zero_denominator"
+    assert legacy_acceptance["false_negative_rate"].actual == 0.0
+    assert legacy_acceptance["false_negative_rate"].passed is True
+    assert current_acceptance["false_omission_rate_descriptive"].actual is None
+    assert current_acceptance["false_omission_rate_descriptive"].passed is None
+    assert (
+        "sampling_design_not_established"
+        in current_acceptance["false_omission_rate_descriptive"].note
+    )
+    markdown = render_calibration_report(report, format="md")
+    assert "Observed-pair false omission rate v2: n/a (unavailable;" in markdown
+    assert (
+        "Historical Correlation Acceptance "
+        "(legacy v1; retained for compatibility, not current evidence)"
+    ) in markdown
+
+    report_ref = persist_funnel_calibration_report(store, report)
+    fresh_store = FileSystemCAS(tmp_path / ".polisyos")
+    loaded = load_funnel_calibration_report(fresh_store, report_ref)
+    consumed = _resolve_runtime_correlation_metrics(SimpleNamespace(params={}), loaded)
+    restored_tracker = _resolve_runtime_correlation_tracker(loaded)
+
+    assert consumed["descriptive_metrics"] == descriptive
+    assert consumed["legacy_metrics_v1"] == report.routing_health["legacy_metrics_v1"]
+    assert restored_tracker is not None
+    assert restored_tracker.record_count == 0
+
+
+def test_report_descriptive_rates_keep_for_and_fnr_distinct_and_unqualified() -> None:
+    tracker = CorrelationTracker()
+    rows = [
+        (0.1, True, 0.1, True),
+        (0.2, True, 0.8, True),
+        (0.3, True, 0.7, False),
+        (0.4, False, 0.4, True),
+        (0.5, False, 0.3, True),
+        (0.6, False, 0.2, False),
+        (0.7, False, 0.5, False),
+        (0.8, False, 0.6, False),
+    ]
+    for index, (score_a, passed_a, score_b, passed_b) in enumerate(rows):
+        tracker.record(
+            _stage_result(score=score_a, passed=passed_a, stage_name="L2"),
+            _stage_result(score=score_b, passed=passed_b, stage_name="L4"),
+            f"candidate-{index}",
+        )
+
+    report = build_calibration_report(correlation_tracker=tracker)
+    metrics = report.routing_health["descriptive_metrics"]["full_window"]["metrics"]
+    by_name = {criterion.name: criterion for criterion in report.acceptance_criteria}
+
+    assert metrics["false_omission_rate"]["value"] == float(Fraction(2, 5))
+    assert metrics["false_omission_rate"]["numerator"] == 2
+    assert metrics["false_omission_rate"]["denominator"] == 5
+    assert metrics["false_negative_rate"]["value"] == float(Fraction(2, 4))
+    assert by_name["false_omission_rate_descriptive"].actual == float(Fraction(2, 5))
+    assert by_name["false_omission_rate_descriptive"].passed is None
+    assert "insufficient_evidence" in by_name["false_omission_rate_descriptive"].note
+    assert by_name["false_negative_rate_descriptive"].actual == float(Fraction(2, 4))
+    assert by_name["false_negative_rate_descriptive"].passed is None
+
+
+def test_declared_cohort_snapshot_growth_five_to_six_stays_unqualified(tmp_path) -> None:
+    cohort_id = "fun-03-synthetic-rejected-audit-cohort"
+    cohort_metadata = {
+        "declared_cohort_id": cohort_id,
+        "selection_basis": "five predeclared A-rejected rows with observed B outcomes",
+    }
+    tracker = CorrelationTracker(max_records=20, drift_window_size=20)
+    for index in range(5):
+        tracker.record(
+            _stage_result(score=float(index + 1), passed=False, stage_name="L2"),
+            _stage_result(score=float(index + 1), passed=False, stage_name="L4"),
+            f"{cohort_id}-{index}",
+            metadata=cohort_metadata,
+        )
+
+    store = FileSystemCAS(tmp_path / ".polisyos")
+    snapshot_ref = tracker.persist_snapshot(store)
+    restored = CorrelationTracker.load_snapshot(FileSystemCAS(tmp_path / ".polisyos"), snapshot_ref)
+    assert restored.record_count == 5
+    assert all(record.metadata["declared_cohort_id"] == cohort_id for record in restored.records())
+
+    five_metrics = restored.compute_metrics()
+    five_descriptive = five_metrics["descriptive_metrics"]
+    five_window = five_descriptive["full_window"]
+    five_rates = five_window["metrics"]
+    five_for = five_rates["false_omission_rate"]
+    five_fnr = five_rates["false_negative_rate"]
+    assert five_window["confusion_counts"] == {
+        "true_positive": 0,
+        "false_positive": 0,
+        "false_negative": 0,
+        "true_negative": 5,
+    }
+    assert five_for["status"] == "observed"
+    assert five_for["value"] == float(Fraction(0, 5))
+    assert five_for["denominator"] == 5
+    assert five_fnr["status"] == "unavailable"
+    assert five_fnr["reason"] == "zero_denominator"
+    assert five_descriptive["qualification_status"] == "insufficient_evidence"
+    assert five_descriptive["qualification_reason"] == "sampling_design_not_established"
+
+    restored.record(
+        _stage_result(score=6.0, passed=False, stage_name="L2"),
+        _stage_result(score=6.0, passed=False, stage_name="L4"),
+        f"{cohort_id}-5",
+        metadata=cohort_metadata,
+    )
+    six_metrics = restored.compute_metrics()
+    six_descriptive = six_metrics["descriptive_metrics"]
+    six_window = six_descriptive["full_window"]
+    six_for = six_window["metrics"]["false_omission_rate"]
+    assert six_metrics["sample_count"] == 6
+    assert six_window["confusion_counts"]["true_negative"] == 6
+    assert six_for["status"] == "observed"
+    assert six_for["value"] == float(Fraction(0, 6))
+    assert six_for["denominator"] == 6
+    assert six_descriptive["qualification_status"] == "insufficient_evidence"
+    assert six_descriptive["qualification_reason"] == "sampling_design_not_established"
+
+    report = build_calibration_report(correlation_tracker=restored)
+    current_criteria = {item.name: item for item in report.acceptance_criteria}
+    legacy_criteria = {item.name: item for item in report.legacy_correlation_acceptance_v1}
+    assert current_criteria["false_omission_rate_descriptive"].actual == 0.0
+    assert current_criteria["false_omission_rate_descriptive"].passed is None
+    assert current_criteria["false_negative_rate_descriptive"].actual is None
+    assert current_criteria["false_negative_rate_descriptive"].passed is None
+    assert legacy_criteria["false_negative_rate"].passed is True
+
+    report_ref = persist_funnel_calibration_report(store, report)
+    fresh = load_funnel_calibration_report(FileSystemCAS(tmp_path / ".polisyos"), report_ref)
+    assert fresh.schema_version == "1.2"
+    assert fresh.routing_health["sample_count"] == 6
+    assert len(fresh.metadata["correlation_tracker_snapshot"]["records"]) == 6
+    assert (
+        fresh.routing_health["descriptive_metrics"]["qualification_status"]
+        == "insufficient_evidence"
+    )
+
+
+def test_report_v12_rejects_malformed_or_qualifying_descriptive_metrics() -> None:
+    report = build_calibration_report(correlation_tracker=CorrelationTracker())
+    base_payload = report.model_dump(mode="json")
+
+    malformed_window = json.loads(json.dumps(base_payload))
+    malformed_window["routing_health"]["descriptive_metrics"]["full_window"] = None
+    with pytest.raises(ValueError):
+        FunnelCalibrationReport.model_validate(malformed_window)
+
+    claimed_qualification = json.loads(json.dumps(base_payload))
+    claimed_qualification["routing_health"]["descriptive_metrics"]["qualification_status"] = (
+        "qualified"
+    )
+    with pytest.raises(ValueError):
+        FunnelCalibrationReport.model_validate(claimed_qualification)
+
+    wrong_denominator = json.loads(json.dumps(base_payload))
+    false_omission = wrong_denominator["routing_health"]["descriptive_metrics"]["full_window"][
+        "metrics"
+    ]["false_omission_rate"]
+    false_omission.update(
+        {
+            "value": 0.0,
+            "numerator": 0,
+            "denominator": 1,
+            "status": "observed",
+            "reason": None,
+        }
+    )
+    with pytest.raises(ValueError):
+        FunnelCalibrationReport.model_validate(wrong_denominator)
+
+    false_pass = json.loads(json.dumps(base_payload))
+    criterion = next(
+        item
+        for item in false_pass["acceptance_criteria"]
+        if item["name"] == "false_omission_rate_descriptive"
+    )
+    criterion["actual"] = 0.0
+    criterion["passed"] = True
+    with pytest.raises(ValueError):
+        FunnelCalibrationReport.model_validate(false_pass)
+
+    forged_mode = json.loads(json.dumps(base_payload))
+    forged_mode["current_mode"] = "normal"
+    with pytest.raises(ValueError):
+        FunnelCalibrationReport.model_validate(forged_mode)
+
+    forged_legacy_acceptance = json.loads(json.dumps(base_payload))
+    historical = next(
+        item
+        for item in forged_legacy_acceptance["legacy_correlation_acceptance_v1"]
+        if item["name"] == "spearman_l2_l4"
+    )
+    historical["actual"] = 0.9
+    historical["passed"] = True
+    with pytest.raises(ValueError):
+        FunnelCalibrationReport.model_validate(forged_legacy_acceptance)
+
+    forged_expense_acceptance = json.loads(json.dumps(base_payload))
+    expense = next(
+        item
+        for item in forged_expense_acceptance["acceptance_criteria"]
+        if item["name"] == "expensive_stage_load_reduction"
+    )
+    expense["actual"] = 0.8
+    expense["passed"] = True
+    with pytest.raises(ValueError):
+        FunnelCalibrationReport.model_validate(forged_expense_acceptance)
+
+    bypassed = report.model_copy(
+        update={
+            "routing_health": {
+                **report.routing_health,
+                "descriptive_metrics": {
+                    **report.routing_health["descriptive_metrics"],
+                    "full_window": None,
+                },
+            }
+        }
+    )
+    with pytest.raises(ValueError):
+        render_calibration_report(bypassed, format="md")
 
 
 def test_calibration_report_marks_gaps_when_inputs_missing() -> None:

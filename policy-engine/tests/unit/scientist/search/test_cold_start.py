@@ -1,10 +1,20 @@
 from __future__ import annotations
 
+import json
 from argparse import Namespace
 from unittest.mock import MagicMock
 
+import pytest
+
+from polisyos.core.artifacts import read_core_manifest_profile
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.scientist.methods.search.cold_start import BurnInConfig, run_burn_in
+from polisyos.scientist.methods.search.calibration_report import build_calibration_report
+from polisyos.scientist.methods.search.cold_start import (
+    BurnInConfig,
+    BurnInRunReport,
+    load_burn_in_report,
+    run_burn_in,
+)
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
 from polisyos.scientist.methods.search.funnel.types import (
     CheapSignalVector,
@@ -173,6 +183,32 @@ def test_burn_in_cli_happy_path_and_invalid_config(tmp_path) -> None:
     )
     assert code == 0
     assert output_path.exists()
+    output = json.loads(output_path.read_text(encoding="utf-8"))
+    report_ref = output.pop("cas_artifact_id")
+    assert output["schema_version"] == "1.1"
+    assert output["acceptance_criteria"]["false_negative_rate_lt_2pct"] is None
+    assert output["acceptance_criteria"]["spearman_gt_0_6"] is None
+    assert output["legacy_acceptance_criteria_v1"] is not None
+
+    fresh_store = FileSystemCAS(tmp_path / ".polisyos")
+    reopened = load_burn_in_report(fresh_store, report_ref)
+    manifest, _ = read_core_manifest_profile(fresh_store, report_ref)
+    assert manifest.artifact_schema is not None
+    assert manifest.artifact_schema.version == "1.1"
+    assert reopened.correlation_tracker_snapshot is not None
+    assert reopened.descriptive_metrics_v2 is not None
+    forged_legacy = reopened.model_dump(mode="python")
+    forged_legacy["spearman_correlation"] = 0.9
+    with pytest.raises(ValueError):
+        BurnInRunReport.model_validate(forged_legacy)
+
+    calibration_report = build_calibration_report(burn_in_report=reopened)
+    assert calibration_report.routing_health["descriptive_metrics"] == (
+        reopened.descriptive_metrics_v2.model_dump(mode="python")
+    )
+    assert calibration_report.routing_health["sample_count"] == len(
+        reopened.correlation_tracker_snapshot.records
+    )
 
     bad_config = tmp_path / "burn_in_bad.json"
     bad_config.write_text('{"regular_candidates": "oops"}', encoding="utf-8")

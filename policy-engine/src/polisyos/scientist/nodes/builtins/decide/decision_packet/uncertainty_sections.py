@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import NotRequired, TypedDict
 
 from polisyos.core.artifacts import ArtifactID, ArtifactRef
 from polisyos.core.artifacts import (
@@ -14,6 +15,7 @@ from polisyos.core.contracts import (
     UncertaintyEnvelopeRef,
 )
 from polisyos.ir import load_uncertainty_envelope, normalize_artifact_ref
+from polisyos.ir.analytics.uncertainty import UncertaintyEnvelope
 from polisyos.scientist.nodes.builtins.decide.decision_packet.validation import (
     _DECISION_PACKET_LOAD_ERRORS,
     _record_decision_packet_section_degraded,
@@ -28,6 +30,18 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     INPUT_DATA_SNAPSHOT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
+
+
+class _DecisionPacketInterval(TypedDict):
+    lower: float
+    upper: float
+    point: float
+    confidence_level: float | None
+    interval_semantics: str
+    propagation_method: str
+    inference_method: NotRequired[str]
+    source: str
+    envelope_ref: dict[str, str]
 
 
 def _build_uncertainty_section(
@@ -45,6 +59,7 @@ def _build_uncertainty_section(
     envelope_refs: set[str] = set()
     legacy_bounds_refs: set[str] = set()
     output_envelope_refs: dict[str, str] = {}
+    output_envelope_selectors: dict[str, dict[str, str]] = {}
     warnings: list[str] = []
 
     data_snapshot_ref = state_inputs.get(INPUT_DATA_SNAPSHOT_REF)
@@ -77,6 +92,7 @@ def _build_uncertainty_section(
                 for metric_id, ref in sim_result.uncertainty_envelopes.items():
                     ref_str = str(ref.artifact_id)
                     output_envelope_refs[str(metric_id)] = ref_str
+                    output_envelope_selectors[str(metric_id)] = normalize_artifact_ref(ref)
                     envelope_refs.add(ref_str)
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             warnings.append("simulation_result_uncertainty_parse_failed")
@@ -100,6 +116,7 @@ def _build_uncertainty_section(
         "envelope_refs": sorted(envelope_refs),
         "legacy_bounds_refs": sorted(legacy_bounds_refs),
         "output_envelope_refs": output_envelope_refs,
+        "output_envelope_selector_refs": output_envelope_selectors,
         "simulation_result_ref": (
             str(simulation_result_ref.artifact_id) if simulation_result_ref is not None else None
         ),
@@ -107,7 +124,13 @@ def _build_uncertainty_section(
         "causal_envelope_ref": str(causal_env_ref.artifact_id)
         if causal_env_ref is not None
         else None,
+        "causal_envelope_selector_ref": normalize_artifact_ref(causal_env_ref)
+        if causal_env_ref is not None
+        else None,
         "econometric_envelope_ref": str(econometric_env_ref.artifact_id)
+        if econometric_env_ref is not None
+        else None,
+        "econometric_envelope_selector_ref": normalize_artifact_ref(econometric_env_ref)
         if econometric_env_ref is not None
         else None,
         "envelope_count": len(envelope_refs),
@@ -127,44 +150,52 @@ def _build_uncertainty_bounds(
     if not isinstance(output_refs, dict):
         return None
 
-    bounds = _output_envelope_bounds(
+    intervals = _output_envelope_intervals(
         ctx,
         uncertainty_section,
         output_refs,
         packet_payload=packet_payload,
     )
-    _named_envelope_bounds(
-        ctx,
-        uncertainty_section.get("causal_envelope_ref"),
-        bounds,
-        bound_prefix="causal_effect",
-        operation="load_uncertainty_causal_envelope",
-        reason="uncertainty_causal_envelope_load_failed",
-        artifact_key="uncertainty.causal_envelope_ref",
-        packet_payload=packet_payload,
-    )
-    _named_envelope_bounds(
-        ctx,
-        uncertainty_section.get("econometric_envelope_ref"),
-        bounds,
-        bound_prefix="econometric_effect",
-        operation="load_uncertainty_econometric_envelope",
-        reason="uncertainty_econometric_envelope_load_failed",
-        artifact_key="uncertainty.econometric_envelope_ref",
-        packet_payload=packet_payload,
-    )
+    for source in ("causal", "econometric"):
+        artifact_key = f"{source}_envelope_ref"
+        envelope_id = uncertainty_section.get(artifact_key)
+        selector = uncertainty_section.get(f"{source}_envelope_selector_ref", envelope_id)
+        if not isinstance(selector, (Mapping, str)):
+            continue
+        try:
+            intervals[f"{source}_effect"] = _load_selected_interval(ctx, selector)
+        except _DECISION_PACKET_LOAD_ERRORS as exc:
+            _record_decision_packet_section_degraded(
+                packet_payload,
+                operation=f"load_uncertainty_{source}_envelope",
+                reason=f"uncertainty_{source}_envelope_load_failed",
+                exc=exc,
+                artifact_id=envelope_id if isinstance(envelope_id, str) else None,
+                artifact_key=f"uncertainty.{artifact_key}",
+            )
 
+    if intervals:
+        uncertainty_section["intervals_by_metric"] = intervals
+    bounds: dict[str, float] = {}
+    for metric_id, interval in intervals.items():
+        bounds[f"{metric_id}_lower"] = interval["lower"]
+        bounds[f"{metric_id}_upper"] = interval["upper"]
+        bounds[f"{metric_id}_point"] = interval["point"]
+        if interval["confidence_level"] is not None:
+            bounds[f"{metric_id}_ci_level"] = interval["confidence_level"]
     return bounds or None
 
 
-def _output_envelope_bounds(
+def _output_envelope_intervals(
     ctx: ExecutionContext,
     uncertainty_section: dict[str, object],
     output_refs: dict[object, object],
     *,
     packet_payload: dict[str, object] | None,
-) -> dict[str, float]:
-    bounds: dict[str, float] = {}
+) -> dict[str, _DecisionPacketInterval]:
+    intervals: dict[str, _DecisionPacketInterval] = {}
+    raw_selectors = uncertainty_section.get("output_envelope_selector_refs")
+    output_selectors = raw_selectors if isinstance(raw_selectors, dict) else {}
     if "simulation_result_selector_ref" in uncertainty_section:
         simulation_result_selector = uncertainty_section.get("simulation_result_selector_ref")
     else:
@@ -199,41 +230,43 @@ def _output_envelope_bounds(
                 artifact_key=f"uncertainty.output_envelope_refs.{metric_id}",
             )
             continue
-        env = admission.envelope
-        bounds[f"{metric_id}_lower"] = float(env.confidence_interval[0])
-        bounds[f"{metric_id}_upper"] = float(env.confidence_interval[1])
-        bounds[f"{metric_id}_point"] = float(env.point_estimate)
-        if env.confidence_level is not None:
-            bounds[f"{metric_id}_ci_level"] = float(env.confidence_level)
-    return bounds
+        envelope_ref = output_selectors.get(metric_id) or normalize_artifact_ref(
+            UncertaintyEnvelopeRef(artifact_id=ArtifactID.model_validate(ref_str))
+        )
+        intervals[metric_id] = _project_interval(admission.envelope, envelope_ref)
+    return intervals
 
 
-def _named_envelope_bounds(
-    ctx: ExecutionContext,
-    envelope_ref: object,
-    bounds: dict[str, float],
-    *,
-    bound_prefix: str,
-    operation: str,
-    reason: str,
-    artifact_key: str,
-    packet_payload: dict[str, object] | None,
-) -> None:
-    if isinstance(envelope_ref, str):
-        try:
-            ref = UncertaintyEnvelopeRef(artifact_id=ArtifactID.model_validate(envelope_ref))
-            env = load_uncertainty_envelope(_ensure_ir_artifact_store(ctx.store), ref)
-            bounds[f"{bound_prefix}_lower"] = float(env.confidence_interval[0])
-            bounds[f"{bound_prefix}_upper"] = float(env.confidence_interval[1])
-            bounds[f"{bound_prefix}_point"] = float(env.point_estimate)
-            if env.confidence_level is not None:
-                bounds[f"{bound_prefix}_ci_level"] = float(env.confidence_level)
-        except _DECISION_PACKET_LOAD_ERRORS as exc:
-            _record_decision_packet_section_degraded(
-                packet_payload,
-                operation=operation,
-                reason=reason,
-                exc=exc,
-                artifact_id=envelope_ref,
-                artifact_key=artifact_key,
-            )
+def _load_selected_interval(
+    ctx: ExecutionContext, selector: str | Mapping[str, object]
+) -> _DecisionPacketInterval:
+    ref = (
+        UncertaintyEnvelopeRef(artifact_id=ArtifactID.model_validate(selector))
+        if isinstance(selector, str)
+        else UncertaintyEnvelopeRef.model_validate(selector)
+    )
+    env = load_uncertainty_envelope(_ensure_ir_artifact_store(ctx.store), ref)
+    if env.metadata.get("failure_envelope") is True or env.metadata.get("empty_estimates") is True:
+        raise ValueError("estimator_interval_unavailable")
+    return _project_interval(env, normalize_artifact_ref(ref))
+
+
+def _project_interval(
+    env: UncertaintyEnvelope, envelope_ref: dict[str, str]
+) -> _DecisionPacketInterval:
+    interval: _DecisionPacketInterval = {
+        "lower": env.ci_lower,
+        "upper": env.ci_upper,
+        "point": env.point_estimate,
+        "confidence_level": env.confidence_level
+        if "confidence_level" in env.model_fields_set
+        else None,
+        "interval_semantics": env.interval_semantics.value,
+        "propagation_method": env.propagation_method.value,
+        "source": env.source.value,
+        "envelope_ref": envelope_ref,
+    }
+    inference_method = env.metadata.get("inference_method")
+    if isinstance(inference_method, str) and inference_method.strip():
+        interval["inference_method"] = inference_method
+    return interval

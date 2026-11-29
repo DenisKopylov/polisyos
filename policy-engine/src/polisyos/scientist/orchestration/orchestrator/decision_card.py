@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -49,6 +50,11 @@ class KeyMetric:
     ci_lower: float | None = None
     ci_upper: float | None = None
     ci_level: float | None = None
+    interval_semantics: str | None = None
+    interval_method: str | None = None
+    interval_inference_method: str | None = None
+    interval_source: str | None = None
+    interval_envelope_ref: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -74,10 +80,11 @@ class CohortSummaryRow:
     """Cohort summary row public type."""
 
     cohort_label: str
-    population_share: float
-    primary_delta: float
-    direction: str
+    population_share: float | None
+    primary_delta: float | None
+    direction: str | None
     is_vulnerable: bool = False
+    primary_metric_unit: str | None = None
 
 
 @dataclass(frozen=True)
@@ -88,11 +95,16 @@ class DistributionalSummary:
     gini_before: float | None = None
     gini_after: float | None = None
     gini_delta: float | None = None
-    winners_count: int = 0
-    losers_count: int = 0
-    winners_share: float = 0.0
-    losers_share: float = 0.0
-    vulnerable_losers_count: int = 0
+    winners_count: int | None = None
+    losers_count: int | None = None
+    winners_share: float | None = None
+    losers_share: float | None = None
+    vulnerable_losers_count: int | None = None
+    report_ref: str | None = None
+    report_selector_ref: dict[str, str] | None = None
+    outcome_basis: dict[str, str] | None = None
+    source_simulation_ref: str | None = None
+    methodology: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,7 +159,9 @@ class DecisionCard:
             simulation_results = {}
         uncertainty_bounds = _read(packet, "uncertainty_bounds", None)
         key_metrics = _extract_key_metrics(
-            simulation_results, uncertainty_bounds=uncertainty_bounds
+            simulation_results,
+            uncertainty_bounds=uncertainty_bounds,
+            uncertainty=_read(packet, "uncertainty", None),
         )
         diagnostic_badges = _extract_diagnostic_badges(packet)
 
@@ -267,41 +281,34 @@ class DecisionCard:
             lines.append(f"Interventions: **{self.intervention_count}**")
         lines.append("")
 
-        if self.key_metrics:
+        metric_intervals = [(metric, _format_interval(metric)) for metric in self.key_metrics]
+        if metric_intervals:
             lines.append("## Key Metrics")
             lines.append("")
-            lines.append("| Metric | Value | 95% CI |")
-            lines.append("|--------|-------|--------|")
-            for metric in self.key_metrics:
-                if metric.ci_lower is not None and metric.ci_upper is not None:
-                    ci = f"[{metric.ci_lower:+.2f}, {metric.ci_upper:+.2f}]"
-                else:
-                    ci = "—"
+            lines.append("| Metric | Value | Interval |")
+            lines.append("|--------|-------|----------|")
+            for metric, interval in metric_intervals:
                 unit = f" {metric.unit}" if metric.unit else ""
-                lines.append(f"| {metric.name} | {metric.formatted}{unit} | {ci} |")
+                lines.append(f"| {metric.name} | {metric.formatted}{unit} | {interval or '—'} |")
             lines.append("")
 
-        metrics_with_ci = [
-            metric
-            for metric in self.key_metrics
-            if metric.ci_lower is not None and metric.ci_upper is not None
+        metrics_with_intervals = [
+            (metric, interval) for metric, interval in metric_intervals if interval is not None
         ]
-        if metrics_with_ci:
+        if metrics_with_intervals:
             lines.append("## Uncertainty Summary")
             lines.append("")
-            for metric in metrics_with_ci:
+            for metric, interval in metrics_with_intervals:
                 assert metric.ci_lower is not None
                 assert metric.ci_upper is not None
-                width = metric.ci_upper - metric.ci_lower
-                rel_width = (width / abs(metric.value) * 100.0) if metric.value != 0 else 0.0
-                bar_fill = min(int(rel_width / 5.0), 20)
-                bar = "█" * bar_fill + "░" * (20 - bar_fill)
-                level = f"{metric.ci_level:.0%}" if metric.ci_level is not None else "95%"
-                lines.append(
-                    f"- **{metric.name}:** {metric.formatted} ± {width / 2.0:.2f} "
-                    f"({level} CI, relative width: {rel_width:.1f}%)"
-                )
-                lines.append(f"  `{bar}` {rel_width:.0f}%")
+                lines.append(f"- **{metric.name}:** {interval}")
+                if metric.value != 0:
+                    width = metric.ci_upper - metric.ci_lower
+                    rel_width = width / abs(metric.value) * 100.0
+                    if math.isfinite(rel_width):
+                        bar_fill = int(min(rel_width / 5.0, 20))
+                        bar = "█" * bar_fill + "░" * (20 - bar_fill)
+                        lines.append(f"  relative width: `{bar}` {rel_width:.1f}%")
             lines.append("")
 
         if self.distributional is not None:
@@ -339,40 +346,64 @@ class DecisionCard:
         return "\n".join(lines)
 
 
+def _format_interval(metric: KeyMetric) -> str | None:
+    lower, upper = metric.ci_lower, metric.ci_upper
+    if lower is None or upper is None or not math.isfinite(lower) or not math.isfinite(upper):
+        return None
+    if lower > upper:
+        return None
+    meaning = (
+        metric.interval_semantics.replace("_", " ") if metric.interval_semantics else "interval"
+    )
+    if metric.ci_level is not None and 0 < metric.ci_level < 1:
+        meaning = f"{metric.ci_level * 100:g}% {meaning}"
+    elif metric.interval_semantics not in {"deterministic_bounds", "heuristic_range"}:
+        meaning = f"{meaning}, level unavailable"
+    details = [meaning]
+    if metric.interval_source:
+        details.append(metric.interval_source.replace("_", " "))
+    if metric.interval_inference_method:
+        details.append(metric.interval_inference_method.replace("_", " "))
+    if metric.interval_method and metric.interval_method != "none":
+        details.append(metric.interval_method.replace("_", " "))
+    return f"[{lower:+.2f}, {upper:+.2f}] ({', '.join(details)})"
+
+
 def _render_distributional(summary: DistributionalSummary) -> list[str]:
     lines: list[str] = ["## Distributional Impact", ""]
     if summary.gini_before is not None and summary.gini_after is not None:
-        arrow = (
-            "↑"
-            if (summary.gini_delta or 0.0) > 0
-            else "↓"
-            if (summary.gini_delta or 0.0) < 0
-            else "→"
-        )
-        lines.append(
-            f"**Gini:** {summary.gini_before:.4f} → {summary.gini_after:.4f} "
-            f"({arrow} {summary.gini_delta:+.4f})"
-        )
+        change = f" ({summary.gini_delta:+.4f})" if summary.gini_delta is not None else ""
+        lines.append(f"**Gini:** {summary.gini_before:.4f} → {summary.gini_after:.4f}{change}")
         lines.append("")
 
-    lines.append(
-        f"**Winners:** {summary.winners_count} groups ({summary.winners_share:.0%} pop.) | "
-        f"**Losers:** {summary.losers_count} groups ({summary.losers_share:.0%} pop.)"
-    )
-    if summary.vulnerable_losers_count > 0:
+    groups = []
+    for label, count, share in (
+        ("Winners", summary.winners_count, summary.winners_share),
+        ("Losers", summary.losers_count, summary.losers_share),
+    ):
+        group_count = f"{count} groups" if count is not None else "count unavailable"
+        group_share = f"{share * 100:g}% share" if share is not None else "share unavailable"
+        groups.append(f"**{label}:** {group_count} ({group_share})")
+    lines.append(" | ".join(groups))
+    if summary.outcome_basis and summary.outcome_basis.get("kind") == "modeled_cohort_partition":
+        dimension = summary.outcome_basis.get("dimension", "").replace("_", " ")
+        lines.append(f"Basis: modeled cohort partition ({dimension})")
+    if summary.vulnerable_losers_count is not None and summary.vulnerable_losers_count > 0:
         lines.append(f"⚠️ Vulnerable losers: {summary.vulnerable_losers_count}")
     lines.append("")
 
     for dimension_label, rows in summary.breakdowns:
         lines.append(f"### {dimension_label}")
         lines.append("")
-        lines.append("| Cohort | Pop. Share | Δ Primary | Dir. | Vuln. |")
+        lines.append("| Cohort | Cohort share | Δ Primary | Dir. | Vuln. |")
         lines.append("|--------|-----------:|----------:|:----:|:-----:|")
         for row in rows:
             vulnerable = "⚠️" if row.is_vulnerable else ""
+            share = f"{row.population_share * 100:g}%" if row.population_share is not None else "—"
+            unit = "%" if row.primary_metric_unit == "percent" else ""
+            delta = f"{row.primary_delta:+.2f}{unit}" if row.primary_delta is not None else "—"
             lines.append(
-                f"| {row.cohort_label} | {row.population_share:.0%} | "
-                f"{row.primary_delta:+.2f}% | {row.direction} | {vulnerable} |"
+                f"| {row.cohort_label} | {share} | {delta} | {row.direction or '—'} | {vulnerable} |"
             )
         lines.append("")
 
@@ -445,52 +476,72 @@ def _extract_key_metrics(
     results: dict[str, Any] | None,
     *,
     uncertainty_bounds: Any | None = None,
+    uncertainty: Any | None = None,
 ) -> list[KeyMetric]:
     if not results or not isinstance(results, dict):
         return []
 
     bounds = uncertainty_bounds if isinstance(uncertainty_bounds, dict) else {}
-    metrics: list[KeyMetric] = []
+    raw_intervals = (
+        uncertainty.get("intervals_by_metric") if isinstance(uncertainty, dict) else None
+    )
+    intervals = raw_intervals if isinstance(raw_intervals, dict) else {}
     specs: list[tuple[str, str, float, str]] = [
         ("gdp_change", "GDP Change", 100.0, "%"),
         ("unemployment_change", "Unemployment Change", 100.0, "%"),
         ("inflation_change", "Inflation Change", 100.0, "%"),
         ("gini_coefficient", "Gini Coefficient", 1.0, ""),
     ]
+    specs = [spec for spec in specs if isinstance(results.get(spec[0]), (int, float))] or [
+        (key, key.replace("_", " ").title(), 1.0, "")
+        for key, value in sorted(results.items())
+        if isinstance(value, (int, float))
+    ]
 
+    metrics: list[KeyMetric] = []
     for key, display_name, scale, unit in specs:
-        value_raw = results.get(key)
-        if not isinstance(value_raw, (int, float)):
+        value_raw = _safe_float(results[key])
+        if value_raw is None or not math.isfinite(value := value_raw * scale):
             continue
-        value = float(value_raw) * scale
-        ci_lower = _safe_float(bounds.get(f"{key}_lower"))
-        ci_upper = _safe_float(bounds.get(f"{key}_upper"))
-        ci_level = _safe_float(bounds.get(f"{key}_ci_level"))
+        raw_interval = intervals.get(key)
+        interval = raw_interval if isinstance(raw_interval, dict) else {}
+        lower, upper = _safe_float(interval.get("lower")), _safe_float(interval.get("upper"))
+        raw_level = interval.get("confidence_level")
+        level = _confidence_level(raw_level)
+        semantics = _read_text(interval.get("interval_semantics"))
+        statistical = semantics in {"confidence_interval", "credible_interval"}
+        nonstatistical = semantics in {"deterministic_bounds", "heuristic_range"}
+        if (
+            lower is None
+            or upper is None
+            or lower > upper
+            or not (statistical or nonstatistical)
+            or (raw_level is not None and (not statistical or level is None))
+        ):
+            interval = {}
+            semantics = None
+            lower = _safe_float(bounds.get(f"{key}_lower"))
+            upper = _safe_float(bounds.get(f"{key}_upper"))
+            level = _confidence_level(bounds.get(f"{key}_ci_level"))
+        if lower is None or upper is None or lower > upper:
+            lower, upper, level = None, None, None
         metrics.append(
             KeyMetric(
                 name=display_name,
                 value=value,
                 formatted=f"{value:+.2f}",
                 unit=unit,
-                ci_lower=ci_lower,
-                ci_upper=ci_upper,
-                ci_level=ci_level,
+                ci_lower=lower * scale if lower is not None else None,
+                ci_upper=upper * scale if upper is not None else None,
+                ci_level=level,
+                interval_semantics=semantics,
+                interval_method=_read_text(interval.get("propagation_method")),
+                interval_inference_method=_read_text(interval.get("inference_method")),
+                interval_source=_read_text(interval.get("source")),
+                interval_envelope_ref=_string_mapping(interval.get("envelope_ref")),
             )
         )
 
-    if metrics:
-        return metrics
-
-    for key, value_raw in sorted(results.items()):
-        if isinstance(value_raw, (int, float)):
-            value = float(value_raw)
-            metrics.append(
-                KeyMetric(
-                    name=key.replace("_", " ").title(),
-                    value=value,
-                    formatted=f"{value:+.2f}",
-                )
-            )
     return metrics
 
 
@@ -587,38 +638,40 @@ def _extract_distributional_summary(raw: Any) -> DistributionalSummary | None:
         return None
     breakdowns_raw = raw.get("breakdowns")
     if not isinstance(breakdowns_raw, list):
-        return None
+        breakdowns_raw = []
 
     breakdowns: list[tuple[str, list[CohortSummaryRow]]] = []
-    vulnerable_losers_count = 0
+    direction_marks = {"positive": "+", "negative": "-", "neutral": "~", "mixed": "±"}
     for breakdown in breakdowns_raw:
         if not isinstance(breakdown, dict):
             continue
         label = str(breakdown.get("dimension_label", "Breakdown"))
+        unit = _read_text(breakdown.get("primary_metric_unit"))
+        cohorts = breakdown.get("cohorts")
+        if not isinstance(cohorts, list):
+            continue
         rows: list[CohortSummaryRow] = []
-        for cohort in breakdown.get("cohorts", []):
+        for cohort in cohorts:
             if not isinstance(cohort, dict):
                 continue
-            delta = _safe_float(cohort.get("delta"))
-            if delta is None:
-                continue
-            direction = "+" if delta > 0.5 else "-" if delta < -0.5 else "~"
+            direction = direction_marks.get(_read_text(cohort.get("impact_direction")) or "")
             is_vulnerable = bool(cohort.get("is_vulnerable", False))
-            if is_vulnerable and delta < -0.5:
-                vulnerable_losers_count += 1
             rows.append(
                 CohortSummaryRow(
                     cohort_label=str(cohort.get("cohort_label", "Unknown")),
-                    population_share=float(cohort.get("population_share", 0.0)),
-                    primary_delta=delta,
+                    population_share=_share(cohort.get("population_share")),
+                    primary_delta=_safe_float(cohort.get("delta")),
                     direction=direction,
                     is_vulnerable=is_vulnerable,
+                    primary_metric_unit=unit,
                 )
             )
         if rows:
             breakdowns.append((label, rows))
 
-    if not breakdowns:
+    if not breakdowns and not any(
+        key in raw for key in ("winners_count", "losers_count", "winners_share", "losers_share")
+    ):
         return None
 
     return DistributionalSummary(
@@ -626,11 +679,16 @@ def _extract_distributional_summary(raw: Any) -> DistributionalSummary | None:
         gini_before=_safe_float(raw.get("overall_gini_before")),
         gini_after=_safe_float(raw.get("overall_gini_after")),
         gini_delta=_safe_float(raw.get("overall_gini_delta")),
-        winners_count=int(raw.get("winners_count", 0) or 0),
-        losers_count=int(raw.get("losers_count", 0) or 0),
-        winners_share=float(raw.get("winners_share", 0.0) or 0.0),
-        losers_share=float(raw.get("losers_share", 0.0) or 0.0),
-        vulnerable_losers_count=vulnerable_losers_count,
+        winners_count=_count(raw.get("winners_count")),
+        losers_count=_count(raw.get("losers_count")),
+        winners_share=_share(raw.get("winners_share")),
+        losers_share=_share(raw.get("losers_share")),
+        vulnerable_losers_count=_count(raw.get("vulnerable_losers_count")),
+        report_ref=_read_text(raw.get("report_ref")),
+        report_selector_ref=_string_mapping(raw.get("report_selector_ref")),
+        outcome_basis=_string_mapping(raw.get("outcome_basis")),
+        source_simulation_ref=_read_text(raw.get("source_simulation_ref")),
+        methodology=_read_text(raw.get("methodology")),
     )
 
 
@@ -698,9 +756,40 @@ def _enum_or_text(value: Any) -> str:
 
 
 def _safe_float(value: Any) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value)
-    return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _confidence_level(value: Any) -> float | None:
+    level = _safe_float(value)
+    return level if level is not None and 0 < level < 1 else None
+
+
+def _count(value: Any) -> int | None:
+    if type(value) is int:
+        return value if value >= 0 else None
+    number = _safe_float(value)
+    return int(number) if number is not None and number >= 0 and number.is_integer() else None
+
+
+def _share(value: Any) -> float | None:
+    number = _safe_float(value)
+    return number if number is not None and 0 <= number <= 1 else None
+
+
+def _read_text(value: Any) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _string_mapping(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    return {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, str)} or None
 
 
 def _badge_kind_for_transport(value: Any) -> str:

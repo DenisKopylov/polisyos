@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import logging
 
+import pytest
+
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
+from polisyos.core.artifacts import read_core_json_artifact
 from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import from_canonical_bytes
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
+from polisyos.foundry.analysis.distributional import build_distributional_report
 from polisyos.ir.analytics.causal import ProofBundle, persist_proof_bundle
 from polisyos.ir.analytics.distributional import (
     CohortDimension,
@@ -48,6 +52,9 @@ from polisyos.ir.analytics.uncertainty import (
 )
 from polisyos.ir.registry.refs import ArtifactRefModel
 from polisyos.scientist.nodes.builtins.decide.build_decision_packet import BuildDecisionPacketNode
+from polisyos.scientist.nodes.builtins.decide.decision_packet.outcome_sections import (
+    _build_distributional_section,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_METHOD_EVIDENCE_REF,
     ARTIFACT_DISTRIBUTIONAL_EFFECT_BUNDLE_REF,
@@ -63,7 +70,10 @@ from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 
 
-def test_decision_packet_includes_distributional_and_econometric_sections(tmp_path) -> None:
+@pytest.mark.parametrize("classification", ["missing", "all_neutral", "mixed"])
+def test_decision_packet_includes_distributional_and_econometric_sections(
+    tmp_path, classification: str
+) -> None:
     store = FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store).bundle_ref
     run = RunContext.start(store=store, registry_bundle=registry_bundle, run_id="R_packet_dist")
@@ -92,41 +102,46 @@ def test_decision_packet_includes_distributional_and_econometric_sections(tmp_pa
         PutOptions(kind="fabric.data_snapshot", media_type="application/json"),
     )
 
-    distributional_ref = persist_distributional_report(
-        _ensure_ir_artifact_store(store),
-        DistributionalReport(
-            breakdowns=[
-                DimensionBreakdown(
-                    dimension=CohortDimension.INCOME_QUINTILE,
-                    dimension_label="Income Quintiles",
-                    primary_metric="income_change_pct",
-                    primary_metric_unit=MetricUnit.PERCENT,
-                    cohorts=[
-                        CohortImpact(
-                            cohort_id="Q1",
-                            cohort_label="Q1",
-                            population_share=0.5,
-                            metric_deltas={"income_change_pct": -2.0},
-                            impact_direction=ImpactDirection.NEGATIVE,
-                            is_vulnerable=True,
-                        ),
-                        CohortImpact(
-                            cohort_id="Q5",
-                            cohort_label="Q5",
-                            population_share=0.5,
-                            metric_deltas={"income_change_pct": 3.0},
-                            impact_direction=ImpactDirection.POSITIVE,
-                        ),
-                    ],
-                )
-            ],
-            ordinal_poverty_summary={
-                "status": "included",
-                "baseline": {"ordinal_adjusted_headcount_q": 0.2},
-                "counterfactual": {"ordinal_adjusted_headcount_q": 0.1},
-            },
-        ),
+    all_neutral = classification == "all_neutral"
+    breakdown = DimensionBreakdown(
+        dimension=CohortDimension.INCOME_QUINTILE,
+        dimension_label="Income Quintiles",
+        primary_metric="income_change_pct",
+        primary_metric_unit=MetricUnit.PERCENT,
+        cohorts=[
+            CohortImpact(
+                cohort_id="Q1",
+                cohort_label="Q1",
+                population_share=0.5,
+                metric_deltas={"income_change_pct": 0.0 if all_neutral else -2.0},
+                impact_direction=ImpactDirection.NEUTRAL
+                if all_neutral
+                else ImpactDirection.NEGATIVE,
+                is_vulnerable=True,
+            ),
+            CohortImpact(
+                cohort_id="Q5",
+                cohort_label="Q5",
+                population_share=0.5,
+                metric_deltas={"income_change_pct": 0.0 if all_neutral else 3.0},
+                impact_direction=ImpactDirection.NEUTRAL
+                if all_neutral
+                else ImpactDirection.POSITIVE,
+            ),
+        ],
     )
+    ordinal_summary = {
+        "status": "included",
+        "baseline": {"ordinal_adjusted_headcount_q": 0.2},
+        "counterfactual": {"ordinal_adjusted_headcount_q": 0.1},
+    }
+    if classification == "missing":
+        report = DistributionalReport(
+            breakdowns=[breakdown], ordinal_poverty_summary=ordinal_summary
+        )
+    else:
+        report = build_distributional_report([breakdown], ordinal_poverty_summary=ordinal_summary)
+    distributional_ref = persist_distributional_report(_ensure_ir_artifact_store(store), report)
     ordinal_poverty_ref = persist_ordinal_poverty_report(
         _ensure_ir_artifact_store(store),
         OrdinalPovertyReport(
@@ -259,11 +274,11 @@ def test_decision_packet_includes_distributional_and_econometric_sections(tmp_pa
         UncertaintyEnvelope(
             point_estimate=1.8,
             confidence_interval=(1.4, 2.2),
-            confidence_level=0.95,
+            confidence_level=None,
             distribution_family=DistributionFamily.NORMAL,
             source=UncertaintySource.CAUSAL,
             propagation_method=PropagationMethod.NONE,
-            interval_semantics=IntervalSemantics.CONFIDENCE_INTERVAL,
+            interval_semantics=IntervalSemantics.DETERMINISTIC_BOUNDS,
         ),
     )
 
@@ -312,6 +327,122 @@ def test_decision_packet_includes_distributional_and_econometric_sections(tmp_pa
     assert payload["econometrics"]["result_ref"] == str(econometric_result_ref.artifact_id)
     assert payload["econometrics"]["envelope_ref"] == str(econometric_envelope_ref.artifact_id)
     assert payload["uncertainty_bounds"]["econometric_effect_point"] == 1.8
+    assert "econometric_effect_ci_level" not in payload["uncertainty_bounds"]
+
+    cold_store = FileSystemCAS(tmp_path)
+    inspected = read_core_json_artifact(cold_store, packet_ref).value
+    distributional = inspected["distributional"]
+    if classification == "missing":
+        expected_count, expected_share, expected_neutral = None, None, None
+        assert distributional["outcome_basis"] is None
+    else:
+        expected_count, expected_share, expected_neutral = (
+            (0, 0.0, 2) if all_neutral else (1, 0.5, 0)
+        )
+        assert distributional["outcome_basis"] == {
+            "kind": "modeled_cohort_partition",
+            "dimension": "income_quintile",
+            "metric_id": "income_change_pct",
+        }
+    assert distributional["winners_count"] == expected_count
+    assert distributional["losers_count"] == expected_count
+    assert distributional["winners_share"] == expected_share
+    assert distributional["losers_share"] == expected_share
+    assert distributional["neutral_count"] == expected_neutral
+    assert distributional["vulnerable_losers_count"] == expected_count
+    assert distributional["report_selector_ref"] == distributional_ref.model_dump(mode="json")
+    assert distributional["breakdowns"][0]["cohorts"][0]["impact_direction"] == (
+        "neutral" if all_neutral else "negative"
+    )
+    interval = {
+        "lower": 1.4,
+        "upper": 2.2,
+        "point": 1.8,
+        "confidence_level": None,
+        "interval_semantics": "deterministic_bounds",
+        "propagation_method": "none",
+        "source": "causal",
+        "envelope_ref": econometric_envelope_ref.model_dump(mode="json"),
+    }
+    assert inspected["uncertainty"]["intervals_by_metric"]["econometric_effect"] == interval
+    assert inspected["econometrics"]["envelope_summary"] == {
+        **interval,
+        "point_estimate": 1.8,
+        "confidence_interval": [1.4, 2.2],
+    }
+
+
+@pytest.mark.parametrize(
+    ("stale_field", "stale_value"),
+    [
+        ("key_metric", "other_income_change_pct"),
+        ("key_metric_delta", -9.0),
+        ("net_impact", -9.0),
+        ("impact_direction", "positive"),
+        ("is_vulnerable", False),
+        ("cohort_label", "Stale Q1"),
+        ("bucket", "neutral"),
+    ],
+)
+def test_decision_packet_partition_requires_selected_cohort_values(
+    tmp_path, stale_field: str, stale_value: object
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    registry_bundle = build_default_registry_bundle(store).bundle_ref
+    run = RunContext.start(
+        store=store, registry_bundle=registry_bundle, run_id="R_packet_partition"
+    )
+    ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger("test.packet.partition"))
+    breakdown = DimensionBreakdown(
+        dimension=CohortDimension.INCOME_QUINTILE,
+        dimension_label="Income Quintiles",
+        primary_metric="income_change_pct",
+        cohorts=[
+            CohortImpact(
+                cohort_id="Q1",
+                cohort_label="Q1",
+                population_share=0.5,
+                metric_deltas={"income_change_pct": -2.0},
+                impact_direction=ImpactDirection.NEGATIVE,
+                is_vulnerable=True,
+            ),
+            CohortImpact(
+                cohort_id="Q5",
+                cohort_label="Q5",
+                population_share=0.5,
+                metric_deltas={"income_change_pct": 3.0},
+                impact_direction=ImpactDirection.POSITIVE,
+            ),
+        ],
+    )
+    valid_report = build_distributional_report([breakdown])
+    valid_ref = persist_distributional_report(_ensure_ir_artifact_store(store), valid_report)
+    selected = _build_distributional_section(ctx, {ARTIFACT_DISTRIBUTIONAL_REPORT_REF: valid_ref})
+    assert selected is not None
+    assert selected["outcome_basis"] == {
+        "kind": "modeled_cohort_partition",
+        "dimension": "income_quintile",
+        "metric_id": "income_change_pct",
+    }
+    assert selected["losers_count"] == 1
+
+    stale_payload = valid_report.model_dump(mode="json")
+    partition = stale_payload["winners_losers"]
+    if stale_field == "bucket":
+        partition["neutral"].append(partition["losers"].pop())
+    else:
+        partition["losers"][0][stale_field] = stale_value
+    stale_report = DistributionalReport.model_validate(stale_payload)
+    stale_ref = persist_distributional_report(_ensure_ir_artifact_store(store), stale_report)
+    assert stale_ref.artifact_id != valid_ref.artifact_id
+    selected = _build_distributional_section(ctx, {ARTIFACT_DISTRIBUTIONAL_REPORT_REF: stale_ref})
+    assert selected is not None
+    assert selected["report_ref"] == str(stale_ref.artifact_id)
+    assert selected["outcome_basis"] is None
+    assert selected["losers_count"] is None
+    assert selected["losers_share"] is None
+    assert selected["vulnerable_losers_count"] is None
+    assert selected["breakdowns"][0]["cohorts"][0]["delta"] == -2.0
 
 
 def test_decision_packet_includes_kernel_summary_from_causal_method_evidence(tmp_path) -> None:

@@ -4,6 +4,8 @@ import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
+
 from polisyos.scientist.orchestration.orchestrator.decision_card import (
     Confidence,
     DecisionCard,
@@ -118,3 +120,63 @@ class TestDecisionCard:
             run_timeline=None,
             validation_trace=None,
         )
+
+
+@pytest.mark.parametrize(
+    ("counts_and_shares", "visible"),
+    [
+        ((0, 0, 0.0, 0.0), "**Winners:** 0 groups (0% share) | **Losers:** 0 groups (0% share)"),
+        (
+            (None, None, None, None),
+            "**Winners:** count unavailable (share unavailable) | "
+            "**Losers:** count unavailable (share unavailable)",
+        ),
+        (
+            (6, None, 0.12, None),
+            "**Winners:** 6 groups (12% share) | **Losers:** count unavailable (share unavailable)",
+        ),
+    ],
+)
+def test_distributional_card_preserves_independent_counts_and_shares(
+    counts_and_shares: tuple[int | None, int | None, float | None, float | None],
+    visible: str,
+) -> None:
+    keys = ("winners_count", "losers_count", "winners_share", "losers_share")
+    supplied = dict(zip(keys, counts_and_shares, strict=True))
+    card = DecisionCard.from_packet(
+        {
+            "run_id": "R_card_distributional",
+            "distributional": {
+                **supplied,
+                "breakdowns": [
+                    {
+                        "dimension_label": "Example cohort dimension",
+                        "primary_metric_unit": "absolute",
+                        "cohorts": [
+                            {
+                                "cohort_label": "Reported cohort",
+                                "population_share": 0,
+                                "delta": 0,
+                                "impact_direction": "neutral",
+                            },
+                            {"cohort_label": "Unmeasured cohort", "population_share": None},
+                            {
+                                "cohort_label": "Vulnerable cohort",
+                                "delta": -3,
+                                "impact_direction": "negative",
+                                "is_vulnerable": True,
+                            },
+                        ],
+                    },
+                ],
+            },
+        }
+    )
+
+    body = json.loads(json.dumps(card.to_dict()))["distributional"]
+    assert {key: body[key] for key in keys} == supplied
+    assert body["vulnerable_losers_count"] is None
+    markdown = card.render_markdown()
+    assert visible in markdown
+    assert "| Reported cohort | 0% | +0.00 | ~ |" in markdown
+    assert "| Unmeasured cohort | — | — | — |" in markdown

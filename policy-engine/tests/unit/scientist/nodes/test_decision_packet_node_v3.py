@@ -8,6 +8,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts import (
     input_ref_from_artifact_ref,
     profile_bound_ref,
+    read_core_json_artifact,
 )
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
@@ -1522,6 +1523,7 @@ def test_build_decision_packet_node_accepts_float_uncertainty_bounds(tmp_path, m
     bounds = payload["uncertainty_bounds"]
 
     assert bounds is None
+    assert not payload["uncertainty"].get("intervals_by_metric")
     assert payload["uncertainty"]["simulation_result_ref"] == str(sim_result_ref.artifact_id)
     assert payload["uncertainty"]["simulation_result_selector_ref"] == {
         "artifact_id": str(sim_result_ref.artifact_id),
@@ -1627,55 +1629,45 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
     trinity_ref = _persist_trinity_bundle(store, {"trinity": {}})
     state_snapshot_ref = _persist_state_snapshot(store)
     data_snapshot_ref = _persist_data_snapshot(store, data_ref=state_snapshot_ref)
-    report_ref = persist_causal_effect_report(
-        _ensure_ir_artifact_store(store),
-        CausalEffectReport(
-            method=CausalMethod.SYNTHETIC_CONTROL,
-            status=EstimationStatus.SUCCESS,
-            estimand="ATT",
-            point_estimate=2.5,
-            confidence_interval=(1.0, 4.0),
-            confidence_level=0.95,
-            inference_method="bootstrap",
-            refutation_results=[
-                RefutationResult(
-                    test_type=RefutationTestType.PLACEBO_TREATMENT,
-                    original_estimate=2.5,
-                    refuted_estimate=2.45,
-                    p_value=0.31,
-                    passed=True,
-                    effect_ratio=0.98,
-                    details={},
-                ),
-                RefutationResult(
-                    test_type=RefutationTestType.RANDOM_COMMON_CAUSE,
-                    original_estimate=2.5,
-                    refuted_estimate=2.0,
-                    p_value=0.02,
-                    passed=False,
-                    effect_ratio=0.8,
-                    details={},
-                ),
-            ],
-            sample_size=120,
-            n_treated=1,
-            n_control=12,
-            pre_periods=10,
-            post_periods=5,
-        ),
+    report = CausalEffectReport(
+        method=CausalMethod.SYNTHETIC_CONTROL,
+        status=EstimationStatus.SUCCESS,
+        estimand="ATT",
+        point_estimate=2.5,
+        confidence_interval=(1.0, 4.0),
+        confidence_level=0.8,
+        inference_method="bootstrap",
+        refutation_results=[
+            RefutationResult(
+                test_type=RefutationTestType.PLACEBO_TREATMENT,
+                original_estimate=2.5,
+                refuted_estimate=2.45,
+                p_value=0.31,
+                passed=True,
+                effect_ratio=0.98,
+                details={},
+            ),
+            RefutationResult(
+                test_type=RefutationTestType.RANDOM_COMMON_CAUSE,
+                original_estimate=2.5,
+                refuted_estimate=2.0,
+                p_value=0.02,
+                passed=False,
+                effect_ratio=0.8,
+                details={},
+            ),
+        ],
+        sample_size=120,
+        n_treated=1,
+        n_control=12,
+        pre_periods=10,
+        post_periods=5,
     )
-    envelope_ref = persist_uncertainty_envelope(
-        _ensure_ir_artifact_store(store),
-        UncertaintyEnvelope(
-            point_estimate=2.5,
-            confidence_interval=(1.0, 4.0),
-            confidence_level=0.95,
-            distribution_family=DistributionFamily.BOOTSTRAP,
-            source=UncertaintySource.CAUSAL,
-            propagation_method=PropagationMethod.NONE,
-            interval_semantics=IntervalSemantics.CONFIDENCE_INTERVAL,
-        ),
-    )
+    ir_store = _ensure_ir_artifact_store(store)
+    report_ref = persist_causal_effect_report(ir_store, report)
+    envelope = report.to_uncertainty_envelope()
+    assert envelope is not None
+    envelope_ref = persist_uncertainty_envelope(ir_store, envelope)
 
     state = ExperimentState(
         run_id="R_packet_causal",
@@ -1700,6 +1692,79 @@ def test_build_decision_packet_includes_causal_section(tmp_path) -> None:
     assert payload["causal"]["refutation_robust"] is False
     assert len(payload["causal"]["refutation_results"]) == 2
     assert payload["uncertainty_bounds"]["causal_effect_point"] == 2.5
+    assert payload["uncertainty_bounds"]["causal_effect_ci_level"] == 0.8
+
+    cold_store = FileSystemCAS(tmp_path)
+    inspected = read_core_json_artifact(cold_store, packet_ref).value
+    interval = {
+        "lower": 1.0,
+        "upper": 4.0,
+        "point": 2.5,
+        "confidence_level": 0.8,
+        "interval_semantics": "confidence_interval",
+        "propagation_method": "none",
+        "inference_method": "bootstrap",
+        "source": "causal",
+        "envelope_ref": envelope_ref.model_dump(mode="json"),
+    }
+    assert inspected["uncertainty"]["intervals_by_metric"]["causal_effect"] == interval
+
+    selected_envelope = ArtifactRef.model_validate(envelope_ref.model_dump(mode="json"))
+    retained = dict(read_core_json_artifact(store, selected_envelope).value)
+    del retained["confidence_level"]
+    retained_ref = store.put_json(
+        retained,
+        PutOptions(
+            kind=envelope_ref.kind,
+            media_type=envelope_ref.media_type,
+            schema=store.get_manifest(selected_envelope).artifact_schema,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF] = retained_ref
+    packet = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+    inspected = read_core_json_artifact(cold_store, packet).value
+    assert inspected["uncertainty"]["intervals_by_metric"]["causal_effect"] == {
+        **interval,
+        "confidence_level": None,
+        "envelope_ref": retained_ref.model_dump(mode="json"),
+    }
+    assert "causal_effect_ci_level" not in inspected["uncertainty_bounds"]
+
+    state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF] = selected_envelope.model_copy(
+        update={"manifest_profile_sha256": "sha256:" + "f" * 64}
+    )
+    packet = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+    inspected = read_core_json_artifact(cold_store, packet).value
+    assert not inspected["uncertainty"].get("intervals_by_metric")
+    assert inspected["uncertainty_bounds"] is None
+    assert any(
+        item["reason"] == "uncertainty_causal_envelope_load_failed"
+        for item in inspected["degraded_paths"]
+    )
+
+    failed_report = report.model_copy(
+        update={
+            "status": EstimationStatus.NUMERICAL_FAILURE,
+            "point_estimate": None,
+            "confidence_interval": None,
+        }
+    )
+    sentinel = failed_report.to_uncertainty_envelope()
+    assert sentinel is not None and sentinel.ci_upper == 1.0e12
+    sentinel_ref = persist_uncertainty_envelope(ir_store, sentinel)
+    state.artifacts_index[ARTIFACT_CAUSAL_REPORT_REF] = ArtifactRef.model_validate(
+        persist_causal_effect_report(ir_store, failed_report).model_dump(mode="json")
+    )
+    state.artifacts_index[ARTIFACT_CAUSAL_ENVELOPE_REF] = ArtifactRef.model_validate(
+        sentinel_ref.model_dump(mode="json")
+    )
+    packet = BuildDecisionPacketNode().execute(ctx, state).artifacts[0]
+    inspected = read_core_json_artifact(cold_store, packet).value
+    assert not inspected["uncertainty"].get("intervals_by_metric")
+    assert inspected["uncertainty_bounds"] is None
+    assert any("estimator_interval_unavailable" in note for note in inspected["notes"])
 
 
 def test_build_decision_packet_surfaces_dp_status_from_readiness_and_bounds(tmp_path) -> None:

@@ -17,7 +17,6 @@ from polisyos.core.contracts import (
     DecisionMonitoringContractRef,
     DistributionalReportRef,
     SimulationResult,
-    UncertaintyEnvelopeRef,
 )
 from polisyos.ir import (
     ABMAlignmentReportRef,
@@ -31,8 +30,8 @@ from polisyos.ir import (
     load_hte_result,
     load_ordinal_poverty_report,
     load_policy_recommendation,
-    load_uncertainty_envelope,
     load_welfare_bundle,
+    normalize_artifact_ref,
 )
 from polisyos.scientist.feedback.core import (
     DecisionFeedbackService,
@@ -41,6 +40,9 @@ from polisyos.scientist.feedback.core import (
 from polisyos.scientist.methods.backtesting import load_backtest_report_for_consumption
 from polisyos.scientist.nodes.builtins.decide.decision_packet.basis_sections import (
     _load_normative_arbitration,
+)
+from polisyos.scientist.nodes.builtins.decide.decision_packet.uncertainty_sections import (
+    _load_selected_interval,
 )
 from polisyos.scientist.nodes.builtins.decide.decision_packet.validation import (
     _DECISION_PACKET_LOAD_ERRORS,
@@ -598,23 +600,59 @@ def _build_distributional_section(
     }
     if report_ref is not None:
         try:
+            selector = normalize_artifact_ref(report_ref)
             report = load_distributional_report(
                 _ensure_ir_artifact_store(ctx.store),
-                DistributionalReportRef(artifact_id=report_ref.artifact_id),
+                DistributionalReportRef.model_validate(selector),
             )
+            partition = report.winners_losers
+            dimension = partition.canonical_dimension
+            partition_breakdown = report.get_breakdown(dimension) if dimension is not None else None
+            outcome_basis = None
+            if partition_breakdown is not None:
+                from polisyos.foundry.analysis.distributional import build_winners_losers_table
+
+                expected_partition = build_winners_losers_table(
+                    [partition_breakdown], canonical_dimension=dimension
+                )
+                # Compare typed source values and bucket membership, without making row order
+                # (used only for ranking) part of the aggregate outcome basis.
+                partition_matches = all(
+                    len(rows) == len(expected_rows)
+                    and {row.cohort_id: row for row in rows}
+                    == {row.cohort_id: row for row in expected_rows}
+                    for rows, expected_rows in (
+                        (partition.winners, expected_partition.winners),
+                        (partition.losers, expected_partition.losers),
+                        (partition.neutral, expected_partition.neutral),
+                    )
+                )
+                if partition_matches:
+                    outcome_basis = {
+                        "kind": "modeled_cohort_partition",
+                        "dimension": partition_breakdown.dimension.value,
+                        "metric_id": partition_breakdown.primary_metric,
+                    }
             payload.update(
                 {
+                    "report_selector_ref": selector,
+                    "source_simulation_ref": report.source_simulation_ref,
+                    "methodology": report.methodology,
+                    "outcome_basis": outcome_basis,
                     "overall_gini_before": report.overall_gini_before,
                     "overall_gini_after": report.overall_gini_after,
                     "overall_gini_delta": report.overall_gini_delta,
                     "palma_ratio_before": report.palma_ratio_before,
                     "palma_ratio_after": report.palma_ratio_after,
                     "palma_ratio_delta": report.palma_ratio_delta,
-                    "winners_count": len(report.winners_losers.winners),
-                    "losers_count": len(report.winners_losers.losers),
-                    "neutral_count": len(report.winners_losers.neutral),
-                    "winners_share": report.winners_losers.total_winners_share,
-                    "losers_share": report.winners_losers.total_losers_share,
+                    "winners_count": len(partition.winners) if outcome_basis else None,
+                    "losers_count": len(partition.losers) if outcome_basis else None,
+                    "neutral_count": len(partition.neutral) if outcome_basis else None,
+                    "winners_share": partition.total_winners_share if outcome_basis else None,
+                    "losers_share": partition.total_losers_share if outcome_basis else None,
+                    "vulnerable_losers_count": len(partition.vulnerable_losers)
+                    if outcome_basis
+                    else None,
                     "ordinal_poverty_summary": dict(report.ordinal_poverty_summary),
                     "breakdowns": [
                         {
@@ -961,17 +999,11 @@ def _build_econometrics_section(
 
     if envelope_ref is not None:
         try:
-            envelope = load_uncertainty_envelope(
-                _ensure_ir_artifact_store(ctx.store),
-                UncertaintyEnvelopeRef(artifact_id=envelope_ref.artifact_id),
-            )
+            interval = _load_selected_interval(ctx, normalize_artifact_ref(envelope_ref))
             payload["envelope_summary"] = {
-                "point_estimate": envelope.point_estimate,
-                "confidence_interval": [
-                    envelope.confidence_interval[0],
-                    envelope.confidence_interval[1],
-                ],
-                "confidence_level": envelope.confidence_level,
+                **interval,
+                "point_estimate": interval["point"],
+                "confidence_interval": [interval["lower"], interval["upper"]],
             }
         except _DECISION_PACKET_LOAD_ERRORS as exc:
             payload["envelope_parse_warning"] = "econometric_envelope_parse_failed"

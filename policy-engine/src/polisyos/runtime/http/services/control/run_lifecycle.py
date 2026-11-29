@@ -565,6 +565,7 @@ _OBSERVATIONAL_METHOD_CONTRACT_TARGET = (
 )
 _OBSERVATIONAL_SOURCE_ACCESS_STATUS = "not_established"
 _OBSERVATIONAL_METHOD_N_JOBS_PARAMETER = "n_jobs"
+_OBSERVATIONAL_METHOD_SERVER_SEED = 0
 _GRAPH_METHOD_EXECUTION_BUNDLE_ROLE = "method_execution_bundle"
 _GRAPH_METHOD_BINDING_SET_ROLE = "method_metric_binding_set"
 _MAX_GRAPH_PRODUCER_EMISSIONS = 16
@@ -2193,11 +2194,13 @@ if TYPE_CHECKING:
         PublicSignaturePopulationProvider,
         PublishedSignatureCustodyResult,
     )
+    from polisyos.scientist.methods.search.blueprint_profile import BlueprintHTEProfile
     from polisyos.scientist.methods.search.uncertainty import (
         SearchHTESourceProjectionBasis,
         SearchHTESourceProjectionJoin,
         SearchOwnedAttemptAssociation,
         SearchUncertaintyHTERequestProjection,
+        SearchUncertaintyOwnerTaskContext,
         SearchUncertaintyStore,
         SearchUncertaintyTaskBindingResolution,
     )
@@ -8448,6 +8451,7 @@ class ControlPlaneService(
         promotion_runtime: PromotionRuntime | None = None,
         protected_promotion_runtime: RuntimeProtectedPromotion | None = None,
         protected_promotion_purpose: ProtectedPromotionPurpose = "internal_policy_status_promotion",
+        blueprint_hte_profile: BlueprintHTEProfile | None = None,
         epoch_claim_lifecycle_bridge: EpochClaimLifecycleBridgeService | None = None,
         evaluation_safety_persistence_service: EvaluationSafetyPersistenceService | None = None,
         evaluation_safety_authorities_source: EvaluationSafetyAuthoritiesSource | None = None,
@@ -8680,6 +8684,7 @@ class ControlPlaneService(
                 raise ValueError("protected_promotion_runtime_artifact_store_mismatch")
         self._protected_promotion_runtime = protected_promotion_runtime
         self._protected_promotion_purpose = protected_promotion_purpose
+        self._blueprint_hte_profile = blueprint_hte_profile
         (
             self._method_registry,
             self._observational_method_registrations,
@@ -12058,6 +12063,103 @@ class ControlPlaneService(
         )
         return bounded, typed_governance, tenant_context, manifest_sha256
 
+    def resolve_blueprint_hte_profile(
+        self,
+        draft: SearchUncertaintyOwnerTaskContext,
+        *,
+        store: SearchUncertaintyStore,
+    ) -> SearchUncertaintyOwnerTaskContext | None:
+        """Prepare the configured candidate HTE profile against live Runtime owners.
+
+        Args:
+            draft: The actual Blueprint's selected input references.
+            store: The Blueprint's configured artifact handle.
+
+        Returns:
+            A ready Search task context when the configured profile matches.
+        """
+        profile = self._blueprint_hte_profile
+        if profile is None:
+            return None
+
+        from polisyos.core.contracts.control import ObservationalHTERequestV2
+        from polisyos.scientist.methods.search.blueprint_profile import (
+            BlueprintHTEProfile,
+            match_blueprint_hte_profile,
+            prepare_blueprint_hte_context,
+        )
+
+        if type(profile) is not BlueprintHTEProfile or not match_blueprint_hte_profile(
+            profile, draft, now=datetime.now(UTC)
+        ):
+            return None
+        selection = profile.observational_input
+        request = selection.hte_request
+        if type(request) is not ObservationalHTERequestV2:
+            return None
+        try:
+            source_scope = _current_source_read_scope()
+            if not source_scope.tenant_source_supported:
+                admission = self._control_store.current_execution_job_admission()
+                if admission.job.kind != "workflow_run" or admission.job.run_id != draft.run_id:
+                    return None
+                source_scope = _job_source_read_scope(admission)
+            if (source_scope.tenant_id, source_scope.cell_id) != (
+                profile.tenant_id,
+                profile.cell_id,
+            ):
+                return None
+            configured_store = self._require_search_uncertainty_store()
+            if Path(store.root).resolve() != Path(configured_store.root).resolve():
+                return None
+            _, governance, source_tenant, _ = self._read_observational_source_manifest(
+                selection.source_ref, source_scope=source_scope
+            )
+            _require_supported_candidate_source(
+                self._artifact_store, source_scope, governance, source_tenant
+            )
+            registration = self._resolve_observational_method_registration(
+                fqn=selection.method.fqn, version=selection.method.version
+            )
+            runtime_policy = self._resource_policy_for_registration(registration)
+            limits = self._observational_read_limits()
+            selected_policy = _read_observational_resource_policy_artifact(
+                store=self._require_core_bounded_member_reader(limits=limits),
+                policy_ref=profile.method_profile_ref,
+                source_ref=selection.source_ref,
+                source_governance=governance,
+                source_tenant_context=source_tenant,
+                limits=limits,
+                source_scope=source_scope,
+            )
+            if selected_policy != runtime_policy or runtime_policy.method_profile_id is None:
+                return None
+            submitted = dict(selection.method.params or {})
+            submitted.setdefault("alpha", request.alpha)
+            signature = registration.signature
+            params = self._resolve_observational_method_params(signature, submitted)
+            if params.get("alpha") != request.alpha:
+                return None
+            self._require_observational_method_resource_profile(
+                registration, params, resource_policy=runtime_policy
+            )
+            return prepare_blueprint_hte_context(
+                configured_store,
+                profile,
+                draft,
+                now=datetime.now(UTC),
+                method_abi_version=signature.version,
+                method_abi_digest=signature.abi_digest(),
+                inference_profile_id=runtime_policy.method_profile_id,
+                resolved_params=params,
+                seed=_OBSERVATIONAL_METHOD_SERVER_SEED,
+                limits=limits,
+                source_verifier=self.verify_search_hte_source_projection_join,
+            )
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.info("Candidate Blueprint HTE profile withheld: %s", type(exc).__name__)
+            return None
+
     def verify_search_hte_source_projection_join(
         self,
         *,
@@ -12735,7 +12837,7 @@ class ControlPlaneService(
             submitted_params_present=submitted_present,
             submitted_params=submitted_params,
             resolved_params=resolved_params,
-            seed=0,
+            seed=_OBSERVATIONAL_METHOD_SERVER_SEED,
             seed_policy_revision="server_seed_zero_v1",
             resource_policy=resource_policy,
             resource_policy_ref=resource_policy_ref,

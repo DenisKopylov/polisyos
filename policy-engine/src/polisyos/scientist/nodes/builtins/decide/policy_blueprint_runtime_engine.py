@@ -194,7 +194,8 @@ def _stage_configuration_entries(
         nested = vars(value) if hasattr(value, "__dict__") else {}
         if not nested:
             unresolved.add(
-                f"stage_binding:{prefix}:{type(value).__module__}.{type(value).__qualname__}"
+                f"stage_binding:{entry['stage_name']}.{prefix}:"
+                f"{type(value).__module__}.{type(value).__qualname__}"
             )
             return
         entry[f"{prefix}.class"] = f"{type(value).__module__}.{type(value).__qualname__}"
@@ -206,16 +207,16 @@ def _stage_configuration_entries(
                 entry[key] = (
                     f"{getattr(item, '__module__', '')}.{getattr(item, '__qualname__', type(item).__qualname__)}"
                 )
-                unresolved.add(f"dynamic_stage_binding:{prefix}.{name}")
+                unresolved.add(f"dynamic_stage_binding:{entry['stage_name']}.{prefix}.{name}")
             elif isinstance(item, float) and not math.isfinite(item):
                 entry[key] = "nonfinite:" + repr(item)
-                unresolved.add(f"nonfinite_stage_binding:{key}")
+                unresolved.add(f"nonfinite_stage_binding:{entry['stage_name']}.{key}")
             elif isinstance(item, (str, int, float, bool)) or item is None:
                 entry[key] = item
             elif name in {"_engine", "_stage"}:
                 capture_nested(item, key, entry)
             else:
-                unresolved.add(f"unserialized_stage_config:{prefix}.{name}")
+                unresolved.add(f"unserialized_stage_config:{entry['stage_name']}.{prefix}.{name}")
 
     for stage in sorted(stages, key=lambda item: int(item.fidelity_level)):
         entry: dict[str, str | int | float | bool | None] = {
@@ -378,7 +379,7 @@ def _build_search_uncertainty_owner_context(
             selected_method_params=session.state.causal_method_params,
         )
     )
-    return SearchUncertaintyOwnerTaskContext(
+    draft = SearchUncertaintyOwnerTaskContext(
         owner_fqn="polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_engine.run_runtime_funnel",
         run_id=session.state.run_id,
         subject_ref=candidate_ref,
@@ -402,6 +403,15 @@ def _build_search_uncertainty_owner_context(
         status="not_established",
         missing_slices=tuple(sorted(missing)),
     )
+    # Only the workflow's configured Runtime owner can prepare a selected
+    # HTE profile. Ordinary candidate metadata is part of the draft inputs.
+    selection_owner = getattr(session.ctx, "method_metric_selection_owner", None)
+    resolve_profile = getattr(selection_owner, "resolve_blueprint_hte_profile", None)
+    if callable(resolve_profile):
+        prepared = resolve_profile(draft, store=store)
+        if type(prepared) is SearchUncertaintyOwnerTaskContext and prepared.status == "ready":
+            return prepared
+    return draft
 
 
 def prepare_runtime_session(

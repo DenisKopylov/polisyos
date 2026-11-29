@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.substrate_registry import (
         CatalogServingSourceSelection,
     )
+    from polisyos.scientist.methods.search.blueprint_profile import BlueprintHTEProfile
 
 LifecycleStatus = Literal["created", "starting", "ready", "stopping", "stopped", "failed"]
 
@@ -212,6 +213,7 @@ class RuntimeContainerOverrides:
     llm_producer_settlement_store: BudgetMiddleware | None = None
     llm_cache_reuse_authorizer: Any | None = None
     llm_prompt_cache: Any | None = None
+    blueprint_hte_profile: BlueprintHTEProfile | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -824,6 +826,7 @@ class RuntimeServiceContainer:
                     llm_producer_settlement_store=self.llm_producer_settlement_store,
                     llm_cache_reuse_authorizer=self.llm_cache_reuse_authorizer,
                     llm_prompt_cache=self.llm_prompt_cache,
+                    blueprint_hte_profile=self.config.overrides.blueprint_hte_profile,
                 )
                 self.control_service = control_service
             control_service.bind_llm_producer_settlement_store(self.llm_producer_settlement_store)

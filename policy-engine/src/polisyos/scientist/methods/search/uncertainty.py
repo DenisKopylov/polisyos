@@ -82,7 +82,7 @@ def resolve_search_uncertainty_store(raw_store: object) -> SearchUncertaintyStor
     candidate = (
         raw_store.store if isinstance(raw_store, CoreToIRArtifactStoreAdapter) else raw_store
     )
-    if not isinstance(candidate, SearchUncertaintyStore):
+    if not matches_runtime_protocol(candidate, SearchUncertaintyStore):
         return None
     if not isinstance(candidate.root, Path):
         return None

@@ -96,7 +96,13 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
-from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
+from polisyos.scientist.policy_design.objectives import (
+    ConstraintStatus,
+    ObjectiveChannelValue,
+    ObjectiveDirection,
+    ObjectiveKind,
+    PolicyEvaluationVector,
+)
 from polisyos.scientist.policy_design.schema import (
     PolicyCandidateSchema,
     persist_policy_candidate_schema,
@@ -1327,6 +1333,128 @@ def _phase_d4_raw_source_params(candidate_ref: ArtifactRef) -> dict[str, object]
         },
         "baseline_policy_value": 0.5,
     }
+
+
+def test_phase_d4_score_survives_absent_but_not_unscored_base(tmp_path) -> None:
+    ctx = _build_ctx(tmp_path, run_id="R_d4_empty_base")
+    candidate_ref = _persist_policy_candidate(ctx.store, "cand-empty-base")
+    state = ExperimentState(
+        run_id="R_d4_empty_base",
+        params={**_phase_d4_raw_source_params(candidate_ref), "baseline_policy_value": "0.5"},
+    )
+    selection_vector = PolicyEvaluationVector(candidate_id="cand-empty-base")
+    selection_evaluation = BenchmarkEvaluation(
+        loop_id="loop-empty-base",
+        suite_id="policy_selection",
+        candidate_ref=candidate_ref,
+        selection_metrics={"score": 0.5},
+        sample_counts={BenchmarkSplit.SELECTION.value: 2},
+        promotable=True,
+        runtime_split_type=BenchmarkSplit.SELECTION,
+    )
+    selection_ref = persist_benchmark_evaluation(
+        ctx.store, selection_evaluation, return_selected_profile=True
+    )
+    rotating_refs, stress_refs, warnings = _run_and_register_phase_d4_challenge_suites(
+        ctx,
+        state,
+        benchmark_registry=BenchmarkRegistry(tmp_path / "benchmarks"),
+        candidate_ref=candidate_ref,
+        selection_evaluation=selection_evaluation,
+        selection_evaluation_ref=selection_ref,
+        benchmark_scope={
+            "artifact_family": "policy",
+            "claim_mode": "estimation",
+            "query_type": "policy",
+            "estimator_name": "runtime",
+            "readiness_target": "deployment_ready",
+        },
+        artifacts_index={},
+    )
+    assert not warnings
+    assert len(rotating_refs) == len(stress_refs) == 2
+    selected_roster = build_phase_d4_suite_roster(
+        ctx.store,
+        rotating_evaluation_refs=rotating_refs,
+        expected_candidate_ref=candidate_ref,
+        expected_selection_evaluation_ref=selection_ref,
+        expected_run_id=state.run_id,
+        expected_loop_id=selection_evaluation.loop_id,
+    )
+    stress_reports = [load_stress_test_report(ctx.store, ref) for ref in stress_refs]
+    assert all(report.score_status == "available" for report in stress_reports)
+
+    def compose(evaluation_vector, *, report_count=2):
+        return _ensure_stress_test_report(
+            ctx,
+            state,
+            evaluation_vector=evaluation_vector,
+            supplemental_reports=stress_reports[:report_count],
+            supplemental_report_refs=stress_refs[:report_count],
+            expected_candidate_ref=candidate_ref,
+            expected_selection_evaluation_ref=selection_ref,
+            expected_phase_d4_roster=selected_roster,
+        )
+
+    level5 = Level5RefutationGovernanceStage(require_hidden_holdout=False)
+
+    def read_gate(report_ref):
+        assert report_ref is not None
+        return level5.evaluate(
+            {"candidate_id": "cand-empty-base"},
+            {
+                "store": ctx.store,
+                "policy_candidate_ref": candidate_ref,
+                "stress_test_report_ref": report_ref,
+                "selection_evaluation_ref": selection_ref,
+                "selection_evaluation": selection_evaluation,
+                "run_id": state.run_id,
+                "phase_d4_selected_evaluation_refs": selected_roster.rotating_evaluation_refs,
+            },
+        )
+
+    finite_ref = compose(selection_vector)
+    assert finite_ref is not None
+    finite_report = load_stress_test_report(ctx.store, finite_ref)
+    assert finite_report.schema_version == "1.2"
+    assert (
+        ctx.store.get_manifest(finite_ref).artifact_schema.version == finite_report.schema_version
+    )
+    from_empty_base = read_gate(finite_ref)
+    assert from_empty_base.feedback["stress_score_status"] == "available", from_empty_base.feedback[
+        "stress_score_reason"
+    ]
+    assert from_empty_base.feedback["stress_score_case_truth_status"] == "recomputed"
+    assert from_empty_base.feedback["stress_score_value"] is not None
+
+    vulnerable_vector = PolicyEvaluationVector(
+        candidate_id="cand-empty-base",
+        hard_constraints={
+            "spending_cap": ObjectiveChannelValue(
+                name="spending_cap",
+                kind=ObjectiveKind.HARD_CONSTRAINT,
+                direction=ObjectiveDirection.MINIMIZE,
+                value=10.0,
+                status=ConstraintStatus.NEAR_BINDING,
+            )
+        },
+    )
+    vulnerable_ref = compose(vulnerable_vector)
+    assert vulnerable_ref is not None
+    vulnerable_report = load_stress_test_report(ctx.store, vulnerable_ref)
+    assert any(
+        item.vulnerability_id == "constraint_spending_cap"
+        for item in vulnerable_report.vulnerabilities
+    )
+    from_unscored_base = read_gate(vulnerable_ref)
+    assert from_unscored_base.feedback["stress_score_status"] == "profile_mismatch"
+    assert from_unscored_base.feedback["stress_score_value"] is None
+    assert from_unscored_base.terminal_action == "defer_to_human"
+
+    from_incomplete_roster = read_gate(compose(selection_vector, report_count=1))
+    assert from_incomplete_roster.feedback["stress_score_status"] == "partial"
+    assert from_incomplete_roster.feedback["stress_score_value"] is None
+    assert from_incomplete_roster.terminal_action == "defer_to_human"
 
 
 def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:

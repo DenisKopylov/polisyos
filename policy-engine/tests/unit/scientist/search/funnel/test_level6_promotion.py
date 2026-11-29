@@ -1,5 +1,6 @@
 """Level 6 consumes a protected result and preserves read-only historical payloads."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from threading import Barrier, Thread
 
@@ -179,6 +180,38 @@ def test_protected_receipt_projects_the_exact_selected_request(
         "reason": "committed",
         "receipt": receipt.model_dump(mode="json"),
     }
+
+
+@pytest.mark.parametrize("mismatch", ["source_unit", "partial_method_capsule"])
+def test_protected_stage_keeps_rejected_score_consistent_with_effect_gate(
+    admissible_score: FunnelStageResult, mismatch: str
+) -> None:
+    def unexpected_prepare() -> ProtectedPromotionRequest:
+        pytest.fail("invalid source attempted protected promotion")
+
+    def unexpected_port(request: ProtectedPromotionRequest) -> ProtectedPromotionResult:
+        pytest.fail(f"invalid source reached Runtime promotion with {request!r}")
+
+    context = {"_funnel_L5_result": admissible_score}
+    if mismatch == "source_unit":
+        context["_funnel_L5_result"] = replace(
+            admissible_score,
+            simulation_results={"gdp_change": 0.0, "metric_units": {"gdp_change": "foreign-unit"}},
+        )
+    else:
+        context["_funnel_method_metric_projection_basis"] = object()
+
+    stage = Level6PromotionStage(
+        promotion_port=unexpected_port, prepare_protected_promotion=unexpected_prepare
+    )
+    result = stage.evaluate({"candidate_id": "fixture"}, context)
+    assert result.terminal_action == "reject"
+    assert result.score_status is ObjectiveScoreStatus.INVALID
+    assert result.score_admission is not None
+    assert result.score_admission.status is ObjectiveScoreStatus.INVALID
+    assert result.objective_value is None
+    assert result.feedback["selected_objective_admission"] == "invalid"
+    assert "protected_promotion_result" not in result.feedback
 
 
 @pytest.mark.parametrize("mode", ["no_promotion", "reduced_judge", "auto_cap", "freeze_frontier"])

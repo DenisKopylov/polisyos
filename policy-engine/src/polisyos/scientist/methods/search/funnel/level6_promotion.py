@@ -22,8 +22,9 @@ from polisyos.scientist.methods.search.funnel.types import (
     FunnelStageResult,
 )
 from polisyos.scientist.methods.search.objective import (
+    ObjectiveScoreAdmission,
     ObjectiveScoreStatus,
-    selected_score_admission_status,
+    reconcile_objective_score_assessment,
 )
 from polisyos.scientist.methods.search.uncertainty import UncertaintyEnvelope
 
@@ -81,17 +82,21 @@ class Level6PromotionStage(FunnelStage):
     ) -> FunnelStageResult:
         start = datetime.now(UTC)
         prior_result = _prior_result(context)
-        objective_value = prior_result.objective_value if prior_result is not None else None
+        score_admission = (
+            _recheck_promotion_score(prior_result, context) if prior_result is not None else None
+        )
         score_status = (
-            selected_score_admission_status(
-                prior_result.score_assessment,
-                prior_result.simulation_results,
-            )
-            if prior_result is not None
+            score_admission.status
+            if score_admission is not None
             else ObjectiveScoreStatus.UNAVAILABLE
         )
-        if score_status is not ObjectiveScoreStatus.AVAILABLE:
-            objective_value = None
+        objective_value = (
+            score_admission.recomputed_assessment.value
+            if score_admission is not None
+            and score_status is ObjectiveScoreStatus.AVAILABLE
+            and score_admission.recomputed_assessment is not None
+            else None
+        )
         promotion_payload = context.get("promotion_result")
         protected_result: ProtectedPromotionResult | None = None
         failure_cards: list[TypedFailureCard] = []
@@ -321,7 +326,10 @@ class Level6PromotionStage(FunnelStage):
             objective_value=objective_value,
             is_promising=terminal_action in {"complete", "advance"},
             score_status=score_status,
-            score_assessment=(prior_result.score_assessment if prior_result is not None else None),
+            score_assessment=(
+                score_admission.reported_assessment if score_admission is not None else None
+            ),
+            score_admission=score_admission,
             stage_name=self.stage_name,
             duration_seconds=duration,
             timestamp=datetime.now(UTC),
@@ -367,6 +375,47 @@ def _submit_protected_promotion(
             status="blocked", reason="protected_promotion_receipt_binding_invalid"
         )
     return result
+
+
+def _recheck_promotion_score(
+    prior_result: FunnelStageResult, context: dict[str, Any]
+) -> ObjectiveScoreAdmission:
+    """Reopen candidate score evidence before asking the appointed action owner."""
+    from polisyos.scientist.methods.search.funnel.method_metric_source import (
+        revalidate_completed_method_metric_basis,
+    )
+    from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
+        admit_funnel_method_metric_objective_score,
+    )
+
+    assessment = prior_result.score_assessment
+    metric_intent = admit_funnel_method_metric_objective_score(context)
+    owner_context = None
+    if metric_intent is not None:
+        if metric_intent.status is not ObjectiveScoreStatus.AVAILABLE:
+            return metric_intent
+        if assessment != metric_intent.reported_assessment:
+            return ObjectiveScoreAdmission(
+                status=ObjectiveScoreStatus.INVALID,
+                predicate_status="not_established",
+                reported_assessment=assessment,
+                recomputed_assessment=None,
+                reason="promotion_score_selected_method_basis_mismatch",
+            )
+        current = revalidate_completed_method_metric_basis(
+            context.get("store"),
+            context.get("_funnel_method_metric_projection_basis"),
+            candidate_ref=context.get("policy_candidate_ref"),
+        )
+        if current is not None:
+            owner_context = current.basis
+    return reconcile_objective_score_assessment(
+        assessment,
+        prior_result.simulation_results,
+        reported_status=prior_result.score_status,
+        reported_value=prior_result.objective_value,
+        owner_context=owner_context,
+    )
 
 
 def _prior_result(context: dict[str, Any]) -> FunnelStageResult | None:

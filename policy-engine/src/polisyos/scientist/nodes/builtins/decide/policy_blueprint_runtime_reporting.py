@@ -159,6 +159,7 @@ def _ensure_stress_test_report(
         replacement_suite_ids=replacement_suite_ids,
         store=ctx.store,
         expected_phase_d4_roster=expected_phase_d4_roster,
+        include_base_score_source=existing_ref is not None or bool(report.vulnerabilities),
     )
     report = _recompute_stress_test_report(report)
     if report.score_profile in {"continuous_severity_v1", "mixed_unscored"}:
@@ -253,7 +254,7 @@ def _ensure_stress_test_report(
         PutOptions(
             kind=_STRESS_TEST_REPORT_ARTIFACT_KIND,
             media_type="application/json",
-            schema=SchemaInfo(name=_STRESS_TEST_REPORT_SCHEMA_NAME, version="1.1"),
+            schema=SchemaInfo(name=_STRESS_TEST_REPORT_SCHEMA_NAME, version=report.schema_version),
             inputs=input_refs,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
@@ -268,6 +269,7 @@ def _merge_stress_test_reports(
     replacement_suite_ids: list[str] | None = None,
     store: ArtifactStore | None = None,
     expected_phase_d4_roster: PhaseD4SuiteRoster | None = None,
+    include_base_score_source: bool = True,
 ) -> StressTestReport:
     """Merge source reports using typed selected suite refs when CAS is available.
 
@@ -281,6 +283,7 @@ def _merge_stress_test_reports(
             supplemental_reports,
             store=store,
             roster=expected_phase_d4_roster,
+            include_base_score_source=include_base_score_source,
         )
     if store is not None:
         components = [
@@ -317,6 +320,7 @@ def _merge_typed_stress_test_reports(
     *,
     store: ArtifactStore,
     roster: PhaseD4SuiteRoster,
+    include_base_score_source: bool,
 ) -> StressTestReport:
     """Replace only stale D.4 rows identified by their selected typed source refs."""
     selected = {item.suite_id: item for item in roster.suites}
@@ -396,7 +400,10 @@ def _merge_typed_stress_test_reports(
         *[item for report in supplemental_reports for item in report.vulnerabilities],
     ]
 
-    reports = [base_report, *supplemental_reports]
+    # A synthesized empty report carries neither cases nor scoring scope.
+    reports = (
+        [base_report, *supplemental_reports] if include_base_score_source else supplemental_reports
+    )
     score_source_reports: list[dict[str, Any]] = []
     for source_report in reports:
         recorded_sources = source_report.metadata.get("score_source_reports")

@@ -30,6 +30,16 @@ import {
 const DEFAULT_CARDS = "data/data_lex/edrnpa_cards_2026-04-05.xml";
 const DEFAULT_TEXTS = "data/data_lex/edrnpa_texts_2026-04-05.xml";
 
+type LexStage = keyof NonNullable<LexTriggerRequest["stages"]>;
+
+const LEX_STAGE_LABEL_KEYS = {
+  parse: "pages.lex.stageLabels.parse",
+  structure: "pages.lex.stageLabels.structure",
+  spo: "pages.lex.stageLabels.spo",
+  graph: "pages.lex.stageLabels.graph",
+  embed: "pages.lex.stageLabels.embed",
+} satisfies Record<LexStage, string>;
+
 export default function LexKnowledgeGraph() {
   const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -72,6 +82,19 @@ export default function LexKnowledgeGraph() {
 
   function toggleStage(stage: keyof typeof stages) {
     setStages((prev) => ({ ...prev, [stage]: !prev[stage] }));
+  }
+
+  function stageLabel(stage: string) {
+    // The progress tracker also records completion keys for structure and SPO.
+    const launchStage =
+      stage === "structured"
+        ? "structure"
+        : stage === "spo_extracted"
+          ? "spo"
+          : stage;
+    return Object.hasOwn(LEX_STAGE_LABEL_KEYS, launchStage)
+      ? t(LEX_STAGE_LABEL_KEYS[launchStage as LexStage])
+      : stage;
   }
 
   function updateShareState(
@@ -372,7 +395,7 @@ export default function LexKnowledgeGraph() {
                 <ToggleButton
                   key={stage}
                   data-testid={`lex-stage-${stage}`}
-                  label={stage}
+                  label={stageLabel(stage)}
                   pressed={stages[stage]}
                   size="sm"
                   onPressedChange={() => toggleStage(stage)}
@@ -466,7 +489,9 @@ export default function LexKnowledgeGraph() {
                     {Object.entries(statusQuery.data.progress_summary).map(
                       ([stage, count]) => (
                         <span key={stage} className="text-xs">
-                          <span className="text-muted">{stage}:</span>{" "}
+                          <span className="text-muted">
+                            {stageLabel(stage)}:
+                          </span>{" "}
                           <span className="font-semibold">
                             {formatNumber(count)}
                           </span>

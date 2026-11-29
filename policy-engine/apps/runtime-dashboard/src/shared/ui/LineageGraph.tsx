@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Link } from "react-router-dom";
 
 import {
@@ -59,24 +60,11 @@ export default function LineageGraph({
   maxNodesForGraph = 220,
 }: LineageGraphProps) {
   const { t } = useI18n();
+  const arrowMarkerId = useId().replaceAll(":", "");
 
   if (nodes.length === 0) {
     return (
       <p className="text-muted text-sm">{t("common.lineageGraph.empty")}</p>
-    );
-  }
-
-  if (nodes.length > maxNodesForGraph) {
-    return (
-      <div className="bg-panel/70 border-line text-muted rounded-xl border p-4 text-sm">
-        <p>
-          {t("common.lineageGraph.threshold", {
-            nodes: nodes.length,
-            maxNodes: maxNodesForGraph,
-          })}
-        </p>
-        <p className="mt-1">{t("common.lineageGraph.thresholdHint")}</p>
-      </div>
     );
   }
 
@@ -110,6 +98,65 @@ export default function LineageGraph({
     );
     return matches.length === 1 ? nodeKey(matches[0]!) : null;
   };
+  const resolvedEdges = edges.flatMap((edge) => {
+    const sourceKey = edgeNodeKey(
+      edge.parent_artifact_id,
+      edge.parent_manifest_profile_sha256,
+    );
+    const targetKey = edgeNodeKey(
+      edge.child_artifact_id,
+      edge.child_manifest_profile_sha256,
+    );
+    return sourceKey && targetKey ? [{ edge, sourceKey, targetKey }] : [];
+  });
+
+  if (resolvedEdges.length === 0) {
+    return (
+      <section
+        className="bg-surface/80 border-line rounded-xl border p-3"
+        data-testid="lineage-related-materials"
+      >
+        <h3 className="text-muted mb-2 text-xs font-semibold uppercase">
+          {t("pages.artifacts.relatedRefs")}
+        </h3>
+        <ul className="space-y-2 text-sm">
+          {sortedNodes.map((node) => (
+            <li
+              key={nodeKey(node)}
+              className="border-line rounded-lg border p-2"
+            >
+              <Link
+                className="font-semibold underline"
+                to={artifactHrefFor(nodeRef(node))}
+              >
+                {node.artifact_id}
+              </Link>{" "}
+              <span>{node.kind ?? t("common.lineageGraph.unknownKind")}</span>{" "}
+              <span>{node.status}</span>{" "}
+              <span className="font-mono text-xs">
+                {node.manifest_profile_sha256 ??
+                  t("common.lineageGraph.unqualifiedProfile")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
+
+  if (nodes.length > maxNodesForGraph) {
+    return (
+      <div className="bg-panel/70 border-line text-muted rounded-xl border p-4 text-sm">
+        <p>
+          {t("common.lineageGraph.threshold", {
+            nodes: nodes.length,
+            maxNodes: maxNodesForGraph,
+          })}
+        </p>
+        <p className="mt-1">{t("common.lineageGraph.thresholdHint")}</p>
+      </div>
+    );
+  }
   const columns = new Map<number, LineageNode[]>();
   for (const node of sortedNodes) {
     const bucket = columns.get(node.depth) ?? [];
@@ -143,17 +190,21 @@ export default function LineageGraph({
           role="img"
           aria-label={t("common.lineageGraph.ariaLabel")}
         >
-          {edges.map((edge) => {
-            const sourceKey = edgeNodeKey(
-              edge.parent_artifact_id,
-              edge.parent_manifest_profile_sha256,
-            );
-            const targetKey = edgeNodeKey(
-              edge.child_artifact_id,
-              edge.child_manifest_profile_sha256,
-            );
-            const source = sourceKey ? positions.get(sourceKey) : undefined;
-            const target = targetKey ? positions.get(targetKey) : undefined;
+          <defs>
+            <marker
+              id={arrowMarkerId}
+              markerWidth="8"
+              markerHeight="8"
+              refX="7"
+              refY="4"
+              orient="auto"
+            >
+              <path d="M 0 0 L 8 4 L 0 8 z" fill={chartTheme.axis} />
+            </marker>
+          </defs>
+          {resolvedEdges.map(({ edge, sourceKey, targetKey }, index) => {
+            const source = positions.get(sourceKey);
+            const target = positions.get(targetKey);
             if (!source || !target) {
               return null;
             }
@@ -166,11 +217,13 @@ export default function LineageGraph({
 
             return (
               <path
-                key={`${sourceKey}->${targetKey}:${edge.role}`}
+                key={`${sourceKey}->${targetKey}:${edge.role}:${index}`}
+                data-testid="lineage-direction-path"
                 d={`M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`}
                 stroke={chartTheme.axis}
                 strokeWidth={1.5}
                 fill="none"
+                markerEnd={`url(#${arrowMarkerId})`}
               />
             );
           })}
@@ -244,6 +297,33 @@ export default function LineageGraph({
           );
         })}
       </div>
+      <ol className="mt-3 space-y-1 text-xs" data-testid="lineage-edge-list">
+        {resolvedEdges.map(({ edge, sourceKey, targetKey }, index) => (
+          <li key={`${sourceKey}->${targetKey}:${edge.role}:${index}`}>
+            <span className="font-mono break-all">
+              {edge.parent_artifact_id}
+            </span>
+            {edge.parent_manifest_profile_sha256 ? (
+              <span className="font-mono break-all">
+                {" "}
+                ({edge.parent_manifest_profile_sha256})
+              </span>
+            ) : null}
+            {" → "}
+            <span className="font-mono break-all">
+              {edge.child_artifact_id}
+            </span>
+            {edge.child_manifest_profile_sha256 ? (
+              <span className="font-mono break-all">
+                {" "}
+                ({edge.child_manifest_profile_sha256})
+              </span>
+            ) : null}
+            {" · "}
+            <span>{edge.role}</span>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }

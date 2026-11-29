@@ -119,7 +119,7 @@ const runContext = {
 } satisfies RunEvidenceContext;
 
 describe("Phase 3.2 production slice adapters", () => {
-  it("builds a freshness braid with a governing lag and derived fact pressure", () => {
+  it("separates projection time from source-as-of and connector health lag", () => {
     const view = buildFreshnessBraidView({
       connectors,
       generatedAt: "2026-03-10T12:00:00Z",
@@ -129,8 +129,9 @@ describe("Phase 3.2 production slice adapters", () => {
     });
 
     expect(view.threads).toHaveLength(2);
+    expect(view.projectionGeneratedAt).toBe("2026-03-10T12:00:00Z");
     expect(view.governingThreadId).toBe("tax-ledger");
-    expect(view.governingLagMs).toBe(28 * 60 * 60 * 1000);
+    expect(view.governingConnectorHealthLagMs).toBe(28 * 60 * 60 * 1000);
     expect(view.joinNodes[0]).toMatchObject({
       id: "run-evidence-join",
       sourceCount: 2,
@@ -138,25 +139,31 @@ describe("Phase 3.2 production slice adapters", () => {
     expect(
       view.threads.find((thread) => thread.connectorId === "world-bank"),
     ).toMatchObject({
-      derivedFactCount: 2,
-      governing: false,
-      profileIds: ["macro-profile"],
-      state: expect.objectContaining({
+      connectorHealthCheckedAt: "2026-03-10T06:00:00Z",
+      connectorHealthLagMs: 6 * 60 * 60 * 1000,
+      connectorHealthState: expect.objectContaining({
         authorityPurpose: "diagnostic_display",
         label: "ok",
         purpose: "interaction_only",
       }),
+      derivedFactCount: 2,
+      governing: false,
+      profileIds: ["macro-profile"],
+      sourceAsOf: null,
     });
     expect(
       view.threads.find((thread) => thread.connectorId === "tax-ledger"),
     ).toMatchObject({
-      derivedFactCount: 1,
-      governing: true,
-      state: expect.objectContaining({
+      connectorHealthCheckedAt: "2026-03-09T08:00:00Z",
+      connectorHealthLagMs: 28 * 60 * 60 * 1000,
+      connectorHealthState: expect.objectContaining({
         authorityPurpose: "diagnostic_display",
         label: "fail",
         purpose: "interaction_only",
       }),
+      derivedFactCount: 1,
+      governing: true,
+      sourceAsOf: null,
     });
   });
 
@@ -248,13 +255,17 @@ describe("Phase 3.2 production slice adapters", () => {
       "warehouse",
       "tax-ledger",
     ]);
+    expect(braid.projectionGeneratedAt).toBe("2026-03-10T12:00:00Z");
     expect(braid.threads[0]).toMatchObject({
-      profileIds: ["macro-profile"],
-      state: expect.objectContaining({
+      connectorHealthCheckedAt: null,
+      connectorHealthLagMs: null,
+      connectorHealthState: expect.objectContaining({
         authorityPurpose: "diagnostic_display",
-        label: "ok",
+        label: "unknown",
         purpose: "interaction_only",
       }),
+      profileIds: ["macro-profile"],
+      sourceAsOf: null,
       volume: 4,
     });
     expect(cards[0]).toMatchObject({

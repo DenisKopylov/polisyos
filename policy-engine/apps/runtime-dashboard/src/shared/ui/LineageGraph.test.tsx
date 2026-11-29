@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import type { ComponentProps } from "react";
 
 import { renderWithProviders } from "@/test/render";
@@ -30,6 +30,96 @@ describe("LineageGraph", () => {
     expect(screen.getByText("Lineage graph is empty.")).toBeInTheDocument();
   });
 
+  it("shows related materials instead of a graph without verified edges", () => {
+    const profile = `sha256:${"a".repeat(64)}`;
+    renderWithProviders(
+      <LineageGraph
+        nodes={[
+          {
+            artifact_id: "artifact-root",
+            manifest_profile_sha256: profile,
+            depth: 0,
+            kind: "decision_packet",
+            status: "present",
+          },
+          {
+            artifact_id: "artifact-other",
+            depth: 1,
+            kind: "evidence_bundle",
+            status: "present",
+          },
+        ]}
+        edges={[]}
+      />,
+    );
+
+    const related = screen.getByTestId("lineage-related-materials");
+    expect(within(related).getAllByRole("listitem")).toHaveLength(2);
+    expect(within(related).getByText("Related refs")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: "Artifact lineage graph" }),
+    ).not.toBeInTheDocument();
+    const href = new URL(
+      within(related)
+        .getByRole("link", { name: "artifact-root" })
+        .getAttribute("href") ?? "",
+      "http://localhost",
+    );
+    expect(href.searchParams.get("artifactRefKey")).toBe(
+      evidenceArtifactRefKey({
+        artifact_id: "artifact-root",
+        kind: "decision_packet",
+        media_type: null,
+        manifest_profile_sha256: profile,
+      }),
+    );
+  });
+
+  it("does not invent dependencies for an unresolved profile or ambiguous endpoint", () => {
+    const profile = `sha256:${"a".repeat(64)}`;
+    renderWithProviders(
+      <LineageGraph
+        nodes={[
+          {
+            artifact_id: "artifact-root",
+            manifest_profile_sha256: profile,
+            depth: 0,
+            kind: "profile.json",
+            status: "present",
+          },
+          {
+            artifact_id: "artifact-root",
+            manifest_profile_sha256: profile,
+            depth: 0,
+            kind: "profile.text",
+            status: "present",
+          },
+          { artifact_id: "artifact-child", depth: 1, status: "present" },
+        ]}
+        edges={[
+          {
+            parent_artifact_id: "artifact-root",
+            parent_manifest_profile_sha256: profile,
+            child_artifact_id: "artifact-child",
+            role: "ambiguous_source",
+          },
+          {
+            parent_artifact_id: "artifact-root",
+            parent_manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+            child_artifact_id: "artifact-child",
+            role: "wrong_profile",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByTestId("lineage-related-materials")).toBeInTheDocument();
+    expect(screen.queryByTestId("lineage-edge-list")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: "Artifact lineage graph" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders the threshold fallback when the graph exceeds the configured size", () => {
     renderWithProviders(
       <LineageGraph
@@ -38,7 +128,18 @@ describe("LineageGraph", () => {
           depth: index,
           status: "ok",
         }))}
-        edges={[]}
+        edges={[
+          {
+            parent_artifact_id: "artifact-0",
+            child_artifact_id: "artifact-1",
+            role: "selected_input",
+          },
+          {
+            parent_artifact_id: "artifact-1",
+            child_artifact_id: "artifact-2",
+            role: "derived_from",
+          },
+        ]}
         maxNodesForGraph={2}
       />,
     );
@@ -53,7 +154,7 @@ describe("LineageGraph", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders lineage cards and artifact inspection links", () => {
+  it("renders two directed dependencies, their roles, and artifact inspection links", () => {
     renderWithProviders(
       <LineageGraph
         nodes={[
@@ -69,6 +170,12 @@ describe("LineageGraph", () => {
             kind: "evidence_bundle",
             status: "error",
           },
+          {
+            artifact_id: "artifact-grandchild",
+            depth: 2,
+            kind: "source_record",
+            status: "present",
+          },
         ]}
         edges={[
           {
@@ -76,15 +183,35 @@ describe("LineageGraph", () => {
             child_artifact_id: "artifact-child",
             role: "derived_from",
           },
+          {
+            parent_artifact_id: "artifact-child",
+            child_artifact_id: "artifact-grandchild",
+            role: "selected_input",
+          },
         ]}
         rootArtifactIds={["artifact-root"]}
       />,
     );
 
-    expect(screen.getByText("artifact-root")).toBeInTheDocument();
-    expect(screen.getByText("artifact-child")).toBeInTheDocument();
+    expect(screen.getAllByText("artifact-root")).toHaveLength(2);
+    expect(screen.getAllByText("artifact-child")).toHaveLength(3);
     expect(screen.getByText("decision_packet")).toBeInTheDocument();
     expect(screen.getByText("evidence_bundle")).toBeInTheDocument();
+    const edgeList = screen.getByTestId("lineage-edge-list");
+    expect(within(edgeList).getAllByRole("listitem")).toHaveLength(2);
+    expect(edgeList).toHaveTextContent(
+      "artifact-root → artifact-child · derived_from",
+    );
+    expect(edgeList).toHaveTextContent(
+      "artifact-child → artifact-grandchild · selected_input",
+    );
+    expect(screen.getAllByTestId("lineage-direction-path")).toHaveLength(2);
+    for (const path of screen.getAllByTestId("lineage-direction-path")) {
+      expect(path).toHaveAttribute(
+        "marker-end",
+        expect.stringMatching(/^url\(#.+\)$/),
+      );
+    }
     const rootInspectLink = screen.getAllByRole("link", { name: "Inspect" })[0];
     const rootHref = new URL(
       rootInspectLink?.getAttribute("href") ?? "",
@@ -161,7 +288,7 @@ describe("LineageGraph", () => {
       />,
     );
 
-    expect(screen.getAllByText("artifact-shared")).toHaveLength(2);
+    expect(screen.getAllByText("artifact-shared")).toHaveLength(4);
     expect(screen.getByText("profile.first")).toBeInTheDocument();
     expect(screen.getByText("profile.second")).toBeInTheDocument();
     expect(
@@ -223,8 +350,8 @@ describe("LineageGraph", () => {
 
     expect(screen.getByText("profile.json")).toBeInTheDocument();
     expect(screen.getByText("profile.text")).toBeInTheDocument();
-    const urls = screen
-      .getAllByRole("link", { name: "Inspect" })
+    const urls = within(screen.getByTestId("lineage-related-materials"))
+      .getAllByRole("link", { name: "artifact-shared" })
       .map(
         (link) => new URL(link.getAttribute("href") ?? "", "http://localhost"),
       );

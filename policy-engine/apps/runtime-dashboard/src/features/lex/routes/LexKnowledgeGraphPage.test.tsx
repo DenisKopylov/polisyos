@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+
 const {
   useCapabilitiesMock,
   useLexGraphStatsMock,
@@ -64,10 +66,17 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
   >("@/shared/i18n/LocaleProvider");
   return {
     ...actual,
-    useI18n: () => ({
-      t: (key: string, payload?: Record<string, unknown>) =>
-        payload ? `${key}:${JSON.stringify(payload)}` : key,
-    }),
+    useI18n: () => {
+      const localized = actual.useOptionalI18n();
+      return {
+        t: (key: string, payload?: Record<string, unknown>) => {
+          if (key.startsWith("pages.lex.stageLabels.")) {
+            return localized.t(key);
+          }
+          return payload ? `${key}:${JSON.stringify(payload)}` : key;
+        },
+      };
+    },
   };
 });
 
@@ -255,6 +264,94 @@ describe("LexKnowledgeGraphPage", () => {
       { routeId: "lex.knowledge" },
     );
   });
+
+  it.each([
+    {
+      locale: "en",
+      names: [
+        "Document parsing",
+        "Document structuring",
+        "Claim extraction",
+        "Graph construction",
+        "Embedding generation",
+      ],
+    },
+    {
+      locale: "uk",
+      names: [
+        "Розбір документів",
+        "Структурування документів",
+        "Виділення тверджень",
+        "Побудова графа",
+        "Створення векторних представлень",
+      ],
+    },
+  ])(
+    "uses the same $locale stage names for launch and progress",
+    async ({ locale, names }) => {
+      const previousLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
+      localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      try {
+        const user = userEvent.setup();
+        useLexPipelineStatusMock.mockImplementation(
+          (pipelineId: string | null) => ({
+            data: pipelineId
+              ? {
+                  state: "running",
+                  progress_summary: {
+                    parse: 31,
+                    structured: 32,
+                    spo_extracted: 33,
+                    graph: 34,
+                    embed: 35,
+                    verify_signatures: 36,
+                  },
+                }
+              : undefined,
+          }),
+        );
+        renderLexPage();
+
+        for (const name of names) {
+          expect(screen.getByRole("button", { name })).toHaveAttribute(
+            "aria-pressed",
+            "true",
+          );
+        }
+        await user.click(screen.getByTestId("lex-stage-structure"));
+        await user.click(screen.getByTestId("lex-stage-spo"));
+        await user.click(
+          screen.getByRole("button", { name: "pages.lex.launchPipeline" }),
+        );
+
+        expect(
+          useLexTriggerMock.mock.results[0]?.value.mutate,
+        ).toHaveBeenCalledWith(
+          expect.objectContaining({
+            stages: {
+              parse: true,
+              structure: false,
+              spo: false,
+              graph: true,
+              embed: true,
+            },
+          }),
+          expect.any(Object),
+        );
+        for (const name of names) {
+          expect(screen.getByText(`${name}:`)).toBeVisible();
+        }
+        expect(screen.getByText("verify_signatures:")).toBeVisible();
+        expect(screen.getByText("36")).toBeVisible();
+      } finally {
+        if (previousLocale === null) {
+          localStorage.removeItem(LOCALE_STORAGE_KEY);
+        } else {
+          localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+        }
+      }
+    },
+  );
 
   it("keeps transport failures distinct from completed empty search", () => {
     useLexGraphStatsMock.mockReturnValueOnce({

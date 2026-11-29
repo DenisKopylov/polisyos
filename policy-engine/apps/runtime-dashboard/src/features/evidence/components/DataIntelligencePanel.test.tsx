@@ -199,6 +199,7 @@ describe("DataIntelligencePanel", () => {
           index_docs_total: 42,
           index_size_bytes: 2_048,
           indexed_sources: 3,
+          last_updated: "2026-03-10T08:00:00Z",
         },
       },
       error: null,
@@ -533,6 +534,56 @@ describe("DataIntelligencePanel", () => {
     expect(screen.getByText("Review source freshness")).toBeInTheDocument();
     expect(screen.getAllByText(/world-bank/).length).toBeGreaterThan(0);
   }, 15_000);
+
+  it.each([
+    {
+      name: "a cold index",
+      lastUpdated: null,
+      isError: false,
+      expected: "common.unknown",
+    },
+    {
+      name: "an observed update",
+      lastUpdated: "2026-03-10T08:00:00Z",
+      isError: false,
+      expected: "0",
+    },
+    {
+      name: "a failed read with an earlier update",
+      lastUpdated: "2026-03-10T08:00:00Z",
+      isError: true,
+      expected: "common.unknown",
+    },
+  ])(
+    "shows the last-run count consistently in both panels for $name",
+    ({ lastUpdated, isError, expected }) => {
+      useDataIndexStatsMock.mockReturnValue({
+        data: {
+          stats: {
+            docs_added_last_run: 0,
+            index_docs_total: 42,
+            index_size_bytes: 2_048,
+            indexed_sources: 3,
+            last_updated: lastUpdated,
+          },
+        },
+        error: isError ? new Error("index stats refresh failed") : null,
+        isError,
+      });
+      renderWithProviders(<DataIntelligencePanel />, {
+        interactiveProviders: true,
+      });
+
+      const lastRunGroups = screen.getAllByRole("group", {
+        name: "panels.dataIntelligence.docsAddedLastRun",
+      });
+      expect(lastRunGroups).toHaveLength(2);
+      for (const group of lastRunGroups) {
+        expect(within(group).getByText(expected)).toBeVisible();
+      }
+      expect(screen.getByText("42")).toBeVisible();
+    },
+  );
 
   it("keeps catalog profile selection explicit and explains unresolved or conflicting intent", async () => {
     const user = userEvent.setup();

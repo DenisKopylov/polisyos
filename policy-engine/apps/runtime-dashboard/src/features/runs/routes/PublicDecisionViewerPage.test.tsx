@@ -1,5 +1,5 @@
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
 import {
@@ -228,8 +228,17 @@ describe("PublicDecisionViewerPage", () => {
       expect(
         screen.queryByTestId("publication-packet-panel"),
       ).not.toBeInTheDocument();
+      const unavailable = await screen.findByTestId(
+        "public-decision-unavailable",
+      );
       expect(
-        await screen.findByText(
+        within(unavailable).getByText(/This link does not provide a server/),
+      ).toHaveClass("text-muted-foreground");
+      expect(within(unavailable).getByRole("status")).toHaveClass(
+        "text-muted-foreground",
+      );
+      expect(
+        within(unavailable).getByText(
           /client_token_not_server_issued|record_not_issued/,
         ),
       ).toBeInTheDocument();
@@ -248,7 +257,7 @@ describe("PublicDecisionViewerPage", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(/does not establish publication authority/i),
-    ).toBeInTheDocument();
+    ).toHaveClass("text-muted-foreground");
     for (const dimension of dimensionNames) {
       expect(
         screen.getByTestId(`verification-dimension-${dimension}`),

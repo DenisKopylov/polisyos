@@ -19,13 +19,14 @@ import { buildPromotionReviewId } from "@/app/realtime/reviewIds";
 import { useReviewCollaborationSurface } from "@/app/realtime/useReviewCollaborationSurface";
 import { useLivePromotionDecision } from "@/features/evidence/hooks/useLivePromotionDecision";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
-import type {
-  EvidenceArtifactRef,
-  EvidenceFocus,
-  RunEvidenceContext,
-  RunEvidenceNeed,
-  RunEvidencePlan,
-  RunEvidencePromotion,
+import {
+  readObservedDocsAddedLastRun,
+  type EvidenceArtifactRef,
+  type EvidenceFocus,
+  type RunEvidenceContext,
+  type RunEvidenceNeed,
+  type RunEvidencePlan,
+  type RunEvidencePromotion,
 } from "@/shared/lib/domain/evidence";
 import { jsonValueEquals } from "@/shared/lib/domain/jsonValueEquals";
 import { normalizeTemporalInstant } from "@/shared/lib/domain/temporal";
@@ -213,6 +214,14 @@ export default function DataIntelligencePanel({
   );
 
   const indexStatsQuery = useDataIndexStats();
+  const docsAddedLastRun = readObservedDocsAddedLastRun(
+    indexStatsQuery.isError ? null : indexStatsQuery.data?.stats,
+  );
+  const docsAddedLastRunLabel = t("panels.dataIntelligence.docsAddedLastRun");
+  const docsAddedLastRunValue =
+    docsAddedLastRun === null
+      ? t("common.unknown")
+      : formatNumber(docsAddedLastRun);
   const promotionCandidatesQuery = useDataPromotionCandidates();
   const resolveMutation = useResolveDataNeeds();
   const discoverMutation = useDiscoverDataSources();
@@ -746,15 +755,15 @@ export default function DataIntelligencePanel({
               {formatNumber(indexStatsQuery.data?.stats.indexed_sources ?? 0)}
             </p>
           </div>
-          <div className="compact-metric">
+          <div
+            className="compact-metric"
+            role="group"
+            aria-label={docsAddedLastRunLabel}
+          >
             <p className="text-muted text-xs uppercase">
-              {t("panels.dataIntelligence.docsAddedLastRun")}
+              {docsAddedLastRunLabel}
             </p>
-            <p className="mt-1 font-semibold">
-              {formatNumber(
-                indexStatsQuery.data?.stats.docs_added_last_run ?? 0,
-              )}
-            </p>
+            <p className="mt-1 font-semibold">{docsAddedLastRunValue}</p>
           </div>
           <div className="compact-metric">
             <p className="text-muted text-xs uppercase">{t("common.gaps")}</p>
@@ -1065,13 +1074,13 @@ export default function DataIntelligencePanel({
                   {formatNumber(indexStatsQuery.data.stats.indexed_sources)}
                 </p>
               </div>
-              <div className="bg-surface/40 border-line rounded-lg border p-2 text-xs">
-                <p className="text-muted">
-                  {t("panels.dataIntelligence.docsAddedLastRun")}
-                </p>
-                <p className="text-sm font-semibold">
-                  {formatNumber(indexStatsQuery.data.stats.docs_added_last_run)}
-                </p>
+              <div
+                className="bg-surface/40 border-line rounded-lg border p-2 text-xs"
+                role="group"
+                aria-label={docsAddedLastRunLabel}
+              >
+                <p className="text-muted">{docsAddedLastRunLabel}</p>
+                <p className="text-sm font-semibold">{docsAddedLastRunValue}</p>
               </div>
             </div>
             {discoverMutation.data ? (

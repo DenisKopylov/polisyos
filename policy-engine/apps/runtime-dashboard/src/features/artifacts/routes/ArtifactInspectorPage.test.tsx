@@ -629,6 +629,8 @@ describe("ArtifactInspectorPage", () => {
         'pages.artifacts.corruptedArtifacts:{"artifacts":"corrupted-1"}',
       ),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("lineage-related-materials")).toBeInTheDocument();
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
   it("passes the reading view mode through artifact search params", () => {

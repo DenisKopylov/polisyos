@@ -16,6 +16,19 @@ type CapabilityDiscoveryPanelProps = Readonly<{
   request: CapabilitySearchRequest;
 }>;
 
+type SearchCompleteness =
+  CapturedCapabilitySearch["response"]["frontier"]["completeness_status"];
+
+const completenessMessages = {
+  complete: "capabilityDiscovery.complete",
+  complete_no_match: "capabilityDiscovery.noHit",
+  recall_unmeasured: "capabilityDiscovery.coverageUnknown",
+  budget_cutoff: "capabilityDiscovery.coveragePartial",
+  index_stale: "capabilityDiscovery.coveragePartial",
+  producer_unavailable: "capabilityDiscovery.coveragePartial",
+  producer_missing: "capabilityDiscovery.coveragePartial",
+} as const satisfies Record<SearchCompleteness, string>;
+
 type PacketPathPart = number | string;
 type PacketLeafType =
   | "array"
@@ -109,6 +122,20 @@ export function CapabilityDiscoveryPanel({
   );
   const query = useCapabilitySearch(searchRequest, baseUrl);
   const captured = query.isError ? undefined : query.data;
+  const announcement = query.isError
+    ? t("capabilityDiscovery.unavailable")
+    : query.isLoading
+      ? t("common.loading")
+      : captured
+        ? t("capabilityDiscovery.resultAnnouncement", {
+            count: captured.response.results.length,
+            status: t(
+              completenessMessages[
+                captured.response.frontier.completeness_status
+              ],
+            ),
+          })
+        : null;
 
   useEffect(() => {
     setQueryText(request.search.query_text);
@@ -156,14 +183,13 @@ export function CapabilityDiscoveryPanel({
         value={queryText}
         onChange={(event) => setQueryText(event.target.value)}
       />
-      {query.isLoading ? (
-        <p className="text-muted mt-3 text-sm">{t("common.loading")}</p>
-      ) : null}
-      {query.isError ? (
-        <p className="mt-3 text-sm text-red-700">
-          {t("capabilityDiscovery.unavailable")}
-        </p>
-      ) : null}
+      <p
+        aria-live="polite"
+        role="status"
+        className="text-muted-foreground mt-3 text-sm"
+      >
+        {announcement}
+      </p>
       {captured ? <CapabilityDiscoveryContent captured={captured} /> : null}
     </Card>
   );
@@ -177,13 +203,6 @@ function CapabilityDiscoveryContent({
   const { candidates, rejected_candidates: rejectedCandidates } = frontier;
   return (
     <div className="mt-4 space-y-3">
-      <p aria-live="polite" role="status" className="sr-only">
-        {t("capabilityDiscovery.resultAnnouncement", {
-          count: results.length,
-          status: frontier.completeness_status,
-          reasons: frontier.incompleteness_reasons.join(", "),
-        })}
-      </p>
       <section aria-label={t("capabilityDiscovery.requestSection")}>
         <p className="text-sm font-medium">
           {t("capabilityDiscovery.requestLabel")}{" "}
@@ -211,26 +230,6 @@ function CapabilityDiscoveryContent({
           ))}
         </p>
       </section>
-      <div>
-        <Badge kind="neutral">
-          <span data-capability-completeness-status>
-            {frontier.completeness_status}
-          </span>
-        </Badge>
-        <p className="text-muted mt-1 text-sm">
-          {frontier.incompleteness_reasons.length > 0
-            ? frontier.incompleteness_reasons.map((reason, index) => (
-                <span key={`${reason}:${index}`}>
-                  {index > 0 ? ", " : null}
-                  <span data-capability-incompleteness-reason>{reason}</span>
-                </span>
-              ))
-            : t("capabilityDiscovery.complete")}
-        </p>
-      </div>
-      {results.length === 0 ? (
-        <p className="text-muted text-sm">{t("capabilityDiscovery.noHit")}</p>
-      ) : null}
       <ul className="space-y-2">
         {results.map((item) => (
           <li
@@ -336,6 +335,17 @@ function CapabilityDiscoveryContent({
       <section aria-label={t("capabilityDiscovery.frontier")}>
         <p className="text-sm font-medium">
           {t("capabilityDiscovery.frontier")}
+        </p>
+        <p className="text-muted-foreground text-xs">
+          <code data-capability-completeness-status>
+            {frontier.completeness_status}
+          </code>
+          {frontier.incompleteness_reasons.map((reason, index) => (
+            <span key={`${reason}:${index}`}>
+              {" · "}
+              <code data-capability-incompleteness-reason>{reason}</code>
+            </span>
+          ))}
         </p>
         <p className="text-muted text-xs">
           {t("capabilityDiscovery.requestedLabel")}{" "}

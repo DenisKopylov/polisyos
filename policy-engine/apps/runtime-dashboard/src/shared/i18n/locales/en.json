@@ -2163,6 +2163,13 @@
       "statusFilter": "Status filter",
       "statusFilterPlaceholder": "Чинний, ...",
       "stages": "Stages",
+      "stageLabels": {
+        "parse": "Document parsing",
+        "structure": "Document structuring",
+        "spo": "Claim extraction",
+        "graph": "Graph construction",
+        "embed": "Embedding generation"
+      },
       "resume": "resume",
       "launching": "Launching...",
       "pipelineRunning": "Pipeline running...",
@@ -4170,7 +4177,7 @@
     "qualityNeedsReview": "Quality evidence needs operator review."
   },
   "capabilityDiscovery": {
-    "resultAnnouncement": "{count, plural, one {Candidate search returned # result} other {Candidate search returned # results}}; {status}; {reasons}",
+    "resultAnnouncement": "{count, plural, one {Candidate search returned # result} other {Candidate search returned # results}}. {status}",
     "requestSection": "Capability request",
     "requestLabel": "Request:",
     "referenceLabel": "ref:",
@@ -4199,7 +4206,9 @@
     "downloadMachine": "Download MACHINE JSON",
     "searchLabel": "Search capabilities",
     "unavailable": "Capability discovery is unavailable.",
-    "complete": "No incompleteness was reported.",
+    "complete": "Search coverage is complete.",
+    "coveragePartial": "Search coverage is partial.",
+    "coverageUnknown": "Search coverage is unknown.",
     "noHit": "No capability matched this search. The frontier below records the result.",
     "frontier": "Search frontier"
   },

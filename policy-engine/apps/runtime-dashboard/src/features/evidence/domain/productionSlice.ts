@@ -10,20 +10,25 @@ import type { QuantityValueOutput } from "@polisyos/runtime-api-client";
 
 export type FreshnessBraidThread = {
   connectorId: string;
+  /** Time of the connector health check, not the selected data's source time. */
+  connectorHealthCheckedAt: string | null;
+  connectorHealthLagMs: number | null;
+  /** Diagnostic connector health only; this does not establish source freshness. */
+  connectorHealthState: InteractionState;
   derivedFactCount: number;
   governing: boolean;
   label: string;
-  lagMs: number | null;
-  lastObservedAt: string | null;
   profileIds: string[];
-  slaMs: number;
-  state: InteractionState;
+  /** The current connector/profile APIs do not carry a selected source as-of. */
+  sourceAsOf: string | null;
+  connectorHealthSlaMs: number;
   volume: number;
 };
 
 export type FreshnessBraidView = {
-  generatedAt: string | null;
-  governingLagMs: number | null;
+  /** API projection generation time, not source observation time. */
+  projectionGeneratedAt: string | null;
+  governingConnectorHealthLagMs: number | null;
   governingThreadId: string | null;
   joinNodes: Array<{
     id: string;
@@ -73,7 +78,10 @@ function timestampLagMs(
   return Math.max(0, now.getTime() - parsed);
 }
 
-function freshnessState(lagMs: number | null, slaMs: number): InteractionState {
+function connectorHealthStateForLag(
+  lagMs: number | null,
+  slaMs: number,
+): InteractionState {
   if (lagMs === null) {
     return createInteractionState("unknown", "diagnostic_display");
   }
@@ -206,35 +214,40 @@ export function buildFreshnessBraidView(input: {
     const derivedFactCount =
       promotionCountForConnector(connector.connectorId, input.runContext) +
       planCountForConnector(connector.connectorId, input.runContext);
-    const lastObservedAt =
-      connector.lastHealthCheck ?? input.generatedAt ?? null;
-    const lagMs = timestampLagMs(lastObservedAt, now);
-    const slaMs = connector.braidAvailable ? DEFAULT_SLA_MS : SLOW_SLA_MS;
+    const connectorHealthCheckedAt = connector.lastHealthCheck ?? null;
+    const connectorHealthLagMs = timestampLagMs(connectorHealthCheckedAt, now);
+    const connectorHealthSlaMs = connector.braidAvailable
+      ? DEFAULT_SLA_MS
+      : SLOW_SLA_MS;
 
     return {
       connectorId: connector.connectorId,
+      connectorHealthCheckedAt,
+      connectorHealthLagMs,
+      connectorHealthState: connector.braidAvailable
+        ? connectorHealthStateForLag(connectorHealthLagMs, connectorHealthSlaMs)
+        : createInteractionState("fail", "diagnostic_display"),
       derivedFactCount,
       governing: false,
       label: connector.namespace,
-      lagMs,
-      lastObservedAt,
       profileIds: connector.profileIds,
-      slaMs,
-      state: connector.braidAvailable
-        ? freshnessState(lagMs, slaMs)
-        : createInteractionState("fail", "diagnostic_display"),
+      sourceAsOf: null,
+      connectorHealthSlaMs,
       volume: Math.max(1, connector.braidDatasetCount + derivedFactCount),
     };
   });
 
   const governingThread =
     threads
-      .filter((thread) => thread.lagMs !== null)
-      .sort((a, b) => (b.lagMs ?? 0) - (a.lagMs ?? 0))[0] ?? null;
+      .filter((thread) => thread.connectorHealthLagMs !== null)
+      .sort(
+        (a, b) => (b.connectorHealthLagMs ?? 0) - (a.connectorHealthLagMs ?? 0),
+      )[0] ?? null;
 
   return {
-    generatedAt: input.generatedAt ?? null,
-    governingLagMs: governingThread?.lagMs ?? null,
+    projectionGeneratedAt: input.generatedAt ?? null,
+    governingConnectorHealthLagMs:
+      governingThread?.connectorHealthLagMs ?? null,
     governingThreadId: governingThread?.connectorId ?? null,
     joinNodes: [
       {

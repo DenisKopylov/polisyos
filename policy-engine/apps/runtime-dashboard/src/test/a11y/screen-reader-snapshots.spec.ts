@@ -54,15 +54,19 @@ test.describe("runtime-dashboard screen reader snapshots", () => {
   }) => {
     const panel = await openCapabilityDiscovery(page, "incomplete-no-hit");
     const snapshot = await panel.ariaSnapshot();
+    const announcement = await panel.getByRole("status").ariaSnapshot();
 
     expect(collectNamelessInteractiveLines(snapshot)).toEqual([]);
     expect(snapshot).toContain('textbox "Search capabilities"');
-    expect(snapshot).toContain("Candidate search returned 0 results");
+    expect(announcement).toContain("Candidate search returned 0 results");
+    expect(announcement).toContain("Search coverage is unknown.");
+    expect(announcement).not.toContain("recall_unmeasured");
+    expect(announcement).not.toContain("budget_cutoff");
     expect(snapshot).toContain("recall_unmeasured");
     expect(snapshot).toContain("budget_cutoff");
     expect(snapshot).toContain("legal_norm:index_stale");
     expect(snapshot).toContain("case:producer_missing");
-    expect(snapshot).toContain("No capability matched this search.");
+    expect(snapshot).not.toContain("No capability matched this search.");
     expect(snapshot).toContain("rejected: legal-norm:rejected-near-match");
   });
 });

@@ -2166,6 +2166,13 @@
       "statusFilter": "Фільтр статусу",
       "statusFilterPlaceholder": "Чинний, ...",
       "stages": "Етапи",
+      "stageLabels": {
+        "parse": "Розбір документів",
+        "structure": "Структурування документів",
+        "spo": "Виділення тверджень",
+        "graph": "Побудова графа",
+        "embed": "Створення векторних представлень"
+      },
       "resume": "resume",
       "launching": "Запуск...",
       "pipelineRunning": "Pipeline виконується...",
@@ -4173,7 +4180,7 @@
     "qualityNeedsReview": "Докази якості потребують перевірки оператором."
   },
   "capabilityDiscovery": {
-    "resultAnnouncement": "{count, plural, one {Пошук кандидатів повернув # результат} few {Пошук кандидатів повернув # результати} many {Пошук кандидатів повернув # результатів} other {Результати пошуку кандидатів: #}}; {status}; {reasons}",
+    "resultAnnouncement": "{count, plural, one {Пошук кандидатів повернув # результат} few {Пошук кандидатів повернув # результати} many {Пошук кандидатів повернув # результатів} other {Результати пошуку кандидатів: #}}. {status}",
     "requestSection": "Запит можливостей",
     "requestLabel": "Запит:",
     "referenceLabel": "посилання:",
@@ -4202,7 +4209,9 @@
     "downloadMachine": "Завантажити MACHINE JSON",
     "searchLabel": "Шукати спроможності",
     "unavailable": "Пошук спроможностей недоступний.",
-    "complete": "Неповноту не зафіксовано.",
+    "complete": "Пошук охопив усі визначені джерела.",
+    "coveragePartial": "Пошук охопив лише частину джерел.",
+    "coverageUnknown": "Охоплення пошуку невідоме.",
     "noHit": "Спроможностей за цим запитом не знайдено. Нижче наведено frontier пошуку.",
     "frontier": "Frontier пошуку"
   },

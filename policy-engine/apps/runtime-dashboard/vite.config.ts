@@ -119,6 +119,29 @@ export default defineConfig({
       "/health": {
         target: runtimeApiTarget,
         changeOrigin: true,
+        bypass(request) {
+          const accept = request.headers.accept;
+          const pathname = new URL(
+            request.url ?? "/",
+            "http://runtime-dashboard.local",
+          ).pathname;
+          const requestsHtml =
+            typeof accept === "string" &&
+            accept
+              .split(",")
+              .some(
+                (mediaType) =>
+                  mediaType.trim().split(";")[0]?.toLowerCase() === "text/html",
+              );
+
+          if (
+            request.method === "GET" &&
+            pathname === "/health" &&
+            requestsHtml
+          ) {
+            return "/index.html";
+          }
+        },
       },
       "/ready": {
         target: runtimeApiTarget,

@@ -98,6 +98,9 @@ describe("CapabilityDiscoveryPanel", () => {
         </LocaleProvider>,
       );
 
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Candidate search returned 1 result. Search coverage is complete.",
+      );
       expect(
         within(
           screen.getByRole("region", { name: "Capability request" }),
@@ -170,13 +173,30 @@ describe("CapabilityDiscoveryPanel", () => {
       </LocaleProvider>,
     );
 
-    expect(
-      screen.getByText("Capability discovery is unavailable."),
-    ).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Capability discovery is unavailable.",
+    );
     expect(screen.queryByText("Stale executable")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Download MACHINE JSON" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("announces loading while the selected search is pending", () => {
+    useCapabilitySearchMock.mockReturnValue({
+      data: undefined,
+      isError: false,
+      isLoading: true,
+    });
+    render(
+      <LocaleProvider>
+        <CapabilityDiscoveryPanel
+          request={createCapabilitySearchRequest("candidate", "panel-loading")}
+        />
+      </LocaleProvider>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(/loading/i);
+    expect(screen.queryByText(/candidate search returned/i)).toBeNull();
   });
 
   it("rebinds an already-mounted panel to a palette-selected owner ref", () => {
@@ -241,71 +261,110 @@ function LocaleSwitch() {
 describe("capability discovery localization", () => {
   beforeEach(() => window.localStorage.setItem(LOCALE_STORAGE_KEY, "en"));
   afterEach(() => window.localStorage.removeItem(LOCALE_STORAGE_KEY));
-  it("translates the rendered labels while preserving the declared posture values", () => {
-    const request = createCapabilitySearchRequest(
-      "owner term",
-      "localized-panel",
-    );
-    useCapabilitySearchMock.mockReturnValue({
-      data: {
-        rawBytes: new Uint8Array(),
-        response: {
-          request,
-          results: [],
-          frontier: {
-            candidates: [],
-            rejected_candidates: [],
-            completeness_status: "bounded_unknown",
-            incompleteness_reasons: ["projection_epoch_unknown"],
-            evaluated_count: 0,
-            requested_count: 1,
-            returned_count: 0,
-            actual_cutoff: null,
-            indexes_used: [],
-            index_version_refs: [],
-            no_hit_frontier: [],
+  it.each([
+    {
+      status: "complete_no_match",
+      reason: null,
+      english: "No capability matched this search.",
+      ukrainian: "Спроможностей за цим запитом не знайдено.",
+    },
+    {
+      status: "recall_unmeasured",
+      reason: "recall_unmeasured",
+      english: "Search coverage is unknown.",
+      ukrainian: "Охоплення пошуку невідоме.",
+    },
+    {
+      status: "budget_cutoff",
+      reason: "budget_cutoff",
+      english: "Search coverage is partial.",
+      ukrainian: "Пошук охопив лише частину джерел.",
+    },
+  ] as const)(
+    "announces zero with the declared $status coverage",
+    ({ english, reason, status, ukrainian }) => {
+      const request = createCapabilitySearchRequest(
+        "owner term",
+        "localized-panel",
+      );
+      useCapabilitySearchMock.mockReturnValue({
+        data: {
+          rawBytes: new Uint8Array(),
+          response: {
+            request,
+            results: [],
+            frontier: {
+              candidates: [],
+              rejected_candidates: [],
+              completeness_status: status,
+              incompleteness_reasons: reason === null ? [] : [reason],
+              evaluated_count: 0,
+              requested_count: 1,
+              returned_count: 0,
+              actual_cutoff: null,
+              indexes_used: [],
+              index_version_refs: [],
+              no_hit_frontier: [],
+            },
           },
         },
-      },
-      isError: false,
-      isLoading: false,
-    });
+        isError: false,
+        isLoading: false,
+      });
 
-    render(
-      <LocaleProvider>
-        <LocaleSwitch />
-        <CapabilityDiscoveryPanel request={request} />
-      </LocaleProvider>,
-    );
-    expect(
-      screen.getByRole("region", { name: "Capability request" }),
-    ).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Candidate search returned 0 results; bounded_unknown; projection_epoch_unknown",
-    );
+      render(
+        <LocaleProvider>
+          <LocaleSwitch />
+          <CapabilityDiscoveryPanel request={request} />
+        </LocaleProvider>,
+      );
+      expect(
+        screen.getByRole("region", { name: "Capability request" }),
+      ).toBeVisible();
+      const announcement = screen.getByRole("status");
+      expect(announcement).toBeVisible();
+      expect(announcement).toHaveTextContent(
+        "Candidate search returned 0 results",
+      );
+      expect(announcement).toHaveTextContent(english);
+      expect(announcement).not.toHaveTextContent(status);
+      expect(
+        announcement.textContent?.includes(
+          "No capability matched this search.",
+        ),
+      ).toBe(status === "complete_no_match");
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Switch to Ukrainian" }),
-    );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Switch to Ukrainian" }),
+      );
 
-    expect(
-      screen.getByRole("region", { name: "Запит можливостей" }),
-    ).toBeVisible();
-    expect(
-      screen.getByRole("list", { name: "Прив’язки повного пакета відповіді" }),
-    ).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Пошук кандидатів повернув 0 результатів; bounded_unknown; projection_epoch_unknown",
-    );
-    expect(
-      screen.getByText("bounded_unknown", {
-        selector: "[data-capability-completeness-status]",
-      }),
-    ).toBeVisible();
-    expect(
-      screen.getByText("projection_epoch_unknown", {
+      expect(
+        screen.getByRole("region", { name: "Запит можливостей" }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("list", {
+          name: "Прив’язки повного пакета відповіді",
+        }),
+      ).toBeVisible();
+      expect(announcement).toHaveTextContent(
+        "Пошук кандидатів повернув 0 результатів",
+      );
+      expect(announcement).toHaveTextContent(ukrainian);
+      expect(announcement).not.toHaveTextContent(status);
+      const frontier = within(
+        screen.getByRole("region", { name: /frontier/i }),
+      );
+      expect(
+        frontier.getByText(status, {
+          selector: "[data-capability-completeness-status]",
+        }),
+      ).toBeVisible();
+      const diagnostics = frontier.queryAllByText(/.+/, {
         selector: "[data-capability-incompleteness-reason]",
-      }),
-    ).toBeVisible();
-  });
+      });
+      expect(diagnostics.map((item) => item.textContent)).toEqual(
+        reason === null ? [] : [reason],
+      );
+    },
+  );
 });

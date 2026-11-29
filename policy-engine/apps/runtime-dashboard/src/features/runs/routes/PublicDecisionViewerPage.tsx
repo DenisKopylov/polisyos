@@ -251,7 +251,7 @@ export default function PublicDecisionViewerPage() {
             <h1 className="text-2xl font-semibold">
               {report.public_document?.title}
             </h1>
-            <p className="text-muted mt-2 max-w-2xl text-sm">
+            <p className="text-muted-foreground mt-2 max-w-2xl text-sm">
               {t("phase35.viewer.candidateCaveat")}
             </p>
             <dl className="mt-4 space-y-2 text-sm">
@@ -291,10 +291,10 @@ export default function PublicDecisionViewerPage() {
             <h1 className="text-2xl font-semibold">
               {t("phase35.viewer.unavailableTitle")}
             </h1>
-            <p className="text-muted mt-2 max-w-2xl text-sm">
+            <p className="text-muted-foreground mt-2 max-w-2xl text-sm">
               {t("phase35.viewer.unavailableBody")}
             </p>
-            <p className="text-muted mt-2 text-sm" role="status">
+            <p className="text-muted-foreground mt-2 text-sm" role="status">
               {t("phase35.viewer.errorBody", {
                 reason: report
                   ? publicVerificationReason(report.reason_codes)

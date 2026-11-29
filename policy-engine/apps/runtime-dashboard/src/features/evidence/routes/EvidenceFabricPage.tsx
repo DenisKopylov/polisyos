@@ -35,6 +35,7 @@ import {
   findRunEvidencePlan,
   findRunEvidencePromotion,
   normalizeRunEvidenceContext,
+  readObservedDocsAddedLastRun,
   resolveDefaultEvidenceFocus,
 } from "@/shared/lib/domain/evidence";
 import { parseEvidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
@@ -173,7 +174,7 @@ export default function EvidenceFabric() {
     ? null
     : indexStatsQuery.data?.stats;
   const indexDocCount = readCount(indexStats?.index_docs_total);
-  const docsAddedCount = readCount(indexStats?.docs_added_last_run);
+  const docsAddedCount = readObservedDocsAddedLastRun(indexStats);
 
   function formatCount(count: number | null) {
     return count === null
@@ -189,7 +190,7 @@ export default function EvidenceFabric() {
         });
   const docsAddedLabel =
     docsAddedCount === null
-      ? null
+      ? `${t("panels.dataIntelligence.docsAddedLastRun")} · ${t("common.unknown")}`
       : t("pages.evidence.docsAdded", { count: docsAddedCount });
   const runContext = useMemo(
     () => normalizeRunEvidenceContext(runContextQuery.data?.context),
@@ -598,9 +599,7 @@ export default function EvidenceFabric() {
                 </p>
                 <h4>{t("pages.evidence.sourceAtlasTitle")}</h4>
               </div>
-              {docsAddedLabel ? (
-                <Badge kind="neutral">{docsAddedLabel}</Badge>
-              ) : null}
+              <Badge kind="neutral">{docsAddedLabel}</Badge>
             </div>
             {indexStatsQuery.isError ? (
               <ApiErrorAlert error={indexStatsQuery.error} />
@@ -702,11 +701,9 @@ export default function EvidenceFabric() {
                     {t("pages.evidence.sourceAtlasBody")}
                   </p>
                 </div>
-                {docsAddedLabel ? (
-                  <span className="text-muted font-mono text-[11px] tracking-[0.18em] uppercase">
-                    {docsAddedLabel}
-                  </span>
-                ) : null}
+                <span className="text-muted font-mono text-[11px] tracking-[0.18em] uppercase">
+                  {docsAddedLabel}
+                </span>
               </div>
               <div className="grid gap-3">
                 {featuredProfiles.map((profile) => (
@@ -903,9 +900,7 @@ export default function EvidenceFabric() {
               <p className="text-2xl font-semibold">
                 {formatCount(indexDocCount)}
               </p>
-              {docsAddedLabel ? (
-                <p className="text-muted text-xs">{docsAddedLabel}</p>
-              ) : null}
+              <p className="text-muted text-xs">{docsAddedLabel}</p>
               {indexStatsQuery.isError ? (
                 <ApiErrorAlert error={indexStatsQuery.error} />
               ) : null}

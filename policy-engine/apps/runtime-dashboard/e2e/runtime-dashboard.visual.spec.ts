@@ -1023,7 +1023,12 @@ test.describe("runtime-dashboard visual baselines", () => {
 
     test("DS10 capability discovery incomplete no-hit", async ({ page }) => {
       const surface = await openCapabilityDiscovery(page, "incomplete-no-hit");
-      await expect(surface).toContainText("No capability matched this search.");
+      await expect(surface.getByRole("status")).toContainText(
+        "Search coverage is unknown.",
+      );
+      await expect(surface).not.toContainText(
+        "No capability matched this search.",
+      );
       await expect(surface).toContainText("recall_unmeasured");
       await expect(surface).toContainText("budget_cutoff");
       await expect(surface).toContainText("legal_norm:index_stale");

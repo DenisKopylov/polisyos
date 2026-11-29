@@ -515,6 +515,13 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "pages.lex.hybridSearchMode",
   "pages.lex.searchExecutionFailed",
   "pages.lex.searchExecutionRelationUnavailable",
+  "pages.lex.stageLabels.embed",
+  "pages.lex.stageLabels.graph",
+  "pages.lex.stageLabels.parse",
+  "pages.lex.stageLabels.spo",
+  "pages.lex.stageLabels.structure",
+  "capabilityDiscovery.coveragePartial",
+  "capabilityDiscovery.coverageUnknown",
   "panels.dataIntelligence.previewActualSource",
   "panels.dataIntelligence.previewAttemptedSource",
   "panels.dataIntelligence.previewEmpty",
@@ -528,7 +535,7 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "shared.a11y.contrastEnforcer.truncation",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "f09308f224844188b4ea5773fadaec2c4f5af1cf4274709a944d6b81ec6aa4e7";
+  "8000a1b024baee638a4292b8e7e4216c8fe0e90b678d103ddc1da3fb4152129b";
 const ACTIVE_LOCALE_LEAF_COUNT =
   BASE_ACTIVE_LOCALE_LEAF_COUNT + E02_CLOSEOUT_LOCALE_KEYS.size;
 const BASE_NON_COUNT_MESSAGE_COUNT = 348;
@@ -539,9 +546,9 @@ const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
 ];
 // Keep the base interpolation census pinned separately; each admitted extension
 // is enumerated below so the historical digest remains stable and reviewable.
-const BASE_VARIABLE_USE_COUNT = 530;
+const BASE_VARIABLE_USE_COUNT = 529;
 const BASE_VARIABLE_USE_KEY_SET_SHA256 =
-  "3c162a89965c0ae1b120cd6c07d59910aab850a3f4edae92a790aa1f58d93518";
+  "6320984ee393f9737c8608adbfa936eea706543a7bb46b5c64d81481d1006858";
 
 const MODEL_INPUT_USE_VARIABLE_NAMES = new Set([
   "actionJobId",

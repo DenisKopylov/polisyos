@@ -151,6 +151,8 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
 
 import EvidenceFabricPage from "@/features/evidence/routes/EvidenceFabricPage";
 
+const observedIndexUpdate = "2026-03-10T08:00:00Z";
+
 function LocationProbe() {
   const location = useLocation();
 
@@ -209,6 +211,7 @@ describe("EvidenceFabricPage", () => {
         stats: {
           docs_added_last_run: 8,
           index_docs_total: 42,
+          last_updated: observedIndexUpdate,
         },
       },
     });
@@ -282,7 +285,13 @@ describe("EvidenceFabricPage", () => {
       isLoading: false,
     });
     useDataIndexStatsMock.mockReturnValue({
-      data: { stats: { index_docs_total: 5_000, docs_added_last_run: 1_234 } },
+      data: {
+        stats: {
+          index_docs_total: 5_000,
+          docs_added_last_run: 1_234,
+          last_updated: observedIndexUpdate,
+        },
+      },
     });
 
     renderEvidencePage("/evidence", "en");
@@ -374,14 +383,20 @@ describe("EvidenceFabricPage", () => {
     );
   });
 
-  it("reports zero only from a returned empty list or a reported zero and uses the selected Ukrainian plural", () => {
+  it("reports zero from an empty registry or an observed update and uses the selected Ukrainian plural", () => {
     useConnectorsMock.mockReturnValue({
       data: { connectors: [] },
       isError: false,
       isLoading: false,
     });
     useDataIndexStatsMock.mockReturnValue({
-      data: { stats: { index_docs_total: 0, docs_added_last_run: 0 } },
+      data: {
+        stats: {
+          index_docs_total: 0,
+          docs_added_last_run: 0,
+          last_updated: "2026-03-10T10:00:00.123456+02:00",
+        },
+      },
     });
 
     renderEvidencePage("/evidence", "uk");
@@ -398,6 +413,31 @@ describe("EvidenceFabricPage", () => {
   });
 
   it.each([
+    { name: "the cold Runtime default", lastUpdated: null },
+    { name: "an omitted update timestamp", lastUpdated: undefined },
+    { name: "a date without an observed time", lastUpdated: "2026-03-10" },
+    { name: "an invalid calendar date", lastUpdated: "2026-02-31T08:00:00Z" },
+    { name: "a malformed update timestamp", lastUpdated: "not-an-instant" },
+  ])("keeps the last-run count unknown for $name", ({ lastUpdated }) => {
+    useDataIndexStatsMock.mockReturnValue({
+      data: {
+        stats: {
+          index_docs_total: 42,
+          docs_added_last_run: 0,
+          last_updated: lastUpdated,
+        },
+      },
+    });
+
+    renderEvidencePage("/evidence", "en");
+
+    const index = within(screen.getByRole("group", { name: "Index docs" }));
+    expect(index.getByText("42")).toBeVisible();
+    expect(index.getByText("Docs added last run · Unknown")).toBeVisible();
+    expect(screen.queryByText("0 docs added last run")).not.toBeInTheDocument();
+  });
+
+  it.each([
     { name: "missing index stats", data: undefined, expected: "Unknown" },
     { name: "empty index stats", data: { stats: {} }, expected: "Unknown" },
     {
@@ -407,7 +447,13 @@ describe("EvidenceFabricPage", () => {
     },
     {
       name: "a valid zero with a malformed recent count",
-      data: { stats: { index_docs_total: 0, docs_added_last_run: -1 } },
+      data: {
+        stats: {
+          index_docs_total: 0,
+          docs_added_last_run: -1,
+          last_updated: observedIndexUpdate,
+        },
+      },
       expected: "0",
     },
   ])(

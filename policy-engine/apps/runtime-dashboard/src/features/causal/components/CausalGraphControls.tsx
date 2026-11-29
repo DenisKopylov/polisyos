@@ -66,10 +66,10 @@ export function CausalGraphControls({
               key={layoutValue}
               type="button"
               className={cn(
-                "px-2 py-1 text-xs font-medium transition-colors",
+                "border px-2 py-1 text-xs font-medium transition-colors",
                 layout === layoutValue
-                  ? "bg-[var(--chart-primary)] text-white"
-                  : "text-muted hover:text-inherit",
+                  ? "border-accent bg-surface text-[var(--text)]"
+                  : "text-muted border-transparent hover:text-inherit",
                 layoutValue === "hierarchical" && "rounded-l-lg",
                 layoutValue === "force" && "rounded-r-lg",
               )}
@@ -86,7 +86,7 @@ export function CausalGraphControls({
       <div className="bg-line h-5 w-px" />
 
       {/* Overlay selector */}
-      <div className="flex items-center gap-1.5">
+      <label className="flex items-center gap-1.5">
         <span className="text-muted text-xs font-medium">
           {t("causal.controls.overlay")}
         </span>
@@ -101,7 +101,7 @@ export function CausalGraphControls({
             </option>
           ))}
         </select>
-      </div>
+      </label>
 
       {/* Divider */}
       <div className="bg-line h-5 w-px" />
@@ -111,7 +111,7 @@ export function CausalGraphControls({
         <button
           type="button"
           onClick={onZoomIn}
-          className="text-muted rounded-lg p-1 text-sm hover:text-inherit"
+          className="text-muted inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-sm hover:text-inherit"
           aria-label={t("causal.controls.zoomIn")}
         >
           +
@@ -119,7 +119,7 @@ export function CausalGraphControls({
         <button
           type="button"
           onClick={onZoomOut}
-          className="text-muted rounded-lg p-1 text-sm hover:text-inherit"
+          className="text-muted inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-sm hover:text-inherit"
           aria-label={t("causal.controls.zoomOut")}
         >
           -

@@ -1730,6 +1730,13 @@
       "statusFilter": "Status filter",
       "statusFilterPlaceholder": "Чинний, ...",
       "stages": "Stages",
+      "stageLabels": {
+        "parse": "Разбор документов",
+        "structure": "Структурирование документов",
+        "spo": "Извлечение утверждений",
+        "graph": "Построение графа",
+        "embed": "Создание векторных представлений"
+      },
       "resume": "resume",
       "launching": "Launching...",
       "pipelineRunning": "Pipeline running...",
@@ -2617,6 +2624,10 @@
       "rejectAll": "Отклонить всё",
       "applyDecisions": "Применить решения"
     }
+  },
+  "capabilityDiscovery": {
+    "coveragePartial": "Поиск охватил лишь часть источников.",
+    "coverageUnknown": "Охват поиска неизвестен."
   },
   "commandPalette": {
     "placeholder": "Type a command or search...",

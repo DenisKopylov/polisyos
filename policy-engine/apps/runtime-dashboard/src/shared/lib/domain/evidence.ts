@@ -1,3 +1,4 @@
+import type { components } from "@/api/types";
 import type { RunEvidenceContextPayload } from "@/api/validators";
 import { z } from "zod";
 
@@ -161,6 +162,27 @@ export function dedupeEvidenceArtifactRefs(
     result.push(ref);
   }
   return result;
+}
+
+type IndexUpdateStats = Pick<
+  components["schemas"]["IndexStats"],
+  "docs_added_last_run" | "last_updated"
+>;
+
+const indexUpdateInstant = z.iso.datetime({ offset: true });
+
+/** Read the last-run count when the index producer records an update. */
+export function readObservedDocsAddedLastRun(
+  stats: IndexUpdateStats | null | undefined,
+): number | null {
+  const count = stats?.docs_added_last_run;
+  return typeof count === "number" &&
+    Number.isSafeInteger(count) &&
+    count >= 0 &&
+    typeof stats?.last_updated === "string" &&
+    indexUpdateInstant.safeParse(stats.last_updated).success
+    ? count
+    : null;
 }
 
 export type RunEvidenceNeed = {

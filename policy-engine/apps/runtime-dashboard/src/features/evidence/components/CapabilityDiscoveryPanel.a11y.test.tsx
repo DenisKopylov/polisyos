@@ -93,10 +93,16 @@ describe("CapabilityDiscoveryPanel accessibility", () => {
       </LocaleProvider>,
     );
     expect((await axe(container)).violations).toHaveLength(0);
-    expect(screen.getByRole("status")).toHaveTextContent("Candidate search");
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "agent:producer_missing",
+    const announcement = screen.getByRole("status");
+    expect(announcement).toHaveTextContent(
+      "Candidate search returned 1 result. Search coverage is partial.",
     );
+    expect(announcement).not.toHaveTextContent("producer_missing");
+    expect(
+      screen.getByText("agent:producer_missing", {
+        selector: "[data-capability-incompleteness-reason]",
+      }),
+    ).toBeVisible();
     const input = screen.getByLabelText("Search capabilities");
     input.focus();
     expect(input).toHaveFocus();

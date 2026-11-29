@@ -670,6 +670,7 @@ def _resource_patterns_for_target(target: str) -> tuple[re.Pattern[str], ...]:
 
 
 _RESOURCE_PATTERNS = {target: _resource_patterns_for_target(target) for target in TARGETS}
+_RESOURCE_LITERALS = {target: _module_relative_path(target) for target in TARGETS}
 
 
 def _git_paths(root: Path, *args: str) -> tuple[list[str], dict[str, Any]]:
@@ -1175,6 +1176,8 @@ def collect_census(repo_root: Path) -> tuple[dict[str, Any], int]:
             line_starts = _line_starts(content)
 
             for target, pattern in _FQN_PATTERNS.items():
+                if target not in content:
+                    continue
                 for match in pattern.finditer(content):
                     all_matches.append(
                         {
@@ -1186,6 +1189,9 @@ def collect_census(repo_root: Path) -> tuple[dict[str, Any], int]:
                         }
                     )
             for target, patterns in _RESOURCE_PATTERNS.items():
+                # Every resource pattern contains this literal package-relative path.
+                if _RESOURCE_LITERALS[target] not in content:
+                    continue
                 for pattern in patterns:
                     for match in pattern.finditer(content):
                         all_matches.append(

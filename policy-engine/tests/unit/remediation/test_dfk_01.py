@@ -9,13 +9,14 @@ import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from importlib.resources import files
 from pathlib import Path
 
 import pytest
 
 import polisyos.data_forge as data_forge
 import polisyos.data_forge.kernel.schemas as canonical_schemas
-from polisyos.data_forge.kernel import SchemaCompatibilityError
+from polisyos.data_forge.kernel import DataForgeValidationError, SchemaCompatibilityError
 from polisyos.data_forge.kernel.schemas import (
     CompatibilityMode,
     SchemaChangeKind,
@@ -134,57 +135,66 @@ def test_dfk_01_canonical_registry_evolution_and_migration_behave() -> None:
     ) == {"id": "record-1", "title": "untitled"}
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_dfk_01_tied_schema_paths_choose_the_same_canonical_result(reverse: bool) -> None:
+    schema_id = "dfk.branching"
+    registry = SchemaMigrationRegistry()
+    plans = tuple(
+        SchemaMigrationPlan(
+            schema_id=schema_id,
+            from_version=from_version,
+            to_version=to_version,
+            migration_id=migration_id,
+        )
+        for from_version, to_version, migration_id in (
+            ("1.0.0", "1.1.0", "dfk.low"),
+            ("1.1.0", "2.0.0", "dfk.via_low"),
+            ("1.0.0", "1.2.0", "dfk.high"),
+            ("1.2.0", "2.0.0", "dfk.via_high"),
+        )
+    )
+    ordered = tuple(reversed(plans)) if reverse else plans
+    for plan in ordered:
+        registry.register(plan, lambda payload, plan=plan: {**payload, "edge": plan.migration_id})
+
+    kwargs = {"schema_id": schema_id, "from_version": "1.0.0", "to_version": "2.0.0"}
+    assert registry.plan_path(**kwargs) == plans[:2]
+    payload: dict[str, object] = {"nested": {"value": 2}, "schema_version": "1.0.0"}
+    result = registry.apply(payload, **kwargs)
+    assert result == {**payload, "edge": "dfk.via_low"}
+    assert result["nested"] is payload["nested"]
+    assert "edge" not in payload
+    with pytest.raises(DataForgeValidationError, match="schema migration already registered"):
+        registry.register(plans[0], lambda payload: payload)
+
+
 @pytest.mark.parametrize(
-    "legacy_module",
+    ("parent_module", "child_name", "retired_exports"),
     [
-        "polisyos.data_forge.kernel.pipeline.schemas",
-        "polisyos.data_forge.kernel.schemas.codegen",
-        "polisyos.foundry.domain.schema",
+        ("polisyos.foundry.domain", "schema", ("AgentType", "RegionProfile", "SimulationConfig")),
+        ("polisyos.data_forge.kernel.schemas", "codegen", ("GeneratedSchemaModule",)),
+        ("polisyos.foundry.domain", "mechanisms", ()),
     ],
 )
-def test_dfk_01_compatibility_pending_surfaces_remain_importable(legacy_module: str) -> None:
-    """Keep unresolved public FQNs until census and an owner decision are complete."""
-    module = importlib.import_module(legacy_module)
-    assert module.__name__ == legacy_module
+def test_dfk_01_retired_schema_addresses_absent(
+    parent_module: str, child_name: str, retired_exports: tuple[str, ...]
+) -> None:
+    parent = importlib.import_module(parent_module)
+    retired_module = f"{parent_module}.{child_name}"
+    with pytest.raises(ModuleNotFoundError) as refused:
+        importlib.import_module(retired_module)
+    assert refused.value.name == retired_module
+    package = files(parent)
+    assert not package.joinpath(f"{child_name}.py").is_file()
+    assert not package.joinpath(child_name).is_dir()
+    assert all(not hasattr(parent, export) for export in retired_exports)
 
 
-def test_dfk_01_compatibility_pending_surfaces_preserve_current_identity() -> None:
-    """Pending surfaces retain their public and canonical identities for compatibility."""
-    pipeline_schemas = importlib.import_module("polisyos.data_forge.kernel.pipeline.schemas")
-    assert pipeline_schemas.CompatibilityMode is CompatibilityMode
-    assert pipeline_schemas.SchemaRegistry is SchemaRegistry
-    assert pipeline_schemas.SchemaVersion is SchemaVersion
-
-    codegen = importlib.import_module("polisyos.data_forge.kernel.schemas.codegen")
-    generated_schema_module = codegen.GeneratedSchemaModule
-    assert generated_schema_module.__module__ == "polisyos.data_forge.kernel.schemas.codegen"
-    assert set(generated_schema_module.model_fields) == {
-        "module_name",
-        "schema_id",
-        "schema_version",
-    }
-
-    foundry_schema = importlib.import_module("polisyos.foundry.domain.schema")
-    assert foundry_schema.AgentType.__module__ == "polisyos.foundry.domain.schema"
-    assert foundry_schema.RegionProfile.__module__ == "polisyos.foundry.domain.schema"
-    assert foundry_schema.SimulationConfig.__module__ == "polisyos.foundry.domain.schema"
-    assert set(foundry_schema.RegionProfile.model_fields) == {
-        "region_id",
-        "avg_income",
-        "unemployment_rate",
-        "tech_level",
-    }
-    assert set(foundry_schema.SimulationConfig.model_fields) == {
-        "n_agents",
-        "n_steps",
-        "seed",
-    }
-
-
-def test_dfk_01_mechanisms_tombstone_is_not_importable() -> None:
-    """The confirmed empty mechanisms tombstone remains an absence contract."""
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("polisyos.foundry.domain.mechanisms")
+def test_dfk_01_retained_pipeline_schema_alias_preserves_identity() -> None:
+    alias = importlib.import_module("polisyos.data_forge.kernel.pipeline.schemas")
+    assert alias.CompatibilityMode is CompatibilityMode
+    assert alias.SchemaRegistry is SchemaRegistry
+    assert alias.SchemaVersion is SchemaVersion
 
 
 def test_dfk_01_simulator_registry_matches_independent_fixture_and_runs(

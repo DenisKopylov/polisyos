@@ -392,7 +392,7 @@ def test_runtime_session_recomputes_indexed_balance_before_selection(
     monkeypatch.setattr(
         run_policy_blueprint_runtime,
         "ProductionPolicyEvaluationBackend",
-        lambda **_kwargs: SimpleNamespace(),
+        lambda **kwargs: ProductionPolicyEvaluationBackend(**kwargs),
     )
     monkeypatch.setattr(
         run_policy_blueprint_runtime,
@@ -442,6 +442,8 @@ def test_runtime_session_recomputes_indexed_balance_before_selection(
             candidate=candidate,
             candidate_ref=candidate_ref,
             cross_graph_profile=None,
+            method_metric_source_run_id=None,
+            method_metric_source_request_status="absent",
             evidence_sources=EvidenceSourcesConfig(),
             simulation_metrics={
                 "government_balance": 35.0,
@@ -720,10 +722,26 @@ def test_profiled_foundry_balance_is_persisted_but_not_ranked_as_budget_deficit(
     forged_payload = deepcopy(source_vector_payload)
     forged_payload["metadata"]["policy_runtime_source_measurement"]["value"] = 36.0
     forged_vector = PolicyEvaluationVector.model_validate(forged_payload)
-    forged_vector_ref = persist_policy_evaluation_vector_to_store(
-        store,
-        candidate_ref=candidate_ref,
-        evaluation_vector=forged_vector,
+    with pytest.raises(
+        ValueError, match="policy_runtime_source_measurement_not_recomputed"
+    ):
+        persist_policy_evaluation_vector_to_store(
+            store,
+            candidate_ref=candidate_ref,
+            evaluation_vector=forged_vector,
+        )
+    # Deliberately inject the forged stored object below the guarded producer
+    # boundary so the fresh consumer's independent source recomputation remains tested.
+    forged_vector_ref = store.put_json(
+        forged_payload,
+        PutOptions(
+            kind="scientist.policy_evaluation_vector",
+            media_type="application/json",
+            schema=source_vector_manifest.artifact_schema,
+            inputs=source_vector_manifest.inputs,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False, exclude_none=False),
+        return_selected_profile=True,
     )
     forged_packet = packet.model_copy(update={"source_result_ref": forged_vector_ref})
     forged_packet_ref = persist_funnel_executed_work_packet(store, forged_packet)
@@ -871,7 +889,9 @@ def test_production_backend_fiscal_source_survives_cas_packet_and_fresh_consumer
         false_availability.simulation_results["budget_deficit_objective_usable"] = True
         false_availability.simulation_results["budget_deficit_objective_value"] = 0.0
         fiscal_value, fiscal_status = _assess_search_fiscal_measurement(
-            false_availability.simulation_results
+            false_availability.simulation_results,
+            expected_unit=None,
+            fiscal_rule_version="2.0",
         )
         assert fiscal_value is None
         assert fiscal_status is ObjectiveScoreStatus.INVALID

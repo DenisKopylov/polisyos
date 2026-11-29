@@ -993,8 +993,24 @@ def test_snapshot_restore_replays_typed_vector_and_source_observation(
         source_payload["metadata"]["policy_runtime_source_measurement"]["value"] += 1.0
         tampered_vector = PolicyEvaluationVector.model_validate(source_payload)
         candidate_ref = claim.candidate_ref
-        tampered_source_ref = persist_policy_evaluation_vector_to_store(
-            store, candidate_ref=candidate_ref, evaluation_vector=tampered_vector
+        with pytest.raises(
+            ValueError, match="policy_runtime_source_measurement_not_recomputed"
+        ):
+            persist_policy_evaluation_vector_to_store(
+                store, candidate_ref=candidate_ref, evaluation_vector=tampered_vector
+            )
+        # Preserve the fresh-reader tamper case by writing the corrupt CAS record
+        # directly after proving the typed producer refuses to issue it.
+        tampered_source_ref = store.put_json(
+            source_payload,
+            PutOptions(
+                kind="scientist.policy_evaluation_vector",
+                media_type="application/json",
+                schema=source_manifest.artifact_schema,
+                inputs=source_manifest.inputs,
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
         )
     else:
         # A missing fiscal recomputation is not replaced by the still-present

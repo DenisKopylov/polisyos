@@ -49216,9 +49216,10 @@
         "Primary:policy-engine/_cache/e02/lane12-da08-x01-retained.xezQZ3jy/run/result.json",
         "Primary:policy-engine/_cache/e02/lane12-x04-e02-design.jKev603Y/stage2-served-r3-verified-evidence.json",
         "Primary:policy-engine/_cache/e02/lane12-x04-e02-design.jKev603Y/stage2b-served-r1-verified-evidence.json",
-        "Primary:policy-engine/_cache/e02/lane12-x03-retained-preflight.vRKpzqs3/guard-live-resume-r2/result.json"
+        "Primary:policy-engine/_cache/e02/lane12-x03-retained-preflight.vRKpzqs3/guard-live-resume-r2/result.json",
+        "Primary:policy-engine/_cache/e02/lane12-x03-retained-preflight.vRKpzqs3/guard-live-attempt3/result.json"
       ],
-      "current_qualified_edge": "E02-X01-B01/B02/B04 qualify on the retained ordinary NL fresh Runtime and exact truncation/removal controls. E02-X02-B05 qualifies on late same-leaf and failed sibling fresh selected Runtime reads. X04-E01/B01 qualifies bounded resource feasibility. X04-E02/B05 qualifies selected registered SQL C105 withdrawal for the same result, affected cone, independent branch, late completion refusal and historical reads. X03 retains scoped same-job admission and the accepted holdout, with the last guarded worker ending before any B reservation or N5."
+      "current_qualified_edge": "E02-X01-B01/B02/B04 qualify on the retained ordinary NL fresh Runtime and exact truncation/removal controls. E02-X02-B05 qualifies on late same-leaf and failed sibling fresh selected Runtime reads. X04-E01/B01 qualifies bounded resource feasibility. X04-E02/B05 qualifies selected registered SQL C105 withdrawal for the same result, affected cone, independent branch, late completion refusal and historical reads. X03 attempt 3 used the exact historical production image and persisted one new selected N5 plus a selected reentry receipt, with two actual B reservations and zero new supplier calls. SQL terminal/frontier and fresh numerical reader remain open."
     }
   ],
   "newly_discovered_dependencies": [

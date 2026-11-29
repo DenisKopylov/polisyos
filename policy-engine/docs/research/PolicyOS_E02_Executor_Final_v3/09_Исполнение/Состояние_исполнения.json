@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Sixty-four named local requirements qualify. E02-I02-D is qualified on its named CPU/HNSW profile. OPT-02-01/04 and SRV-03-02/04 have partial local evidence.",
-        "next": "Complete explicit paid replica publication and GP admission, plus the paid and complex native runner continuation. Bind E02-I02-A/B/C from actual source-qualified joined profiles. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Sixty-five named local requirements qualify, with E02-I02-C and D qualified on named profiles. OPT-02-01/04 and SRV-03-02 have partial local evidence.",
+        "next": "Complete exact public replica registration/current GP source and actual paid-only same-run continuation. Bind E02-I02-A/B to their original cross-scenario controls. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -42950,6 +42950,20 @@
           "result": "Real unpriced native restore uses original Core/search owner, one verified prior evaluation plus one new MethodJob, cumulative cap and fresh exact selected results. Changed basis, overlap/replay and ambiguous physical entry refuse. Paid same-run continuation pending.",
           "source_commit": "df11be61f11e17be8f6ba9ce920b9b0102faf46c",
           "guard_sha256": "39af6bf7c76ff7932cf0288c398601634e838735698d814ecbc6bcfc451349ae"
+        },
+        {
+          "id": "srv-native-complex-warm-control-transient-cold",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-runtime-owned-complex.wEyt9wIT/budget/",
+          "result": "Actual stock wrapped prefit Sobol, selected warm diagnostic, real sentinel and transient before interruption. Same-Core v1.2 resume performs one new method and preserves exact old and control refs, counters and retry horizon. Fresh interpreter and scope/withdrawal controls. Thirteen exact cases.",
+          "source_commit": "43d8fd0c0216",
+          "guard_sha256": "ded8bf4e24e2d5937e97ec0cd111c563fe4b0b9d535bfaacdacf5a39b6628dcf"
+        },
+        {
+          "id": "srv-supported-facade-and-consumer-census-delta",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-complex-native.x0YBaXx6/compatible-consumers/",
+          "result": "Finite established installed census carried forward and reconciled on 10,177 named inputs, 7,616 Python, no parse gaps. Retain supported lazy and historic aliases; actual native runtime is the direct owner.",
+          "source_commit": "43d8fd0c0216",
+          "guard_sha256": "5d76ef4a183eaf8fbfe9f1a564156d7000592f6b74e459c26e4671862b546008"
         }
       ],
       "blockers": [],
@@ -43015,21 +43029,20 @@
         {
           "requirement_id": "REQ-SRV-03-04",
           "test_id": "TEST-SRV-03-04",
-          "status": "PARTIAL",
-          "basis": "The stock SentinelInjector normal and warm context/cadence use the actual runner, preserves terminal prefix and live scope, and keeps control output outside measurements. Full native wrapped warm→ordinary→sentinel→empty→interruption continuation and final compatibility census remain pending.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Stock ordinary and complex native scoped roles preserve physical output, exact refs, counts and bounded portable state. Actual fresh error recovery consumes retained structured history and independently rereads control and results. Complete supported caller census retains public facade.",
           "criterion_pointer": "04_Трассировка/SRV-03.json#/requirements/3",
           "test_ids": [
             "TEST-SRV-03-04"
           ],
           "binding_ids": [],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
-            "srv-native-sentinel-scoped-prefix"
+            "srv-native-sentinel-scoped-prefix",
+            "srv-native-complex-warm-control-transient-cold",
+            "srv-supported-facade-and-consumer-census-delta"
           ],
-          "remaining_kinds": [
-            "bridge_missing",
-            "semantic_test_missing"
-          ]
+          "remaining_kinds": []
         }
       ]
     },
@@ -44333,8 +44346,8 @@
     },
     {
       "scenario_id": "E02-I02-C",
-      "status": "PARTIAL_NAMED_PROFILE",
-      "commit": "5aeb27d6e",
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "33e059dc4",
       "profile": "Configured actual retained AD01 intervention and stock Funnel with appointed sandbox N9/Runtime. Controlled EvalSafety and descriptive synthetic calibration/stress, no production authority.",
       "evidence": [
         {
@@ -44350,6 +44363,20 @@
           "result": "Actual source removal defers without actions; exact restore authorizes one linked successor and no new ExAnte work. Earlier ticket and completed original remain intact.",
           "source_commit": "5aeb27d6e",
           "guard_sha256": "90c6b9df6ece8798683efc55899d41d8b8c550709e23738ee1ea6eb9e0528a8d"
+        },
+        {
+          "id": "fun_i02_c_live_work_packet_custody",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02c-intervention.4JKG8njJ/work-packets-r3/",
+          "result": "Actual same retained intervention, full/split live result inputs validated, exact configured requested draws and zero local solver. Cold without owner and selected edge drift refuse, normal N9 and revoke remain exact.",
+          "source_commit": "33e059dc4",
+          "guard_sha256": "fe29b9dc11e16890400e63926c1c4726cfff724cbe8ddd03ebfd10db28bfe0df"
+        },
+        {
+          "id": "fun_i02_c_post_packet_source_successor",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02c-intervention.4JKG8njJ/source-successor-work-r8/",
+          "result": "Withdrawn selected source leaves parent deferred. Exact restored owner creates one linked successor with current selected L3/L4 packets and one internal Runtime effect, replay unchanged and zero new ExAnte calls.",
+          "source_commit": "33e059dc4",
+          "guard_sha256": "123e591a9d68abe0089d80a8be02d5b3adb3f0afd581bde72456f8accb4c9b1a"
         }
       ],
       "binding_ids": [

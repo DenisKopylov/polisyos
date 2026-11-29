@@ -62,6 +62,7 @@ def test_x03_independently_selected_wdi_row_reenters_fresh_n5_and_api(
         case=case,
         response_bytes=response_bytes,
         expected_observation=raw_percent / Decimal(100),
+        require_distinct_result=True,
     )
 
 
@@ -73,6 +74,7 @@ def _run_annual_x03_served_case(
     case: AnnualWDICandidateCase,
     response_bytes: bytes,
     expected_observation: Decimal,
+    require_distinct_result: bool = False,
 ) -> None:
     from dataclasses import replace
 
@@ -453,6 +455,12 @@ def _run_annual_x03_served_case(
                     assert gap.metadata["availability"]["variable_id"] == outcome
                     assert origin.planner_record in report.acquisition_records
                     assert origin.planner_record.requirement_gap_ref == gap.requirement_gap_id
+                    seed_ref = routing.n5_result_ref
+                    seed_bytes = (
+                        control._artifact_store.get_bytes(seed_ref)
+                        if require_distinct_result
+                        else None
+                    )
                     execution = run_candidate_experiment_served_execution(
                         values=execution_values["values"],
                         origin=origin,
@@ -467,6 +475,11 @@ def _run_annual_x03_served_case(
                     history = execution.terminal_history
                     assert history.terminal.terminal_outcome == "candidate_reentry_completed"
                     assert execution.current_action.status == "completed"
+                    if seed_bytes is not None:
+                        current_ref = observed["fresh_numeric_body"].artifact_ref
+                        assert current_ref.artifact_id != seed_ref.artifact_id
+                        assert control._artifact_store.get_bytes(seed_ref) == seed_bytes
+                        observed["retained_seed_n5"] = seed_ref.model_dump(mode="json")
                     assert history.action.admitted_observation_delta == 0
                     assert history.action.observed_admission is False
                     assert history.action.publication_authority is False
@@ -547,6 +560,11 @@ def _run_annual_x03_served_case(
                 "target_baseline": case.target_baseline,
                 "candidate_digest": execution.terminal_history.source.candidate_digest,
                 "selected_result": body.artifact_ref.model_dump(mode="json"),
+                **(
+                    {"retained_seed_n5": observed["retained_seed_n5"]}
+                    if require_distinct_result
+                    else {}
+                ),
                 "standard_n5_before": execution.standard_invocation_units_before,
                 "standard_n5_after": execution.standard_invocation_units_after,
                 "publication_authority": body.publication_authority,

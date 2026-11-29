@@ -6,8 +6,22 @@ import hashlib
 import math
 import platform
 import random
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import (
+    MAX_EMAX,
+    MIN_EMIN,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
+from fractions import Fraction
+from functools import lru_cache
 from typing import Any
 
 from polisyos.scientist.methods.search.strategies._deps import require_torch, torch
@@ -76,6 +90,220 @@ def _normalized_linear_ratio(value: float, lower: float, upper: float) -> float:
     scaled_upper = upper / scale
     scaled_value = value / scale
     return (scaled_value - scaled_lower) / (scaled_upper - scaled_lower)
+
+
+_MAX_EXACT_INTEGER_SPAN = 1 << 53
+_LOG_INTEGER_FAST_PATH_MIN_GAP = Decimal("1e-8")
+_LOG_INTEGER_MIN_GAP = Fraction(1, _MAX_EXACT_INTEGER_SPAN) * Fraction(
+    1_000_000_000_001,
+    1_000_000_000_000,
+)
+
+
+def _exact_fraction(value: Any) -> Fraction:
+    """Return the exact represented value of a finite numeric bound."""
+
+    if type(value) is int:
+        return Fraction(value)
+    try:
+        numeric = float(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError("Integer search-space bounds must be finite numbers") from exc
+    if not math.isfinite(numeric):
+        raise ValueError("Integer search-space bounds must be finite numbers")
+    return Fraction.from_float(numeric)
+
+
+def _feasible_integer_domain(
+    bound: ParameterBounds,
+) -> tuple[int, int, Fraction, Fraction]:
+    """Return the feasible integer endpoints and exact declared bounds."""
+    lower = _exact_fraction(bound.lower)
+    upper = _exact_fraction(bound.upper)
+    if lower >= upper:
+        raise ValueError(f"Invalid integer bounds for '{bound.name}'")
+    minimum = math.ceil(lower)
+    maximum = math.floor(upper)
+    if minimum > maximum:
+        raise ValueError(f"Integer bounds for '{bound.name}' contain no feasible value")
+    return minimum, maximum, lower, upper
+
+
+def _linear_integer_domain(
+    bound: ParameterBounds,
+) -> tuple[int, int, Fraction, Fraction]:
+    """Return an exactly representable linear integer domain.
+
+    A normalized float cannot distinguish every integer coordinate when the
+    declared linear span exceeds 2**53. Refuse that domain instead of silently
+    mapping distinct physical values to the same normalized point.
+    """
+
+    minimum, maximum, lower, upper = _feasible_integer_domain(bound)
+    if upper - lower > _MAX_EXACT_INTEGER_SPAN:
+        raise ValueError(
+            f"Integer parameter '{bound.name}' exceeds the exact float64 normalized span"
+        )
+    return minimum, maximum, lower, upper
+
+
+def _positive_log_ratio(lower: Fraction, upper: Fraction) -> float:
+    """Compute ``log(upper / lower)`` without subtracting nearby logarithms."""
+
+    if lower <= 0 or upper < lower:
+        raise ValueError("Logarithmic integer coordinates require positive ordered values")
+    if upper == lower:
+        return 0.0
+    relative = (upper - lower) / lower
+    try:
+        relative_float = float(relative)
+    except OverflowError:
+        relative_float = math.inf
+    if math.isfinite(relative_float):
+        return math.log1p(relative_float)
+    return (math.log(upper.numerator) - math.log(upper.denominator)) - (
+        math.log(lower.numerator) - math.log(lower.denominator)
+    )
+
+
+def _decimal_log_precision(*values: Fraction) -> int:
+    """Return enough precision to retain close exact integer ratios."""
+
+    digits = max(
+        (
+            (abs(component).bit_length() * 30_103) // 100_000 + 1
+            for value in values
+            for component in (value.numerator, value.denominator)
+        ),
+        default=1,
+    )
+    return max(80, digits + 32)
+
+
+def _integer_decimal_context(precision: int) -> Context:
+    """Build a decimal context independent of process-global precision/traps."""
+
+    context = Context(
+        prec=precision,
+        rounding=ROUND_HALF_EVEN,
+        Emin=MIN_EMIN,
+        Emax=MAX_EMAX,
+        capitals=1,
+        clamp=0,
+    )
+    trapped_signals = {DivisionByZero, InvalidOperation, Overflow}
+    for signal in context.traps:
+        context.traps[signal] = signal in trapped_signals
+    context.clear_flags()
+    return context
+
+
+def _decimal_log_ratio(lower: Fraction, upper: Fraction) -> Decimal:
+    """Compute ``log(upper / lower)`` from an exact relative ratio."""
+
+    if lower <= 0 or upper < lower:
+        raise ValueError("Logarithmic integer coordinates require positive ordered values")
+    if upper == lower:
+        return Decimal(0)
+    relative = (upper - lower) / lower
+    precision = _decimal_log_precision(relative)
+    with localcontext(_integer_decimal_context(precision)) as context:
+        relative_decimal = Decimal(relative.numerator) / Decimal(relative.denominator)
+        if relative_decimal.adjusted() < -precision + 8:
+            # log(1 + x) differs from x by less than the active precision here.
+            return +relative_decimal
+        return (Decimal(1) + relative_decimal).ln()
+
+
+@lru_cache(maxsize=1024)
+def _smallest_log_integer_gap(minimum: int, maximum: int) -> Decimal:
+    """Return the smallest exact-lattice log gap before float conversion."""
+
+    span = maximum - minimum
+    if span <= 1:
+        return Decimal(1)
+    precision = _decimal_log_precision(Fraction(minimum), Fraction(maximum))
+    with localcontext(_integer_decimal_context(precision)) as context:
+        log_span = _decimal_log_ratio(Fraction(minimum), Fraction(maximum))
+        smallest_step = _decimal_log_ratio(Fraction(maximum - 1), Fraction(maximum))
+        if log_span == 0:
+            return +(Decimal(1) / Decimal(span))
+        return +(smallest_step / log_span)
+
+
+@lru_cache(maxsize=1024)
+def _log_integer_requires_decimal(minimum: int, maximum: int) -> bool:
+    """Select high precision near the float lattice or subnormal relative span."""
+
+    if _smallest_log_integer_gap(minimum, maximum) <= _LOG_INTEGER_FAST_PATH_MIN_GAP:
+        return True
+    relative_span = Fraction(maximum - minimum, minimum)
+    try:
+        relative_float = float(relative_span)
+    except OverflowError:
+        return False
+    return relative_float == 0.0 or relative_float < sys.float_info.min
+
+
+def _log_integer_domain(bound: ParameterBounds) -> tuple[int, int, Fraction, Fraction]:
+    """Return a log-integer domain whose selectable coordinates remain distinct.
+
+    The smallest normalized gap occurs at the largest adjacent integer pair.
+    Requiring that gap to exceed the largest binary64 spacing on ``[0, 1]``
+    proves that rounding cannot collapse two selectable physical values.
+    """
+
+    minimum, maximum, lower, upper = _feasible_integer_domain(bound)
+    if lower <= 0 or minimum <= 0:
+        raise ValueError(f"Logarithmic integer bounds for '{bound.name}' must be positive")
+    span = maximum - minimum
+    if span <= 1:
+        return minimum, maximum, lower, upper
+
+    smallest_gap = _smallest_log_integer_gap(minimum, maximum)
+    if Fraction(smallest_gap) <= _LOG_INTEGER_MIN_GAP:
+        raise ValueError(
+            f"Integer parameter '{bound.name}' cannot retain distinct selectable values "
+            "in float64 log coordinates"
+        )
+    return minimum, maximum, lower, upper
+
+
+def _normalized_integer_log_coordinate(
+    value: Fraction,
+    lower: int,
+    upper: int,
+) -> float:
+    """Normalize a log-integer value with stable relative logs and exact ends."""
+
+    if lower == upper or value <= lower:
+        return 0.0
+    if value >= upper:
+        return 1.0
+
+    if _log_integer_requires_decimal(lower, upper):
+        precision = _decimal_log_precision(Fraction(lower), Fraction(upper), value)
+        with localcontext(_integer_decimal_context(precision)) as context:
+            log_span = _decimal_log_ratio(Fraction(lower), Fraction(upper))
+            log_value = _decimal_log_ratio(Fraction(lower), value)
+            if log_span == 0 or log_value == 0:
+                coordinate = (value - lower) / (upper - lower)
+                return float(min(max(coordinate, 0), 1))
+            coordinate = float(log_value / log_span)
+        return float(min(max(coordinate, 0.0), 1.0))
+
+    lower_fraction = Fraction(lower)
+    upper_fraction = Fraction(upper)
+    value_fraction = value
+    log_span = _positive_log_ratio(lower_fraction, upper_fraction)
+    log_value = _positive_log_ratio(lower_fraction, value_fraction)
+    if log_span == 0.0 or log_value == 0.0:
+        # When both relative increments are below binary64's subnormal floor,
+        # their ratio is still a representable exact rational coordinate.
+        coordinate = float((value_fraction - lower_fraction) / (upper_fraction - lower_fraction))
+    else:
+        coordinate = log_value / log_span
+    return float(min(max(coordinate, 0.0), 1.0))
 
 
 @dataclass(slots=True)
@@ -164,7 +392,44 @@ class SearchSpace:
                     for index in range(len(bound.categories))
                 )
                 continue
-            raw = float(params.get(bound.name, bound.lower))
+            raw_value = params.get(bound.name, bound.lower)
+            if bound.dtype == ParameterType.INTEGER and bound.log_scale:
+                minimum, maximum, _, _ = _log_integer_domain(bound)
+                if type(raw_value) is int:
+                    physical = Fraction(min(max(raw_value, minimum), maximum))
+                else:
+                    raw = float(raw_value)
+                    if math.isnan(raw):
+                        values.append(math.nan)
+                        continue
+                    if math.isinf(raw):
+                        physical = Fraction(minimum if raw < 0 else maximum)
+                    else:
+                        physical = Fraction.from_float(raw)
+                        physical = min(max(physical, Fraction(minimum)), Fraction(maximum))
+                raw_norm = _normalized_integer_log_coordinate(physical, minimum, maximum)
+                values.append(raw_norm)
+                continue
+
+            if bound.dtype == ParameterType.INTEGER:
+                _, _, lower_exact, upper_exact = _linear_integer_domain(bound)
+                if type(raw_value) is int:
+                    physical = min(max(Fraction(raw_value), lower_exact), upper_exact)
+                else:
+                    raw = float(raw_value)
+                    if math.isnan(raw):
+                        values.append(math.nan)
+                        continue
+                    if math.isinf(raw):
+                        physical = lower_exact if raw < 0 else upper_exact
+                    else:
+                        physical = Fraction.from_float(raw)
+                        physical = min(max(physical, lower_exact), upper_exact)
+                raw_norm = float((physical - lower_exact) / (upper_exact - lower_exact))
+                values.append(float(min(max(raw_norm, 0.0), 1.0)))
+                continue
+
+            raw = float(raw_value)
             if bound.log_scale or bound.dtype == ParameterType.LOG_CONTINUOUS:
                 log_lower = math.log(bound.lower)
                 log_upper = math.log(bound.upper)
@@ -234,6 +499,16 @@ class SearchSpace:
             if bound.dtype == ParameterType.INTEGER:
                 if type(raw) is not int:
                     raise TypeError(f"Execution parameter '{bound.name}' must be an integer")
+                if bound.log_scale:
+                    _log_integer_domain(bound)
+                    lower = _exact_fraction(bound.lower)
+                    upper = _exact_fraction(bound.upper)
+                else:
+                    _, _, lower, upper = _linear_integer_domain(bound)
+                exact_raw = Fraction(raw)
+                if exact_raw < lower or exact_raw > upper:
+                    raise ValueError(f"Execution parameter '{bound.name}' is outside its bounds")
+                continue
             elif type(raw) not in (int, float):
                 raise TypeError(f"Execution parameter '{bound.name}' must be a real number")
 
@@ -279,6 +554,53 @@ class SearchSpace:
                 continue
 
             normalized = float(min(max(vector[cursor], 0.0), 1.0))
+            if bound.dtype == ParameterType.INTEGER and not bound.log_scale:
+                minimum, maximum, lower_exact, upper_exact = _linear_integer_domain(bound)
+                exact_normalized = Fraction.from_float(normalized)
+                physical = lower_exact + exact_normalized * (upper_exact - lower_exact)
+                params[bound.name] = min(max(round(physical), minimum), maximum)
+                cursor += 1
+                continue
+            if bound.dtype == ParameterType.INTEGER and bound.log_scale:
+                minimum, maximum, _, _ = _log_integer_domain(bound)
+                if minimum == maximum or normalized == 0.0:
+                    physical = Fraction(minimum)
+                elif normalized == 1.0:
+                    physical = Fraction(maximum)
+                elif _log_integer_requires_decimal(minimum, maximum):
+                    precision = _decimal_log_precision(Fraction(minimum), Fraction(maximum))
+                    with localcontext(_integer_decimal_context(precision)) as context:
+                        log_span = _decimal_log_ratio(
+                            Fraction(minimum), Fraction(maximum)
+                        )
+                        decimal_normalized = Decimal.from_float(normalized)
+                        decimal_value = Decimal(minimum) * (
+                            decimal_normalized * log_span
+                        ).exp()
+                        rounded_value = int(decimal_value.to_integral_value())
+                    params[bound.name] = min(max(rounded_value, minimum), maximum)
+                    cursor += 1
+                    continue
+                else:
+                    log_span = _positive_log_ratio(Fraction(minimum), Fraction(maximum))
+                    if log_span == 0.0:
+                        physical = Fraction(minimum) + Fraction.from_float(normalized) * (
+                            maximum - minimum
+                        )
+                    else:
+                        relative_delta = math.expm1(normalized * log_span)
+                        if not math.isfinite(relative_delta):
+                            raise ValueError(
+                                f"Integer parameter '{bound.name}' cannot be inverted "
+                                "in float64 log coordinates"
+                            )
+                        physical = Fraction(minimum) * (
+                            1 + Fraction.from_float(relative_delta)
+                        )
+                params[bound.name] = min(max(round(physical), minimum), maximum)
+                cursor += 1
+                continue
+
             if bound.log_scale or bound.dtype == ParameterType.LOG_CONTINUOUS:
                 log_lower = math.log(bound.lower)
                 log_upper = math.log(bound.upper)
@@ -327,19 +649,52 @@ class SearchSpace:
         return "scipy"
 
     def sobol_space_fingerprint(self) -> str:
-        """Return an identity for the bounds used by the Sobol stream."""
+        """Return an identity for the bounds used by the Sobol stream.
 
-        signature = tuple(
-            (
+        Continuous and categorical bounds retain their historical identity.
+        Every integer axis carries a coordinate-law version so a checkpoint
+        produced with the historical float quantizer cannot resume under the
+        exact current quantizer. Large declared integer endpoints use a tagged
+        exact representation because projecting them to float can alias
+        distinct physical spaces.
+        """
+
+        def bound_identity(
+            bound: ParameterBounds,
+            value: Any,
+        ) -> float | tuple[str, ...]:
+            if bound.dtype == ParameterType.INTEGER:
+                try:
+                    exact_value = _exact_fraction(value)
+                except ValueError:
+                    return float(value)
+                if (
+                    exact_value.denominator == 1
+                    and abs(exact_value.numerator) >= _MAX_EXACT_INTEGER_SPAN
+                ):
+                    return ("exact_integer_bound_v1", str(exact_value.numerator))
+                if exact_value.denominator != 1:
+                    return (
+                        "integer_feasible_bound_v1",
+                        str(exact_value.numerator),
+                        str(exact_value.denominator),
+                    )
+            return float(value)
+
+        def bound_signature(bound: ParameterBounds) -> tuple[Any, ...]:
+            identity: tuple[Any, ...] = (
                 bound.name,
-                float(bound.lower),
-                float(bound.upper),
+                bound_identity(bound, bound.lower),
+                bound_identity(bound, bound.upper),
                 bound.dtype.value,
                 bool(bound.log_scale),
                 repr(bound.categories),
             )
-            for bound in self.bounds
-        )
+            if bound.dtype == ParameterType.INTEGER:
+                return (*identity, "integer_exact_coordinate_v2")
+            return identity
+
+        signature = tuple(bound_signature(bound) for bound in self.bounds)
         return hashlib.sha256(repr(signature).encode("utf-8")).hexdigest()
 
     @property

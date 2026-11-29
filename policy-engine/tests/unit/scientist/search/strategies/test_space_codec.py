@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import random
 import sys
+from decimal import ROUND_UP, Inexact, localcontext
 
 import pytest
 
@@ -95,6 +98,570 @@ def test_normalize_execution_compares_large_integer_bounds_exactly() -> None:
     assert space.normalize_execution({"n0": upper}) == (1.0,)
     with pytest.raises(ValueError, match="outside its bounds"):
         space.normalize_execution({"n0": upper + 1})
+
+
+def test_integer_normalization_preserves_high_offset_coordinates_exactly() -> None:
+    lower = 2**53
+    values = [lower + offset for offset in range(5)]
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=lower + 4,
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+
+    normalized = [space.normalize_execution({"n0": value}) for value in values]
+    assert normalized == [(0.0,), (0.25,), (0.5,), (0.75,), (1.0,)]
+    assert [space.denormalize(vector)["n0"] for vector in normalized] == values
+    assert space.denormalize((0.25,)) == {"n0": lower + 1}
+
+
+def test_integer_normalization_refuses_spans_not_distinguishable_in_float64() -> None:
+    upper = 2**53 + 1
+    space = SearchSpace(
+        bounds=[ParameterBounds(name="n0", lower=0, upper=upper, dtype=ParameterType.INTEGER)]
+    )
+
+    with pytest.raises(ValueError, match="exceeds the exact float64 normalized span"):
+        space.normalize_execution({"n0": 1})
+    with pytest.raises(ValueError, match="exceeds the exact float64 normalized span"):
+        space.normalize({"n0": 1})
+    with pytest.raises(ValueError, match="exceeds the exact float64 normalized span"):
+        space.denormalize((0.5,))
+
+
+def test_integer_denormalization_stays_inside_fractional_declared_bounds() -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(name="n0", lower=0.5, upper=3.5, dtype=ParameterType.INTEGER)
+        ]
+    )
+
+    assert space.denormalize((0.0,)) == {"n0": 1}
+    assert space.denormalize((1.0,)) == {"n0": 3}
+
+
+@pytest.mark.parametrize("value", [1, 1.0, "1"])
+def test_permissive_integer_normalization_rejects_wide_domain_before_coercion(
+    value: object,
+) -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=0,
+                upper=2**53 + 1,
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+
+    with pytest.raises(ValueError, match="exceeds the exact float64 normalized span"):
+        space.normalize({"n0": value})
+
+
+def test_log_integer_normalization_and_inverse_preserve_high_offset_values() -> None:
+    lower = 2**53
+    values = [lower + offset for offset in range(5)]
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=lower + 4,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    normalized = [space.normalize_execution({"n0": value}) for value in values]
+    assert normalized[0] == (0.0,)
+    assert normalized[-1] == (1.0,)
+    assert [item[0] for item in normalized] == sorted(item[0] for item in normalized)
+    assert len({item[0] for item in normalized}) == len(values)
+    assert [space.denormalize(vector)["n0"] for vector in normalized] == values
+    assert space.denormalize((0.25,)) == {"n0": lower + 1}
+    assert space.denormalize((0.5,)) == {"n0": lower + 2}
+    assert space.denormalize((0.75,)) == {"n0": lower + 3}
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "value"),
+    [
+        (6_666_666_666_666_667, 10_000_000_000_000_000, 8_716_859_663_933_550),
+        (12_009_599_006_321_323, 18_014_398_509_481_984, 18_014_398_509_481_983),
+    ],
+)
+def test_log_integer_lattice_roundtrips_represented_coordinates(
+    lower: int,
+    upper: int,
+    value: int,
+) -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=upper,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    normalized = space.normalize_execution({"n0": value})
+    assert normalized[0] < 1.0
+    assert space.denormalize(normalized) == {"n0": value}
+
+
+def test_log_integer_coordinates_ignore_ambient_decimal_context() -> None:
+    lower = 6_666_666_666_666_667
+    value = 8_716_859_663_933_550
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=10_000_000_000_000_000,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+    expected = space.normalize_execution({"n0": value})
+    expected_inverse = space.denormalize(expected)
+    space_module._smallest_log_integer_gap.cache_clear()
+    space_module._log_integer_requires_decimal.cache_clear()
+
+    with localcontext() as context:
+        context.prec = 7
+        context.rounding = ROUND_UP
+        context.traps[Inexact] = True
+        actual = space.normalize_execution({"n0": value})
+        actual_inverse = space.denormalize(actual)
+
+    assert actual == expected
+    assert actual_inverse == expected_inverse == {"n0": value}
+
+
+def test_linear_integer_legacy_finite_coercions_keep_exact_denominator() -> None:
+    lower = 2**53
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=lower + 1,
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+
+    assert space.normalize_execution({"n0": lower}) == (0.0,)
+    assert space.normalize_execution({"n0": lower + 1}) == (1.0,)
+    assert space.normalize({"n0": float(lower)}) == (0.0,)
+    assert space.normalize({"n0": str(lower)}) == (0.0,)
+
+
+def test_explicit_integer_bounds_preserve_high_offset_values() -> None:
+    lower = 2**53
+    first = ParameterBounds.explicit(
+        name="n0",
+        lower=lower,
+        upper=lower + 4,
+        dtype=ParameterType.INTEGER,
+    )
+    adjacent = ParameterBounds.explicit(
+        name="n0",
+        lower=lower + 1,
+        upper=lower + 4,
+        dtype=ParameterType.INTEGER,
+    )
+    first_space = SearchSpace(bounds=[first])
+    adjacent_space = SearchSpace(bounds=[adjacent])
+    float_carrier_space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=float(lower),
+                upper=float(lower + 4),
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+
+    assert first.lower == lower and type(first.lower) is int
+    assert adjacent.lower == lower + 1 and type(adjacent.lower) is int
+    assert first_space.sobol_space_fingerprint() == float_carrier_space.sobol_space_fingerprint()
+    assert first_space.sobol_space_fingerprint() != adjacent_space.sobol_space_fingerprint()
+    assert adjacent_space.normalize_execution({"n0": lower + 1}) == (0.0,)
+
+
+def test_tiny_relative_log_integer_lattice_keeps_all_exact_steps() -> None:
+    lower = 10**324
+    values = [lower + offset for offset in range(5)]
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=lower + 4,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    normalized = [space.normalize_execution({"n0": value}) for value in values]
+    assert normalized == [(0.0,), (0.25,), (0.5,), (0.75,), (1.0,)]
+    assert [space.denormalize(vector)["n0"] for vector in normalized] == values
+
+
+def test_permissive_tiny_log_integer_inputs_classify_float_before_clamping() -> None:
+    lower = 10**324
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=lower + 4,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    assert space.normalize({"n0": 1.0}) == (0.0,)
+    assert space.normalize({"n0": "1"}) == (0.0,)
+    assert space.normalize({"n0": float("inf")}) == (1.0,)
+    assert space.normalize({"n0": float("-inf")}) == (0.0,)
+    assert math.isnan(space.normalize({"n0": float("nan")})[0])
+
+
+def test_sobol_fingerprint_versions_integer_coordinate_mapping() -> None:
+    spaces = [
+        SearchSpace(
+            bounds=[ParameterBounds(name="n0", lower=0, upper=4, dtype=ParameterType.INTEGER)]
+        ),
+        SearchSpace(
+            bounds=[
+                ParameterBounds.explicit(
+                    name="n0",
+                    lower=0,
+                    upper=4,
+                    dtype=ParameterType.INTEGER,
+                )
+            ]
+        ),
+    ]
+    historical_signature = (("n0", 0.0, 4.0, "integer", False, "None"),)
+    historical_fingerprint = hashlib.sha256(
+        repr(historical_signature).encode("utf-8")
+    ).hexdigest()
+
+    assert spaces[0].sobol_space_fingerprint() == spaces[1].sobol_space_fingerprint()
+    assert all(space.sobol_space_fingerprint() != historical_fingerprint for space in spaces)
+
+    continuous = SearchSpace(bounds=[ParameterBounds(name="n0", lower=0, upper=4)])
+    continuous_signature = (("n0", 0.0, 4.0, "continuous", False, "None"),)
+    continuous_fingerprint = hashlib.sha256(
+        repr(continuous_signature).encode("utf-8")
+    ).hexdigest()
+    assert continuous.sobol_space_fingerprint() == continuous_fingerprint
+
+    categorical = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="mode",
+                dtype=ParameterType.CATEGORICAL,
+                categories=("A", "B"),
+            )
+        ]
+    )
+    categorical_signature = (("mode", 0.0, 1.0, "categorical", False, "('A', 'B')"),)
+    categorical_fingerprint = hashlib.sha256(
+        repr(categorical_signature).encode("utf-8")
+    ).hexdigest()
+    assert categorical.sobol_space_fingerprint() == categorical_fingerprint
+
+
+@pytest.mark.parametrize(
+    ("lower", "upper", "log_scale", "coordinate", "historical_action", "current_action"),
+    [
+        (0, 10, False, 0.35, 4, 3),
+        (1, 3, True, 0.36907024642854247, 2, 1),
+    ],
+)
+def test_legacy_integer_checkpoint_is_readable_but_not_resumable(
+    lower: int,
+    upper: int,
+    log_scale: bool,
+    coordinate: float,
+    historical_action: int,
+    current_action: int,
+) -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=upper,
+                dtype=ParameterType.INTEGER,
+                log_scale=log_scale,
+            )
+        ]
+    )
+    assert space.denormalize((coordinate,)) == {"n0": current_action}
+
+    if log_scale:
+        old_value = math.exp(
+            math.log(lower) + coordinate * (math.log(upper) - math.log(lower))
+        )
+    else:
+        old_value = float(lower) + coordinate * (float(upper) - float(lower))
+    assert round(old_value) == historical_action
+
+    legacy_signature = (
+        (
+            "n0",
+            float(lower),
+            float(upper),
+            ParameterType.INTEGER.value,
+            log_scale,
+            "None",
+        ),
+    )
+    legacy_fingerprint = hashlib.sha256(repr(legacy_signature).encode("utf-8")).hexdigest()
+    assert space.sobol_space_fingerprint() != legacy_fingerprint
+
+    source = RandomSearchStrategy(space=space, seed=13)
+    source._sobol_candidate(0)
+    current = source.get_state()
+    legacy_checkpoint = StrategyState(
+        strategy_name=current.strategy_name,
+        iteration=current.iteration,
+        rng_state=current.rng_state,
+        model_state=current.model_state,
+        metadata={**current.metadata, "space": legacy_fingerprint},
+    )
+    readable_legacy = StrategyState.from_artifact(legacy_checkpoint.to_artifact())
+    assert readable_legacy.to_artifact() == legacy_checkpoint.to_artifact()
+
+    target = RandomSearchStrategy(space=space, seed=13)
+    before = target.get_state().to_artifact()
+    with pytest.raises(ValueError, match="search space changed"):
+        target.set_state(readable_legacy)
+    assert target.get_state().to_artifact() == before
+
+
+def test_current_integer_checkpoint_restores_matching_quantization_version() -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=0,
+                upper=10,
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+    source = RandomSearchStrategy(space=space, seed=13)
+    source._sobol_candidate(0)
+    checkpoint = StrategyState.from_artifact(source.get_state().to_artifact())
+    expected = source._sobol_candidate(1).params_normalized
+
+    restored = RandomSearchStrategy(space=space, seed=13)
+    restored.set_state(checkpoint)
+    assert restored._sobol_candidate(1).params_normalized == expected
+
+
+def test_sobol_checkpoint_rejects_aliased_high_offset_integer_space() -> None:
+    lower = 2**53
+    source_space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=lower + 4,
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+    target_space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower + 1,
+                upper=lower + 4,
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+    source = RandomSearchStrategy(space=source_space, seed=13)
+    source._sobol_candidate(0)
+    checkpoint = StrategyState.from_artifact(source.get_state().to_artifact())
+    target = RandomSearchStrategy(space=target_space, seed=13)
+
+    assert source_space.sobol_space_fingerprint() != target_space.sobol_space_fingerprint()
+    with pytest.raises(ValueError, match="search space changed"):
+        target.set_state(checkpoint)
+
+
+def test_sobol_checkpoint_refuses_ambiguous_legacy_high_offset_fingerprint() -> None:
+    lower = 2**53
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=lower,
+                upper=lower + 4,
+                dtype=ParameterType.INTEGER,
+            )
+        ]
+    )
+    source = RandomSearchStrategy(space=space, seed=13)
+    source._sobol_candidate(0)
+    legacy_signature = (
+        ("n0", float(lower), float(lower + 4), "integer", False, "None"),
+    )
+    legacy_fingerprint = hashlib.sha256(repr(legacy_signature).encode("utf-8")).hexdigest()
+    current = source.get_state()
+    checkpoint = StrategyState(
+        strategy_name=current.strategy_name,
+        iteration=current.iteration,
+        rng_state=current.rng_state,
+        model_state=current.model_state,
+        metadata={**current.metadata, "space": legacy_fingerprint},
+    )
+
+    target = RandomSearchStrategy(space=space, seed=13)
+    with pytest.raises(ValueError, match="search space changed"):
+        target.set_state(checkpoint)
+
+
+def test_log_integer_uses_feasible_values_inside_fractional_bounds() -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=0.5,
+                upper=3.5,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    assert space.normalize_execution({"n0": 1}) == (0.0,)
+    assert space.normalize_execution({"n0": 3}) == (1.0,)
+    assert space.denormalize((0.0,)) == {"n0": 1}
+    assert space.denormalize((0.5,)) == {"n0": 2}
+    assert space.denormalize((1.0,)) == {"n0": 3}
+    with pytest.raises(ValueError, match="outside its bounds"):
+        space.normalize_execution({"n0": 4})
+
+
+@pytest.mark.parametrize("log_scale", [False, True])
+def test_fractional_integer_bounds_version_changed_checkpoint_coordinates(
+    log_scale: bool,
+) -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=0.5,
+                upper=3.5,
+                dtype=ParameterType.INTEGER,
+                log_scale=log_scale,
+            )
+        ]
+    )
+    historical_signature = (
+        ("n0", 0.5, 3.5, "integer", log_scale, "None"),
+    )
+    historical_fingerprint = hashlib.sha256(
+        repr(historical_signature).encode("utf-8")
+    ).hexdigest()
+
+    assert space.sobol_space_fingerprint() != historical_fingerprint
+
+    source = RandomSearchStrategy(space=space, seed=13)
+    source._sobol_candidate(0)
+    current = source.get_state()
+    legacy_checkpoint = StrategyState(
+        strategy_name=current.strategy_name,
+        iteration=current.iteration,
+        rng_state=current.rng_state,
+        model_state=current.model_state,
+        metadata={**current.metadata, "space": historical_fingerprint},
+    )
+    target = RandomSearchStrategy(space=space, seed=13)
+    with pytest.raises(ValueError, match="search space changed"):
+        target.set_state(legacy_checkpoint)
+
+
+def test_log_integer_single_feasible_value_has_stable_coordinates() -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=0.5,
+                upper=1.5,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    assert space.normalize_execution({"n0": 1}) == (0.0,)
+    assert space.denormalize((0.0,)) == {"n0": 1}
+    assert space.denormalize((0.5,)) == {"n0": 1}
+    assert space.denormalize((1.0,)) == {"n0": 1}
+
+
+def test_log_integer_refuses_ranges_with_colliding_float64_coordinates() -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=1,
+                upper=10**18,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    with pytest.raises(ValueError, match="cannot retain distinct selectable values"):
+        space.normalize_execution({"n0": 10})
+    with pytest.raises(ValueError, match="cannot retain distinct selectable values"):
+        space.normalize({"n0": 10})
+    with pytest.raises(ValueError, match="cannot retain distinct selectable values"):
+        space.denormalize((0.5,))
+
+
+def test_ordinary_log_integer_coordinates_remain_supported() -> None:
+    space = SearchSpace(
+        bounds=[
+            ParameterBounds(
+                name="n0",
+                lower=1,
+                upper=100,
+                dtype=ParameterType.INTEGER,
+                log_scale=True,
+            )
+        ]
+    )
+
+    assert space.normalize_execution({"n0": 1}) == (0.0,)
+    assert space.normalize_execution({"n0": 10}) == pytest.approx((0.5,))
+    assert space.normalize_execution({"n0": 100}) == (1.0,)
+    assert space.denormalize((0.5,)) == {"n0": 10}
 
 
 def test_normalize_execution_is_stable_for_wide_finite_linear_bounds() -> None:

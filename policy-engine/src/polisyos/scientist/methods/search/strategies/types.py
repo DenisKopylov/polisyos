@@ -76,6 +76,23 @@ class ParameterBounds:
 
         if lower is None or upper is None:
             raise ValueError(f"Explicit bounds required for '{name}'")
+        if dtype == ParameterType.INTEGER:
+            lower_value = lower if type(lower) is int else float(lower)
+            upper_value = upper if type(upper) is int else float(upper)
+            if (
+                (type(lower_value) is not int and not math.isfinite(lower_value))
+                or (type(upper_value) is not int and not math.isfinite(upper_value))
+            ):
+                raise ValueError(f"Finite explicit bounds required for '{name}'")
+            return cls(
+                name=name,
+                lower=lower_value,
+                upper=upper_value,
+                dtype=dtype,
+                log_scale=log_scale,
+                categories=categories,
+            )
+
         lower_float = float(lower)
         upper_float = float(upper)
         if not math.isfinite(lower_float) or not math.isfinite(upper_float):

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import ast
 import fnmatch
-import json
 import subprocess
 import sys
 import tomllib
@@ -23,6 +22,11 @@ from tools.quality.validation import (
     directory_health_dashboard,
     directory_health_inventory,
     directory_hygiene_assets,
+)
+from tools.quality.validation.directory_health_dashboard import (
+    MEASUREMENT,
+    dump_json,
+    render_markdown,
 )
 
 REPO_ROOT = repo_root_from(__file__)
@@ -56,15 +60,6 @@ PHASE_LOCAL_JUNK_PATTERN = "phase*-local-junk-*"
 PHASE_LOCAL_JUNK_EXCEPTION_KIND = "phase_local_junk_residue"
 PHASE_LOCAL_JUNK_SCRATCH_POLICY = "explicitly_ignored"
 SCHEMA_DATA_SUFFIXES = {".json", ".md", ".toml", ".yaml", ".yml"}
-MEASUREMENT = {
-    "measured": "Directory contracts, tracked-file volume and local-document presence, "
-    "fixture registrations, and the configured filesystem-residue scopes. Frozen archive "
-    "exclusions require exact Git/HEAD/index/worktree reconciliation; active and total depth "
-    "are reported separately when that scope is selected.",
-    "omission": "Not measured: documentation substance, runtime behavior, fixture adequacy, "
-    "or hosted CI. Tracked-file metrics exclude untracked/ignored contents; missing local "
-    "roots are not inspected. Filesystem-residue checks use their separate on-disk scopes.",
-}
 
 
 @dataclass(frozen=True)
@@ -152,122 +147,6 @@ def build_report(
     if historical_scope is not None:
         report["historical_archive_scope"] = historical_scope.measurement
     return report
-
-
-def dump_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, indent=2, sort_keys=True) + "\n"
-
-
-def render_markdown(payload: dict[str, Any]) -> str:
-    if payload["status"] == "UNRUN":
-        return (
-            f"# Directory Health: UNRUN\n\n{payload['reason']}\n\n{MEASUREMENT['omission']}\n"
-            + _render_archive_measurement(payload.get("historical_archive_scope"))
-        )
-    dashboard = payload["dashboard"]
-    metrics = dashboard["metrics"]
-    lines = [
-        "# Directory Health Dashboard",
-        "",
-        f"- Generated at: `{payload['generated_at']}`",
-        f"- Contract: `{payload['contract']}`",
-        f"- Mode: `{payload['mode']}`",
-        f"- Status: `{payload['status']}`",
-        f"- {MEASUREMENT['measured']}",
-        f"- {MEASUREMENT['omission']}",
-        f"- Top-level path moves active: `{payload['top_level_path_moves_active']}`",
-        f"- Contract errors: {payload['contract_error_count']}",
-        f"- Closure findings: {payload['finding_count']}",
-        f"- Metric regressions: {payload['regression_count']}",
-        "",
-        "## Metrics",
-        "",
-        "| Metric | Value |",
-        "| --- | ---: |",
-    ]
-    for key in sorted(metrics):
-        value = metrics[key]
-        rendered = f"{value:.2f}" if isinstance(value, float) else str(value)
-        lines.append(f"| `{key}` | {rendered} |")
-
-    lines.extend(
-        [
-            "",
-            "## Local Residue",
-            "",
-            "| Class | Count |",
-            "| --- | ---: |",
-        ]
-    )
-    for name, count in sorted(dashboard["local_residue_by_class"].items()):
-        lines.append(f"| `{name}` | {count} |")
-
-    lines.extend(
-        [
-            "",
-            "## Product/Test Asset Counts",
-            "",
-            "| Class | Count |",
-            "| --- | ---: |",
-        ]
-    )
-    for name, count in sorted(dashboard["asset_counts"].items()):
-        lines.append(f"| `{name}` | {count} |")
-
-    lines.extend(
-        [
-            "",
-            (
-                "## Maximum Active Directory Depth By Root"
-                if "historical_archive_scope" in payload
-                else "## Maximum Directory Depth By Root"
-            ),
-            "",
-            "| Root | Depth |",
-            "| --- | ---: |",
-        ]
-    )
-    for root, depth in sorted(dashboard["max_directory_depth_by_root"].items()):
-        lines.append(f"| `{root}` | {depth} |")
-
-    if "all_directory_depth_by_root" in dashboard:
-        lines.extend(["", "## Complete Filesystem Depth (Including Historical Inputs)", ""])
-        lines.extend(["| Root | Depth |", "| --- | ---: |"])
-        for root, depth in sorted(dashboard["all_directory_depth_by_root"].items()):
-            lines.append(f"| `{root}` | {depth} |")
-        lines.append(_render_archive_measurement(payload.get("historical_archive_scope")))
-
-    lines.extend(
-        [
-            "",
-            "## Largest Subtrees",
-            "",
-            "| Subtree | Tracked files |",
-            "| --- | ---: |",
-        ]
-    )
-    for item in dashboard["largest_subtrees_by_tracked_file_count"]:
-        lines.append(f"| `{item['path']}` | {item['tracked_file_count']} |")
-
-    lines.extend(["", "## Findings", ""])
-    if not payload["contract_errors"] and not payload["findings"] and not payload["regressions"]:
-        lines.append("- none")
-    for item in payload["contract_errors"] + payload["findings"] + payload["regressions"]:
-        detail = f" ({item['detail']})" if item.get("detail") else ""
-        lines.append(
-            f"- `{item['severity']}` `{item['check']}` `{item['subject']}`: "
-            f"{item['message']}{detail}"
-        )
-    lines.append("")
-    return "\n".join(lines)
-
-
-def _render_archive_measurement(measurement: dict[str, Any] | None) -> str:
-    if measurement is None:
-        return ""
-    # The compact JSON block carries identical deciding selectors/read identities
-    # in both supported report formats, without a second per-file inventory.
-    return "\n## Frozen Historical Input Scope\n\n```json\n" + dump_json(measurement) + "```\n"
 
 
 def run_cli(argv: list[str] | None = None) -> int:

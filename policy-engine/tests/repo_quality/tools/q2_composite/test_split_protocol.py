@@ -885,6 +885,36 @@ def test_sdist_verifies_every_member_in_physical_order(
         verify_sdist_inventory(archive_path, inventory)
 
 
+def test_sdist_preserves_source_byte_contract_for_generated_metadata_path(tmp_path: Path) -> None:
+    state, manifest = fixture_product(tmp_path.resolve())
+    product = Path(state["product"])
+    hatch = product / "hatch.toml"
+    hatch.write_text(
+        hatch.read_text(encoding="utf-8").replace(
+            'include = ["data/owned/g-resource.yaml"]',
+            'include = ["data/owned/g-resource.yaml", "PKG-INFO"]',
+        ),
+        encoding="utf-8",
+    )
+    raw = b"Metadata-Version: 2.4\nName: polisyos\nVersion: 0.0.0\nSummary: selected\n"
+    (product / "PKG-INFO").write_bytes(raw)
+    inventory = build_source_inventory(
+        product, manifest, expected_commit=state["source"], expected_tree=state["tree"]
+    )
+    files = {
+        f"polisyos-0.0.0/{row['source']}": (product / row["source"]).read_bytes()
+        for row in inventory["sdist_source_rows"]
+    }
+    member = "polisyos-0.0.0/PKG-INFO"
+    assert files[member] == raw
+    candidate = tmp_path / "metadata-and-source.tar.gz"
+    write_tar(candidate, files)
+    assert verify_sdist_inventory(candidate, inventory)["members"][member]["sha256"] == digest(raw)
+    write_tar(candidate, {**files, member: raw.replace(b"selected", b"replaced")})
+    with pytest.raises(SplitProtocolError, match="member bytes differ from source"):
+        verify_sdist_inventory(candidate, inventory)
+
+
 def test_source_audit_selection_binds_complete_profiles_and_both_id_sets() -> None:
     primary = ["tests/unit/test_a.py::test_x", "tests/unit/test_b.py::test_y"]
     supplemental = ["tests/unit/test_supplemental.py::test_extra"]

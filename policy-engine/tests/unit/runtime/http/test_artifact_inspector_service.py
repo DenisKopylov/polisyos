@@ -398,7 +398,7 @@ def _actual_hte_wire_fixture(name: str) -> dict[str, object]:
 
     overlay_root = Path(__file__).resolve().parents[4]
     fixture = (
-        overlay_root / "apps/runtime-dashboard/src/features/artifacts/domain/__test__/wire" / name
+        overlay_root / "apps/runtime-dashboard/src/test/fixtures/decisionPacketHte-wire" / name
     )
     return json.loads(fixture.read_text())
 

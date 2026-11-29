@@ -21732,14 +21732,14 @@
       "lane_id": "LANE-12",
       "sequence": 12,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "local_qualification": "PARTIAL",
       "capability_acceptance": "NOT_RUN",
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "Opening census: 4 packets, 18 requirements, 17 test contracts and 6 I12 bindings. 14 previous criteria with partial or blocked results remain in the closeout scope. Original counts and repeated bindings retained.",
+        "status": "9 of 18 current lane criteria confirmed. Prior-lane local legacy SCM and DA-01 terminal reader confirmed. Canonical generated client and one installed CP6 wave are being prepared. Separate Gate B and G remain open.",
         "baseline_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-        "next": "Prove DFK census and CLI boundary defects. Prepare HYG lifecycle, DA-01 cold replay, actual Q2/DA-05 and CYC-05/DA-06. Reconcile remaining archive cards and freeze exact I12/DA08 consumers.",
+        "next": "Verify actual I12-B outputs and installed I12-A/DA-05/DA-06 profiles. Run stable DA-01 sibling, active DA-08 selected cases and the exact remaining archive repairs.",
         "entry_profile": "Canonical attached main, Python 3.14.3, Node 22.22.2, 16 GiB RAM, eight CPUs and 8.9 GiB disk. Retain existing dirty Native paths."
       }
     }
@@ -35293,7 +35293,12 @@
         "root_consumers",
         "bridge",
         "worker",
-        "import_boundary"
+        "import_boundary",
+        {
+          "id": "scm_historical_writer_v1_1_cas",
+          "output": "Primary:policy-engine/_cache/e02/lane12-scm-legacy-manual/current-fresh-reader.receipt.json",
+          "result": "Actual historical writer eaf9d0e0ee2dae728351cbb3dfc333474c88931b emitted selected version-1.1 SCMSpec and manifest. Fresh current CAS/IR reader reopened the same bytes under the historical profile separately from current DoWhy/native and independent TwinNetworkResult."
+        }
       ],
       "blockers": [
         "Current selected DoWhy/native profiles, SCM1.2/Twin1.1 and synthetic own-version reader tests pass. Compatibility against actual pre1.2 serialized SCMSpec bytes is unproven: no genuine earlier-producer fixture located in bounded tests/fixture/handover indices. Do not retag current DTOs as history."
@@ -35417,21 +35422,18 @@
           "binding_ids": [
             "E02-I05-C-B01"
           ],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
             "scm",
             "root_consumers",
             "bridge",
             "worker",
-            "import_boundary"
+            "import_boundary",
+            "scm_historical_writer_v1_1_cas"
           ],
-          "basis": "One surgery/factual/joint-law relevance plan; registered twin/GCM, actual101-point polynomial and full-factual residual, distinct native_hybrid and actual selected DoWhy, currentSCM1.2/Twin1.1; fixed-model ranges remain non-gating.",
-          "capability_gaps": [
-            "verification_missing"
-          ],
-          "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred.",
-          "remaining_id": "GENUINE_SCM_HISTORY",
-          "remaining": "Current selected DoWhy/native profiles, SCM1.2/Twin1.1 and synthetic own-version reader tests pass. Compatibility against actual pre1.2 serialized SCMSpec bytes is unproven: no genuine earlier-producer fixture located in bounded tests/fixture/handover indices. Do not retag current DTOs as history."
+          "basis": "Actual historical writer eaf9d0e0ee2dae728351cbb3dfc333474c88931b emitted selected version-1.1 SCMSpec and manifest. Fresh current CAS/IR reader reopened the same bytes under the historical profile separately from current DoWhy/native and independent TwinNetworkResult.",
+          "capability_gaps": [],
+          "scope": "Current selected local fit and genuine earlier manual SCMSpec. The earlier DoWhy-specific fit has not been replayed on this Mac. No external, empirical or independent G acceptance."
         },
         {
           "requirement_id": "REQ-SCM-01-06",
@@ -44740,14 +44742,31 @@
       "track_id": "12-A",
       "track_position": 1,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "local_qualification": "PARTIAL",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "/root/dfk12",
       "base_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-      "integrated_commit": null,
-      "actual_write_set": [],
-      "shared_writer": null,
-      "decision_records": [],
+      "integrated_commit": "7dd66466010b91110bf32b61205c5adf2ee8f604",
+      "actual_write_set": [
+        "policy-engine/src/polisyos/foundry/domain/schema.py",
+        "policy-engine/src/polisyos/data_forge/kernel/schemas/codegen.py",
+        "policy-engine/src/polisyos/data_forge/kernel/pipeline/schemas/README.md",
+        "policy-engine/release-fragments/unreleased/2026-10-07-e02-dfk-schema-lifecycle.toml",
+        "policy-engine/tools/quality/validation/schema_fqn_census.py",
+        "policy-engine/tests/unit/remediation/test_dfk_01.py",
+        "policy-engine/tests/unit/ir/test_schema_catalog.py"
+      ],
+      "shared_writer": "/root/dfk12",
+      "decision_records": [
+        {
+          "decision_id": "DEC-DFK-01-01/02",
+          "resolution": "Retire the two exact internal legacy paths with no governed required consumer in the observed finite census."
+        },
+        {
+          "decision_id": "DEC-DFK-01-03",
+          "resolution": "Retain the exact pipeline schema identities until a published notice and the later of the next minor or its 90-day compatibility window."
+        }
+      ],
       "requirement_ids": [
         "REQ-DFK-01-01",
         "REQ-DFK-01-02",
@@ -44761,11 +44780,123 @@
         "TEST-DFK-01-03",
         "TEST-DFK-01-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "lane12_dfk_local_boundaries",
+          "source_commit": "7dd66466010b91110bf32b61205c5adf2ee8f604",
+          "output": "Primary:policy-engine/_cache/e02/lane12-dfk01-final-selectors.6otrFboX/",
+          "result": "12 deciding tests pass. Native real JAX/migration and old ABI controls pass in their measured source profiles. Conservative installed/corpus boundaries retained."
+        },
+        {
+          "id": "lane12_dfk_exact_census",
+          "output": "Primary:policy-engine/_cache/e02/lane12-dfk01-source-decisions.6axINij5/receipt.json",
+          "result": "7135 read sources and 38 exclusions, no mapped active owners, 175 opaque or computed loader sites explicitly unresolved. Exact bounded matcher fixture receipt unchanged after literal prefilter, 10.23 to 2.08 seconds."
+        },
+        {
+          "id": "dfk01_native_complete_denominator_partial_predicate",
+          "output": "Primary:policy-engine/_cache/e02/lane12-dfk01-canonical-census.zKxP8ysI/summary.json",
+          "result": "All 30,529 selected paths and exact bytes read; zero unreadable. Partial is explicit for one unsupported historical blob and 531 nonliteral loaders. Discovery grants no retirement."
+        }
+      ],
       "blockers": [],
       "deferred_ids": [
         "DA-05",
         "DA-06"
+      ],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-DFK-01-01",
+          "criterion_pointer": "04_Трассировка/DFK-01.json#/requirements/0",
+          "test_ids": [
+            "TEST-DFK-01-01"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Independent current address evidence supports separate decisions: exact old DTO file and descriptor retired; canonical pipeline alias retained with a precise release and time trigger.",
+          "evidence_refs": [
+            "lane12_dfk_local_boundaries",
+            "lane12_dfk_exact_census"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DFK-01-02",
+          "criterion_pointer": "04_Трассировка/DFK-01.json#/requirements/1",
+          "test_ids": [
+            "TEST-DFK-01-02",
+            "TEST-DFK-01-03"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B01"
+          ],
+          "status": "PARTIAL",
+          "basis": "Source-only negatives reject both retired FQNs and resources. Actual installed wheel absence remains in shared I12-A.",
+          "evidence_refs": [
+            "lane12_dfk_local_boundaries",
+            "lane12_dfk_exact_census"
+          ],
+          "remaining_kinds": [
+            "installed_origin_and_absence"
+          ]
+        },
+        {
+          "requirement_id": "REQ-DFK-01-03",
+          "criterion_pointer": "04_Трассировка/DFK-01.json#/requirements/2",
+          "test_ids": [
+            "TEST-DFK-01-01",
+            "TEST-DFK-01-03"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "All 30,529 selected paths and exact bytes read; zero unreadable. Partial is explicit for one unsupported historical blob and 531 nonliteral loaders. Discovery grants no retirement.",
+          "evidence_refs": [
+            "lane12_dfk_local_boundaries",
+            "lane12_dfk_exact_census",
+            "dfk01_native_complete_denominator_partial_predicate"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-DFK-01-04",
+          "criterion_pointer": "04_Трассировка/DFK-01.json#/requirements/3",
+          "test_ids": [
+            "TEST-DFK-01-03"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B02"
+          ],
+          "status": "PARTIAL",
+          "basis": "Offline build backend carrier and stock driver verified; actual wheel, sdist, rebuilt wheel and selected origins await the clean shared build.",
+          "evidence_refs": [
+            "lane12_dfk_local_boundaries",
+            "lane12_dfk_exact_census"
+          ],
+          "remaining_kinds": [
+            "shared_Q2_native_wheel_sdist_origin"
+          ]
+        },
+        {
+          "requirement_id": "REQ-DFK-01-05",
+          "criterion_pointer": "04_Трассировка/DFK-01.json#/requirements/4",
+          "test_ids": [
+            "TEST-DFK-01-02",
+            "TEST-DFK-01-04"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Preserved canonical schema, DAG order and duplicate refusal, actual JAX and materialization, and retained historical ABI resource/reader. No data migration implied by these imports.",
+          "evidence_refs": [
+            "lane12_dfk_local_boundaries",
+            "lane12_dfk_exact_census"
+          ],
+          "remaining_kinds": []
+        }
       ]
     },
     {
@@ -44774,15 +44905,30 @@
       "lane_sequence": 12,
       "track_id": "12-A",
       "track_position": 2,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION_WITH_DECLARED_REMAINDER",
+      "local_qualification": "QUALIFIED_NAMED_PROFILES_WITH_DECLARED_REMAINDERS",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "/root/hyg2_12",
       "base_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-      "integrated_commit": null,
-      "actual_write_set": [],
-      "shared_writer": null,
-      "decision_records": [],
+      "integrated_commit": "747779ad9cd5b1930d43a6fa2ea2a4d5d1d5808e",
+      "actual_write_set": [
+        "policy-engine/architecture/imports/dynamic.toml",
+        "policy-engine/src/polisyos/scientist/evidence/_shim.py",
+        "policy-engine/src/polisyos/scientist/governance/passes/__init__.py",
+        "policy-engine/src/polisyos/scientist/governance/passes/base.py",
+        "policy-engine/src/polisyos/scientist/governance/passes/legal_pass.py",
+        "policy-engine/src/polisyos/scientist/governance/passes/safety_pass.py",
+        "policy-engine/tests/unit/lex/normpack/test_fabric_world_reader.py",
+        "policy-engine/tests/unit/scientist/governance/test_shared_shims.py",
+        "policy-engine/docs/reference/policy-design-case-failure-patterns.md"
+      ],
+      "shared_writer": "/root/hyg2_12",
+      "decision_records": [
+        {
+          "decision_id": "DEC-HYG-02-01/02",
+          "resolution": "No governed caller for the exact private helper. Switch both actual facade branches to identity-equal Core exports before removing the three internal warning aliases. Preserve all supported public ownership."
+        }
+      ],
       "requirement_ids": [
         "REQ-HYG-02-01",
         "REQ-HYG-02-02",
@@ -44795,10 +44941,88 @@
         "TEST-HYG-02-03",
         "TEST-HYG-02-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "lane12_hyg02_source",
+          "source_commit": "747779ad9cd5b1930d43a6fa2ea2a4d5d1d5808e",
+          "output": "Primary:policy-engine/_cache/e02/lane12-hyg02/source-verification.log",
+          "output_sha256": "7748e0b34902313fd3dbd44f315e9aa5e5f70d3baffc43327681cbce8ed9b37a",
+          "result": "69 exact source tests and independent real Parquet/CAS reader/import origins. Routed access and three separate controlled outcomes remain scoped. Installed proof awaits shared CP6."
+        }
+      ],
       "blockers": [],
       "deferred_ids": [
         "DA-05"
+      ],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-HYG-02-01",
+          "criterion_pointer": "04_Трассировка/HYG-02.json#/requirements/0",
+          "test_ids": [
+            "TEST-HYG-02-01"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B03"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Complete bounded source and plugin census isolates the exact private helper and its unused internal dynamic-site record. Remove only that owned helper; actual protected evidence remains.",
+          "evidence_refs": [
+            "lane12_hyg02_source"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-HYG-02-02",
+          "criterion_pointer": "04_Трассировка/HYG-02.json#/requirements/1",
+          "test_ids": [
+            "TEST-HYG-02-02"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B03"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Normal Scientist facade and ABI consumers now load exact Core classes with old alias imports trapped. Four retired internal names are separately tested. Actual plugin loading and supported Core owners are retained.",
+          "evidence_refs": [
+            "lane12_hyg02_source"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-HYG-02-03",
+          "criterion_pointer": "04_Трассировка/HYG-02.json#/requirements/2",
+          "test_ids": [
+            "TEST-HYG-02-03"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B03"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual Fabric Parquet and CAS document bridge reaches fresh Lex consumer, with projected file provenance, shaped absence and malformed admission. DuckDB auth scope and purpose are tested separately.",
+          "evidence_refs": [
+            "lane12_hyg02_source"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-HYG-02-04",
+          "criterion_pointer": "04_Трассировка/HYG-02.json#/requirements/3",
+          "test_ids": [
+            "TEST-HYG-02-01",
+            "TEST-HYG-02-02",
+            "TEST-HYG-02-04"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B03"
+          ],
+          "status": "PARTIAL",
+          "basis": "Source controls preserve OPA, cross-producer root evidence, canonical Core and other active passes. Verified origins, installed absence and actual cross-reader support await the shared frozen wheel.",
+          "evidence_refs": [
+            "lane12_hyg02_source"
+          ],
+          "remaining_kinds": [
+            "shared_Q2_installed_retirement_and_live_owner_origin"
+          ]
+        }
       ]
     },
     {
@@ -44807,13 +45031,18 @@
       "lane_sequence": 12,
       "track_id": "12-A",
       "track_position": 3,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "implementation_status": "INTEGRATED",
+      "local_qualification": "QUALIFIED_NAMED_PROFILES_WITH_DECLARED_REMAINDERS",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "/root/hyg4_12",
       "base_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-      "integrated_commit": null,
-      "actual_write_set": [],
+      "integrated_commit": "f08083116a563fb51153f07c7bd75cdd746168aa",
+      "actual_write_set": [
+        "policy-engine/tools/devx/workspace/_common.py",
+        "policy-engine/tools/quality/validation/decomposition_preflight.py",
+        "policy-engine/tests/unit/remediation/test_hyg_04.py",
+        "policy-engine/tools/research/benchmarks/README.md"
+      ],
       "shared_writer": null,
       "decision_records": [],
       "requirement_ids": [
@@ -44828,11 +45057,102 @@
         "TEST-HYG-04-03",
         "TEST-HYG-04-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "hyg04_stock_profile_recordings",
+          "output": "Primary:policy-engine/_cache/e02/hyg04-workspace-transfer.WlS8UtbR/run/result.json",
+          "result": "Actual recorded command exits, invalid profile and early environment controls."
+        },
+        {
+          "id": "hyg04_stock_native_benchmark",
+          "output": "Primary:policy-engine/_cache/e02/hyg04-bench-domain.qRFsAZi7/run/result.json",
+          "result": "Three actual method families each executed a selected native workload."
+        }
+      ],
       "blockers": [],
       "deferred_ids": [
         "DA-05",
         "DA-06"
+      ],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-HYG-04-01",
+          "criterion_pointer": "04_Трассировка/HYG-04.json#/requirements/0",
+          "test_ids": [
+            "TEST-HYG-04-01"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B04"
+          ],
+          "status": "PARTIAL",
+          "basis": "Canonical benchmark identities and a real native workload pass. The original complete dynamic census hit its wall cap.",
+          "evidence_refs": [
+            "hyg04_stock_profile_recordings",
+            "hyg04_stock_native_benchmark"
+          ],
+          "remaining_kinds": [
+            "complete_call_census",
+            "actual_sdist_legacy_alias_smoke"
+          ]
+        },
+        {
+          "requirement_id": "REQ-HYG-04-02",
+          "criterion_pointer": "04_Трассировка/HYG-04.json#/requirements/1",
+          "test_ids": [
+            "TEST-HYG-04-02"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B04"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "All four profile recordings, invalid-profile refusal and stated JAX early positive and override controls pass.",
+          "evidence_refs": [
+            "hyg04_stock_profile_recordings",
+            "hyg04_stock_native_benchmark"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-HYG-04-03",
+          "criterion_pointer": "04_Трассировка/HYG-04.json#/requirements/2",
+          "test_ids": [
+            "TEST-HYG-04-03"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B04"
+          ],
+          "status": "PARTIAL",
+          "basis": "Declared retired addresses and the 30,193-file lifecycle census pass. The independently rendered site revealed three missing historical research links.",
+          "evidence_refs": [
+            "hyg04_stock_profile_recordings",
+            "hyg04_stock_native_benchmark"
+          ],
+          "remaining_kinds": [
+            "rendered_link_gate",
+            "shared_package_inventory"
+          ]
+        },
+        {
+          "requirement_id": "REQ-HYG-04-04",
+          "criterion_pointer": "04_Трассировка/HYG-04.json#/requirements/3",
+          "test_ids": [
+            "TEST-HYG-04-03",
+            "TEST-HYG-04-04"
+          ],
+          "binding_ids": [
+            "E02-I12-A-B04"
+          ],
+          "status": "PARTIAL",
+          "basis": "Three registered native method families produced results. Installed roles and the actual UI build await delivery.",
+          "evidence_refs": [
+            "hyg04_stock_profile_recordings",
+            "hyg04_stock_native_benchmark"
+          ],
+          "remaining_kinds": [
+            "shared_CP6_artifact_and_loaded_roles",
+            "Dashboard_standalone_build"
+          ]
+        }
       ]
     },
     {
@@ -44841,13 +45161,21 @@
       "lane_sequence": 12,
       "track_id": "12-B",
       "track_position": 1,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "implementation_status": "INTEGRATED",
+      "local_qualification": "QUALIFIED_NAMED_PROFILES_WITH_DECLARED_REMAINDERS",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "/root/cli12",
       "base_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-      "integrated_commit": null,
-      "actual_write_set": [],
+      "integrated_commit": "1b381fb8e73f7b00c753ef2250a8106940127f71",
+      "actual_write_set": [
+        "policy-engine/tools/ops_runners/runtime/generate_runtime_client.py",
+        "policy-engine/packages/runtime-api-client/README.md",
+        "policy-engine/packages/runtime-api-client/remediation.test.mjs",
+        "policy-engine/packages/runtime-api-client/scripts/check-architecture.mjs",
+        "policy-engine/tests/integration/runtime_frontend/test_runtime_client_contract_bridge.py",
+        "policy-engine/tests/repo_quality/tools/test_generated_client_station.py",
+        "policy-engine/release-fragments/unreleased/2026-11-29-e02-cli01-runtime-client-wire.toml"
+      ],
       "shared_writer": null,
       "decision_records": [],
       "requirement_ids": [
@@ -44864,10 +45192,117 @@
         "TEST-CLI-01-04",
         "TEST-CLI-01-05"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "cli01_native_owner_and_actual_transport",
+          "output": "Primary:policy-engine/_cache/e02/cli12-bridge-r4.log",
+          "result": "10 actual HTTP scope, authorization, profile and binary controls pass."
+        },
+        {
+          "id": "cli01_exact_native_station",
+          "output": "Primary:policy-engine/_cache/e02/lane12-cli01-native-family.fbctjd_h/result.json",
+          "result": "Differentiates clean, stale, missing, extra raw and unavailable generator cases."
+        }
+      ],
       "blockers": [],
       "deferred_ids": [
         "DA-06"
+      ],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-CLI-01-01",
+          "criterion_pointer": "04_Трассировка/CLI-01.json#/requirements/0",
+          "test_ids": [
+            "TEST-CLI-01-01"
+          ],
+          "binding_ids": [
+            "E02-I12-B-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Native Node22 generated custom client preserves exact own wire keys and fails distinct malformed templates.",
+          "evidence_refs": [
+            "cli01_native_owner_and_actual_transport",
+            "cli01_exact_native_station"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-CLI-01-02",
+          "criterion_pointer": "04_Трассировка/CLI-01.json#/requirements/1",
+          "test_ids": [
+            "TEST-CLI-01-02"
+          ],
+          "binding_ids": [
+            "E02-I12-B-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "TypeScript AST ignores string/comment decoys and denies actual forbidden, dynamic and extra-file controls.",
+          "evidence_refs": [
+            "cli01_native_owner_and_actual_transport",
+            "cli01_exact_native_station"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-CLI-01-03",
+          "criterion_pointer": "04_Трассировка/CLI-01.json#/requirements/2",
+          "test_ids": [
+            "TEST-CLI-01-03"
+          ],
+          "binding_ids": [
+            "E02-I12-B-B01"
+          ],
+          "status": "PARTIAL",
+          "basis": "Native comparator detects each changed or missing file, extra raw file and unavailable generator.",
+          "evidence_refs": [
+            "cli01_native_owner_and_actual_transport",
+            "cli01_exact_native_station"
+          ],
+          "remaining_kinds": [
+            "one_frozen_actual_OpenAPI_and_three_tracked_outputs"
+          ]
+        },
+        {
+          "requirement_id": "REQ-CLI-01-04",
+          "criterion_pointer": "04_Трассировка/CLI-01.json#/requirements/3",
+          "test_ids": [
+            "TEST-CLI-01-03",
+            "TEST-CLI-01-04"
+          ],
+          "binding_ids": [
+            "E02-I12-B-B02"
+          ],
+          "status": "PARTIAL",
+          "basis": "Pinned native package, TypeScript and architecture pass at source.",
+          "evidence_refs": [
+            "cli01_native_owner_and_actual_transport",
+            "cli01_exact_native_station"
+          ],
+          "remaining_kinds": [
+            "common_canonical_and_Dashboard_delivery"
+          ]
+        },
+        {
+          "requirement_id": "REQ-CLI-01-05",
+          "criterion_pointer": "04_Трассировка/CLI-01.json#/requirements/4",
+          "test_ids": [
+            "TEST-CLI-01-04",
+            "TEST-CLI-01-05"
+          ],
+          "binding_ids": [
+            "E02-I12-B-B02",
+            "E02-X03-B05"
+          ],
+          "status": "PARTIAL",
+          "basis": "Actual loopback server and generated client demonstrate scoped GET, allowlisted POST and exact binary data.",
+          "evidence_refs": [
+            "cli01_native_owner_and_actual_transport",
+            "cli01_exact_native_station"
+          ],
+          "remaining_kinds": [
+            "canonical_client_from_common_Runtime_schema"
+          ]
+        }
       ]
     }
   ],

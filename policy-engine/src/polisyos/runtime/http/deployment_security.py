@@ -993,10 +993,20 @@ def _deployment_authority_state_fingerprint(
     return sha256(serialized.encode("utf-8")).hexdigest()
 
 
-def _deployment_behavior_origins(
-    runtime: RuntimeDeploymentSecurity,
-) -> tuple[object, ...]:
-    return (
+def _validate_deployment_security_attestation(
+    value: object,
+    *,
+    attestation: _DeploymentSecurityAttestation,
+) -> None:
+    if type(value) is not RuntimeDeploymentSecurity:
+        raise TypeError("deployment security factory type changed")
+    runtime = value
+    RuntimeDeploymentSecurity.__post_init__(runtime)
+    config_fingerprint = _deployment_config_fingerprint(runtime.config)
+    components = _deployment_components(runtime)
+    authority_state_fingerprint = _deployment_authority_state_fingerprint(runtime)
+    # Keep executable method references local to the attestation comparison.
+    behavior_origins = (
         _DeploymentJWKSClient.get_signing_key_from_jwt,
         _DeploymentNoDecisionCache.get,
         _DeploymentNoDecisionCache.set,
@@ -1021,21 +1031,6 @@ def _deployment_behavior_origins(
         EpochDeployment.attestation_state,
         DeploymentAcquisitionAuthority.attestation_state,
     )
-
-
-def _validate_deployment_security_attestation(
-    value: object,
-    *,
-    attestation: _DeploymentSecurityAttestation,
-) -> None:
-    if type(value) is not RuntimeDeploymentSecurity:
-        raise TypeError("deployment security factory type changed")
-    runtime = value
-    RuntimeDeploymentSecurity.__post_init__(runtime)
-    config_fingerprint = _deployment_config_fingerprint(runtime.config)
-    components = _deployment_components(runtime)
-    authority_state_fingerprint = _deployment_authority_state_fingerprint(runtime)
-    behavior_origins = _deployment_behavior_origins(runtime)
     if (
         runtime.config is not attestation.config
         or not compare_digest(config_fingerprint, attestation.config_fingerprint)

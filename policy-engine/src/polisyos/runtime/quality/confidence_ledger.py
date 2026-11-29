@@ -6046,8 +6046,10 @@ def observe_n6_deployment_currentness(
     """Compare a run with the canonical loaded identity and selected readiness.
 
     A recorded identity mismatch is typed stale. Historical runs without an
-    identity remain replayable. The installed profile reconciles bytes once
-    per process and checks the held snapshot and selected evidence on reuse.
+    identity remain replayable. The installed profile checks package membership
+    and file contents on admission, then checks the held file metadata and
+    callable bindings on reuse. Each observation reopens selected CAS bytes
+    and public trust policy.
     """
 
     loaded = capture_loaded_deployment_identity()

@@ -403,6 +403,24 @@ def test_factory_attestation_rejects_post_factory_config_mutation(
         security.require_factory_produced_deployment_security(runtime)
 
 
+def test_factory_attestation_checks_deployment_method_identity_without_calling_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    security = _deployment_security_module()
+    runtime = security.build_deployment_security(
+        security.DeploymentSecurityConfig.from_mapping(_config_mapping(tmp_path))
+    )
+    assert security.require_factory_produced_deployment_security(runtime) is runtime
+
+    def unexpected_cache_lookup(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("attestation must only compare method identity")
+
+    monkeypatch.setattr(security._DeploymentNoDecisionCache, "get", unexpected_cache_lookup)
+    with pytest.raises(TypeError, match="deployment security factory attestation is invalid"):
+        security.require_factory_produced_deployment_security(runtime)
+
+
 @pytest.mark.parametrize(
     "mutation",
     [

@@ -163,7 +163,7 @@ root = ledger._loaded_policy_engine_root()
 try:
     ledger._admit_loaded_runtime(root)
 except ledger.ConfidenceLedgerError as exc:
-    assert exc.code == "canonical_deployment_identity_invalid", str(exc)
+    assert exc.code == "packaged_deployment_identity_issuer_unavailable", str(exc)
     print(json.dumps({"authority_admission": "refused", "code": exc.code}))
 else:
     raise AssertionError("source-free owner admitted deployment authority")
@@ -172,7 +172,7 @@ else:
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
         "authority_admission": "refused",
-        "code": "canonical_deployment_identity_invalid",
+        "code": "packaged_deployment_identity_issuer_unavailable",
     }
 
 

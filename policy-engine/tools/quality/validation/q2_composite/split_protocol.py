@@ -1200,6 +1200,10 @@ def _verify_tar_files(
                     raise SplitProtocolError(f"{label} member cannot be read: {name}")
                 raw = stream.read()
                 observed = {"bytes": len(raw), "sha256": sha256_bytes(raw)}
+                if name in expected:
+                    row = expected[name]
+                    if observed["bytes"] != row["bytes"] or observed["sha256"] != row["sha256"]:
+                        raise SplitProtocolError(f"{label} member bytes differ from source: {name}")
                 if name == generated_metadata_path:
                     metadata = email.parser.BytesParser().parsebytes(raw)
                     if (
@@ -1208,10 +1212,6 @@ def _verify_tar_files(
                         or metadata.get("Version") != project_metadata["version"]
                     ):
                         raise SplitProtocolError(f"{label} generated metadata name/version differs")
-                else:
-                    row = expected[name]
-                    if observed["bytes"] != row["bytes"] or observed["sha256"] != row["sha256"]:
-                        raise SplitProtocolError(f"{label} member bytes differ from source: {name}")
                 receipts[name] = observed
     except (OSError, tarfile.TarError, UnicodeDecodeError) as error:
         if isinstance(error, SplitProtocolError):

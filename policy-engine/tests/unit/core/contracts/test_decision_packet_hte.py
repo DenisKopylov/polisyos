@@ -14,7 +14,7 @@ from polisyos.core.contracts.decision_packet_hte import (
 
 def _legacy_wire(name: str) -> dict[str, object]:
     repo = Path(__file__).resolve().parents[4]
-    path = repo / "apps/runtime-dashboard/src/features/artifacts/domain/__test__/wire" / name
+    path = repo / "apps/runtime-dashboard/src/test/fixtures/decisionPacketHte-wire" / name
     return json.loads(path.read_text())
 
 

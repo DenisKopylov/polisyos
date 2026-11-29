@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from importlib.machinery import SourceFileLoader
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -435,6 +436,50 @@ def _install_script_paths(root: Path, project_bytes: bytes) -> dict[str, Path]:
     return {os.path.relpath(scripts / name, root): scripts / name for name in names}
 
 
+def _direct_wheel_fence(
+    raw_direct_url: bytes, wheel_bytes: bytes
+) -> tuple[tuple[Path, _StatKey], ...]:
+    direct_url = json.loads(raw_direct_url)
+    if not isinstance(direct_url, dict) or "dir_info" in direct_url:
+        raise ValueError("n6_build_install_not_selected_noneditable_wheel")
+    archive_info = direct_url.get("archive_info")
+    expected_wheel = _identity(wheel_bytes)
+    if archive_info in (
+        {"hash": f"sha256={expected_wheel.sha256}"},
+        {"hashes": {"sha256": expected_wheel.sha256}},
+    ):
+        return ()
+    location = direct_url.get("url")
+    if archive_info != {} or not isinstance(location, str):
+        raise ValueError("n6_build_install_not_selected_noneditable_wheel")
+    # uv omits archive hashes for local wheels. Reconcile the still-retained
+    # selected file instead of trusting the unbound installer stamp.
+    url = urlsplit(location)
+    source = Path(unquote(url.path, errors="strict"))
+    if (
+        url.scheme != "file"
+        or url.netloc not in {"", "localhost"}
+        or url.query
+        or url.fragment
+        or not source.is_absolute()
+        or source.suffix != ".whl"
+    ):
+        raise ValueError("n6_build_install_wheel_location_invalid")
+    try:
+        held = _stat(source)
+        if not stat.S_ISREG(held[2]) or source.resolve(strict=True) != source:
+            raise ValueError("n6_build_install_wheel_location_invalid")
+        if held[3] != expected_wheel.size:
+            raise ValueError("n6_build_install_wheel_bytes_mismatch")
+        with source.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != expected_wheel.sha256 or _stat(source) != held:
+            raise ValueError("n6_build_install_wheel_bytes_mismatch")
+    except OSError as exc:
+        raise OSError("n6_build_install_wheel_unavailable") from exc
+    return ((source, held),)
+
+
 def verify_loaded_origins(root: Path, members: frozenset[str]) -> None:
     """Reject first-party imports outside the exact selected installed member set."""
     for name, module in sys.modules.copy().items():
@@ -521,18 +566,7 @@ def verify_installed_n6_profile(
     )
     direct_url_path = root / owner / "direct_url.json"
     if direct_url_path.is_file():
-        direct_url = json.loads(direct_url_path.read_bytes())
-        expected_wheel = _sha(input_bytes["wheel"])
-        if (
-            not isinstance(direct_url, dict)
-            or "dir_info" in direct_url
-            or direct_url.get("archive_info")
-            not in (
-                {"hash": f"sha256={expected_wheel}"},
-                {"hashes": {"sha256": expected_wheel}},
-            )
-        ):
-            raise ValueError("n6_build_install_not_selected_noneditable_wheel")
+        fence += _direct_wheel_fence(direct_url_path.read_bytes(), input_bytes["wheel"])
     members = frozenset(expected)
     verify_loaded_origins(root, members)
     observed_bindings = []

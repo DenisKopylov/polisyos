@@ -465,7 +465,7 @@ against the composed physical topology when package discovery can affect it.
 
 **Diagnostic question.** Can a source write change an independently issued snapshot through a hardlink? A distinct pathname and a previously recorded hash do not establish independent custody.
 
-**Divergent case.** An in-place candidate write changed 45 canonical file objects and their 302 RAW source/config aliases. The scoped inode reconciliation accounted for all 347 link names. No deciding-output alias was in that set; the original source bytes remain available in exact Git objects. The former RAW snapshot locators require a provenance corrigendum before reuse. See the [bounded incident and evidence](../research/e02-cloud-test-plan/implementation-handoffs/LOCAL/native-hardlink-source-snapshot-corrigendum-20261017.json).
+**Divergent case.** An in-place candidate write changed 45 canonical file objects and their 302 RAW source/config aliases. The scoped inode reconciliation accounted for all 347 link names. No deciding-output alias was in that set; the original source bytes remain available in exact Git objects. The former RAW snapshot locators require a provenance corrigendum before reuse. See the [bounded incident and evidence](https://github.com/DenisKopylov/polisyos/blob/d078c47a25c2655fd6a524d28e18f9c3beafd8e0/policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/native-hardlink-source-snapshot-corrigendum-20261017.json).
 
 **Closure move.** Preserve the observed snapshots, bind comparisons to recoverable Git preimages, and use a source-write transport that separates file objects. Check the known alias hashes before and after application. The retained two-file hardlink probe requires changed source bytes and unchanged snapshot bytes; in-place writes fail that property. Do not silently rewrite old snapshots to reconstruct their former identity. This is the existing custody/proxy class, not a new capability or a formal finding closure.
 
@@ -473,7 +473,7 @@ against the composed physical topology when package discovery can affect it.
 
 **Property.** A focused replay must execute the intended test quantity on the actual candidate source, not a quantity changed by the evidence directory name.
 
-**Divergent case.** `pytest -k 'baseline or main_ or inventory_admits'` matched all 66 ratchet cases under a RAW parent containing `baseline`, but selected 58 at the canonical module path. The same test bytes therefore had different selected quantities. The composed replay retained both the canonical 58-case selector and the full canonical 66-case run, with exact node IDs and JUnit counts; see the [source-bound reconciliation](../research/e02-cloud-test-plan/implementation-handoffs/LOCAL/native-ratchet-composed-actual-and-selector-correction-20261017.json).
+**Divergent case.** `pytest -k 'baseline or main_ or inventory_admits'` matched all 66 ratchet cases under a RAW parent containing `baseline`, but selected 58 at the canonical module path. The same test bytes therefore had different selected quantities. The composed replay retained both the canonical 58-case selector and the full canonical 66-case run, with exact node IDs and JUnit counts; see the [source-bound reconciliation](https://github.com/DenisKopylov/polisyos/blob/d078c47a25c2655fd6a524d28e18f9c3beafd8e0/policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/native-ratchet-composed-actual-and-selector-correction-20261017.json).
 
 **Closure move.** Bind explicit canonical node IDs or run the full bounded module; retain the full selected IDs and result counts. A function-name filter alone is not a scope proof because pytest matches ancestor node IDs too. This is the existing P38 candidate-context class. It changes no ratchet floor, baseline, issuer decision or formal closure.
 
@@ -510,7 +510,7 @@ must fail without changing the outside bytes, while an allowed write succeeds.
 A property-removed control must demonstrate the escaping writes. Keep canonical
 application with its declared writer and source readback; scratch confinement
 does not establish semantic correctness or publication authority. See the
-[bounded recovery and local confinement receipt](../research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw-write-confinement-incident-20261022.json).
+[bounded recovery and local confinement receipt](https://github.com/DenisKopylov/polisyos/blob/d078c47a25c2655fd6a524d28e18f9c3beafd8e0/policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw-write-confinement-incident-20261022.json).
 
 
 ### P38/P40 instance: raw model fields are not serialization semantics (2026-10-24)

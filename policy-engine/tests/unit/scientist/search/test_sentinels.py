@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Any
 
 import pytest
 
 from polisyos.scientist.methods.search.adapters import LegacySearchServiceAdapter
-from polisyos.scientist.methods.search.contracts import EvaluationBundle
+from polisyos.scientist.methods.search.contracts import (
+    EvaluationBundle,
+    GenerationNotice,
+    GenerationTransition,
+)
 from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
 from polisyos.scientist.methods.search.frontier import materialize_candidate_proposal
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
@@ -20,6 +26,11 @@ from polisyos.scientist.methods.search.sentinels import (
     SentinelInjector,
     SentinelKind,
     SentinelSet,
+    _capture_sentinel_dispatch,
+    _restore_sentinel_cadence,
+    _sentinel_cadence_state,
+    _sentinel_wrapped_source,
+    _SentinelCadenceState,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
 
@@ -53,6 +64,206 @@ def test_sentinel_injector_batch_cadence_is_deterministic() -> None:
         if SENTINEL_METADATA_KEY in item
     ]
     assert sentinel_ids == ["sentinel-a", "sentinel-b"]
+
+
+def _controls() -> SentinelSet:
+    return SentinelSet(
+        set_id="known-controls",
+        suite_id="bench",
+        sentinels=[
+            SentinelCandidate(
+                sentinel_id=identity,
+                kind=SentinelKind.REGRESSION,
+                candidate={"x": score},
+            )
+            for identity, score in [("control-a", 98), ("control-b", 99)]
+        ],
+        injection_rate=1,
+    )
+
+
+def test_sentinel_wrapper_forwards_only_supported_warm_start_and_context() -> None:
+    class ContextualSource(_SentinelSequence):
+        def set_search_run_context(self, context):
+            self.context = context
+
+        def warm_start_for_context(self, evaluations, *, context):
+            assert context is self.context
+            self.warm = evaluations
+
+    class LegacySource(_SentinelSequence):
+        def warm_start(self, evaluations):
+            self.warm = evaluations
+
+    context = {"goal": {"metric": "budget_deficit"}}
+    history = [{"selected_source": "retained"}]
+    contextual = ContextualSource([{"x": 7}])
+    legacy = LegacySource([{"x": 7}])
+    for source in (contextual, legacy):
+        wrapper = SentinelInjector(_controls()).wrap_candidate_generator(source)
+        wrapper.set_search_run_context(context)
+        wrapper.warm_start_for_context(history, context=context)
+        assert source.warm is history
+        assert _sentinel_wrapped_source(wrapper) is source
+    assert contextual.context is context
+
+    unsupported = SentinelInjector(_controls()).wrap_candidate_generator(_SentinelSequence([]))
+    with pytest.raises(TypeError, match="does not accept warm-start"):
+        unsupported.warm_start_for_context(history, context=context)
+    nested = SentinelInjector(_controls()).wrap_candidate_generator(unsupported)
+    assert _sentinel_wrapped_source(nested) is None
+    with pytest.raises(ValueError, match="search_sentinel_single_source_required"):
+        with _capture_sentinel_dispatch(nested, single_source_call=True):
+            pytest.fail("nested wrapper opened a source scope")
+
+
+def test_sentinel_wrapper_restarts_exact_idle_cadence_after_generation_notice() -> None:
+    transient = GenerationNotice(
+        GenerationTransition.TRANSIENT_EMPTY, "source temporarily empty", retry_after_seconds=0.01
+    )
+
+    class TransientSource(_SentinelSequence):
+        def generate(self, *args):
+            if self.calls == 1:
+                self.calls += 1
+                raise transient
+            return super().generate(*args)
+
+    source = TransientSource([{}, {"x": 7}, {"x": 8}])
+    controls = _controls()
+    wrapper = SentinelInjector(controls).wrap_candidate_generator(source)
+    with _capture_sentinel_dispatch(wrapper, single_source_call=True) as dispatch:
+        assert dispatch is not None
+        initial = _sentinel_cadence_state(wrapper)
+        assert wrapper.generate_batch([], None, {}, 4) == []
+        with pytest.raises(GenerationNotice) as raised:
+            wrapper.generate_batch([], None, {}, 4)
+        assert raised.value is transient
+        assert _sentinel_cadence_state(wrapper) == initial
+
+        [ordinary] = wrapper.generate_batch([], None, {}, 4)
+        assert ordinary == {"x": 7}
+        with pytest.raises(ValueError, match="search_sentinel_dispatch_mismatch"):
+            dispatch.consume({"x": 700})
+        with pytest.raises(ValueError, match="search_sentinel_checkpoint_dispatch_not_idle"):
+            _sentinel_cadence_state(wrapper)
+        with pytest.raises(ValueError, match="search_sentinel_dispatch_not_consumed"):
+            wrapper.generate_batch([], None, {}, 4)
+        assert source.calls == 3
+        assert dispatch.consume(ordinary) is False
+        [first] = wrapper.generate_batch([], None, {}, 4)
+        assert first[SENTINEL_METADATA_KEY]["sentinel_id"] == "control-a"
+        assert dispatch.consume(first) is True
+        [ordinary] = wrapper.generate_batch([], None, {}, 4)
+        assert ordinary == {"x": 8}
+        assert dispatch.consume(ordinary) is False
+        retained = _SentinelCadenceState.model_validate_json(
+            _sentinel_cadence_state(wrapper).model_dump_json()
+        )
+    assert retained.cursor == 1 and retained.sentinel_due and retained.regulars_since_last == 0
+
+    changed = controls.model_copy(deep=True)
+    changed.sentinels[1].candidate["x"] = 100
+    foreign = SentinelInjector(changed).wrap_candidate_generator(_SentinelSequence([]))
+    with _capture_sentinel_dispatch(foreign, single_source_call=True):
+        with pytest.raises(ValueError, match="search_sentinel_checkpoint_set_mismatch"):
+            _restore_sentinel_cadence(foreign, retained)
+
+    next_source = _SentinelSequence([{"x": 9}])
+    fresh = SentinelInjector(controls.model_copy(deep=True)).wrap_candidate_generator(next_source)
+    with _capture_sentinel_dispatch(fresh, single_source_call=True) as fresh_dispatch:
+        assert fresh_dispatch is not None
+        _restore_sentinel_cadence(fresh, retained)
+        with pytest.raises(ValueError, match="search_sentinel_checkpoint_target_not_pristine"):
+            _restore_sentinel_cadence(fresh, retained)
+        [second] = fresh.generate_batch([], None, {}, 4)
+        assert second[SENTINEL_METADATA_KEY]["sentinel_id"] == "control-b"
+        assert fresh_dispatch.consume(second) is True and next_source.calls == 0
+        [ordinary] = fresh.generate_batch([], None, {}, 4)
+        assert ordinary == {"x": 9} and next_source.calls == 1
+        assert fresh_dispatch.consume(ordinary) is False
+
+
+def test_terminal_notice_keeps_partial_rows_without_issuing_a_sentinel() -> None:
+    controls = _controls()
+    control = SentinelInjector(controls).inject_batch([{"x": 7}])[-1]
+    notice = GenerationNotice(
+        GenerationTransition.EXHAUSTED, "no more candidates", candidates=(control,)
+    )
+
+    class TerminalSource(_SentinelSequence):
+        def generate_batch(self, *_args):
+            raise notice
+
+    wrapper = SentinelInjector(controls).wrap_batch_generator(TerminalSource([]))
+    with _capture_sentinel_dispatch(wrapper) as dispatch:
+        assert dispatch is not None
+        with pytest.raises(GenerationNotice) as raised:
+            wrapper.generate_batch([], None, {}, 3)
+        assert raised.value is notice
+        assert not dispatch.idle
+        assert dispatch.consume(control) is False
+        assert dispatch.idle
+
+
+@pytest.mark.parametrize(
+    "transition", [GenerationTransition.EXHAUSTED, GenerationTransition.ATTEMPT_LIMIT]
+)
+def test_synthesized_batch_keeps_successes_before_terminal_notice(transition) -> None:
+    notice = GenerationNotice(transition, "source finished", candidates=({"x": 8},))
+
+    class TerminalSource(_SentinelSequence):
+        def generate(self, *args):
+            if self.calls:
+                raise notice
+            return super().generate(*args)
+
+    wrapper = SentinelInjector(_controls()).wrap_batch_generator(TerminalSource([{"x": 7}]))
+    with _capture_sentinel_dispatch(wrapper) as dispatch:
+        assert dispatch is not None
+        with pytest.raises(GenerationNotice) as raised:
+            wrapper.generate_batch([], None, {}, 3)
+        assert raised.value.transition is transition and raised.value.reason == notice.reason
+        assert raised.value.candidates == ({"x": 7}, {"x": 8})
+        for ordinary in raised.value.candidates:
+            assert not dispatch.idle and dispatch.consume(ordinary) is False
+        assert dispatch.idle
+
+
+def test_sentinel_owner_rejects_nested_alias_and_revokes_copied_context() -> None:
+    injector = SentinelInjector(_controls())
+    source = _SentinelSequence([{"x": 7}])
+    wrapper = injector.wrap_candidate_generator(source)
+    alias = injector.wrap_candidate_generator(_SentinelSequence([]))
+    with _capture_sentinel_dispatch(wrapper, single_source_call=True) as dispatch:
+        assert dispatch is not None
+        stale = copy_context()
+        [ordinary] = wrapper.generate_batch([], None, {}, 4)
+        for other in (wrapper, alias):
+            with pytest.raises(ValueError, match="search_sentinel_dispatch_owner_active"):
+                with _capture_sentinel_dispatch(other, single_source_call=True):
+                    pytest.fail("an injector already has a live owner")
+        with pytest.raises(ValueError, match="search_sentinel_dispatch_owner_active"):
+            alias.generate([], None, {})
+        with pytest.raises(ValueError, match="search_sentinel_dispatch_owner_active"):
+            injector.inject_batch([{"x": 100}])
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            attempted = workers.submit(stale.run, wrapper.generate, [], None, {})
+            with pytest.raises(ValueError, match="search_sentinel_dispatch_owner_active"):
+                attempted.result(timeout=2)
+        assert dispatch.consume(ordinary) is False
+        assert _sentinel_cadence_state(wrapper).cursor == 0
+    with pytest.raises(ValueError, match="search_sentinel_dispatch_scope_closed"):
+        dispatch.consume(ordinary)
+    with pytest.raises(ValueError, match="search_sentinel_dispatch_scope_closed"):
+        stale.run(_sentinel_cadence_state, wrapper)
+    with _capture_sentinel_dispatch(wrapper, single_source_call=True) as replacement:
+        assert replacement is not None
+        with pytest.raises(ValueError, match="search_sentinel_dispatch_scope_closed"):
+            stale.run(wrapper.generate, [], None, {})
+        [control] = wrapper.generate_batch([], None, {}, 4)
+        assert control[SENTINEL_METADATA_KEY]["sentinel_id"] == "control-a"
+        assert replacement.consume(control) is True and source.calls == 1
 
 
 def test_orchestrator_submit_extracts_sentinel_metadata() -> None:

@@ -1,0 +1,331 @@
+"""Semantic tests for budgeted, source-bound local MethodJob execution."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+
+from polisyos.core.artifacts import ArtifactWriteOptions, ProducerInfo, SchemaInfo
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.canon import CanonSpec, fingerprint
+from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+from polisyos.foundry.methods import (
+    ComplexityClass,
+    ComputeBackend,
+    FidelityLevel,
+    MethodMetadata,
+    MethodRegistry,
+    MethodSignature,
+    SlotSpec,
+    SlotType,
+    Unit,
+)
+from polisyos.scientist.compute.job_spec import JobKey, JobResult, JobSpec
+from polisyos.scientist.methods.autotune.paid_methodjob import (
+    PaidMethodJobExecutor,
+    PaidMethodJobUnresolvedError,
+    persist_local_methodjob_tariff,
+)
+from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerProducerRunBinding,
+    FileBudgetLedger,
+)
+from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+
+
+class _PaidScoreMethod:
+    signature: ClassVar[MethodSignature] = MethodSignature(
+        name="paid_score",
+        namespace="tests.scientist",
+        version="1.0.0",
+        input_slots=frozenset(
+            {SlotSpec("value", SlotType.SCALAR, Unit("dimensionless", "1"))}
+        ),
+        output_slots=frozenset(
+            {SlotSpec("score", SlotType.SCALAR, Unit("dimensionless", "1"))}
+        ),
+        parameters=(),
+        fidelity=FidelityLevel.LOW,
+        complexity=ComplexityClass.O_1,
+        backend=ComputeBackend.NUMPY,
+        supports_jit=False,
+        supports_vmap=False,
+        supports_grad=False,
+    )
+    metadata: ClassVar[MethodMetadata] = MethodMetadata(
+        description="Small deterministic paid MethodJob fixture"
+    )
+
+    @staticmethod
+    def pure_step(state: Any, params: dict[str, Any]) -> dict[str, float]:
+        del params
+        return {"score": float(state["value"])}
+
+
+def _selected(ref: Any) -> SelectedArtifactRef:
+    return SelectedArtifactRef.model_validate(ref.model_dump(mode="python"), strict=True)
+
+
+def _fixture(tmp_path: Path):
+    MethodRegistry.get_instance().register(_PaidScoreMethod, override=True)
+    cas_root = tmp_path / "cas"
+    store = FileSystemCAS(cas_root)
+    candidate_ref = _selected(
+        store.put_json(
+            {"value": 0.25},
+            ArtifactWriteOptions(
+                kind="test.paid_methodjob.candidate",
+                media_type="application/json",
+                schema=SchemaInfo(name="tests.PaidMethodJobCandidate", version="1.0"),
+                producer=ProducerInfo(component="tests.paid_methodjob", version="1.0"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    )
+    suite_ref = _selected(
+        store.put_json(
+            {"suite_id": "paid-methodjob"},
+            ArtifactWriteOptions(
+                kind="test.paid_methodjob.suite",
+                media_type="application/json",
+                schema=SchemaInfo(name="tests.PaidMethodJobSuite", version="1.0"),
+                producer=ProducerInfo(component="tests.paid_methodjob", version="1.0"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    )
+    spec = JobSpec(
+        job_kind="method",
+        method_fqn=_PaidScoreMethod.signature.fqn,
+        method_version=_PaidScoreMethod.signature.version,
+        method_params={},
+        input_refs={"candidate": candidate_ref, "benchmark_suite": suite_ref},
+        seed=11,
+    )
+    method_state = {"value": 0.25}
+    request_basis = {
+        "schema_version": "1",
+        "job_spec": spec.model_dump(mode="json", exclude_none=True),
+        "candidate_ref": candidate_ref.model_dump(mode="json"),
+        "suite_ref": suite_ref.model_dump(mode="json"),
+        "method_state_fingerprint": fingerprint(
+            method_state,
+            canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=False),
+        ),
+    }
+    binding = BudgetLedgerProducerRunBinding(
+        run_id="paid-run",
+        tenant_id="tenant-a",
+        cell_id="cell-a",
+        profile_id="profile-a",
+        control_job_id="job-a",
+    )
+    budget_key = f"nl-run:{binding.run_id}"
+    budget_state = BudgetState(
+        limits={budget_key: BudgetLimit(key=budget_key, max_usd=Decimal("1.00"))}
+    )
+    ledger_path = tmp_path / "budget.json"
+    ledger = FileBudgetLedger(ledger_path)
+    ledger.load_or_bootstrap(budget_state)
+    owner = BudgetMiddleware(budget_state, ledger=ledger)
+    tariff_ref = persist_local_methodjob_tariff(
+        store,
+        tariff_id="tests-paid-score-fixed-v1",
+        method_fqn=_PaidScoreMethod.signature.fqn,
+        fixed_charge_usd=Decimal("0.125"),
+    )
+
+    def executor(
+        *,
+        selected_store: FileSystemCAS = store,
+        selected_ledger: FileBudgetLedger = ledger,
+        selected_owner: BudgetMiddleware = owner,
+    ) -> PaidMethodJobExecutor:
+        return PaidMethodJobExecutor(
+            store=selected_store,
+            fresh_store_factory=lambda: FileSystemCAS(cas_root),
+            ledger=selected_ledger,
+            producer_settlement_store=selected_owner,
+            run_binding=binding,
+            tariff_ref=tariff_ref,
+        )
+
+    inputs = {
+        "spec": spec,
+        "method_state": method_state,
+        "request_basis": request_basis,
+        "subject_refs": {"candidate": candidate_ref, "benchmark_suite": suite_ref},
+        "cas_root": cas_root,
+        "store_factory": lambda requested_root: FileSystemCAS(requested_root),
+    }
+    return executor, inputs, binding, budget_state, ledger_path, ledger, owner
+
+
+def test_paid_methodjob_settles_once_and_fresh_reader_reuses_exact_cas_refs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.scientist.compute.runner import run_job
+
+    make_executor, inputs, binding, budget_state, ledger_path, ledger, owner = _fixture(
+        tmp_path
+    )
+    physical_calls = 0
+
+    def execute_once(*args: Any, **kwargs: Any) -> JobResult:
+        nonlocal physical_calls
+        physical_calls += 1
+        return run_job(*args, **kwargs)
+
+    persist = ledger._persist_snapshot
+    lost_settlement_ack = False
+
+    def write_then_lose_settlement_ack(snapshot: Any) -> Any:
+        nonlocal lost_settlement_ack
+        written = persist(snapshot)
+        if not lost_settlement_ack and any(
+            item.status == "settled" for item in snapshot.compute_reservations.values()
+        ):
+            lost_settlement_ack = True
+            raise OSError("controlled settlement acknowledgement loss")
+        return written
+
+    monkeypatch.setattr(ledger, "_persist_snapshot", write_then_lose_settlement_ack)
+    with owner.producer_run_binding_scope(binding):
+        outcome = make_executor().run_once(**inputs, run_job=execute_once)
+
+    assert lost_settlement_ack
+    assert physical_calls == 1
+    assert outcome.replayed is False
+    assert outcome.newly_charged_usd == Decimal("0.125")
+    assert outcome.job_result.method_result_ref is not None
+    assert outcome.job_result.method_evidence_ref is not None
+    assert outcome.reservation.status == "settled"
+    assert outcome.reservation.selected_receipt_ref == outcome.receipt_ref
+
+    duplicate = make_executor().run_once(**inputs, run_job=execute_once)
+    assert duplicate.replayed is True
+    assert duplicate.newly_charged_usd == Decimal("0")
+    assert duplicate.receipt_ref == outcome.receipt_ref
+    assert physical_calls == 1
+
+    conflicting = dict(inputs)
+    conflicting["request_basis"] = {**inputs["request_basis"], "alias": "different"}
+    assert JobKey.from_spec(conflicting["spec"]) == JobKey.from_spec(inputs["spec"])
+    with pytest.raises(PaidMethodJobUnresolvedError, match="event_identity_conflict"):
+        make_executor().run_once(**conflicting, run_job=execute_once)
+    assert physical_calls == 1
+
+    reopened_ledger = FileBudgetLedger(ledger_path)
+    reopened_owner = BudgetMiddleware(budget_state, ledger=reopened_ledger)
+    fresh_executor = make_executor(
+        selected_store=FileSystemCAS(inputs["cas_root"]),
+        selected_ledger=reopened_ledger,
+        selected_owner=reopened_owner,
+    )
+    accounting_receipt = fresh_executor.read_settled_receipt(outcome.reservation)
+    assert accounting_receipt.event_id == outcome.reservation.event_id
+    assert accounting_receipt.method_result_ref == outcome.job_result.method_result_ref
+    assert fresh_executor.uses_budget_owner(reopened_owner)
+    assert not fresh_executor.uses_budget_owner(owner)
+    replay = fresh_executor.read_settled(
+        **{key: value for key, value in inputs.items() if key != "store_factory"}
+    )
+    assert replay.replayed is True
+    assert replay.newly_charged_usd == Decimal("0")
+    assert replay.receipt_ref == outcome.receipt_ref
+    assert replay.job_result.method_result_ref == outcome.job_result.method_result_ref
+    assert replay.job_result.method_evidence_ref == outcome.job_result.method_evidence_ref
+    assert physical_calls == 1
+
+    snapshot = reopened_ledger.snapshot()
+    assert snapshot.state.spent[f"nl-run:{binding.run_id}"] == Decimal("0.125")
+    assert snapshot.state.reserved.get(f"nl-run:{binding.run_id}", Decimal("0")) == 0
+
+
+def test_lost_methodjob_ack_is_unknown_and_never_retried(
+    tmp_path: Path,
+) -> None:
+    from polisyos.scientist.compute.runner import run_job
+
+    make_executor, inputs, binding, _budget_state, _ledger_path, ledger, owner = _fixture(
+        tmp_path
+    )
+    physical_calls = 0
+
+    def execute_then_lose_ack(*args: Any, **kwargs: Any) -> JobResult:
+        nonlocal physical_calls
+        physical_calls += 1
+        run_job(*args, **kwargs)
+        raise RuntimeError("controlled lost MethodJob acknowledgement")
+
+    with owner.producer_run_binding_scope(binding):
+        with pytest.raises(RuntimeError, match="controlled lost MethodJob acknowledgement"):
+            make_executor().run_once(**inputs, run_job=execute_then_lose_ack)
+        with pytest.raises(PaidMethodJobUnresolvedError, match="outcome_unresolved"):
+            make_executor().run_once(**inputs, run_job=execute_then_lose_ack)
+
+    records = tuple(ledger.snapshot().compute_reservations.values())
+    assert len(records) == 1
+    assert records[0].status == "unknown"
+    assert records[0].selected_receipt_ref is None
+    assert physical_calls == 1
+
+
+def test_paid_methodjob_refuses_same_spec_when_actual_dispatched_state_is_mutated(
+    tmp_path: Path,
+) -> None:
+    from polisyos.scientist.compute.runner import run_job
+    from polisyos.scientist.methods.autotune.models import load_json_artifact
+
+    make_executor, inputs, binding, _budget_state, _ledger_path, ledger, owner = _fixture(
+        tmp_path
+    )
+    dispatched: list[JobResult] = []
+
+    def execute_with_wrong_state(*args: Any, **kwargs: Any) -> JobResult:
+        kwargs["method_state"]["value"] = 0.75
+        result = run_job(*args, **kwargs)
+        dispatched.append(result)
+        return result
+
+    with owner.producer_run_binding_scope(binding):
+        with pytest.raises(PaidMethodJobUnresolvedError) as exc_info:
+            make_executor().run_once(**inputs, run_job=execute_with_wrong_state)
+
+    assert isinstance(exc_info.value.__cause__, PaidMethodJobUnresolvedError)
+    assert dispatched[0].method_result_ref is not None
+    assert dispatched[0].method_evidence_ref is not None
+    assert dispatched[0].job_key == JobKey.from_spec(inputs["spec"])
+    output = load_json_artifact(
+        FileSystemCAS(inputs["cas_root"]),
+        dispatched[0].method_result_ref,
+    )
+    assert output["score"] == 0.75
+    records = tuple(ledger.snapshot().compute_reservations.values())
+    assert len(records) == 1
+    assert records[0].key == f"nl-run:{binding.run_id}"
+    assert records[0].status == "unknown"
+    assert records[0].selected_receipt_ref is None
+
+
+def test_paid_methodjob_requires_a_live_typed_run_scope_before_reserving(
+    tmp_path: Path,
+) -> None:
+    make_executor, inputs, _binding, _budget_state, _ledger_path, ledger, _owner = _fixture(
+        tmp_path
+    )
+
+    with pytest.raises(PaidMethodJobUnresolvedError, match="live_run_capability_unavailable"):
+        make_executor().run_once(
+            **inputs,
+            run_job=lambda *_args, **_kwargs: pytest.fail("must not dispatch"),
+        )
+
+    assert ledger.snapshot().compute_reservations == {}

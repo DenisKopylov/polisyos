@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from polisyos.berl.contracts import EXPLANATION_BUNDLE_SCHEMA_VERSION
 from polisyos.runtime.quality.claim_argument import (
     validate_claim_argument_case_surfaces,
 )
@@ -183,11 +184,10 @@ def test_warrant_reliability_refuses_unadmitted_feature_dependence_profiles(
 def test_warrant_reliability_refuses_malformed_selected_primary_profile_bytes_without_inline_rescue(
     tmp_path,
 ) -> None:
-    from polisyos.berl.contracts.explanation_bundle import (
-        EXPLANATION_BUNDLE_SCHEMA_VERSION,
-    )
+    from polisyos.berl import load_explanation_bundle, validate_persisted_explanation_bundle_payload
     from polisyos.berl.contracts.schema import explanation_bundle_schema_id
     from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.ir import get_json_artifact
     from polisyos.ir.registry.refs import ExplanationBundleRef
 
     case = _claim_argument_case()
@@ -210,12 +210,19 @@ def test_warrant_reliability_refuses_malformed_selected_primary_profile_bytes_wi
     )
     case["warrant_reliability_records"] = [record]
     selected_ref = ExplanationBundleRef.model_validate_json(record["explanation_bundle_ref"])
-    selected_manifest = ensure_ir_artifact_store(store).get_manifest(selected_ref)
+    ir_store = ensure_ir_artifact_store(store)
+    selected_manifest = ir_store.get_manifest(selected_ref)
     assert selected_ref.manifest_profile_sha256 is not None
     assert selected_manifest.kind == "scientist.explanation_bundle"
     assert selected_manifest.media_type == "application/json"
     assert selected_manifest.artifact_schema.name == explanation_bundle_schema_id()
     assert selected_manifest.artifact_schema.version == EXPLANATION_BUNDLE_SCHEMA_VERSION
+    assert get_json_artifact(ir_store, selected_ref) == bundle
+
+    with pytest.raises(ValueError, match="explanation_bundle_persisted_payload_invalid"):
+        load_explanation_bundle(store, selected_ref)
+    _, inline_result = validate_persisted_explanation_bundle_payload(record["explanation_bundle"])
+    assert inline_result.passed
 
     result = validate_claim_argument_case_surfaces(case, artifact_store=store)
 
@@ -240,25 +247,18 @@ def _selected_bundle_record(
     raw_payload: bool = False,
     inline_bundle_payload: dict[str, object] | None = None,
 ):
-    from polisyos.berl.contracts.explanation_bundle import (
-        EXPLANATION_BUNDLE_SCHEMA_VERSION,
-        ExplanationBundle,
-    )
+    from polisyos.berl import ExplanationBundle, persist_explanation_bundle
     from polisyos.berl.contracts.schema import explanation_bundle_schema_id
-    from polisyos.berl.persistence import persist_explanation_bundle
     from polisyos.core.artifacts import ensure_ir_artifact_store
     from polisyos.core.artifacts.store import FileSystemCAS
-    from polisyos.core.canon import CanonSpec
-    from polisyos.ir.artifacts import put_json_artifact
+    from polisyos.ir import CanonSpec, put_json_artifact
     from polisyos.ir.registry.refs import ExplanationBundleRef
 
     writer = FileSystemCAS(tmp_path / reliability_id)
     if raw_payload:
-        persisted_payload = dict(bundle_payload)
-        persisted_payload.setdefault("schema_version", EXPLANATION_BUNDLE_SCHEMA_VERSION)
         written_ref = put_json_artifact(
             ensure_ir_artifact_store(writer),
-            persisted_payload,
+            bundle_payload,
             kind="scientist.explanation_bundle",
             schema_name=explanation_bundle_schema_id(),
             schema_version=EXPLANATION_BUNDLE_SCHEMA_VERSION,
@@ -410,6 +410,7 @@ def _claim_argument_case() -> dict[str, object]:
 
 def _berl_bundle(*, upper_bound: float) -> dict[str, object]:
     return {
+        "schema_version": EXPLANATION_BUNDLE_SCHEMA_VERSION,
         "bundle_id": "berl-bundle-1",
         "created_at": datetime(2026, 5, 18, tzinfo=UTC).isoformat(),
         "faithfulness_claim": "bounded",

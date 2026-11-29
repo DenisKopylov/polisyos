@@ -3,14 +3,14 @@
 The model registry stores DDM-15.7 readiness as a deployment gate, not as a
 dashboard-only annotation.
 
-Required registry fields:
+Persisted fields used by the gate:
 
 | Field | Meaning |
 | --- | --- |
 | `readiness_state` | `R4`, `R3`, `R2`, `R1`, or `R0` |
 | `readiness_score` | 0-100 score derived from worst active risk |
-| `primary_metric_budget_used` | Current primary metric budget consumption |
-| `active_calibration_id` | Linked calibration report identity |
+| `primary_metric_budget` | Selected metric, direction, reference, and acceptance bound |
+| `calibration_id` | Linked calibration report identity |
 | `stationarity_regime_id` | Declared regime under which FP claims are valid |
 | `active_incident_id` | Linked incident or `null` |
 | `promotion_allowed` | Persisted baseline permission; for R4/R3, `false` is a binding veto |

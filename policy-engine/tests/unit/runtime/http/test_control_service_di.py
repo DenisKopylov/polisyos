@@ -5252,6 +5252,7 @@ async def test_fresh_run_details_get_keeps_local_n5_and_sibling_failure_checkpoi
     )
     from polisyos.runtime.quality.recursive_generation_cycle import (
         RECURSIVE_GENERATION_CYCLE_PARTIAL_V3_SCHEMA_VERSION,
+        RecursiveGenerationCyclePartialRunV3,
     )
     from tests._helpers.candidate_cycle_source_profile import (
         build_candidate_cycle_substrate_route_inputs,
@@ -5330,7 +5331,9 @@ async def test_fresh_run_details_get_keeps_local_n5_and_sibling_failure_checkpoi
     assert [issue["code"] for issue in missing_lineage_issues] == [
         "generation_cycle_historical_projection_invalid"
     ]
-    assert "candidate_simulation_cycle_binding_incomplete" in missing_lineage_issues[0]["error"]
+    assert (
+        "generation_cycle_context_job_ref_n5_handoff_missing" in missing_lineage_issues[0]["error"]
+    )
 
     monkeypatch.setattr(
         dev_identity_middleware,
@@ -5402,6 +5405,7 @@ async def test_fresh_run_details_get_keeps_local_n5_and_sibling_failure_checkpoi
             assert checkpoint["publication_authority"] is False
             assert checkpoint["root_n9_status"] == "not_run"
             assert checkpoint["completed_design_refs"] == [successful_node["node_ref"]]
+            assert checkpoint["pending_frontier"] == [recursive_payload["root_node_ref"]]
             assert len(checkpoint["failed_branches"]) == 1
             failure = checkpoint["failed_branches"][0]
             assert failure == {
@@ -5566,23 +5570,10 @@ async def test_fresh_run_details_get_keeps_local_n5_and_sibling_failure_checkpoi
 
             from polisyos.core.artifacts.manifest import ArtifactRef, ArtifactTenantContextInfo
             from polisyos.pdc import gy_artifact_self_identity_projection, gy_content_hash
-            from polisyos.runtime.http.services.control.generation_cycle import (
-                CompiledRecursiveGenerationCycleRun,
-            )
 
             grafted_compiled = deepcopy(compiled_payload)
             grafted_recursive = grafted_compiled["recursive_run"]
-            blocked_nodes = [
-                node
-                for node in grafted_recursive["nodes"]
-                if node.get("cycle_run") is not None
-                and node["cycle_run"].get("terminal_status") == "blocked"
-            ]
-            assert len(blocked_nodes) == 1
-            blocked_cycle = blocked_nodes[0]["cycle_run"]
-            assert blocked_cycle["schema_version"] == GENERATION_CYCLE_SCHEMA_VERSION
-            assert blocked_cycle["promotion_port"]["receipts"] == []
-            blocked_cycle["promotion_port"]["receipts"] = [{"receipt": "adversarially-grafted"}]
+            grafted_recursive["terminal"] = deepcopy(successful_node["terminal"])
 
             recursive_identity = gy_artifact_self_identity_projection(grafted_recursive)
             for derived_field in ("leaf_nodes", "pending_node_refs", "failed_node"):
@@ -5593,11 +5584,12 @@ async def test_fresh_run_details_get_keeps_local_n5_and_sibling_failure_checkpoi
             compiled_recursive_identity.pop("leaf_nodes", None)
             compiled_identity["recursive_run"] = compiled_recursive_identity
             grafted_compiled["content_hash"] = gy_content_hash(compiled_identity)
-            with pytest.raises(
-                ValidationError,
-                match="blocked_generation_cycle_n9_admission_mismatch",
-            ):
-                CompiledRecursiveGenerationCycleRun.model_validate(grafted_compiled)
+            with pytest.raises(ValidationError) as refused_root_terminal:
+                RecursiveGenerationCyclePartialRunV3.model_validate(grafted_recursive)
+            assert [
+                (issue["loc"], issue["type"])
+                for issue in refused_root_terminal.value.errors(include_input=False)
+            ] == [(("terminal",), "none_required")]
 
             original_compiled_ref = ArtifactRef.model_validate(
                 next(

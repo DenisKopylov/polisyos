@@ -5,22 +5,28 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
-import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from math import isfinite
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
-from polisyos.core.artifacts import validate_core_model_json_artifact
+from polisyos.core.artifacts import (
+    ArtifactWriteOptions,
+    ensure_directory_durable,
+    validate_core_model_json_artifact,
+    write_bytes_atomic,
+)
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
+    ProducerInfo,
+    SchemaInfo,
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
 )
+from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts import DataSnapshot
 from polisyos.data_forge.read_api import academic
 from polisyos.foundry.methods import MethodNotFoundError, MethodRegistry, MethodSignature
@@ -33,6 +39,7 @@ from .execution_work import (
 )
 from .models import (
     BenchmarkEvaluation,
+    BenchmarkSplit,
     BenchmarkSuite,
     ChampionPointer,
     MetricDirection,
@@ -43,6 +50,7 @@ from .models import (
     load_json_artifact,
     load_model_artifact,
 )
+from .pareto import _coordinate_for_policy
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import CoreJSONArtifactStore
@@ -609,6 +617,20 @@ def _methodjob_source_admission_failure(
     return None
 
 
+class _ComparisonTransition(BaseModel):
+    """Retain the exact predecessor and same-subject replacement measurement."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    authority_purpose: Literal["technical_champion_comparison"] = "technical_champion_comparison"
+    predecessor: ChampionPointer
+    policy: PromotionPolicy
+    suite_ref: ArtifactRef
+    measured_candidate_ref: ArtifactRef
+    measured_evaluation_ref: ArtifactRef
+
+
 class ChampionRegistry:
     """Atomic registry of active autotune champions."""
 
@@ -678,6 +700,76 @@ class ChampionRegistry:
         suite_ref: ArtifactRef | None = None,
         pareto_promoter: Any | None = None,
     ) -> PromotionDecision:
+        """Compare and publish a challenger on the current comparison basis."""
+        return self._compare_and_publish(
+            loop_id,
+            candidate_ref,
+            evaluation_ref,
+            policy,
+            suite_ref=suite_ref,
+        )
+
+    def comparison_basis_failure(
+        self,
+        current: ChampionPointer,
+        *,
+        policy: PromotionPolicy,
+        suite_ref: ArtifactRef,
+    ) -> str | None:
+        """Describe whether this incumbent can be compared on the selected basis."""
+        suite = load_model_artifact(self._store, suite_ref, BenchmarkSuite)
+        return self._comparison_basis_failure(
+            current,
+            policy=policy,
+            suite_ref=suite_ref,
+            suite_id=suite.suite_id,
+            suite_version=suite.suite_version,
+        )
+
+    @staticmethod
+    def comparison_rebase_scope_failure(loop_id: str) -> str | None:
+        """Identify comparisons that require their specialized lifecycle."""
+        if loop_id == "claim_adjudication":
+            return "claim_adjudication_comparison_rebase_unsupported"
+        if loop_id == "calibration_meta":
+            return "calibration_hessian_curvature_verification_missing"
+        return None
+
+    def rebase_comparison(
+        self,
+        loop_id: str,
+        candidate_ref: ArtifactRef,
+        evaluation_ref: ArtifactRef,
+        policy: PromotionPolicy,
+        *,
+        suite_ref: ArtifactRef,
+        expected_predecessor: ChampionPointer,
+    ) -> PromotionDecision:
+        """Publish an admitted remeasurement of the exact current incumbent.
+
+        The caller runs the normal evaluator outside the registry lock. Binding
+        both the old pointer and the incumbent subject prevents a stale measurement
+        or a prospective challenger from establishing a new comparison baseline.
+        """
+        return self._compare_and_publish(
+            loop_id,
+            candidate_ref,
+            evaluation_ref,
+            policy,
+            suite_ref=suite_ref,
+            rebase_predecessor=expected_predecessor,
+        )
+
+    def _compare_and_publish(
+        self,
+        loop_id: str,
+        candidate_ref: ArtifactRef,
+        evaluation_ref: ArtifactRef,
+        policy: PromotionPolicy,
+        *,
+        suite_ref: ArtifactRef | None,
+        rebase_predecessor: ChampionPointer | None = None,
+    ) -> PromotionDecision:
         if loop_id == "claim_adjudication":
             missing = next(
                 (
@@ -708,6 +800,23 @@ class ChampionRegistry:
                 current = self.get(loop_id)
             except _CalibrationChampionUnavailableError:
                 current = None
+            if rebase_predecessor is not None:
+                rebase_failure = self._rebase_subject_failure(
+                    loop_id=loop_id,
+                    current=current,
+                    expected=rebase_predecessor,
+                    candidate_ref=candidate_ref,
+                    evaluation_ref=evaluation_ref,
+                    suite_ref=suite_ref,
+                )
+                if rebase_failure is not None:
+                    return PromotionDecision(
+                        loop_id=loop_id,
+                        promoted=False,
+                        reason=rebase_failure,
+                        champion=current,
+                        previous_champion=current,
+                    )
             rejection = self._promotion_binding_failure(
                 loop_id=loop_id,
                 candidate_ref=candidate_ref,
@@ -732,7 +841,34 @@ class ChampionRegistry:
                 policy=policy,
                 suite_ref=suite_ref,
                 current=current,
+                rebase=rebase_predecessor is not None,
             )
+
+    def _rebase_subject_failure(
+        self,
+        *,
+        loop_id: str,
+        current: ChampionPointer | None,
+        expected: ChampionPointer,
+        candidate_ref: ArtifactRef,
+        evaluation_ref: ArtifactRef,
+        suite_ref: ArtifactRef | None,
+    ) -> str | None:
+        scope_failure = self.comparison_rebase_scope_failure(loop_id)
+        if scope_failure is not None:
+            return scope_failure
+        if current is None or current != expected or current.loop_id != loop_id:
+            return "champion_comparison_predecessor_changed"
+        if candidate_ref.artifact_id != current.candidate_ref.artifact_id:
+            return "champion_comparison_incumbent_mismatch"
+        if evaluation_ref.artifact_id == current.evaluation_ref.artifact_id:
+            return "champion_comparison_new_measurement_required"
+        if any(
+            ref is None or ref.manifest_profile_sha256 is None
+            for ref in (candidate_ref, evaluation_ref, suite_ref)
+        ):
+            return "champion_comparison_selected_profile_required"
+        return None
 
     def _promotion_binding_failure(
         self,
@@ -746,6 +882,8 @@ class ChampionRegistry:
     ) -> str | None:
         if policy.loop_id != loop_id:
             return "policy_loop_mismatch"
+        if not isfinite(policy.min_improvement):
+            return "invalid_min_improvement"
         if loop_id == "claim_adjudication" and any(
             ref is None or ref.manifest_profile_sha256 is None
             for ref in (candidate_ref, evaluation_ref, suite_ref)
@@ -753,6 +891,9 @@ class ChampionRegistry:
             return "claim_adjudication_selected_profile_required"
         if evaluation.loop_id != loop_id:
             return "evaluation_loop_mismatch"
+        resolved_split = evaluation.resolved_runtime_split_type()
+        if evaluation.sentinel_role is not None or resolved_split is BenchmarkSplit.SENTINEL:
+            return "sentinel_evaluation_ineligible"
         if artifact_ref_identity_key(evaluation.candidate_ref) != artifact_ref_identity_key(
             candidate_ref
         ):
@@ -760,9 +901,6 @@ class ChampionRegistry:
         if suite_ref is None:
             return "suite_ref_required"
 
-        resolved_split = evaluation.runtime_split_type
-        if resolved_split is None:
-            resolved_split = evaluation.resolved_runtime_split_type()
         if resolved_split != policy.compare_split and loop_id != "claim_adjudication":
             return "runtime_split_mismatch"
         if (
@@ -802,10 +940,15 @@ class ChampionRegistry:
             return "methodjob_source_admission_check_failed"
         if methodjob_failure is not None:
             return methodjob_failure
-        return _methodjob_execution_provenance_failure(
+        provenance_failure = _methodjob_execution_provenance_failure(
             evaluation=evaluation,
             suite_ref=suite_ref,
         )
+        if provenance_failure is not None:
+            return provenance_failure
+        if evaluation.metadata.get("metric_unit") != policy.unit:
+            return "metric_unit_mismatch"
+        return None
 
     def _consider_promotion_locked(
         self,
@@ -817,6 +960,7 @@ class ChampionRegistry:
         policy: PromotionPolicy,
         suite_ref: ArtifactRef | None,
         current: ChampionPointer | None,
+        rebase: bool,
     ) -> PromotionDecision:
         if loop_id == "claim_adjudication":
             if policy.model_dump(mode="json") != claim_promotion_policy():
@@ -835,57 +979,22 @@ class ChampionRegistry:
             elif basis_path.exists():
                 raise ValueError("claim_adjudication_promotion_basis_current_pointer_missing")
         if current is not None and suite_ref is not None:
-            current_suite_id = current.metadata.get("suite_id")
-            current_suite_ref = current.metadata.get("suite_ref")
-            if current_suite_id is None or current_suite_ref is None:
+            basis_failure = self._comparison_basis_failure(
+                current,
+                policy=policy,
+                suite_ref=suite_ref,
+                suite_id=evaluation.suite_id,
+                suite_version=evaluation.suite_version,
+            )
+            if rebase and basis_failure is None:
+                basis_failure = "champion_comparison_basis_already_current"
+            elif rebase:
+                basis_failure = None
+            if basis_failure is not None:
                 return PromotionDecision(
                     loop_id=loop_id,
                     promoted=False,
-                    reason="champion_suite_basis_unknown",
-                    champion=current,
-                    previous_champion=current,
-                )
-            if current_suite_id != evaluation.suite_id:
-                return PromotionDecision(
-                    loop_id=loop_id,
-                    promoted=False,
-                    reason="champion_suite_mismatch",
-                    champion=current,
-                    previous_champion=current,
-                )
-            if current.suite_version != evaluation.suite_version:
-                return PromotionDecision(
-                    loop_id=loop_id,
-                    promoted=False,
-                    reason="champion_suite_version_mismatch",
-                    champion=current,
-                    previous_champion=current,
-                )
-            if not isinstance(current_suite_ref, dict):
-                return PromotionDecision(
-                    loop_id=loop_id,
-                    promoted=False,
-                    reason="champion_suite_basis_unknown",
-                    champion=current,
-                    previous_champion=current,
-                )
-            try:
-                selected_current_suite_ref = ArtifactRef.model_validate(current_suite_ref)
-            except ValueError:
-                return PromotionDecision(
-                    loop_id=loop_id,
-                    promoted=False,
-                    reason="champion_suite_basis_unknown",
-                    champion=current,
-                    previous_champion=current,
-                )
-            if artifact_ref_identity_key(selected_current_suite_ref) != artifact_ref_identity_key(
-                suite_ref
-            ):
-                return PromotionDecision(
-                    loop_id=loop_id,
-                    promoted=False,
-                    reason="champion_suite_basis_mismatch",
+                    reason=basis_failure,
                     champion=current,
                     previous_champion=current,
                 )
@@ -950,7 +1059,7 @@ class ChampionRegistry:
             )
 
         current_value = None
-        if current is not None:
+        if current is not None and not rebase:
             current_value = current.metrics.get(policy.primary_metric)
 
         if current_value is not None and not self._is_improved(
@@ -981,6 +1090,21 @@ class ChampionRegistry:
                 champion=current,
                 previous_champion=current,
             )
+        transition_ref = (
+            current.metadata.get("comparison_transition_ref") if current is not None else None
+        )
+        if rebase:
+            assert current is not None
+            assert suite_ref is not None
+            transition_ref = self._persist_comparison_transition(
+                _ComparisonTransition(
+                    predecessor=current,
+                    policy=policy,
+                    suite_ref=suite_ref,
+                    measured_candidate_ref=candidate_ref,
+                    measured_evaluation_ref=evaluation_ref,
+                )
+            ).model_dump(mode="json")
         pointer = ChampionPointer(
             loop_id=loop_id,
             candidate_ref=candidate_ref,
@@ -991,6 +1115,11 @@ class ChampionRegistry:
             metadata={
                 "promoted_by_policy": policy.model_dump(mode="json"),
                 "compare_split": policy.compare_split.value,
+                **(
+                    {"comparison_transition_ref": transition_ref}
+                    if transition_ref is not None
+                    else {}
+                ),
                 **(
                     {
                         "suite_id": evaluation.suite_id,
@@ -1034,16 +1163,111 @@ class ChampionRegistry:
         return PromotionDecision(
             loop_id=loop_id,
             promoted=True,
-            reason="promoted",
+            reason="comparison_rebased" if rebase else "promoted",
             champion=pointer,
             previous_champion=current,
         )
+
+    def _persist_comparison_transition(self, transition: _ComparisonTransition) -> ArtifactRef:
+        predecessor = transition.predecessor
+        return self._store.put_json(
+            transition,
+            ArtifactWriteOptions(
+                kind="scientist.autotune.comparison_transition",
+                media_type="application/json",
+                schema=SchemaInfo(name="autotune.comparison_transition", version="1.0"),
+                producer=ProducerInfo(
+                    component="polisyos.scientist.methods.autotune.registry",
+                    version="1.0",
+                ),
+                inputs=[
+                    input_ref_from_artifact_ref(predecessor.candidate_ref, role="prior_candidate"),
+                    input_ref_from_artifact_ref(
+                        predecessor.evaluation_ref, role="prior_evaluation"
+                    ),
+                    input_ref_from_artifact_ref(transition.suite_ref, role="benchmark_suite"),
+                    input_ref_from_artifact_ref(
+                        transition.measured_candidate_ref,
+                        role="measured_candidate",
+                    ),
+                    input_ref_from_artifact_ref(
+                        transition.measured_evaluation_ref,
+                        role="measured_evaluation",
+                    ),
+                ],
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+
+    def _comparison_basis_failure(
+        self,
+        current: ChampionPointer,
+        *,
+        policy: PromotionPolicy,
+        suite_ref: ArtifactRef,
+        suite_id: str,
+        suite_version: str,
+    ) -> str | None:
+        current_suite_id = current.metadata.get("suite_id")
+        current_suite_ref = current.metadata.get("suite_ref")
+        if current_suite_id is None or not isinstance(current_suite_ref, dict):
+            return "champion_suite_basis_unknown"
+        if current_suite_id != suite_id:
+            return "champion_suite_mismatch"
+        if current.suite_version != suite_version:
+            return "champion_suite_version_mismatch"
+        try:
+            selected_suite_ref = ArtifactRef.model_validate(current_suite_ref)
+        except ValueError:
+            return "champion_suite_basis_unknown"
+        if artifact_ref_identity_key(selected_suite_ref) != artifact_ref_identity_key(suite_ref):
+            return "champion_suite_basis_mismatch"
+        stored_policy = current.metadata.get("promoted_by_policy")
+        try:
+            previous_policy = PromotionPolicy.model_validate(stored_policy)
+        except ValueError:
+            return "champion_comparison_basis_unknown"
+        if (
+            previous_policy.loop_id != current.loop_id
+            or current.metadata.get("compare_split") != previous_policy.compare_split.value
+        ):
+            return "champion_comparison_basis_unknown"
+        if _coordinate_for_policy(previous_policy) != _coordinate_for_policy(policy):
+            return "champion_comparison_transition_required"
+        current_value = current.metrics.get(previous_policy.primary_metric)
+        if current_value is None or not isfinite(current_value):
+            return "champion_comparison_metric_unavailable"
+        try:
+            previous_evaluation = load_model_artifact(
+                self._store, current.evaluation_ref, BenchmarkEvaluation
+            )
+            failure = self._promotion_binding_failure(
+                loop_id=current.loop_id,
+                candidate_ref=current.candidate_ref,
+                evaluation=previous_evaluation,
+                evaluation_ref=current.evaluation_ref,
+                policy=previous_policy,
+                suite_ref=selected_suite_ref,
+            )
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return "champion_comparison_source_unavailable"
+        if failure is not None:
+            return "champion_comparison_source_mismatch"
+        if (
+            previous_evaluation.primary_value(
+                split=previous_policy.compare_split, metric=previous_policy.primary_metric
+            )
+            != current_value
+        ):
+            return "champion_comparison_metric_mismatch"
+        return None
 
     @contextmanager
     def _promotion_lock(self, loop_id: str) -> Iterator[None]:
         """Serialize one loop's read/compare/publish transition across processes."""
         lock_path = self._root / loop_id / "champion.lock"
-        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_directory_durable(lock_path.parent)
         with lock_path.open("a+b") as lock_file:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             try:
@@ -1095,6 +1319,8 @@ class ChampionRegistry:
     def _write_pointer(self, loop_id: str, pointer: ChampionPointer) -> None:
         self._require_champion_admission(loop_id, pointer)
         path = self._pointer_path(loop_id)
+        if any(not isfinite(value) for value in pointer.metrics.values()):
+            raise ValueError("champion_pointer_nonfinite_metric")
         payload = pointer.model_dump_json(indent=2, exclude_none=True).encode("utf-8")
         self._write_json(path, payload)
 
@@ -1111,16 +1337,4 @@ class ChampionRegistry:
 
     @staticmethod
     def _write_json(path: Path, payload: bytes) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(
-            mode="wb",
-            delete=False,
-            dir=str(path.parent),
-            prefix=".champion.",
-            suffix=".tmp",
-        ) as tmp:
-            tmp.write(payload)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-            tmp_path = Path(tmp.name)
-        os.replace(tmp_path, path)
+        write_bytes_atomic(path, payload, durable_parent=True)

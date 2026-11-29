@@ -73,6 +73,7 @@ def default_reflexion_policy() -> PromotionPolicy:
     return PromotionPolicy(
         loop_id=REFLEXION_LOOP_ID,
         primary_metric="retry_success_rate",
+        unit="dimensionless",
         direction=MetricDirection.MAXIMIZE,
         compare_split=BenchmarkSplit.HOLDOUT,
         min_improvement=0.0,
@@ -135,22 +136,16 @@ class ReflexionRoutingEvaluator(BenchmarkedEvaluator):
             )
         rows = _read_jsonl(Path(suite.dataset_path))
         split_manifest = read_split_manifest(Path(suite.split_manifest_path))
+        split_rows = split_manifest.partition_rows(rows, suite=suite)
         selection_metrics = _reflexion_metrics(
-            config=config,
-            rows=[
-                row
-                for row in rows
-                if split_manifest.split_for(str(row["case_id"])) == BenchmarkSplit.SELECTION
-            ],
+            config=config, rows=split_rows[BenchmarkSplit.SELECTION]
         )
-        holdout_metrics = _reflexion_metrics(
-            config=config,
-            rows=[
-                row
-                for row in rows
-                if split_manifest.split_for(str(row["case_id"])) == BenchmarkSplit.HOLDOUT
-            ],
+        holdout_metrics = _reflexion_metrics(config=config, rows=split_rows[BenchmarkSplit.HOLDOUT])
+        policy = context.get("policy")
+        metric = (
+            policy.primary_metric if isinstance(policy, PromotionPolicy) else "retry_success_rate"
         )
+        metadata = {"metric_unit": "dimensionless"} if metric == "retry_success_rate" else {}
         guardrails = {
             "unsafe_nonhuman_route_rate_zero": float(
                 holdout_metrics.get("unsafe_nonhuman_route_rate", 1.0)
@@ -170,6 +165,8 @@ class ReflexionRoutingEvaluator(BenchmarkedEvaluator):
             },
             guardrails=guardrails,
             promotable=all(guardrails.values()),
+            runtime_split_type=BenchmarkSplit.HOLDOUT,
+            metadata=metadata,
         )
 
 

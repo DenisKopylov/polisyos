@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import json
+import select
+import subprocess
+import sys
+import textwrap
 import threading
 
 import pytest
@@ -21,7 +26,13 @@ from polisyos.core.artifacts.manifest import (
     input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.core.canon import CanonSpec
+from polisyos.core.canon import CanonSpec, CanonViolation
+from polisyos.scientist.agent.failure_card import (
+    FailureCard,
+    FailureSeverity,
+    FailureSource,
+    RemediationTarget,
+)
 from polisyos.scientist.methods.autotune import (
     BenchmarkEvaluation,
     BenchmarkSplit,
@@ -36,7 +47,21 @@ from polisyos.scientist.methods.autotune import (
     persist_benchmark_suite,
     persist_mutation_artifact,
 )
-from polisyos.scientist.methods.autotune.models import default_store, load_model_artifact
+from polisyos.scientist.methods.autotune.models import (
+    SearchSentinelRole,
+    default_store,
+    load_json_artifact,
+    load_model_artifact,
+)
+from polisyos.scientist.methods.autotune.reflexion import (
+    RecoverableRoutingDecision,
+    ReflexionReplayRecorder,
+    ReflexionRoutingConfig,
+    ReflexionRoutingEvaluator,
+    ReflexionRoutingRule,
+    ReflexionRoutingRuntimeLoader,
+    default_reflexion_policy,
+)
 from polisyos.scientist.methods.autotune.runtime import (
     ChampionBackedRuntimeLoader,
     PydanticMutationCodec,
@@ -52,9 +77,16 @@ class DummyMutationConfig(MutationArtifact):
 
 
 class PredictableDummyEvaluator:
-    def __init__(self, *, suite_id: str = "dummy_suite", suite_version: str = "1.0") -> None:
+    def __init__(
+        self,
+        *,
+        suite_id: str = "dummy_suite",
+        suite_version: str = "1.0",
+        metric_unit: str | None = None,
+    ) -> None:
         self._suite_id = suite_id
         self._suite_version = suite_version
+        self._metric_unit = metric_unit
 
     def evaluate(self, candidate_ref, suite_ref, context):
         del suite_ref
@@ -75,6 +107,7 @@ class PredictableDummyEvaluator:
             guardrails={"score_present": True},
             promotable=True,
             runtime_split_type=BenchmarkSplit.HOLDOUT,
+            metadata={"metric_unit": self._metric_unit} if self._metric_unit is not None else {},
         )
 
 
@@ -147,6 +180,7 @@ def _persist_evaluation(
     holdout_metrics: dict[str, float] | None = None,
     sample_counts: dict[str, int] | None = None,
     runtime_split_type: BenchmarkSplit | None = BenchmarkSplit.HOLDOUT,
+    metric_unit: str | None = None,
 ):
     evaluation = BenchmarkEvaluation(
         loop_id=loop_id,
@@ -166,6 +200,7 @@ def _persist_evaluation(
         guardrails={"score_present": True},
         promotable=True,
         runtime_split_type=runtime_split_type,
+        metadata={"metric_unit": metric_unit} if metric_unit is not None else {},
     )
     return persist_benchmark_evaluation(
         store,
@@ -366,10 +401,11 @@ def test_search_loop_runner_promotes_and_runtime_loader_reads_champion(tmp_path)
                 DummyMutationConfig(value=7),
             ]
         ),
-        benchmark_evaluator=PredictableDummyEvaluator(),
+        benchmark_evaluator=PredictableDummyEvaluator(metric_unit="dimensionless"),
         promotion_policy=PromotionPolicy(
             loop_id="dummy_loop",
             primary_metric="score",
+            unit="dimensionless",
             direction=MetricDirection.MAXIMIZE,
             compare_split=BenchmarkSplit.HOLDOUT,
             min_sample_count=1,
@@ -908,6 +944,432 @@ def test_champion_registry_keeps_newer_champion_when_stale_score_arrives(tmp_pat
     assert champion.metrics["score"] == 3.0
 
 
+@pytest.mark.parametrize(
+    ("policy_update", "runtime_split", "metrics"),
+    [
+        ({"compare_split": BenchmarkSplit.SELECTION}, BenchmarkSplit.SELECTION, {"score": 20.0}),
+        ({"primary_metric": "other"}, BenchmarkSplit.HOLDOUT, {"other": -999.0}),
+        ({"direction": MetricDirection.MINIMIZE}, BenchmarkSplit.HOLDOUT, {"score": 1.0}),
+        ({"unit": "EUR"}, BenchmarkSplit.HOLDOUT, {"score": 20.0}),
+    ],
+    ids=["split", "metric", "direction", "unit"],
+)
+def test_champion_registry_requires_an_explicit_comparison_basis_transition(
+    tmp_path, policy_update, runtime_split, metrics
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry_root = tmp_path / "registry"
+    registry = ChampionRegistry(root=registry_root, store=store)
+    suite = persist_benchmark_suite(store, BenchmarkSuite(suite_id="dummy_suite"))
+    incumbent = _persist_candidate(store, value=10, suite_ref=suite)
+    first = _persist_evaluation(
+        store, candidate_ref=incumbent, suite_ref=suite, score=10.0, metric_unit="USD"
+    )
+    old_policy = _promotion_policy().model_copy(update={"unit": "USD"})
+    assert registry.consider_promotion(
+        "dummy_loop", incumbent, first, old_policy, suite_ref=suite
+    ).promoted
+    pointer_path = registry_root / "dummy_loop" / "champion.json"
+    before = pointer_path.read_bytes()
+
+    challenger = _persist_candidate(store, value=20, suite_ref=suite)
+    evaluation = _persist_evaluation(
+        store,
+        candidate_ref=challenger,
+        suite_ref=suite,
+        score=20.0,
+        selection_metrics=metrics,
+        holdout_metrics=metrics,
+        runtime_split_type=runtime_split,
+        metric_unit=policy_update.get("unit", "USD"),
+    )
+    prospective_policy = old_policy.model_copy(update=policy_update)
+    refused = registry.consider_promotion(
+        "dummy_loop",
+        challenger,
+        evaluation,
+        prospective_policy,
+        suite_ref=suite,
+    )
+
+    assert not refused.promoted
+    assert refused.reason == "champion_comparison_transition_required"
+    assert pointer_path.read_bytes() == before
+    fresh = ChampionRegistry(root=registry_root, store=FileSystemCAS(tmp_path / "cas"))
+    assert fresh.get("dummy_loop") == refused.previous_champion
+    assert refused.previous_champion.candidate_ref == incumbent
+
+
+def test_champion_never_compares_declared_source_units_under_an_absent_policy_unit(
+    tmp_path,
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = ChampionRegistry(root=tmp_path / "registry", store=store)
+    suite = persist_benchmark_suite(store, BenchmarkSuite(suite_id="dummy_suite"))
+    policy = _promotion_policy()
+    legacy = _persist_candidate(store, value=1, suite_ref=suite)
+    legacy_evaluation = _persist_evaluation(store, candidate_ref=legacy, suite_ref=suite, score=1.0)
+    measured = registry.consider_promotion(
+        policy.loop_id, legacy, legacy_evaluation, policy, suite_ref=suite
+    )
+    assert measured.promoted
+
+    for value, unit in ((2, "USD"), (3, "EUR")):
+        candidate = _persist_candidate(store, value=value, suite_ref=suite)
+        evaluation = _persist_evaluation(
+            store, candidate_ref=candidate, suite_ref=suite, score=float(value), metric_unit=unit
+        )
+        refused = registry.consider_promotion(
+            policy.loop_id, candidate, evaluation, policy, suite_ref=suite
+        )
+        assert refused.reason == "metric_unit_mismatch"
+        assert not refused.promoted
+        assert registry.get(policy.loop_id) == measured.champion
+
+
+@pytest.mark.parametrize(
+    ("suite_id", "runtime_split"),
+    [("dummy_suite", BenchmarkSplit.SENTINEL), ("legacy_sentinel_samples", None)],
+    ids=["explicit-physical-split", "legacy-suite-split"],
+)
+def test_champion_rejects_a_persisted_control_split_without_a_role(
+    tmp_path, suite_id, runtime_split
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = ChampionRegistry(root=tmp_path / "registry", store=store)
+    suite = persist_benchmark_suite(store, BenchmarkSuite(suite_id=suite_id))
+    candidate = _persist_candidate(store, value=3, suite_ref=suite)
+    evaluation = _persist_evaluation(
+        store,
+        candidate_ref=candidate,
+        suite_ref=suite,
+        score=3.0,
+        suite_id=suite_id,
+        runtime_split_type=runtime_split,
+        sample_counts={"sentinel": 1},
+    )
+    persisted = load_model_artifact(store, evaluation, BenchmarkEvaluation)
+    assert persisted.sentinel_role is None
+    assert persisted.promotable
+    assert persisted.resolved_runtime_split_type() is BenchmarkSplit.SENTINEL
+
+    policy = _promotion_policy(compare_split=BenchmarkSplit.SENTINEL)
+    decision = registry.consider_promotion(
+        policy.loop_id, candidate, evaluation, policy, suite_ref=suite
+    )
+    assert decision.reason == "sentinel_evaluation_ineligible"
+    assert not decision.promoted
+    assert registry.get(policy.loop_id) is None
+
+
+def _record_reflexion_suite(store, output_dir, *, drafter_succeeds, error_codes=("schema_error",)):
+    recorder = ReflexionReplayRecorder()
+    for error_code in error_codes:
+        recorder.record_case(
+            case_id=error_code,
+            card=FailureCard(
+                source_step=FailureSource.VALIDATOR_SCHEMA,
+                run_id="routing-run",
+                error_code=error_code,
+                severity=FailureSeverity.RECOVERABLE,
+                violation_summary="schema mismatch",
+                remediation_advice="retry after correction",
+                remediation_target=RemediationTarget.FORMALIZER,
+                attempt_number=1,
+                max_iterations=3,
+            ),
+            decision_outcomes={
+                RecoverableRoutingDecision.RETURN_TO_FORMALIZER.value: not drafter_succeeds,
+                RecoverableRoutingDecision.RETURN_TO_DRAFTER.value: drafter_succeeds,
+            },
+        )
+    return persist_benchmark_suite(
+        store,
+        recorder.write_dataset(output_dir=output_dir, holdout_fraction=1.0),
+        return_selected_profile=True,
+    )
+
+
+def _measure_reflexion_candidate(store, registry, config, suite_ref):
+    candidate_ref = persist_mutation_artifact(
+        store,
+        config,
+        inputs=[input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")],
+        return_selected_profile=True,
+    )
+    evaluator = ReflexionRoutingEvaluator(store=store, registry=registry)
+    evaluation = evaluator.evaluate(candidate_ref, suite_ref, {})
+    evaluation_ref = persist_benchmark_evaluation(
+        store,
+        evaluation,
+        inputs=[input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")],
+        return_selected_profile=True,
+    )
+    return candidate_ref, evaluation_ref
+
+
+def test_champion_loader_rebases_only_a_measured_current_incumbent(tmp_path) -> None:
+    cas_root = tmp_path / "cas"
+    registry_root = tmp_path / "registry"
+    store = FileSystemCAS(cas_root)
+    registry = ChampionRegistry(root=registry_root, store=store)
+    loader = ReflexionRoutingRuntimeLoader(store=store, registry=registry)
+    baseline = loader.load()
+    policy = default_reflexion_policy()
+    loop_id = policy.loop_id
+    seeded = registry.get(loop_id)
+    assert seeded is not None
+    assert seeded.metrics == {}
+    original_evaluation = store.get_bytes(seeded.evaluation_ref)
+    suite = _record_reflexion_suite(store, tmp_path / "first", drafter_succeeds=True)
+    changed_suite = _record_reflexion_suite(store, tmp_path / "second", drafter_succeeds=False)
+    challenger = ReflexionRoutingConfig(
+        rules=[
+            ReflexionRoutingRule(
+                error_codes=["schema_error"],
+                decision=RecoverableRoutingDecision.RETURN_TO_DRAFTER,
+            )
+        ],
+    )
+    better_candidate_ref, better_evaluation_ref = _measure_reflexion_candidate(
+        store, registry, challenger, suite
+    )
+    first_candidate_ref, first_evaluation_ref = _measure_reflexion_candidate(
+        store, registry, baseline, suite
+    )
+
+    refused = registry.consider_promotion(
+        loop_id, better_candidate_ref, better_evaluation_ref, policy, suite_ref=suite
+    )
+    assert refused.reason == "champion_suite_basis_unknown"
+    assert (
+        registry.comparison_basis_failure(seeded, policy=policy, suite_ref=suite) == refused.reason
+    )
+    wrong_incumbent = registry.rebase_comparison(
+        loop_id,
+        better_candidate_ref,
+        better_evaluation_ref,
+        policy,
+        suite_ref=suite,
+        expected_predecessor=seeded,
+    )
+    assert wrong_incumbent.reason == "champion_comparison_incumbent_mismatch"
+    wrong_suite = registry.rebase_comparison(
+        loop_id,
+        first_candidate_ref,
+        first_evaluation_ref,
+        policy,
+        suite_ref=changed_suite,
+        expected_predecessor=seeded,
+    )
+    assert wrong_suite.reason == "suite_basis_mismatch"
+    missing_profile = registry.rebase_comparison(
+        loop_id,
+        first_candidate_ref,
+        first_evaluation_ref.model_copy(update={"manifest_profile_sha256": None}),
+        policy,
+        suite_ref=suite,
+        expected_predecessor=seeded,
+    )
+    assert missing_profile.reason == "champion_comparison_selected_profile_required"
+    assert registry.get(loop_id) == seeded
+
+    rebase = registry.rebase_comparison(
+        loop_id,
+        first_candidate_ref,
+        first_evaluation_ref,
+        policy,
+        suite_ref=suite,
+        expected_predecessor=seeded,
+    )
+    assert rebase.promoted and rebase.reason == "comparison_rebased"
+    assert rebase.champion is not None
+    assert rebase.champion.metrics["retry_success_rate"] == 0.0
+    assert rebase.previous_champion == seeded
+    transition_ref = ArtifactRef.model_validate(
+        rebase.champion.metadata["comparison_transition_ref"]
+    )
+    assert transition_ref.manifest_profile_sha256 is not None
+    assert first_candidate_ref.artifact_id == seeded.candidate_ref.artifact_id
+    assert first_candidate_ref.manifest_profile_sha256 is not None
+
+    fresh_store = FileSystemCAS(cas_root)
+    fresh_registry = ChampionRegistry(root=registry_root, store=fresh_store)
+    fresh_loader = ReflexionRoutingRuntimeLoader(store=fresh_store, registry=fresh_registry)
+    assert fresh_loader.load() == baseline
+    assert fresh_registry.get(loop_id) == rebase.champion
+    assert fresh_store.get_bytes(seeded.evaluation_ref) == original_evaluation
+    transition = load_json_artifact(fresh_store, transition_ref)
+    assert transition["authority_purpose"] == "technical_champion_comparison"
+    assert transition["predecessor"]["evaluation_ref"]["artifact_id"] == str(
+        seeded.evaluation_ref.artifact_id
+    )
+    assert transition["measured_candidate_ref"]["manifest_profile_sha256"] == (
+        first_candidate_ref.manifest_profile_sha256
+    )
+    assert transition["measured_evaluation_ref"]["manifest_profile_sha256"] == (
+        first_evaluation_ref.manifest_profile_sha256
+    )
+
+    incumbent_blob, _ = fresh_store._paths(first_evaluation_ref.artifact_id)
+    retained_blob = incumbent_blob.read_bytes()
+    incumbent_blob.unlink()
+    try:
+        refused = fresh_registry.consider_promotion(
+            loop_id, better_candidate_ref, better_evaluation_ref, policy, suite_ref=suite
+        )
+        assert refused.reason == "champion_comparison_source_unavailable"
+        assert fresh_registry.get(loop_id) == rebase.champion
+    finally:
+        incumbent_blob.write_bytes(retained_blob)
+
+    promoted = fresh_registry.consider_promotion(
+        loop_id, better_candidate_ref, better_evaluation_ref, policy, suite_ref=suite
+    )
+    assert promoted.promoted
+    assert promoted.champion is not None
+    assert promoted.champion.metrics["retry_success_rate"] == 1.0
+    assert (
+        promoted.champion.metadata["comparison_transition_ref"]
+        == (rebase.champion.metadata["comparison_transition_ref"])
+    )
+    assert fresh_loader.load() == challenger
+    assert (
+        fresh_registry.consider_promotion(
+            loop_id, first_candidate_ref, first_evaluation_ref, policy, suite_ref=suite
+        ).reason
+        == "not_better_than_champion"
+    )
+
+    new_candidate_ref, new_evaluation_ref = _measure_reflexion_candidate(
+        fresh_store, fresh_registry, challenger, changed_suite
+    )
+    assert (
+        fresh_registry.consider_promotion(
+            loop_id, new_candidate_ref, new_evaluation_ref, policy, suite_ref=changed_suite
+        ).reason
+        == "champion_suite_basis_mismatch"
+    )
+    stale = fresh_registry.rebase_comparison(
+        loop_id,
+        new_candidate_ref,
+        new_evaluation_ref,
+        policy,
+        suite_ref=changed_suite,
+        expected_predecessor=rebase.champion,
+    )
+    assert stale.reason == "champion_comparison_predecessor_changed"
+    assert fresh_registry.get(loop_id) == promoted.champion
+    changed = fresh_registry.rebase_comparison(
+        loop_id,
+        new_candidate_ref,
+        new_evaluation_ref,
+        policy,
+        suite_ref=changed_suite,
+        expected_predecessor=promoted.champion,
+    )
+    assert changed.promoted
+    assert changed.champion is not None
+    assert changed.champion.metrics["retry_success_rate"] == 0.0
+    assert fresh_loader.load() == challenger
+    assert load_json_artifact(fresh_store, transition_ref) == transition
+
+
+def test_real_benchmark_finite_zero_reopens_and_canonical_source_refuses_nonfinite(
+    tmp_path,
+) -> None:
+    cas_root = tmp_path / "cas"
+    registry_root = tmp_path / "registry"
+    store = FileSystemCAS(cas_root)
+    registry = ChampionRegistry(root=registry_root, store=store)
+    policy = default_reflexion_policy()
+    suite = _record_reflexion_suite(store, tmp_path / "active", drafter_succeeds=True)
+    candidate_ref, evaluation_ref = _measure_reflexion_candidate(
+        store,
+        registry,
+        ReflexionRoutingConfig(),
+        suite,
+    )
+    measurement = load_model_artifact(store, evaluation_ref, BenchmarkEvaluation)
+    assert measurement.holdout_metrics["retry_success_rate"] == 0.0
+    assert measurement.sample_count(split=BenchmarkSplit.HOLDOUT) == 1
+    for scalar in (float("nan"), float("inf"), -float("inf")):
+        defective = measurement.model_copy(
+            update={"holdout_metrics": {"retry_success_rate": scalar}},
+        )
+        with pytest.raises(CanonViolation, match=r"[Nn]a[Nn]|[Ii]nf"):
+            persist_benchmark_evaluation(
+                store,
+                defective,
+                inputs=[input_ref_from_artifact_ref(suite, role="benchmark_suite")],
+                return_selected_profile=True,
+            )
+        assert registry.get(policy.loop_id) is None
+
+    assert measurement.metadata["metric_unit"] == policy.unit == "dimensionless"
+    unmeasured_unit_ref = persist_benchmark_evaluation(
+        store,
+        measurement.model_copy(update={"metadata": {}}),
+        inputs=[input_ref_from_artifact_ref(suite, role="benchmark_suite")],
+        return_selected_profile=True,
+    )
+    assert (
+        registry.consider_promotion(
+            policy.loop_id, candidate_ref, unmeasured_unit_ref, policy, suite_ref=suite
+        ).reason
+        == "metric_unit_mismatch"
+    )
+    assert registry.get(policy.loop_id) is None
+
+    sentinel_evaluation = measurement.model_copy(
+        update={
+            "sentinel_role": SearchSentinelRole(
+                sentinel_id="control-1",
+                sentinel_kind="regression",
+                candidate_hash=str(candidate_ref.artifact_id),
+                expected_stage_a_pass=True,
+                expected_stage_b_approve=True,
+                expected_min_level=1,
+            ),
+            "promotable": True,
+        },
+    )
+    sentinel_ref = persist_benchmark_evaluation(
+        store,
+        sentinel_evaluation,
+        inputs=[input_ref_from_artifact_ref(suite, role="benchmark_suite")],
+        return_selected_profile=True,
+    )
+    refused = registry.consider_promotion(
+        policy.loop_id,
+        candidate_ref,
+        sentinel_ref,
+        policy,
+        suite_ref=suite,
+    )
+    assert refused.reason == "sentinel_evaluation_ineligible"
+    assert registry.get(policy.loop_id) is None
+
+    outcome = registry.consider_promotion(
+        policy.loop_id,
+        candidate_ref,
+        evaluation_ref,
+        policy,
+        suite_ref=suite,
+    )
+    assert outcome.promoted
+    assert outcome.champion is not None
+    fresh_store = FileSystemCAS(cas_root)
+    fresh_registry = ChampionRegistry(root=registry_root, store=fresh_store)
+    fresh_loader = ReflexionRoutingRuntimeLoader(store=fresh_store, registry=fresh_registry)
+    assert fresh_loader.load() == ReflexionRoutingConfig()
+    assert fresh_registry.get(policy.loop_id) == outcome.champion
+    corrupt = outcome.champion.model_copy(update={"metrics": {"retry_success_rate": float("inf")}})
+    with pytest.raises(ValueError, match="champion_pointer_nonfinite_metric"):
+        registry.write_pointer(policy.loop_id, corrupt)
+    assert fresh_registry.get(policy.loop_id) == outcome.champion
+
+
 def test_champion_registry_serializes_compare_and_publish_against_new_predecessor(
     tmp_path,
     monkeypatch,
@@ -1047,6 +1509,164 @@ def test_champion_registry_serializes_compare_and_publish_against_new_predecesso
     champion = ChampionRegistry(root=root, store=store).get("dummy_loop")
     assert champion is not None
     assert champion.metrics["score"] == 3.0
+
+
+_PROCESS_PROMOTION = textwrap.dedent(
+    """
+    import fcntl
+    import json
+    import sys
+    from contextlib import nullcontext
+    from pathlib import Path
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.scientist.methods.autotune import ChampionRegistry
+    from polisyos.scientist.methods.autotune.reflexion import default_reflexion_policy
+
+    case = json.loads(sys.argv[1])
+    store = FileSystemCAS(Path(case["cas"]))
+    registry = ChampionRegistry(root=Path(case["registry"]), store=store)
+    policy = default_reflexion_policy()
+    original_get = registry.get
+
+    def observe_read(loop_id):
+        current = original_get(loop_id)
+        if case["writer"] == "slow":
+            print("read", flush=True)
+            assert sys.stdin.readline().strip() == "release"
+        return current
+
+    registry.get = observe_read
+    if case["remove_lock"]:
+        registry._promotion_lock = lambda _: nullcontext()
+    if case["writer"] == "fast":
+        lock_path = Path(case["registry"]) / policy.loop_id / "champion.lock"
+        with lock_path.open("rb") as probe:
+            try:
+                fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("locked", flush=True)
+            else:
+                fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+                print("unlocked", flush=True)
+        assert sys.stdin.readline().strip() == "start"
+    result = registry.consider_promotion(
+        policy.loop_id,
+        ArtifactRef.model_validate(case["candidate"]),
+        ArtifactRef.model_validate(case["evaluation"]),
+        policy,
+        suite_ref=ArtifactRef.model_validate(case["suite"]),
+    )
+    print(json.dumps(result.model_dump(mode="json")), flush=True)
+    """
+)
+
+
+def _read_writer_signal(process, expected) -> None:
+    readable, _, _ = select.select([process.stdout], [], [], 30)
+    assert readable, f"writer did not reach {expected}"
+    assert process.stdout.readline().strip() == expected
+
+
+@pytest.mark.parametrize(("remove_lock", "winner_score"), [(False, 1.0), (True, 0.5)])
+def test_champion_processes_compare_fresh_predecessor_with_native_cas(
+    tmp_path, remove_lock, winner_score
+) -> None:
+    cas_root = tmp_path / "cas"
+    registry_root = tmp_path / "registry"
+    store = FileSystemCAS(cas_root)
+    registry = ChampionRegistry(root=registry_root, store=store)
+    policy = default_reflexion_policy()
+    errors = ["schema_error", "unit_error"]
+    suite = _record_reflexion_suite(
+        store, tmp_path / "active", drafter_succeeds=True, error_codes=errors
+    )
+
+    def measure(codes: list[str]) -> tuple[ArtifactRef, ArtifactRef]:
+        config = ReflexionRoutingConfig(
+            rules=[
+                ReflexionRoutingRule(
+                    error_codes=codes,
+                    decision=RecoverableRoutingDecision.RETURN_TO_DRAFTER,
+                )
+            ]
+            if codes
+            else [],
+        )
+        return _measure_reflexion_candidate(store, registry, config, suite)
+
+    seed, seed_evaluation = measure([])
+    assert registry.consider_promotion(
+        policy.loop_id,
+        seed,
+        seed_evaluation,
+        policy,
+        suite_ref=suite,
+    ).promoted
+    slow_refs = measure(errors[:1])
+    fast_refs = measure(errors)
+
+    def writer(name, refs):
+        candidate, evaluation = refs
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _PROCESS_PROMOTION,
+                json.dumps(
+                    {
+                        "cas": str(cas_root),
+                        "registry": str(registry_root),
+                        "writer": name,
+                        "remove_lock": remove_lock,
+                        "candidate": candidate.model_dump(mode="json"),
+                        "evaluation": evaluation.model_dump(mode="json"),
+                        "suite": suite.model_dump(mode="json"),
+                    }
+                ),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+
+    with writer("slow", slow_refs) as slow:
+        try:
+            _read_writer_signal(slow, "read")
+            with writer("fast", fast_refs) as fast:
+                try:
+                    _read_writer_signal(fast, "unlocked" if remove_lock else "locked")
+                    fast.stdin.write("start\n")
+                    fast.stdin.flush()
+                    if remove_lock:
+                        fast_output, fast_error = fast.communicate(timeout=30)
+                        assert fast.returncode == 0, fast_error
+                    slow_output, slow_error = slow.communicate(input="release\n", timeout=30)
+                    assert slow.returncode == 0, slow_error
+                    if not remove_lock:
+                        fast_output, fast_error = fast.communicate(timeout=30)
+                        assert fast.returncode == 0, fast_error
+                finally:
+                    if fast.poll() is None:
+                        fast.kill()
+        finally:
+            if slow.poll() is None:
+                slow.kill()
+    fast_result = json.loads(fast_output.splitlines()[-1])
+    slow_result = json.loads(slow_output.splitlines()[-1])
+    metric = "retry_success_rate"
+    assert slow_result["previous_champion"]["metrics"][metric] == 0.0
+    assert fast_result["previous_champion"]["metrics"][metric] == (0.0 if remove_lock else 0.5)
+
+    fresh_store = FileSystemCAS(cas_root)
+    fresh_registry = ChampionRegistry(root=registry_root, store=fresh_store)
+    champion = fresh_registry.get(policy.loop_id)
+    assert champion is not None
+    assert champion.metrics[metric] == winner_score
+    assert champion.candidate_ref == (slow_refs[0] if remove_lock else fast_refs[0])
+    fresh_config = ReflexionRoutingRuntimeLoader(store=fresh_store, registry=fresh_registry).load()
+    assert fresh_config.rules[0].error_codes == (errors[:1] if remove_lock else errors)
 
 
 def test_search_loop_runner_rejects_evaluator_from_foreign_suite(tmp_path) -> None:

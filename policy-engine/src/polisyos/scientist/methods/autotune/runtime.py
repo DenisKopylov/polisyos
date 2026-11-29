@@ -57,6 +57,7 @@ from .models import (
     MetricDirection,
     MutationArtifact,
     MutationCodec,
+    PromotionDecision,
     PromotionPolicy,
     PydanticMutationCodec,
     SearchGPFitBasis,
@@ -1604,13 +1605,15 @@ def _build_search_method_run_profile(
     spec: SearchLoopSpec,
     suite_ref: ArtifactRef,
     context: Mapping[str, Any],
+    context_fingerprint: str | None = None,
 ) -> SearchMethodRunProfile | None:
     """Resolve the exact method, data, objective, and search basis for one run."""
     from polisyos.core.artifacts import load_core_json_artifact
 
     evaluator = spec.benchmark_evaluator
     search_space = getattr(generator, "_search_space", None)
-    context_fingerprint = getattr(generator, "_search_run_context_fingerprint", None)
+    if context_fingerprint is None:
+        context_fingerprint = getattr(generator, "_search_run_context_fingerprint", None)
     objective_fn = getattr(generator, "_objective_profile_fingerprint", None)
     if (
         type(evaluator) is not MethodJobBenchmarkEvaluator
@@ -1872,6 +1875,90 @@ class SearchLoopRunner:
         self._store = normalized_store
         self._registry = registry or ChampionRegistry(store=self._store)
 
+    def remeasure_champion(
+        self,
+        spec: SearchLoopSpec,
+        *,
+        suite_ref: ArtifactRef,
+        expected_predecessor: ChampionPointer,
+        context: dict[str, Any] | None = None,
+    ) -> PromotionDecision:
+        """Measure the current incumbent through the selected benchmark once.
+
+        Supplying the exact current pointer requests the comparison transition
+        explicitly. The registry rechecks it and the measurement when publishing.
+        This operation uses the benchmark's normal admission without starting a
+        candidate search.
+        """
+        loop_id = spec.loop_id
+        policy = spec.promotion_policy
+        failure = self._registry.comparison_rebase_scope_failure(loop_id)
+        if failure is None:
+            if policy.loop_id != loop_id:
+                failure = "policy_loop_mismatch"
+            elif policy.compare_split is BenchmarkSplit.SENTINEL:
+                failure = "sentinel_evaluation_ineligible"
+            elif suite_ref.manifest_profile_sha256 is None:
+                failure = "champion_comparison_selected_suite_required"
+        current = self._registry.get(loop_id) if failure is None else None
+        if failure is None:
+            if current is None or current != expected_predecessor:
+                failure = "champion_comparison_predecessor_changed"
+            elif (
+                self._registry.comparison_basis_failure(current, policy=policy, suite_ref=suite_ref)
+                is None
+            ):
+                failure = "champion_comparison_basis_current"
+        if failure is not None:
+            return PromotionDecision(
+                loop_id=loop_id,
+                promoted=False,
+                reason=failure,
+                champion=current,
+                previous_champion=current,
+            )
+        assert current is not None
+        subject = load_json_artifact(self._store, current.candidate_ref)
+        if not isinstance(subject, dict):
+            raise TypeError("champion_comparison_incumbent_payload_invalid")
+
+        runtime_context = dict(context or {})
+        runtime_context.pop("_search_method_run_profile", None)
+        evaluator = spec.benchmark_evaluator
+        if _is_method_job_benchmark_evaluator(evaluator) and evaluator._search_parameter_bindings:
+            from .bayesian_generator import BayesianCandidateGenerator
+
+            generator = spec.candidate_generator
+            if type(generator) is BayesianCandidateGenerator:
+                evaluator._resolve_method_signature()
+                context_fingerprint = generator._profile_fingerprint(runtime_context)
+                profile = (
+                    _build_search_method_run_profile(
+                        store=self._store,
+                        generator=generator,
+                        spec=spec,
+                        suite_ref=suite_ref,
+                        context=runtime_context,
+                        context_fingerprint=context_fingerprint,
+                    )
+                    if context_fingerprint is not None
+                    else None
+                )
+                if profile is not None:
+                    runtime_context["_search_method_run_profile"] = profile.model_dump(
+                        mode="json", exclude_none=True
+                    )
+        runtime_context.setdefault("run_id", f"search-comparison:{uuid4().hex}")
+        result = self._evaluate_candidate(
+            spec,
+            suite_ref=suite_ref,
+            candidate_payload=subject,
+            context=runtime_context,
+            generator=None,
+            comparison_predecessor=current,
+        )
+        return PromotionDecision.model_validate(result["feedback"]["promotion_decision"])
+
     def run(
         self,
         spec: SearchLoopSpec,
@@ -2037,6 +2124,7 @@ class SearchLoopRunner:
         context: dict[str, Any],
         generator: Any,
         sentinel_role: SearchSentinelRole | None = None,
+        comparison_predecessor: ChampionPointer | None = None,
     ) -> dict[str, Any]:
         codec = spec.mutation_codec
         if codec is None:
@@ -2093,9 +2181,17 @@ class SearchLoopRunner:
             candidate,
             inputs=[input_ref_from_artifact_ref(suite_ref, role="benchmark_suite")],
             return_selected_profile=(
-                claim_selected_profile or method_job_selected_profile or bayesian_selected_profile
+                claim_selected_profile
+                or method_job_selected_profile
+                or bayesian_selected_profile
+                or comparison_predecessor is not None
             ),
         )
+        if (
+            comparison_predecessor is not None
+            and candidate_ref.artifact_id != comparison_predecessor.candidate_ref.artifact_id
+        ):
+            raise ValueError("champion_comparison_incumbent_mismatch")
         if claim_selected_profile and candidate_ref.manifest_profile_sha256 is None:
             raise ValueError("claim_adjudication_selected_profile_required:candidate")
         if method_job_selected_profile and candidate_ref.manifest_profile_sha256 is None:
@@ -2126,6 +2222,12 @@ class SearchLoopRunner:
         control_split = evaluation.resolved_runtime_split_type() is BenchmarkSplit.SENTINEL
         evaluation_metadata = dict(evaluation.metadata)
         evaluation_metadata.pop(_SEARCH_SOURCE_RECEIPT_KEY, None)
+        evaluation_metadata.pop("comparison_measurement", None)
+        if comparison_predecessor is not None:
+            evaluation_metadata["comparison_measurement"] = {
+                "evaluation_id": evaluation_id,
+                "evaluation_attempt_id": evaluation_attempt_id,
+            }
         evaluation = evaluation.model_copy(
             update={
                 "search_source_profile": None,
@@ -2432,13 +2534,23 @@ class SearchLoopRunner:
             evaluation,
             suite_ref=suite_ref,
         )
-        decision = self._registry.consider_promotion(
-            spec.loop_id,
-            candidate_ref,
-            evaluation_ref,
-            spec.promotion_policy,
-            suite_ref=suite_ref,
-        )
+        if comparison_predecessor is None:
+            decision = self._registry.consider_promotion(
+                spec.loop_id,
+                candidate_ref,
+                evaluation_ref,
+                spec.promotion_policy,
+                suite_ref=suite_ref,
+            )
+        else:
+            decision = self._registry.rebase_comparison(
+                spec.loop_id,
+                candidate_ref,
+                evaluation_ref,
+                spec.promotion_policy,
+                suite_ref=suite_ref,
+                expected_predecessor=comparison_predecessor,
+            )
         metrics = evaluation.metrics_for_split(spec.promotion_policy.compare_split)
         primary_value = metrics.get(spec.promotion_policy.primary_metric)
         provenance_ref = evaluation.method_result_ref or evaluation_ref

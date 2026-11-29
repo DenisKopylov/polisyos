@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from polisyos.ddm.contracts.events import (
     AffectedFeature,
@@ -30,6 +30,17 @@ if TYPE_CHECKING:
         RegistryGateDecision,
     )
     from polisyos.ddm.integration.monitor import DDMWindowResult, DriftAndDegradationMonitor
+
+    type _LazyExport = (
+        Callable[..., IncidentPayload]
+        | Callable[..., RootCauseBundle]
+        | Callable[..., ModelRegistryReadinessRecord]
+        | Callable[..., RegistryGateDecision]
+        | type[DDMWindowResult]
+        | type[DriftAndDegradationMonitor]
+        | type[ModelRegistryReadinessRecord]
+        | type[RegistryGateDecision]
+    )
 
 _LAZY_EXPORTS = {
     "build_incident_payload": (
@@ -64,25 +75,14 @@ _LAZY_EXPORTS = {
 }
 
 
-def __getattr__(
-    name: str,
-) -> (
-    Callable[..., IncidentPayload]
-    | Callable[..., RootCauseBundle]
-    | Callable[..., ModelRegistryReadinessRecord]
-    | Callable[..., RegistryGateDecision]
-    | type[DDMWindowResult]
-    | type[DriftAndDegradationMonitor]
-    | type[ModelRegistryReadinessRecord]
-    | type[RegistryGateDecision]
-):
+def __getattr__(name: str) -> _LazyExport:
     """Load incident, registry, and monitor exports on demand."""
 
     try:
         module_name, attribute_name = _LAZY_EXPORTS[name]
     except KeyError as exc:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
-    value = getattr(import_module(module_name), attribute_name)
+    value = cast("_LazyExport", getattr(import_module(module_name), attribute_name))
     globals()[name] = value
     return value
 

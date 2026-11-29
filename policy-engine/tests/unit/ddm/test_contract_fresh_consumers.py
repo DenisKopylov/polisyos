@@ -187,7 +187,9 @@ report = {"mode": mode, "target": target, "attempts": attempts, "error": None}
 try:
     if mode == "neutral":
         module = importlib.import_module(target)
-        if target.endswith(".events"):
+        if target == "polisyos.ddm.contracts":
+            module = importlib.import_module(f"{target}.events")
+        if target != "polisyos.ddm.contracts.metric_budget":
             value = module.ShiftDetectedEvent.model_validate({
                 "event_type": "ml.track_2_2.shift_detected.v1",
                 "event_id": "neutral-child-event",
@@ -288,6 +290,7 @@ from datetime import UTC, datetime
 
 before = sorted(name for name in sys.modules if _is_first_party_name(name))
 report = {"outcome": None, "error": None}
+diagnostic_only = sys.argv[1] == "True"
 
 try:
     from polisyos.ddm import DriftAndDegradationMonitor
@@ -321,12 +324,12 @@ try:
             "n": 100,
         },
         "stationarity_regime_id": "SR-synthetic-monitor",
-        "calibration_id": "synthetic-diagnostic-only",
+        "calibration_id": "synthetic-monitor-calibration",
         "test_statistic": 0.2,
         "p_value": 0.05,
         "empirical_fp_rate": 0.001,
-        "shift_severity": 0.44,
-        "diagnostic_only": True,
+        "shift_severity": 0.95,
+        "diagnostic_only": diagnostic_only,
     }
     observed = monitor.evaluate_window(
         model_id="synthetic-model",
@@ -360,6 +363,14 @@ try:
         },
         "root_cause_shift_ids": observed.root_cause_bundle.shift_event_ids,
         "incident_model_id": observed.incident_payload.model_id,
+        "incident_binds_readiness": (
+            observed.incident_payload.readiness_event_id == observed.readiness_event.event_id
+        ),
+        "incident_binds_root_cause": (
+            observed.incident_payload.root_cause_bundle_id == observed.root_cause_bundle.event_id
+        ),
+        "incident_creates_ticket": observed.incident_payload.create_ticket,
+        "incident_requests_shadow_retrain": observed.incident_payload.trigger_shadow_retrain,
         "registry_record_is_none": observed.registry_record is None,
     }
 except BaseException as exc:
@@ -691,8 +702,11 @@ def _shift_payload(channel: str = "p_value") -> dict[str, Any]:
 @pytest.mark.parametrize(
     "target",
     [
+        "polisyos.ddm",
+        "polisyos.ddm.contracts",
         "polisyos.ddm.contracts.events",
         "polisyos.ddm.contracts.metric_budget",
+        "polisyos.ddm.integration",
         "polisyos.ddm.integration.events",
     ],
 )
@@ -711,7 +725,7 @@ def test_neutral_contract_entrypoints_are_independent_cold_processes(target: str
     assert observation["dont_write_bytecode"] == 1
     assert observation["pid"] != observation["ppid"]
     _assert_local_origins(observation)
-    if target.endswith(".events"):
+    if target != "polisyos.ddm.contracts.metric_budget":
         assert observation["contract"]["type_module"] == "polisyos.ddm.contracts.events"
         assert observation["contract"]["wire"]["event_type"] == ("ml.track_2_2.shift_detected.v1")
         assert observation["contract"]["diagnostic_only"] is True
@@ -737,10 +751,13 @@ def test_same_live_trap_catches_actual_monitor_import_in_a_fresh_process() -> No
     _assert_local_origins(observation)
 
 
-def test_untrapped_fresh_public_monitor_runs_real_numeric_consumer() -> None:
-    """The public monitor returns a typed risk while diagnostic evidence stays nonbinding."""
+@pytest.mark.parametrize("diagnostic_only", [False, True], ids=["drift-only", "diagnostic-only"])
+def test_untrapped_fresh_public_monitor_runs_real_numeric_consumer(
+    diagnostic_only: bool,
+) -> None:
+    """The same shift affects readiness only when consumed as more than a diagnostic."""
 
-    child = _run_fresh("untrapped-monitor-consumer", _MONITOR_CHILD)
+    child = _run_fresh("untrapped-monitor-consumer", _MONITOR_CHILD, str(diagnostic_only))
     observation = _child_observation(child)
 
     assert observation["before_first_party_modules"] == []
@@ -758,18 +775,23 @@ def test_untrapped_fresh_public_monitor_runs_real_numeric_consumer() -> None:
             "event_type": "ml.problem_15_7.shift_risk.v1",
             "shift_event_id": "synthetic-monitor-shift",
             "evidence_kind": "p_value",
-            "risk_score": 0.44,
-            "risk_level": "watch",
-            "diagnostic_only": True,
+            "risk_score": 0.95,
+            "risk_level": "investigate",
+            "diagnostic_only": diagnostic_only,
         }
     ]
-    assert consumer["observed_readiness"] == {
-        "state": "R4",
-        "score": 100,
-        "active_signals": [],
-    }
+    expected_readiness = (
+        {"state": "R4", "score": 100, "active_signals": []}
+        if diagnostic_only
+        else {"state": "R2", "score": 67, "active_signals": ["input_shift"]}
+    )
+    assert consumer["observed_readiness"] == expected_readiness
     assert consumer["root_cause_shift_ids"] == ["synthetic-monitor-shift"]
     assert consumer["incident_model_id"] == "synthetic-model"
+    assert consumer["incident_binds_readiness"] is True
+    assert consumer["incident_binds_root_cause"] is True
+    assert consumer["incident_creates_ticket"] is (not diagnostic_only)
+    assert consumer["incident_requests_shadow_retrain"] is (not diagnostic_only)
     assert consumer["registry_record_is_none"] is True
 
 
@@ -1030,8 +1052,10 @@ def test_manual_schema_and_real_adapter_enforce_channel_guard() -> None:
 
     missing = _shift_payload("none")
     all_null = {**missing, "p_value": None, "e_value": None, "ert": None}
+    generated_shape = Draft202012Validator(ShiftDetectedEvent.model_json_schema())
     for payload in (missing, all_null):
         assert payload["empirical_fp_rate"] == 0.001
+        assert generated_shape.is_valid(payload)
         assert not validator.is_valid(payload), "manual schema accepted absent evidence"
         with pytest.raises(ValidationError, match="p_value, e_value, or ert"):
             adapt_shift_event(payload)
@@ -1068,6 +1092,9 @@ def test_manual_schema_and_model_reject_malformed_inputs_at_their_boundaries() -
     foreign = deepcopy(valid)
     foreign["unrecognized"] = True
     malformed.append(foreign)
+    nested_foreign = deepcopy(valid)
+    nested_foreign["current_window"]["unrecognized"] = True
+    malformed.append(nested_foreign)
     out_of_range = deepcopy(valid)
     out_of_range["ert"] = -1.0
     malformed.append(out_of_range)
@@ -1159,7 +1186,31 @@ def test_metric_budget_owner_keeps_directional_boundaries() -> None:
         )
 
 
-def test_forwarded_contract_identity_and_calibration_audit_wire_alias() -> None:
+def test_lazy_exports_resolve_to_their_typed_owners() -> None:
+    """Each allowlisted facade export resolves to its actual implementation."""
+
+    import polisyos.ddm as root
+    from polisyos.ddm import integration
+    from polisyos.ddm.integration import incident, model_registry, monitor
+
+    oracles = {
+        "DDMWindowResult": monitor.DDMWindowResult,
+        "DriftAndDegradationMonitor": monitor.DriftAndDegradationMonitor,
+        "ModelRegistryReadinessRecord": model_registry.ModelRegistryReadinessRecord,
+        "RegistryGateDecision": model_registry.RegistryGateDecision,
+    }
+    for name, owner in oracles.items():
+        assert getattr(root, name) is owner
+        assert getattr(integration, name) is owner
+
+    assert integration.build_incident_payload is incident.build_incident_payload
+    assert integration.build_root_cause_bundle is incident.build_root_cause_bundle
+    assert integration.build_model_registry_record is model_registry.build_model_registry_record
+    assert integration.evaluate_registry_gate is model_registry.evaluate_registry_gate
+
+
+@pytest.mark.parametrize("pass_key", ["pass", "pass_"])
+def test_forwarded_contract_identity_and_calibration_audit_wire_alias(pass_key: str) -> None:
     """Supported facades preserve one owner and a synthetic nonpassing audit's alias."""
 
     import polisyos.ddm as root
@@ -1188,10 +1239,9 @@ def test_forwarded_contract_identity_and_calibration_audit_wire_alias() -> None:
         "ert": 1_000.0,
         "empirical_fp_rate": 0.001,
         "empirical_fp_upper_95": 0.004,
-        "pass": False,
     }
-    audit = integration.CalibrationAudit.model_validate(audit_wire)
+    audit = integration.CalibrationAudit.model_validate({**audit_wire, pass_key: False})
     assert audit.pass_ is False
-    assert audit.model_dump(mode="json", by_alias=True) == audit_wire
+    assert audit.model_dump(mode="json", by_alias=True) == {**audit_wire, "pass": False}
     assert integration.CalibrationAudit is canonical.CalibrationAudit
     assert integration.CalibrationAudit.__module__ == "polisyos.ddm.contracts.events"

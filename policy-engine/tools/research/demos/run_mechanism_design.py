@@ -38,7 +38,7 @@ from polisyos.core.contracts.foundry import CompileRequest, ExecPlan, ProgramGra
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.foundry.agent_sim.agents import AgentPolicy
 from polisyos.foundry.compile.api import compile as compile_foundry
-from polisyos.foundry.domain.state import GlobalState
+from polisyos.foundry.contracts import GlobalState
 from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
     create_mechanism_from_spec,
 )
@@ -57,7 +57,7 @@ from polisyos.ir.trinity import TrinityBundle
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.ids import ArtifactID
-    from polisyos.foundry.base import Mechanism
+    from polisyos.foundry.contracts import Mechanism
 
 # --- CONFIG (TWEAKED) ---
 N_AGENTS = 5000
@@ -303,7 +303,7 @@ def main() -> None:
                 InterventionSpec(
                     intervention_id="smart_pop",
                     kind="adaptive_agent",
-                    target=SelectorPredicate(field="entity_type", operator="==", value="agent"),
+                    target=SelectorPredicate(field="id", operator="==", value="all"),
                     schedule=ScheduleSpec(start_step=0, duration_steps=1),
                     params={
                         "observation_space": [
@@ -325,7 +325,7 @@ def main() -> None:
                 InterventionSpec(
                     intervention_id="tax_gov",
                     kind="income_tax",
-                    target=SelectorPredicate(field="entity_type", operator="==", value="agent"),
+                    target=SelectorPredicate(field="id", operator="==", value="all"),
                     schedule=ScheduleSpec(start_step=0, duration_steps=1),
                     params={"rate": "0.10"},
                 ),

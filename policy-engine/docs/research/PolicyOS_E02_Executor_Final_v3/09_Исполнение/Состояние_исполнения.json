@@ -21720,7 +21720,7 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "Four packets in scope, 21 requirements, 19 original local test contracts and one CS-004 addendum. Eight requirements confirmed locally. DDM-01 confirms 01–04; 05 source checks pass and the installed profile remains at DA-05. LEX-01 confirms 01–04 and E02-I11-C.",
+        "status": "Four packets in scope, 21 requirements, 19 original local test contracts and one CS-004 addendum. Thirteen requirements confirmed locally. BER-01 confirms 01–05 and E02-I11-A. DDM-01 confirms 01–04; 05 source checks pass and the installed profile remains at DA-05. LEX-01 confirms 01–04 and E02-I11-C.",
         "baseline_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
         "next": "BER and Lex are independent. DDM-01 characterization precedes DDM-02 applicability, policy and calibration. Qualify E02-I11-A/B/C on the named local profiles."
       }
@@ -44043,15 +44043,33 @@
       "lane_sequence": 11,
       "track_id": "11-A",
       "track_position": 1,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
-      "integration_qualification": "NOT_RUN",
+      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
+      "integration_qualification": "QUALIFIED_NAMED_PROFILE",
       "assigned_executor": "/root/ber11",
       "base_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
-      "integrated_commit": null,
-      "actual_write_set": [],
-      "shared_writer": null,
-      "decision_records": [],
+      "integrated_commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
+      "actual_write_set": [
+        "policy-engine/src/polisyos/berl/README.md",
+        "policy-engine/src/polisyos/berl/contracts/display_policy.py",
+        "policy-engine/src/polisyos/berl/contracts/schema.py",
+        "policy-engine/src/polisyos/berl/contracts/validation_rules.py",
+        "policy-engine/src/polisyos/berl/persistence.py",
+        "policy-engine/src/polisyos/berl/service/__init__.py",
+        "policy-engine/src/polisyos/berl/service/results.py",
+        "policy-engine/tests/integration/scientist_berl/test_explanation_persisted_service_bridge.py",
+        "policy-engine/tests/unit/berl/test_package_fqn_identity.py",
+        "policy-engine/tests/unit/berl/test_persisted_wire_profile.py",
+        "policy-engine/tests/unit/remediation/test_ber_01.py",
+        "policy-engine/tests/unit/scientist/validation/test_phase5_preflight.py"
+      ],
+      "shared_writer": "/root/ber11",
+      "decision_records": [
+        {
+          "decision_id": "DEC-BER-01-01",
+          "resolution": "Alias-only stays diagnostic and explicitly lacks independent comparison. Distinct or unresolved claims still require actual comparison. Request claim count retains its confidence meaning."
+        }
+      ],
       "requirement_ids": [
         "REQ-BER-01-01",
         "REQ-BER-01-02",
@@ -44065,9 +44083,115 @@
         "TEST-BER-01-03",
         "TEST-BER-01-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "ber11_native_wire",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ber-01-20261129/budget-delta/",
+          "source_commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
+          "guard_sha256": "ea45e85a0ef9b370749e109df58469b1f08d67c6bde9af317b8cef70fa733821",
+          "result": "62 final affected wire/consumer cases pass after independent RFC3339 parity finding. Original affected cohort 163 passes before the final lexical and mixed-case delta. A single parser enforces actual persisted fields/version and JSON semantics before display estimation."
+        },
+        {
+          "id": "ber11_selected_fresh",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ber-01-20261129/fresh-process-final.log",
+          "source_commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
+          "result": "Separate interpreter reads selected tree-first fallback and alias artifact. Tree alone and tree-first aliases each use 30 real model calls. Raw score 3; both two-claim profiles retain 0.975 confidence. Actual independent Jaccard 1.0 passes Phase5. Missing comparison and aliased same execution produce separate conservative statuses."
+        }
+      ],
       "blockers": [],
-      "deferred_ids": []
+      "deferred_ids": [],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-BER-01-01",
+          "criterion_pointer": "04_Трассировка/BER-01.json#/requirements/0",
+          "test_ids": [
+            "TEST-BER-01-01",
+            "TEST-BER-01-02"
+          ],
+          "binding_ids": [
+            "E02-I11-A-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Public helper, selected CAS, Phase5 and runtime refuse unknown/missing version, coercible wrong type and malformed body and retain typed failure. In-memory convenience stays separate.",
+          "evidence_refs": [
+            "ber11_native_wire",
+            "ber11_selected_fresh"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-BER-01-02",
+          "criterion_pointer": "04_Трассировка/BER-01.json#/requirements/1",
+          "test_ids": [
+            "TEST-BER-01-01",
+            "TEST-BER-01-02"
+          ],
+          "binding_ids": [
+            "E02-I11-A-B01"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Canonical persisted typed schema bytes match two generations. Actual active format checker and parser distinguish rejected and accepted RFC3339 timestamps. Schema eligibility remains independent of faithfulness.",
+          "evidence_refs": [
+            "ber11_native_wire",
+            "ber11_selected_fresh"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-BER-01-03",
+          "criterion_pointer": "04_Трассировка/BER-01.json#/requirements/2",
+          "test_ids": [
+            "TEST-BER-01-03"
+          ],
+          "binding_ids": [
+            "E02-I11-A-B02"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Tree-first fallback and compatible aliases reuse the same effective computation. Requested and fallback IDs and actual cache reuse survive CAS and reader. Different effective request identities remain distinct.",
+          "evidence_refs": [
+            "ber11_native_wire",
+            "ber11_selected_fresh"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-BER-01-04",
+          "criterion_pointer": "04_Трассировка/BER-01.json#/requirements/3",
+          "test_ids": [
+            "TEST-BER-01-04"
+          ],
+          "binding_ids": [
+            "E02-I11-A-B02"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Alias-only result explicitly lacks independent disagreement. Distinct missing evidence and present actual agreement have separate statuses. A mixed unavailable route retains missing evidence. Two declared claims retain the same 0.975 confidence.",
+          "evidence_refs": [
+            "ber11_native_wire",
+            "ber11_selected_fresh"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-BER-01-05",
+          "criterion_pointer": "04_Трассировка/BER-01.json#/requirements/4",
+          "test_ids": [
+            "TEST-BER-01-02",
+            "TEST-BER-01-03",
+            "TEST-BER-01-04"
+          ],
+          "binding_ids": [
+            "E02-I11-A-B01",
+            "E02-I11-A-B02"
+          ],
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Real producer, persisted selected store, Phase5 and Runtime/fresh reader recover the exact raw score, profile, fallback and bound. Selected malformed bytes refuse without borrowing an inline candidate; historical data stays readable.",
+          "evidence_refs": [
+            "ber11_native_wire",
+            "ber11_selected_fresh"
+          ],
+          "remaining_kinds": []
+        }
+      ]
     },
     {
       "packet_id": "DDM-01",
@@ -47111,10 +47235,24 @@
     },
     {
       "scenario_id": "E02-I11-A",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
+      "profile": "Python 3.14.3 with Pydantic 2.12.5 and active jsonschema date-time checker. Actual fixed-seed numerical BER model, selected CAS, Phase5 and Runtime display.",
+      "evidence": [
+        {
+          "id": "ber11_native_wire",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ber-01-20261129/budget-delta/",
+          "source_commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
+          "guard_sha256": "ea45e85a0ef9b370749e109df58469b1f08d67c6bde9af317b8cef70fa733821",
+          "result": "62 final affected wire/consumer cases pass after independent RFC3339 parity finding. Original affected cohort 163 passes before the final lexical and mixed-case delta. A single parser enforces actual persisted fields/version and JSON semantics before display estimation."
+        },
+        {
+          "id": "ber11_selected_fresh",
+          "output": "Primary:policy-engine/_cache/e02/lane11-ber-01-20261129/fresh-process-final.log",
+          "source_commit": "2dbb1e30083fee95ec427f1cdcdd2d41d2471274",
+          "result": "Separate interpreter reads selected tree-first fallback and alias artifact. Tree alone and tree-first aliases each use 30 real model calls. Raw score 3; both two-claim profiles retain 0.975 confidence. Actual independent Jaccard 1.0 passes Phase5. Missing comparison and aliased same execution produce separate conservative statuses."
+        }
+      ],
       "binding_ids": [
         "E02-I11-A-B01",
         "E02-I11-A-B02"

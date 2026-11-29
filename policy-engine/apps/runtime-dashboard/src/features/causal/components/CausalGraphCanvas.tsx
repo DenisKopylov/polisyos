@@ -363,11 +363,14 @@ export function CausalGraphCanvas({
         return !adjustmentSetIds.has(node.id);
       }
       if (activeOverlay === "transport") {
-        // Dim nodes that have no transportable edges
-        return !edges.some(
-          (e) =>
-            e.transportable && (e.source === node.id || e.target === node.id),
-        );
+        // A missing transport result cannot establish a negative for this node.
+        let hasIncidentEdge = false;
+        for (const edge of edges) {
+          if (edge.source !== node.id && edge.target !== node.id) continue;
+          hasIncidentEdge = true;
+          if (edge.transportable !== false) return false;
+        }
+        return hasIncidentEdge;
       }
       return false;
     },
@@ -380,7 +383,7 @@ export function CausalGraphCanvas({
         return edge.status.label === "unidentified";
       }
       if (activeOverlay === "transport") {
-        return !edge.transportable;
+        return edge.transportable === false;
       }
       return false;
     },

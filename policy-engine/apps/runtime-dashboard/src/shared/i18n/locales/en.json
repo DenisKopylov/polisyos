@@ -2451,13 +2451,15 @@
   "shared": {
     "a11y": {
       "contrastEnforcer": {
-        "clean": "A11y contrast sweep clean",
-        "warnings": "{count, plural, one {A11y contrast warning: #} other {A11y contrast warnings: #}}",
-        "devOverlayNotice": "Dev-only overlay. Add `data-a11y-exempt-reason` when opting out.",
+        "clean": "No contrast or exemption findings",
+        "warnings": "{count, plural, one {Contrast or exemption finding: #} other {Contrast or exemption findings: #}}",
+        "coverage": "{count, plural, one {Checked # labeled element that passed} other {Checked # labeled elements that passed}} this scan's layout and labeling filters for contrast and exemption reasons.",
+        "truncation": "Showing {shown} of {total}; list truncated.",
+        "devOverlayNotice": "Developer-only scan; this is not product accessibility status or a complete WCAG conformance result.",
         "hide": "Hide",
         "show": "Show",
         "ratioNeeds": "{ratio}:1 / needs {minimum}:1",
-        "missingExemptionReason": "Missing exemption reason"
+        "missingExemptionReason": "Missing {attribute} justification."
       }
     },
     "uncertainty": {
@@ -3987,12 +3989,9 @@
     },
     "pathAnalysis": {
       "title": "Path analysis",
-      "effectDecomposition": "Effect decomposition",
-      "direct": "Direct",
-      "indirect": "Indirect",
-      "backdoor": "Backdoor",
-      "frontdoor": "Frontdoor",
-      "total": "Total",
+      "structuralOnly": "Structural graph paths only. No selected method-owned effect decomposition is available.",
+      "directedEdge": "Directed edge",
+      "twoEdgeDirectedChain": "Two-edge directed chain",
       "pathCount": "{count, plural, one {# path} other {# paths}}",
       "blocked": "(blocked)"
     },

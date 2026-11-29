@@ -111,11 +111,10 @@ function deriveCausalPaths(
 
   const paths: CausalPath[] = edges.map((edge) => ({
     edgeIds: [edge.id],
-    id: `direct:${edge.id}`,
+    id: `edge:${edge.id}`,
     label: buildPathLabel([edge.source, edge.target], nodeMap),
     nodeIds: [edge.source, edge.target],
-    totalEffect: edge.estimate,
-    type: "direct",
+    type: "directed_edge",
   }));
 
   const seen = new Set(paths.map((path) => path.id));
@@ -124,11 +123,10 @@ function deriveCausalPaths(
       if (second.target === first.source) {
         continue;
       }
-      const pathId = `indirect:${first.id}:${second.id}`;
+      const pathId = `chain2:${first.id}:${second.id}`;
       if (seen.has(pathId)) {
         continue;
       }
-      const middleKind = nodeMap.get(first.target)?.kind;
       paths.push({
         edgeIds: [first.id, second.id],
         id: pathId,
@@ -137,17 +135,7 @@ function deriveCausalPaths(
           nodeMap,
         ),
         nodeIds: [first.source, first.target, second.target],
-        totalEffect:
-          typeof first.estimate === "number" &&
-          typeof second.estimate === "number"
-            ? first.estimate * second.estimate
-            : undefined,
-        type:
-          middleKind === "confounder"
-            ? "backdoor"
-            : middleKind === "instrument"
-              ? "frontdoor"
-              : "indirect",
+        type: "two_edge_directed_chain",
       });
       seen.add(pathId);
     }
@@ -1068,7 +1056,6 @@ function CausalTabContent({
       {draftGraph.paths.length > 0 && (
         <PathAnalysisPanel
           nodes={draftGraph.nodes}
-          edges={draftGraph.edges}
           paths={draftGraph.paths}
           selectedPathId={selectedPathId}
           onPathSelect={setSelectedPathId}

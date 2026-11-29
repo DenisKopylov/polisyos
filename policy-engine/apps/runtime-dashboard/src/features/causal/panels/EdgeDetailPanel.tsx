@@ -36,6 +36,12 @@ export function EdgeDetailPanel({
     color: "var(--chart-neutral)",
     label: edge.status.label,
   };
+  const transportLabel =
+    edge.transportable === true
+      ? t("causal.edgeDetail.transportable")
+      : edge.transportable === false
+        ? t("causal.edgeDetail.notTransportable")
+        : t("common.unknown");
 
   return (
     <Card className={cn("w-80 space-y-4 overflow-y-auto", className)}>
@@ -124,16 +130,14 @@ export function EdgeDetailPanel({
         <span
           className={cn(
             "size-2 rounded-full",
-            edge.transportable
+            edge.transportable === true
               ? "bg-[var(--chart-secondary)]"
-              : "bg-[var(--chart-neutral)]",
+              : edge.transportable === false
+                ? "bg-[var(--chart-neutral)]"
+                : "bg-[var(--color-text-muted)]",
           )}
         />
-        <span>
-          {edge.transportable
-            ? t("causal.edgeDetail.transportable")
-            : t("causal.edgeDetail.notTransportable")}
-        </span>
+        <span>{transportLabel}</span>
       </div>
 
       {/* Literature support */}

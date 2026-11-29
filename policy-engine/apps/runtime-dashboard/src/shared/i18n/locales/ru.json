@@ -3492,12 +3492,9 @@
     },
     "pathAnalysis": {
       "title": "Анализ путей",
-      "effectDecomposition": "Декомпозиция эффекта",
-      "direct": "Прямой",
-      "indirect": "Косвенный",
-      "backdoor": "Backdoor",
-      "frontdoor": "Frontdoor",
-      "total": "Итого",
+      "structuralOnly": "Показаны только структурные связи графа. Выбранная методика не предоставила разложение эффекта.",
+      "directedEdge": "Ориентированное ребро",
+      "twoEdgeDirectedChain": "Цепочка из двух ориентированных рёбер",
       "pathCount": "{count, plural, one {# путь} few {# пути} many {# путей} other {# пути}}",
       "blocked": "(заблокировано)"
     },

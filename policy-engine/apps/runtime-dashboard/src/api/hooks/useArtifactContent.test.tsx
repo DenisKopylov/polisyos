@@ -1,0 +1,261 @@
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+
+import { queryKeys } from "@/api/queryKeys";
+import type { components } from "@/api/types";
+import ArtifactsTab from "@/features/runs/routes/tabs/ArtifactsTab";
+import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
+import { createAppRenderHarness } from "@/test/render";
+
+const contentGet = vi.hoisted(() => vi.fn());
+
+vi.mock("@/api/client", () => ({
+  runtimeApiClient: {
+    GET: (path: string, options: unknown) =>
+      path === "/api/v1/artifacts/{artifact_id}/content"
+        ? contentGet(options)
+        : Promise.resolve({
+            data: undefined,
+            error: {},
+            response: new Response(null, { status: 404 }),
+          }),
+  },
+}));
+
+vi.mock("@/features/runs/context/RunInspectorContext", () => ({
+  useRunInspector: () => ({ artifactRefs: [selectedRef] }),
+}));
+
+const selectedRef = {
+  artifact_id: `sha256:${"a".repeat(64)}`,
+  kind: "test.bounded_preview",
+  manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+  media_type: "application/json",
+};
+const otherRef = {
+  ...selectedRef,
+  manifest_profile_sha256: `sha256:${"c".repeat(64)}`,
+};
+const maxBytes = 256 * 1024;
+const selectedQueryKey = queryKeys.artifactContent(selectedRef, maxBytes);
+const otherQueryKey = queryKeys.artifactContent(otherRef, maxBytes);
+
+const selectedData = {
+  meta: {
+    generated_at: "2026-03-10T08:00:00Z",
+    request_id: "req_0123456789abcdef",
+    source_kinds: [],
+  },
+  artifact: {
+    ...selectedRef,
+    canon_read_status: "not_evaluated",
+    max_bytes: maxBytes,
+    mode: "json",
+    preview: { witness: "covered saved result" },
+    size_bytes: 4096,
+    truncated: false,
+  },
+} satisfies components["schemas"]["ArtifactContentResponse"];
+
+function contentSuccess() {
+  return {
+    data: selectedData,
+    error: undefined,
+    response: new Response(null, { status: 200 }),
+  };
+}
+
+function contentError(status: number, code: string) {
+  return {
+    data: undefined,
+    error: {
+      code,
+      status,
+      status_code: status,
+      detail: "Controlled read outcome",
+    },
+    response: new Response(null, { status }),
+  };
+}
+
+function renderArtifactTab() {
+  const { queryClient, baseWrapper: Providers } = createAppRenderHarness();
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/runs/:runId/artifacts",
+        element: (
+          <Providers>
+            <ArtifactsTab />
+          </Providers>
+        ),
+      },
+    ],
+    { initialEntries: ["/runs/fg44/artifacts"] },
+  );
+  render(<RouterProvider router={router} />);
+  return queryClient;
+}
+
+describe("artifact content read authority", () => {
+  beforeEach(() => {
+    contentGet.mockReset();
+    contentGet.mockImplementation(async () => contentSuccess());
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [403, "artifact_tenant_mismatch"],
+    [404, "artifact_manifest_profile_not_found"],
+    [409, "authority_surface_admission_blocked"],
+  ])(
+    "withdraws an older preview when revalidation returns %s %s",
+    async (status, code) => {
+      const user = userEvent.setup();
+      const queryClient = renderArtifactTab();
+      expect(
+        await screen.findByRole("link", { name: "Open artifact" }),
+      ).toBeVisible();
+      const otherData = {
+        ...selectedData,
+        artifact: { ...selectedData.artifact, ...otherRef },
+      };
+      queryClient.setQueryData(otherQueryKey, otherData);
+
+      contentGet.mockResolvedValueOnce(contentError(status, code));
+      await act(async () => {
+        await queryClient.refetchQueries({
+          queryKey: selectedQueryKey,
+          exact: true,
+        });
+      });
+
+      expect(
+        await screen.findByText("Unable to load artifact preview"),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("link", { name: "Open artifact" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByTestId(
+          `artifact-card-${encodeURIComponent(evidenceArtifactRefKey(selectedRef))}`,
+        ),
+      ).toBeVisible();
+      expect(queryClient.getQueryData(selectedQueryKey)).toBeUndefined();
+      expect(queryClient.getQueryData(otherQueryKey)).toEqual(otherData);
+
+      contentGet.mockResolvedValueOnce(
+        contentError(503, "service_unavailable"),
+      );
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByText("Unable to load artifact preview"),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("link", { name: "Open artifact" }),
+      ).not.toBeInTheDocument();
+      expect(queryClient.getQueryState(selectedQueryKey)).toMatchObject({
+        error: { status: 503 },
+      });
+      expect(queryClient.getQueryData(selectedQueryKey)).toBeUndefined();
+
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByRole("link", { name: "Open artifact" }),
+      ).toBeVisible();
+      expect(queryClient.getQueryData(selectedQueryKey)).toEqual(selectedData);
+      expect(contentGet).toHaveBeenCalledTimes(4);
+      expect(contentGet).toHaveBeenLastCalledWith({
+        params: {
+          path: { artifact_id: selectedRef.artifact_id },
+          query: {
+            manifest_profile_sha256: selectedRef.manifest_profile_sha256,
+            max_bytes: maxBytes,
+          },
+        },
+        signal: expect.any(AbortSignal),
+      });
+    },
+  );
+
+  it.each([
+    [503, "service_unavailable"],
+    [409, "transient_read_conflict"],
+  ])(
+    "keeps earlier authorized content during a transient %s %s",
+    async (status, code) => {
+      const queryClient = renderArtifactTab();
+      expect(
+        await screen.findByRole("link", { name: "Open artifact" }),
+      ).toBeVisible();
+      contentGet.mockResolvedValueOnce(contentError(status, code));
+      await act(async () => {
+        await queryClient.refetchQueries({
+          queryKey: selectedQueryKey,
+          exact: true,
+        });
+      });
+
+      expect(queryClient.getQueryState(selectedQueryKey)).toMatchObject({
+        status: "error",
+        data: selectedData,
+      });
+      expect(screen.getByRole("link", { name: "Open artifact" })).toBeVisible();
+      expect(
+        screen.queryByText("Unable to load artifact preview"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps a newer successful read when an older aborted request responds with denial", async () => {
+    const queryClient = renderArtifactTab();
+    expect(
+      await screen.findByRole("link", { name: "Open artifact" }),
+    ).toBeVisible();
+
+    const oldSignals: AbortSignal[] = [];
+    let completeOldRead: (
+      result: ReturnType<typeof contentError>,
+    ) => void = () => undefined;
+    const oldResponse = new Promise<ReturnType<typeof contentError>>(
+      (resolve) => {
+        completeOldRead = resolve;
+      },
+    );
+    contentGet.mockImplementationOnce((options: { signal: AbortSignal }) => {
+      oldSignals.push(options.signal);
+      return oldResponse;
+    });
+    const olderRefetch = queryClient.refetchQueries({
+      queryKey: selectedQueryKey,
+      exact: true,
+    });
+    await waitFor(() => expect(oldSignals).toHaveLength(1));
+
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: selectedQueryKey,
+        exact: true,
+      });
+    });
+    expect(oldSignals[0]?.aborted).toBe(true);
+    await act(async () => {
+      completeOldRead(contentError(403, "artifact_tenant_mismatch"));
+      await olderRefetch;
+    });
+
+    expect(queryClient.getQueryState(selectedQueryKey)).toMatchObject({
+      status: "success",
+      data: selectedData,
+    });
+    expect(screen.getByRole("link", { name: "Open artifact" })).toBeVisible();
+    expect(
+      screen.queryByText("Unable to load artifact preview"),
+    ).not.toBeInTheDocument();
+  });
+});

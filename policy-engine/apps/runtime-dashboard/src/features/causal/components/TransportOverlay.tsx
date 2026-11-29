@@ -10,8 +10,10 @@ type TransportOverlayProps = {
 
 export function TransportOverlay({ edges, className }: TransportOverlayProps) {
   const { t } = useI18n();
-  const transportable = edges.filter((e) => e.transportable);
-  const nonTransportable = edges.filter((e) => !e.transportable);
+  const transportable = edges.filter((e) => e.transportable === true);
+  const nonTransportable = edges.filter((e) => e.transportable === false);
+  const unknownCount =
+    edges.length - transportable.length - nonTransportable.length;
 
   return (
     <div
@@ -51,6 +53,17 @@ export function TransportOverlay({ edges, className }: TransportOverlayProps) {
             })}
           </span>
         </div>
+        {unknownCount > 0 && (
+          <div className="flex items-center gap-2">
+            <span
+              className="inline-block h-0.5 w-5"
+              style={{ background: "var(--chart-neutral)" }}
+            />
+            <span className="text-muted">
+              {t("common.unknown")}: {unknownCount}
+            </span>
+          </div>
+        )}
       </div>
       {transportable.length > 0 && (
         <div className="mt-2 space-y-0.5">

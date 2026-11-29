@@ -10,13 +10,14 @@ import {
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
 import { runtimeApiClient } from "../client";
-import { createRuntimeApiError } from "../http";
+import { createRuntimeApiError, isRuntimeApiRequestError } from "../http";
 import { queryKeys } from "../queryKeys";
 import { artifactContentSchema } from "../validators";
 
 async function fetchArtifactContent(
   expectedRef: EvidenceArtifactRef,
   maxBytes: number | null,
+  signal: AbortSignal,
 ) {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/artifacts/{artifact_id}/content",
@@ -31,9 +32,11 @@ async function fetchArtifactContent(
           artifact_id: expectedRef.artifact_id,
         },
       },
+      signal,
     },
   );
 
+  signal.throwIfAborted();
   if (error || !response.ok || !data) {
     throw createRuntimeApiError(
       response,
@@ -49,6 +52,17 @@ async function fetchArtifactContent(
     );
   }
   return parsed;
+}
+
+function isTerminalArtifactReadError(error: unknown) {
+  return (
+    isRuntimeApiRequestError(error) &&
+    ([401, 403, 404].includes(error.status) ||
+      (error.status === 409 &&
+        (error.code === "authority_surface_admission_blocked" ||
+          error.code === "artifact_integrity_failed" ||
+          error.code.startsWith("canon_profile_"))))
+  );
 }
 
 type UseArtifactContentOptions = {
@@ -68,7 +82,24 @@ export function artifactContentQueryOptions(
   }
   return queryOptions({
     queryKey: queryKeys.artifactContent(expectedRef, maxBytes),
-    queryFn: () => fetchArtifactContent(expectedRef, maxBytes),
+    queryFn: async ({ client, queryKey, signal }) => {
+      try {
+        return await fetchArtifactContent(expectedRef, maxBytes, signal);
+      } catch (error) {
+        if (!signal.aborted && isTerminalArtifactReadError(error)) {
+          const entry = client.getQueryCache().find({ queryKey, exact: true });
+          if (entry?.state.data !== undefined) {
+            // Withdraw the earlier bytes and let Query handle the current refusal and retry.
+            entry.setState({
+              data: undefined,
+              dataUpdatedAt: 0,
+              status: "pending",
+            });
+          }
+        }
+        throw error;
+      }
+    },
   });
 }
 

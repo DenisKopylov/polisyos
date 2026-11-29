@@ -79,7 +79,10 @@ export default function ArtifactInspector() {
     activeTab === "lineage",
   );
 
-  const manifestResponse = manifestQuery.data?.artifact;
+  // A failed refetch can retain data from an earlier request.
+  const manifestResponse = manifestQuery.isError
+    ? undefined
+    : manifestQuery.data?.artifact;
   const manifestReferenceMatches = Boolean(
     !invalidReferenceSelection &&
     expectedRef &&
@@ -226,7 +229,7 @@ export default function ArtifactInspector() {
           </p>
         ) : null}
 
-        {manifestQuery.data && !manifestReferenceMatches ? (
+        {manifestResponse && !manifestReferenceMatches ? (
           <p role="alert" data-testid="artifact-profile-mismatch-manifest">
             {t("pages.artifacts.profileMismatch")}
           </p>
@@ -307,7 +310,10 @@ export default function ArtifactInspector() {
               />
             ) : null}
 
-            {contentQuery.data && !contentReferenceMatches ? (
+            {manifestResponse &&
+            contentResponse &&
+            !contentQuery.isError &&
+            !contentReferenceMatches ? (
               <p role="alert" data-testid="artifact-profile-mismatch-content">
                 {t("pages.artifacts.profileMismatch")}
               </p>
@@ -510,7 +516,10 @@ export default function ArtifactInspector() {
               />
             ) : null}
 
-            {schemaQuery.data && !schemaReferenceMatches ? (
+            {manifestResponse &&
+            schemaResponse &&
+            !schemaQuery.isError &&
+            !schemaReferenceMatches ? (
               <p role="alert" data-testid="artifact-profile-mismatch-schema">
                 {t("pages.artifacts.profileMismatch")}
               </p>
@@ -580,7 +589,10 @@ export default function ArtifactInspector() {
               />
             ) : null}
 
-            {lineageQuery.data && !lineageReferenceMatches ? (
+            {manifestResponse &&
+            lineageResponse &&
+            !lineageQuery.isError &&
+            !lineageReferenceMatches ? (
               <p role="alert" data-testid="artifact-profile-mismatch-lineage">
                 {t("pages.artifacts.profileMismatch")}
               </p>

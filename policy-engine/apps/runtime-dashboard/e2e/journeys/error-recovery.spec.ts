@@ -104,10 +104,10 @@ test.describe("runtime-dashboard error recovery", () => {
     await waitForDashboardSurface(page, "run-overview");
   });
 
-  test("withholds an unresolved accepted run after reload while retaining draft B", async ({
+  test("opens the actual recovered Core run after reload without sending draft B", async ({
     page,
   }) => {
-    await prepareNlLaunch(page);
+    const metadata = await prepareNlLaunch(page);
     let postCount = 0;
     type AcceptedLaunch = {
       attemptId: string | null;
@@ -126,7 +126,8 @@ test.describe("runtime-dashboard error recovery", () => {
     let afterReload = false;
     let postReloadLookups = 0;
     let serverAttempt: Record<string, unknown> | null = null;
-    let runReadRefusal: { status: number; code: string } | null = null;
+    let serverJob: Record<string, unknown> | null = null;
+    let readableRun: Record<string, unknown> | null = null;
 
     await page.route(
       "**/api/v1/control/admission-attempts/by-idempotency-key",
@@ -171,6 +172,24 @@ test.describe("runtime-dashboard error recovery", () => {
       // The server has accepted A; only its response to this tab is lost.
       await route.abort("failed");
     });
+    await page.route("**/api/v1/control/jobs/*", async (route) => {
+      const launch = accepted;
+      const url = new URL(route.request().url());
+      if (
+        route.request().method() !== "GET" ||
+        !launch?.jobId ||
+        url.pathname !==
+          `/api/v1/control/jobs/${encodeURIComponent(launch.jobId)}`
+      ) {
+        await route.continue();
+        return;
+      }
+      const live = await route.fetch();
+      if (live.status() === 200) {
+        serverJob = (await live.json()) as Record<string, unknown>;
+      }
+      await route.fulfill({ response: live });
+    });
     await page.route("**/api/v1/runs/*", async (route) => {
       const launch = accepted;
       const url = new URL(route.request().url());
@@ -183,11 +202,9 @@ test.describe("runtime-dashboard error recovery", () => {
         return;
       }
       const live = await route.fetch();
-      const refusal = (await live.json()) as { code?: unknown };
-      runReadRefusal = {
-        status: live.status(),
-        code: typeof refusal.code === "string" ? refusal.code : "",
-      };
+      expect(live.status()).toBe(200);
+      const payload = (await live.json()) as { run?: Record<string, unknown> };
+      readableRun = payload.run ?? null;
       await route.fulfill({ response: live });
     });
 
@@ -243,16 +260,41 @@ test.describe("runtime-dashboard error recovery", () => {
     expect(observed.run_id).toBe(launch.runId);
     expect(observed.job_id).toBe(launch.jobId);
     expect(observed.status).toBe("admitted");
-    await expect
-      .poll(() => runReadRefusal?.code, { timeout: 15_000 })
-      .toBe("authorization_binding_run_unresolved");
-    expect(runReadRefusal).toEqual({
-      status: 403,
-      code: "authorization_binding_run_unresolved",
+    expect(observed.owner_binding).toMatchObject({
+      tenant_id: metadata.tenant_a,
+      cell_id: metadata.cell_a,
+      run_id: launch.runId,
     });
-    await expect(
-      page.getByRole("link", { name: "Open recovered run" }),
-    ).toHaveCount(0);
+    const openA = page.getByRole("link", { name: "Open recovered run" });
+    await expect(openA).toBeVisible({ timeout: 20_000 });
+    expect(serverJob).toMatchObject({
+      job_id: launch.jobId,
+      run_id: launch.runId,
+      kind: "natural_language_run",
+      state: "completed",
+    });
+    expect(readableRun).toMatchObject({
+      source_kind: "core_run",
+      control_job_id: launch.jobId,
+      tenant_id: metadata.tenant_a,
+      cell_id: metadata.cell_a,
+    });
+    const selectedRun = readableRun as Record<string, unknown> | null;
+    const coreRunId = selectedRun?.run_id;
+    if (typeof coreRunId !== "string" || !coreRunId) {
+      throw new Error("The authorized Core run has no concrete ID");
+    }
+    expect(coreRunId).not.toBe(launch.runId);
+    await expect(openA).toHaveAttribute(
+      "href",
+      `/runs/${encodeURIComponent(coreRunId)}/overview`,
+    );
+    expect(postCount).toBe(1);
+    await openA.click();
+    await expect(page).toHaveURL(
+      new RegExp(`/runs/${encodeURIComponent(coreRunId)}/overview`),
+    );
+    await waitForDashboardSurface(page, "run-overview");
     expect(postCount).toBe(1);
     expect(
       JSON.stringify(await readOfflineRows(page, "composer-drafts")),

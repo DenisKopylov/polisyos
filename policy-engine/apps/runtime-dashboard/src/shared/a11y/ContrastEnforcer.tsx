@@ -11,6 +11,12 @@ type ContrastWarning = {
   type: "contrast" | "exemption";
 };
 
+type ContrastScanResult = {
+  eligibleCount: number;
+  findingCount: number;
+  warnings: ContrastWarning[];
+};
+
 type RgbaColor = {
   a: number;
   b: number;
@@ -210,15 +216,17 @@ function shouldInspectElement(element: HTMLElement) {
   return label.length >= 2;
 }
 
-function collectContrastWarnings(): ContrastWarning[] {
+function collectContrastWarnings(): ContrastScanResult {
   const elements = Array.from(document.body.querySelectorAll<HTMLElement>("*"));
   const warnings: ContrastWarning[] = [];
   const seenSelectors = new Set<string>();
+  let eligibleCount = 0;
 
   for (const element of elements) {
     if (!shouldInspectElement(element)) {
       continue;
     }
+    eligibleCount += 1;
 
     const exemptContainer = element.closest<HTMLElement>("[data-a11y-exempt]");
     if (exemptContainer) {
@@ -230,7 +238,7 @@ function collectContrastWarnings(): ContrastWarning[] {
             minimum: MINIMUM_NORMAL_TEXT,
             ratio: 0,
             selector,
-            text: "data-a11y-exempt is present without a data-a11y-exempt-reason justification.",
+            text: getElementLabel(exemptContainer),
             type: "exemption",
           });
           seenSelectors.add(selector);
@@ -271,14 +279,19 @@ function collectContrastWarnings(): ContrastWarning[] {
     seenSelectors.add(selector);
   }
 
-  return warnings
-    .sort((left, right) => left.ratio - right.ratio)
-    .slice(0, MAX_WARNINGS);
+  const sortedWarnings = warnings.sort(
+    (left, right) => left.ratio - right.ratio,
+  );
+  return {
+    eligibleCount,
+    findingCount: sortedWarnings.length,
+    warnings: sortedWarnings.slice(0, MAX_WARNINGS),
+  };
 }
 
 export function ContrastEnforcer() {
   const { t } = useI18n();
-  const [warnings, setWarnings] = useState<ContrastWarning[]>([]);
+  const [scanResult, setScanResult] = useState<ContrastScanResult | null>(null);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
@@ -296,7 +309,7 @@ export function ContrastEnforcer() {
       }
 
       timeoutId = window.setTimeout(() => {
-        setWarnings(collectContrastWarnings());
+        setScanResult(collectContrastWarnings());
         scheduleA11yAudit();
       }, 120);
     };
@@ -321,15 +334,15 @@ export function ContrastEnforcer() {
   }, []);
 
   const summaryLabel = useMemo(() => {
-    if (warnings.length === 0) {
+    if (!scanResult || scanResult.findingCount === 0) {
       return t("shared.a11y.contrastEnforcer.clean");
     }
     return t("shared.a11y.contrastEnforcer.warnings", {
-      count: warnings.length,
+      count: scanResult.findingCount,
     });
-  }, [t, warnings.length]);
+  }, [scanResult, t]);
 
-  if (!import.meta.env.DEV || warnings.length === 0) {
+  if (!import.meta.env.DEV || !scanResult) {
     return null;
   }
 
@@ -344,6 +357,11 @@ export function ContrastEnforcer() {
       <div className="flex items-center justify-between gap-3">
         <div>
           <p className="font-semibold">{summaryLabel}</p>
+          <p className="mt-1">
+            {t("shared.a11y.contrastEnforcer.coverage", {
+              count: scanResult.eligibleCount,
+            })}
+          </p>
           <p className="text-muted mt-1">
             {t("shared.a11y.contrastEnforcer.devOverlayNotice")}
           </p>
@@ -359,9 +377,18 @@ export function ContrastEnforcer() {
         </button>
       </div>
 
-      {expanded ? (
+      {scanResult.findingCount > scanResult.warnings.length ? (
+        <p className="mt-2">
+          {t("shared.a11y.contrastEnforcer.truncation", {
+            shown: scanResult.warnings.length,
+            total: scanResult.findingCount,
+          })}
+        </p>
+      ) : null}
+
+      {expanded && scanResult.warnings.length > 0 ? (
         <ol className="mt-3 space-y-2">
-          {warnings.map((warning) => (
+          {scanResult.warnings.map((warning) => (
             <li key={`${warning.selector}-${warning.text}`}>
               <p className="font-semibold">{warning.selector}</p>
               <p className="text-muted">
@@ -370,7 +397,9 @@ export function ContrastEnforcer() {
                       minimum: warning.minimum.toFixed(1),
                       ratio: warning.ratio.toFixed(2),
                     })
-                  : t("shared.a11y.contrastEnforcer.missingExemptionReason")}
+                  : t("shared.a11y.contrastEnforcer.missingExemptionReason", {
+                      attribute: EXEMPTION_REASON_ATTRIBUTE,
+                    })}
               </p>
               <p className="mt-1 line-clamp-2">{warning.text}</p>
             </li>

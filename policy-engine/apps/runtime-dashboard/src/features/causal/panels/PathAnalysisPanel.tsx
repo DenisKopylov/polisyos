@@ -4,22 +4,20 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
 import { Card } from "@polisyos/atlas-ui";
 
-import type { CausalNodeData, CausalEdgeData } from "../types";
+import type { CausalNodeData } from "../types";
 import { NODE_COLORS } from "../types";
 
 export type CausalPath = {
   id: string;
   label: string;
-  type: "direct" | "indirect" | "backdoor" | "frontdoor";
+  type: "directed_edge" | "two_edge_directed_chain";
   nodeIds: string[];
   edgeIds: string[];
-  totalEffect?: number;
   blocked?: boolean;
 };
 
 type PathAnalysisPanelProps = {
   nodes: CausalNodeData[];
-  edges: CausalEdgeData[];
   paths: CausalPath[];
   selectedPathId?: string | null;
   onPathSelect?: (pathId: string | null) => void;
@@ -27,30 +25,10 @@ type PathAnalysisPanelProps = {
   className?: string;
 };
 
-const PATH_TYPE_CONFIG: Record<CausalPath["type"], { color: string }> = {
-  direct: { color: "var(--chart-primary)" },
-  indirect: { color: "var(--chart-secondary)" },
-  backdoor: { color: "var(--chart-alert)" },
-  frontdoor: { color: "var(--chart-success)" },
-};
-
-function sumPathEffects(
-  paths: CausalPath[],
-  type: CausalPath["type"],
-): number | undefined {
-  const matching = paths.filter((path) => path.type === type);
-  if (
-    matching.length === 0 ||
-    matching.some((path) => path.totalEffect == null)
-  ) {
-    return undefined;
-  }
-  return matching.reduce((sum, path) => sum + (path.totalEffect as number), 0);
-}
+const STRUCTURAL_PATH_COLOR = "var(--chart-primary)";
 
 export function PathAnalysisPanel({
   nodes,
-  edges,
   paths,
   selectedPathId,
   onPathSelect,
@@ -59,22 +37,10 @@ export function PathAnalysisPanel({
 }: PathAnalysisPanelProps) {
   const { t } = useI18n();
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
-  const edgeMap = useMemo(() => new Map(edges.map((e) => [e.id, e])), [edges]);
   const pathTypeLabels: Record<CausalPath["type"], string> = {
-    direct: t("causal.pathAnalysis.direct"),
-    indirect: t("causal.pathAnalysis.indirect"),
-    backdoor: t("causal.pathAnalysis.backdoor"),
-    frontdoor: t("causal.pathAnalysis.frontdoor"),
+    directed_edge: t("causal.pathAnalysis.directedEdge"),
+    two_edge_directed_chain: t("causal.pathAnalysis.twoEdgeDirectedChain"),
   };
-
-  const directTotal = sumPathEffects(paths, "direct");
-  const indirectTotal = sumPathEffects(paths, "indirect");
-  const total =
-    directTotal != null && indirectTotal != null
-      ? directTotal + indirectTotal
-      : undefined;
-  const formatEffect = (value: number | undefined) =>
-    value == null ? t("common.unknown") : value.toFixed(4);
 
   return (
     <Card className={cn("w-80 space-y-4 overflow-y-auto", className)}>
@@ -92,36 +58,9 @@ export function PathAnalysisPanel({
         </button>
       </div>
 
-      {/* Effect decomposition */}
-      <div className="border-line rounded-xl border p-3">
-        <p className="text-muted mb-2 text-xs font-semibold uppercase">
-          {t("causal.pathAnalysis.effectDecomposition")}
-        </p>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <p className="text-muted text-xs">
-              {t("causal.pathAnalysis.direct")}
-            </p>
-            <p className="font-mono text-lg font-bold text-[var(--chart-primary)]">
-              {formatEffect(directTotal)}
-            </p>
-          </div>
-          <div>
-            <p className="text-muted text-xs">
-              {t("causal.pathAnalysis.indirect")}
-            </p>
-            <p className="font-mono text-lg font-bold text-[var(--chart-secondary)]">
-              {formatEffect(indirectTotal)}
-            </p>
-          </div>
-          <div className="col-span-2">
-            <p className="text-muted text-xs">
-              {t("causal.pathAnalysis.total")}
-            </p>
-            <p className="font-mono text-lg font-bold">{formatEffect(total)}</p>
-          </div>
-        </div>
-      </div>
+      <p className="text-muted text-xs" role="note">
+        {t("causal.pathAnalysis.structuralOnly")}
+      </p>
 
       {/* Path list */}
       <div className="space-y-2">
@@ -130,7 +69,6 @@ export function PathAnalysisPanel({
         </p>
 
         {paths.map((path) => {
-          const config = PATH_TYPE_CONFIG[path.type];
           const isSelected = selectedPathId === path.id;
 
           return (
@@ -144,7 +82,7 @@ export function PathAnalysisPanel({
               style={
                 isSelected
                   ? ({
-                      "--tw-ring-color": config.color,
+                      "--tw-ring-color": STRUCTURAL_PATH_COLOR,
                     } as CSSProperties)
                   : undefined
               }
@@ -154,7 +92,7 @@ export function PathAnalysisPanel({
                 <div className="flex items-center gap-2">
                   <span
                     className="inline-block size-2 rounded-full"
-                    style={{ background: config.color }}
+                    style={{ background: STRUCTURAL_PATH_COLOR }}
                   />
                   <span className="text-xs font-semibold">
                     {pathTypeLabels[path.type]}
@@ -165,15 +103,6 @@ export function PathAnalysisPanel({
                     </span>
                   )}
                 </div>
-                {path.totalEffect != null && (
-                  <span
-                    className="font-mono text-xs font-bold"
-                    style={{ color: config.color }}
-                  >
-                    {path.totalEffect >= 0 ? "+" : ""}
-                    {path.totalEffect.toFixed(4)}
-                  </span>
-                )}
               </div>
 
               {/* Node chain */}

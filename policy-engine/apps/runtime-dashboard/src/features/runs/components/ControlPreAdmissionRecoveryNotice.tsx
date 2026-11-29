@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import type { ControlPreAdmissionRecoveryData } from "@/api/hooks/useControlPreAdmissionRecovery";
+import { useControlJobStatus } from "@/api/hooks/useControlJobStatus";
 import { runDetailsQueryOptions } from "@/api/hooks/useRunDetails";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
@@ -19,6 +20,17 @@ export function ControlPreAdmissionRecoveryNotice({
   const recoveredRunId =
     attempt?.status === "admitted" && attempt.job_id ? attempt.run_id : null;
   const canReadRuns = authz?.status === "ready" && authz.can("runs.view");
+  const jobStatus = useControlJobStatus(
+    recoveredRunId && canReadRuns && !error ? attempt?.job_id : null,
+  );
+  const completedJob =
+    jobStatus.isSuccess &&
+    jobStatus.isFetchedAfterMount &&
+    !jobStatus.isFetching &&
+    jobStatus.data?.job_id === attempt?.job_id &&
+    jobStatus.data?.run_id === recoveredRunId &&
+    jobStatus.data?.kind === "natural_language_run" &&
+    jobStatus.data?.state === "completed";
   const runAccess = useQuery({
     ...runDetailsQueryOptions(recoveredRunId ?? "unknown"),
     queryKey: [
@@ -30,7 +42,7 @@ export function ControlPreAdmissionRecoveryNotice({
       attempt?.attempt_id,
       recoveredRunId,
     ],
-    enabled: Boolean(recoveredRunId && canReadRuns && !error),
+    enabled: Boolean(recoveredRunId && canReadRuns && !error && completedJob),
     refetchOnMount: "always",
     refetchInterval: false,
     staleTime: 0,
@@ -48,6 +60,7 @@ export function ControlPreAdmissionRecoveryNotice({
     !error &&
     recoveredRunId !== null &&
     canReadRuns &&
+    completedJob &&
     runAccess.isSuccess &&
     runAccess.isFetchedAfterMount &&
     !runAccess.isFetching &&

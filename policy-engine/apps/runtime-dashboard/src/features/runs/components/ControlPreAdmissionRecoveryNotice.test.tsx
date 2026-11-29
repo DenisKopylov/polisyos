@@ -10,12 +10,16 @@ import {
   mockRuntimeGetSuccess,
 } from "@/test/runtimeApi";
 
-const { useMaybeAuthzMock } = vi.hoisted(() => ({
+const { useMaybeAuthzMock, useControlJobStatusMock } = vi.hoisted(() => ({
   useMaybeAuthzMock: vi.fn(),
+  useControlJobStatusMock: vi.fn(),
 }));
 
 vi.mock("@/app/authz/AuthzProvider", () => ({
   useMaybeAuthz: (...args: unknown[]) => useMaybeAuthzMock(...args),
+}));
+vi.mock("@/api/hooks/useControlJobStatus", () => ({
+  useControlJobStatus: (...args: unknown[]) => useControlJobStatusMock(...args),
 }));
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -54,6 +58,13 @@ const runDetails = {
   },
 };
 
+const completedJob = {
+  job_id: "job-A",
+  run_id: "run-A",
+  kind: "natural_language_run",
+  state: "completed",
+};
+
 function OpenedRun() {
   const { runId } = useParams();
   return <p data-testid="opened-run">opened {runId}</p>;
@@ -63,22 +74,37 @@ function renderNotice(
   data: ControlPreAdmissionRecoveryData | null = recovered,
   error: unknown = null,
 ) {
-  return render(
-    <QueryClientProvider client={createTestQueryClient()}>
+  const queryClient = createTestQueryClient();
+  const content = (
+    selectedData: ControlPreAdmissionRecoveryData | null,
+    selectedError: unknown,
+  ) => (
+    <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={["/compose"]}>
         <p data-testid="working-draft">draft-B</p>
         <Routes>
           <Route
             path="/compose"
             element={
-              <ControlPreAdmissionRecoveryNotice data={data} error={error} />
+              <ControlPreAdmissionRecoveryNotice
+                data={selectedData}
+                error={selectedError}
+              />
             }
           />
           <Route path="/runs/:runId/overview" element={<OpenedRun />} />
         </Routes>
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(content(data, error));
+  return {
+    ...view,
+    rerenderNotice: (
+      nextData: ControlPreAdmissionRecoveryData | null = data,
+      nextError: unknown = error,
+    ) => view.rerender(content(nextData, nextError)),
+  };
 }
 
 describe("ControlPreAdmissionRecoveryNotice", () => {
@@ -91,6 +117,12 @@ describe("ControlPreAdmissionRecoveryNotice", () => {
         cell_id: "cell-a",
         user_id: "user-a",
       },
+    });
+    useControlJobStatusMock.mockReturnValue({
+      data: completedJob,
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isSuccess: true,
     });
   });
 
@@ -111,11 +143,103 @@ describe("ControlPreAdmissionRecoveryNotice", () => {
       params: { path: { run_id: "run-A" }, query: {} },
     });
     expect(post).not.toHaveBeenCalled();
+    expect(useControlJobStatusMock).toHaveBeenCalledWith("job-A");
 
     fireEvent.click(link);
     expect(screen.getByTestId("opened-run")).toHaveTextContent("core-A");
     expect(screen.getByTestId("working-draft")).toHaveTextContent("draft-B");
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it("waits for the same fresh job to complete before reading the Core run", async () => {
+    const get = mockRuntimeGetSuccess(runDetails);
+    useControlJobStatusMock.mockReturnValue({
+      data: { ...completedJob, state: "running" },
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isSuccess: true,
+    });
+    const view = renderNotice();
+
+    expect(get).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+
+    useControlJobStatusMock.mockReturnValue({
+      data: completedJob,
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isSuccess: true,
+    });
+    view.rerenderNotice();
+    expect(
+      await screen.findByRole("link", {
+        name: "common.admissionRecovery.openRun",
+      }),
+    ).toHaveAttribute("href", "/runs/core-A/overview");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not use a cached completion until this mount reads the same job", async () => {
+    const get = mockRuntimeGetSuccess(runDetails);
+    useControlJobStatusMock.mockReturnValue({
+      data: completedJob,
+      isFetchedAfterMount: false,
+      isFetching: false,
+      isSuccess: true,
+    });
+    const view = renderNotice();
+
+    expect(get).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+
+    useControlJobStatusMock.mockReturnValue({
+      data: completedJob,
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isSuccess: true,
+    });
+    view.rerenderNotice();
+    expect(
+      await screen.findByRole("link", {
+        name: "common.admissionRecovery.openRun",
+      }),
+    ).toHaveAttribute("href", "/runs/core-A/overview");
+  });
+
+  it.each([
+    { job_id: "job-other" },
+    { run_id: "run-other" },
+    { kind: "workflow_run" },
+  ])(
+    "does not read Core for a status response with different identity %o",
+    (different) => {
+      const get = vi.spyOn(runtimeApiClient, "GET");
+      useControlJobStatusMock.mockReturnValue({
+        data: { ...completedJob, ...different },
+        isFetchedAfterMount: true,
+        isFetching: false,
+        isSuccess: true,
+      });
+      renderNotice();
+
+      expect(get).not.toHaveBeenCalled();
+      expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    },
+  );
+
+  it("withholds Core access when the current job read is denied", () => {
+    const get = vi.spyOn(runtimeApiClient, "GET");
+    useControlJobStatusMock.mockReturnValue({
+      data: undefined,
+      error: { status: 403, code: "forbidden" },
+      isFetchedAfterMount: true,
+      isFetching: false,
+      isSuccess: false,
+    });
+    renderNotice();
+
+    expect(get).not.toHaveBeenCalled();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
   it("never treats a locally retained run ID or failed status read as a link", () => {

@@ -1,6 +1,8 @@
-import { screen } from "@testing-library/react";
+import { useQuery } from "@tanstack/react-query";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { RuntimeApiRequestError } from "@/api/http";
 import type { components } from "@/api/types";
 import { artifactContentSchema } from "@/api/validators";
 import {
@@ -17,6 +19,24 @@ const DEFAULT_ARTIFACT_REF = {
   manifest_profile_sha256: null,
 };
 const UNQUALIFIED_ARTIFACT_REF = { artifact_id: "artifact-1" };
+const DEFAULT_MANIFEST_QUERY_RESULT = {
+  data: {
+    artifact: {
+      artifact_id: "artifact-1",
+      byte_size: 1024,
+      created_at: "2026-03-10T09:00:00Z",
+      kind: "decision_packet",
+      manifest_profile_sha256: DEFAULT_PROFILE,
+      media_type: "application/json",
+      producer_component: "atlas",
+      schema_name: "decision",
+      schema_version: "1.0.0",
+    },
+  },
+  error: null,
+  isError: false,
+  isLoading: false,
+};
 
 const {
   getArtifactViewerDescriptorMock,
@@ -192,24 +212,7 @@ describe("ArtifactInspectorPage", () => {
       <div data-testid="artifact-viewer">Rendered viewer</div>,
     );
     useArtifactManifestMock.mockReset();
-    useArtifactManifestMock.mockReturnValue({
-      data: {
-        artifact: {
-          artifact_id: "artifact-1",
-          byte_size: 1024,
-          created_at: "2026-03-10T09:00:00Z",
-          kind: "decision_packet",
-          manifest_profile_sha256: DEFAULT_PROFILE,
-          media_type: "application/json",
-          producer_component: "atlas",
-          schema_name: "decision",
-          schema_version: "1.0.0",
-        },
-      },
-      error: null,
-      isError: false,
-      isLoading: false,
-    });
+    useArtifactManifestMock.mockReturnValue(DEFAULT_MANIFEST_QUERY_RESULT);
     useArtifactContentMock.mockReset();
     useArtifactContentMock.mockImplementation(
       (
@@ -304,6 +307,124 @@ describe("ArtifactInspectorPage", () => {
       isError: false,
       isLoading: false,
     });
+  });
+
+  it.each([404, 403])(
+    "keeps readable manifest metadata when selected content returns %s",
+    (status) => {
+      useArtifactContentMock.mockReturnValue({
+        data: undefined,
+        error: new RuntimeApiRequestError(
+          null,
+          status,
+          "Selected content unavailable",
+        ),
+        isError: true,
+        isLoading: false,
+      });
+      renderArtifactPage();
+
+      expect(screen.getByText("atlas", { selector: "dd" })).toBeVisible();
+      expect(
+        screen.getByText("pages.artifacts.loadContentError"),
+      ).toBeVisible();
+      expect(
+        screen.getByText(
+          status === 404
+            ? "shared.ui.apiErrorAlert.missing.summary"
+            : "shared.ui.apiErrorAlert.access.summary",
+        ),
+      ).toBeVisible();
+      expect(screen.queryByTestId("artifact-viewer")).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("artifact-canon-read-status"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("withdraws cached views during explicit manifest refusal and restores them after success", async () => {
+    const user = userEvent.setup();
+    const queryKey = ["fg44-controlled-manifest"] as const;
+    const readManifest = vi
+      .fn<() => Promise<typeof DEFAULT_MANIFEST_QUERY_RESULT.data>>()
+      .mockResolvedValue(DEFAULT_MANIFEST_QUERY_RESULT.data);
+    function useControlledManifestQuery() {
+      return useQuery({ queryKey, queryFn: readManifest, retry: false });
+    }
+    useArtifactManifestMock.mockImplementation(useControlledManifestQuery);
+    const { queryClient } = renderArtifactPage();
+    expect(await screen.findByTestId("artifact-viewer")).toBeVisible();
+    expect(screen.getByText("atlas", { selector: "dd" })).toBeVisible();
+
+    readManifest.mockRejectedValueOnce(
+      new RuntimeApiRequestError(null, 403, "Selected manifest refused"),
+    );
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey });
+    });
+    expect(queryClient.getQueryState(queryKey)).toMatchObject({
+      data: DEFAULT_MANIFEST_QUERY_RESULT.data,
+      status: "error",
+    });
+    const contentTab = screen.getByRole("button", {
+      name: "pages.artifacts.content",
+    });
+
+    expect(
+      await screen.findByText("pages.artifacts.loadManifestError"),
+    ).toBeVisible();
+    expect(
+      screen.getByText("shared.ui.apiErrorAlert.access.summary"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("atlas", { selector: "dd" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("artifact-resolved-profile"),
+    ).not.toHaveTextContent(DEFAULT_PROFILE);
+    expect(screen.queryByTestId("artifact-viewer")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("bureaucratic-artifact-view"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("artifact-profile-mismatch-manifest"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("artifact-profile-mismatch-content"),
+    ).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "pages.artifacts.schema" }),
+    );
+    expect(
+      screen.queryByTestId("artifact-schema-canon-read-status"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("artifact-profile-mismatch-schema"),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "pages.artifacts.lineage" }),
+    );
+    expect(
+      screen.queryByText(/pages\.artifacts\.missingArtifacts/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("artifact-profile-mismatch-lineage"),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey });
+    });
+    await user.click(contentTab);
+    expect(await screen.findByTestId("artifact-viewer")).toBeVisible();
+    expect(
+      screen.queryByText("pages.artifacts.loadManifestError"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("atlas", { selector: "dd" })).toBeVisible();
+    expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
+      DEFAULT_PROFILE,
+    );
+    expect(readManifest).toHaveBeenCalledTimes(3);
   });
 
   it("renders content previews, related refs, and escalates preview size", async () => {

@@ -187,8 +187,7 @@ function graph(label = "Candidate node"): CausalArtifactPayload {
         id: "forged-path",
         label: "forged",
         nodeIds: ["treatment", "outcome"],
-        totalEffect: 0.5,
-        type: "direct",
+        type: "directed_edge",
       },
     ],
   };
@@ -562,6 +561,68 @@ describe("CausalTab", () => {
       screen.queryByTestId("method-visualization"),
     ).not.toBeInTheDocument();
     expect(screen.getByText("phase32.causal.draft")).toBeInTheDocument();
+  });
+
+  it("keeps confounder and instrument graph structures out of effect classification", async () => {
+    useRunDetailsMock.mockReturnValue({
+      data: {
+        run: {
+          artifacts: [
+            {
+              kind: "causal_graph",
+              payload: {
+                edges: [
+                  { id: "u-x", source: "u", target: "x" },
+                  { id: "u-y", source: "u", target: "y" },
+                  { id: "x-z", source: "x", target: "z" },
+                  { id: "z-y", source: "z", target: "y" },
+                ],
+                nodes: [
+                  { id: "u", kind: "confounder", label: "U" },
+                  { id: "x", kind: "treatment", label: "X" },
+                  { id: "z", kind: "instrument", label: "Z" },
+                  { id: "y", kind: "outcome", label: "Y" },
+                ],
+              },
+            },
+          ],
+          run_id: "run-structural-paths",
+          source_kind: "core_run",
+        },
+      },
+      isLoading: false,
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/runs/run-structural-paths/causal"]}>
+        <Routes>
+          <Route path="/runs/:runId/causal" element={<CausalTab />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const paths = JSON.parse(
+      (await screen.findByTestId("causal-draft-paths")).textContent ?? "[]",
+    ) as Array<{ nodeIds: string[]; totalEffect?: number; type: string }>;
+    expect(paths).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          nodeIds: ["u", "x"],
+          type: "directed_edge",
+        }),
+        expect.objectContaining({
+          nodeIds: ["u", "y"],
+          type: "directed_edge",
+        }),
+        expect.objectContaining({
+          nodeIds: ["x", "z", "y"],
+          type: "two_edge_directed_chain",
+        }),
+      ]),
+    );
+    expect(paths.every((path) => path.totalEffect === undefined)).toBe(true);
+    expect(paths.map((path) => path.type)).not.toContain("backdoor");
+    expect(paths.map((path) => path.type)).not.toContain("frontdoor");
   });
 
   it("withholds the causal editor while the stable route selector refreshes a cached attempt", () => {

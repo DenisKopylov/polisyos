@@ -714,8 +714,10 @@ def _scan_tracked_python_callers(
     repo_root: Path,
     target_modules: set[str],
     reference_inventory: dict[str, object],
+    *,
+    finite_migration: bool = False,
 ) -> dict[str, object]:
-    """Join every tracked Python call to R8's source/value context owner."""
+    """Read each Python input for direct references or join calls to the R8 owner."""
     repo_root = repo_root.resolve()
     tracked_files = tuple(iter_repository_files(repo_root))
     tracked_paths = {path.relative_to(repo_root).as_posix() for path in tracked_files}
@@ -743,6 +745,16 @@ def _scan_tracked_python_callers(
     namespace_residuals: list[dict[str, object]] = []
     historical_python_projections: list[str] = []
     archive_json_cache: dict[str, tuple[dict[str, object], str, int] | None] = {}
+    migration_source_hashes: dict[str, str] = {}
+    migration_call_counts: dict[str, int] = {}
+    migration_mentions: dict[str, list[str]] = {}
+    address_spellings = {
+        target: tuple(
+            spelling.encode("utf-8")
+            for spelling in (target, target.replace(".", "/"), target.replace(".", "\\"))
+        )
+        for target in target_modules
+    }
     supported_loaders = {
         "importlib.import_module",
         "builtins.__import__",
@@ -776,18 +788,32 @@ def _scan_tracked_python_callers(
             parse_failures.append({"path": relative, "error": f"{type(error).__name__}: {error}"})
             continue
         module = "__hyg_source__." + hashlib.sha256(relative.encode("utf-8")).hexdigest()
-        trees[module] = tree
-        module_paths[module] = path
-        relative_for_module[module] = relative
-        file_node_counts, file_coverage_failures = _hyg_ast_coverage(tree)
-        ast_node_counts.update(file_node_counts)
-        coverage_failures.extend({"path": relative, **row} for row in file_coverage_failures)
-        namespace_residuals.extend(_hyg_namespace_residuals(tree, relative))
+        if finite_migration:
+            migration_source_hashes[relative] = hashlib.sha256(raw).hexdigest()
+            mentions = sorted(
+                target
+                for target, spellings in address_spellings.items()
+                if any(spelling in raw for spelling in spellings)
+            )
+            if mentions:
+                migration_mentions[relative] = mentions
+            migration_call_counts[relative] = 0
+        else:
+            trees[module] = tree
+            module_paths[module] = path
+            relative_for_module[module] = relative
+            file_node_counts, file_coverage_failures = _hyg_ast_coverage(tree)
+            ast_node_counts.update(file_node_counts)
+            coverage_failures.extend({"path": relative, **row} for row in file_coverage_failures)
+            namespace_residuals.extend(_hyg_namespace_residuals(tree, relative))
 
         # Direct import statements retain the existing HYG normalization behavior.
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                call_index[(module, node.lineno, node.col_offset)] = (relative, node)
+                if finite_migration:
+                    migration_call_counts[relative] += 1
+                else:
+                    call_index[(module, node.lineno, node.col_offset)] = (relative, node)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     caller_targets.setdefault(relative, set()).update(
@@ -815,6 +841,8 @@ def _scan_tracked_python_callers(
                         _module_targets(f"{module_name}.{alias.name}", target_modules)
                     )
 
+        if finite_migration:
+            continue
         # Retain R8's explicit refusals for guarded source operations. Its selected
         # sink-site inventory no longer controls which calls reach the value owner.
         scanner = decomposition_preflight._DynamicImportSourceScanner(path, relative_path=relative)
@@ -822,6 +850,42 @@ def _scan_tracked_python_callers(
             scanner.scan_with_sites(tree)
         except decomposition_preflight.DynamicImportCollectionError as error:
             source_scope_failures.append({"path": relative, "error": str(error)})
+
+    if finite_migration:
+        current_paths = {
+            path.relative_to(repo_root).as_posix()
+            for path in iter_repository_files(repo_root)
+            if path.suffix.lower() in {".py", ".pyi"}
+        }
+        assert current_paths == declared_paths
+        archive_hashes = {
+            relative: record[1]
+            for relative, record in archive_json_cache.items()
+            if record is not None
+        }
+        inputs_sha256 = hashlib.sha256()
+        for relative, digest in sorted((migration_source_hashes | archive_hashes).items()):
+            assert hashlib.sha256((repo_root / relative).read_bytes()).hexdigest() == digest
+            inputs_sha256.update(relative.encode("utf-8") + b"\0" + bytes.fromhex(digest))
+        return {
+            "status": "SOURCE_READ_INCOMPLETE" if parse_failures else "FINITE_DIRECT_REFERENCE",
+            "inputs_sha256": inputs_sha256.hexdigest(),
+            "declared_python_paths": sorted(declared_paths),
+            "parsed_python_paths": sorted(migration_source_hashes),
+            "historical_python_projections": historical_python_projections,
+            "parse_failures": parse_failures,
+            "direct_callers": {
+                path: sorted(targets) for path, targets in sorted(caller_targets.items()) if targets
+            },
+            "lexical_mentions": migration_mentions,
+            "ast_call_count": sum(migration_call_counts.values()),
+            "call_bearing_path_count": sum(map(bool, migration_call_counts.values())),
+            "retirement_residuals": [
+                "computed module addresses and dispatch through unresolved call expressions",
+                "opaque callables, reflective namespace mutations, and generated code",
+                "external consumers with no established migration boundary",
+            ],
+        }
 
     source_observations: list[dict[str, object]] = []
     missing_observations: list[dict[str, object]] = []
@@ -1159,7 +1223,18 @@ def test_benchmark_census_admits_only_current_indexed_archived_excerpts(
     targets = {"tools.research.benchmarks.harness"}
     inventory = _tracked_python_reference_inventory(root, targets)
     census = _scan_tracked_python_callers(root, targets, inventory)
+    finite = _scan_tracked_python_callers(root, targets, inventory, finite_migration=True)
     declared = sorted((preimage.as_posix(), postimage.as_posix()))
+    for key in (
+        "declared_python_paths",
+        "parsed_python_paths",
+        "parse_failures",
+        "historical_python_projections",
+    ):
+        assert finite[key] == census[key], key
+    assert finite["status"] == (
+        "FINITE_DIRECT_REFERENCE" if change is None else "SOURCE_READ_INCOMPLETE"
+    )
     assert census["declared_python_paths"] == declared
     assert census["tracked_python_input_count"] == 2
     if change is None:
@@ -1174,15 +1249,17 @@ def test_benchmark_census_admits_only_current_indexed_archived_excerpts(
         assert census["status"] == "BOUNDED_INCOMPLETE"
 
 
-def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:
-    """Derive source callers without claiming closure over opaque call targets."""
+_LEGACY_BENCHMARK_MODULES = {
+    "harness": "tools.research.benchmarks.harness",
+    "metrics": "tools.research.benchmarks.metrics",
+    "suite_registry": "tools.research.benchmarks.suite_registry",
+}
 
-    legacy_modules = {
-        "harness": "tools.research.benchmarks.harness",
-        "metrics": "tools.research.benchmarks.metrics",
-        "suite_registry": "tools.research.benchmarks.suite_registry",
-    }
-    target_modules = set(legacy_modules.values())
+
+def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:
+    """Derive direct source callers with an explicit retirement boundary."""
+
+    target_modules = set(_LEGACY_BENCHMARK_MODULES.values())
     inventory = _tracked_python_reference_inventory(REPO_ROOT, target_modules)
     tracked_files = tuple(iter_repository_files(REPO_ROOT))
     tracked_paths = inventory["tracked_paths"]
@@ -1199,25 +1276,35 @@ def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:
     assert "tests/unit/remediation/test_hyg_04.py" in matched_paths
 
     caller_census = _scan_tracked_python_callers(
-        REPO_ROOT,
-        target_modules,
-        inventory,
+        REPO_ROOT, target_modules, inventory, finite_migration=True
     )
-    assert caller_census["tracked_python_denominator"] == inventory["tracked_python_denominator"]
-    assert caller_census["lexical_python_candidate_count"] == len(
-        inventory["python_candidate_paths"]
+    assert set(caller_census["declared_python_paths"]) == set(inventory["tracked_python_paths"])
+    assert caller_census["declared_python_paths"] == caller_census["parsed_python_paths"], (
+        caller_census["parse_failures"]
     )
-    assert caller_census["tracked_python_input_count"] == inventory["tracked_python_denominator"]
-    assert set(caller_census["declared_python_paths"]) == set(caller_census["parsed_python_paths"])
-    assert caller_census["parse_failures"] == [], caller_census["parse_failures"]
-    assert caller_census["status"] == "BOUNDED_INCOMPLETE"
-    assert caller_census["source_value_observation_count"] <= caller_census["ast_call_count"]
-    assert caller_census["unresolved"], "opaque call targets must keep the census bounded"
-    callers = caller_census["callers"]
-    assert isinstance(callers, dict)
-    assert set(callers) == {"tests/unit/remediation/test_hyg_04.py"}
-    assert callers["tests/unit/remediation/test_hyg_04.py"] == sorted(target_modules)
+    assert caller_census["status"] == "FINITE_DIRECT_REFERENCE"
+    assert caller_census["retirement_residuals"]
+    assert caller_census["direct_callers"] == {
+        "tests/unit/remediation/test_hyg_04.py": sorted(target_modules),
+    }
+    print(
+        json.dumps(
+            {
+                key: value
+                for key, value in caller_census.items()
+                if key not in {"declared_python_paths", "parsed_python_paths"}
+            }
+            | {"tracked_python_path_count": inventory["tracked_python_denominator"]},
+            sort_keys=True,
+        ),
+        flush=True,
+    )
 
+
+def test_benchmark_census_distinguishes_source_values_and_malformed_input() -> None:
+    """Exercise closed, opaque, unrelated, and malformed inputs independently."""
+    legacy_modules = _LEGACY_BENCHMARK_MODULES
+    target_modules = set(legacy_modules.values())
     with TemporaryDirectory() as temporary_root:
         fixture_root = Path(temporary_root)
         subprocess.run(["git", "init", "--quiet"], cwd=fixture_root, check=True)
@@ -1290,6 +1377,18 @@ def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:
         }
         assert inserted["parse_failures"] == []
         assert inserted["unresolved"] == []
+        finite = _scan_tracked_python_callers(
+            fixture_root, target_modules, inserted_inventory, finite_migration=True
+        )
+        assert finite["status"] == "FINITE_DIRECT_REFERENCE"
+        assert finite["direct_callers"] == {
+            "actual_caller.py": [legacy_modules["harness"]],
+            "tools/research/benchmarks/consumer.py": [legacy_modules["metrics"]],
+            "typed_caller.pyi": [legacy_modules["metrics"]],
+        }
+        assert finite["lexical_mentions"]["actual_caller.py"] == sorted(target_modules)
+        assert finite["ast_call_count"] == len(inserted["dynamic_callers"])
+        assert finite["retirement_residuals"]
         dynamic_targets = {
             row["address"] for row in inserted["dynamic_callers"] if isinstance(row, dict)
         }
@@ -1424,7 +1523,6 @@ def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:
             [
                 "git",
                 "add",
-                str(malformed_target),
                 str(local_assignment_target),
                 str(block_assignment_target),
                 str(alias_assignment_target),
@@ -1453,28 +1551,45 @@ def test_benchmark_wrapper_caller_census_is_bounded_and_fails_closed() -> None:
             target_modules,
             fail_closed_inventory,
         )
-        assert [row["path"] for row in fail_closed["parse_failures"]] == ["malformed_target.py"]
-        # Preserve all inherited unresolved witnesses; the shared owner can add
-        # explicit unknown/refusal rows that the old token-selected scan dropped.
+        assert fail_closed["parse_failures"] == []
+        assert fail_closed["status"] == "BOUNDED_INCOMPLETE"
+        unresolved_paths = {row["path"] for row in fail_closed["unresolved"]}
         assert {
-            "alias_assignment_target.py",
             "ambiguous_constant_target.py",
             "ambiguous_local_target.py",
             "block_assignment_target.py",
             "duplicate_argument_target.py",
             "keyword_expansion_target.py",
-            "local_assignment_target.py",
             "relative_builtin_target.py",
             "relative_package_unknown.py",
             "relative_runpy_target.py",
             "starred_argument_target.py",
             "unknown_expansion_target.py",
             "unresolved_target.py",
-        } <= {row["path"] for row in fail_closed["unresolved"]}
+        } <= unresolved_paths, (unresolved_paths, fail_closed["callers"])
         assert {
             "unrelated_local_binding.py",
             "unrelated_same_basename.py",
-        }.isdisjoint({row["path"] for row in fail_closed["unresolved"]})
+        }.isdisjoint(unresolved_paths)
+        assert fail_closed["callers"]["local_assignment_target.py"] == [legacy_modules["metrics"]]
+        assert fail_closed["callers"]["alias_assignment_target.py"] == [
+            legacy_modules["suite_registry"]
+        ]
+
+        subprocess.run(["git", "add", str(malformed_target)], cwd=fixture_root, check=True)
+        malformed_inventory = _tracked_python_reference_inventory(fixture_root, target_modules)
+        malformed = _scan_tracked_python_callers(fixture_root, target_modules, malformed_inventory)
+        assert malformed["status"] == "BOUNDED_INCOMPLETE"
+        assert malformed["source_value_observation_count"] == 0
+        assert [row["path"] for row in malformed["parse_failures"]] == ["malformed_target.py"]
+        finite_malformed = _scan_tracked_python_callers(
+            fixture_root, target_modules, malformed_inventory, finite_migration=True
+        )
+        assert finite_malformed["status"] == "SOURCE_READ_INCOMPLETE"
+        assert finite_malformed["parse_failures"] == malformed["parse_failures"]
+        assert set(finite_malformed["declared_python_paths"]) - set(
+            finite_malformed["parsed_python_paths"]
+        ) == {"malformed_target.py"}
 
 
 @pytest.mark.parametrize(

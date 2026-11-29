@@ -7789,18 +7789,7 @@
         "local_test_contracts": 103,
         "formal_G_closures": 0
       },
-      "criterion_remainders": [
-        {
-          "requirement_id": "REQ-GRF-01-04",
-          "route": "DA-05",
-          "remaining": "Final noneditable wheel/sdist/FQN/package-data qualification is the shared LANE-12 DA-05 window; source/package/caller checks already pass."
-        },
-        {
-          "requirement_id": "REQ-API-01-05",
-          "route": "DA-05",
-          "remaining": "Final shared installed/sdist/docs/FQN qualification awaits LANE-12; genuine historical fixtures/external computed callers are not inferred from current serialization."
-        }
-      ],
+      "criterion_remainders": [],
       "source_review": {
         "status": "GO",
         "independent_reviewers": [
@@ -21697,26 +21686,26 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "20 of 21 fully confirmed on the named local profiles. All four packet implementations and E02-I11-A/B/C qualified. REQ-DDM-01-05 passes source checks and awaits final installed profile.",
+        "status": "All 21 requirements qualify on their named local profiles, including exact noneditable DDM-01-05 source and sdist-rebuilt wheel consumers. All four packet implementations and E02-I11-A/B/C qualify.",
         "baseline_commit": "d5cf815d85c96b4d6713ced11046320683a16460",
         "cohort_commit": "cfae31b8f2c306d149693f28323a101e1106dda3",
         "guard_sha256": "1979c1675f60598e0c0c9153ed68057dcbd2a9f214795707e8d6751a1ddc6d75",
-        "next": "DA-05 final installed DDM-01-05 consumer at E02-I12-A-B02, DA-08 cross-lane freeze including X04-B05, and independent G. LANE-12 is active.",
+        "next": "DA-08 cross-lane freeze including X04-B05 and independent G. DA-05's DDM-01-05 installed consumer is confirmed. LANE-12 is active.",
         "declared_boundary": "C122-G01 production source owner is missing. The local bounded alternative in REQ-DDM-02-03 is qualified. Production applicability retains finite_replay_only. Broad architecture inventory and import baseline require final delivery reconciliation."
       }
     },
     {
       "lane_id": "LANE-12",
       "sequence": 12,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "implementation_status": "LOCAL_IMPLEMENTATION_COMPLETE",
+      "local_qualification": "QUALIFIED_NAMED_LOCAL_PROFILES",
       "capability_acceptance": "NOT_RUN",
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "12 of 18 criteria qualify in named local profiles. The exact client family and actual Runtime bridge pass, as do retired-path lifecycle and strict rendered-link checks. Both DA-01 local readers and Linux native Kuzu qualify. The DA-06 source verifier passes; actual installed package, stable Dashboard and publication readback remain open. Gate B and G remain separate.",
+        "status": "All 18 of 18 LANE-12 canonical requirements qualify on named local profiles. I12-A and I12-B qualify. The supported app, client, source/sdist/rebuilt package roles and finite benchmark migration preserve their declared boundaries. DA-06 and DA-08 and separate final acceptance are still in progress.",
         "baseline_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-        "next": "Verify the stable full Dashboard build and published client readback, then run one final I12-A/DA-05/DA-06 installed artifact wave. Continue DA-08 exact selected cases and owner-bound archive repairs.",
+        "next": "Complete the final CYC technical installed scope, X03/X04 and other invalidated cross-lane consumers, actionable archive and error-register cases, and recover or document missing real owner facts. Gate B and independent G retain separate acceptance.",
         "entry_profile": "Canonical attached main, Python 3.14.3, Node 22.22.2, 16 GiB RAM, eight CPUs and 8.9 GiB disk. Retain existing dirty Native paths."
       }
     }
@@ -32111,6 +32100,14 @@
           "sha256": "0e1f8e93c9e9a7361c0ca7ef4b9c6a5cbafe9e5775420e499754ed83f5e4a12c",
           "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
           "result": "Both exact source and sdist-rebuilt noneditable wheel roles pass 50 of 50 with 789 verified loaded origins in each. Wheel digest 3afeeddc… matches byte-for-byte."
+        },
+        {
+          "id": "lane12_api01_historical_writer_cold_rebuilt_reader",
+          "output": "Primary:policy-engine/_cache/e02/api01-history-3dd6485c.90qlR7JN/reader-run.json",
+          "sha256": "8d9cfabdac2facf61f58db43a053457e6f3d7e9f8241c6237428623219b28c58",
+          "writer_commit": "3dd6485c5068f22caa7e09541639dc6408c57680",
+          "reader_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "result": "Actual historical class writer and fresh exact rebuilt-wheel reader pass. 107 bytes, protocol 4, old leaf FQN polisyos.foundry.methods.catalog.causal.interference.api.PartialInterferenceEstimator. No untrusted pickle."
         }
       ],
       "blockers": [
@@ -32223,21 +32220,18 @@
             "LA-020"
           ],
           "binding_ids": [],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
             "api",
             "root_api",
             "api_context",
             "import_boundary",
-            "lane12_da05_exact_cp6_installed_consumers"
+            "lane12_da05_exact_cp6_installed_consumers",
+            "lane12_api01_historical_writer_cold_rebuilt_reader"
           ],
-          "basis": "Both noneditable roles and strict docs qualify current public FQNs, installed callable identities, current CAS/serialization and stated computed-import bounds. A trusted historical serialization fixture still needs exact historical provenance and cold reader replay.",
-          "capability_gaps": [
-            "verification_missing"
-          ],
-          "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred.",
-          "remaining_id": "DA-05",
-          "remaining": "Exact trusted historical serialization fixture and cold installed reader. Preserve the declared historical/external computed compatibility window."
+          "basis": "Current installed FQN, causal CAS, strict docs and a genuine historical-writer replay qualify. The exact pre-facade producer 3dd6485c writes the 107-byte PartialInterferenceEstimator instance. A fresh rebuilt-wheel reader verifies its restricted bytes and reopens the same usable leaf FQN via the preserved facade.",
+          "capability_gaps": [],
+          "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred."
         },
         {
           "requirement_id": "REQ-API-01-06",
@@ -45085,6 +45079,22 @@
           "output_sha256": "7b3ac8270724679d872ab2e7b4379dc2a90186363f06a24cdf465d672698f01c",
           "source_commit": "38c8a8e3ee6a77c0ad9139d87b017287c6be6c9c",
           "result": "Strict MkDocs passes on tracked input projection. Independent emitted gate reads 625 files and 316597 references with no missing/unresolved supported targets or fragments."
+        },
+        {
+          "id": "lane12_hyg04_actual_cp6_sdist_demo_roles",
+          "output": "Primary:policy-engine/_cache/e02/lane12-architecture-facades.TXeATC/hyg04-mechanism-demo/sdist-main-64/result.json",
+          "sha256": "4a2674a0d3496386d643fbcc0936b7374fa258bcc9fd3b0b4fb4192ef9ee2ce5",
+          "source_commit": "c78e8210bdab280b99891bc041e427507062422f",
+          "result": "Actual decoded sdist and canonical source imports from the restored demo. Private native CAS, 500 train and all 100 gradient steps, source IDs match, exit 0. Named manual sdist role; wheel retains default deprecated command refusal."
+        },
+        {
+          "id": "lane12_hyg04_finite_legacy_benchmark_callers",
+          "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "output": "Primary:policy-engine/_cache/e02/hyg04-finite-migration-final.aVabaq7X/run/result.json",
+          "sha256": "a3646d5f872083ddf3db7c968fd5a7b9103084f27f7d8c9fa4f308d68341b470",
+          "jobs_census": "Primary:policy-engine/_cache/e02/hyg04-frozen-jobs.QiRXy5J9/jobs.json",
+          "jobs_census_sha256": "5c61479e8343e6e88dd2f7f3d75d747a64527987b56c0ddc394acf2699f08094",
+          "result": "Maintained bounded migration profile passes with all source paths and archived excerpts reconciled. Full dynamic-semantic experiment separately reaches the wall cap. It does not authorize retirement."
         }
       ],
       "blockers": [],
@@ -45102,16 +45112,14 @@
           "binding_ids": [
             "E02-I12-A-B04"
           ],
-          "status": "PARTIAL",
-          "basis": "Canonical benchmark identities and a real native workload pass. The original complete dynamic census hit its wall cap.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The exact finite repository caller/job/package profile qualifies. All 8,804 Python files and 11,165 job/config/historical paths were read. No active direct legacy caller remains outside compatibility tests. The exact checkout and sdist aliases preserve 54 object identities and CLI success/refusal. Each alias retains temporary compatibility without an automatic sunset; dynamic/external use is unresolved.",
           "evidence_refs": [
             "hyg04_stock_profile_recordings",
-            "hyg04_stock_native_benchmark"
+            "hyg04_stock_native_benchmark",
+            "lane12_hyg04_finite_legacy_benchmark_callers"
           ],
-          "remaining_kinds": [
-            "complete_call_census",
-            "actual_sdist_legacy_alias_smoke"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-HYG-04-02",
@@ -45158,16 +45166,14 @@
           "binding_ids": [
             "E02-I12-A-B04"
           ],
-          "status": "PARTIAL",
-          "basis": "Three registered native method families produced results. Installed roles and the actual UI build await delivery.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Exact c78e8210 source-and-sdist wheel chain and existing shared Dashboard build qualify the declared delivery roles. The restored historical manual demo executes its actual 64-agent, 500 training and 100 gradient steps from verified decoded sdist bytes. Installed CLI keeps the default deprecated refusal, and the supported benchmark CLI reports exit 0 for the selected profile.",
           "evidence_refs": [
             "hyg04_stock_profile_recordings",
-            "hyg04_stock_native_benchmark"
+            "hyg04_stock_native_benchmark",
+            "lane12_hyg04_actual_cp6_sdist_demo_roles"
           ],
-          "remaining_kinds": [
-            "shared_CP6_artifact_and_loaded_roles",
-            "Dashboard_standalone_build"
-          ]
+          "remaining_kinds": []
         }
       ]
     },
@@ -48043,10 +48049,16 @@
     },
     {
       "scenario_id": "E02-I12-A",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "c78e8210bdab280b99891bc041e427507062422f",
+      "profile": "Both actual source and sdist-rebuilt installed roles verify DFK/HYG origins and retirement boundaries. Named DA-05 historical, resource and FQN consumers pass. The restored manual demo executes from exact c78e decoded sdist. Finite benchmark migration preserves temporary compatibility and correct CLI exit behavior.",
+      "evidence": [
+        "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/da05-retry-result.json",
+        "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/hyg02-installed/native.junit.xml",
+        "Primary:policy-engine/_cache/e02/hyg04-finite-migration-final.aVabaq7X/run/result.json",
+        "Primary:policy-engine/_cache/e02/hyg04-frozen-jobs.QiRXy5J9/jobs.json",
+        "Primary:policy-engine/_cache/e02/lane12-architecture-facades.TXeATC/hyg04-mechanism-demo/sdist-main-64/result.json"
+      ],
       "binding_ids": [
         "E02-I12-A-B01",
         "E02-I12-A-B02",
@@ -48056,12 +48068,13 @@
     },
     {
       "scenario_id": "E02-I12-B",
-      "status": "PARTIAL",
-      "commit": "38c8a8e3ee6a77c0ad9139d87b017287c6be6c9c",
-      "profile": "Native generator and local live Runtime HTTP qualified. Full Dashboard build and published readback pending.",
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+      "profile": "Published native Node 22 client and current local Runtime SDK roundtrip, 138 actual OpenAPI operations with exact canonical generated outputs, 10 real API contracts and Dashboard bundle/postbuild/typecheck with emitted references. X03-B05 remains in DA-08.",
       "evidence": [
         "Primary:policy-engine/_cache/e02/lane12-i12b-1b381fb8e.Qf1WYk/result.json",
-        "Primary:policy-engine/_cache/e02/lane12-i12b-main-bridge.6sJXUr9u/verified-evidence.json"
+        "Primary:policy-engine/_cache/e02/lane12-i12b-main-bridge.6sJXUr9u/verified-evidence.json",
+        "Primary:policy-engine/_cache/e02/lane12-dashboard-delivery.y5FPiL3M/verified-delivery.json"
       ],
       "binding_ids": [
         "E02-I12-B-B01",
@@ -48439,10 +48452,15 @@
       ],
       "additional_invalidated_binding_ids": [],
       "additional_invalidated_binding_policy": "Populate only after concrete change-impact discovery, with owner/reason/profile; do not silently expand pending scope.",
-      "status": "NOT_RUN",
-      "assigned_owner": null,
-      "actual_provider_commit": null,
-      "evidence": []
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "assigned_owner": "LANE-12 CP6 coordinator",
+      "actual_provider_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+      "evidence": [
+        "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509/build-chain.json",
+        "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/da05-retry-result.json",
+        "Primary:policy-engine/_cache/e02/api01-history-3dd6485c.90qlR7JN/reader-run.json",
+        "Primary:policy-engine/_build/hyg04-docs-final.RFCyG8jp/rendered-links.json"
+      ]
     },
     {
       "id": "DA-06",

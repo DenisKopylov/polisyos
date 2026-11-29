@@ -64,6 +64,10 @@ def prepare_program_graph_tax_subsidy_input_case(
     tmp_path: Path,
     *,
     opening_balance_usd: float | None,
+    income_values: tuple[int, ...] = INCOME_VALUES,
+    subsidy_targets: tuple[tuple[str, int | str], ...] = (("fixture_subsidy", "all"),),
+    subsidy_rate: float = SUBSIDY_RATE,
+    minimum_balance_usd: int | None = None,
     mechanism_start_step: int = 0,
     mechanism_duration_steps: int = 1,
     intervention_notes: tuple[str, ...] = (),
@@ -81,6 +85,8 @@ def prepare_program_graph_tax_subsidy_input_case(
     A caller-supplied store retains its existing ownership and lifetime.
     A grounding test can declare its do target and structured candidate axes via
     ``intervention_notes`` and ``intervention_measurement_expectations``.
+    An explicit income and action roster can exercise the registered shared
+    balance floor, including the empty action set.
     `snapshot_id` opts into the synthetic world fixture's explicit version.
     """
     from decimal import Decimal
@@ -111,6 +117,7 @@ def prepare_program_graph_tax_subsidy_input_case(
     from polisyos.foundry.data_plane import build_input_bindings
     from polisyos.ir.governance.policy_spec import InterventionSpec, MechanismBinding, PolicySpec
     from polisyos.ir.governance.problem_frame import (
+        ConstraintSpec,
         ObjectiveSpec,
         ProblemDomain,
         ProblemFrame,
@@ -134,7 +141,7 @@ def prepare_program_graph_tax_subsidy_input_case(
     if store is None:
         store = FileSystemCAS(tmp_path / "cas")
     try:
-        payload: dict[str, Any] = {"agents": {"income": list(INCOME_VALUES)}}
+        payload: dict[str, Any] = {"agents": {"income": list(income_values)}}
         if opening_balance_usd is not None:
             payload["government_balance"] = opening_balance_usd
         source_ref = store.put_json(
@@ -208,6 +215,11 @@ def prepare_program_graph_tax_subsidy_input_case(
         problem_frame = ProblemFrame(
             problem_id="program_graph_tax_subsidy_input",
             domain=ProblemDomain.FISCAL,
+            hard_constraints=(
+                [ConstraintSpec(constraint_id="min_balance", value=minimum_balance_usd)]
+                if minimum_balance_usd is not None
+                else []
+            ),
             objectives=[
                 ObjectiveSpec(
                     objective_id="opening_balance",
@@ -220,28 +232,33 @@ def prepare_program_graph_tax_subsidy_input_case(
             policy_id="program_graph_tax_subsidy_input",
             interventions=[
                 InterventionSpec(
-                    intervention_id="fixture_subsidy",
+                    intervention_id=action_id,
                     kind="tax_subsidy",
                     target=SelectorPredicate(
                         field="id",
                         operator=SelectorOperator.EQUALS,
-                        value="all",
+                        value=target,
                     ),
                     schedule=ScheduleSpec(
                         start_step=mechanism_start_step, duration_steps=mechanism_duration_steps
                     ),
-                    params={"rate": Decimal(str(SUBSIDY_RATE))},
+                    params={"rate": Decimal(str(subsidy_rate))},
                     measurement_expectations=dict(intervention_measurement_expectations or {}),
                     notes=list(intervention_notes),
                 )
+                for action_id, target in subsidy_targets
             ],
-            mechanism_bindings=[
-                MechanismBinding(
-                    binding_id="fixture_subsidy_binding",
-                    mechanism_id="tax_subsidy",
-                    intervention_ids=["fixture_subsidy"],
-                )
-            ],
+            mechanism_bindings=(
+                [
+                    MechanismBinding(
+                        binding_id="fixture_subsidy_binding",
+                        mechanism_id="tax_subsidy",
+                        intervention_ids=[action_id for action_id, _ in subsidy_targets],
+                    )
+                ]
+                if subsidy_targets
+                else []
+            ),
         )
         model_spec = ModelSpec(
             model_id="program_graph_tax_subsidy_input",

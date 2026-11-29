@@ -22,7 +22,10 @@ from polisyos.foundry.methods import BootstrapExecutionWork
 from .models import SearchMethodRunProfile
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from polisyos.core.artifacts import ArtifactStore
+    from polisyos.scientist.compute.job_spec import JobSpec
 
 
 _METHOD_REQUEST_CANON_SPEC = CanonSpec(
@@ -97,6 +100,34 @@ def fingerprint_method_input_value(value: Any) -> MethodInputValueFingerprint:
         dtype=canonical_dtype.str,
         shape=original_shape,
         sha256=hashlib.sha256(canonical_array.tobytes(order="C")).hexdigest(),
+    )
+
+
+def _recompute_method_dispatch_binding(
+    spec: JobSpec,
+    *,
+    method_state: Mapping[str, Any],
+    input_schemas: Mapping[str, SchemaInfo | None],
+) -> MethodDispatchBinding:
+    """Derive the dispatch witness from an exact job and its selected inputs."""
+    if spec.job_kind != "method" or not spec.method_fqn:
+        raise ValueError("method_dispatch_requires_exact_method_job")
+    fingerprints = {
+        name: fingerprint_method_input_value(value) for name, value in sorted(method_state.items())
+    }
+    return MethodDispatchBinding(
+        schema_version=(
+            "1.2"
+            if not fingerprints or any(not item.shape for item in fingerprints.values())
+            else "1.1"
+        ),
+        method_fqn=spec.method_fqn,
+        method_version=spec.method_version,
+        method_seed=spec.seed,
+        method_params_fingerprint=_fingerprint_method_request_material(dict(spec.method_params)),
+        input_refs=dict(spec.input_refs),
+        input_schemas=dict(input_schemas),
+        input_state_fingerprints=fingerprints,
     )
 
 

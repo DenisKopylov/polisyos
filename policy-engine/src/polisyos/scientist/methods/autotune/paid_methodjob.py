@@ -33,8 +33,7 @@ from polisyos.foundry.methods import ComputeBackend, MethodRegistry, MethodSigna
 from polisyos.scientist.compute.job_spec import JobKey, JobResult, JobSpec
 from polisyos.scientist.methods.autotune.execution_work import (
     MethodDispatchBinding,
-    _fingerprint_method_request_material,
-    fingerprint_method_input_value,
+    _recompute_method_dispatch_binding,
 )
 from polisyos.scientist.orchestration.engine.budget import BudgetLimit
 from polisyos.scientist.orchestration.engine.budget_ledger import (
@@ -527,7 +526,7 @@ class PaidMethodJobExecutor:
         tariff = self._load_tariff()
         if spec.method_fqn != tariff.method_fqn or spec.method_version != tariff.method_version:
             raise ValueError("methodjob_compute_tariff_request_mismatch")
-        signature = _validate_registered_tariff(tariff)
+        _validate_registered_tariff(tariff)
         if set(subject_refs) != set(spec.input_refs):
             raise ValueError("methodjob_compute_selected_subject_set_mismatch")
         normalized_subjects: dict[str, SelectedArtifactRef] = {}
@@ -557,11 +556,14 @@ class PaidMethodJobExecutor:
             raise ValueError("methodjob_compute_method_state_fingerprint_mismatch")
         request_basis_sha256 = fingerprint(dict(request_basis), canon_spec=_CANON_SPEC)
         job_spec_sha256 = fingerprint(spec_payload, canon_spec=_SAFE_CANON_SPEC)
-        dispatch_binding = self._expected_dispatch_binding(
-            signature=signature,
-            spec=spec,
+        reader = self._fresh_reader()
+        dispatch_binding = _recompute_method_dispatch_binding(
+            spec,
             method_state=method_state,
-            subject_refs=normalized_subjects,
+            input_schemas={
+                name: self._require_selected_ref(reader, ref).artifact_schema
+                for name, ref in sorted(normalized_subjects.items())
+            },
         )
         identity = {
             "schema_version": "scientist.autotune.methodjob_request_identity.v1",
@@ -579,40 +581,6 @@ class PaidMethodJobExecutor:
             "method_dispatch_binding": dispatch_binding.model_dump(mode="json"),
         }
         return tariff, identity, dispatch_binding
-
-    def _expected_dispatch_binding(
-        self,
-        *,
-        signature: MethodSignature,
-        spec: JobSpec,
-        method_state: Mapping[str, Any],
-        subject_refs: Mapping[str, SelectedArtifactRef],
-    ) -> MethodDispatchBinding:
-        """Build the same typed witness as `MethodBackend` from snapshotted inputs."""
-        fingerprints = {
-            name: fingerprint_method_input_value(value)
-            for name, value in sorted(method_state.items())
-        }
-        input_schemas: dict[str, SchemaInfo | None] = {}
-        reader = self._fresh_reader()
-        for name, ref in sorted(subject_refs.items()):
-            input_schemas[name] = self._require_selected_ref(reader, ref).artifact_schema
-        return MethodDispatchBinding(
-            schema_version=(
-                "1.2"
-                if not fingerprints or any(not item.shape for item in fingerprints.values())
-                else "1.1"
-            ),
-            method_fqn=signature.fqn,
-            method_version=signature.version,
-            method_seed=spec.seed,
-            method_params_fingerprint=_fingerprint_method_request_material(
-                dict(spec.method_params)
-            ),
-            input_refs=dict(spec.input_refs),
-            input_schemas=input_schemas,
-            input_state_fingerprints=fingerprints,
-        )
 
     def _load_tariff(
         self,

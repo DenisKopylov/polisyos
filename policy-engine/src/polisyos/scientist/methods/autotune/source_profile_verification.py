@@ -369,6 +369,7 @@ def _verify_search_source_profile_receipt(
     expected_method_run_profile: SearchMethodRunProfile | None = None,
     require_warm_start_eligible: bool = False,
     _skip_fit_recomputation: bool = False,
+    _require_exact_dispatch: bool = False,
 ) -> tuple[BayesianSourceProfile, dict[str, Any], ArtifactRef] | None:
     """Fresh-read the complete candidate-grade Search → MethodJob → CAS source chain."""
     from polisyos.core.artifacts import load_core_json_artifact
@@ -686,6 +687,25 @@ def _verify_search_source_profile_receipt(
             )
         ):
             return None
+
+        if _require_exact_dispatch:
+            from .execution_work import MethodDispatchBinding, _recompute_method_dispatch_binding
+
+            if evidence_payload.get("method_dispatch_binding_status") != "recomputed":
+                return None
+            observed_dispatch = MethodDispatchBinding.model_validate(
+                evidence_payload.get("method_dispatch_binding"), strict=True
+            )
+            expected_dispatch = _recompute_method_dispatch_binding(
+                job_spec,
+                method_state=method_state,
+                input_schemas={
+                    role: reader.get_manifest(ref).artifact_schema
+                    for role, ref in job_spec.input_refs.items()
+                },
+            )
+            if observed_dispatch != expected_dispatch:
+                return None
 
         metric = receipt.get("metric")
         split = BenchmarkSplit(receipt.get("split"))

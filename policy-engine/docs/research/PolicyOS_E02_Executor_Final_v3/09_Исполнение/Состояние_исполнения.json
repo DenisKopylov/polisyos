@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Thirty-one named local requirements qualify. OPT-01-05, OPT-02-01, TRN-01-04, FUN-01-03 and FUN-03-01 have partial evidence.",
-        "next": "Complete Search service custody and the composed native GP/transfer profiles, validate the exact fiscal and Funnel producer-to-reader paths, and wire the selected N9 permit with atomic Runtime effect. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05, TRN-01-04, FUN-01-03 and FUN-03-01 have partial evidence.",
+        "next": "Complete the composed native GP transfer, selected paid and fiscal sources, and stock Funnel and Runtime replays. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -41779,7 +41779,7 @@
       "track_id": "02-A",
       "track_position": 4,
       "implementation_status": "NOT_STARTED",
-      "local_qualification": "NOT_RUN",
+      "local_qualification": "PARTIAL",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": null,
       "base_commit": null,
@@ -41799,9 +41799,81 @@
         "TEST-OPT-03-03",
         "TEST-OPT-03-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "opt-native-gp-checkpoint",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt03-local.MVsuBvTe/final-local/",
+          "result": "51 PASS on pinned archive plus exact selected source and tests. Native cap logic and atomic fitted model restore, including missing/null Torch RNG and corrupted transform counterexamples.",
+          "source_commit": "a2d3b64d1503e4ada982303b87ec272aad236fe8",
+          "guard_sha256": "305b24f2da50c20d8cb1eb7263bab2cb0582bad5d95354906b0573bb64eb5734"
+        },
+        {
+          "id": "opt-gp-conditional-timing",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt03-local.MVsuBvTe/timing-qualified/",
+          "result": "Actual 8-row full fit, condition to 9, fresh restore and due refit at 12; independent NumPy Cholesky witness confirms posterior mean/covariance/UCB. Retains separate timing for fit and condition.",
+          "source_commit": "a2d3b64d1503e4ada982303b87ec272aad236fe8",
+          "guard_sha256": "035b76d903cc3c92d384a0e929f2b22d50196b81081c4b881667ff73ac75f93c"
+        }
+      ],
       "blockers": [],
-      "deferred_ids": []
+      "deferred_ids": [],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-OPT-03-01",
+          "test_id": "TEST-OPT-03-01",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual training law rejects invalid caps before fit, reuses nonduplicate selected rows, and enforces cap 1 without implicitly fitting all rows.",
+          "criterion_pointer": "04_Трассировка/OPT-03.json#/requirements/0",
+          "test_ids": [
+            "TEST-OPT-03-01"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B02"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-native-gp-checkpoint"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-OPT-03-02",
+          "test_id": "TEST-OPT-03-02",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Native fitted restore materializes and verifies model, transforms, data and Torch RNG before switching live owner state. Missing RNG and corrupt data/NaN restore fail without advancing iteration or changing model/posterior.",
+          "criterion_pointer": "04_Трассировка/OPT-03.json#/requirements/1",
+          "test_ids": [
+            "TEST-OPT-03-02"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B01"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-native-gp-checkpoint"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-OPT-03-03",
+          "test_id": "TEST-OPT-03-03",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Native SingleTaskGP conditions 8→9 without refit, fresh restore preserves the same learned basis and scheduled 12-row refit. Independent Cholesky posterior witnesses and distinct resource observations cover the admitted small numerical profile.",
+          "criterion_pointer": "04_Трассировка/OPT-03.json#/requirements/2",
+          "test_ids": [
+            "TEST-OPT-03-03"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B01"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-native-gp-checkpoint",
+            "opt-gp-conditional-timing"
+          ],
+          "remaining_kinds": []
+        }
+      ]
     },
     {
       "packet_id": "OPT-04",
@@ -42069,6 +42141,27 @@
           "result": "37 pass and nine stable source pins. Actual traced generator authors different candidates under two explicit JSON service requests, and LegacySearchServiceAdapter.tell preserves the exact detached request without reinterpreting the evaluated subject.",
           "source_commit": "a43991ab5e7a1883da510d2e6172a9fd8893dd73",
           "guard_sha256": "e377d1f273e66e20df795c7fa2cd1c9b6f123dc97f170e16182cbea5f93261a0"
+        },
+        {
+          "id": "srv-split-work-admission",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv01-work-admission.fUwzFptx/qualified-r3/",
+          "result": "The same Search owner admits split work, reserves pending capacity, and accounts actual Gateway spend against a FileBudgetLedger. New ask is refused after exhaustion, while the exact issued result remains tellable.",
+          "source_commit": "fedf4a81f0504636b3cef6bfc559710574578404",
+          "guard_sha256": "564fd26383f91300bf827692e517ba0aa285585e85b0e48bcc8368995d6b9f38"
+        },
+        {
+          "id": "srv-stock-autotune-gateway-composition",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv01-work-admission.fUwzFptx/runner-replay/",
+          "result": "Two exact source-pinned real provider-wire SearchLoopRunner outcomes pass under fixture transport. The owner distinguishes committed spend and unavailable cost.",
+          "source_commit": "fedf4a81f0504636b3cef6bfc559710574578404",
+          "guard_sha256": "5fbe17bd2a207da4d576552ba352429fcad40361c7999ef3f9d37f2038f49d7f"
+        },
+        {
+          "id": "srv-installed-current-historical",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv01-installed.wiNh5Wbi/reader-budget-r1/",
+          "result": "Offline wheel from exact Git tree, 3,804 installed paths match. Three standalone readers test import boundaries, actual ask/tell owner, and pre-extraction historical and newly written Search records. Source and network unavailable to consumers.",
+          "source_commit": "fedf4a81f0504636b3cef6bfc559710574578404",
+          "guard_sha256": "2551f1901becfa0aeb8c2831b085536ea6a39603e3a9204558425eca7bffe48f"
         }
       ],
       "blockers": [],
@@ -42108,6 +42201,41 @@
           "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "srv-explicit-service-request"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-SRV-01-03",
+          "test_id": "TEST-SRV-01-03",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Split ask/tell uses the same admission, reservation, and accounting owner as run. A durable spend limit prevents a new generator call, and a valid already issued evaluation commits with its own source and retained capacity. The detached snapshot carries current counts and budget.",
+          "criterion_pointer": "04_Трассировка/SRV-01.json#/requirements/2",
+          "test_ids": [
+            "TEST-SRV-01-03"
+          ],
+          "binding_ids": [
+            "E02-I02-A-B03"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "srv-split-work-admission",
+            "srv-stock-autotune-gateway-composition"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-SRV-01-04",
+          "test_id": "TEST-SRV-01-04",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Three fresh processes use the actual offline installed wheel. Lazy old names resolve to the current types with the eager-controller trap active. Real shared-owner ask/tell keeps the admitted EUR 2, and the independent reader opens old EUR 7 and the original CandidateProposal FQN without checkout access.",
+          "criterion_pointer": "04_Трассировка/SRV-01.json#/requirements/3",
+          "test_ids": [
+            "TEST-SRV-01-04"
+          ],
+          "binding_ids": [],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "srv-installed-current-historical"
           ],
           "remaining_kinds": []
         }
@@ -42159,11 +42287,75 @@
           "result": "Exact retained Decimal 1E-500 never becomes settled zero at the stopping consumer. Settled zero and ordinary spend remain distinct. Forty-nine scoped checks pass.",
           "source_commit": "7e390c755a799d02d4c5b31d9391efccb9d29f46",
           "guard_sha256": "e0792fb39bd1dccff0f9dc56a9fc553683cb1024c8d1307a50b2083875e8fad6"
+        },
+        {
+          "id": "ctl-single-creator-compute-reservation",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl03-evaluator-budget.kMf9dnkp/qualified-r2/",
+          "result": "147 PASS. Atomic exact compute ledger distinguishes creation from cold replay, refusal after lost acknowledgement, and a settled zero with no second creation.",
+          "source_commit": "79974dd6f1359bda4108aa29142ddd9d6f7b725f",
+          "guard_sha256": "f15cf434be91dbadba24b7bfccbc8a9270389cd1379927242ed4b6acde7d5b00"
+        },
+        {
+          "id": "ctl-search-work-admission",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv01-work-admission.fUwzFptx/qualified-r3/",
+          "result": "59 passing stock checks include actual Stage B sentinel accounting, finite physical work, retained late tell, and a typed durable producer budget.",
+          "source_commit": "fedf4a81f0504636b3cef6bfc559710574578404",
+          "guard_sha256": "564fd26383f91300bf827692e517ba0aa285585e85b0e48bcc8368995d6b9f38"
+        },
+        {
+          "id": "ctl-compute-settlement-selected-receipt",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl03-evaluator-budget.kMf9dnkp/receipt-qualified/",
+          "result": "148 affected budget tests pass. The ledger settles exactly once and retains the selected CAS receipt profile atomically. A same-body alternative profile conflicts on replay.",
+          "source_commit": "895662c26e5b9e307c14473ca0e07638ca335bac",
+          "guard_sha256": "adcc9cc5858b79fd31bdd84dd87ea78d3b753672722da222a3a8af8a0409e2e8"
+        },
+        {
+          "id": "ctl-invalid-policy-training-exclusion",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt02-served.priDvfhT/adapter-final-r2/",
+          "result": "Seven pinned tests pass. The optimizer adapter preserves invalid source diagnostics and entered attempts while withholding training success. The real split probe no longer admits its four invalid rows.",
+          "source_commit": "58b2c61149aca0bfa978a3894409c30528f98421",
+          "guard_sha256": "0e480a557fa0f64412a531cc1206eb5b328b58834a1833ebd1e1f019db7ac1a0"
         }
       ],
       "blockers": [],
       "deferred_ids": [],
       "requirement_results": [
+        {
+          "requirement_id": "REQ-CTL-03-01",
+          "test_id": "TEST-CTL-03-01",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Ordinary scientific count deducts only sentinel evaluations that enter Stage B. A Stage A rejection consumes the tracked attempt and leaves the ordinary Stage B denominator intact.",
+          "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/0",
+          "test_ids": [
+            "TEST-CTL-03-01"
+          ],
+          "binding_ids": [
+            "E02-I02-A-B03"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "ctl-search-work-admission"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-CTL-03-02",
+          "test_id": "TEST-CTL-03-02",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Both evaluation paths enforce an independent finite physical attempt budget, including sentinel-only producers. Exhaustion preserves separately tracked ordinary work, and pending authorized work remains reportable.",
+          "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/1",
+          "test_ids": [
+            "TEST-CTL-03-02"
+          ],
+          "binding_ids": [
+            "E02-I02-A-B03"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "ctl-search-work-admission"
+          ],
+          "remaining_kinds": []
+        },
         {
           "requirement_id": "REQ-CTL-03-03",
           "test_id": "TEST-CTL-03-03",
@@ -42181,6 +42373,49 @@
             "ctl-cost-projection"
           ],
           "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-CTL-03-04",
+          "test_id": "TEST-CTL-03-04",
+          "status": "PARTIAL",
+          "basis": "The exact durable compute reservation gives one creator dispatch eligibility. Charge and selected CAS receipt profile commit in one ledger write. The actual paid MethodJob, live attempt authority, and mixed-budget consumer are still being qualified.",
+          "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/3",
+          "test_ids": [
+            "TEST-CTL-03-04"
+          ],
+          "binding_ids": [
+            "E02-I02-A-B03"
+          ],
+          "assessment": "selected_profile_partial",
+          "evidence_refs": [
+            "ctl-single-creator-compute-reservation",
+            "ctl-compute-settlement-selected-receipt"
+          ],
+          "remaining_kinds": [
+            "bridge_missing",
+            "semantic_test_missing"
+          ]
+        },
+        {
+          "requirement_id": "REQ-CTL-03-05",
+          "test_id": "TEST-CTL-03-05",
+          "status": "PARTIAL",
+          "basis": "Malformed typed policy rows no longer become optimizer success. The exact source-backed positive, full-loop retained diagnostics, and explicit null across split transport still need composed qualification.",
+          "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/4",
+          "test_ids": [
+            "TEST-CTL-03-05"
+          ],
+          "binding_ids": [
+            "E02-I02-A-B03"
+          ],
+          "assessment": "selected_profile_partial",
+          "evidence_refs": [
+            "ctl-invalid-policy-training-exclusion"
+          ],
+          "remaining_kinds": [
+            "bridge_missing",
+            "semantic_test_missing"
+          ]
         }
       ]
     },
@@ -42462,6 +42697,13 @@
           "result": "162 qualified checks on shipped decision files; later lifecycle cost changes do not modify the tested lesson-hint method. Real ETS observed-source changes bind the prior and exact new evidence. Fresh registry replays conservative transfer; same-observation wrapper and removed evidence refuse.",
           "source_commit": "d130c13a0569355778cc7d429e70ba98c18dca40",
           "guard_sha256": "2b7cb1aacac232a4b55ee0255ed1e3dd9c15a090a41c335c5bdeffbe9e648bc8"
+        },
+        {
+          "id": "trn-current-historical-calibration-read",
+          "output": "Primary:policy-engine/_cache/e02/trn03-calibration-grades.IqFkiVgt/independent-commit-bound/qualified-r2/",
+          "result": "Five exact committed-source checks pass for query, fresh top_patterns, calibration report, historical snapshot and v1 reader. No dependency on unreleased report 1.2.",
+          "source_commit": "44c1d6a9feed0767f901d652eeb9f351ea8b54f5",
+          "guard_sha256": "75d6b6d2c44af4af859b4fd9b6aedd3dce25efbba12f0e4d075631af70fe51fb"
         }
       ],
       "blockers": [],
@@ -42489,7 +42731,7 @@
           "requirement_id": "REQ-TRN-03-02",
           "test_id": "TEST-TRN-03-02",
           "status": "CONFIRMED_LOCAL_PROFILE",
-          "basis": "For the exact 100-day card, query, patterns and the current report agree on confidence 0.5 / low_confidence. Historical 0.9 / local remains identified in JSON and Markdown. Raw snapshots without source resolution stay historical; unknown/future time and foreign tenant do not establish current grade. Distinct current and original stock v1.0 report reads preserve selected profiles and bytes.",
+          "basis": "Query gives the selected current .5/low grade. Fresh top_patterns and report distinguish the original .9/local, the observed current grade and effective time. Snapshot/legacy rows remain explicitly historical and cannot become current without the selected source.",
           "criterion_pointer": "04_Трассировка/TRN-03.json#/requirements/1",
           "test_ids": [
             "TEST-TRN-03-02"
@@ -42499,10 +42741,7 @@
           ],
           "assessment": "selected_profile_qualified",
           "evidence_refs": [
-            "trn03_report_grade_red",
-            "trn03_report_grade_qualified",
-            "trn03_report_fresh_reader",
-            "trn03_old_report_writer_fresh_reader"
+            "trn-current-historical-calibration-read"
           ],
           "remaining_kinds": []
         },
@@ -42923,11 +43162,69 @@
           "result": "Fresh reader reproduces the actual report and interval, rejects foreign subject, stale generation and withdrawn selected inputs, and detects restored originals. No new fit.",
           "source_commit": "f0b5a6d6521416c030a41a156819cb9ec8fdfa95",
           "guard_sha256": "d8134f4a22ef34ece1deef362e9bdd8b7db985452d3edeed5b3926b3d08fa246"
+        },
+        {
+          "id": "fun-stock-fidelity-effort",
+          "output": "Primary:policy-engine/_cache/e02/lane02-fun02-native.1W24Snqu/fidelity-final/",
+          "result": "61 focused checks. Stock direct and sequential L4 use the same effective configuration, input and score. The configured diagnostic backend reports real invocations and keeps requested 50/500 separate from historical or uninstrumented actual counts.",
+          "source_commit": "60f1e7928c993d82eb5a3202c2ac9275524cc0a0",
+          "guard_sha256": "8c2ffa1e53b337fe0a02757db1d06555d3464d378ff0189e8b8339bb8eeb61b7"
+        },
+        {
+          "id": "fun-native-dr-effort",
+          "output": "Primary:policy-engine/_cache/e02/lane02-fun02-native.1W24Snqu/native-dr-r2/",
+          "result": "Two tests use real registered DR Learner with 40 rows and actual reduced/full 40/80 bootstrap draws. Direct/full and chained/full preserve equal job/result identity and read in a fresh CAS.",
+          "source_commit": "60f1e7928c993d82eb5a3202c2ac9275524cc0a0",
+          "guard_sha256": "e8a3b2608f242a2365d4bc5709fd6d481ecac8b4567c978db7cf2063f20a78ee"
+        },
+        {
+          "id": "fun-zero-audit-source",
+          "output": "Primary:policy-engine/_cache/e02/lane02-fun02-native.1W24Snqu/zero-final-r2/",
+          "result": "Actual ExAnte selected zero, positive source profile and fresh audit. A capped actual path retains zero and partial/DEFER, while empty stays NOT_EVALUATED/None and missing source remains unscored.",
+          "source_commit": "60f1e7928c993d82eb5a3202c2ac9275524cc0a0",
+          "guard_sha256": "714ede0c8686f912775dfb9db8bac12f5da497cf25d537e28865e2240f025e7b"
         }
       ],
       "blockers": [],
       "deferred_ids": [],
       "requirement_results": [
+        {
+          "requirement_id": "REQ-FUN-02-01",
+          "test_id": "TEST-FUN-02-01",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Stock L3/L4 copy only their own bounded mappings and report actual invocations separately from requested effort. A measured native DR case independently verifies completed 40/80 draws and the same L4 parameters/result for direct and chained paths.",
+          "criterion_pointer": "04_Трассировка/FUN-02.json#/requirements/0",
+          "test_ids": [
+            "TEST-FUN-02-01"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B02"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "fun-stock-fidelity-effort",
+            "fun-native-dr-effort"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-FUN-02-02",
+          "test_id": "TEST-FUN-02-02",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The selected actual ExAnte zero is available as a candidate score. Stock Stage B, Blueprint projection and fresh audit distinguish complete zero, capped partial zero, and empty. Source removal/unavailable scope withholds noisy raw zero and publication stays blocked.",
+          "criterion_pointer": "04_Трассировка/FUN-02.json#/requirements/1",
+          "test_ids": [
+            "TEST-FUN-02-02"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B02"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "fun-zero-audit-source"
+          ],
+          "remaining_kinds": []
+        },
         {
           "requirement_id": "REQ-FUN-02-03",
           "test_id": "TEST-FUN-02-03",

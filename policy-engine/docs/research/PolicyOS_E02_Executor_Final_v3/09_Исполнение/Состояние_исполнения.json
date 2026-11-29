@@ -21706,7 +21706,7 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty-eight named local requirements qualify. OPT-01-05, OPT-02-01, OPT-03-04, CTL-03-04/05, TRN-01-04 and FUN-03-01 have partial evidence.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Fifty-two named local requirements qualify. OPT-01-05, OPT-02-01, OPT-03-04, CTL-03-04/05, SRV-03-02, TRN-01-04 and FUN-03-01 have partial evidence.",
         "next": "Finish selected paid and fiscal consumers, duplicate-safe native GP transfer, typed AutoTune control/resume, and the prepared Blueprint calibration input path. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
@@ -41932,8 +41932,8 @@
       "lane_sequence": 10,
       "track_id": "02-A",
       "track_position": 5,
-      "implementation_status": "NOT_STARTED",
-      "local_qualification": "NOT_RUN",
+      "implementation_status": "IN_PROGRESS",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": null,
       "base_commit": null,
@@ -41953,9 +41953,108 @@
         "TEST-OPT-04-03",
         "TEST-OPT-04-04"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "opt-champion-selected-comparison",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt04-release.KTfDHL6S/budget/",
+          "result": "86 selected checks pass, with actual profile-bound split/metric/direction/unit controls, same-basis improving candidate, independent process lock/removal and signed old-or-new atomic publication control.",
+          "source_commit": "c47eeaac0fb39c5c9dd8efba671f99cf163445c6",
+          "guard_sha256": "fb07794a891c5b25bd2a4a2127dc4abcb1486493d6159b177a86252dc1733261"
+        },
+        {
+          "id": "opt-stock-remeasurement-consumer",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt04-preflight.THe1kNn4/composed-runner/",
+          "result": "Three exact current Reflexion cases pass, including loader-first seeded unknown, one actual incumbent remeasurement, one regular candidate improvement, no evaluator on stale/protected preflight, and fresh loader read.",
+          "source_commit": "c47eeaac0fb39c5c9dd8efba671f99cf163445c6",
+          "guard_sha256": "b644fc4c7953cf3127dae6adea24ec45e791eb547d5e265aec470b39d631dfcf"
+        },
+        {
+          "id": "opt-registry-sentinel-scope",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt04-preflight.THe1kNn4/budget/",
+          "result": "16 scoped controls prevent historical or explicit sentinel split promotion and reuse the exact registry protected rebase guard.",
+          "source_commit": "c47eeaac0fb39c5c9dd8efba671f99cf163445c6",
+          "guard_sha256": "e078f83738baba80be6f687263d9dcbf71f55ecb7f34bbb0f19e7716f3a6b296"
+        }
+      ],
       "blockers": [],
-      "deferred_ids": []
+      "deferred_ids": [],
+      "requirement_results": [
+        {
+          "requirement_id": "REQ-OPT-04-01",
+          "test_id": "TEST-OPT-04-01",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The typed registry rejects foreign split, metric, direction and units, including unitless aliasing over actual USD/EUR sources. An exact stock remeasurement changes the basis as a descendant of the selected current predecessor.",
+          "criterion_pointer": "04_Трассировка/OPT-04.json#/requirements/0",
+          "test_ids": [
+            "TEST-OPT-04-01"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B04"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-champion-selected-comparison",
+            "opt-stock-remeasurement-consumer"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-OPT-04-02",
+          "test_id": "TEST-OPT-04-02",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The real Reflexion loader starts with a bare seed, keeps its unknown comparison basis, measures the same incumbent once at zero, then admits a regular winner at one. The fresh loader reads the exact selected job, score, and transition. Unappointed trusted MethodJob remains explicitly blocked.",
+          "criterion_pointer": "04_Трассировка/OPT-04.json#/requirements/1",
+          "test_ids": [
+            "TEST-OPT-04-02"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B04"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-stock-remeasurement-consumer",
+            "opt-registry-sentinel-scope"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-OPT-04-03",
+          "test_id": "TEST-OPT-04-03",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "On the named local POSIX filesystem, two independent actual processes compare the latest predecessor under one lock and keep the correct final pointer. The lock-removal control reproduces stale write, and signed claim crash boundaries retain only an atomic old or new pointer/basis.",
+          "criterion_pointer": "04_Трассировка/OPT-04.json#/requirements/2",
+          "test_ids": [
+            "TEST-OPT-04-03"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B04"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-champion-selected-comparison"
+          ],
+          "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-OPT-04-04",
+          "test_id": "TEST-OPT-04-04",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual CAS writers and registry reject nonfinite inputs before pointer publication, retain finite zero, enforce exact selected sources, and reopen the same supported result in a fresh reader. Source withdrawal and sentinel-role controls refuse.",
+          "criterion_pointer": "04_Трассировка/OPT-04.json#/requirements/3",
+          "test_ids": [
+            "TEST-OPT-04-04"
+          ],
+          "binding_ids": [
+            "E02-I02-B-B04"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "opt-champion-selected-comparison",
+            "opt-registry-sentinel-scope"
+          ],
+          "remaining_kinds": []
+        }
+      ]
     },
     {
       "packet_id": "CTL-01",
@@ -42676,6 +42775,13 @@
           "result": "Four actual warm and control checks pass. The final issued-role group additionally covers exact declared custom aliases, legacy candidate-only warm markers and unchanged historical evaluation bytes. Tracked reserved-field census parses 3,467 Python sources.",
           "source_commit": "763218af2fd42a46827ca9894e2d914e1e73f3b7",
           "guard_sha256": "6c5f2ef8471e73835a696a87a2178480f6c322a1d11a4352b46286d85a68a977"
+        },
+        {
+          "id": "srv-interruption-retained-checkpoint",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-checkpoint-reader-r2.MAuQYcvM/budget/",
+          "result": "Three actual MethodJob error/cancellation cases preserve the original failure and selected evaluation score 7. Independent fresh Core run reader checks exact source removal/restoration and mismatched selected profile refusal.",
+          "source_commit": "0cf04d0a5b1d8f0e96c52196912e8c573b71c27e",
+          "guard_sha256": "b0f3a7023a1d6d5bc7b2ab61033aecce4e50cd266a69d750d85e279d11d9b498"
         }
       ],
       "blockers": [],
@@ -42698,6 +42804,28 @@
             "srv-stock-control-role"
           ],
           "remaining_kinds": []
+        },
+        {
+          "requirement_id": "REQ-SRV-03-02",
+          "test_id": "TEST-SRV-03-02",
+          "status": "PARTIAL",
+          "basis": "An actual stock runner partial produces recoverable immutable selected evaluation evidence after failure or cancellation through the Core checkpoint reader. The stock runner-to-owner bridge and explicit authorized continuation with exact resumable state are still open.",
+          "criterion_pointer": "04_Трассировка/SRV-03.json#/requirements/1",
+          "test_ids": [
+            "TEST-SRV-03-02"
+          ],
+          "binding_ids": [
+            "E02-I02-A-B01",
+            "E02-I02-A-B02"
+          ],
+          "assessment": "selected_profile_partial",
+          "evidence_refs": [
+            "srv-interruption-retained-checkpoint"
+          ],
+          "remaining_kinds": [
+            "bridge_missing",
+            "semantic_test_missing"
+          ]
         },
         {
           "requirement_id": "REQ-SRV-03-03",

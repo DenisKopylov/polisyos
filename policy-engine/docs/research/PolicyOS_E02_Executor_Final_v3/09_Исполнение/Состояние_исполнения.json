@@ -21700,14 +21700,14 @@
     {
       "lane_id": "LANE-02",
       "sequence": 10,
-      "implementation_status": "IN_PROGRESS",
-      "local_qualification": "NOT_RUN",
+      "implementation_status": "LOCAL_IMPLEMENTATION_COMPLETE",
+      "local_qualification": "QUALIFIED_NAMED_LOCAL_PROFILES",
       "capability_acceptance": "NOT_RUN",
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Sixty-seven named local requirements qualify; E02-I02-B/C/D qualify on named profiles. SRV-03-02 has partial local evidence.",
-        "next": "Complete paid-only same-run continuation at the final live-owner claim boundary and bind E02-I02-A. DA-08 and G retain separate acceptance.",
+        "status": "LOCAL_IMPLEMENTATION_COMPLETE. Sixteen packets, all 68 original requirements and 68 original test contracts locally qualified, and E02-I02-A/B/C/D qualified on named profiles.",
+        "next": "DA-08 including X03-B03 after the final LANE-12 freeze, and independent G acceptance. LANE-11 and LANE-12 remain unopened pending separate execution.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -42906,7 +42906,7 @@
       "track_id": "02-B",
       "track_position": 5,
       "implementation_status": "NOT_STARTED",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": null,
       "base_commit": null,
@@ -42975,6 +42975,20 @@
           "result": "Finite established installed census carried forward and reconciled on 10,177 named inputs, 7,616 Python, no parse gaps. Retain supported lazy and historic aliases; actual native runtime is the direct owner.",
           "source_commit": "43d8fd0c0216",
           "guard_sha256": "5d76ef4a183eaf8fbfe9f1a564156d7000592f6b74e459c26e4671862b546008"
+        },
+        {
+          "id": "srv-exact-paid-cold-resume-and-current-owner-claim",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-priced-cold-reader.oPmQlegG/budget-live-final/",
+          "result": "Actual stock v1.3 priced resume retains original selected measurement and 0.125 cost, performs one next native MethodJob, then fresh process reads both selected receipts at 0.250. False ledger/live scope/late scope closure refuse before claim. Exact trace and ledger bytes unchanged by reading.",
+          "source_commit": "9e960314055eb1b52dae4fa11e0e1a67a7976a41",
+          "guard_sha256": "75449a336a77681f34a39486a5269b2d9e679bd45f0dca2502b5462667983751"
+        },
+        {
+          "id": "srv-price-scope-close-and-core-append",
+          "output": "Primary:policy-engine/_cache/e02/lane02-srv03-complex-native.x0YBaXx6/paid-live-r2-stock/",
+          "result": "Actual budget scope closes during receipt read. Existing scope guard stops before Core claim, current retry consumes once, individual receipts and exact paid compute count remain. Four stock checks passed.",
+          "source_commit": "9e960314055eb1b52dae4fa11e0e1a67a7976a41",
+          "guard_sha256": "5dbeb89c9ce9a6a4fca313afdcf31241a65300528ca3c33d70f88b7d11d4ec98"
         }
       ],
       "blockers": [],
@@ -43001,8 +43015,8 @@
         {
           "requirement_id": "REQ-SRV-03-02",
           "test_id": "TEST-SRV-03-02",
-          "status": "PARTIAL",
-          "basis": "The ordinary unpriced native runner and fresh reader consume the same selected owned checkpoint and preserve prior numerical work, exact artifact and budgets/attempts. A same-route paid-only continuation with prior settlement is still under qualification.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Real configured ordinary and paid prefit Sobol continuation preserve original selected numerical work, exact scope, cap and paid settlement. Fresh reader consumes the same durable Core claim and both selected results. Copied ledger, scope close at commit, unresolved physical work and checkpoint replay refuse before effect.",
           "criterion_pointer": "04_Трассировка/SRV-03.json#/requirements/1",
           "test_ids": [
             "TEST-SRV-03-02"
@@ -43011,14 +43025,14 @@
             "E02-I02-A-B01",
             "E02-I02-A-B02"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
             "srv-interruption-retained-checkpoint",
-            "srv-public-sobol-same-core-resume"
+            "srv-public-sobol-same-core-resume",
+            "srv-exact-paid-cold-resume-and-current-owner-claim",
+            "srv-price-scope-close-and-core-append"
           ],
-          "remaining_kinds": [
-            "semantic_test_missing"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-SRV-03-03",
@@ -44331,10 +44345,18 @@
     },
     {
       "scenario_id": "E02-I02-A",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "98da5f4e0619d3780f34b9182d5243cff6167284",
+      "profile": "Configured supported Python 3.14 local CPU. Explicit live Core/search owner, stock scoped native Sobol and paid MethodJobs, controlled provider transport, separated candidate and champion roles, selected stock Drafter and fresh consumers.",
+      "evidence": [
+        {
+          "id": "ctl_srv_stp_i02_a_stock_resume_money_affinity",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02-a-preflight.KQXL4m/qualification.json",
+          "result": "Four bound I02-A groups with 17 occurrences and 16 unique local requirements/tests. Actual owned paid/complex continuation, late/stale and overlapping denial, atomic mixed spend, honest distinct terminal reasons and fresh selected readers.",
+          "source_commit": "98da5f4e0619d3780f34b9182d5243cff6167284",
+          "guard_sha256": "568a835bcaa8159d20f1d15ce0670042811642e0e4c4729a6ca8b76a580ed5e1"
+        }
+      ],
       "binding_ids": [
         "E02-I02-A-B01",
         "E02-I02-A-B02",

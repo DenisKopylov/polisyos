@@ -745,7 +745,11 @@ class _NativeSearchControllerPort(Protocol):
     def _begin_native_run(self, initial_context: dict[str, Any]) -> None: ...
 
     def _resume_native_run(
-        self, retained: SearchResult, initial_context: dict[str, Any]
+        self,
+        retained: SearchResult,
+        initial_context: dict[str, Any],
+        *,
+        retained_control_refs: tuple[ArtifactRef, ...] = (),
     ) -> datetime: ...
 
     def _finish_native_run(

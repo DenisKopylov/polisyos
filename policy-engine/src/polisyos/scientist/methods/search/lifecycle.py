@@ -15,6 +15,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
+from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.contracts.runtime import (
     CompletedExAnteCandidateSource,
     MethodMetricCandidateScore,
@@ -25,6 +26,7 @@ from polisyos.scientist.methods.search.contracts import (
     CandidateProposal,
     EvaluationBundle,
     GenerationNotice,
+    GenerationTransition,
     SearchInterruption,
     SearchIteration,
     SearchResult,
@@ -740,7 +742,11 @@ class _SearchLifecycleOwner:
         controller_logger.info(f"Starting search {search_id}")
 
     def _resume_native_run(
-        self, retained: SearchResult, initial_context: dict[str, Any]
+        self,
+        retained: SearchResult,
+        initial_context: dict[str, Any],
+        *,
+        retained_control_refs: tuple[ArtifactRef, ...] = (),
     ) -> datetime:
         """Install one admitted single-stage continuation without replaying work."""
         if (
@@ -761,15 +767,22 @@ class _SearchLifecycleOwner:
             or self._diversity_enabled
         ):
             raise ValueError("search_resume_profile_unsupported")
+        if type(retained_control_refs) is not tuple or any(
+            type(ref) is not ArtifactRef or ref.manifest_profile_sha256 is None
+            for ref in retained_control_refs
+        ):
+            raise ValueError("search_resume_selected_control_refs_required")
+        controls = len(retained_control_refs)
+        completed_evaluations = retained.iterations_completed + controls
         if (
             retained.pareto_projection is not None
             or retained.stage_a_evaluations != 0
-            or retained.stage_b_evaluations != retained.iterations_completed
+            or retained.stage_b_evaluations != completed_evaluations
             or len(retained.history) != retained.iterations_completed
             or not retained.history
-            or retained.telemetry.get("sentinel_evaluations") != 0
+            or retained.telemetry.get("sentinel_evaluations") != controls
+            or retained.telemetry.get("sentinel_stage_b_evaluations") != controls
             or retained.telemetry.get("training_evaluations") != 0
-            or retained.telemetry.get("generation_transition") is not None
         ):
             raise ValueError("search_resume_retained_work_unresolved")
         if not isfinite(retained.total_duration_seconds) or retained.total_duration_seconds < 0:
@@ -785,20 +798,26 @@ class _SearchLifecycleOwner:
             history=deepcopy(retained.history),
             evaluation_iterations=retained.iterations_completed,
             stage_b_evaluations=retained.stage_b_evaluations,
+            sentinel_evaluations=controls,
+            sentinel_stage_b_evaluations=controls,
         )
         resumed.restore_work_attempts(retained.telemetry.get("work_attempts"))
         attempts = resumed.work_attempt_payload()
+        self._restore_retained_empty_streak(
+            resumed, retained.telemetry.get("generation_transition")
+        )
         generation = attempts["generation"]
         evaluation = attempts["evaluation"]
+        expected_generation = (
+            (completed_evaluations + resumed.empty_generation_attempts,)
+            if controls
+            else (retained.iterations_completed - 1, retained.iterations_completed)
+        )
         if (
-            evaluation["started"] != retained.iterations_completed
-            or evaluation["completed"] != retained.iterations_completed
+            evaluation["started"] != completed_evaluations
+            or evaluation["completed"] != completed_evaluations
             or generation["failed"] + generation["cancelled"] == 0
-            or generation["completed"]
-            not in (
-                retained.iterations_completed - 1,
-                retained.iterations_completed,
-            )
+            or generation["completed"] not in expected_generation
         ):
             raise ValueError("search_resume_attempts_do_not_match_retained_work")
         self._restore_retained_search_frontier(resumed)
@@ -816,6 +835,31 @@ class _SearchLifecycleOwner:
         self._replace_run_state(retained.search_id, prepared=resumed)
         self._refresh_budget_snapshot(initial_context)
         return start_time
+
+    def _restore_retained_empty_streak(self, resumed: SearchRunState, transition: Any) -> None:
+        """Keep measured retry attempts without recreating a previous process's clock."""
+        if not resumed.sentinel_evaluations and transition is None:
+            return
+        if (
+            not resumed.sentinel_evaluations
+            or type(transition) is not dict
+            or transition.get("kind") != GenerationTransition.TRANSIENT_EMPTY.value
+            or "terminal_reason" in transition
+            or "reuse" in transition
+        ):
+            raise ValueError("search_resume_generation_transition_unresolved")
+        retries = transition.get("empty_generation_attempts")
+        reason = transition.get("source_reason")
+        if (
+            type(retries) is not int
+            or not 0 < retries < self._config.max_empty_generation_attempts
+            or (reason is not None and (type(reason) is not str or not reason.strip()))
+        ):
+            raise ValueError("search_resume_empty_streak_invalid")
+        resumed.empty_generation_attempts = retries
+        resumed.empty_generation_retry_expired = True
+        resumed.generation_transition = GenerationTransition.TRANSIENT_EMPTY
+        resumed.generation_source_reason = reason
 
     def _restore_retained_search_frontier(self, resumed: SearchRunState) -> None:
         """Recompute local selection from retained observations under the same rules."""
@@ -2023,7 +2067,6 @@ class _SearchLifecycleOwner:
         evaluation: PolicyEvaluationVector | None,
         stage_b_result: dict[str, Any],
     ) -> tuple[Any | None, Any | None, bool]:
-        from polisyos.core.artifacts.manifest import ArtifactRef
         from polisyos.scientist.methods.search.pareto_registry import (
             verify_policy_evaluation_source,
         )

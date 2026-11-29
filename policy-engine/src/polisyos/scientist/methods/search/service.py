@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime
 from time import monotonic, sleep
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.common import logger as common_logger
 from polisyos.scientist.methods.search.contracts import (
@@ -34,6 +34,9 @@ from polisyos.scientist.methods.search.frontier import (
     materialize_candidate_proposal,
 )
 from polisyos.scientist.methods.search.sentinels import extract_sentinel_metadata
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts.manifest import ArtifactRef
 
 logger = common_logger.get_logger(__name__)
 
@@ -323,12 +326,14 @@ class _NativeSearchServiceDriver:
         *,
         retained: SearchResult,
         initial_context: dict[str, Any],
+        retained_control_refs: tuple[ArtifactRef, ...] = (),
     ) -> SearchResult:
         """Continue a checkpoint admitted by the actual runner's resume owner."""
         return self._drive_native_search(
             initial_context=initial_context,
             initial_candidate=None,
             retained=retained,
+            retained_control_refs=retained_control_refs,
         )
 
     def _drive_native_search(
@@ -337,6 +342,7 @@ class _NativeSearchServiceDriver:
         initial_context: dict[str, Any],
         initial_candidate: dict[str, Any] | None,
         retained: SearchResult | None,
+        retained_control_refs: tuple[ArtifactRef, ...] = (),
     ) -> SearchResult:
         with self.owner._run_operation(full_run=True), self.owner._producer_scope():
             previous_generation = self.owner._run_generation
@@ -345,7 +351,9 @@ class _NativeSearchServiceDriver:
                 if retained is None:
                     self.owner._begin_native_run(initial_context)
                 else:
-                    start_time = self.owner._resume_native_run(retained, initial_context)
+                    start_time = self.owner._resume_native_run(
+                        retained, initial_context, retained_control_refs=retained_control_refs
+                    )
                 return self._run_admitted(
                     start_time=start_time,
                     initial_context=initial_context,
@@ -469,6 +477,7 @@ class _NativeSearchServiceDriver:
             state.empty_generation_attempts = 0
             state.empty_generation_retry_deadline = None
             state.empty_generation_retry_at = None
+            state.empty_generation_retry_expired = False
         stopping_reason = self._stopping_reason(initial_context)
         if stopping_reason is None and not batch:
             stopping_reason = self._empty_generation_stop(notice, wait_for_retry=wait_for_retry)
@@ -483,6 +492,8 @@ class _NativeSearchServiceDriver:
         state.empty_generation_attempts += 1
         if state.empty_generation_attempts >= self.owner._config.max_empty_generation_attempts:
             return self._reached_empty_limit("generation_empty_attempt_limit")
+        if state.empty_generation_retry_expired:
+            return self._reached_empty_limit("generation_retry_deadline")
         now = monotonic()
         if state.empty_generation_retry_deadline is None:
             state.empty_generation_retry_deadline = now + _EMPTY_RESPONSE_RETRY_WINDOW_SECONDS

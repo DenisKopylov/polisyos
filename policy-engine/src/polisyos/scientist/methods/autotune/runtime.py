@@ -44,6 +44,7 @@ from polisyos.scientist.methods.search.objective import (
 from polisyos.scientist.methods.search.sentinels import (
     SENTINEL_METADATA_KEY,
     _capture_sentinel_dispatch,
+    _sentinel_wrapped_source,
     extract_sentinel_metadata,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
@@ -119,6 +120,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import ArtifactStore
     from polisyos.core.run import RunContext
+    from polisyos.scientist.methods.search.strategies.transfer import RunFingerprint
     from polisyos.scientist.orchestration.engine.budget_ledger import (
         BudgetLedgerProducerRunBinding,
     )
@@ -128,6 +130,7 @@ if TYPE_CHECKING:
 
     from .execution_work import MethodJobExecutionWorkPacket
     from .paid_methodjob import PaidMethodJobExecutor
+    from .warm_start import WarmStartBridge
 
 
 _METHOD_JOB_COMPUTE_RECEIPT_KEY = "method_job_compute_receipt_ref"
@@ -2086,6 +2089,8 @@ class SearchLoopRunner:
         run_context: RunContext,
         context: dict[str, Any] | None = None,
         max_iterations: int = 10,
+        warm_start_bridge: WarmStartBridge | None = None,
+        warm_start_fingerprint: RunFingerprint | None = None,
     ) -> SearchResult:
         """Continue the selected, compatible checkpoint on its active Core owner.
 
@@ -2096,6 +2101,8 @@ class SearchLoopRunner:
             run_context: Active Core context for the same durable run and store.
             context: Original search inputs.
             max_iterations: Original ordinary-evaluation cap, including retained work.
+            warm_start_bridge: Current reader of the original diagnostic warm history.
+            warm_start_fingerprint: Original warm history target, when one was used.
 
         Returns:
             The continued result, including its previously completed history.
@@ -2112,6 +2119,8 @@ class SearchLoopRunner:
                 max_iterations=max_iterations,
                 run_context=run_context,
                 checkpoint_ref=checkpoint_ref,
+                warm_start_bridge=warm_start_bridge,
+                warm_start_fingerprint=warm_start_fingerprint,
             )
 
     def _run_search(
@@ -2182,17 +2191,22 @@ class SearchLoopRunner:
             set_search_run_context(search_context)
         from .bayesian_generator import BayesianCandidateGenerator
 
+        source = _sentinel_wrapped_source(generator)
+        wrapped_bayesian = type(source) is BayesianCandidateGenerator
+        proposal_generator = source if wrapped_bayesian else generator
         method_run_profile: SearchMethodRunProfile | None = None
-        if type(generator) is BayesianCandidateGenerator:
-            BayesianCandidateGenerator._configure_source_store(generator, self._store)
+        if type(proposal_generator) is BayesianCandidateGenerator:
+            BayesianCandidateGenerator._configure_source_store(proposal_generator, self._store)
             method_run_profile = _build_search_method_run_profile(
                 store=self._store,
-                generator=generator,
+                generator=proposal_generator,
                 spec=spec,
                 suite_ref=suite_ref,
                 context=search_context,
             )
-            BayesianCandidateGenerator.set_search_method_run_profile(generator, method_run_profile)
+            BayesianCandidateGenerator.set_search_method_run_profile(
+                proposal_generator, method_run_profile
+            )
         if (
             isinstance(spec.benchmark_evaluator, MethodJobBenchmarkEvaluator)
             and spec.benchmark_evaluator._search_parameter_bindings
@@ -2202,10 +2216,36 @@ class SearchLoopRunner:
                 if method_run_profile is not None
                 else None
             )
+        from .run_checkpoint import (
+            SearchRestartInputs,
+            _admit_search_run_continuation,
+            _prepare_restart_warm_source,
+            _record_new_search_session,
+            read_search_run_checkpoint,
+            retain_search_run_interruption,
+        )
+
+        warm_source = None
         if warm_start_bridge is not None:
             if warm_start_fingerprint is None:
                 raise ValueError("warm_start_fingerprint is required with a warm-start bridge")
-            warm_start_evaluations = warm_start_bridge.load_warm_start(warm_start_fingerprint)
+            if wrapped_bayesian and run_context is not None:
+                expected_warm = None
+                if checkpoint_ref is not None:
+                    checkpoint = read_search_run_checkpoint(self._store, checkpoint_ref)
+                    if (
+                        checkpoint.restart_basis is None
+                        or checkpoint.restart_basis.configuration.warm_source is None
+                    ):
+                        raise ValueError("search_restart_warm_profile_unavailable")
+                    expected_warm = checkpoint.restart_basis.configuration.warm_source
+                warm_start_evaluations, warm_source = _prepare_restart_warm_source(
+                    warm_start_bridge, warm_start_fingerprint, self._store, expected=expected_warm
+                )
+            else:
+                if checkpoint_ref is not None:
+                    raise ValueError("search_restart_warm_profile_unavailable")
+                warm_start_evaluations = warm_start_bridge.load_warm_start(warm_start_fingerprint)
             contextual_warm_start = getattr(generator, "warm_start_for_context", None)
             if callable(contextual_warm_start):
                 contextual_warm_start(
@@ -2230,13 +2270,6 @@ class SearchLoopRunner:
         from polisyos.scientist.methods.search.lifecycle import _SearchLifecycleOwner
         from polisyos.scientist.methods.search.service import _NativeSearchServiceDriver
 
-        from .run_checkpoint import (
-            SearchRestartInputs,
-            _admit_search_run_continuation,
-            _record_new_search_session,
-            retain_search_run_interruption,
-        )
-
         sentinel_evaluation_refs: list[ArtifactRef] = []
         sentinel_role: SearchSentinelRole | None = None
 
@@ -2252,7 +2285,7 @@ class SearchLoopRunner:
                 suite_ref=suite_ref,
                 candidate_payload=candidate,
                 context=ctx,
-                generator=generator,
+                generator=proposal_generator,
                 sentinel_role=sentinel_role,
             )
             if "sentinel_role" in result["metadata"]:
@@ -2292,12 +2325,20 @@ class SearchLoopRunner:
             if producer_settlement_store is not None and producer_run_binding is not None
             else nullcontext()
         )
-        with _capture_sentinel_dispatch(generator) as sentinel_dispatch, producer_scope:
+        with (
+            _capture_sentinel_dispatch(
+                generator, single_source_call=wrapped_bayesian
+            ) as sentinel_dispatch,
+            producer_scope,
+        ):
             retained = None
             restart_inputs = None
             if run_context is not None:
                 restart_inputs = SearchRestartInputs(
-                    spec=spec, max_iterations=max_iterations, context=search_context
+                    spec=spec,
+                    max_iterations=max_iterations,
+                    context=search_context,
+                    warm_source=warm_source,
                 )
                 if checkpoint_ref is None:
                     _record_new_search_session(run_context, suite_ref)
@@ -2312,8 +2353,11 @@ class SearchLoopRunner:
                         initial_candidate=initial_payload,
                     )
                 else:
+                    sentinel_evaluation_refs.extend(retained.retained_control_refs)
                     result = driver._resume_search(
-                        retained=retained, initial_context=runtime_context
+                        retained=retained.result,
+                        initial_context=runtime_context,
+                        retained_control_refs=retained.retained_control_refs,
                     )
             except BaseException as error:
                 if run_context is not None:

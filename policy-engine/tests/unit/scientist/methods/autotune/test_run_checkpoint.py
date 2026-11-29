@@ -8,6 +8,7 @@ import subprocess
 import sys
 from asyncio import CancelledError
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -61,17 +62,35 @@ from polisyos.scientist.methods.autotune.runtime import (
     SearchLoopRunner,
     _build_search_method_run_profile,
 )
-from polisyos.scientist.methods.search.contracts import SearchStatus
+from polisyos.scientist.methods.autotune.warm_start import WarmStartBridge
+from polisyos.scientist.methods.search.contracts import (
+    GenerationNotice,
+    GenerationTransition,
+    SearchStatus,
+)
 from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreAdmission,
     ObjectiveScoreAssessment,
     ObjectiveValue,
+    OptimizationDirection,
+    _configured_search_metric_rule_spec,
+)
+from polisyos.scientist.methods.search.sentinels import (
+    SentinelCandidate,
+    SentinelInjector,
+    SentinelKind,
+    SentinelSet,
 )
 from polisyos.scientist.methods.search.strategies.space import SearchSpace as NativeSearchSpace
+from polisyos.scientist.methods.search.strategies.transfer import (
+    RunFingerprint,
+    TransferLearningManager,
+)
 from polisyos.scientist.methods.search.strategies.types import ParameterBounds
 from polisyos.scientist.orchestration.engine.budget import BudgetState
 from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
+from tests.unit.scientist.methods.autotune.test_v5_search_pipeline import _V5VectorIndex
 
 _LOOP = "checkpoint-roundtrip"
 _RUN = "checkpoint-core-owner"
@@ -391,7 +410,7 @@ def test_native_sobol_restart_basis_binds_and_consumes_the_core_checkpoint_once(
         run_context: RunContext, ref: ArtifactRef, *, inputs: SearchRestartInputs
     ):
         with _search_session_scope(run_context, run_context.store):
-            yield _admit_search_run_continuation(run_context, ref, inputs=inputs)
+            yield _admit_search_run_continuation(run_context, ref, inputs=inputs).result
 
     spec = _make_sobol_spec(space, seed)
     original_owner = RunContext.start(
@@ -727,6 +746,20 @@ def test_runner_resumes_the_exact_completed_sobol_prefix_and_stops_at_the_origin
     finally:
         fresh_owner.suspend_for_resume()
 
+    _assert_fresh_resume_evidence(
+        tmp_path, registry_bundle, checkpoint_ref, evaluation_refs[1], expected
+    )
+
+
+def _assert_fresh_resume_evidence(
+    tmp_path: Path,
+    registry_bundle: ArtifactRef,
+    checkpoint_ref: ArtifactRef,
+    next_evaluation_ref: ArtifactRef,
+    expected: list[float],
+    *,
+    control_scores: tuple[float, ...] = (),
+) -> None:
     script = """
 import json
 import os
@@ -755,12 +788,21 @@ try:
     assert owned.read_runtime_owner_output_refs() == (ref,)
     selected = [load_model_artifact(store, item, BenchmarkEvaluation)
                 for item in (old.evaluation_ref, new_ref)]
-    for evaluation in selected:
+    controls = [load_model_artifact(store, item, BenchmarkEvaluation)
+                for item in checkpoint.sentinel_evaluation_refs]
+    for evaluation in selected + controls:
         assert evaluation.method_result_ref is not None
         assert evaluation.method_job_key is not None
         store.get_manifest(evaluation.method_result_ref)
     assert selected[0].method_job_key != selected[1].method_job_key
-    print(json.dumps({'pid': os.getpid(), 'scores': [e.selection_metrics['score'] for e in selected]}))
+    assert all(e.sentinel_role is None for e in selected)
+    assert all(e.sentinel_role is not None for e in controls)
+    warm_ref = checkpoint.restart_basis.configuration.warm_source
+    if warm_ref is not None:
+        store.get_manifest(warm_ref.source.history_ref)
+    print(json.dumps({'pid': os.getpid(),
+                      'scores': [e.selection_metrics['score'] for e in selected],
+                      'controls': [e.selection_metrics['score'] for e in controls]}))
 finally:
     owned.suspend_for_resume()
 """
@@ -774,7 +816,7 @@ finally:
             _RUN,
             registry_bundle.model_dump_json(),
             checkpoint_ref.model_dump_json(),
-            evaluation_refs[1].model_dump_json(),
+            next_evaluation_ref.model_dump_json(),
         ],
         check=False,
         capture_output=True,
@@ -785,3 +827,222 @@ finally:
     payload = json.loads(reader.stdout)
     assert payload["pid"] != os.getpid()
     assert payload["scores"] == expected
+    assert payload["controls"] == list(control_scores)
+
+
+@pytest.mark.parametrize("another_empty", [False, True])
+def test_runner_reopens_warm_control_and_empty_prefix_without_repeating_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, another_empty: bool
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+    suite = persist_benchmark_suite(
+        store, BenchmarkSuite(suite_id=_SUITE, kind="method_job"), return_selected_profile=True
+    )
+    space = SearchSpace(bounds=[{"name": "value", "lower": 0.0, "upper": 1.0}])
+    MethodRegistry.get_instance().register(_ScalarMethod, override=True)
+    _ScalarMethod.entered_values.clear()
+    warm_runner = SearchLoopRunner(
+        store=store, registry=ChampionRegistry(root=tmp_path / "warm-champion", store=store)
+    )
+    warm_spec = _make_sobol_spec(space, 31)
+    warm_result = warm_runner.run(warm_spec, suite_ref=suite, max_iterations=1)
+    historical = warm_spec.candidate_generator._history_to_evaluations(warm_result.history)
+    [warm_value] = _ScalarMethod.entered_values
+    rule = _configured_search_metric_rule_spec("score", "maximize", "dimensionless")
+    assert rule is not None
+    source = RunFingerprint(
+        run_id="historical",
+        space_hash=space._native.sobol_space_fingerprint(),
+        objective_names=["score"],
+        bounds={"value": {"lower": 0.0, "upper": 1.0}},
+        split="selection",
+        units={"score": "dimensionless"},
+        origin="native-control-proof",
+        tenant_id=None,
+        objective_directions={"score": OptimizationDirection.MINIMIZE.value},
+        objective_rule_specs={"score": rule},
+        embedding=[1.0],
+        num_evaluations=1,
+    )
+    transfer = TransferLearningManager(store, _V5VectorIndex())
+    warm_ref = transfer.register_run(source, historical)
+    assert warm_ref is not None
+    target = source.model_copy(update={"run_id": _RUN})
+    controls = SentinelSet(
+        set_id="checkpoint-controls",
+        suite_id=_SUITE,
+        injection_rate=1,
+        sentinels=[
+            SentinelCandidate(
+                sentinel_id="checkpoint-control",
+                kind=SentinelKind.REGRESSION,
+                candidate=_Mutation(value=0.625).model_dump(mode="json"),
+            )
+        ],
+    )
+
+    def wrapped_spec(control_set: SentinelSet = controls) -> SearchLoopSpec:
+        spec = _make_sobol_spec(space, 17)
+        return replace(
+            spec,
+            candidate_generator=SentinelInjector(control_set).wrap_candidate_generator(
+                spec.candidate_generator
+            ),
+        )
+
+    expected = [space.denormalize(point)["value"] for point in space.sample_sobol(2, seed=17)]
+    champion_root = tmp_path / "champions"
+    runner = SearchLoopRunner(
+        store=store, registry=ChampionRegistry(root=champion_root, store=store)
+    )
+    run_dir = tmp_path / "runtime"
+    error = RuntimeError("interrupted after the real transient")
+    original_generate = BayesianCandidateGenerator.generate
+    transients = []
+
+    def deliver_then_interrupt(self, history, current, context):
+        if len(history) == 1:
+            if not transients:
+                transients.append("ordinary source temporarily empty")
+                raise GenerationNotice(
+                    GenerationTransition.TRANSIENT_EMPTY, transients[0], retry_after_seconds=0.01
+                )
+            raise error
+        return original_generate(self, history, current, context)
+
+    owner = RunContext.start(store, bundle, run_id=_RUN, run_dir=run_dir)
+    try:
+        with monkeypatch.context() as fault:
+            fault.setattr(BayesianCandidateGenerator, "generate", deliver_then_interrupt)
+            with pytest.raises(
+                RuntimeError, match="interrupted after the real transient"
+            ) as raised:
+                runner.run(
+                    wrapped_spec(),
+                    suite_ref=suite,
+                    max_iterations=2,
+                    run_context=owner,
+                    warm_start_bridge=WarmStartBridge(transfer),
+                    warm_start_fingerprint=target,
+                )
+        assert raised.value is error
+        ref = read_search_run_checkpoint_ref(error)
+        assert ref is not None, getattr(error, "__notes__", ())
+        assert owner.run_manifest.inputs == [suite]
+    finally:
+        owner.suspend_for_resume()
+    assert _ScalarMethod.entered_values == [warm_value, expected[0], 0.625]
+
+    reopened = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    checkpoint = read_search_run_checkpoint(reopened, ref)
+    assert checkpoint.schema_version == "1.2", getattr(error, "__notes__", ())
+    basis = checkpoint.restart_basis
+    assert basis is not None
+    assert basis.configuration.warm_source is not None
+    assert basis.configuration.warm_source.source.history_ref == warm_ref
+    [control_ref] = checkpoint.sentinel_evaluation_refs
+    [old] = checkpoint.completed
+    assert checkpoint.attempts.generation.started == 4
+    assert checkpoint.attempts.evaluation.completed == 2
+
+    fresh_runner = SearchLoopRunner(
+        store=reopened, registry=ChampionRegistry(root=champion_root, store=reopened)
+    )
+    # The reopened bridge uses the selected source directly with an empty index.
+    fresh_bridge = WarmStartBridge(TransferLearningManager(reopened, _V5VectorIndex()))
+    owner = RunContext.resume(
+        reopened,
+        run_id=_RUN,
+        run_dir=run_dir,
+        registry_bundle=bundle,
+        producer=None,
+        env=None,
+        access_scope=None,
+    )
+    try:
+
+        def continue_with(spec, warm_target=target):
+            return fresh_runner.resume(
+                spec,
+                suite_ref=suite,
+                checkpoint_ref=ref,
+                run_context=owner,
+                max_iterations=2,
+                warm_start_bridge=fresh_bridge,
+                warm_start_fingerprint=warm_target,
+            )
+
+        with pytest.raises(ValueError, match="search_restart_warm_target_mismatch"):
+            continue_with(wrapped_spec(), target.model_copy(update={"origin": "another"}))
+        with pytest.raises(ValueError, match="search_restart_sentinel_set_mismatch"):
+            continue_with(wrapped_spec(controls.model_copy(update={"injection_rate": 2})))
+        warm_bytes, _ = reopened._paths(warm_ref.artifact_id)
+        withdrawn = tmp_path / "warm-source-withdrawn"
+        warm_bytes.replace(withdrawn)
+        try:
+            with pytest.raises(FileNotFoundError, match="Artifact not found"):
+                continue_with(wrapped_spec())
+        finally:
+            withdrawn.replace(warm_bytes)
+        assert owner.run_manifest.inputs == [suite]
+        assert _ScalarMethod.entered_values == [warm_value, expected[0], 0.625]
+
+        def still_empty(*args):
+            raise GenerationNotice(
+                GenerationTransition.TRANSIENT_EMPTY, "source still empty", retry_after_seconds=0.01
+            )
+
+        with monkeypatch.context() as resumed:
+            if another_empty:
+                resumed.setattr(BayesianCandidateGenerator, "generate", still_empty)
+            result = continue_with(wrapped_spec())
+        assert result.search_id == checkpoint.search_id
+        assert result.status is SearchStatus.STOPPED
+        assert owner.run_manifest.inputs == [suite, ref]
+        assert result.telemetry["training_evaluations"] == 0
+        assert result.telemetry["sentinel_stage_b_evaluations"] == 1
+        assert result.telemetry["sentinel_benchmark_evaluation_refs"] == [
+            control_ref.model_dump(mode="json")
+        ]
+        assert result.telemetry["work_attempts"]["generation"] == {
+            "started": 5,
+            "completed": 4,
+            "failed": 1,
+            "cancelled": 0,
+        }
+        evaluation_count = 2 if another_empty else 3
+        assert result.stage_b_evaluations == evaluation_count
+        assert result.telemetry["work_attempts"]["evaluation"] == {
+            "started": evaluation_count,
+            "completed": evaluation_count,
+            "failed": 0,
+            "cancelled": 0,
+        }
+        assert result.best_candidate is not None
+        assert result.best_candidate["value"] == expected[0]
+        assert result.pareto_front
+        first_result = result.history[0].stage_b_result
+        assert first_result is not None
+        assert ArtifactRef.model_validate(first_result["metadata"]["evaluation_artifact_ref"]) == (
+            old.evaluation_ref
+        )
+        if another_empty:
+            assert result.stopping_reason == "generation_retry_deadline"
+            assert result.iterations_completed == 1
+            assert _ScalarMethod.entered_values == [warm_value, expected[0], 0.625]
+        else:
+            assert result.stopping_reason == "Maximum iterations (2) reached"
+            assert [row.candidate["value"] for row in result.history] == expected
+            assert _ScalarMethod.entered_values == [warm_value, expected[0], 0.625, expected[1]]
+            next_stage = result.history[1].stage_b_result
+            assert next_stage is not None
+            next_evaluation_ref = ArtifactRef.model_validate(
+                next_stage["metadata"]["evaluation_artifact_ref"]
+            )
+    finally:
+        owner.suspend_for_resume()
+    if not another_empty:
+        _assert_fresh_resume_evidence(
+            tmp_path, bundle, ref, next_evaluation_ref, expected, control_scores=(0.625,)
+        )

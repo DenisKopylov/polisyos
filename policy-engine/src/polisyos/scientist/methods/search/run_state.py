@@ -74,6 +74,7 @@ class SearchRunState:
     empty_generation_attempts: int = 0
     empty_generation_retry_deadline: float | None = None
     empty_generation_retry_at: float | None = None
+    empty_generation_retry_expired: bool = False
     evaluation_iterations: int = 0
     training_evaluations: int = 0
     budget_spent: float | None = None
@@ -181,6 +182,8 @@ class SearchRunState:
         }
         if self.generation_reuse is not None:
             payload["reuse"] = self.generation_reuse
+        if self.empty_generation_attempts:
+            payload["empty_generation_attempts"] = self.empty_generation_attempts
         if self.generation_terminal_reason is not None:
             payload["terminal_reason"] = self.generation_terminal_reason
         return payload

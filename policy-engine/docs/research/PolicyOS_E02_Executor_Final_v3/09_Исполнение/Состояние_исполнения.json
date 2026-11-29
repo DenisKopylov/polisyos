@@ -21706,7 +21706,7 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05, TRN-01-04, FUN-01-03 and FUN-03-01 have partial evidence.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Forty-one named local requirements qualify. OPT-01-05, OPT-02-01, CTL-03-04/05, TRN-01-04, FUN-01-03 and FUN-03-01 have partial evidence.",
         "next": "Complete the composed native GP transfer, selected paid and fiscal sources, and stock Funnel and Runtime replays. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
@@ -41913,7 +41913,7 @@
       "track_id": "02-B",
       "track_position": 1,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "lane2_custody",
       "base_commit": "ea352e31defe775a86229d5e4633da26943190ea",
@@ -42088,7 +42088,7 @@
       "track_id": "02-B",
       "track_position": 2,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "lane2_custody",
       "base_commit": "ea352e31defe775a86229d5e4633da26943190ea",
@@ -42315,6 +42315,13 @@
           "result": "Seven pinned tests pass. The optimizer adapter preserves invalid source diagnostics and entered attempts while withholding training success. The real split probe no longer admits its four invalid rows.",
           "source_commit": "58b2c61149aca0bfa978a3894409c30528f98421",
           "guard_sha256": "0e480a557fa0f64412a531cc1206eb5b328b58834a1833ebd1e1f019db7ac1a0"
+        },
+        {
+          "id": "ctl-live-budget-attempt-identity",
+          "output": "Primary:policy-engine/_cache/e02/lane02-ctl03-evaluator-budget.kMf9dnkp/attempt-scope.g8XbwkYi/qualified/",
+          "result": "132 tests pass. A stale copied context cannot be reactivated by a same-value sibling call or by closing a nested scope. A previously admitted in-flight settlement remains attributable.",
+          "source_commit": "58e523df1e8ef0045fd372768dd920607fedf85b",
+          "guard_sha256": "4eacd64da4fb667d27991e636931bba304ca82d90b8e158042866e8114c18b37"
         }
       ],
       "blockers": [],
@@ -42378,7 +42385,7 @@
           "requirement_id": "REQ-CTL-03-04",
           "test_id": "TEST-CTL-03-04",
           "status": "PARTIAL",
-          "basis": "The exact durable compute reservation gives one creator dispatch eligibility. Charge and selected CAS receipt profile commit in one ledger write. The actual paid MethodJob, live attempt authority, and mixed-budget consumer are still being qualified.",
+          "basis": "One exact live producer scope can create a durable compute reservation. Charge and selected CAS receipt profile commit together, and a stale copied authorization cannot reenter. Configured actual paid MethodJob and mixed-budget consumer remain under local verification.",
           "criterion_pointer": "04_Трассировка/CTL-03.json#/requirements/3",
           "test_ids": [
             "TEST-CTL-03-04"
@@ -42389,7 +42396,8 @@
           "assessment": "selected_profile_partial",
           "evidence_refs": [
             "ctl-single-creator-compute-reservation",
-            "ctl-compute-settlement-selected-receipt"
+            "ctl-compute-settlement-selected-receipt",
+            "ctl-live-budget-attempt-identity"
           ],
           "remaining_kinds": [
             "bridge_missing",
@@ -42426,7 +42434,7 @@
       "track_id": "02-B",
       "track_position": 4,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "stopping_lane",
       "base_commit": "268376e68",
@@ -42598,7 +42606,7 @@
       "track_id": "02-C",
       "track_position": 1,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "trn_follow",
       "base_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4",
@@ -42911,7 +42919,7 @@
       "track_id": "02-C",
       "track_position": 3,
       "implementation_status": "NOT_STARTED",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": null,
       "base_commit": null,
@@ -43093,7 +43101,7 @@
       "track_id": "02-D",
       "track_position": 2,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "fun_prep",
       "base_commit": "268376e68cbd22f5d586a45e466afd3c5e6eed26",
@@ -43305,6 +43313,27 @@
           "output": "Primary:policy-engine/_cache/e02/lane02-fun03-01-retained.XFvZwR8m/late-generation-r3/",
           "result": "Stock Runtime replay retained an actual generation-1 assessment as history after a newly persisted generation 2. Generation 2 remains unassessed. Selected-child removal and restore distinguish the source. No extra HTE work. The blueprint selected scope owner remains open.",
           "guard_sha256": "88d21ad4ec6845d0d9767e59eea64051e69222c3ec24eca8be70e5135eecfc52"
+        },
+        {
+          "id": "fun-n9-serialized-permit",
+          "output": "Primary:policy-engine/_cache/e02/lane02-n9-permit/direct-r7/",
+          "result": "39 exact-current SQLite/permit checks pass. Tests exercise appointment rotation, exact signed scope and attempt, selected source removal, expiry, stale predecessor, and refusal after revocation.",
+          "source_commit": "4b655a517529a66584c430cfcf376ce5204b3beb",
+          "guard_sha256": "b90106c92dfadb88bc4760b9d2b0f3d5e7ad69d56673e49127e5052599b164cd"
+        },
+        {
+          "id": "fun-n9-runtime-pg-race",
+          "output": "Primary:policy-engine/_cache/e02/lane02-n9-permit/direct-pg-r1/",
+          "result": "The PG16.15 native test observes a transaction-ID row-lock wait; revocation wins, the waiting writer refuses, and there is no protected effect for that attempt. One other exact attempt commits and cold replay agrees.",
+          "source_commit": "4b655a517529a66584c430cfcf376ce5204b3beb",
+          "guard_sha256": "35d8bfeb4ca83e349376f103de1df82ab291c3932a884feb0457c846da23e5a7"
+        },
+        {
+          "id": "fun-l6-owner-receipt",
+          "output": "Primary:policy-engine/_cache/e02/lane02-l6-protected-consumer.Du7I80SW/commit-composition/",
+          "result": "14 exact scoped tests pass with the committed Funnel orchestrator bytes. The stock authenticated Runtime worker and Blueprint/L4/L6 issue and commit one sandbox internal effect and reopen the same receipt independently after replay.",
+          "source_commit": "4b655a517529a66584c430cfcf376ce5204b3beb",
+          "guard_sha256": "d50a6847df008093e68e6149b282d4de66a51223a364547deb92b38d06b9327a"
         }
       ],
       "blockers": [],
@@ -43330,6 +43359,26 @@
             "bridge_missing",
             "semantic_test_missing"
           ]
+        },
+        {
+          "requirement_id": "REQ-FUN-03-04",
+          "test_id": "TEST-FUN-03-04",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "An explicitly appointed sandbox N9 signs the subject, actor, source and attempt. Runtime verifies and atomically persists the internal effect and receipt. Retry keeps the exact existing record, caps and read-only withhold effect, and PostgreSQL revocation serializes. Production deployment appointment and cross-format N9 source binding remain unestablished.",
+          "criterion_pointer": "04_Трассировка/FUN-03.json#/requirements/3",
+          "test_ids": [
+            "TEST-FUN-03-04"
+          ],
+          "binding_ids": [
+            "E02-I02-C-B04"
+          ],
+          "assessment": "selected_profile_qualified",
+          "evidence_refs": [
+            "fun-n9-serialized-permit",
+            "fun-n9-runtime-pg-race",
+            "fun-l6-owner-receipt"
+          ],
+          "remaining_kinds": []
         }
       ]
     },

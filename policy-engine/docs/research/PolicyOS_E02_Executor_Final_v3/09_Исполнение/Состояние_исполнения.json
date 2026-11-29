@@ -6475,8 +6475,8 @@
         "scope": "All current15componentpaths are internal Scientist existing source/README or mirrored tests; no source topology/publicentrypoint/registeredABI model changed. UQ/CAL global public regeneration waits for their final source freeze, not silently bound to this partial component."
       },
       "criterion_disposition_counts": {
-        "named_local_profile": 55,
-        "partial_with_named_missing_capability": 3,
+        "named_local_profile": 56,
+        "partial_with_named_missing_capability": 2,
         "formal_G_closures": 0
       },
       "criterion_remainders": {
@@ -6487,12 +6487,6 @@
             "bridge_missing"
           ],
           "detail": "No independently selected current-run objective intent (subject/rule/direction/threshold/plan) producer/artifact/bridge. Protected positive score withheld. Actual diagnostics and all failure/occurrence preservation remain useful; no guessed institutional intent."
-        },
-        "REQ-UQP-03-05": {
-          "labels": [
-            "verification_missing"
-          ],
-          "detail": "Actual source-bound persisted ledger and normative consumption are qualified, but generic served-source/draw/implementation verification is not established. Complete producer counts do not confer verified served-source authority; current candidate/conditional limitations remain enforced."
         },
         "REQ-UQS-01-03": {
           "labels": [
@@ -30347,7 +30341,14 @@
         "mc_output_composed",
         "report_v13_current",
         "installed_output_law",
-        "installed_metadata_current"
+        "installed_metadata_current",
+        {
+          "id": "lane12_uqp03_actual_selected_science_replay",
+          "output": "Primary:policy-engine/_cache/e02/uqp03-selected-draw-science-r1.Emr9mCLf/junit.xml",
+          "sha256": "1ee177ee65f129aa2c5ad558da663440db452707e997eb364768b93453ce5a41",
+          "source_commit": "42e4f0b328a023fa054473f51151e19c15e26519",
+          "result": "21 actual named positive/omission/foreign/tamper controls pass. All ten deciding source and test pins still match. Only the selected native Science state-slot path is qualified."
+        }
       ],
       "blockers": [
         "REQ-UQP-03-05"
@@ -30473,7 +30474,7 @@
             "E02-I10-B-B04",
             "E02-X04-B03"
           ],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
             "uq_composed",
             "retry_ledger",
@@ -30481,14 +30482,12 @@
             "mc_output_composed",
             "report_v13_current",
             "installed_output_law",
-            "installed_metadata_current"
+            "installed_metadata_current",
+            "lane12_uqp03_actual_selected_science_replay"
           ],
-          "basis": "Specific persisted fresh-consumer controls pass. A generic recomputed selected served-source/draw-ledger/implementation identity verifier for Science/normative authority is not established; retained outputs remain candidate-grade.",
-          "capability_gaps": [
-            "verification_missing"
-          ],
-          "scope": "Named actual software/input/backend profiles only. Synthetic mathematical adequacy is not empirical causal validity, law/issuer/currentness or G acceptance.",
-          "remaining": "Actual source-bound persisted ledger and normative consumption are qualified, but generic served-source/draw/implementation verification is not established. Complete producer counts do not confer verified served-source authority; current candidate/conditional limitations remain enforced."
+          "basis": "Actual bounded native Monte Carlo persists the selected calibration-response basis, SimulationResult, PropagationReport and 100 draws. A fresh Science state-slot reader recomputes the selected result. Exact absent, changed and foreign source/draw controls refuse while preserving candidate limitations. Existing actual normative metric consumers preserve partial mass and withhold normative authority.",
+          "capability_gaps": [],
+          "scope": "Named actual software/input/backend profiles only. Synthetic mathematical adequacy is not empirical causal validity, law/issuer/currentness or G acceptance."
         }
       ],
       "independent_review": "GO for released coherent source and actual named runtime scope; explicit partial rows remain unresolved. Independent G acceptance NOT_RUN.",
@@ -47769,10 +47768,8 @@
             "TEST-UQP-03-04",
             "TEST-UQP-03-05"
           ],
-          "status": "PARTIAL",
-          "remaining_requirement_ids": [
-            "REQ-UQP-03-05"
-          ],
+          "status": "QUALIFIED_NAMED_PROFILE",
+          "remaining_requirement_ids": [],
           "evidence_refs": [
             "installed_composed",
             "uq_composed",
@@ -47783,7 +47780,8 @@
             "mc_output_composed",
             "report_v13_current",
             "installed_output_law",
-            "installed_metadata_current"
+            "installed_metadata_current",
+            "lane12_uqp03_actual_selected_science_replay"
           ],
           "coverage_extent": "Only the declared selected producer/interface/fresh-consumer property plus actual distinguishing controls. Local criterion results retain their own native/oracle/compatibility profiles; not every backend or empirical authority."
         },

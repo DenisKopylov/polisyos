@@ -52,6 +52,7 @@ from polisyos.scientist.methods.autotune.models import (
     BenchmarkSplit,
     persist_benchmark_evaluation,
 )
+from polisyos.scientist.methods.backtesting.adversarial import STRATEGIC_GAMING_SUITE_ID
 from polisyos.scientist.methods.backtesting.phase_d4_source import (
     PHASE_D4_SELECTED_EVALUATION_INPUT_ROLE,
     build_phase_d4_suite_roster,
@@ -276,6 +277,7 @@ def test_phase_d4_runtime_helper_persists_rotating_and_stress_artifacts(
         ctx=ctx,
         state=state,
         owner=runtime_owner,
+        runtime_request=runtime_request,
         candidate=runtime_request.candidate,
         candidate_ref=candidate_ref,
         uncertainty_envelope=None,
@@ -830,7 +832,7 @@ def test_phase_d4_runtime_helper_persists_rotating_and_stress_artifacts(
     single_source_ref = _ensure_stress_test_report(
         ctx,
         ExperimentState(
-            run_id="R_d4_single_source_control",
+            run_id=state.run_id,
             artifacts_index={ARTIFACT_STRESS_TEST_REPORT_REF: duplicate_base_ref},
         ),
         evaluation_vector=PolicyEvaluationVector(candidate_id="cand-1"),
@@ -912,7 +914,7 @@ def test_phase_d4_runtime_helper_persists_rotating_and_stress_artifacts(
     duplicate_ref = _ensure_stress_test_report(
         ctx,
         ExperimentState(
-            run_id="R_d4_duplicate",
+            run_id=state.run_id,
             artifacts_index={ARTIFACT_STRESS_TEST_REPORT_REF: duplicate_base_ref},
         ),
         evaluation_vector=PolicyEvaluationVector(candidate_id="cand-1"),
@@ -991,6 +993,13 @@ def test_phase_d4_runtime_helper_persists_rotating_and_stress_artifacts(
     assert duplicate_report.score_reason == "duplicate_component_id"
     assert duplicate_report.robustness_score is None
     assert duplicate_report.total_scenarios_evaluated == expected_unique_total
+    assert duplicate_report.metadata["base_total_scenarios_evaluated"] == 0
+    assert duplicate_report.metadata["phase_d4_suite_scenario_counts"] == {
+        duplicate_base_report.metadata["challenge_suite_id"]: len(
+            selected_source_rows(duplicate_base_report)
+        ),
+        duplicate_suite_id: len(selected_source_rows(duplicate_source_report)),
+    }
 
     def component_identity(component):
         ref = component.outcome_basis_ref
@@ -1139,16 +1148,9 @@ def test_continuous_stress_stays_limited_through_fresh_level5_gate(tmp_path) -> 
     composed_report = StressTestReport.model_validate(
         load_core_json_artifact(ctx.store, composed_ref)
     )
-    assert composed_report.score_profile == "mixed_unscored"
+    assert composed_report.score_profile == "continuous_severity_v1"
     assert composed_report.score_status == "profile_mismatch"
     assert composed_report.robustness_score is None
-    source_rows = composed_report.metadata["score_source_reports"]
-    assert any(
-        row["report_id"] == source_report.report_id
-        and row["score_status"] == "available"
-        and row["score_profile"] == "continuous_severity_v1"
-        for row in source_rows
-    )
 
     level5 = Level5RefutationGovernanceStage(require_hidden_holdout=False).evaluate(
         {"candidate_id": "candidate-continuous"},
@@ -1159,9 +1161,13 @@ def test_continuous_stress_stays_limited_through_fresh_level5_gate(tmp_path) -> 
         },
     )
     assert level5.feedback["stress_score_status"] == "profile_mismatch"
-    assert level5.feedback["stress_score_profile"] == "mixed_unscored"
+    assert level5.feedback["stress_score_profile"] == "continuous_severity_v1"
     assert level5.feedback["stress_score_value"] is None
-    assert level5.feedback["stress_score_source_reports"] == source_rows
+    (source_row,) = level5.feedback["stress_score_source_reports"]
+    assert source_row["report_id"] == source_report.report_id
+    assert source_row["score_profile"] == "continuous_severity_v1"
+    assert source_row["score_status"] == "profile_mismatch"
+    assert source_row["reported_score"] is None
     assert level5.terminal_action == "defer_to_human"
     assert any(
         card.failure_type == "stress_score_unavailable" and card.severity.value == "warning"
@@ -1331,7 +1337,7 @@ def _phase_d4_raw_source_params(candidate_ref: ArtifactRef) -> dict[str, object]
         "strategic_payoff_tables": {
             agent: table.model_dump(mode="json") for agent, table in tables.items()
         },
-        "baseline_policy_value": 0.5,
+        "baseline_policy_value": "0.5",
     }
 
 
@@ -1340,7 +1346,7 @@ def test_phase_d4_score_survives_absent_but_not_unscored_base(tmp_path) -> None:
     candidate_ref = _persist_policy_candidate(ctx.store, "cand-empty-base")
     state = ExperimentState(
         run_id="R_d4_empty_base",
-        params={**_phase_d4_raw_source_params(candidate_ref), "baseline_policy_value": "0.5"},
+        params=_phase_d4_raw_source_params(candidate_ref),
     )
     selection_vector = PolicyEvaluationVector(candidate_id="cand-empty-base")
     selection_evaluation = BenchmarkEvaluation(
@@ -1464,7 +1470,7 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
     loop_id = "loop-case-truth"
     summary = {
         "fallback_mode": "exact_equilibrium",
-        "blocked_reason": "static_fallback",
+        "blocked_reason": "static_ate_fallback",
         "equilibrium_selection_dependence": "tie_breaking",
         "multiplicity_note": "Observed multiple equilibria.",
     }
@@ -1506,10 +1512,18 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
         f"warnings={warnings!r} benchmark_refs={len(benchmark_refs)} "
         f"stress_refs={len(stress_refs)}"
     )
-    if len(stress_refs) != 1:
-        raise AssertionError("phase_d4_expected_one_strategic_stress_report")
-    assert len(stress_refs) == 1
-    stress_report_ref = stress_refs[0]
+
+    def strategic_report_ref(refs: list[ArtifactRef]) -> ArtifactRef:
+        (selected_ref,) = [
+            ref
+            for ref in refs
+            if load_stress_test_report(ctx.store, ref).metadata.get("challenge_suite_id")
+            == STRATEGIC_GAMING_SUITE_ID
+        ]
+        return selected_ref
+
+    assert len(benchmark_refs) == len(stress_refs) == 2
+    stress_report_ref = strategic_report_ref(stress_refs)
     report = StressTestReport.model_validate(load_core_json_artifact(ctx.store, stress_report_ref))
     component = report.score_components[0]
     basis_ref = component.outcome_basis_ref
@@ -1520,6 +1534,14 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
         raise AssertionError("phase_d4_selected_source_edges_missing")
     evaluation = BenchmarkEvaluation.model_validate(
         load_core_json_artifact(ctx.store, evaluation_ref)
+    )
+    selected_roster = build_phase_d4_suite_roster(
+        ctx.store,
+        rotating_evaluation_refs=[evaluation_ref],
+        expected_candidate_ref=candidate_ref,
+        expected_selection_evaluation_ref=selection_ref,
+        expected_run_id=run_id,
+        expected_loop_id=loop_id,
     )
     legacy_basis = basis.model_copy(
         update={"schema_version": "1.1", "phase_d4_replay_source_ref": None}
@@ -1535,12 +1557,21 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
         expected_candidate_ref=candidate_ref,
         expected_run_id=run_id,
         expected_selection_evaluation_ref=selection_ref,
+        expected_phase_d4_roster=selected_roster,
+        require_phase_d4_roster=True,
     )
     _unanchored_report, missing_context_resolution = resolve_stress_report_artifact(
         ctx.store,
         stress_report_ref,
         expected_candidate_ref=candidate_ref,
         expected_run_id=run_id,
+    )
+    unbound_components = resolve_stress_score_components(
+        ctx.store,
+        report.score_components,
+        expected_candidate_ref=candidate_ref,
+        expected_run_id=run_id,
+        expected_phase_d4_roster=selected_roster,
     )
 
     report_manifest = ctx.store.get_manifest(stress_report_ref)
@@ -1595,6 +1626,9 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
                 "policy_candidate_ref": candidate_ref,
                 "stress_test_report_ref": report_ref,
                 "selection_evaluation_ref": selection_ref,
+                "selection_evaluation": selection_evaluation,
+                "run_id": run_id,
+                "phase_d4_selected_evaluation_refs": [evaluation_ref],
             },
         )
 
@@ -1715,9 +1749,8 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
         )
     )
     assert alternate_warnings == ()
-    assert len(alternate_benchmark_refs) == 1
-    assert len(alternate_stress_refs) == 1
-    alternate_report_ref = alternate_stress_refs[0]
+    assert len(alternate_benchmark_refs) == len(alternate_stress_refs) == 2
+    alternate_report_ref = strategic_report_ref(alternate_stress_refs)
     alternate_report = StressTestReport.model_validate(
         load_core_json_artifact(ctx.store, alternate_report_ref)
     )
@@ -1742,17 +1775,15 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
         expected_run_id=run_id,
         expected_selection_evaluation_ref=selection_ref,
     )
-    alternate_context_level5 = Level5RefutationGovernanceStage(
-        require_hidden_holdout=False
-    ).evaluate(
-        {"candidate_id": "candidate-d4-case-truth"},
-        {
-            "store": ctx.store,
-            "policy_candidate_ref": candidate_ref,
-            "stress_test_report_ref": alternate_report_ref,
-            "selection_evaluation_ref": selection_ref,
-        },
+    alternate_components = resolve_stress_score_components(
+        ctx.store,
+        alternate_report.score_components,
+        expected_candidate_ref=candidate_ref,
+        expected_run_id=run_id,
+        expected_selection_evaluation_ref=selection_ref,
+        expected_phase_d4_roster=selected_roster,
     )
+    alternate_context_level5 = evaluate_report_in_level5(alternate_report_ref)
 
     failed_index = next(
         index for index, item in enumerate(basis.outcomes) if item.status == "failed"
@@ -1795,25 +1826,19 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
     tampered_report_ref = ctx.store.put_json(
         tampered_report,
         PutOptions(
-            kind="scientist.stress_test_report",
-            media_type="application/json",
-            schema=SchemaInfo(name="polisyos.scientist.StressTestReport", version="1.2"),
+            kind=report_manifest.kind,
+            media_type=report_manifest.media_type,
+            schema=report_manifest.artifact_schema,
+            producer=report_manifest.producer,
             inputs=[
-                InputRef(
-                    artifact_id=candidate_ref.artifact_id,
-                    role="candidate",
-                    manifest_profile_sha256=candidate_ref.manifest_profile_sha256,
-                ),
-                InputRef(
-                    artifact_id=basis.benchmark_evaluation_ref.artifact_id,
-                    role="benchmark_evaluation",
-                    manifest_profile_sha256=basis.benchmark_evaluation_ref.manifest_profile_sha256,
-                ),
                 InputRef(
                     artifact_id=tampered_basis_ref.artifact_id,
                     role="stress_outcome_basis",
                     manifest_profile_sha256=tampered_basis_ref.manifest_profile_sha256,
-                ),
+                )
+                if item.role == "stress_outcome_basis"
+                else item
+                for item in report_manifest.inputs
             ],
         ),
         canon_spec=CanonSpec(forbid_floats=False),
@@ -1825,16 +1850,19 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
         expected_candidate_ref=candidate_ref,
         expected_run_id=run_id,
         expected_selection_evaluation_ref=selection_ref,
+        expected_phase_d4_roster=selected_roster,
+        require_phase_d4_roster=True,
     )
-    level5 = Level5RefutationGovernanceStage(require_hidden_holdout=False).evaluate(
-        {"candidate_id": "candidate-d4-case-truth"},
-        {
-            "store": ctx.store,
-            "policy_candidate_ref": candidate_ref,
-            "stress_test_report_ref": tampered_report_ref,
-            "selection_evaluation_ref": selection_ref,
-        },
+    negative_components = resolve_stress_score_components(
+        ctx.store,
+        [tampered_component],
+        expected_candidate_ref=candidate_ref,
+        expected_run_id=run_id,
+        expected_selection_evaluation_ref=selection_ref,
+        expected_phase_d4_roster=selected_roster,
     )
+    positive_level5 = evaluate_report_in_level5(stress_report_ref)
+    level5 = evaluate_report_in_level5(tampered_report_ref)
 
     def promotion_source_error(report_ref: ArtifactRef) -> str | None:
         bundle = PromotionEvidenceBundle(
@@ -1891,7 +1919,6 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
         f"{sum(item.status == 'failed' for item in swapped)}"
     )
     assert warnings == ()
-    assert len(benchmark_refs) == 1
     assert report.schema_version == "1.2"
     assert legacy_basis_wire_shape
     assert legacy_report_wire_shape
@@ -1899,8 +1926,12 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
     assert positive_resolution.case_truth_required is True
     assert positive_resolution.case_truth_status == "recomputed"
     assert positive_report._case_truth_required is True
-    assert missing_context_resolution.status == "unbound"
-    assert missing_context_resolution.reason_code == ("phase_d4_selected_selection_context_missing")
+    assert unbound_components.status == "unbound"
+    assert (
+        unbound_components.reason_code == "phase_d4_selected_roster_context_missing_or_mismatched"
+    )
+    assert missing_context_resolution.status == "invalid"
+    assert missing_context_resolution.reason_code == "score_claim_without_resolved_basis"
     assert renamed_legacy_resolution.status != "available"
     assert renamed_legacy_resolution.robustness_score is None
     assert renamed_legacy_resolution.case_truth_required is True
@@ -1916,9 +1947,9 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
     assert wrong_kind_level5.feedback["stress_score_status"] != "available"
     assert wrong_kind_level5.feedback["stress_score_value"] is None
     assert alternate_context_resolution.status == "invalid"
-    assert alternate_context_resolution.reason_code == (
-        "phase_d4_selected_selection_context_mismatch"
-    )
+    assert alternate_context_resolution.reason_code == "score_claim_without_resolved_basis"
+    assert alternate_components.status == "invalid"
+    assert alternate_components.reason_code == "phase_d4_selected_suite_evaluation_mismatch"
     assert alternate_context_level5.feedback["stress_score_status"] == "invalid"
     assert alternate_context_level5.feedback["stress_score_value"] is None
     assert positive_report.case_truth_status == "recomputed"
@@ -1928,6 +1959,11 @@ def test_phase_d4_case_replay_rejects_same_rate_case_swap(tmp_path) -> None:
     assert tampered_basis.expected_scenario_ids == basis.expected_scenario_ids
     assert original_rate == evaluation.selection_metrics["challenge_pass_rate"]
     assert negative_resolution.status == "invalid"
+    assert negative_components.status == "invalid"
+    assert negative_components.reason_code == "phase_d4_case_rows_or_projection_mismatch"
+    assert negative_resolution.reason_code == "score_claim_without_resolved_basis"
+    assert positive_level5.feedback["stress_score_status"] == "available"
+    assert positive_level5.feedback["stress_score_case_truth_status"] == "recomputed"
     assert negative_resolution.robustness_score is None
     assert level5.feedback["stress_score_status"] == "invalid"
     assert level5.feedback["stress_score_case_truth_status"] == "not_established"

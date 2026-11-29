@@ -328,8 +328,9 @@ def _merge_typed_stress_test_reports(
         suite_id: item.benchmark_evaluation_ref.model_dump_json()
         for suite_id, item in selected.items()
     }
-    supplemental_by_suite: dict[str, list[StressScoreComponent]] = {}
+    supplemental_suite_ids: set[str] = set()
     supplemental_components: list[StressScoreComponent] = []
+    d4_occurrences_by_suite: dict[str, set[int]] = {}
     for report in supplemental_reports:
         if not report.score_components:
             continue
@@ -346,13 +347,18 @@ def _merge_typed_stress_test_reports(
                 or basis.benchmark_evaluation_ref.model_dump_json() != selected_keys[basis.suite_id]
             ):
                 raise ValueError("phase_d4_supplemental_component_outside_selected_roster")
-            supplemental_by_suite.setdefault(basis.suite_id, []).append(component)
+            supplemental_suite_ids.add(basis.suite_id)
             supplemental_components.append(component)
+            d4_occurrences_by_suite.setdefault(basis.suite_id, set()).update(
+                outcome.occurrence_index
+                for outcome in basis.outcomes
+                if outcome.status != "skipped"
+            )
 
     base_non_d4: list[StressScoreComponent] = []
     base_current_d4: list[StressScoreComponent] = []
     removed_base_d4_vulnerabilities: list[Vulnerability] = []
-    d4_scenario_counts: dict[str, int] = {}
+    base_d4_occurrences: set[tuple[str | None, int]] = set()
     for component in base_report.score_components:
         basis, _ = load_selected_stress_outcome_basis(
             store,
@@ -361,6 +367,10 @@ def _merge_typed_stress_test_reports(
         if basis.source_kind != "phase_d4_suite":
             base_non_d4.append(component)
             continue
+        evaluated = {
+            outcome.occurrence_index for outcome in basis.outcomes if outcome.status != "skipped"
+        }
+        base_d4_occurrences.update((basis.suite_id, index) for index in evaluated)
         current = selected.get(basis.suite_id or "")
         is_current = (
             current is not None
@@ -369,23 +379,20 @@ def _merge_typed_stress_test_reports(
             and basis.benchmark_evaluation_ref.model_dump_json()
             == selected_keys[basis.suite_id or ""]
         )
-        if is_current and not supplemental_by_suite.get(basis.suite_id or ""):
+        if is_current and basis.suite_id not in supplemental_suite_ids:
             base_current_d4.append(component)
-            d4_scenario_counts[basis.suite_id or ""] = d4_scenario_counts.get(
-                basis.suite_id or "", 0
-            ) + len(basis.outcomes)
+            d4_occurrences_by_suite.setdefault(basis.suite_id or "", set()).update(evaluated)
             continue
         removed_base_d4_vulnerabilities.extend(
             vulnerability for outcome in basis.outcomes for vulnerability in outcome.vulnerabilities
         )
 
     score_components = [*base_non_d4, *base_current_d4, *supplemental_components]
-    for suite_id, components in supplemental_by_suite.items():
-        count = 0
-        for component in components:
-            basis, _ = load_selected_stress_outcome_basis(store, component.outcome_basis_ref)
-            count += len(basis.outcomes)
-        d4_scenario_counts[suite_id] = count
+    # A selected suite defines the occurrence positions. Repeated source rows
+    # still reach the resolver for refusal, but do not add evaluated cases.
+    d4_scenario_counts = {
+        suite_id: len(occurrences) for suite_id, occurrences in d4_occurrences_by_suite.items()
+    }
 
     removed = Counter(item.model_dump_json() for item in removed_base_d4_vulnerabilities)
     retained_vulnerabilities: list[Vulnerability] = []
@@ -445,7 +452,8 @@ def _merge_typed_stress_test_reports(
     )
     base_total_scenarios = _metadata_int(
         base_report.metadata.get(
-            "base_total_scenarios_evaluated", base_report.total_scenarios_evaluated
+            "base_total_scenarios_evaluated",
+            max(0, base_report.total_scenarios_evaluated - len(base_d4_occurrences)),
         ),
         field_name="base_total_scenarios_evaluated",
     )

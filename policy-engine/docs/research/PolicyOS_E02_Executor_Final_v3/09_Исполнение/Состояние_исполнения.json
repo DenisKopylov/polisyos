@@ -811,14 +811,6 @@
             "REQ-DUR-01-02"
           ],
           "basis": "User confirms approved trusted latest source/owner does not yet exist. Only damaged-ledger restore claim remains blocked; current acknowledged durability and healthy-ledger operations are qualified. Require actual current authoritative generation and complete confirmed receipts, never reset budget from an older copy."
-        },
-        {
-          "kind": "late_CYC_dependent_authority_projection",
-          "requirements": [
-            "REQ-RES-03-02",
-            "REQ-RES-03-03"
-          ],
-          "basis": "DA01 exact CMP/CYC published-authority/custody consumer after owning lanes; local numerical retention is qualified. No candidate data promoted to a fake authority merely to test invalidation."
         }
       ],
       "execution_control": {
@@ -7792,8 +7784,8 @@
       },
       "criterion_disposition_counts": {
         "requirements": 88,
-        "CONFIRMED_LOCAL_PROFILE": 83,
-        "PARTIAL": 5,
+        "CONFIRMED_LOCAL_PROFILE": 86,
+        "PARTIAL": 2,
         "local_test_contracts": 103,
         "formal_G_closures": 0
       },
@@ -7807,21 +7799,6 @@
           "requirement_id": "REQ-API-01-05",
           "route": "DA-05",
           "remaining": "Final shared installed/sdist/docs/FQN qualification awaits LANE-12; genuine historical fixtures/external computed callers are not inferred from current serialization."
-        },
-        {
-          "requirement_id": "REQ-GRF-02-01",
-          "route": "NATIVE_KUZU",
-          "remaining": "Portable prewrite/simple-upsert controls and source review pass. Native Kuzu0.11.3 is unavailable in this Mac profile; lock has only Linux cp314 wheels. Run the existing optional real-DB controls on a supported selected Linux3.14 profile."
-        },
-        {
-          "requirement_id": "REQ-GRF-02-02",
-          "route": "NATIVE_KUZU",
-          "remaining": "Native NetworkX/CAS/full payload and portable Kuzu/CSV controls pass; actual Kuzu full-payload/multiplicity/schema roundtrip remains NOT_QUALIFIED. Rustworkx is not a declared qualified dependency/profile."
-        },
-        {
-          "requirement_id": "REQ-SCM-01-05",
-          "route": "GENUINE_SCM_HISTORY",
-          "remaining": "Current selected DoWhy/native profiles, SCM1.2/Twin1.1 and synthetic own-version reader tests pass. Compatibility against actual pre1.2 serialized SCMSpec bytes is unproven: no genuine earlier-producer fixture located in bounded tests/fixture/handover indices. Do not retag current DTOs as history."
         }
       ],
       "source_review": {
@@ -21737,9 +21714,9 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "9 of 18 current lane criteria confirmed. Prior-lane local legacy SCM and DA-01 terminal reader confirmed. Canonical generated client and one installed CP6 wave are being prepared. Separate Gate B and G remain open.",
+        "status": "12 of 18 criteria qualify in named local profiles. The exact client family and actual Runtime bridge pass, as do retired-path lifecycle and strict rendered-link checks. Both DA-01 local readers and Linux native Kuzu qualify. The DA-06 source verifier passes; actual installed package, stable Dashboard and publication readback remain open. Gate B and G remain separate.",
         "baseline_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-        "next": "Verify actual I12-B outputs and installed I12-A/DA-05/DA-06 profiles. Run stable DA-01 sibling, active DA-08 selected cases and the exact remaining archive repairs.",
+        "next": "Verify the stable full Dashboard build and published client readback, then run one final I12-A/DA-05/DA-06 installed artifact wave. Continue DA-08 exact selected cases and owner-bound archive repairs.",
         "entry_profile": "Canonical attached main, Python 3.14.3, Node 22.22.2, 16 GiB RAM, eight CPUs and 8.9 GiB disk. Retain existing dirty Native paths."
       }
     }
@@ -22538,6 +22515,13 @@
           "output_sha256": "67155fdad7a5bca734e2d48c714fbf2ded45211eee12ce94f6c4eb5c32d9d161",
           "source_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
           "result": "1/1 named scope. 3332 observed source/test pins stable including existing retained Native paths. 91.215s, peak 1796259840 B; one N5 producer, zero new reader calls."
+        },
+        {
+          "id": "lane12_da01_current_sibling_reader",
+          "output": "Primary:policy-engine/_cache/e02/lane12-da01-sibling-final.EWTca5ra/verified-evidence.json",
+          "output_sha256": "f4e6a6d0af2bf39813b0727c958ba6db7b7b418f437caffcd0175f86ecdca699",
+          "source_commit": "40dac7eb00fc9b7fb27579a72d61b10189fcdfc7",
+          "result": "2/2 named selectors; 4019 stable named source and test digests, including retained working-tree inputs. One physically executed N5 with two measured seeds and one failed sibling. Fresh API reads exact -0.125 USD and pending root, with separate negative controls and zero additional numerical effects."
         }
       ],
       "blockers": [],
@@ -22550,17 +22534,17 @@
         "delegate_limit": "One read-only leaf explicit allowed model; grandchild no delegation",
         "mandatory_companions": "Authorized mirrored tests/helper/README companions may be added within the assigned mechanism after checking no competing writer; notify Root footprint, no separate approval per routine companion. Shared generated families/index/refs remain Root-owned."
       },
-      "current_assessment": "local_configured_n5_partial_mechanism_qualified_late_cyc_pending",
+      "current_assessment": "qualified_named_current_n5_partial_runtime_profiles",
       "evidence_refs": [
         "partial_latest",
         "partial_n5_binding14",
         "partial_ncm_affected2",
-        "partial_chain_controls"
+        "partial_chain_controls",
+        "lane12_da01_current_sibling_reader",
+        "lane12_da01_current_late_reader"
       ],
-      "remaining_kinds": [
-        "late_CYC_dependent_authority_projection"
-      ],
-      "reconciliation_note": "Local configured N5 retention/public numerical mechanism qualified by originalchain6, currentfresh2 removal/revision PASS, genuine siblingR3 producer plus independent retained-reader PASS, finalportable55/UI255/Core9/history24/API guards. Whole siblingR3 remains FAIL at old post-execution identity oracle; corrected661b fixture is source-reviewed and exercised by currentfresh2. No V6/actualN8/production authority or G acceptance. Only exact DA01 late dependent-authority/CYC edge remains.",
+      "remaining_kinds": [],
+      "reconciliation_note": "The maintained current sibling and late same-leaf selectors qualify the actual N5 and pending/failure checkpoints with fresh Runtime reads. Earlier failed wrappers retain their historical verdict. X02-B05 remains in DA-08.",
       "requirement_results": [
         {
           "requirement_id": "REQ-RES-03-01",
@@ -22589,7 +22573,7 @@
             "E02-I06-B-B03",
             "E02-X02-B05"
           ],
-          "assessment": "local_configured_n5_partial_mechanism_qualified_late_cyc_pending",
+          "assessment": "qualified_current_sibling_retention_and_fresh_runtime_reader",
           "evidence_refs": [
             "partial_latest",
             "partial_n5_binding14",
@@ -22602,16 +22586,12 @@
             "partial_native_pair_attempt",
             "partial_current_native_pair",
             "partial_sibling_public_tail",
-            "partial_portable55"
+            "partial_portable55",
+            "lane12_da01_current_sibling_reader"
           ],
-          "remaining_kinds": [
-            "late_CYC_dependent_authority_projection"
-          ],
-          "basis": "Local configured N5 retention/public numerical mechanism qualified by originalchain6, currentfresh2 removal/revision PASS, genuine siblingR3 producer plus independent retained-reader PASS, finalportable55/UI255/Core9/history24/API guards. Whole siblingR3 remains FAIL at old post-execution identity oracle; corrected661b fixture is source-reviewed and exercised by currentfresh2. No V6/actualN8/production authority or G acceptance. Only exact DA01 late dependent-authority/CYC edge remains.",
-          "status": "PARTIAL",
-          "capability_gaps": [
-            "verification_missing"
-          ]
+          "remaining_kinds": [],
+          "basis": "Actual current N5 produces a scoped completed sibling and exact -0.125 USD result while a sibling fails and the root stays pending. Fresh Runtime reads the same selected bytes with no new N5; withdrawal, incoherent basis, malformed terminal and foreign-profile controls refuse. X02-B05 remains a final composition binding.",
+          "status": "CONFIRMED_LOCAL_PROFILE"
         },
         {
           "requirement_id": "REQ-RES-03-03",
@@ -31153,7 +31133,14 @@
         "graph",
         "root_api",
         "api_context",
-        "import_boundary"
+        "import_boundary",
+        {
+          "id": "lane12_da05_exact_cp6_installed_consumers",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/da05-retry-result.json",
+          "sha256": "0e1f8e93c9e9a7361c0ca7ef4b9c6a5cbafe9e5775420e499754ed83f5e4a12c",
+          "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "result": "Both exact source and sdist-rebuilt noneditable wheel roles pass 50 of 50 with 789 verified loaded origins in each. Wheel digest 3afeeddc… matches byte-for-byte."
+        }
       ],
       "blockers": [
         "Final noneditable wheel/sdist/FQN/package-data qualification is the shared LANE-12 DA-05 window; source/package/caller checks already pass."
@@ -31244,19 +31231,16 @@
             "LA-019"
           ],
           "binding_ids": [],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
             "graph",
             "root_api",
-            "api_context"
+            "api_context",
+            "lane12_da05_exact_cp6_installed_consumers"
           ],
-          "basis": "Native finite latent-DAG oracle200/2400/19200, static admission/surgery/rules and source-qualified selected ID/IDC proof/trace fresh consumer; empirical graph authority is not established.",
-          "capability_gaps": [
-            "verification_missing"
-          ],
-          "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred.",
-          "remaining_id": "DA-05",
-          "remaining": "Final noneditable wheel/sdist/FQN/package-data qualification is the shared LANE-12 DA-05 window; source/package/caller checks already pass."
+          "basis": "Native find_spec and actual installed inference/CAS preserve the causal engine, identification and interference packages through both wheel roles. The finite filename/package-data census and explicit external support window remain in force.",
+          "capability_gaps": [],
+          "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred."
         },
         {
           "requirement_id": "REQ-GRF-01-05",
@@ -31476,12 +31460,15 @@
       ],
       "evidence": [
         "graph",
-        "import_boundary"
+        "import_boundary",
+        {
+          "id": "lane12_kuzu_native_linux",
+          "output": "Primary:policy-engine/_cache/e02/lane12-kuzu-linux-40dac7eb-20261129T212315/verified-kuzu-evidence.json",
+          "source_commit": "38c8a8e3ee6a77c0ad9139d87b017287c6be6c9c",
+          "result": "3/3 tests on official lock-pinned Kuzu 0.11.3, CPython 3.14.3 Linux ARM64. Loaded compiled backend matches the wheel. Persisted read, all 120 payload permutations and old-schema prewrite refusal plus upgrade are observed."
+        }
       ],
-      "blockers": [
-        "Portable prewrite/simple-upsert controls and source review pass. Native Kuzu0.11.3 is unavailable in this Mac profile; lock has only Linux cp314 wheels. Run the existing optional real-DB controls on a supported selected Linux3.14 profile.",
-        "Native NetworkX/CAS/full payload and portable Kuzu/CSV controls pass; actual Kuzu full-payload/multiplicity/schema roundtrip remains NOT_QUALIFIED. Rustworkx is not a declared qualified dependency/profile."
-      ],
+      "blockers": [],
       "deferred_ids": [],
       "requirement_results": [
         {
@@ -31497,17 +31484,13 @@
           "binding_ids": [
             "E02-I05-A-B02"
           ],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
-            "graph"
+            "graph",
+            "lane12_kuzu_native_linux"
           ],
-          "basis": "One admitted prepared adjacency, frozen bounded128cache/GC, lossless NetworkX/CAS multiset, full Kuzu payload and complete prewrite plan controls. Actual Kuzu is separately unqualified.",
-          "capability_gaps": [
-            "verification_missing"
-          ],
-          "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred.",
-          "remaining_id": "NATIVE_KUZU",
-          "remaining": "Portable prewrite/simple-upsert controls and source review pass. Native Kuzu0.11.3 is unavailable in this Mac profile; lock has only Linux cp314 wheels. Run the existing optional real-DB controls on a supported selected Linux3.14 profile."
+          "basis": "Portable prewrite/direct-upsert controls and actual Linux native Kuzu persistence, legacy prewrite refusal and schema upgrade pass.",
+          "scope": "Named software/input/backend profiles only. G acceptance remains separate."
         },
         {
           "requirement_id": "REQ-GRF-02-02",
@@ -31522,17 +31505,13 @@
           "binding_ids": [
             "E02-I05-A-B02"
           ],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
-            "graph"
+            "graph",
+            "lane12_kuzu_native_linux"
           ],
-          "basis": "One admitted prepared adjacency, frozen bounded128cache/GC, lossless NetworkX/CAS multiset, full Kuzu payload and complete prewrite plan controls. Actual Kuzu is separately unqualified.",
-          "capability_gaps": [
-            "verification_missing"
-          ],
-          "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred.",
-          "remaining_id": "NATIVE_KUZU",
-          "remaining": "Native NetworkX/CAS/full payload and portable Kuzu/CSV controls pass; actual Kuzu full-payload/multiplicity/schema roundtrip remains NOT_QUALIFIED. Rustworkx is not a declared qualified dependency/profile."
+          "basis": "Native NetworkX/CAS and actual Linux Kuzu preserve full payload/multiplicity across all 120 permutations plus schema/readback controls.",
+          "scope": "Named NetworkX/CAS/Linux Kuzu profiles. G acceptance remains separate."
         },
         {
           "requirement_id": "REQ-GRF-02-03",
@@ -32125,7 +32104,14 @@
         "api",
         "root_api",
         "api_context",
-        "import_boundary"
+        "import_boundary",
+        {
+          "id": "lane12_da05_exact_cp6_installed_consumers",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/da05-retry-result.json",
+          "sha256": "0e1f8e93c9e9a7361c0ca7ef4b9c6a5cbafe9e5775420e499754ed83f5e4a12c",
+          "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "result": "Both exact source and sdist-rebuilt noneditable wheel roles pass 50 of 50 with 789 verified loaded origins in each. Wheel digest 3afeeddc… matches byte-for-byte."
+        }
       ],
       "blockers": [
         "Final shared installed/sdist/docs/FQN qualification awaits LANE-12; genuine historical fixtures/external computed callers are not inferred from current serialization."
@@ -32242,15 +32228,16 @@
             "api",
             "root_api",
             "api_context",
-            "import_boundary"
+            "import_boundary",
+            "lane12_da05_exact_cp6_installed_consumers"
           ],
-          "basis": "Exact2/9 public+5/3direct-only bindings, four actual sync/removal routes, all tracked-Python relative/import/origin census; selected static proof context and legacy unselected/proximal behavior preserved.",
+          "basis": "Both noneditable roles and strict docs qualify current public FQNs, installed callable identities, current CAS/serialization and stated computed-import bounds. A trusted historical serialization fixture still needs exact historical provenance and cold reader replay.",
           "capability_gaps": [
             "verification_missing"
           ],
           "scope": "Named software/input/backend profiles only. No empirical causal applicability, institutional authority, G acceptance or formal closure inferred.",
           "remaining_id": "DA-05",
-          "remaining": "Final shared installed/sdist/docs/FQN qualification awaits LANE-12; genuine historical fixtures/external computed callers are not inferred from current serialization."
+          "remaining": "Exact trusted historical serialization fixture and cold installed reader. Preserve the declared historical/external computed compatibility window."
         },
         {
           "requirement_id": "REQ-API-01-06",
@@ -44276,6 +44263,13 @@
           "junit_sha256": "2297e179356d54df3559123f11f417b179751c0324347f823a8879f2298ca490",
           "pins_sha256": "7525fbdb5ef5540ce3713eac15d13c36c5c676b77acd5af83aa25d2bdc43cd27",
           "result": "399 passed, 0 failed or skipped across BERL, Phase5/Runtime, DDM and Lex/Foundry consumers. All 201 named source/input pins match before and after. Two Torch/Python deprecation warnings. Process group quiescent."
+        },
+        {
+          "id": "lane12_da05_exact_cp6_installed_consumers",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/da05-retry-result.json",
+          "sha256": "0e1f8e93c9e9a7361c0ca7ef4b9c6a5cbafe9e5775420e499754ed83f5e4a12c",
+          "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "result": "Both exact source and sdist-rebuilt noneditable wheel roles pass 50 of 50 with 789 verified loaded origins in each. Wheel digest 3afeeddc… matches byte-for-byte."
         }
       ],
       "blockers": [],
@@ -44360,15 +44354,14 @@
             "TEST-DDM-01-03"
           ],
           "binding_ids": [],
-          "status": "PARTIAL",
-          "basis": "Checkout resources, typed forwarding and actual time-format validation pass. Exact final noneditable wheel, sdist and rebuilt wheel origins require I12-A-B02 at DA-05.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Both noneditable roles pass fresh DDM consumers, typed exports, schema resources and actual date-time enforcement with a malformed-input refusal. The sdist and both wheels preserve the exact package payload.",
           "evidence_refs": [
             "ddm01_source_native",
-            "ddm01_typing_and_census"
+            "ddm01_typing_and_census",
+            "lane12_da05_exact_cp6_installed_consumers"
           ],
-          "remaining_kinds": [
-            "later_lane_dependency"
-          ]
+          "remaining_kinds": []
         }
       ]
     },
@@ -44796,6 +44789,13 @@
           "id": "dfk01_native_complete_denominator_partial_predicate",
           "output": "Primary:policy-engine/_cache/e02/lane12-dfk01-canonical-census.zKxP8ysI/summary.json",
           "result": "All 30,529 selected paths and exact bytes read; zero unreadable. Partial is explicit for one unsupported historical blob and 531 nonliteral loaders. Discovery grants no retirement."
+        },
+        {
+          "id": "lane12_da05_exact_cp6_installed_consumers",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/da05-retry-result.json",
+          "sha256": "0e1f8e93c9e9a7361c0ca7ef4b9c6a5cbafe9e5775420e499754ed83f5e4a12c",
+          "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "result": "Both exact source and sdist-rebuilt noneditable wheel roles pass 50 of 50 with 789 verified loaded origins in each. Wheel digest 3afeeddc… matches byte-for-byte."
         }
       ],
       "blockers": [],
@@ -44831,15 +44831,14 @@
           "binding_ids": [
             "E02-I12-A-B01"
           ],
-          "status": "PARTIAL",
-          "basis": "Source-only negatives reject both retired FQNs and resources. Actual installed wheel absence remains in shared I12-A.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Both actual installed roles refuse retired schema/mechanisms/codegen FQNs and resources. The canonical schema registry, evolution, migrations, simulator ABI and supported pipeline alias still execute.",
           "evidence_refs": [
             "lane12_dfk_local_boundaries",
-            "lane12_dfk_exact_census"
+            "lane12_dfk_exact_census",
+            "lane12_da05_exact_cp6_installed_consumers"
           ],
-          "remaining_kinds": [
-            "installed_origin_and_absence"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-DFK-01-03",
@@ -44869,15 +44868,14 @@
           "binding_ids": [
             "E02-I12-A-B02"
           ],
-          "status": "PARTIAL",
-          "basis": "Offline build backend carrier and stock driver verified; actual wheel, sdist, rebuilt wheel and selected origins await the clean shared build.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The source wheel and sdist-rebuilt wheel are byte-identical. Both actual noneditable roles pass exact artifact/source/origin comparisons and 50 deciding tests.",
           "evidence_refs": [
             "lane12_dfk_local_boundaries",
-            "lane12_dfk_exact_census"
+            "lane12_dfk_exact_census",
+            "lane12_da05_exact_cp6_installed_consumers"
           ],
-          "remaining_kinds": [
-            "shared_Q2_native_wheel_sdist_origin"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-DFK-01-05",
@@ -44948,6 +44946,19 @@
           "output": "Primary:policy-engine/_cache/e02/lane12-hyg02/source-verification.log",
           "output_sha256": "7748e0b34902313fd3dbd44f315e9aa5e5f70d3baffc43327681cbce8ed9b37a",
           "result": "69 exact source tests and independent real Parquet/CAS reader/import origins. Routed access and three separate controlled outcomes remain scoped. Installed proof awaits shared CP6."
+        },
+        {
+          "id": "lane12_da05_exact_cp6_installed_consumers",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/da05-retry-result.json",
+          "sha256": "0e1f8e93c9e9a7361c0ca7ef4b9c6a5cbafe9e5775420e499754ed83f5e4a12c",
+          "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "result": "Both exact source and sdist-rebuilt noneditable wheel roles pass 50 of 50 with 789 verified loaded origins in each. Wheel digest 3afeeddc… matches byte-for-byte."
+        },
+        {
+          "id": "lane12_hyg02_exact_cp6_protected_owners",
+          "output": "/Users/deniskopylov/.codex/lane12-cp6-darwin-65daac4a-20261129T215509-da05-retry/hyg02-installed/native.junit.xml",
+          "source_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "result": "All eight installed cases pass with 176 verified origins. Actual Core pass identity, retired roots, live Evidence and OPA refusal are preserved."
         }
       ],
       "blockers": [],
@@ -45014,14 +45025,14 @@
           "binding_ids": [
             "E02-I12-A-B03"
           ],
-          "status": "PARTIAL",
-          "basis": "Source controls preserve OPA, cross-producer root evidence, canonical Core and other active passes. Verified origins, installed absence and actual cross-reader support await the shared frozen wheel.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual installed reads preserve live Core pass, root Evidence and OPA owners and refuse retired internal imports. Both noneditable wheel roles also pass the current Fabric Parquet/CAS to fresh Lex read.",
           "evidence_refs": [
-            "lane12_hyg02_source"
+            "lane12_hyg02_source",
+            "lane12_da05_exact_cp6_installed_consumers",
+            "lane12_hyg02_exact_cp6_protected_owners"
           ],
-          "remaining_kinds": [
-            "shared_Q2_installed_retirement_and_live_owner_origin"
-          ]
+          "remaining_kinds": []
         }
       ]
     },
@@ -45067,6 +45078,13 @@
           "id": "hyg04_stock_native_benchmark",
           "output": "Primary:policy-engine/_cache/e02/hyg04-bench-domain.qRFsAZi7/run/result.json",
           "result": "Three actual method families each executed a selected native workload."
+        },
+        {
+          "id": "hyg04_strict_docs_exact_rendered_links",
+          "output": "Primary:policy-engine/_build/hyg04-docs-final.RFCyG8jp/rendered-links.json",
+          "output_sha256": "7b3ac8270724679d872ab2e7b4379dc2a90186363f06a24cdf465d672698f01c",
+          "source_commit": "38c8a8e3ee6a77c0ad9139d87b017287c6be6c9c",
+          "result": "Strict MkDocs passes on tracked input projection. Independent emitted gate reads 625 files and 316597 references with no missing/unresolved supported targets or fragments."
         }
       ],
       "blockers": [],
@@ -45121,16 +45139,14 @@
           "binding_ids": [
             "E02-I12-A-B04"
           ],
-          "status": "PARTIAL",
-          "basis": "Declared retired addresses and the 30,193-file lifecycle census pass. The independently rendered site revealed three missing historical research links.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Declared retired addresses and the finite lifecycle census pass. The current strict site and emitted-link checker establish supported navigation with all three historically failing targets replaced.",
           "evidence_refs": [
             "hyg04_stock_profile_recordings",
-            "hyg04_stock_native_benchmark"
+            "hyg04_stock_native_benchmark",
+            "hyg04_strict_docs_exact_rendered_links"
           ],
-          "remaining_kinds": [
-            "rendered_link_gate",
-            "shared_package_inventory"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-HYG-04-04",
@@ -45202,6 +45218,26 @@
           "id": "cli01_exact_native_station",
           "output": "Primary:policy-engine/_cache/e02/lane12-cli01-native-family.fbctjd_h/result.json",
           "result": "Differentiates clean, stale, missing, extra raw and unavailable generator cases."
+        },
+        {
+          "id": "cli01_committed_generated_family",
+          "output": "Primary:policy-engine/_cache/e02/lane12-i12b-1b381fb8e.Qf1WYk/result.json",
+          "source_commit": "e02f0e12f005de1c98640b0c5c35038b323f36b1",
+          "result": "Actual 138-operation OpenAPI, three canonical package outputs and the Dashboard DTO match the committed bytes."
+        },
+        {
+          "id": "cli01_committed_js_actual_local_runtime",
+          "output": "Primary:policy-engine/_cache/e02/lane12-i12b-main-bridge.6sJXUr9u/verified-evidence.json",
+          "source_commit": "38c8a8e3ee6a77c0ad9139d87b017287c6be6c9c",
+          "result": "10/10 current local HTTP and contract checks pass. Regenerated JS is byte-identical to the committed output."
+        },
+        {
+          "id": "cli01_published_dashboard_delivery",
+          "output": "Primary:policy-engine/_cache/e02/lane12-dashboard-delivery.y5FPiL3M/verified-delivery.json",
+          "source_commit": "15dd6ee8d238853bc2e42bf6d6d54a23871f0819",
+          "published_commit": "65daac4a79aa39446ac97e7473faa8df59405d22",
+          "sha256": "dcee8af3a7efdc347009371eaf587903aaabfe53ded243208679cdf79da23812",
+          "result": "All five generated artifacts match the remote main readback. Final Dashboard Vite and both postbuild checks pass. 99 manifest records, 101 emitted referents, fresh index and service worker. All three TypeScript projects pass."
         }
       ],
       "blockers": [],
@@ -45252,15 +45288,14 @@
           "binding_ids": [
             "E02-I12-B-B01"
           ],
-          "status": "PARTIAL",
-          "basis": "Native comparator detects each changed or missing file, extra raw file and unavailable generator.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Actual native OpenAPI and private handoff produce precisely three package outputs. All committed family bytes match; the native comparator separates clean, drift, missing, extra and unavailable generator.",
           "evidence_refs": [
             "cli01_native_owner_and_actual_transport",
-            "cli01_exact_native_station"
+            "cli01_exact_native_station",
+            "cli01_committed_generated_family"
           ],
-          "remaining_kinds": [
-            "one_frozen_actual_OpenAPI_and_three_tracked_outputs"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-CLI-01-04",
@@ -45272,15 +45307,14 @@
           "binding_ids": [
             "E02-I12-B-B02"
           ],
-          "status": "PARTIAL",
-          "basis": "Pinned native package, TypeScript and architecture pass at source.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Pinned native package and canonical generated bytes match the published commit. The final Dashboard build and postbuild guards pass, with exact emitted manifest references and all three TypeScript projects.",
           "evidence_refs": [
             "cli01_native_owner_and_actual_transport",
-            "cli01_exact_native_station"
+            "cli01_exact_native_station",
+            "cli01_published_dashboard_delivery"
           ],
-          "remaining_kinds": [
-            "common_canonical_and_Dashboard_delivery"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-CLI-01-05",
@@ -45293,15 +45327,14 @@
             "E02-I12-B-B02",
             "E02-X03-B05"
           ],
-          "status": "PARTIAL",
-          "basis": "Actual loopback server and generated client demonstrate scoped GET, allowlisted POST and exact binary data.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Live local Runtime and regenerated committed JS exercise scoped GET, allowlisted POST, authorization/currentness refusal and exact binary bytes. X03-B05 remains in DA-08.",
           "evidence_refs": [
             "cli01_native_owner_and_actual_transport",
-            "cli01_exact_native_station"
+            "cli01_exact_native_station",
+            "cli01_committed_js_actual_local_runtime"
           ],
-          "remaining_kinds": [
-            "canonical_client_from_common_Runtime_schema"
-          ]
+          "remaining_kinds": []
         }
       ]
     }
@@ -46626,10 +46659,8 @@
           ],
           "edge_occurrences": 3,
           "req_test_pairs": 3,
-          "assessment": "local_configured_n5_partial_mechanism_qualified_late_cyc_pending",
-          "remaining_kinds": [
-            "late_CYC_dependent_authority_projection"
-          ],
+          "assessment": "qualified_named_current_n5_partial_runtime_profiles",
+          "remaining_kinds": [],
           "evidence": [
             "partial_latest",
             "partial_n5_binding14",
@@ -46641,9 +46672,11 @@
             "partial_native_pair_attempt",
             "partial_current_native_pair",
             "partial_sibling_public_tail",
-            "partial_portable55"
+            "partial_portable55",
+            "lane12_da01_current_sibling_reader",
+            "lane12_da01_current_late_reader"
           ],
-          "basis": "Local configured N5 retention/public numerical mechanism qualified by originalchain6, currentfresh2 removal/revision PASS, genuine siblingR3 producer plus independent retained-reader PASS, finalportable55/UI255/Core9/history24/API guards. Whole siblingR3 remains FAIL at old post-execution identity oracle; corrected661b fixture is source-reviewed and exercised by currentfresh2. No V6/actualN8/production authority or G acceptance. Only exact DA01 late dependent-authority/CYC edge remains."
+          "basis": "Both maintained partial paths complete their actual configured N5 and fresh Runtime readers under bounded historical and candidate authority. X02-B05 remains separately scheduled."
         },
         {
           "binding_id": "E02-I06-B-B04",
@@ -48023,10 +48056,13 @@
     },
     {
       "scenario_id": "E02-I12-B",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "PARTIAL",
+      "commit": "38c8a8e3ee6a77c0ad9139d87b017287c6be6c9c",
+      "profile": "Native generator and local live Runtime HTTP qualified. Full Dashboard build and published readback pending.",
+      "evidence": [
+        "Primary:policy-engine/_cache/e02/lane12-i12b-1b381fb8e.Qf1WYk/result.json",
+        "Primary:policy-engine/_cache/e02/lane12-i12b-main-bridge.6sJXUr9u/verified-evidence.json"
+      ],
       "binding_ids": [
         "E02-I12-B-B01",
         "E02-I12-B-B02"
@@ -48151,11 +48187,14 @@
       "local_only_or_separate_requirement_ids": [],
       "additional_invalidated_binding_ids": [],
       "additional_invalidated_binding_policy": "Populate only after concrete change-impact discovery, with owner/reason/profile; do not silently expand pending scope.",
-      "status": "NOT_RUN",
+      "status": "PARTIAL",
       "assigned_owner": "LANE-01 coordinator / RES-03 and CYC-02 execution owner",
-      "actual_provider_commit": null,
-      "evidence": [],
-      "input_availability_note": "Original56MiB RES03 configured-assets-r4 and exact Finder Trash destination are absent after manual Trash emptying; original deciding command outputs/refs survive. The completed normal procurement CYC02 result cannot substitute for late-failure CAS bytes. Recreate one narrowly scoped actual post-N5 late-fault witness, then terminal-source/fresh public/default conditional consumer; do not rerun all RES03 or invent a CMP dependency absent actual impact."
+      "actual_provider_commit": "40dac7eb00fc9b7fb27579a72d61b10189fcdfc7",
+      "evidence": [
+        "Primary:policy-engine/_cache/e02/lane12-da01-current.TpTSz0iy/verified-evidence.json",
+        "Primary:policy-engine/_cache/e02/lane12-da01-sibling-final.EWTca5ra/verified-evidence.json"
+      ],
+      "input_availability_note": "Current actual sibling and separate late same-leaf source/profile evidence qualifies E02-I06-B-B03. The deciding sibling receipt records its complete working source digests alongside the named Git commitment. The original binding E02-X02-B05 stays open in DA-08, so the two-edge status remains partial."
     },
     {
       "id": "DA-02",

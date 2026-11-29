@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from polisyos.core.llm import LLMSettlementOwnershipError
 from polisyos.scientist.orchestration.engine.budget import (
     BudgetExhaustedError,
     BudgetLimit,
     BudgetState,
 )
-from polisyos.scientist.orchestration.engine.budget_ledger import FileBudgetLedger
+from polisyos.scientist.orchestration.engine.budget_ledger import (
+    BudgetLedgerProducerRunBinding,
+    FileBudgetLedger,
+)
 from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware
 
 
@@ -171,6 +177,114 @@ class TestBudgetMiddleware:
         mw.reserve_safe("run", Decimal("15"))
         assert mw.release_safe("run", Decimal("25")) == Decimal("15")
         assert bs.reserved["run"] == Decimal("0")
+
+
+def test_live_producer_binding_requires_the_current_call_scope(tmp_path: Path) -> None:
+    ledger = FileBudgetLedger(tmp_path / "budget.json")
+    owner = BudgetMiddleware(_budget(), ledger=ledger)
+    binding = BudgetLedgerProducerRunBinding(
+        run_id="run",
+        tenant_id="tenant",
+        cell_id="cell",
+        profile_id="profile",
+        control_job_id="job",
+    )
+    with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+        owner.require_live_producer_run_binding(binding)
+
+    with owner.producer_run_binding_scope(binding):
+        owner.require_live_producer_run_binding(binding)
+        foreign = binding.model_copy(update={"control_job_id": "foreign"})
+        with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+            owner.require_live_producer_run_binding(foreign)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            unrelated_call = worker.submit(owner.require_live_producer_run_binding, binding)
+            with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+                unrelated_call.result()
+
+    with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+        owner.require_live_producer_run_binding(binding)
+
+
+@pytest.mark.parametrize("replacement_attempt", [1, 2])
+def test_copied_producer_scope_expires_even_with_a_live_matching_binding(
+    tmp_path: Path, replacement_attempt: int
+) -> None:
+    ledger = FileBudgetLedger(tmp_path / "budget.json")
+    owner = BudgetMiddleware(_budget(), ledger=ledger)
+    binding = BudgetLedgerProducerRunBinding(
+        run_id="run",
+        tenant_id="tenant",
+        cell_id="cell",
+        profile_id="profile",
+        control_job_id="job",
+    )
+
+    def issue() -> None:
+        owner.begin_producer_event_safe(
+            "expired-attempt",
+            "a" * 64,
+            key="nl-run:run",
+            model="model",
+            provider="provider",
+        )
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with (
+            owner.producer_run_binding_scope(binding, control_job_attempt=1),
+            owner._scoped_producer_admission(required=True),
+        ):
+            captured = copy_context()
+            worker.submit(captured.run, owner.require_live_producer_run_binding, binding).result()
+
+        with owner.producer_run_binding_scope(binding, control_job_attempt=replacement_attempt):
+            owner.require_live_producer_run_binding(binding)
+            with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+                worker.submit(
+                    captured.run, owner.require_live_producer_run_binding, binding
+                ).result()
+            with pytest.raises(LLMSettlementOwnershipError, match="producer_job_scope_closed"):
+                worker.submit(captured.run, issue).result()
+            owner.require_live_producer_run_binding(binding)
+
+    assert ledger.snapshot().producer_settlements == {}
+
+
+def test_producer_binding_scope_restores_only_the_live_outer_scope(tmp_path: Path) -> None:
+    ledger = FileBudgetLedger(tmp_path / "budget.json")
+    owner = BudgetMiddleware(_budget(), ledger=ledger)
+    binding = BudgetLedgerProducerRunBinding(
+        run_id="run",
+        tenant_id="tenant",
+        cell_id="cell",
+        profile_id="profile",
+        control_job_id="job",
+    )
+
+    with owner.producer_run_binding_scope(binding, control_job_attempt=1):
+        with owner.producer_run_binding_scope(binding):
+            owner.require_live_producer_run_binding(binding)
+            child = copy_context()
+            nested = owner.begin_producer_event_safe(
+                "nested", "b" * 64, key="nl-run:run", model="model", provider="provider"
+            )
+            assert nested.control_job_attempt == 1
+
+        with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+            child.run(owner.require_live_producer_run_binding, binding)
+        owner.require_live_producer_run_binding(binding)
+
+    def open_fresh_scope() -> None:
+        with owner.producer_run_binding_scope(binding):
+            owner.require_live_producer_run_binding(binding)
+            fresh = owner.begin_producer_event_safe(
+                "fresh", "c" * 64, key="nl-run:run", model="model", provider="provider"
+            )
+            assert fresh.control_job_attempt is None
+
+    child.run(open_fresh_scope)
+    with pytest.raises(ValueError, match="producer_run_binding_not_live"):
+        child.run(owner.require_live_producer_run_binding, binding)
 
 
 class TestBudgetMiddlewareThreadSafety:

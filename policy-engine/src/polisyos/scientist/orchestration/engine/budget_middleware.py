@@ -37,9 +37,9 @@ __all__ = ["BudgetMiddleware"]
 _CANONICAL_FILE_LEDGER_SNAPSHOT = FileBudgetLedger.snapshot
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _ProducerAttemptScope:
-    """Call-local attribution attached to one established producer run binding."""
+    """One live call scope with identity independent of its attribution values."""
 
     run_binding: BudgetLedgerProducerRunBinding
     control_job_attempt: int | None
@@ -95,8 +95,7 @@ class BudgetMiddleware:
         # Registry lifetime cannot wait behind monetary dependency I/O.
         self._producer_binding_lock = threading.Lock()
         self._alerted: set[tuple[str, int]] = set()
-        self._active_producer_run_bindings: dict[str, BudgetLedgerProducerRunBinding] = {}
-        self._active_producer_run_binding_counts: dict[str, int] = {}
+        self._active_producer_scopes_by_run: dict[str, set[_ProducerAttemptScope]] = {}
         self._producer_attempt_scope: ContextVar[_ProducerAttemptScope | None] = ContextVar(
             f"budget_producer_attempt_scope_{id(self)}", default=None
         )
@@ -385,13 +384,12 @@ class BudgetMiddleware:
             if self._ledger is None:
                 raise RuntimeError("durable producer settlement requires a configured ledger")
             run_binding = self._active_run_binding_for_key(key)
-            control_job_attempt, pre_admission_attempt_id = self._attempt_attribution_for(
-                run_binding
-            )
+            scope = self._live_producer_attempt_scope(run_binding)
+            control_job_attempt = scope.control_job_attempt if scope is not None else None
+            pre_admission_attempt_id = scope.pre_admission_attempt_id if scope is not None else None
             mode = self._scoped_producer_begin.get()
             if mode is not None:
-                scope = self._producer_attempt_scope.get()
-                if scope is None or run_binding is None or scope.run_binding != run_binding:
+                if scope is None:
                     raise LLMSettlementOwnershipError("producer_job_scope_closed")
                 if control_job_attempt is None and pre_admission_attempt_id is None:
                     raise ValueError("producer_spend_attempt_not_established")
@@ -539,43 +537,45 @@ class BudgetMiddleware:
         if control_job_attempt is not None and pre_admission_attempt_id is not None:
             raise ValueError("producer_attempt_attribution_is_ambiguous")
         prior_scope = self._producer_attempt_scope.get()
-        if (
-            prior_scope is not None
-            and prior_scope.run_binding == run_binding
-            and control_job_attempt is None
-            and pre_admission_attempt_id is None
-        ):
-            control_job_attempt = prior_scope.control_job_attempt
-            pre_admission_attempt_id = prior_scope.pre_admission_attempt_id
         with self._producer_binding_lock:
-            existing = self._active_producer_run_bindings.get(run_binding.run_id)
-            if existing is not None and existing != run_binding:
+            scopes = self._active_producer_scopes_by_run.get(run_binding.run_id)
+            if scopes is None:
+                scopes = set()
+                self._active_producer_scopes_by_run[run_binding.run_id] = scopes
+            elif next(iter(scopes)).run_binding != run_binding:
                 raise ValueError("producer_run_binding_conflict")
-            self._active_producer_run_bindings[run_binding.run_id] = run_binding
-            self._active_producer_run_binding_counts[run_binding.run_id] = (
-                self._active_producer_run_binding_counts.get(run_binding.run_id, 0) + 1
-            )
-        scope_token = self._producer_attempt_scope.set(
-            _ProducerAttemptScope(
+            if (
+                prior_scope is not None
+                and prior_scope in scopes
+                and control_job_attempt is None
+                and pre_admission_attempt_id is None
+            ):
+                control_job_attempt = prior_scope.control_job_attempt
+                pre_admission_attempt_id = prior_scope.pre_admission_attempt_id
+            scope = _ProducerAttemptScope(
                 run_binding=run_binding,
                 control_job_attempt=control_job_attempt,
                 pre_admission_attempt_id=pre_admission_attempt_id,
             )
-        )
+            scopes.add(scope)
+        scope_token = self._producer_attempt_scope.set(scope)
         try:
             yield
         finally:
-            self._producer_attempt_scope.reset(scope_token)
             with self._producer_binding_lock:
-                if self._active_producer_run_bindings.get(run_binding.run_id) == run_binding:
-                    remaining = (
-                        self._active_producer_run_binding_counts.get(run_binding.run_id, 1) - 1
-                    )
-                    if remaining > 0:
-                        self._active_producer_run_binding_counts[run_binding.run_id] = remaining
-                    else:
-                        del self._active_producer_run_bindings[run_binding.run_id]
-                        self._active_producer_run_binding_counts.pop(run_binding.run_id, None)
+                scopes.remove(scope)
+                if not scopes:
+                    del self._active_producer_scopes_by_run[run_binding.run_id]
+            self._producer_attempt_scope.reset(scope_token)
+
+    def require_live_producer_run_binding(
+        self, run_binding: BudgetLedgerProducerRunBinding
+    ) -> None:
+        """Require the current call's exact producer scope to still be active."""
+        if type(run_binding) is not BudgetLedgerProducerRunBinding:
+            raise TypeError("producer_run_binding_must_be_typed")
+        if self._live_producer_attempt_scope(run_binding) is None:
+            raise ValueError("producer_run_binding_not_live")
 
     def list_producer_events_for_run_safe(
         self,
@@ -703,14 +703,25 @@ class BudgetMiddleware:
         if not key.startswith(prefix):
             return None
         with self._producer_binding_lock:
-            return self._active_producer_run_bindings.get(key.removeprefix(prefix))
+            scopes = self._active_producer_scopes_by_run.get(key.removeprefix(prefix))
+            return next(iter(scopes)).run_binding if scopes is not None else None
+
+    def _live_producer_attempt_scope(
+        self, run_binding: BudgetLedgerProducerRunBinding | None
+    ) -> _ProducerAttemptScope | None:
+        scope = self._producer_attempt_scope.get()
+        if run_binding is None or scope is None or scope.run_binding != run_binding:
+            return None
+        with self._producer_binding_lock:
+            scopes = self._active_producer_scopes_by_run.get(run_binding.run_id)
+            return scope if scopes is not None and scope in scopes else None
 
     def _attempt_attribution_for(
         self,
         run_binding: BudgetLedgerProducerRunBinding | None,
     ) -> tuple[int | None, str | None]:
-        """Return attribution only when the current context names the same run owner."""
-        scope = self._producer_attempt_scope.get()
-        if run_binding is None or scope is None or scope.run_binding != run_binding:
+        """Return attribution only when the current producer scope is live."""
+        scope = self._live_producer_attempt_scope(run_binding)
+        if scope is None:
             return None, None
         return scope.control_job_attempt, scope.pre_admission_attempt_id

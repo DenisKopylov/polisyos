@@ -22,6 +22,7 @@ from polisyos.scientist.methods.search.funnel.types import (
     CheapSignalVector,
     DegradationMode,
     FunnelAttemptHistory,
+    FunnelContinuationRequest,
     FunnelCostOrigin,
     FunnelEvaluationStatus,
     FunnelExecutedWorkPacket,
@@ -125,6 +126,12 @@ class _VOICalibrationStateUpdater(Protocol):
 
 AdvancePolicy = Literal["stage_a", "full", "burn_in"]
 _CONTINUABLE_ACTIONS = frozenset({"defer", "retry_cheaper"})
+_RESUMABLE_BUDGET_REASONS = frozenset(
+    {
+        "budget_exhausted_for_next_level",
+        "reserved_calibration_budget",
+    }
+)
 _DEGRADATION_MODES: frozenset[DegradationMode] = frozenset(
     {
         "normal",
@@ -201,12 +208,26 @@ def _funnel_score_admission(
 ) -> ObjectiveScoreAdmission:
     """Recompute one selected score admission from the result's retained basis."""
     assessment = result.score_assessment
-    if assessment is None and result.score_admission is not None:
-        assessment = result.score_admission.reported_assessment
+    prior_admission = result.score_admission
+    if assessment is None and prior_admission is not None:
+        assessment = prior_admission.reported_assessment
+    if (
+        owner_context is None
+        and prior_admission is not None
+        and prior_admission._owner_context is not None
+    ):
+        from polisyos.scientist.methods.search.funnel.method_metric_source import (
+            is_completed_method_metric_basis,
+        )
+
+        if is_completed_method_metric_basis(prior_admission._owner_context):
+            # Current source admission comes from this consumer's re-open.
+            # The admission copy keeps the reported historical facts.
+            prior_admission = deepcopy(prior_admission)
     return reconcile_objective_score_assessment(
         assessment,
         result.simulation_results,
-        prior_admission=result.score_admission,
+        prior_admission=prior_admission,
         reported_status=result.score_status,
         reported_value=result.objective_value,
         owner_context=owner_context,
@@ -247,8 +268,15 @@ def _reconcile_funnel_score(
                 score_admission=admission,
             )
 
-    candidate_only_promise = result.is_promising and _candidate_score_limited(result)
+    candidate_only_promise = result.is_promising and _candidate_score_limited(
+        result, owner_context=owner_context
+    )
     feedback = dict(result.feedback)
+    if "completed_method_metric_objective_score" in feedback:
+        feedback["completed_method_metric_objective_score"] = {
+            "status": admission.status.value,
+            "reason": admission.reason,
+        }
     if result.objective_value is not None:
         feedback.setdefault("unbound_objective_diagnostic", result.objective_value)
     return replace(
@@ -262,9 +290,11 @@ def _reconcile_funnel_score(
     )
 
 
-def _candidate_score_limited(result: FunnelStageResult) -> bool:
+def _candidate_score_limited(
+    result: FunnelStageResult, *, owner_context: object | None = None
+) -> bool:
     """Allow only a recomputed typed limitation to continue as candidate work."""
-    admission = _funnel_score_admission(result)
+    admission = _funnel_score_admission(result, owner_context=owner_context)
     assessment = admission.reported_assessment
     if assessment is None or result.objective_value is not None:
         return False
@@ -288,7 +318,9 @@ def _candidate_score_limited(result: FunnelStageResult) -> bool:
     )
 
 
-def _finalize_terminal_completion(ticket: FunnelTicket) -> None:
+def _finalize_terminal_completion(
+    ticket: FunnelTicket, *, owner_context: object | None = None
+) -> None:
     """Finalize executed state; reused history is finalized only in its projection."""
     if ticket.result_reuse_source_ticket_id is not None:
         return
@@ -298,8 +330,8 @@ def _finalize_terminal_completion(ticket: FunnelTicket) -> None:
     if result is None:
         ticket.final_action = "defer"
         return
-    reconciled = _reconcile_funnel_score(result)
-    admission = _funnel_score_admission(reconciled)
+    reconciled = _reconcile_funnel_score(result, owner_context=owner_context)
+    admission = _funnel_score_admission(reconciled, owner_context=owner_context)
     if admission.status is ObjectiveScoreStatus.AVAILABLE:
         terminal_result = reconciled
     else:
@@ -444,6 +476,7 @@ class FunnelOrchestrator:
         self._stage_a_max_level = int(stage_a_max_level)
         self._budget_state = budget_state or BudgetState()
         self._frontier = frontier or ParetoSnapshot()
+        self._frontier_frozen = False
         self._correlation_tracker = correlation_tracker
         self._lesson_registry = lesson_registry
         self._search_uncertainty_attempt_association_resolver = (
@@ -464,10 +497,21 @@ class FunnelOrchestrator:
         self._ticket_cache: dict[str, str] = {}
         self._latest_ticket_by_candidate: dict[str, str] = {}
         self._latest_ticket_by_context: dict[str, str] = {}
+        self._continuation_inputs: dict[str, tuple[str, object, object]] = {}
+        self._terminal_continuation_budgets: dict[str, BudgetState] = {}
+        self._owner_frozen_attempts: set[str] = set()
+        self._continuation_successors: dict[str, str] = {}
+        self._continuation_target_levels: dict[str, int] = {}
 
     @property
     def stages(self) -> list[FunnelStage]:
         return list(self._stages)
+
+    def set_frontier_frozen(self, frozen: bool) -> None:
+        """Set the run owner's local scheduling freeze independently of intake data."""
+        if type(frozen) is not bool:
+            raise TypeError("funnel_frontier_freeze_requires_bool")
+        self._frontier_frozen = frozen
 
     def submit(
         self,
@@ -476,6 +520,7 @@ class FunnelOrchestrator:
         *,
         search_uncertainty_owner_context: SearchUncertaintyOwnerTaskContext | None = None,
         candidate_proposal: CandidateProposal | None = None,
+        continuation: FunnelContinuationRequest | None = None,
         _prior_attempt_id: str | None = None,
     ) -> FunnelTicket:
         """Submit a candidate to the orchestrator and return a reusable ticket."""
@@ -483,7 +528,11 @@ class FunnelOrchestrator:
         candidate_hash = _candidate_identity(candidate, candidate_proposal)
         sentinel_meta = extract_sentinel_metadata(candidate) or {}
         ticket_context = dict(context)
-        prior_attempt_id = _prior_attempt_id
+        if continuation is not None and _prior_attempt_id is not None:
+            raise ValueError("funnel_continuation_and_live_split_conflict")
+        prior_attempt_id = (
+            _prior_attempt_id if continuation is None else continuation.parent_ticket_id
+        )
         prior_attempt = None
         if prior_attempt_id is not None:
             if not isinstance(prior_attempt_id, str) or prior_attempt_id not in self._tickets:
@@ -518,19 +567,42 @@ class FunnelOrchestrator:
         except (TypeError, ValueError):
             # Opaque source handles cannot establish a reusable input basis.
             cache_key = f"uncacheable:{uuid4()}"
+        try:
+            continuation_input_key = self._continuation_context_key(candidate, cache_context)
+        except (TypeError, ValueError):
+            continuation_input_key = None
+        prior_inputs = (
+            self._continuation_inputs.get(prior_attempt.ticket_id)
+            if prior_attempt is not None
+            else None
+        )
+        same_owner_context = (
+            prior_inputs is not None
+            and continuation_input_key == prior_inputs[0]
+            and cache_context.get("store") is prior_inputs[1]
+            and metric_projection_basis is prior_inputs[2]
+        )
         # Reuse only the explicit live Stage A attempt handed back by this
         # owner to its matching Stage B call. A separate request must run the
         # current stage, lesson, correlation, uncertainty and access gates.
         # Immutable selected Foundry/AD01 source computation remains reusable
         # through its owner; a whole prior funnel result is not that source.
-        if prior_attempt is not None and search_uncertainty_owner_context is None:
-            try:
-                same_context = _stable_context_identity(
-                    self._ticket_effective_context(prior_attempt)
-                ) == _stable_context_identity(cache_context)
-            except (TypeError, ValueError):
-                same_context = False
-            if same_context:
+        continuation_reason = None
+        continuation_target = None
+        if continuation is not None and prior_attempt is not None:
+            if search_uncertainty_owner_context is not None or not same_owner_context:
+                raise ValueError("funnel_continuation_source_context_mismatch")
+            admission = self._authorize_continuation(prior_attempt, continuation)
+            if admission is None:
+                return prior_attempt
+            continuation_reason, continuation_target = admission
+            successor_id = self._continuation_successors.get(prior_attempt.ticket_id)
+            if successor_id is not None:
+                return self._tickets[successor_id]
+        elif prior_attempt is not None and search_uncertainty_owner_context is None:
+            if same_owner_context:
+                if prior_attempt.is_terminal:
+                    return prior_attempt
                 # The ticket is the same live split, but mutable lessons,
                 # correlation, access and routing owners may have changed since
                 # Stage A. Rerun the gates instead of carrying their old results.
@@ -544,6 +616,13 @@ class FunnelOrchestrator:
                 prior_attempt.terminal_basis = None
                 prior_attempt.continuation_reason = "live_split_gates_rechecked"
                 return prior_attempt
+            if prior_attempt.is_terminal and (
+                prior_attempt.final_action in {"reject", "retry_cheaper"}
+                or prior_attempt.ticket_id in self._terminal_continuation_budgets
+                or prior_attempt.ticket_id in self._owner_frozen_attempts
+                or prior_attempt.degradation_mode == "freeze_frontier"
+            ):
+                raise ValueError("funnel_terminal_stage_b_requires_explicit_continuation")
         ticket_id = str(uuid4())
         uncertainty_ticket_id: str | None = None
         uncertainty_generation: int | None = None
@@ -589,6 +668,7 @@ class FunnelOrchestrator:
             ticket.parent_ticket_id = prior_attempt.ticket_id
             ticket.prior_attempt_ticket_id = prior_attempt.ticket_id
             ticket.lineage = (*prior_attempt.lineage, ticket_id)
+            ticket.continuation_reason = continuation_reason
         store = ticket.context.get("store")
         candidate_ref = ticket.context.get("policy_candidate_ref")
         welfare_ref = ticket.context.get("welfare_bundle_ref")
@@ -614,6 +694,16 @@ class FunnelOrchestrator:
             ) as exc:
                 logger.info("Candidate welfare observation withheld: %s", type(exc).__name__)
         self._tickets[ticket.ticket_id] = ticket
+        if continuation_input_key is not None:
+            self._continuation_inputs[ticket.ticket_id] = (
+                continuation_input_key,
+                cache_context.get("store"),
+                metric_projection_basis,
+            )
+        if continuation is not None:
+            self._continuation_successors[continuation.parent_ticket_id] = ticket.ticket_id
+            if continuation_target is not None:
+                self._continuation_target_levels[ticket.ticket_id] = continuation_target
         # The current request retains its ticket, but does not publish a
         # reusable aggregate decision for a later independent request.
         return ticket
@@ -655,7 +745,18 @@ class FunnelOrchestrator:
         """Advance an existing ticket to the requested target level or policy."""
 
         resolved_ticket = self._resolve_ticket(ticket)
+        if resolved_ticket.is_terminal:
+            return self.get_outcome(resolved_ticket)
+        metric_owner_context, source_current = self._current_method_metric_basis(resolved_ticket)
+        if not source_current:
+            resolved_ticket.final_action = "defer"
+            resolved_ticket.is_terminal = True
+            resolved_ticket.continuation_reason = "completed_method_metric_source_not_current"
+            return self.get_outcome(resolved_ticket)
         execution_target = self._resolve_target_level(target_level, policy)
+        continuation_target = self._continuation_target_levels.get(resolved_ticket.ticket_id)
+        if continuation_target is not None:
+            execution_target = min(execution_target, continuation_target)
         resolved_ticket.degradation_mode = self._routing_mode(resolved_ticket.context)
         burn_in_calibration = (
             policy == "burn_in"
@@ -665,13 +766,16 @@ class FunnelOrchestrator:
         while not resolved_ticket.is_terminal:
             next_level = self._resolve_next_level(resolved_ticket)
             if next_level is None:
-                self._mark_terminal(resolved_ticket)
+                if policy != "stage_a":
+                    self._mark_terminal(resolved_ticket)
                 break
             if next_level > execution_target:
                 break
             if resolved_ticket.degradation_mode == "freeze_frontier":
                 resolved_ticket.final_action = "defer"
                 resolved_ticket.is_terminal = True
+                if self._frontier_frozen:
+                    self._owner_frozen_attempts.add(resolved_ticket.ticket_id)
                 break
 
             if resolved_ticket.current_level in (2, 3) and resolved_ticket.next_level == next_level:
@@ -712,7 +816,7 @@ class FunnelOrchestrator:
                 resolved_ticket.is_terminal = True
                 resolved_ticket.continuation_reason = "evaluated_subject_mutated"
                 break
-            result = _reconcile_funnel_score(result)
+            result = _reconcile_funnel_score(result, owner_context=metric_owner_context)
             work_packet_claim = self._admit_executed_work_packet(
                 resolved_ticket, result, next_level
             )
@@ -745,7 +849,7 @@ class FunnelOrchestrator:
                 resolved_ticket, result, next_level, work_packet_claim=work_packet_claim
             )
 
-            score_limited = _candidate_score_limited(result)
+            score_limited = _candidate_score_limited(result, owner_context=metric_owner_context)
             if result.has_blockers:
                 logger.debug(
                     "Funnel stopped at %s: %d blocker(s)",
@@ -851,12 +955,21 @@ class FunnelOrchestrator:
                 break
 
             if resolved_ticket.next_level is None:
-                self._mark_terminal(resolved_ticket)
+                if policy != "stage_a":
+                    self._mark_terminal(resolved_ticket)
                 break
 
             self._maybe_record_correlation(resolved_ticket)
 
-        _finalize_terminal_completion(resolved_ticket)
+        if (
+            not resolved_ticket.is_terminal
+            and policy != "stage_a"
+            and continuation_target is not None
+            and resolved_ticket.current_level == continuation_target
+        ):
+            resolved_ticket.final_action = "defer"
+            resolved_ticket.is_terminal = True
+        _finalize_terminal_completion(resolved_ticket, owner_context=metric_owner_context)
         if (
             policy != "stage_a"
             and resolved_ticket.stage_results
@@ -875,6 +988,11 @@ class FunnelOrchestrator:
             and resolved_ticket.terminal_basis is None
         ):
             resolved_ticket.terminal_basis = self._continuation_basis(resolved_ticket)
+            decision = resolved_ticket.last_scheduling_decision
+            if decision is not None and decision.reason in _RESUMABLE_BUDGET_REASONS:
+                self._terminal_continuation_budgets[resolved_ticket.ticket_id] = (
+                    self._budget_state.model_copy(deep=True)
+                )
         self._maybe_record_lessons(resolved_ticket)
         return self.get_outcome(resolved_ticket)
 
@@ -885,6 +1003,7 @@ class FunnelOrchestrator:
         """Return the aggregated current outcome for a ticket."""
 
         resolved_ticket = self._resolve_ticket(ticket)
+        metric_owner_context, _ = self._current_method_metric_basis(resolved_ticket)
         projection_ticket = resolved_ticket
         if resolved_ticket.result_reuse_source_ticket_id is not None:
             # Fresh admission can change this request's decision, while the
@@ -892,13 +1011,33 @@ class FunnelOrchestrator:
             projection_ticket = replace(
                 resolved_ticket,
                 stage_results={
-                    level: self._reconcile_reused_work_result(resolved_ticket, result, level)
+                    level: self._reconcile_reused_work_result(
+                        resolved_ticket, result, level, owner_context=metric_owner_context
+                    )
                     for level, result in resolved_ticket.stage_results.items()
                 },
                 trace=[],
                 result_reuse_source_ticket_id=None,
             )
-        _finalize_terminal_completion(projection_ticket)
+        elif (
+            resolved_ticket._method_metric_projection_basis is not None
+            or resolved_ticket.context.get("_funnel_method_metric_score_required") is True
+        ):
+            projection_ticket = replace(
+                resolved_ticket,
+                stage_results={
+                    level: _reconcile_funnel_score(result, owner_context=metric_owner_context)
+                    for level, result in resolved_ticket.stage_results.items()
+                },
+                trace=deepcopy(resolved_ticket.trace),
+            )
+        if projection_ticket is resolved_ticket and resolved_ticket.is_terminal:
+            projection_ticket = replace(
+                resolved_ticket,
+                stage_results=dict(resolved_ticket.stage_results),
+                trace=deepcopy(resolved_ticket.trace),
+            )
+        _finalize_terminal_completion(projection_ticket, owner_context=metric_owner_context)
         outcome_stage_results = dict(projection_ticket.stage_results)
         ordered_results = [outcome_stage_results[level] for level in sorted(outcome_stage_results)]
         failure_cards: list[TypedFailureCard] = []
@@ -1073,7 +1212,7 @@ class FunnelOrchestrator:
                 audit_refs.append(welfare_observation_ref)
 
         aggregate_cost_usd, aggregate_cost_origin = _aggregate_funnel_cost(resolved_ticket.trace)
-        outcome_trace = list(resolved_ticket.trace)
+        outcome_trace = deepcopy(resolved_ticket.trace)
         final_action = projection_ticket.final_action
         evaluation_status = self._evaluation_status(projection_ticket)
         if resolved_ticket.result_reuse_source_ticket_id is not None:
@@ -1175,7 +1314,8 @@ class FunnelOrchestrator:
             result = self._result_for_level(outcome, self._stage_a_execution_target())
             if result is None:
                 result = outcome.final_result or self._empty_result(candidate)
-            score_admission = _funnel_score_admission(result)
+            metric_owner_context, _ = self._current_method_metric_basis(ticket)
+            score_admission = _funnel_score_admission(result, owner_context=metric_owner_context)
             selected_admission = score_admission.status
             score_assessment = score_admission.reported_assessment
             objective_value = (
@@ -1192,7 +1332,7 @@ class FunnelOrchestrator:
             score_limited_continuation = (
                 outcome.final_action == "advance"
                 and outcome.evaluation_status == "partial"
-                and _candidate_score_limited(result)
+                and _candidate_score_limited(result, owner_context=metric_owner_context)
             )
             structural_continuation = (
                 outcome.final_action == "advance"
@@ -1246,7 +1386,10 @@ class FunnelOrchestrator:
             )
             outcome = self.advance(ticket, policy="full")
             stage_result = outcome.final_result or self._empty_result(candidate)
-            result = self._compatibility_result(outcome, stage_result)
+            metric_owner_context, _ = self._current_method_metric_basis(ticket)
+            result = self._compatibility_result(
+                outcome, stage_result, owner_context=metric_owner_context
+            )
             feedback = dict(result.feedback)
             feedback["funnel_action"] = outcome.final_action
             feedback["funnel_degradation_mode"] = outcome.degradation_mode
@@ -1291,12 +1434,28 @@ class FunnelOrchestrator:
         *,
         candidate_proposal: CandidateProposal | None = None,
     ) -> str:
-        """Identify the effective evaluation context independently of routing mode."""
+        """Identify the stable source inputs while binding the store separately."""
+        from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 
+        context_payload = dict(context)
+        context_payload.pop("store", None)
+        # Bind live handles by identity at the owner, never by serialized
+        # markers. Stage consumers independently re-open their current source.
+        if context_payload.get("_funnel_method_metric_projection_basis") is not None:
+            del context_payload["_funnel_method_metric_projection_basis"]
+        typed_values = {}
+        for key, value in context_payload.copy().items():
+            if isinstance(value, (ArtifactRef, PolicyCandidateSchema, UncertaintyEnvelope)):
+                typed_values[key] = {
+                    "type": type(value).__qualname__,
+                    "value": value.model_dump(mode="json", exclude_none=False),
+                }
+                del context_payload[key]
         return _stable_payload_hash(
             {
                 "candidate": policy_candidate_hash(candidate),
-                "context": _stable_context_identity(context),
+                "context": _stable_context_identity(context_payload),
+                "typed_inputs": typed_values,
             }
         )
 
@@ -1307,6 +1466,25 @@ class FunnelOrchestrator:
         if basis is not None:
             context["_funnel_method_metric_projection_basis"] = basis
         return context
+
+    @staticmethod
+    def _current_method_metric_basis(ticket: FunnelTicket) -> tuple[object | None, bool]:
+        """Re-open the selected AD01 source before using its live score."""
+        basis = ticket._method_metric_projection_basis
+        if basis is None:
+            return None, True
+        from polisyos.scientist.methods.search.funnel.method_metric_source import (
+            revalidate_completed_method_metric_basis,
+        )
+
+        current = revalidate_completed_method_metric_basis(
+            ticket.context.get("store"),
+            basis,
+            candidate_ref=ticket.context.get("policy_candidate_ref"),
+        )
+        if current is None:
+            return None, True
+        return current.basis, current.status == "selected"
 
     def _cached_ticket_for_key(
         self,
@@ -1376,16 +1554,73 @@ class FunnelOrchestrator:
             and ticket.terminal_basis != self._continuation_basis(ticket, routing_mode=routing_mode)
         )
 
-    @staticmethod
-    def _carry_forward_continuation(previous: FunnelTicket, successor: FunnelTicket) -> None:
-        successor.stage_results = dict(previous.stage_results)
-        successor.trace = list(previous.trace)
-        successor.current_level = previous.current_level
-        successor.next_level = previous.next_level
-        successor.correlation_recorded = previous.correlation_recorded
-        successor.final_action = "advance"
-        successor.is_terminal = False
-        successor.continuation_reason = "budget_basis_changed"
+    def _authorize_continuation(
+        self,
+        parent: FunnelTicket,
+        request: FunnelContinuationRequest,
+    ) -> tuple[str, int | None] | None:
+        """Resolve the changed condition from the same live owner used to withhold work."""
+        if not parent.is_terminal or parent.final_action not in _CONTINUABLE_ACTIONS:
+            raise ValueError("funnel_continuation_parent_not_resumable")
+        if parent.terminal_basis != request.terminal_basis:
+            raise ValueError("funnel_continuation_terminal_basis_mismatch")
+        if request.basis_change == "freeze":
+            if (
+                parent.ticket_id in self._owner_frozen_attempts
+                and self._routing_mode(parent.context) != "freeze_frontier"
+            ):
+                return "freeze_basis_changed", None
+            return None
+        if request.basis_change == "cheaper_plan":
+            target = self._cheaper_continuation_level(parent)
+            return ("cheaper_plan_selected", target) if target is not None else None
+        prior_budget = self._terminal_continuation_budgets.get(parent.ticket_id)
+        if prior_budget is None or prior_budget == self._budget_state:
+            return None
+        if self._routing_mode(parent.context) == "freeze_frontier":
+            return None
+        # Compare the same scheduler, pending edge, frontier and current
+        # calibration on both budget states. An unrelated budget update or
+        # pricing/model change alone cannot establish a valid successor.
+        prior = self._voi_scheduler.prioritize([parent], prior_budget, self._frontier)
+        current = self._voi_scheduler.prioritize([parent], self._budget_state, self._frontier)
+        if (
+            len(prior) == len(current) == 1
+            and prior[0].reason in _RESUMABLE_BUDGET_REASONS
+            and prior[0].next_level == current[0].next_level == parent.next_level
+            and current[0].recommended_action == "advance"
+        ):
+            return "budget_basis_changed", None
+        return None
+
+    def _cheaper_continuation_level(self, parent: FunnelTicket) -> int | None:
+        """Select an unexecuted, lower-cost stage under the same live scheduler."""
+        current = parent.current_level
+        pending = parent.next_level
+        reason = parent.last_scheduling_decision
+        if (
+            parent.final_action != "retry_cheaper"
+            or current is None
+            or pending is None
+            or reason is None
+            or self._routing_mode(parent.context) == "freeze_frontier"
+        ):
+            return None
+        for level in reversed(self._stage_levels):
+            if current < level < pending and level not in parent.stage_results:
+                plan = replace(parent, next_level=level)
+                decisions = self._voi_scheduler.prioritize(
+                    [plan], self._budget_state, self._frontier
+                )
+                if (
+                    len(decisions) == 1
+                    and decisions[0].next_level == level
+                    and decisions[0].recommended_action == "advance"
+                    and decisions[0].economics.estimated_cost_usd
+                    < reason.economics.estimated_cost_usd
+                ):
+                    return level
+        return None
 
     def _budget_identity(self) -> dict[str, Any]:
         return {
@@ -1413,6 +1648,7 @@ class FunnelOrchestrator:
         return _stable_payload_hash(
             {
                 "budget": self._budget_identity(),
+                "ticket_id": ticket.ticket_id,
                 "cache_key": ticket.cache_key,
                 "next_level": ticket.next_level,
                 "routing_mode": routing_mode or ticket.degradation_mode,
@@ -1842,6 +2078,8 @@ class FunnelOrchestrator:
         ticket: FunnelTicket,
         source_result: FunnelStageResult,
         stage_level: int,
+        *,
+        owner_context: object | None = None,
     ) -> FunnelStageResult:
         """Resolve retained work from current selected CAS without issuing new work.
 
@@ -1913,10 +2151,7 @@ class FunnelOrchestrator:
             )
             reuse["executed_work_status"] = "rejected"
         else:
-            result = _reconcile_funnel_score(
-                result,
-                owner_context=getattr(ticket, "_method_metric_projection_basis", None),
-            )
+            result = _reconcile_funnel_score(result, owner_context=owner_context)
         result.feedback = dict(result.feedback)
         result.feedback["funnel_result_reuse"] = reuse
         result.feedback["policy_runtime_work_packet_status"] = result.executed_work_packet_status
@@ -1934,6 +2169,8 @@ class FunnelOrchestrator:
         result.feedback["policy_runtime_work_packet_rejection_reason"] = reason
 
     def _routing_mode(self, context: Mapping[str, Any] | None = None) -> DegradationMode:
+        if self._frontier_frozen:
+            return "freeze_frontier"
         if self._correlation_tracker is None:
             # A persisted calibration projection can be authoritative even
             # when no mutable tracker snapshot is available for this run.
@@ -2022,6 +2259,8 @@ class FunnelOrchestrator:
     def _compatibility_result(
         outcome: FunnelOutcome,
         stage_result: FunnelStageResult,
+        *,
+        owner_context: object | None = None,
     ) -> FunnelStageResult:
         """Project stage evidence into the aggregate compatibility decision."""
 
@@ -2037,7 +2276,7 @@ class FunnelOrchestrator:
             compatibility_verdict = "REJECT"
             compatibility_promising = False
         elif outcome.final_action in {"complete", "advance"}:
-            score_admission = _funnel_score_admission(stage_result)
+            score_admission = _funnel_score_admission(stage_result, owner_context=owner_context)
             selected_admission = score_admission.status
             if (
                 stage_result.is_promising

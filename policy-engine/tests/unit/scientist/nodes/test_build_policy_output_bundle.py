@@ -1171,7 +1171,7 @@ def test_policy_output_audit_retains_funnel_continuation_after_state_roundtrip(
     historical = funnel.advance(first)
     next_context = {"dataset_version": "v2"}
     linked = funnel.submit(subject, next_context, _prior_attempt_id=first.ticket_id)
-    funnel.advance(linked)
+    funnel.advance(linked, policy="stage_a")
     assert linked is funnel.submit(subject, next_context, _prior_attempt_id=linked.ticket_id)
     live = funnel.advance(linked)
 

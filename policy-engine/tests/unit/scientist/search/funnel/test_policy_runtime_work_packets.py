@@ -1214,7 +1214,7 @@ class _TerminalRejectedFullFidelity(Level4FullFidelity):
         return replace(super().evaluate(candidate, context), terminal_action="reject")
 
 
-def test_cached_native_result_keeps_the_original_selected_work_identity(tmp_path: Path) -> None:
+def test_independent_native_requests_keep_separate_selected_work_identities(tmp_path: Path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     candidate = _policy_candidate()
     candidate_ref = persist_policy_candidate_schema(store, candidate, return_selected_profile=True)
@@ -1228,27 +1228,29 @@ def test_cached_native_result_keeps_the_original_selected_work_identity(tmp_path
     physical = FunnelExecutedWorkPacket.model_validate(load_core_json_artifact(store, first_ref))
     original_packet_bytes = store.get_bytes(first_ref)
     second = runtime.submit(_candidate_payload(candidate), context)
-    reused = runtime.advance(second)
-    result = reused.stage_results[4]
+    second_outcome = runtime.advance(second)
+    result = second_outcome.stage_results[4]
     assert second.ticket_id != first.ticket_id
-    source = result.feedback["funnel_result_reuse"]
-
-    assert first_outcome.final_action == reused.final_action == "reject"
-    assert second.parent_ticket_id == first.ticket_id
-    assert reused.lineage == (first.ticket_id, second.ticket_id)
+    assert "funnel_result_reuse" not in result.feedback
+    assert first_outcome.final_action == second_outcome.final_action == "reject"
+    assert second.parent_ticket_id is None
+    assert second_outcome.lineage == (second.ticket_id,)
     assert result.executed_work_packet_status == "available"
-    assert result.executed_work_packet_ref == first_ref
-    assert source["request_ticket_id"] == second.ticket_id
-    assert source["new_physical_work"] is False
-    assert source["execution_ticket_id"] == physical.ticket_id == first.ticket_id
-    assert source["execution_run_id"] == physical.run_id
-    assert source["evaluation_attempt_id"] == physical.evaluation_attempt_id
-    assert source["source_result_ref"] == physical.source_result_ref.model_dump(mode="json")
-    assert source["executed_work_packet_ref"] == first_ref.model_dump(mode="json")
+    assert result.executed_work_packet_ref is not None
+    assert result.executed_work_packet_ref != first_ref
+    current = FunnelExecutedWorkPacket.model_validate(
+        load_core_json_artifact(store, result.executed_work_packet_ref)
+    )
+    assert current.ticket_id == second.ticket_id
+    assert physical.ticket_id == first.ticket_id
+    assert current.run_id == physical.run_id
+    assert current.evaluation_attempt_id != physical.evaluation_attempt_id
+    assert current.input_signature == physical.input_signature
     assert store.get_bytes(first_ref) == original_packet_bytes
-    assert len(engine.effective_config_inputs) == 1
-    assert reused.compute_cost_usd is None
-    assert reused.compute_cost_origin == "unknown"
+    assert len(engine.effective_config_inputs) == 2
+    assert second_outcome.compute_cost_usd == result.compute_cost_usd == 1.0
+    assert first_outcome.compute_cost_usd == first_outcome.stage_results[4].compute_cost_usd == 1.0
+    assert second_outcome.compute_cost_origin == "estimated"
 
 
 @pytest.mark.parametrize("selected_ref_state", ["wrong_profile", "missing"])
@@ -1264,6 +1266,11 @@ def test_reused_work_ref_must_reopen_its_selected_profile_despite_copied_markers
     first = runtime.submit(_candidate_payload(candidate), context)
     first_outcome = runtime.advance(first)
     second = runtime.submit(_candidate_payload(candidate), context)
+    assert second.stage_results == {}
+    # Model a retained result from the historical projection format. A new
+    # stock request has no path that creates this aggregate reuse relationship.
+    second.lineage = (first.ticket_id, second.ticket_id)
+    runtime._carry_forward_completed_result(first, second)
     source_ref = second.stage_results[4].executed_work_packet_ref
     assert source_ref is not None and source_ref.manifest_profile_sha256 is not None
     copied_feedback = deepcopy(second.stage_results[4].feedback)
@@ -1332,10 +1339,7 @@ class _DenySelectedWorkManifest:
         return self.store.get_manifest(ref)
 
 
-@pytest.mark.parametrize("selected_view", ["missing", "wrong_profile", "current_store_denied"])
-def test_stage_a_uses_the_same_selected_level_from_the_current_work_projection(
-    tmp_path: Path, selected_view: str
-) -> None:
+def test_stage_a_executes_fresh_when_an_old_selected_work_view_is_denied(tmp_path: Path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     candidate = _policy_candidate()
     candidate_ref = persist_policy_candidate_schema(store, candidate, return_selected_profile=True)
@@ -1354,28 +1358,18 @@ def test_stage_a_uses_the_same_selected_level_from_the_current_work_projection(
     assert original.final_result.score_status is ObjectiveScoreStatus.AVAILABLE
     assert original.final_result.executed_work_packet_status == "available"
     historical_trace = deepcopy(first.trace)
-    second = runtime.submit(payload, context)
-    if selected_view == "missing":
-        second.stage_results[4].executed_work_packet_ref = None
-    elif selected_view == "wrong_profile":
-        second.stage_results[4].executed_work_packet_ref = source_ref.model_copy(
-            update={"manifest_profile_sha256": "sha256:" + "f" * 64}
-        )
-    else:
-        context = {**context, "store": _DenySelectedWorkManifest(store, source_ref)}
-    # The scalar source, available marker and copied source metadata stay valid.
-    # Refusal must come from the current selected work view of this same level.
-    assert second.stage_results[4].score_status is ObjectiveScoreStatus.AVAILABLE
-    assert second.stage_results[4].executed_work_packet_status == "available"
+    context = {**context, "store": _DenySelectedWorkManifest(store, source_ref)}
 
     bundle = runtime.as_stage_a_callable()(payload, context)
 
-    assert bundle.score_status is ObjectiveScoreStatus.NOT_ESTABLISHED
-    assert bundle.objective_value is None
-    assert bundle.is_promising is False
-    assert bundle.stage_a_passed is False
-    assert bundle.metadata["funnel_action"] == "defer"
+    assert bundle.score_status is ObjectiveScoreStatus.AVAILABLE
+    assert bundle.objective_value == original.final_result.objective_value
+    assert bundle.is_promising is True
+    assert bundle.stage_a_passed is True
+    assert bundle.metadata["funnel_action"] in {"advance", "complete"}
+    new = runtime.get_outcome(bundle.metadata["funnel_ticket_id"])
+    assert new.stage_results[4].executed_work_packet_status == "available"
+    assert new.stage_results[4].executed_work_packet_ref != source_ref
     assert first.trace == historical_trace
-    assert all(ticket.trace == historical_trace for ticket in runtime._tickets.values())
     assert store.get_manifest(source_ref).kind == "scientist.search.funnel_native_work_packet"
-    assert len(engine.effective_config_inputs) == 1
+    assert len(engine.effective_config_inputs) == 2

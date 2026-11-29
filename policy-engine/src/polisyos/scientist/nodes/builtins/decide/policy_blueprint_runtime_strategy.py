@@ -27,13 +27,18 @@ def _candidate_search_payload(
 ) -> dict[str, Any]:
     payload = candidate.as_search_payload()
     bundle = candidate.trinity_bundle
+    # Match the public state and typed policy codecs before the strict Search
+    # subject hash. In particular, JSON strings retain exact Decimal amounts.
+    causal_graph = state.model_dump(mode="json", include={"params": {"causal_graph"}})[
+        "params"
+    ].get("causal_graph")
     payload["semantic"] = {
         "interventions": [
             {
                 "id": intervention.intervention_id,
                 "type": intervention.kind,
                 "variable": parameter.param_path or parameter.param_id,
-                "parameters": intervention.params,
+                "parameters": intervention.model_dump(mode="json", include={"params"})["params"],
             }
             for intervention in bundle.policy_spec.interventions
             for parameter in bundle.policy_spec.parameters
@@ -46,10 +51,10 @@ def _candidate_search_payload(
             }
             for objective in bundle.problem_frame.objectives
         ],
-        "causal_graph": state.params.get("causal_graph"),
+        "causal_graph": causal_graph,
     }
     if "causal_graph" in state.params:
-        payload["causal_graph"] = state.params["causal_graph"]
+        payload["causal_graph"] = causal_graph
     payload.setdefault("metadata", {})
     payload["metadata"]["task_family"] = "policy"
     payload["metadata"]["domain"] = str(

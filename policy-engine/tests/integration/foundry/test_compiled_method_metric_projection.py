@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from structlog.testing import capture_logs
 
 
 def _put_selected(store, payload, *, kind, schema_name, schema_version, inputs=None):
@@ -26,7 +27,8 @@ def _put_selected(store, payload, *, kind, schema_name, schema_version, inputs=N
     )
 
 
-def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scenario_delta", [2.0, 6.0], ids=["dataset-v1", "dataset-v2"])
+def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatch, scenario_delta):
     from polisyos.common.async_tools import run_coro_sync
     from polisyos.core.artifacts import validate_core_model_json_artifact
     from polisyos.core.artifacts.async_store import ensure_async_artifact_store
@@ -152,7 +154,8 @@ def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatc
     )
 
     baseline = np.asarray([10.0, 20.0], dtype=np.float64)
-    scenario = np.asarray([12.0, 20.0], dtype=np.float64)
+    scenario = np.asarray([10.0 + scenario_delta, 20.0], dtype=np.float64)
+    expected_mean_change = scenario_delta / 2
     source_payload_ref = _put_selected(
         store,
         {"baseline": baseline.tolist(), "scenario": scenario.tolist()},
@@ -560,16 +563,18 @@ def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatc
     assert source_plan_edges[0].artifact_id == plan_ref.artifact_id
     assert source_plan_edges[0].manifest_profile_sha256 == plan_ref.manifest_profile_sha256
 
-    execute_result = execute_foundry(
-        store,
-        ExecuteRequest(
-            exec_plan_ref=exec_plan_ref,
-            input_bindings_ref=input_bindings.input_bindings_ref,
-            registry_bundle_ref=registry.bundle_ref,
-            exec_config=FoundryExecConfig(seed=41, mode="dev", capture_env=True),
-            return_selected_profile=True,
-        ),
-    )
+    with capture_logs() as source_events:
+        execute_result = execute_foundry(
+            store,
+            ExecuteRequest(
+                exec_plan_ref=exec_plan_ref,
+                input_bindings_ref=input_bindings.input_bindings_ref,
+                registry_bundle_ref=registry.bundle_ref,
+                exec_config=FoundryExecConfig(seed=41, mode="dev", capture_env=True),
+                return_selected_profile=True,
+            ),
+        )
+    assert sum(event["event"] == "method_dispatch_start" for event in source_events) == 1
     assert execute_result.ok is True, execute_result.notes
     assert execute_result.simulation_result_ref is not None
     assert execute_result.method_execution_bundle_ref is not None
@@ -584,7 +589,7 @@ def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatc
     assert output_slot.output_ref is not None
     output = validate_core_model_json_artifact(MethodOutputPayload, store, output_slot.output_ref)
     assert output.value_path == ("mean_change",)
-    assert output.value == pytest.approx(1.0)
+    assert output.value == pytest.approx(expected_mean_change)
 
     from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
         _MethodMetricSourceTuple,
@@ -639,18 +644,23 @@ def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatc
     )
 
     class _CompletedSourceOwner:
+        current = completed_source
+        reads = 0
+
         def resolve_completed_method_metric_selection(
             self, *, source_run_id, candidate_ref, tenant_id, cell_id
         ):
             assert source_run_id == run_id
             assert candidate_ref == expected_candidate_ref
             assert (tenant_id, cell_id) == ("tenant-ad01", "cell-ad01")
-            return completed_source
+            self.reads += 1
+            return self.current
 
     expected_candidate_ref = candidate_ref
+    completed_source_owner = _CompletedSourceOwner()
     completed = read_completed_admitted_method_metric_projection(
         store,
-        owner=_CompletedSourceOwner(),
+        owner=completed_source_owner,
         source_run_id=run_id,
         candidate_ref=candidate_ref,
         tenant_id="tenant-ad01",
@@ -661,8 +671,18 @@ def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatc
     assert len(completed.basis.observations) == 1
     observation = completed.basis.observations[0]
     assert observation.source_status == "observed"
-    assert observation.value == pytest.approx(1.0)
+    assert observation.value == pytest.approx(expected_mean_change)
     assert observation.metric_unit_id == "value"
+    with capture_logs() as funnel_events:
+        _assert_fresh_funnel_reads_selected_work(
+            store,
+            candidate_ref,
+            completed,
+            completed_source_owner,
+            monkeypatch,
+            expected_objective=-expected_mean_change,
+        )
+    assert not any(item["event"] == "method_dispatch_start" for item in funnel_events)
 
     removed_plan = ExecutionPlan(plan_id="ad01-plan-without-method", run_id=run_id)
     removed_state = ExperimentState(
@@ -720,6 +740,240 @@ def test_selected_plan_is_compiled_dispatched_and_projected(tmp_path, monkeypatc
     assert removed_compile.status == "fail"
     assert removed_compile.error is not None
     assert ARTIFACT_METHOD_METRIC_BINDING_SET_REF not in removed_compile.state.artifacts_index
+
+
+def _assert_fresh_funnel_reads_selected_work(
+    store, candidate_ref, completed, selection_owner, monkeypatch, *, expected_objective
+):
+    from decimal import Decimal
+
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.ir import UncertaintyType
+    from polisyos.scientist.methods.search.frontier import (
+        funnel_prior_ticket_id,
+        invoke_candidate_evaluator,
+    )
+    from polisyos.scientist.methods.search.funnel.level2_causal import Level2CausalPlausibility
+    from polisyos.scientist.methods.search.funnel.level3_medium import Level3MediumFidelity
+    from polisyos.scientist.methods.search.funnel.level4_full import Level4FullFidelity
+    from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
+    from polisyos.scientist.methods.search.funnel.types import (
+        FunnelContinuationRequest,
+        FunnelExecutedWorkPacket,
+    )
+    from polisyos.scientist.methods.search.objective import ObjectiveScoreStatus
+    from polisyos.scientist.methods.search.uncertainty import (
+        UncertaintyEnvelope,
+        UncertaintyEstimate,
+    )
+    from polisyos.scientist.methods.search.voi_scheduler import SimpleVOIScheduler
+    from polisyos.scientist.nodes.builtins.decide import policy_runtime_support
+    from polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_engine import (
+        _method_metric_projection_cache_identity,
+    )
+    from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
+        ProductionPolicyEvaluationBackend,
+    )
+    from polisyos.scientist.nodes.builtins.decide.run_policy_blueprint_runtime import (
+        _PolicyRuntimeWorkflowEngine,
+    )
+    from polisyos.scientist.orchestration.engine.budget import BudgetLimit, BudgetState
+    from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+
+    basis = completed.basis
+    assert basis is not None
+    candidate = validate_core_model_json_artifact(PolicyCandidateSchema, store, candidate_ref)
+    payload = candidate.as_search_payload()
+    run_id = basis.source_run_id
+    candidate_context = {
+        "store": store,
+        "policy_candidate_ref": candidate_ref,
+        "policy_candidate_schema": candidate,
+        "pinned_input_signature": "ad01-funnel-input-v1",
+        "uncertainty_envelope": UncertaintyEnvelope.from_partial(
+            {
+                category: UncertaintyEstimate(
+                    level=0.0,
+                    source="complete fixed test population with no transport",
+                    quantification_method="census",
+                    is_reducible=False,
+                )
+                for category in (UncertaintyType.STATISTICAL, UncertaintyType.TRANSPORT)
+            }
+        ),
+        "transfer_context": {
+            "run_id": "funnel-consumer",
+            "task_family": "policy",
+            "domain": "fiscal",
+            "tenant_hash": "tenant-test",
+        },
+        "_funnel_method_metric_projection_identity": _method_metric_projection_cache_identity(
+            completed,
+            requested_source_run_id=run_id,
+            tenant_id="tenant-ad01",
+            cell_id="cell-ad01",
+            request_status="requested",
+        ),
+        "_funnel_method_metric_projection_basis": basis,
+        "_funnel_method_metric_score_required": True,
+        "_funnel_method_metric_source_request_status": "requested",
+    }
+    # EvalSafety admission is separately owned. Allow only this numerical
+    # fixture through that surface and exercise the real scoring, VOI, packet
+    # writer, CAS reader and owner recheck below.
+    monkeypatch.setattr(
+        policy_runtime_support, "_production_policy_evaluation_safety_blockers", lambda **_: ()
+    )
+    backend = ProductionPolicyEvaluationBackend().with_method_metric_projection_basis(
+        basis=basis, candidate_ref=candidate_ref
+    )
+    budget = BudgetState(limits={"run": BudgetLimit(key="run", max_usd=Decimal("1"))})
+    runtime = FunnelOrchestrator(
+        [
+            Level2CausalPlausibility(),
+            Level3MediumFidelity(
+                workflow_engine=_PolicyRuntimeWorkflowEngine(fidelity="medium", backend=backend),
+            ),
+            Level4FullFidelity(
+                workflow_engine=_PolicyRuntimeWorkflowEngine(fidelity="full", backend=backend),
+            ),
+        ],
+        voi_scheduler=SimpleVOIScheduler(
+            stage_costs={3: Decimal("0.03"), 4: Decimal("0.20")}, min_roi_threshold=0.0
+        ),
+        budget_state=budget,
+    )
+
+    full_ticket = runtime.submit(payload, candidate_context)
+    full = runtime.advance(full_ticket)
+    assert full.final_action == "complete", {
+        level: (
+            result.score_status,
+            result.terminal_action,
+            result.feedback.get("verdict"),
+            result.feedback.get("blocking_reasons"),
+            result.feedback.get("completed_method_metric_objective_score"),
+            result.score_admission.reason if result.score_admission is not None else None,
+        )
+        for level, result in full.stage_results.items()
+    }
+    assert full.final_result is not None
+    assert full.final_result.score_status is ObjectiveScoreStatus.AVAILABLE
+    assert full.final_result.objective_value == pytest.approx(expected_objective)
+    stage_a, stage_b = runtime.as_stage_a_callable(), runtime.as_stage_b_callable()
+    split_a = invoke_candidate_evaluator(stage_a, payload, candidate_context, None)
+    split_id = funnel_prior_ticket_id(stage_a, stage_b, split_a)
+    assert split_id is not None and split_id != full_ticket.ticket_id
+    split = invoke_candidate_evaluator(
+        stage_b, payload, candidate_context, None, prior_ticket_id=split_id
+    )["_funnel_outcome"]
+    assert split.ticket_id == split_id
+    assert split.continuation_reason == "live_split_gates_rechecked"
+    assert split.final_action == full.final_action
+    assert split.final_result is not None
+    assert split.final_result.objective_value == full.final_result.objective_value
+
+    budget.limits["run"] = BudgetLimit(key="run", max_usd=Decimal("0"))
+    stopped_full = runtime.advance(runtime.submit(payload, candidate_context))
+    stopped_a = invoke_candidate_evaluator(stage_a, payload, candidate_context, None)
+    stopped_id = funnel_prior_ticket_id(stage_a, stage_b, stopped_a)
+    assert stopped_id is not None
+    stopped_split = invoke_candidate_evaluator(
+        stage_b, payload, candidate_context, None, prior_ticket_id=stopped_id
+    )["_funnel_outcome"]
+    for stopped in (stopped_full, stopped_split):
+        assert stopped.final_action == "defer"
+        assert set(stopped.stage_results) == {2}
+        assert stopped.last_scheduling_decision.reason == "budget_exhausted_for_next_level"
+        assert stopped.last_scheduling_decision.next_level == 3
+    assert [item.fidelity_level for item in stopped_full.trace] == [2]
+    assert [item.fidelity_level for item in stopped_split.trace] == [2, 2]
+    assert stopped_split.compute_cost_usd == sum(
+        item.compute_cost_usd or 0.0 for item in stopped_split.trace
+    )
+
+    parent = runtime._tickets[stopped_id]
+    assert parent.terminal_basis is not None
+    request = FunnelContinuationRequest(
+        parent_ticket_id=stopped_id, terminal_basis=parent.terminal_basis, basis_change="budget"
+    )
+    assert runtime.submit(payload, candidate_context, continuation=request) is parent
+    budget.limits["run"] = BudgetLimit(key="run", max_usd=Decimal("1"))
+    successor = runtime.submit(payload, candidate_context, continuation=request)
+    resumed = runtime.advance(successor)
+    assert resumed.ticket_id != stopped_id
+    assert resumed.parent_ticket_id == stopped_id
+    assert resumed.lineage == (stopped_id, resumed.ticket_id)
+    assert resumed.continuation_reason == "budget_basis_changed"
+    assert resumed.final_action == full.final_action
+    assert resumed.final_result.objective_value == full.final_result.objective_value
+    assert resumed.prior_attempt_history[0].trace == stopped_split.trace
+    assert runtime.advance(parent).trace == stopped_split.trace
+    assert runtime.submit(payload, candidate_context, continuation=request) is successor
+
+    fresh_store = FileSystemCAS(store.root)
+    attempt_ids = set()
+    for outcome in (full, split, resumed):
+        assert set(outcome.stage_results) == {2, 3, 4}
+        for level in (3, 4):
+            result = outcome.stage_results[level]
+            # The legacy VOI training reader still excludes this richer vector.
+            # Only the existing completed-source owner verifies its work binding.
+            assert result.executed_work_packet_status == "rejected"
+            assert result.executed_work_packet_ref is not None
+            packet = validate_core_model_json_artifact(
+                FunnelExecutedWorkPacket, fresh_store, result.executed_work_packet_ref
+            )
+            assert packet.ticket_id == outcome.ticket_id
+            attempt_ids.add(packet.evaluation_attempt_id)
+            result_manifest = fresh_store.get_manifest(packet.source_result_ref)
+            assert any(
+                edge.artifact_id == basis.method_execution_bundle_ref.materialize().artifact_id
+                and edge.manifest_profile_sha256
+                == basis.method_execution_bundle_ref.materialize().manifest_profile_sha256
+                for edge in result_manifest.inputs
+            )
+            evaluation = validate_core_model_json_artifact(
+                PolicyEvaluationVector, fresh_store, packet.source_result_ref
+            )
+            assert (
+                backend.select_completed_evaluation_binding(
+                    evaluation=evaluation,
+                    candidate_ref=candidate_ref,
+                    packet_ref=result.executed_work_packet_ref,
+                    ticket_id=outcome.ticket_id,
+                    candidate_hash=outcome.candidate_hash,
+                )
+                is not None
+            )
+    assert len(attempt_ids) == 6
+    assert selection_owner.reads > 2
+
+    current = selection_owner.current
+    selection_owner.current = None
+    refused_ticket = runtime.submit(payload, candidate_context)
+    refused = runtime.advance(refused_ticket)
+    assert refused.final_action == "defer"
+    assert refused.trace == []
+    assert runtime.get_outcome(full_ticket).final_result.objective_value is None
+    selection_owner.current = current
+    source_blob = store._member_path(
+        basis.vector_ref.artifact_id, "blob", basis.vector_ref.manifest_profile_sha256
+    )
+    held_blob = source_blob.with_name(f"{source_blob.name}.withdrawn")
+    source_blob.rename(held_blob)
+    try:
+        physically_withdrawn = runtime.get_outcome(full_ticket)
+        assert physically_withdrawn.final_action == "defer"
+        assert physically_withdrawn.final_result.objective_value is None
+        assert physically_withdrawn.trace == full.trace
+    finally:
+        held_blob.rename(source_blob)
+    assert runtime.get_outcome(full_ticket).final_result.objective_value == pytest.approx(
+        expected_objective
+    )
 
 
 def test_edge_only_selected_plan_without_bindings_is_refused_before_compile(tmp_path):

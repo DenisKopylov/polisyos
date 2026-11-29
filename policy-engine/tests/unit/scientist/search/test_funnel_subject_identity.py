@@ -96,6 +96,9 @@ def test_opaque_context_executes_fresh_instead_of_reuse() -> None:
 
 
 def test_real_funnel_lifecycle_history_round_trips_selected_source(tmp_path) -> None:
+    from copy import deepcopy
+    from dataclasses import replace
+
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.scientist.methods.search.controller import SearchConfig, SearchController
@@ -129,6 +132,7 @@ def test_real_funnel_lifecycle_history_round_trips_selected_source(tmp_path) -> 
     )
     manager = TransferLearningManager(FileSystemCAS(tmp_path / "cas"), object())
     funnel = FunnelOrchestrator([_InputStage()])
+    generator = StrategyAdapter(RandomSearchStrategy(space=space, seed=1), space)
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(1),
@@ -136,24 +140,36 @@ def test_real_funnel_lifecycle_history_round_trips_selected_source(tmp_path) -> 
             transfer_manager=manager,
             transfer_fingerprint=fingerprint,
         ),
-        candidate_generator=StrategyAdapter(RandomSearchStrategy(space=space, seed=1), space),
+        candidate_generator=generator,
         stage_a_evaluator=funnel.as_stage_a_callable(),
         stage_b_evaluator=funnel.as_stage_b_callable(),
     )
     result = controller.run({"model_config": {"valid_at": 0.1}})
     receipt = result.telemetry["transfer_history"]
-    assert receipt["status"] == "persisted"
+    assert receipt["status"] == "persisted", [
+        (item.stage_a_passed, item.score_status, item.score_admission, item.objective_details)
+        for item in result.history
+    ]
     source = RunFingerprint.model_validate(receipt["fingerprint"]).model_copy(
         update={"history_ref": ArtifactRef.model_validate(receipt["history_ref"])}
     )
     target = source.model_copy(update={"run_id": "fresh-target"})
     fresh = TransferLearningManager(FileSystemCAS(tmp_path / "cas"), object())
     [evaluation] = fresh.get_warm_start_evaluations([source], target_fingerprint=target)
+    assert evaluation.scalar_score == 0.1
+    assert result.best_objective == -0.1
     assert evaluation.stage_b_result is not None
     projection = evaluation.stage_b_result["funnel_outcome_projection"]
     assert all(isinstance(level, str) for level in projection["stage_results"])
     assert evaluation.stage_b_result["simulation_results"]["gdp_change"] == 0.1
     assert evaluation.metadata["funnel_source_binding"] == "not_established"
+    [owner_evaluation] = generator.completed_run_evaluations(result.history)
+    assert owner_evaluation.scalar_score == -0.1
+    wrong_source = deepcopy(owner_evaluation.stage_b_result)
+    wrong_source["simulation_results"]["metric_units"] = {"gdp_change": "foreign-unit"}
+    invalid = replace(owner_evaluation, stage_b_result=wrong_source)
+    assert manager._project_live_history_evaluation(invalid, source) is invalid
+    assert not manager._evaluation_matches_fingerprint(invalid, source)
 
 
 def test_opaque_split_exposes_both_physical_attempt_traces() -> None:
@@ -346,7 +362,7 @@ def test_live_split_rechecks_real_l1_after_lesson_registry_changes(tmp_path) -> 
     assert any(card.failure_type == "lesson_registry_match" for card in outcome.failure_cards)
 
 
-def test_live_split_rechecks_real_l5_after_correlation_ban_changes() -> None:
+def test_live_split_passes_current_correlation_ban_to_the_real_l5_gate() -> None:
     from polisyos.scientist.methods.search.frontier import funnel_prior_ticket_id
     from polisyos.scientist.methods.search.funnel.level5_refutation_governance import (
         Level5RefutationGovernanceStage,
@@ -363,20 +379,21 @@ def test_live_split_rechecks_real_l5_after_correlation_ban_changes() -> None:
 
     tracker = Tracker()
     funnel = FunnelOrchestrator(
-        [Level5RefutationGovernanceStage(require_hidden_holdout=False)],
-        stage_a_max_level=5,
+        [_InputStage(), Level5RefutationGovernanceStage(require_hidden_holdout=False)],
+        stage_a_max_level=0,
         correlation_tracker=tracker,
     )
     stage_a, stage_b = funnel.as_stage_a_callable(), funnel.as_stage_b_callable()
     candidate = {"semantic": {"interventions": [], "objectives": []}}
-    first = invoke_candidate_evaluator(stage_a, candidate, {}, None)
+    context = {"model_config": {"valid_at": 0.1}}
+    first = invoke_candidate_evaluator(stage_a, candidate, context, None)
     prior = funnel_prior_ticket_id(stage_a, stage_b, first)
     assert prior is not None
     tracker.ban = True
-    second = invoke_candidate_evaluator(stage_b, candidate, {}, None, prior_ticket_id=prior)
+    second = invoke_candidate_evaluator(stage_b, candidate, context, None, prior_ticket_id=prior)
     outcome = second["_funnel_outcome"]
     assert outcome.ticket_id == prior
-    assert len(outcome.trace) == 2
+    assert [item.fidelity_level for item in outcome.trace] == [0, 0, 5]
     assert any(
         card.failure_type == "calibration_drift_promotion_ban" for card in outcome.failure_cards
     )
@@ -431,6 +448,8 @@ def test_blueprint_enriched_subject_keeps_canonical_candidate_and_effective_inpu
     None
 ):
     """The native blueprint's state-dependent semantic input remains in its ticket identity."""
+    from decimal import Decimal
+
     from polisyos.scientist.methods.search.frontier import policy_candidate_hash
     from polisyos.scientist.nodes.builtins.decide.policy_blueprint_runtime_strategy import (
         _candidate_search_payload,
@@ -441,27 +460,29 @@ def test_blueprint_enriched_subject_keeps_canonical_candidate_and_effective_inpu
 
     class GraphReadingStage(_InputStage):
         def evaluate(self, candidate: dict[str, Any], context: dict[str, Any]) -> FunnelStageResult:
-            value = candidate["semantic"]["causal_graph"]["weight"]
+            value = float(candidate["semantic"]["causal_graph"]["weight"])
             return super().evaluate(candidate, {**context, "model_config": {"valid_at": value}})
 
     candidate = _candidate()
+    weights = (Decimal("0.1"), Decimal("0.10000000000000000000000001"))
     payloads = [
         _candidate_search_payload(
             candidate,
             ExperimentState(run_id="same-run", params={"causal_graph": {"weight": value}}),
         )
-        for value in (0.1, 0.2)
+        for value in weights
     ]
     assert (
         payloads[0]["candidate_hash"] == payloads[1]["candidate_hash"] == candidate.candidate_hash()
     )
     assert policy_candidate_hash(payloads[0]) != policy_candidate_hash(payloads[1])
+    assert [item["causal_graph"]["weight"] for item in payloads] == list(map(str, weights))
     stage = GraphReadingStage()
     funnel = FunnelOrchestrator([stage])
     tickets = [funnel.submit(payload, {}) for payload in payloads]
     outcomes = [funnel.advance(ticket) for ticket in tickets]
     assert outcomes[0].candidate_hash != outcomes[1].candidate_hash
-    assert [value for _, value in stage.observed] == [0.1, 0.2]
+    assert [value for _, value in stage.observed] == [0.1, 0.1]
 
 
 def test_three_linked_attempts_retain_each_owner_trace_in_serialized_history() -> None:

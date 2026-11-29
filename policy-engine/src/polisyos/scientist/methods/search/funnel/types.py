@@ -11,7 +11,7 @@ from math import frexp, isfinite, ldexp
 from sys import float_info
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from pydantic import AwareDatetime, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.ir import TypedFailureCard as TypedFailureCard
@@ -63,6 +63,16 @@ DegradationMode = Literal[
     "prior_free",
     "auto_cap",
 ]
+
+
+class FunnelContinuationRequest(BaseModel):
+    """Select a terminal attempt and the owner whose changed basis must be verified."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    parent_ticket_id: str = Field(min_length=1, strict=True)
+    terminal_basis: str = Field(pattern=r"^[a-f0-9]{64}$", strict=True)
+    basis_change: Literal["budget", "freeze", "cheaper_plan"]
 
 
 def _validate_funnel_cost(amount: float | None, origin: FunnelCostOrigin) -> None:

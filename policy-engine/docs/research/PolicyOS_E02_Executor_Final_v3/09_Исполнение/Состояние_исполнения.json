@@ -21706,8 +21706,8 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Sixty-five named local requirements qualify, with E02-I02-C and D qualified on named profiles. OPT-02-01/04 and SRV-03-02 have partial local evidence.",
-        "next": "Complete exact public replica registration/current GP source and actual paid-only same-run continuation. Bind E02-I02-A/B to their original cross-scenario controls. DA-08 and G retain separate acceptance.",
+        "status": "ACTIVE. Sixteen packets, 68 original requirements and 68 original test contracts. Sixty-seven named local requirements qualify; E02-I02-B/C/D qualify on named profiles. SRV-03-02 has partial local evidence.",
+        "next": "Complete paid-only same-run continuation at the final live-owner claim boundary and bind E02-I02-A. DA-08 and G retain separate acceptance.",
         "baseline_commit": "326e49a06d8b6cc11e532b3522edf9e764ef3ae4"
       }
     },
@@ -41599,7 +41599,7 @@
       "track_id": "02-A",
       "track_position": 2,
       "implementation_status": "IN_PROGRESS",
-      "local_qualification": "PARTIAL",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
       "integration_qualification": "NOT_RUN",
       "assigned_executor": "bayes_next",
       "base_commit": "268376e68",
@@ -41650,6 +41650,20 @@
           "result": "Actual selected producer and native predictor use executed typed coordinates, missing/out-of-range refuse with no canonical training points fabricated; separate exact selected replay re-normalizes physical fields. Diagnostic raw solver vector retained.",
           "source_commit": "5f66deb4e",
           "guard_sha256": "7679c22c001a4cfdd8cfe261e2363f86546e2a9f8920ce64d90ff89da23057e2"
+        },
+        {
+          "id": "opt-stock-pending-completed-and-honest-exhaustion-current",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt02-current-proposal-scope.28U6qfXk/budget/",
+          "result": "Nine current native/served controls preserve pending/completed identity and terminal prefix, distinguish exactly censused finite domain from limited draws with a free action, and preserve measurement-basis separation.",
+          "source_commit": "2c6cf1ce360240ac6a3edd308437d80d83df3a64",
+          "guard_sha256": "5b1587b654536889950c2356836e4781d71614bf1316b67bb3208af5416c0b43"
+        },
+        {
+          "id": "opt-stock-authorized-replica-four-row-native-cold-fit",
+          "output": "Primary:policy-engine/_cache/e02/lane02-opt02-replica-publication.grTYflV1/stock-r2/cold/",
+          "result": "Actual stock paid run and separately public cold consumer confirm selected repeat refs, exact intent and same owner. Selected four-row native fit keeps equal-output independent MethodEvidence, rejects raw seed/no owner, and gives zero new effects on replay. 81 retained inputs unchanged.",
+          "source_commit": "2c6cf1ce360240ac6a3edd308437d80d83df3a64",
+          "guard_sha256": "61ee6ae50fcdd6789c8499b93b8f26ce1ec0a804f57bab0c289c4260c79f7cf7"
         }
       ],
       "blockers": [],
@@ -41658,8 +41672,8 @@
         {
           "requirement_id": "REQ-OPT-02-01",
           "test_id": "TEST-OPT-02-01",
-          "status": "PARTIAL",
-          "basis": "Canonical native action rejects occupied pending/completed scope, distinguishes true tiny census from bounded search, and preserves already selected batch prefix. Cosmetic IDs/seed cannot mint repeat or duplicate training origin. Stock wrapper/service and deliberately admitted independent repeat remain open.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "Native cold, batch, fallback and exact finite-domain controls use canonical effective typed action and declared scope. Honest bounded attempts remain distinct from complete census. A separate stock explicit repeat path admits only exact selected physical intent.",
           "criterion_pointer": "04_Трассировка/OPT-02.json#/requirements/0",
           "test_ids": [
             "TEST-OPT-02-01"
@@ -41667,14 +41681,13 @@
           "binding_ids": [
             "E02-I02-B-B02"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
-            "opt02_native_bounded_actions"
+            "opt02_native_bounded_actions",
+            "opt-stock-pending-completed-and-honest-exhaustion-current",
+            "opt-stock-authorized-replica-four-row-native-cold-fit"
           ],
-          "remaining_kinds": [
-            "ordinary_search_wrapper_typed_exhaustion_and_partial",
-            "explicit_new_measurement_authorized_replicate"
-          ]
+          "remaining_kinds": []
         },
         {
           "requirement_id": "REQ-OPT-02-02",
@@ -41716,8 +41729,8 @@
         {
           "requirement_id": "REQ-OPT-02-04",
           "test_id": "TEST-OPT-02-04",
-          "status": "PARTIAL",
-          "basis": "The actual priced repeat preparation revalidates the prior dispatch and exact selected basis and refuses altered source slots/schemas. Original and paid physical seeds and selected evidence stay distinct even at equal result. Stock published history/GP and cold fit admission pending.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "basis": "The stock configured runtime physically measures two allowed distinct seeds, persists exact selected intent/receipt/evidence, feeds four unique physical observations to actual GP and verifies exact state in an independent cold process. Equal body can remain independent only with distinct verified evidence. Duplicate and absent owner reject.",
           "criterion_pointer": "04_Трассировка/OPT-02.json#/requirements/3",
           "test_ids": [
             "TEST-OPT-02-04"
@@ -41725,14 +41738,12 @@
           "binding_ids": [
             "E02-I02-B-B02"
           ],
-          "assessment": "selected_profile_partial",
+          "assessment": "selected_profile_qualified",
           "evidence_refs": [
-            "opt-exact-physical-authorized-replica-owner"
+            "opt-exact-physical-authorized-replica-owner",
+            "opt-stock-authorized-replica-four-row-native-cold-fit"
           ],
-          "remaining_kinds": [
-            "bridge_missing",
-            "consumer_missing"
-          ]
+          "remaining_kinds": []
         }
       ]
     },
@@ -44333,10 +44344,18 @@
     },
     {
       "scenario_id": "E02-I02-B",
-      "status": "NOT_RUN",
-      "commit": null,
-      "profile": null,
-      "evidence": [],
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "2c6cf1ce360240ac6a3edd308437d80d83df3a64",
+      "profile": "Local Python 3.14 CPU, Torch/BoTorch, selected typed coordinate and method profiles, actual private local tariff/ledger/CAS for replica, and scoped controlled champion evaluation with actual registry.",
+      "evidence": [
+        {
+          "id": "opt_i02_b_current_stock_cpu_suite",
+          "output": "Primary:policy-engine/_cache/e02/lane02-i02-b-retained.lQFcDR3K/qualification.json",
+          "result": "Actual stock proposal, retained replica API and native corpus plus independently selected Pareto and technical champion cohorts. Four bound scenario groups and 21 requirement/test pairs; exact fresh result with no additional replica work.",
+          "source_commit": "2c6cf1ce360240ac6a3edd308437d80d83df3a64",
+          "guard_sha256": "7dfff30d632d5c8e820995f66db5fb8c2522b94e0f77a06214ba36f23aa304e6"
+        }
+      ],
       "binding_ids": [
         "E02-I02-B-B01",
         "E02-I02-B-B02",

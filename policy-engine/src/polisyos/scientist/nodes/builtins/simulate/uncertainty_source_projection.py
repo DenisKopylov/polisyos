@@ -19,7 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-from polisyos.core.artifacts import profile_bound_ref
+from polisyos.core.artifacts import FileSystemCAS, profile_bound_ref
 from polisyos.core.artifacts.canonical_profile import (
     read_core_manifest_profile,
     validate_core_model_json_artifact,
@@ -27,7 +27,6 @@ from polisyos.core.artifacts.canonical_profile import (
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.ir_adapter import ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.contracts import (
     CalibrationReportRef,
     IdentifiabilityDiagnosticRef,

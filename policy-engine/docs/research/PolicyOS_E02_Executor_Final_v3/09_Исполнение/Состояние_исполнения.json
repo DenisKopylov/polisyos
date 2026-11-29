@@ -22530,7 +22530,16 @@
         "TEST-RES-03-02",
         "TEST-RES-03-03"
       ],
-      "evidence": [],
+      "evidence": [
+        {
+          "id": "lane12_da01_current_late_reader",
+          "output": "Primary:policy-engine/_cache/e02/lane12-da01-current.TpTSz0iy/verified-evidence.json",
+          "guard_sha256": "30153e551c527e7af365f256317954734c64a7323ae14edf90fdb01bbfb577c7",
+          "output_sha256": "67155fdad7a5bca734e2d48c714fbf2ded45211eee12ce94f6c4eb5c32d9d161",
+          "source_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
+          "result": "1/1 named scope. 3332 observed source/test pins stable including existing retained Native paths. 91.215s, peak 1796259840 B; one N5 producer, zero new reader calls."
+        }
+      ],
       "blockers": [],
       "deferred_ids": [
         "DA-01"
@@ -22614,7 +22623,7 @@
             "E02-I06-B-B03",
             "E02-X02-B05"
           ],
-          "assessment": "local_configured_n5_partial_mechanism_qualified_late_cyc_pending",
+          "assessment": "actual_late_same_leaf_value_fault_fresh_selected_reader_confirmed",
           "evidence_refs": [
             "partial_latest",
             "partial_configured_n5_boundary",
@@ -22625,16 +22634,13 @@
             "partial_native_pair_attempt",
             "partial_current_native_pair",
             "partial_sibling_public_tail",
-            "partial_portable55"
+            "partial_portable55",
+            "lane12_da01_current_late_reader"
           ],
-          "remaining_kinds": [
-            "late_CYC_dependent_authority_projection"
-          ],
-          "basis": "Local configured N5 retention/public numerical mechanism qualified by originalchain6, currentfresh2 removal/revision PASS, genuine siblingR3 producer plus independent retained-reader PASS, finalportable55/UI255/Core9/history24/API guards. Whole siblingR3 remains FAIL at old post-execution identity oracle; corrected661b fixture is source-reviewed and exercised by currentfresh2. No V6/actualN8/production authority or G acceptance. Only exact DA01 late dependent-authority/CYC edge remains.",
-          "status": "PARTIAL",
-          "capability_gaps": [
-            "verification_missing"
-          ]
+          "remaining_kinds": [],
+          "basis": "Actual existing N5 producer returns 0.5 synthetic_score and persists before a controlled value_projection fault. Fresh process preserves selected refs, numerical result and failed Core terminal, refuses protected completed-source/path and wrong tenant/world, keeps candidate low-grade conditional and executes zero new N5. Named local DA-01 late consumer is confirmed; sibling topology and final impact remain separate.",
+          "status": "CONFIRMED_LOCAL_PROFILE",
+          "capability_gaps": []
         }
       ]
     },

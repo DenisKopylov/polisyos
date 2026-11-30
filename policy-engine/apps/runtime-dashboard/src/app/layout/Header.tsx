@@ -52,12 +52,23 @@ export default function Header() {
   const workspace = WORKSPACES[resolveWorkspaceKey(location.pathname)];
   const header = workspace.resolveHeader(location.pathname);
   const capabilityCount = capabilitySearchQuery.data?.response.results.length;
-  const reviewRuns = (runsQuery.data?.runs ?? []).filter(
+  const runs = runsQuery.data?.runs ?? [];
+  const runsPage = runsQuery.data?.page;
+  const reviewFacts: unknown[] = runs.map(
     (run) => run.decision_review_required,
-  ).length;
-  const reviewPresentation = issueReviewRequiredPresentation(
-    runsQuery.data?.runs.map((run) => run.decision_review_required),
   );
+  const reviewRuns = reviewFacts.filter((fact) => fact === true).length;
+  const hasPositiveReviewFact = reviewRuns > 0;
+  const sampleComplete =
+    runsPage != null &&
+    runsPage.next_cursor == null &&
+    runsPage.count === runs.length &&
+    runsPage.total === runsPage.count;
+  const reviewPresentation = hasPositiveReviewFact
+    ? issueReviewRequiredPresentation([true])
+    : sampleComplete
+      ? issueReviewRequiredPresentation(reviewFacts)
+      : issueReviewRequiredPresentation(undefined);
   const navigation = getWorkspaceNavigationWithOptions(flags, {
     isAllowed: (ws) =>
       authzDecision.kind === "verified" &&
@@ -126,11 +137,14 @@ export default function Header() {
               {capabilityCount ?? t("common.unknown")}
             </Badge>
             <Badge {...authorityStatusBadgeProps(reviewPresentation)}>
-              {reviewPresentation.recognition === "unrecognized"
-                ? t("shell.header.checking")
-                : reviewRuns > 0
+              {reviewRuns > 0
+                ? sampleComplete
                   ? t("shell.header.runsInReview", { count: reviewRuns })
-                  : t("shell.header.queueStable")}
+                  : t("shell.header.runsInReviewSample", { count: reviewRuns })
+                : sampleComplete &&
+                    reviewPresentation.recognition === "recognized"
+                  ? t("shell.header.noRunsRequireReviewInSample")
+                  : t("shell.header.reviewSampleUnknown")}
             </Badge>
           </>
         )}

@@ -238,6 +238,11 @@ describe("layout surfaces", () => {
     useRunsSampleMock.mockReset();
     useRunsSampleMock.mockReturnValue({
       data: {
+        page: {
+          count: 2,
+          total: 2,
+          next_cursor: null,
+        },
         runs: [
           {
             decision_review_required: true,
@@ -451,6 +456,11 @@ describe("layout surfaces", () => {
   it("uses decision_review_required and never status text for the review count", () => {
     useRunsSampleMock.mockReturnValueOnce({
       data: {
+        page: {
+          count: 3,
+          total: 3,
+          next_cursor: null,
+        },
         runs: [
           {
             decision_review_required: true,

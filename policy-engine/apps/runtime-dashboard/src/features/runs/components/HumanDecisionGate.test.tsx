@@ -7,6 +7,7 @@ import { Route, Routes } from "react-router-dom";
 import CaseWorkspacePage from "@/features/runs/routes/CaseWorkspacePage";
 import { buildHumanDecisionFacts } from "@/features/runs/domain/humanDecisionPresentation";
 import { humanDecisionGateResponseSchema } from "@/api/validators";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { runPaperPacketFixture } from "@/test/fixtures/runPaper";
 import { renderWithProviders } from "@/test/render";
 import { server } from "@/test/msw/server";
@@ -17,6 +18,8 @@ import {
   humanDecisionSourceRef,
 } from "@/test/fixtures/humanDecision";
 
+const permissions = vi.hoisted(() => ({ canCreateHumanDecision: true }));
+
 vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/app/authz/AuthzProvider")>();
@@ -24,7 +27,9 @@ vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => {
     ...actual,
     useAuthzDecision: () => ({
       can: (permission: string) =>
-        ["runs.review", "runs.human_decisions.create"].includes(permission),
+        permission === "runs.review" ||
+        (permission === "runs.human_decisions.create" &&
+          permissions.canCreateHumanDecision),
       kind: "verified",
     }),
   };
@@ -63,7 +68,9 @@ function renderGate(body: Record<string, unknown>) {
 
 describe("HumanDecisionGate", () => {
   afterEach(() => {
+    permissions.canCreateHumanDecision = true;
     onlineManager.setOnline(true);
+    window.localStorage.removeItem(LOCALE_STORAGE_KEY);
   });
 
   it("shows mandate evidence rights and TTL before actions", async () => {
@@ -99,6 +106,124 @@ describe("HumanDecisionGate", () => {
       buildHumanDecisionFacts(humanDecisionGateResponseSchema.parse(available)),
     );
   });
+
+  describe.each([
+    {
+      locale: "en",
+      noDecisionAction:
+        "Decision actions are unavailable here. You can review the materials or contact the responsible reviewer.",
+      evidenceFailed:
+        "Review materials could not be loaded. Try opening them again.",
+      openEvidence: "Open evidence",
+      technicalDetails: "Technical details",
+    },
+    {
+      locale: "uk",
+      noDecisionAction:
+        "Дії з ухвалення рішення тут недоступні. Ви можете ознайомитися з матеріалами або звернутися до відповідального рецензента.",
+      evidenceFailed:
+        "Не вдалося завантажити матеріали для перевірки. Спробуйте відкрити їх ще раз.",
+      openEvidence: "Відкрити доказ",
+      technicalDetails: "Технічні відомості",
+    },
+  ])(
+    "gate action notices ($locale)",
+    ({
+      locale,
+      noDecisionAction,
+      evidenceFailed,
+      openEvidence,
+      technicalDetails,
+    }) => {
+      beforeEach(() => {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      });
+
+      it("explains the unavailable decision action while preserving the available gate and readback", async () => {
+        const user = userEvent.setup();
+        permissions.canCreateHumanDecision = false;
+        renderGate(available);
+        const gate = within(await screen.findByTestId("human-decision-gate"));
+        expect(
+          gate.getAllByText("available", { exact: true })[0],
+        ).toBeVisible();
+        expect(
+          gate.queryByRole("button", { name: /^(approve|схвалити)$/iu }),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.getByTestId("human-decision-machine-export"),
+        ).toBeEnabled();
+        expect(gate.getByText(noDecisionAction)).toBeVisible();
+
+        const code = gate.getByText("DS9-HUMAN-DECISION-PERMISSION-REQUIRED");
+        expect(code).not.toBeVisible();
+        await user.click(
+          gate.getByText(technicalDetails, { selector: "summary" }),
+        );
+        expect(code).toBeVisible();
+      });
+
+      it("explains a failed evidence request and leaves the same evidence action available", async () => {
+        const user = userEvent.setup();
+        const evidenceErrorCode = "fixture_review_materials_unavailable";
+        const fetchMaterials = vi.fn();
+        server.use(
+          http.get(
+            "*/api/v1/runs/:runId/human-decision-evidence/:digest/content",
+            () => {
+              fetchMaterials();
+              return HttpResponse.json(
+                {
+                  code: evidenceErrorCode,
+                  detail:
+                    "The controlled fixture could not return the requested material.",
+                  status: 503,
+                  title: "Unavailable",
+                  type: "about:blank",
+                },
+                { status: 503 },
+              );
+            },
+          ),
+        );
+        renderGate(
+          availableHumanDecisionGate({
+            exposure: {
+              ...available.exposure,
+              completed_artifact_digests:
+                available.exposure.completed_artifact_digests.slice(0, 1),
+            },
+            reason_codes: ["DS9-EVIDENCE-EXPOSURE-INCOMPLETE"],
+            reasons: [
+              {
+                code: "DS9-EVIDENCE-EXPOSURE-INCOMPLETE",
+                message:
+                  "The required material must be opened before a decision.",
+                status: "blocked",
+              },
+            ],
+            status: "blocked",
+            submission: null,
+          }),
+        );
+        const gate = within(await screen.findByTestId("human-decision-gate"));
+        const evidence = gate.getByRole("button", { name: openEvidence });
+        await user.click(evidence);
+        const alert = await gate.findByRole("alert");
+        expect(fetchMaterials).toHaveBeenCalledTimes(1);
+        expect(alert).toHaveTextContent(evidenceFailed);
+        expect(gate.getAllByText("blocked", { exact: true })[0]).toBeVisible();
+        expect(evidence).toBeEnabled();
+
+        const code = gate.getByText(evidenceErrorCode);
+        expect(code).not.toBeVisible();
+        await user.click(
+          gate.getByText(technicalDetails, { selector: "summary" }),
+        );
+        expect(code).toBeVisible();
+      });
+    },
+  );
 
   it("preserves repeated evidence obligations by occurrence", async () => {
     const repeated = structuredClone(available);

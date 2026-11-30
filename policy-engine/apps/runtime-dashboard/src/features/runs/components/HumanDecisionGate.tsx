@@ -31,6 +31,11 @@ type HumanDecisionGateProps = Readonly<{
   onSubmit: (input: HumanDecisionFormInput) => Promise<void>;
 }>;
 
+type GateOperationError = Readonly<{
+  operation: "open_evidence" | "submit";
+  code: string;
+}>;
+
 function surfacedErrorCode(error: unknown, fallback: string): string {
   if (
     error &&
@@ -69,7 +74,8 @@ export function HumanDecisionGate({
   const [accountabilityStatement, setAccountabilityStatement] = useState("");
   const [blockingReason, setBlockingReason] = useState("");
   const [dissentStatement, setDissentStatement] = useState("");
-  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [operationError, setOperationError] =
+    useState<GateOperationError | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
   const [pending, setPending] = useState(false);
   const [modes, setModes] = useState<
@@ -96,14 +102,21 @@ export function HumanDecisionGate({
   const request = gate.decision_request;
   const mandate = gate.mandate;
   const submission = gate.status === "available" ? gate.submission : null;
+  const decisionActionUnavailable =
+    gate.status === "available" && (!submission || !canMutate);
+  const evidenceErrorCode =
+    operationError?.operation === "open_evidence" ? operationError.code : null;
 
   async function openEvidence(artifactDigest: string) {
-    setErrorCode(null);
+    setOperationError(null);
     setPending(true);
     try {
       await onOpenEvidence(artifactDigest);
     } catch (error) {
-      setErrorCode(surfacedErrorCode(error, "DS9-EVIDENCE-OPEN-FAILED"));
+      setOperationError({
+        operation: "open_evidence",
+        code: surfacedErrorCode(error, "DS9-EVIDENCE-OPEN-FAILED"),
+      });
     } finally {
       setPending(false);
     }
@@ -113,7 +126,7 @@ export function HumanDecisionGate({
     action: HumanDecisionMutationRequest["action"],
     decisionMode: HumanDecisionMutationRequest["decision_mode"],
   ) {
-    setErrorCode(null);
+    setOperationError(null);
     setPending(true);
     try {
       await onSubmit({
@@ -125,9 +138,10 @@ export function HumanDecisionGate({
         overrideReason,
       });
     } catch (error) {
-      setErrorCode(
-        surfacedErrorCode(error, "DS9-HUMAN-DECISION-SUBMIT-FAILED"),
-      );
+      setOperationError({
+        operation: "submit",
+        code: surfacedErrorCode(error, "DS9-HUMAN-DECISION-SUBMIT-FAILED"),
+      });
     } finally {
       setPending(false);
     }
@@ -522,16 +536,38 @@ export function HumanDecisionGate({
             })}
           </div>
         </section>
-      ) : gate.status === "available" ? (
-        <p className="font-mono text-sm">
-          DS9-HUMAN-DECISION-PERMISSION-REQUIRED
+      ) : decisionActionUnavailable ? (
+        <p className="text-sm">
+          {t("pages.runs.report.humanDecision.gate.actionsUnavailable")}
         </p>
       ) : null}
 
-      {errorCode ? (
-        <p role="alert" className="font-mono text-sm">
-          {errorCode}
+      {evidenceErrorCode !== null ? (
+        <p role="alert" className="text-sm">
+          {t("pages.runs.report.humanDecision.gate.evidenceLoadFailed")}
         </p>
+      ) : operationError ? (
+        <p role="alert" className="font-mono text-sm">
+          {operationError.code}
+        </p>
+      ) : null}
+
+      {decisionActionUnavailable || evidenceErrorCode !== null ? (
+        <details>
+          <summary>{t("shared.ui.apiErrorAlert.technicalDetails")}</summary>
+          <ul className="space-y-1 text-xs">
+            {decisionActionUnavailable ? (
+              <li>
+                <code>DS9-HUMAN-DECISION-PERMISSION-REQUIRED</code>
+              </li>
+            ) : null}
+            {evidenceErrorCode !== null ? (
+              <li>
+                <code>{evidenceErrorCode}</code>
+              </li>
+            ) : null}
+          </ul>
+        </details>
       ) : null}
 
       <details>

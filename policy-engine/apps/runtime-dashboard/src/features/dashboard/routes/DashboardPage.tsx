@@ -76,8 +76,39 @@ function DashboardHeroContent() {
   const lexStatsQuery = useLexGraphStats(DEFAULT_LEX_OUTPUT_DIR);
 
   const runs = runsQuery.data?.runs ?? [];
-  const decisionQueue = useMemo(() => getDecisionQueue(runs), [runs]);
+  const artifactBearingRunCount = useMemo(
+    () => getDecisionQueue(runs, runs.length).length,
+    [runs],
+  );
   const avgDurationMs = useMemo(() => getAverageRunDuration(runs), [runs]);
+  const durationSampleCount = runs.filter(
+    (run) =>
+      typeof run.duration_ms === "number" && Number.isFinite(run.duration_ms),
+  ).length;
+  const runsPage = runsQuery.data?.page;
+  const sampleTotal = runsPage?.total;
+  const completeSample =
+    runsPage != null &&
+    runsPage.count === runs.length &&
+    runsPage.next_cursor == null &&
+    runsPage.total === runsPage.count;
+  const partialSample =
+    typeof sampleTotal === "number" &&
+    Number.isInteger(sampleTotal) &&
+    runsPage?.count === runs.length &&
+    sampleTotal > runs.length;
+  const sampleScope = completeSample
+    ? t("pages.dashboard.sampleScopeComplete", {
+        count: runs.length,
+      })
+    : partialSample
+      ? t("pages.dashboard.sampleScopePartial", {
+          count: runs.length,
+          total: sampleTotal,
+        })
+      : t("pages.dashboard.sampleScopeUnknown", {
+          count: runs.length,
+        });
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -88,6 +119,12 @@ function DashboardHeroContent() {
           <p className="text-muted mt-2 max-w-3xl text-sm">
             {t("pages.dashboard.subtitle")}
           </p>
+          <p
+            className="text-muted mt-2 max-w-3xl text-sm"
+            data-testid="dashboard-sample-scope"
+          >
+            {sampleScope}
+          </p>
         </div>
         <div className="topbar-actions">
           <Badge kind="neutral">
@@ -96,10 +133,13 @@ function DashboardHeroContent() {
             })}
           </Badge>
           <DataFreshnessBadge />
-          <Badge kind={lexStatsQuery.data?.db_exists ? "ok" : "warn"}>
-            {lexStatsQuery.data?.db_exists
-              ? t("pages.dashboard.graphReady")
-              : t("pages.dashboard.graphPending")}
+          <Badge kind="neutral">
+            {lexStatsQuery.data?.db_exists === true
+              ? t("pages.dashboard.graphDatabaseReadable")
+              : t("pages.dashboard.graphDatabaseNotConfirmed")}
+          </Badge>
+          <Badge kind="neutral">
+            {t("pages.dashboard.graphReadinessUnknown")}
           </Badge>
         </div>
       </div>
@@ -109,18 +149,24 @@ function DashboardHeroContent() {
         <div className="mt-4 grid gap-3 md:grid-cols-3">
           <div>
             <span className="text-muted text-xs tracking-wide uppercase">
-              {t("pages.dashboard.activeRuns")}
+              {t("pages.dashboard.artifactBearingRuns")}
             </span>
-            <strong className="mt-2 block text-2xl font-semibold">
-              {t("common.unavailable")}
+            <strong
+              className="mt-2 block text-2xl font-semibold"
+              data-testid="dashboard-artifact-bearing-run-count"
+            >
+              {formatNumber(artifactBearingRunCount)}
             </strong>
           </div>
           <div>
             <span className="text-muted text-xs tracking-wide uppercase">
-              {t("pages.dashboard.latestDecisions")}
+              {t("pages.dashboard.runsInSample")}
             </span>
-            <strong className="mt-2 block text-2xl font-semibold">
-              {formatNumber(decisionQueue.length)}
+            <strong
+              className="mt-2 block text-2xl font-semibold"
+              data-testid="dashboard-run-sample-count"
+            >
+              {formatNumber(runs.length)}
             </strong>
           </div>
           <div>
@@ -130,6 +176,11 @@ function DashboardHeroContent() {
             <strong className="mt-2 block text-2xl font-semibold">
               {formatDuration(avgDurationMs)}
             </strong>
+            <p className="text-muted mt-1 text-sm">
+              {t("pages.dashboard.avgDurationSampleHint", {
+                count: durationSampleCount,
+              })}
+            </p>
           </div>
         </div>
       </div>
@@ -140,7 +191,8 @@ function DashboardHeroContent() {
 function DashboardActionQueueContent() {
   const { t } = useI18n();
   const runsQuery = useSuspenseRunsSample();
-  const decisionQueue = getDecisionQueue(runsQuery.data?.runs ?? []);
+  const runs = runsQuery.data?.runs ?? [];
+  const decisionQueue = getDecisionQueue(runs);
 
   if (decisionQueue.length === 0) {
     return (
@@ -185,32 +237,10 @@ function DashboardActionQueueContent() {
 
 function DashboardMetricsContent() {
   const { t } = useI18n();
-  const runsQuery = useSuspenseRunsSample();
   const indexStatsQuery = useSuspenseDataIndexStats();
-  const runs = runsQuery.data?.runs ?? [];
-  const unavailable = t("common.unavailable");
 
   return (
     <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-      <DashboardMetric
-        label={t("pages.dashboard.activeRuns")}
-        value={unavailable}
-        hint={t("pages.dashboard.activeRunsHint")}
-        badge={<Badge kind="neutral">{unavailable}</Badge>}
-      />
-      <DashboardMetric
-        label={t("pages.dashboard.blockedRuns")}
-        value={unavailable}
-        hint={t("pages.dashboard.blockedRunsHint")}
-        badge={<Badge kind="neutral">{unavailable}</Badge>}
-      />
-      <DashboardMetric
-        label={t("pages.dashboard.successRateTitle")}
-        value={unavailable}
-        hint={t("pages.dashboard.successRateHint", {
-          count: formatNumber(runs.length),
-        })}
-      />
       <DashboardMetric
         label={t("pages.dashboard.indexFreshness")}
         value={formatNumber(
@@ -228,34 +258,17 @@ function DashboardNarrativeContent() {
   const indexStatsQuery = useSuspenseDataIndexStats();
   const promotionCandidatesQuery = useSuspenseDataPromotionCandidates();
   const runs = runsQuery.data?.runs ?? [];
-  const decisionQueue = getDecisionQueue(runs);
-  const unavailable = t("common.unavailable");
+  const artifactBearingRunCount = getDecisionQueue(runs, runs.length).length;
   const docsAdded = indexStatsQuery.data?.stats.docs_added_last_run ?? 0;
   const promotions = promotionCandidatesQuery.data?.candidates?.length ?? 0;
 
   const items = [
     {
-      body: t("pages.dashboard.narrativeAttentionBody", {
-        blocked: unavailable,
-        count: unavailable,
-      }),
-      label: t("pages.dashboard.narrativeAttention"),
-      value: unavailable,
-    },
-    {
-      body: t("pages.dashboard.narrativeThroughputBody", {
-        success: unavailable,
-        total: unavailable,
-      }),
-      label: t("pages.dashboard.narrativeThroughput"),
-      value: unavailable,
-    },
-    {
       body: t("pages.dashboard.narrativeQueueBody", {
-        count: formatNumber(decisionQueue.length),
+        count: artifactBearingRunCount,
       }),
       label: t("pages.dashboard.narrativeQueue"),
-      value: formatNumber(decisionQueue.length),
+      value: formatNumber(artifactBearingRunCount),
     },
     {
       body: t("pages.dashboard.narrativeEvidenceBody", {
@@ -268,7 +281,7 @@ function DashboardNarrativeContent() {
   ];
 
   return (
-    <div className="grid gap-4 lg:grid-cols-4">
+    <div className="grid gap-4 lg:grid-cols-2">
       {items.map((item) => (
         <article
           key={item.label}

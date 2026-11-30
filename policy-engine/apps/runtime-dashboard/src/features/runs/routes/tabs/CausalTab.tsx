@@ -2,6 +2,7 @@ import {
   createElement,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType,
 } from "react";
@@ -47,6 +48,7 @@ import {
   PathAnalysisPanel,
   type CausalNodeData,
   type CausalEdgeData,
+  type GraphInteractionState,
   type CausalNodeKind,
   type CausalPath,
   type LayoutAlgorithm,
@@ -72,6 +74,7 @@ import {
 export type CausalArtifactPayload = {
   adjustmentSet: string[];
   edges: CausalEdgeData[];
+  excludedUnresolvedEdgeCount?: number;
   methodData?: Record<string, unknown>;
   methodology?: string;
   nodes: CausalNodeData[];
@@ -147,13 +150,27 @@ function deriveCausalPaths(
 function asCandidateCausalGraph(
   graph: CausalArtifactPayload,
 ): CausalArtifactPayload {
+  const edgeIdCounts = new Map<string, number>();
+  for (const edge of graph.edges) {
+    edgeIdCounts.set(edge.id, (edgeIdCounts.get(edge.id) ?? 0) + 1);
+  }
+  const nodeIdCounts = new Map<string, number>();
+  for (const node of graph.nodes) {
+    nodeIdCounts.set(node.id, (nodeIdCounts.get(node.id) ?? 0) + 1);
+  }
+  const resolvedEdges = graph.edges.filter(
+    (edge) =>
+      edgeIdCounts.get(edge.id) === 1 &&
+      nodeIdCounts.get(edge.source) === 1 &&
+      nodeIdCounts.get(edge.target) === 1,
+  );
   const nodes = graph.nodes.map(({ description, id, kind, label }) => ({
     description,
     id,
     kind,
     label,
   }));
-  const edges = graph.edges.map(
+  const edges = resolvedEdges.map(
     ({ id, source, target }): CausalEdgeData => ({
       id,
       source,
@@ -164,6 +181,7 @@ function asCandidateCausalGraph(
   return {
     adjustmentSet: [],
     edges,
+    excludedUnresolvedEdgeCount: graph.edges.length - resolvedEdges.length,
     nodes,
     paths: deriveCausalPaths(nodes, edges),
   };
@@ -712,6 +730,14 @@ function ConditionalTransportCandidateSummary({
   );
 }
 
+const INITIAL_GRAPH_INTERACTION: GraphInteractionState = {
+  selectedNodeId: null,
+  selectedEdgeId: null,
+  hoveredNodeId: null,
+  hoveredEdgeId: null,
+  focusedNodeId: null,
+};
+
 function CausalTabContent({
   runId,
   scope,
@@ -761,13 +787,16 @@ function CausalTabContent({
     useState<CausalNodeKind>("confounder");
   const [draftEdgeSource, setDraftEdgeSource] = useState("policy");
   const [draftEdgeTarget, setDraftEdgeTarget] = useState("outcome");
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [graphInteraction, setGraphInteraction] =
+    useState<GraphInteractionState>(INITIAL_GRAPH_INTERACTION);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
+  const edgeSelectionFocusRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setDraftGraph(sourceGraph);
     setPersistenceDirty(false);
+    setGraphInteraction(INITIAL_GRAPH_INTERACTION);
+    edgeSelectionFocusRef.current = null;
     setDraftEdgeSource(sourceGraph.nodes[0]?.id ?? "");
     setDraftEdgeTarget(
       sourceGraph.nodes[1]?.id ?? sourceGraph.nodes[0]?.id ?? "",
@@ -832,11 +861,15 @@ function CausalTabContent({
     );
   }
 
-  const selectedNode = selectedNodeId
-    ? (draftGraph.nodes.find((node) => node.id === selectedNodeId) ?? null)
+  const selectedNode = graphInteraction.selectedNodeId
+    ? (draftGraph.nodes.find(
+        (node) => node.id === graphInteraction.selectedNodeId,
+      ) ?? null)
     : null;
-  const selectedEdge = selectedEdgeId
-    ? (draftGraph.edges.find((edge) => edge.id === selectedEdgeId) ?? null)
+  const selectedEdge = graphInteraction.selectedEdgeId
+    ? (draftGraph.edges.find(
+        (edge) => edge.id === graphInteraction.selectedEdgeId,
+      ) ?? null)
     : null;
   const selectedPath = selectedPathId
     ? (draftGraph.paths.find((path) => path.id === selectedPathId) ?? null)
@@ -991,6 +1024,20 @@ function CausalTabContent({
         </div>
       </Card>
 
+      {draftGraph.excludedUnresolvedEdgeCount ? (
+        <p
+          className="text-muted border-line rounded-lg border p-3 text-sm"
+          role="status"
+          data-testid="causal-edge-identity-warning"
+        >
+          {t("common.unavailable")}:{" "}
+          {t("causal.compare.edges", {
+            count: draftGraph.excludedUnresolvedEdgeCount,
+          })}{" "}
+          · <code>causal_graph_edge_identity_unresolved</code>
+        </p>
+      ) : null}
+
       {/* Main graph canvas */}
       <div className="relative min-h-[400px]">
         <CausalGraphCanvas
@@ -1000,15 +1047,21 @@ function CausalTabContent({
           highlightedPath={highlightedEdges}
           layoutAlgorithm={layout}
           overlay={overlay}
+          interaction={graphInteraction}
+          onInteractionChange={setGraphInteraction}
           onLayoutChange={setLayout}
           onOverlayChange={setOverlay}
-          onNodeSelect={(nodeId) => {
-            setSelectedNodeId(nodeId);
-            setSelectedEdgeId(null);
+          onNodeSelect={() => {
+            edgeSelectionFocusRef.current = null;
           }}
           onEdgeSelect={(edgeId) => {
-            setSelectedEdgeId(edgeId);
-            setSelectedNodeId(null);
+            const activeElement = document.activeElement;
+            edgeSelectionFocusRef.current =
+              edgeId &&
+              activeElement instanceof HTMLButtonElement &&
+              activeElement.dataset.causalEdgeControl === edgeId
+                ? activeElement
+                : null;
           }}
           showControls
         />
@@ -1041,13 +1094,28 @@ function CausalTabContent({
           <NodeDetailPanel
             node={selectedNode}
             edges={draftGraph.edges}
-            onClose={() => setSelectedNodeId(null)}
+            onClose={() =>
+              setGraphInteraction((previous) => ({
+                ...previous,
+                selectedNodeId: null,
+              }))
+            }
           />
         )}
         {selectedEdge && (
           <EdgeDetailPanel
             edge={selectedEdge}
-            onClose={() => setSelectedEdgeId(null)}
+            onClose={() => {
+              const returnFocusTarget = edgeSelectionFocusRef.current;
+              edgeSelectionFocusRef.current = null;
+              setGraphInteraction((previous) => ({
+                ...previous,
+                selectedEdgeId: null,
+              }));
+              if (returnFocusTarget?.isConnected) {
+                returnFocusTarget.focus();
+              }
+            }}
           />
         )}
       </div>

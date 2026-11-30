@@ -11,6 +11,7 @@ import {
 } from "react";
 
 import { cn } from "@/shared/lib/utils";
+import { useI18n } from "@/shared/i18n/LocaleProvider";
 
 import type {
   CausalNodeData,
@@ -70,6 +71,7 @@ export function CausalGraphCanvas({
   onEdgeSelect,
   className,
 }: CausalGraphCanvasProps) {
+  const { t } = useI18n();
   const svgRef = useRef<SVGSVGElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -390,96 +392,142 @@ export function CausalGraphCanvas({
     [activeOverlay],
   );
 
+  const nodeLabels = new Map(nodes.map((node) => [node.id, node.label]));
+  const accessibleEdges = onEdgeSelect
+    ? edges.filter(
+        (edge) =>
+          nodeLabels.has(edge.source) &&
+          nodeLabels.has(edge.target) &&
+          layoutResult.positions.has(edge.source) &&
+          layoutResult.positions.has(edge.target),
+      )
+    : [];
+
   return (
-    <div
-      ref={containerRef}
-      className={cn(
-        "bg-surface border-line relative overflow-hidden rounded-2xl border",
-        className,
-      )}
-      style={{ minHeight: 400 }}
-    >
-      {showControls ? (
-        <CausalGraphControls
-          layout={activeLayout}
-          overlay={activeOverlay}
-          onLayoutChange={setLayoutAlg}
-          onOverlayChange={setOverlay}
-          onZoomIn={() => zoom(ZOOM_STEP)}
-          onZoomOut={() => zoom(-ZOOM_STEP)}
-          onFitView={fitView}
-          className="absolute top-3 left-3 z-10"
-        />
-      ) : null}
-
-      <svg
-        ref={svgRef}
-        width="100%"
-        height="100%"
-        className="absolute inset-0"
-        style={{ touchAction: "none" }}
-        role="tree"
-        aria-label={`Causal graph with ${nodes.length} nodes and ${edges.length} edges`}
-        tabIndex={0}
-        onWheel={handleWheel}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onKeyDown={handleKeyDown}
+    <>
+      <div
+        ref={containerRef}
+        className={cn(
+          "bg-surface border-line relative overflow-hidden rounded-2xl border",
+          className,
+        )}
+        style={{ minHeight: 400 }}
       >
-        <g
-          transform={`translate(${transform.x}, ${transform.y}) scale(${transform.scale})`}
+        {showControls ? (
+          <CausalGraphControls
+            layout={activeLayout}
+            overlay={activeOverlay}
+            onLayoutChange={setLayoutAlg}
+            onOverlayChange={setOverlay}
+            onZoomIn={() => zoom(ZOOM_STEP)}
+            onZoomOut={() => zoom(-ZOOM_STEP)}
+            onFitView={fitView}
+            className="absolute top-3 left-3 z-10"
+          />
+        ) : null}
+
+        <svg
+          ref={svgRef}
+          width="100%"
+          height="100%"
+          className="absolute inset-0"
+          style={{ touchAction: "none" }}
+          role="tree"
+          aria-label={`Causal graph with ${nodes.length} nodes and ${edges.length} edges`}
+          tabIndex={0}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onKeyDown={handleKeyDown}
         >
-          {/* Edges first (behind nodes) */}
-          {edges.map((edge) => {
-            const sp = layoutResult.positions.get(edge.source);
-            const tp = layoutResult.positions.get(edge.target);
-            if (!sp || !tp) return null;
-            return (
-              <CausalEdge
-                key={edge.id}
-                edge={edge}
-                sourcePos={sp}
-                targetPos={tp}
-                selected={interaction.selectedEdgeId === edge.id}
-                hovered={interaction.hoveredEdgeId === edge.id}
-                dimmed={isEdgeDimmed(edge)}
-                highlighted={highlightedEdgeIds.has(edge.id)}
-                onClick={handleEdgeClick}
-                onMouseEnter={handleEdgeHover}
-                onMouseLeave={handleEdgeLeave}
-              />
-            );
-          })}
+          <g
+            transform={`translate(${transform.x}, ${transform.y}) scale(${transform.scale})`}
+          >
+            {/* Edges first (behind nodes) */}
+            {edges.map((edge) => {
+              const sp = layoutResult.positions.get(edge.source);
+              const tp = layoutResult.positions.get(edge.target);
+              if (!sp || !tp) return null;
+              return (
+                <CausalEdge
+                  key={edge.id}
+                  edge={edge}
+                  sourcePos={sp}
+                  targetPos={tp}
+                  selected={interaction.selectedEdgeId === edge.id}
+                  hovered={interaction.hoveredEdgeId === edge.id}
+                  dimmed={isEdgeDimmed(edge)}
+                  highlighted={highlightedEdgeIds.has(edge.id)}
+                  onClick={handleEdgeClick}
+                  onMouseEnter={handleEdgeHover}
+                  onMouseLeave={handleEdgeLeave}
+                />
+              );
+            })}
 
-          {/* Nodes */}
-          {nodes.map((node) => {
-            const pos = layoutResult.positions.get(node.id);
-            if (!pos) return null;
-            return (
-              <CausalNode
-                key={node.id}
-                node={node}
-                x={pos.x}
-                y={pos.y}
-                selected={interaction.selectedNodeId === node.id}
-                hovered={interaction.hoveredNodeId === node.id}
-                focused={interaction.focusedNodeId === node.id}
-                dimmed={isNodeDimmed(node)}
-                highlighted={adjustmentSetIds.has(node.id)}
-                onClick={handleNodeClick}
-                onMouseEnter={handleNodeHover}
-                onMouseLeave={handleNodeLeave}
-              />
-            );
-          })}
-        </g>
-      </svg>
+            {/* Nodes */}
+            {nodes.map((node) => {
+              const pos = layoutResult.positions.get(node.id);
+              if (!pos) return null;
+              return (
+                <CausalNode
+                  key={node.id}
+                  node={node}
+                  x={pos.x}
+                  y={pos.y}
+                  selected={interaction.selectedNodeId === node.id}
+                  hovered={interaction.hoveredNodeId === node.id}
+                  focused={interaction.focusedNodeId === node.id}
+                  dimmed={isNodeDimmed(node)}
+                  highlighted={adjustmentSetIds.has(node.id)}
+                  onClick={handleNodeClick}
+                  onMouseEnter={handleNodeHover}
+                  onMouseLeave={handleNodeLeave}
+                />
+              );
+            })}
+          </g>
+        </svg>
 
-      {/* Scale indicator */}
-      <div className="text-muted absolute right-3 bottom-2 text-xs">
-        {Math.round(transform.scale * 100)}%
+        {/* Scale indicator */}
+        <div className="text-muted absolute right-3 bottom-2 text-xs">
+          {Math.round(transform.scale * 100)}%
+        </div>
       </div>
-    </div>
+      {accessibleEdges.length > 0 ? (
+        <section
+          aria-label={t("causal.panels.edgeDetail")}
+          className="bg-surface border-line mt-3 rounded-xl border p-3"
+          data-testid="causal-edge-controls"
+        >
+          <h3 className="mb-2 text-sm font-semibold">
+            {t("causal.panels.edgeDetail")}
+          </h3>
+          <ul className="max-h-48 space-y-2 overflow-y-auto">
+            {accessibleEdges.map((edge) => (
+              <li key={edge.id}>
+                <button
+                  type="button"
+                  className="border-line hover:bg-panel w-full rounded-lg border p-2 text-left text-sm focus-visible:ring-2 focus-visible:ring-[var(--chart-primary)]"
+                  aria-label={`${nodeLabels.get(edge.source)} → ${nodeLabels.get(edge.target)}, ${edge.status.label}, ${edge.id}`}
+                  aria-pressed={interaction.selectedEdgeId === edge.id}
+                  data-causal-edge-control={edge.id}
+                  onClick={() => handleEdgeClick(edge.id)}
+                >
+                  <span className="block font-semibold">
+                    {nodeLabels.get(edge.source)} {" → "}{" "}
+                    {nodeLabels.get(edge.target)}
+                  </span>
+                  <span className="text-muted block text-xs">
+                    {edge.status.label} · {edge.id}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </>
   );
 }

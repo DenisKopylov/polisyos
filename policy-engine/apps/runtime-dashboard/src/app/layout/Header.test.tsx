@@ -77,22 +77,30 @@ describe("Header", () => {
 
     renderHeader();
 
-    const review = screen.getByText("shell.header.checking", {
+    const review = screen.getByText("shell.header.reviewSampleUnknown", {
       selector: '[data-authority-source="review_required_aggregate"]',
     });
     expect(review).toHaveAttribute(
       "data-authority-recognition",
       "unrecognized",
     );
-    expect(review).toHaveTextContent("shell.header.checking");
+    expect(review).toHaveTextContent("shell.header.reviewSampleUnknown");
     expect(
       screen.queryByText("shell.header.queueStable"),
     ).not.toBeInTheDocument();
   });
 
-  it("derives review-required and stable labels from complete owner facts", () => {
+  it("derives review-required and sample-clear labels only from complete owner facts", () => {
+    const completePage = {
+      count: 1,
+      total: 1,
+      next_cursor: null,
+    };
     useRunsSampleMock.mockReturnValue({
-      data: { runs: [{ decision_review_required: true }] },
+      data: {
+        runs: [{ decision_review_required: true }],
+        page: completePage,
+      },
     });
     const view = renderHeader();
     let review = screen.getByText("shell.header.runsInReview", {
@@ -102,17 +110,99 @@ describe("Header", () => {
     expect(review).toHaveTextContent("shell.header.runsInReview");
 
     useRunsSampleMock.mockReturnValue({
-      data: { runs: [{ decision_review_required: false }] },
+      data: {
+        runs: [{ decision_review_required: false }],
+        page: completePage,
+      },
     });
     view.rerender(
       <MemoryRouter initialEntries={["/runs"]}>
         <Header />
       </MemoryRouter>,
     );
-    review = screen.getByText("shell.header.queueStable", {
+    review = screen.getByText("shell.header.noRunsRequireReviewInSample", {
       selector: '[data-authority-source="review_required_aggregate"]',
     });
     expect(review).toHaveAttribute("data-presentation-tone", "ok");
-    expect(review).toHaveTextContent("shell.header.queueStable");
+    expect(review).toHaveTextContent(
+      "shell.header.noRunsRequireReviewInSample",
+    );
+  });
+
+  it("keeps unrecognized owner values out of both current review totals", () => {
+    useRunsSampleMock.mockReturnValue({
+      data: {
+        runs: [{ decision_review_required: "false" }],
+        page: { count: 1, total: 1, next_cursor: null },
+      },
+    });
+
+    renderHeader();
+
+    expect(
+      screen.getByText("shell.header.reviewSampleUnknown", {
+        selector: '[data-authority-source="review_required_aggregate"]',
+      }),
+    ).toHaveAttribute("data-authority-recognition", "unrecognized");
+    expect(
+      screen.queryByText("shell.header.runsInReview"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("shell.header.noRunsRequireReviewInSample"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps a partial sample unknown but preserves an observed positive review", () => {
+    const runs = Array.from({ length: 24 }, (_, index) => ({
+      decision_review_required: false,
+      run_id: `run-${index + 1}`,
+    }));
+    useRunsSampleMock.mockReturnValue({
+      data: {
+        runs,
+        page: {
+          count: 24,
+          total: 25,
+          next_cursor: "more",
+        },
+      },
+    });
+
+    const view = renderHeader();
+    let review = screen.getByText("shell.header.reviewSampleUnknown", {
+      selector: '[data-authority-source="review_required_aggregate"]',
+    });
+    expect(review).toHaveAttribute(
+      "data-authority-recognition",
+      "unrecognized",
+    );
+    expect(review).not.toHaveAttribute("data-presentation-tone", "ok");
+    expect(
+      screen.queryByText("shell.header.queueStable"),
+    ).not.toBeInTheDocument();
+
+    useRunsSampleMock.mockReturnValue({
+      data: {
+        runs: [
+          { ...runs[0], decision_review_required: true },
+          ...runs.slice(1),
+        ],
+        page: {
+          count: 24,
+          total: 25,
+          next_cursor: "more",
+        },
+      },
+    });
+    view.rerender(
+      <MemoryRouter initialEntries={["/runs"]}>
+        <Header />
+      </MemoryRouter>,
+    );
+    review = screen.getByText("shell.header.runsInReviewSample", {
+      selector: '[data-authority-source="review_required_aggregate"]',
+    });
+    expect(review).toHaveAttribute("data-authority-recognition", "recognized");
+    expect(review).toHaveAttribute("data-presentation-tone", "warn");
   });
 });

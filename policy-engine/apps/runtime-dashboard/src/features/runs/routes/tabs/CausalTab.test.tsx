@@ -5,6 +5,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { Dispatch, SetStateAction } from "react";
 import {
   createMemoryRouter,
   MemoryRouter,
@@ -12,6 +14,8 @@ import {
   RouterProvider,
   Routes,
 } from "react-router-dom";
+
+import type { GraphInteractionState } from "@/features/causal";
 
 const { causalCanvasRenderMock, useAuthzMock, useRunDetailsMock } = vi.hoisted(
   () => ({
@@ -71,10 +75,18 @@ vi.mock("@/features/causal", async (importOriginal) => {
     AdjustmentSetHighlight: () => null,
     CausalGraphCanvas: ({
       edges,
+      interaction,
       nodes,
+      onEdgeSelect,
+      onInteractionChange,
+      onNodeSelect,
     }: {
       edges: Array<Record<string, unknown>>;
+      interaction: GraphInteractionState;
       nodes: Array<Record<string, unknown>>;
+      onEdgeSelect?: (id: string | null) => void;
+      onInteractionChange?: Dispatch<SetStateAction<GraphInteractionState>>;
+      onNodeSelect?: (id: string | null) => void;
     }) => {
       causalCanvasRenderMock(nodes);
       return (
@@ -85,12 +97,69 @@ vi.mock("@/features/causal", async (importOriginal) => {
           <output data-testid="causal-draft-edges">
             {JSON.stringify(edges)}
           </output>
+          {nodes.map((node) => (
+            <button
+              key={String(node.id)}
+              type="button"
+              onClick={() => {
+                const next =
+                  interaction.selectedNodeId === String(node.id)
+                    ? null
+                    : String(node.id);
+                onInteractionChange?.((previous) => ({
+                  ...previous,
+                  selectedNodeId: next,
+                  selectedEdgeId: null,
+                }));
+                onNodeSelect?.(next);
+              }}
+            >
+              select node {String(node.id)}
+            </button>
+          ))}
+          {edges.map((edge) => (
+            <button
+              key={String(edge.id)}
+              type="button"
+              aria-pressed={interaction.selectedEdgeId === String(edge.id)}
+              data-causal-edge-control={String(edge.id)}
+              onClick={() => {
+                const next =
+                  interaction.selectedEdgeId === String(edge.id)
+                    ? null
+                    : String(edge.id);
+                onInteractionChange?.((previous) => ({
+                  ...previous,
+                  selectedEdgeId: next,
+                  selectedNodeId: null,
+                }));
+                onEdgeSelect?.(next);
+              }}
+            >
+              select edge {String(edge.id)}
+            </button>
+          ))}
         </>
       );
     },
-    EdgeDetailPanel: () => null,
+    EdgeDetailPanel: ({
+      edge,
+      onClose,
+    }: {
+      edge: { id: string };
+      onClose: () => void;
+    }) => (
+      <div data-testid="edge-detail-panel">
+        {edge.id}
+        <button type="button" onClick={onClose}>
+          close edge details
+        </button>
+      </div>
+    ),
     IdentificationOverlay: () => null,
-    NodeDetailPanel: () => null,
+    NodeDetailPanel: ({ node }: { node: { id: string } }) => (
+      <output data-testid="node-detail-panel">{node.id}</output>
+    ),
     PathAnalysisPanel: ({
       paths,
     }: {
@@ -533,6 +602,136 @@ describe("CausalTab", () => {
       data: { run: { artifacts: [] } },
       isLoading: false,
     });
+  });
+
+  it("closes and reopens the exact edge on the first Enter after focus return", async () => {
+    const user = userEvent.setup();
+    renderCausalTabWithRunDetails("run-edge-access", {
+      artifacts: [{ kind: "causal_graph", payload: graph("Living wage") }],
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "select node treatment" }),
+    );
+    expect(screen.getByTestId("node-detail-panel")).toHaveTextContent(
+      "treatment",
+    );
+
+    const edgeControl = screen.getByRole("button", {
+      name: "select edge treatment-outcome",
+    });
+    edgeControl.focus();
+    await user.keyboard("{Enter}");
+
+    expect(screen.queryByTestId("node-detail-panel")).not.toBeInTheDocument();
+    expect(screen.getByTestId("edge-detail-panel")).toHaveTextContent(
+      "treatment-outcome",
+    );
+
+    const close = screen.getByRole("button", { name: "close edge details" });
+    close.focus();
+    await user.keyboard("{Enter}");
+
+    expect(screen.queryByTestId("edge-detail-panel")).not.toBeInTheDocument();
+    expect(edgeControl).toHaveFocus();
+    expect(edgeControl).toHaveAttribute("aria-pressed", "false");
+
+    await user.keyboard("{Enter}");
+    expect(edgeControl).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByTestId("edge-detail-panel")).toHaveTextContent(
+      "treatment-outcome",
+    );
+    expect(
+      screen.queryByTestId("causal-edge-identity-warning"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("withholds ambiguous duplicate edge IDs while keeping other observed relationships selectable", async () => {
+    const user = userEvent.setup();
+    const payload = graph("Living wage");
+    const sourceEdge = payload.edges[0]!;
+    payload.edges = [
+      { ...sourceEdge, id: "duplicate-edge" },
+      {
+        ...sourceEdge,
+        id: "duplicate-edge",
+        source: "outcome",
+        target: "treatment",
+      },
+      { ...sourceEdge, id: "unique-edge" },
+    ];
+    renderCausalTabWithRunDetails("run-ambiguous-edge", {
+      artifacts: [{ kind: "causal_graph", payload }],
+    });
+
+    expect(
+      screen.getByTestId("causal-edge-identity-warning"),
+    ).toHaveTextContent("causal_graph_edge_identity_unresolved");
+    expect(screen.getByTestId("causal-draft-nodes")).toHaveTextContent(
+      "Living wage",
+    );
+    expect(screen.getByTestId("causal-draft-edges")).toHaveTextContent(
+      "unique-edge",
+    );
+    expect(screen.getByTestId("causal-draft-edges")).not.toHaveTextContent(
+      "duplicate-edge",
+    );
+    expect(
+      screen.queryByRole("button", { name: /duplicate-edge/ }),
+    ).not.toBeInTheDocument();
+
+    const uniqueControl = screen.getByRole("button", {
+      name: "select edge unique-edge",
+    });
+    uniqueControl.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("edge-detail-panel")).toHaveTextContent(
+      "unique-edge",
+    );
+  });
+
+  it("withholds edges attached to duplicate node IDs and keeps a separate valid edge", async () => {
+    const user = userEvent.setup();
+    const payload = graph("Living wage");
+    const sourceEdge = payload.edges[0]!;
+    payload.nodes.push(
+      { id: "treatment", kind: "treatment", label: "Conflicting name" },
+      { id: "prices", kind: "outcome", label: "Prices" },
+    );
+    payload.edges = [
+      { ...sourceEdge, id: "ambiguous-endpoint" },
+      {
+        ...sourceEdge,
+        id: "valid-edge",
+        source: "outcome",
+        target: "prices",
+      },
+    ];
+    renderCausalTabWithRunDetails("run-ambiguous-node", {
+      artifacts: [{ kind: "causal_graph", payload }],
+    });
+
+    expect(
+      screen.getByTestId("causal-edge-identity-warning"),
+    ).toHaveTextContent("causal_graph_edge_identity_unresolved");
+    expect(screen.getByTestId("causal-draft-edges")).not.toHaveTextContent(
+      "ambiguous-endpoint",
+    );
+    expect(screen.getByTestId("causal-draft-edges")).toHaveTextContent(
+      "valid-edge",
+    );
+    expect(
+      screen.queryByRole("button", { name: /ambiguous-endpoint/ }),
+    ).not.toBeInTheDocument();
+
+    const validControl = screen.getByRole("button", {
+      name: "select edge valid-edge",
+    });
+    validControl.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("edge-detail-panel")).toHaveTextContent(
+      "valid-edge",
+    );
   });
 
   it("keeps legacy and local causal drafts out of identified effect authority slots", async () => {

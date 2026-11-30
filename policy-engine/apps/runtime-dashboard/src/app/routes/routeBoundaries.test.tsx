@@ -1,12 +1,20 @@
 import { lazy, type ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  Route,
+  RouterProvider,
+  Routes,
+  useLocation,
+} from "react-router-dom";
 
 import en from "@/shared/i18n/locales/en.json";
 import type { FeatureFlagKey } from "@/shared/lib/featureFlags";
 
 const workspaceAccessMessages: Record<string, string> = {
+  "common.accessDenied": en.common.accessDenied,
   "shell.header.workspaceAccessChecking":
     en.shell.header.workspaceAccessChecking,
   "shell.header.workspaceAccessUnverified":
@@ -19,19 +27,26 @@ const workspaceAccessMessages: Record<string, string> = {
 };
 
 const {
+  ensureQueryDataMock,
+  fetchQueryMock,
   isCapabilityEnabledMock,
-  isRouteErrorResponseMock,
   useCapabilitiesMock,
   useFeatureFlagsMock,
   useMaybeAuthzMock,
-  useRouteErrorMock,
 } = vi.hoisted(() => ({
+  ensureQueryDataMock: vi.fn(),
+  fetchQueryMock: vi.fn(),
   isCapabilityEnabledMock: vi.fn(),
-  isRouteErrorResponseMock: vi.fn(),
   useCapabilitiesMock: vi.fn(),
   useFeatureFlagsMock: vi.fn(),
   useMaybeAuthzMock: vi.fn(),
-  useRouteErrorMock: vi.fn(),
+}));
+
+vi.mock("@/api/queryClient", () => ({
+  queryClient: {
+    ensureQueryData: ensureQueryDataMock,
+    fetchQuery: fetchQueryMock,
+  },
 }));
 
 vi.mock("@/app/authz/AuthzProvider", () => ({
@@ -39,19 +54,14 @@ vi.mock("@/app/authz/AuthzProvider", () => ({
   useMaybeAuthz: () => useMaybeAuthzMock(),
 }));
 
-vi.mock("react-router-dom", async () => {
-  const actual = await vi.importActual("react-router-dom");
-
+vi.mock("@/api/hooks/useCapabilities", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/api/hooks/useCapabilities")>();
   return {
     ...actual,
-    isRouteErrorResponse: (error: unknown) => isRouteErrorResponseMock(error),
-    useRouteError: () => useRouteErrorMock(),
+    useCapabilities: () => useCapabilitiesMock(),
   };
 });
-
-vi.mock("@/api/hooks/useCapabilities", () => ({
-  useCapabilities: () => useCapabilitiesMock(),
-}));
 
 vi.mock("@/app/providers/FeatureFlagProvider", () => ({
   useFeatureFlag: (key: FeatureFlagKey) => useFeatureFlagsMock().flags[key],
@@ -106,6 +116,8 @@ import { ModeAwareHome } from "@/app/routes/ModeAwareHome";
 import { RouteErrorElement } from "@/app/routes/RouteErrorElement";
 import { TabBoundary } from "@/app/routes/TabBoundary";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { RuntimeApiRequestError } from "@/api/http";
+import { evidenceRoute } from "@/features/evidence/route";
 import { HeroSection } from "@/features/landing/components/HeroSection";
 import { buildFeatureFlags } from "@/test/featureFlags";
 
@@ -152,8 +164,26 @@ function HomeEntryRoutes({ entry }: { entry: string }) {
   );
 }
 
+function renderRouteError(loader: () => Promise<never>) {
+  const router = createMemoryRouter(
+    [
+      {
+        element: <div data-testid="route-child" />,
+        errorElement: <RouteErrorElement />,
+        loader,
+        path: "/",
+      },
+    ],
+    { initialEntries: ["/"] },
+  );
+
+  return render(<RouterProvider router={router} />);
+}
+
 describe("route boundaries", () => {
   beforeEach(() => {
+    ensureQueryDataMock.mockReset().mockResolvedValue(null);
+    fetchQueryMock.mockReset().mockResolvedValue(null);
     useMaybeAuthzMock.mockReset();
     useMaybeAuthzMock.mockReturnValue({
       decision: {
@@ -166,8 +196,6 @@ describe("route boundaries", () => {
     });
     isCapabilityEnabledMock.mockReset();
     isCapabilityEnabledMock.mockReturnValue(true);
-    isRouteErrorResponseMock.mockReset();
-    isRouteErrorResponseMock.mockReturnValue(false);
     useCapabilitiesMock.mockReset();
     useCapabilitiesMock.mockReturnValue({
       data: {},
@@ -178,51 +206,99 @@ describe("route boundaries", () => {
       flags: buildFeatureFlags(),
       status: { label: "ready" },
     });
-    useRouteErrorMock.mockReset();
-    useRouteErrorMock.mockReturnValue(new Error("boom"));
   });
 
-  it("renders route response and error messages through RouteErrorElement", () => {
-    isRouteErrorResponseMock.mockReturnValueOnce(true);
-    useRouteErrorMock.mockReturnValueOnce({
-      status: 404,
-      statusText: "Not Found",
+  it("renders route response and error messages through RouteErrorElement", async () => {
+    const view = renderRouteError(async () => {
+      throw new Response(null, { status: 404, statusText: "Not Found" });
     });
-
-    const view = render(<RouteErrorElement />);
-    expect(screen.getByTestId("empty-state")).toHaveTextContent(
+    expect(await screen.findByTestId("empty-state")).toHaveTextContent(
       "common.pageErrorTitle",
     );
-    expect(screen.getByTestId("empty-state")).toHaveTextContent(
-      "404 Not Found",
-    );
+    expect(await screen.findByText(/404 Not Found/)).toBeInTheDocument();
 
     view.unmount();
 
-    render(<RouteErrorElement />);
-    expect(screen.getByTestId("empty-state")).toHaveTextContent("boom");
+    renderRouteError(async () => {
+      throw new Error("boom");
+    });
+    expect(await screen.findByText(/boom/)).toBeInTheDocument();
   });
 
-  it("falls back when route response status text is empty or the error is unknown", () => {
-    isRouteErrorResponseMock.mockReturnValueOnce(true);
-    useRouteErrorMock.mockReturnValueOnce({
-      status: 418,
-      statusText: "",
+  it("falls back when route response status text is empty or the error is unknown", async () => {
+    const view = renderRouteError(async () => {
+      throw new Response(null, { status: 418 });
     });
-
-    const view = render(<RouteErrorElement />);
-    expect(screen.getByTestId("empty-state")).toHaveTextContent(
-      "418 Route error",
-    );
+    expect(await screen.findByText(/418 Route error/)).toBeInTheDocument();
 
     view.unmount();
 
-    isRouteErrorResponseMock.mockReturnValueOnce(false);
-    useRouteErrorMock.mockReturnValueOnce({ reason: "opaque" });
-    render(<RouteErrorElement />);
-    expect(screen.getByTestId("empty-state")).toHaveTextContent(
-      "Unknown route error",
+    renderRouteError(async () => {
+      throw { reason: "opaque" };
+    });
+    expect(await screen.findByText(/Unknown route error/)).toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      expected: en.shell.header.workspaceSessionRequired,
+      label: "expired session",
+      status: 401,
+    },
+    {
+      expected: en.common.accessDenied,
+      label: "refused action",
+      status: 403,
+    },
+    {
+      expected: "common.pageErrorBody",
+      label: "unavailable route read",
+      status: 0,
+    },
+  ])(
+    "keeps route-loader $label distinct without exposing child content",
+    async ({ expected, status }) => {
+      const view = renderRouteError(async () => {
+        throw new RuntimeApiRequestError(null, status, "backend detail");
+      });
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(expected);
+      expect(alert).not.toHaveTextContent("backend detail");
+      expect(alert).not.toHaveTextContent(
+        en.shell.header.workspaceAccessDenied,
+      );
+      expect(screen.queryByTestId("route-child")).not.toBeInTheDocument();
+
+      view.unmount();
+    },
+  );
+
+  it("renders a real Evidence loader 403 as action refusal before the page mounts", async () => {
+    for (let index = 0; index < 5; index += 1) {
+      fetchQueryMock.mockResolvedValueOnce({});
+    }
+    fetchQueryMock.mockRejectedValueOnce(
+      new RuntimeApiRequestError(null, 403, "Capability search refused"),
     );
+
+    const router = createMemoryRouter(
+      [
+        {
+          children: [evidenceRoute],
+          errorElement: <RouteErrorElement />,
+          path: "/",
+        },
+      ],
+      { initialEntries: ["/evidence"] },
+    );
+
+    render(<RouterProvider router={router} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(en.common.accessDenied);
+    expect(alert).not.toHaveTextContent(en.shell.header.workspaceAccessDenied);
+    expect(screen.queryByTestId("evidence-page")).not.toBeInTheDocument();
   });
 
   it("blocks workspaces disabled by feature flags", () => {

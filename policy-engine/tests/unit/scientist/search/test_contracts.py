@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from polisyos.scientist.methods.search.contracts import (
     CandidateProposal,
     EvaluationBundle,
@@ -17,24 +19,10 @@ from polisyos.scientist.methods.search.funnel.types import (
 )
 from polisyos.scientist.methods.search.objective import (
     CompositeObjective,
-    ObjectiveValue,
-    OptimizationDirection,
+    GDPGrowthObjective,
+    ObjectiveScoreStatus,
 )
 from polisyos.scientist.methods.search.stopping import MaxIterations
-
-
-class _Objective:
-    @property
-    def name(self) -> str:
-        return "quadratic"
-
-    def evaluate(self, results):
-        value = float(results.get("objective_value", 0.0))
-        return ObjectiveValue(
-            name=self.name,
-            raw_value=value,
-            direction=OptimizationDirection.MINIMIZE,
-        )
 
 
 class _Generator:
@@ -43,16 +31,26 @@ class _Generator:
         return {"candidate_id": "candidate_legacy", "x": 1.0, "semantic": {"interventions": []}}
 
 
-def test_legacy_search_service_adapter_exposes_ask_tell() -> None:
+@pytest.mark.parametrize("unit_present", [True, False], ids=["unit-bound", "unit-missing"])
+def test_legacy_search_service_adapter_exposes_ask_tell(unit_present: bool) -> None:
+    unit = "fixture-gdp-unit"
+    objective = CompositeObjective([GDPGrowthObjective(expected_unit=unit)])
+    measured_source = {"gdp_change": -1.0, "metric_units": {"gdp_change": unit}}
+    assessment = objective.evaluate(measured_source).score_assessment
+    assert assessment is not None and assessment.value == 1.0
+    simulation_results = measured_source.copy()
+    if not unit_present:
+        del simulation_results["metric_units"]
+
     controller = SearchController(
         config=SearchConfig(
             stopping=MaxIterations(1),
-            objective=CompositeObjective([_Objective()]),
+            objective=objective,
         ),
         candidate_generator=_Generator(),
         stage_a_evaluator=lambda candidate, context: (0.0, True),
         stage_b_evaluator=lambda candidate, context: {
-            "simulation_results": {"objective_value": 1.0},
+            "simulation_results": simulation_results,
             "feedback": {"verdict": "APPROVE"},
         },
     )
@@ -68,16 +66,32 @@ def test_legacy_search_service_adapter_exposes_ask_tell() -> None:
         EvaluationBundle(
             objective_value=1.0,
             is_promising=True,
-            stage_b_result={"simulation_results": {"objective_value": 1.0}},
+            score_assessment=assessment,
+            stage_b_result={"simulation_results": simulation_results},
         ),
     )
 
     assert result.history_length == 1
-    assert result.best_candidate == proposals[0].payload
-    assert result.best_objective == 1.0
+    assert result.best_candidate == (proposals[0].payload if unit_present else None)
+    assert result.best_objective == (1.0 if unit_present else None)
+    admission = adapter.snapshot().history[0].score_admission
+    assert admission is not None
+    assert admission.predicate_status == "recomputed"
+    assert admission.status is (
+        ObjectiveScoreStatus.AVAILABLE if unit_present else ObjectiveScoreStatus.UNAVAILABLE
+    )
 
 
-def test_orchestrator_funnel_service_submits_and_reads_outcome() -> None:
+@pytest.mark.parametrize("unit_present", [True, False], ids=["unit-bound", "unit-missing"])
+def test_orchestrator_funnel_service_submits_and_reads_outcome(unit_present: bool) -> None:
+    unit = "fixture-gdp-unit"
+    measured_source = {"gdp_change": 0.1, "metric_units": {"gdp_change": unit}}
+    assessment = GDPGrowthObjective(expected_unit=unit).evaluate(measured_source).score_assessment
+    assert assessment is not None and assessment.value == 0.1
+    simulation_results = measured_source.copy()
+    if not unit_present:
+        del simulation_results["metric_units"]
+
     stage = MagicMock(spec=FunnelStage)
     stage.fidelity_level = 0
     stage.stage_name = "L0"
@@ -88,6 +102,8 @@ def test_orchestrator_funnel_service_submits_and_reads_outcome() -> None:
         is_promising=True,
         stage_name="L0",
         uncertainty_envelope=UncertaintyEnvelope.deterministic(),
+        score_assessment=assessment,
+        simulation_results=simulation_results,
         fidelity_level=0,
     )
     service = OrchestratorFunnelService(FunnelOrchestrator([stage]))
@@ -101,8 +117,24 @@ def test_orchestrator_funnel_service_submits_and_reads_outcome() -> None:
     )
     outcome = service.get_result(ticket)
 
+    assert outcome.final_result is not None
     assert outcome.final_result.stage_name == "L0"
-    assert outcome.final_result.objective_value == 0.1
+    assert outcome.final_result.objective_value == (0.1 if unit_present else None)
+    assert outcome.final_result.is_promising is unit_present
+    admission = outcome.final_result.score_admission
+    assert admission is not None
+    assert admission.predicate_status == "recomputed"
+    assert admission.reported_assessment == assessment
+    assert admission.status is (
+        ObjectiveScoreStatus.AVAILABLE if unit_present else ObjectiveScoreStatus.INVALID
+    )
+    assert admission.reason == (
+        "selected_score_source_recomputed" if unit_present else "selected_score_source_mismatch"
+    )
+    assert admission.recomputed_assessment is not None
+    assert admission.recomputed_assessment.status is (
+        ObjectiveScoreStatus.AVAILABLE if unit_present else ObjectiveScoreStatus.UNAVAILABLE
+    )
     stage.evaluate.assert_called_once()
 
 
@@ -151,6 +183,7 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
 
     from polisyos.scientist.methods.search.contracts import FunnelService
     from polisyos.scientist.methods.search.funnel.orchestrator import (
+        FunnelAttemptHistory,
         FunnelOutcome,
         FunnelTicket,
         FunnelTraceStep,
@@ -167,6 +200,7 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
     assert historical_module.FunnelTicket is FunnelTicket
     assert historical_module.FunnelOutcome is FunnelOutcome
     assert historical_module.FunnelTraceStep is FunnelTraceStep
+    assert historical_module.FunnelAttemptHistory is FunnelAttemptHistory
     assert FunnelTicket.__module__ == historical_module.__name__
     assert FunnelOutcome.__module__ == historical_module.__name__
     assert FunnelTraceStep.__module__ == historical_module.__name__
@@ -200,6 +234,12 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
             "lineage",
             "continuation_reason",
             "terminal_basis",
+            "search_uncertainty_ticket_id",
+            "search_uncertainty_generation",
+            "search_uncertainty_task_binding_ref",
+            "result_reuse_source_ticket_id",
+            "candidate_proposal",
+            "prior_attempt_ticket_id",
         ),
         FunnelOutcome: (
             "ticket_id",
@@ -225,6 +265,12 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
             "current_uncertainty_envelope",
             "uncertainty_observation_refs",
             "uncertainty_intake_failures",
+            "search_uncertainty_current_read",
+            "result_reuse_source_ticket_id",
+            "prior_attempt_ticket_id",
+            "prior_attempt_trace",
+            "prior_attempt_history",
+            "prior_attempt_history_status",
         ),
         FunnelTraceStep: (
             "fidelity_level",
@@ -234,6 +280,9 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
             "duration_seconds",
             "compute_cost_usd",
             "compute_cost_origin",
+            "score_status",
+            "score_assessment",
+            "score_admission",
             "executed_work_packet_ref",
             "executed_work_packet_status",
             "routing_decision",
@@ -248,6 +297,19 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
     } == expected_fields
 
     ticket = FunnelTicket(ticket_id="t", candidate_hash="h", candidate={}, context={})
+    assert pickle.loads(pickle.dumps(FunnelTicket)) is FunnelTicket  # noqa: S301
+    with pytest.raises(TypeError, match="explicit bounded work-packet serializer"):
+        pickle.dumps(ticket)
+
+    trace_step = FunnelTraceStep(
+        fidelity_level=0,
+        stage_name="L0",
+        objective_value=0.0,
+        is_promising=False,
+        duration_seconds=0.0,
+        compute_cost_usd=None,
+        compute_cost_origin="unknown",
+    )
     outcome = FunnelOutcome(
         ticket_id="t",
         candidate_hash="h",
@@ -261,15 +323,9 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
         degradation_mode="normal",
         final_action="advance",
         completed=False,
-    )
-    trace_step = FunnelTraceStep(
-        fidelity_level=0,
-        stage_name="L0",
-        objective_value=0.0,
-        is_promising=False,
-        duration_seconds=0.0,
-        compute_cost_usd=None,
-        compute_cost_origin="unknown",
+        prior_attempt_ticket_id="previous",
+        prior_attempt_trace=[trace_step],
+        prior_attempt_history=[FunnelAttemptHistory(ticket_id="previous", trace=[trace_step])],
     )
     stage_result = StageResult(
         policy_candidate={"candidate_id": "stage-contract"},
@@ -277,7 +333,7 @@ def test_funnel_contract_keeps_full_historical_dto_surface_and_pickle_identity()
         is_promising=True,
         stage_name="contract-test",
     )
-    for instance in (ticket, outcome, trace_step, stage_result):
+    for instance in (outcome, trace_step, stage_result):
         serialized = pickle.dumps(instance)
         restored = pickle.loads(serialized)  # noqa: S301 -- locally built DTO round-trip
         assert type(restored) is type(instance)

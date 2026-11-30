@@ -536,8 +536,30 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
   "8000a1b024baee638a4292b8e7e4216c8fe0e90b678d103ddc1da3fb4152129b";
+// The repair archive adds copy to the two active locale catalogs.
+const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
+  ...E02_CLOSEOUT_LOCALE_KEYS,
+  "pages.dashboard.artifactBearingRuns",
+  "pages.dashboard.avgDurationSampleHint",
+  "pages.dashboard.graphDatabaseNotConfirmed",
+  "pages.dashboard.graphDatabaseReadable",
+  "pages.dashboard.graphReadinessUnknown",
+  "pages.dashboard.runsInSample",
+  "pages.dashboard.sampleScopeComplete",
+  "pages.dashboard.sampleScopePartial",
+  "pages.dashboard.sampleScopeUnknown",
+  "pages.runs.report.humanDecision.gate.actionsUnavailable",
+  "pages.runs.report.humanDecision.gate.evidenceLoadFailed",
+  "shared.ui.authorshipTimeline.heading",
+  "shared.ui.authorshipTimeline.hide",
+  "shared.ui.authorshipTimeline.show",
+  "shared.ui.authorshipTimeline.title",
+  "shell.header.noRunsRequireReviewInSample",
+  "shell.header.reviewSampleUnknown",
+  "shell.header.runsInReviewSample",
+]);
 const ACTIVE_LOCALE_LEAF_COUNT =
-  BASE_ACTIVE_LOCALE_LEAF_COUNT + E02_CLOSEOUT_LOCALE_KEYS.size;
+  BASE_ACTIVE_LOCALE_LEAF_COUNT + ADDITIVE_ACTIVE_LOCALE_KEYS.size;
 const BASE_NON_COUNT_MESSAGE_COUNT = 348;
 const MODEL_INPUT_CONTINUATION_MESSAGE_PATHS = [
   "pages.runs.candidateSimulation.modelInputContinuationBoundary",
@@ -592,6 +614,7 @@ const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
   "pages.artifacts.decisionCard.causalReportStatus#{status}",
   "pages.artifacts.simulation.distributionalPanel.outcomeBasis#{dimension}",
   "pages.artifacts.simulation.distributionalPanel.outcomeBasis#{metric}",
+  "pages.dashboard.sampleScopePartial#{total}",
   "pages.evidence.estimatedDatasets#{value}",
   "pages.evidence.knownDatasets#{value}",
   "pages.runs.predictiveCalibration.holdoutYears#{years}",
@@ -932,6 +955,10 @@ const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
   [
     "pages.artifacts.bureaucratic.confidenceInterval#{level}",
     "The export renders the 80 or 95 percent interval level with its percentage sign and fixed label.",
+  ],
+  [
+    "pages.dashboard.sampleScopePartial#{total}",
+    "DashboardPage displays the reported total as a denominator. The displayed run noun agrees with the sample count.",
   ],
   [
     "pages.evidence.estimatedDatasets#{value}",
@@ -2051,20 +2078,15 @@ describe("locale catalogs", () => {
       "pages.dashboard.narrativeQueueBody",
       {},
       [
-        "1 decision-bearing run is ready to open from the fleet.",
-        "2 decision-bearing runs are ready to open from the fleet.",
+        "1 run with artifacts is in this sample.",
+        "2 runs with artifacts are in this sample.",
       ],
       [
-        "1 decision-bearing запуск уже готовий відкриватися з fleet.",
-        "2 decision-bearing запуски вже готові відкриватися з fleet.",
-        "5 decision-bearing запусків уже готові відкриватися з fleet.",
+        "У цій вибірці є 1 запуск з артефактами.",
+        "У цій вибірці є 2 запуски з артефактами.",
+        "У цій вибірці є 5 запусків з артефактами.",
       ],
-      {
-        grouped:
-          "Decision-bearing запуски, готові до відкриття з fleet: 1 001.",
-        unavailable:
-          "Decision-bearing запуски, готові до відкриття з fleet: unavailable.",
-      },
+      undefined,
     ],
     [
       "pages.runs.planMatches",
@@ -2161,6 +2183,34 @@ describe("locale catalogs", () => {
       expect(ukrainianOtherActual).toEqual(ukrainianOtherWitness);
     },
   );
+
+  it("groups raw dashboard counts and preserves sample noun agreement", () => {
+    const queuePath = "pages.dashboard.narrativeQueueBody";
+    const partialScopePath = "pages.dashboard.sampleScopePartial";
+
+    expect(
+      formatIcuMessage(getMessage(en, queuePath), "en", { count: 1001 }),
+    ).toBe("1,001 runs with artifacts are in this sample.");
+    expect(
+      formatIcuMessage(getMessage(uk, queuePath), "uk", { count: 1001 }),
+    ).toBe("У цій вибірці є 1 001 запуск з артефактами.");
+    expect(
+      formatIcuMessage(getMessage(en, partialScopePath), "en", {
+        count: 1,
+        total: 1001,
+      }),
+    ).toBe(
+      "Showing 1 run from a total of 1,001. Run statistics below cover this sample only.",
+    );
+    expect(
+      formatIcuMessage(getMessage(uk, partialScopePath), "uk", {
+        count: 2,
+        total: 1001,
+      }),
+    ).toBe(
+      "Показано 2 запуски із загальної кількості 1 001. Статистика запусків нижче охоплює лише цю вибірку.",
+    );
+  });
 
   it.each([
     [
@@ -2848,7 +2898,7 @@ describe("locale catalogs", () => {
     ];
     const activeLocaleKeys = collectPaths(en).sort(comparePaths);
     const baseActiveLocaleKeys = activeLocaleKeys.filter(
-      (path) => !E02_CLOSEOUT_LOCALE_KEYS.has(path),
+      (path) => !ADDITIVE_ACTIVE_LOCALE_KEYS.has(path),
     );
     const activeNumericUseKeys = [
       ...new Set(
@@ -2981,8 +3031,8 @@ describe("locale catalogs", () => {
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
     expect(
-      activeLocaleKeys.filter((path) => E02_CLOSEOUT_LOCALE_KEYS.has(path)),
-    ).toEqual([...E02_CLOSEOUT_LOCALE_KEYS].sort(comparePaths));
+      activeLocaleKeys.filter((path) => ADDITIVE_ACTIVE_LOCALE_KEYS.has(path)),
+    ).toEqual([...ADDITIVE_ACTIVE_LOCALE_KEYS].sort(comparePaths));
     expect(
       crypto
         .createHash("sha256")
@@ -3036,8 +3086,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(178);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(221);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(179);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(222);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3094,7 +3144,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 10, invariant: 33 });
-    expect(allClassifications).toEqual({ pluralized: 10, invariant: 211 });
+    expect(allClassifications).toEqual({ pluralized: 10, invariant: 212 });
     expect(labelGuidedPaths.size).toBe(20);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

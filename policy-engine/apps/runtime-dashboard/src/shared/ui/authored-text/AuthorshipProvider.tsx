@@ -3,12 +3,16 @@ import {
   startTransition,
   useCallback,
   useContext,
+  useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type PropsWithChildren,
 } from "react";
 
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { toIntlLocale } from "@/shared/i18n/locale";
 import { cn } from "@/shared/lib/utils";
 
 import { AuthorBadge } from "./AuthorBadge";
@@ -169,7 +173,10 @@ export function useAuthorship() {
   return useContext(AuthorshipContext);
 }
 
-function formatTimelineTimestamp(timestamp?: string) {
+function formatTimelineTimestamp(
+  formatter: Intl.DateTimeFormat,
+  timestamp?: string,
+) {
   if (!timestamp) {
     return null;
   }
@@ -179,14 +186,8 @@ function formatTimelineTimestamp(timestamp?: string) {
     return null;
   }
 
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(parsed);
+  return formatter.format(parsed);
 }
-
-const AUTHORSHIP_TIMELINE_TITLE = "Authorship timeline";
-const AUTHORSHIP_TIMELINE_HEADING = "Trace operator and AI prose";
 
 type AuthorshipTimelineProps = {
   className?: string;
@@ -194,30 +195,87 @@ type AuthorshipTimelineProps = {
 
 export function AuthorshipTimeline({ className }: AuthorshipTimelineProps) {
   const { highlightMode, timelineEntries } = useAuthorship();
+  const { locale, t } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const timelineRef = useRef<HTMLElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const hasTimeline =
+    highlightMode === "prominent" && timelineEntries.length > 0;
 
-  if (highlightMode !== "prominent" || timelineEntries.length === 0) {
+  useEffect(() => {
+    const timeline = timelineRef.current;
+    if (!hasTimeline || !expanded || !timeline) return;
+
+    function closeOnEscape(event: KeyboardEvent) {
+      const toggle = toggleRef.current;
+      if (
+        event.key !== "Escape" ||
+        !toggle ||
+        window.getComputedStyle(toggle).display === "none"
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setExpanded(false);
+      toggle.focus();
+    }
+
+    timeline.addEventListener("keydown", closeOnEscape);
+    return () => timeline.removeEventListener("keydown", closeOnEscape);
+  }, [expanded, hasTimeline]);
+
+  if (!hasTimeline) {
     return null;
   }
+
+  const title = t("shared.ui.authorshipTimeline.title");
+  const formatter = new Intl.DateTimeFormat(toIntlLocale(locale), {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
 
   return (
     <aside
       className={cn(
-        "border-line bg-panel/90 sticky top-20 hidden w-80 self-start rounded-[28px] border p-4 xl:block",
+        "border-line bg-panel/90 w-full rounded-[28px] border p-4 xl:sticky xl:top-20 xl:w-80 xl:self-start",
         className,
       )}
-      aria-label={AUTHORSHIP_TIMELINE_TITLE}
+      aria-label={title}
       data-testid="authorship-timeline"
+      ref={timelineRef}
     >
-      <div className="space-y-4">
+      <button
+        ref={toggleRef}
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={detailsId}
+        className="text-sm font-semibold underline decoration-dotted underline-offset-2 xl:hidden"
+        onClick={() => setExpanded((current) => !current)}
+      >
+        {t(
+          expanded
+            ? "shared.ui.authorshipTimeline.hide"
+            : "shared.ui.authorshipTimeline.show",
+        )}
+      </button>
+      <div
+        id={detailsId}
+        className={cn("space-y-4 pt-4 xl:pt-0", !expanded && "hidden xl:block")}
+      >
         <div>
-          <p className="eyebrow">{AUTHORSHIP_TIMELINE_TITLE}</p>
+          <p className="eyebrow">{title}</p>
           <h4 className="text-lg font-semibold">
-            {AUTHORSHIP_TIMELINE_HEADING}
+            {t("shared.ui.authorshipTimeline.heading")}
           </h4>
         </div>
         <ol className="space-y-3">
           {timelineEntries.map((entry) => {
-            const formattedTimestamp = formatTimelineTimestamp(entry.timestamp);
+            const formattedTimestamp = formatTimelineTimestamp(
+              formatter,
+              entry.timestamp,
+            );
 
             return (
               <li
@@ -233,9 +291,12 @@ export function AuthorshipTimeline({ className }: AuthorshipTimelineProps) {
                     sourceRef={entry.sourceRef}
                   />
                   {formattedTimestamp ? (
-                    <span className="text-muted text-[11px] font-medium tracking-[0.12em] uppercase">
+                    <time
+                      dateTime={entry.timestamp}
+                      className="text-muted text-[11px] font-medium tracking-[0.12em] uppercase"
+                    >
                       {formattedTimestamp}
-                    </span>
+                    </time>
                   ) : null}
                 </div>
                 <p className="mt-3 text-sm leading-relaxed">

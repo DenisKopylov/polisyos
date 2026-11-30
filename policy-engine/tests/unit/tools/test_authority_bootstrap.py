@@ -88,6 +88,48 @@ route: dict[str, tuple[str, str]] = {
     assert candidates == {"example.leaf": {"real_export"}}
 
 
+@pytest.mark.parametrize(
+    ("package", "class_name"),
+    [("compile", "_CallableCompileModule"), ("execute", "_CallableExecuteModule")],
+)
+def test_source_candidates_nominate_actual_callable_facade_protocol(
+    package: str, class_name: str
+) -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    module = f"polisyos.foundry.{package}"
+    relative = f"src/polisyos/foundry/{package}/__init__.py"
+    candidates = _source_export_candidates(module, relative, (_PRODUCT / relative).read_bytes())
+    assert {"__getattr__", "_LAZY_IMPORTS", class_name} <= candidates[module]
+
+
+@pytest.mark.parametrize("effect", ["missing_install", "duplicate_install", "opaque_map"])
+def test_source_candidates_do_not_nominate_unqualified_callable_facade_slots(effect: str) -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    rows = '"alias": ("example.leaf", "real_export")'
+    if effect == "opaque_map":
+        rows += ', "dynamic": ("example.leaf", computed_name)'
+    source = f"""
+import sys
+import types
+route = {{{rows}}}
+def __getattr__(name):
+    return route[name]
+class CallableFacade(types.ModuleType):
+    def __call__(self):
+        return __getattr__("alias")
+"""
+    if effect != "missing_install":
+        install = "sys.modules[__name__].__class__ = CallableFacade\n"
+        source += install * (2 if effect == "duplicate_install" else 1)
+    candidates = _source_export_candidates(
+        "example.facade", "src/example/facade/__init__.py", source.encode()
+    )
+    assert "example.facade" not in candidates
+    assert candidates["example.leaf"] == {"real_export"}
+
+
 def test_source_candidates_nominate_inline_immutable_lazy_map_and_provider() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

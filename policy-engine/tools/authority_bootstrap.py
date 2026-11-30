@@ -208,6 +208,35 @@ def _source_optional_arm_import_aliases(tree: ast.Module) -> set[str]:
     return aliases
 
 
+def _source_callable_facade_class_candidate(tree: ast.Module) -> str | None:
+    """Nominate the local class in one direct self-install for retention."""
+
+    installations: list[str] = []
+    for statement in tree.body:
+        match statement:
+            case ast.Assign(
+                targets=[
+                    ast.Attribute(
+                        value=ast.Subscript(
+                            value=ast.Attribute(value=ast.Name(), attr="modules"),
+                            slice=ast.Name(id="__name__"),
+                        ),
+                        attr="__class__",
+                    )
+                ],
+                value=ast.Name(id=class_name),
+            ):
+                installations.append(class_name)
+    if len(installations) != 1:
+        return None
+    class_name = installations[0]
+    return (
+        class_name
+        if any(isinstance(node, ast.ClassDef) and node.name == class_name for node in tree.body)
+        else None
+    )
+
+
 def _source_export_candidates(
     module_name: str, relative: str, content: bytes
 ) -> dict[str, set[str]]:
@@ -248,6 +277,7 @@ def _source_export_candidates(
             for node in ast.walk(statement)
             if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
         }
+        callable_class = _source_callable_facade_class_candidate(tree) if getter_maps else None
         for statement in tree.body:
             if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
                 continue
@@ -270,6 +300,7 @@ def _source_export_candidates(
                 value = value.args[0]
             if not isinstance(value, ast.Dict):
                 continue
+            finite_map = bool(value.keys)
             for key, entry in zip(value.keys, value.values, strict=True):
                 match key, entry:
                     case ast.Constant(value=str(export)), ast.Tuple(
@@ -281,6 +312,20 @@ def _source_export_candidates(
                         and symbol.isidentifier()
                     ):
                         exports.setdefault(provider, set()).add(symbol)
+                    case _:
+                        finite_map = False
+            if (
+                callable_class is not None
+                and finite_map
+                and len(targets) == 1
+                and isinstance(targets[0], ast.Name)
+                and targets[0].id in getter_maps
+            ):
+                # The exact module initializer holds these private protocol
+                # slots. The owner still verifies each live binding separately.
+                exports.setdefault(module_name, set()).update(
+                    {callable_class, "__getattr__", targets[0].id}
+                )
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:

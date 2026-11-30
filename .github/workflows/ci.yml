@@ -17,7 +17,8 @@ jobs:
   runtime-http:
     name: Standard PR / Runtime HTTP
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The retained serial suite reached only 13% before the previous job limit.
+    timeout-minutes: 150
     defaults:
       run:
         working-directory: policy-engine
@@ -46,7 +47,7 @@ jobs:
       - name: Run runtime HTTP suite
         run: |
           mkdir -p _build/.tmp/test-reports
-          uv run pytest tests/unit/runtime/http -m "not quarantine" --durations=25 --junitxml=_build/.tmp/test-reports/runtime-http.xml
+          uv run pytest -vv tests/unit/runtime/http -m "not quarantine" --durations=25 --junitxml=_build/.tmp/test-reports/runtime-http.xml
 
       - name: Upload runtime HTTP JUnit
         if: always()

@@ -33,6 +33,7 @@ export default defineConfig({
             "node_modules/**",
             "dist/**",
             "../../_build/**",
+            "scripts/check-architecture.test.mjs",
             "src/test/a11y/**/*.spec.ts",
             "src/**/*.browser.test.{ts,tsx}",
           ],

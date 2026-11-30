@@ -11,11 +11,13 @@ import argparse
 import copy
 import faulthandler
 import hashlib
+import importlib
 import json
 import multiprocessing
 import os
 import pickle
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,7 @@ from fractions import Fraction
 from io import BytesIO
 from multiprocessing.connection import Connection, wait
 from pathlib import Path
+from types import MappingProxyType
 from typing import Annotated, Any, Literal, cast
 
 from pydantic import (
@@ -259,6 +262,7 @@ _HEARTBEAT_INTERVAL_SECONDS = 30.0
 _PROFILE_SIGNAL_GRACE_SECONDS = 0.1
 _WORKER_EXIT_GRACE_SECONDS = 2.0
 _WORKER_TERMINAL_FRAME_LIMIT_BYTES = 1024 * 1024
+_WORKER_MESSAGE_FRAME_LIMIT_BYTES = 4 * 1024 * 1024
 _COLD_OWNER_PROGRESS_MILESTONES: tuple[str, ...] = (
     "n10_owner_recomputation_started",
     "n10_owner_recomputation_complete",
@@ -459,6 +463,28 @@ class _WorkerBootstrapMessage(_StrictWireModel):
     profiling_ready: StrictBool
 
 
+class _WorkerAuthorityCaptureMessage(_StrictWireModel):
+    """Parent-reconciled startup facts for a directly captured worker child."""
+
+    kind: Literal["authority_capture"]
+    pid: StrictInt = Field(gt=0)
+    parent_pid: StrictInt = Field(gt=0)
+    pgid: StrictInt = Field(gt=0)
+    sid: StrictInt = Field(gt=0)
+    capture_phase: Literal["collecting"]
+    source_head: StrictStr = Field(pattern=r"^[0-9a-f]{40}$")
+    source_tree: StrictStr = Field(pattern=r"^[0-9a-f]{40}$")
+    lock_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    pyproject_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    host_launcher_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    python_executable: StrictStr = Field(min_length=1)
+    python_prefix: StrictStr = Field(min_length=1)
+    python_version: StrictStr = Field(pattern=r"^3\.\d+\.\d+$")
+    native_capture_profile: Literal["locked_wheel_providers"]
+    target_module: Literal["tools.quality.validation.check_layer3_gy_confidence_ledger"]
+    target_source_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class _WorkerReadyMessage(_StrictWireModel):
     kind: Literal["worker_ready"]
     pid: StrictInt = Field(gt=0)
@@ -497,7 +523,8 @@ class _WorkerErrorMessage(_StrictWireModel):
 
 
 _WorkerMessage = Annotated[
-    _WorkerBootstrapMessage
+    _WorkerAuthorityCaptureMessage
+    | _WorkerBootstrapMessage
     | _WorkerReadyMessage
     | _ObjectiveProgressMessage
     | _StageResultMessage
@@ -3733,6 +3760,15 @@ def _closeout_stage_plan(*, cold: bool) -> tuple[str, ...]:
 def _expected_objective_milestones(stage: str) -> tuple[str, ...]:
     """Return the exact objective state machine for one derivation stage."""
 
+    if stage in {"binding_probe_first", "binding_probe_second"}:
+        return (
+            "stage_started",
+            "provider_import_resolved",
+            "source_binding_reopened",
+            "backend_fit_completed",
+            "stage_complete",
+        )
+
     if stage in {"cold_owner_derivation", "warmup_owner_derivation"}:
         owner_milestones = _COLD_OWNER_PROGRESS_MILESTONES
     elif stage in {"warm_owner_derivation", "cache_hit_derivation"}:
@@ -3761,11 +3797,47 @@ def _send_worker_message(connection: Connection, payload: object) -> None:
     connection.send(_validated_worker_message(payload))
 
 
+def _send_n11_worker_message(connection: Connection, payload: object) -> None:
+    """Send one protocol message and retain its exact two-pass terminal lineage."""
+
+    message = _validated_worker_message(payload)
+    connection.send(message)
+    host = sys.__dict__.get("_polisyos_loaded_host_v1")
+    if (
+        type(host) is not dict
+        or host.get("n11_worker") is not True
+        or host.get("pid") != os.getpid()
+        or host.get("parent_pid") != os.getppid()
+    ):
+        return
+    if message["kind"] == "stage_result":
+        rows = host.get("worker_stage_results")
+        if type(rows) is not list:
+            raise RuntimeError("n11_worker_stage_receipt_unavailable")
+        rows.append(
+            {
+                "stage": message["stage"],
+                "result_role": message["result_role"],
+                "contract_sha256": hashlib.sha256(message["contract_bytes"]).hexdigest(),
+            }
+        )
+    elif message["kind"] == "worker_complete":
+        rows = host.get("worker_stage_results")
+        if type(rows) is not list:
+            raise RuntimeError("n11_worker_stage_receipt_unavailable")
+        host["worker_terminal"] = {
+            "kind": "worker_complete",
+            "pid": message["pid"],
+            "stage_results": list(rows),
+        }
+
+
 def _closeout_worker_bootstrap(
     connection: Connection,
     *,
     worker_target: Callable[..., None],
     worker_kwargs: dict[str, object],
+    establish_session: bool = True,
 ) -> None:
     """Establish the sole profiled process group before invoking worker payload code."""
 
@@ -3773,11 +3845,14 @@ def _closeout_worker_bootstrap(
     profile_signal = getattr(signal, "SIGUSR1", None)
     registered = False
     try:
-        if not hasattr(os, "setsid"):
-            raise RuntimeError("closeout_worker_setsid_unavailable")
-        os.setsid()
         pid = os.getpid()
+        if establish_session:
+            if not hasattr(os, "setsid"):
+                raise RuntimeError("closeout_worker_setsid_unavailable")
+            os.setsid()
         pgid = os.getpgid(pid)
+        if not establish_session and (pgid != pid or os.getsid(pid) != pid):
+            raise RuntimeError("n11_worker_session_not_selected")
         profile_path = Path(str(worker_kwargs["profile_path"]))
         profile_handle = profile_path.open("w", encoding="utf-8")
         if profile_signal is not None:
@@ -3815,6 +3890,311 @@ def _closeout_worker_bootstrap(
         connection.close()
 
 
+def _closeout_authority_worker_entry(
+    connection: Connection,
+    worker_kwargs: dict[str, object],
+) -> None:
+    """Enter the one source-captured N11 worker in its selected process group."""
+
+    if type(worker_kwargs) is not dict:
+        raise RuntimeError("n11_worker_arguments_invalid")
+    host = sys.__dict__.get("_polisyos_loaded_host_v1")
+    if (
+        type(host) is not dict
+        or host.get("n11_worker") is not True
+        or host.get("phase") != "collecting"
+        or host.get("pid") != os.getpid()
+        or host.get("parent_pid") != os.getppid()
+        or host.get("native_capture_profile") != "locked_wheel_providers"
+    ):
+        raise RuntimeError("n11_worker_authority_session_unavailable")
+    target_module = "tools.quality.validation.check_layer3_gy_confidence_ledger"
+    capture = host.get("capture")
+    if capture is None:
+        raise RuntimeError("n11_worker_capture_unavailable")
+    execution = capture.completed(target_module)
+    capture.assert_retained(frozenset({target_module}))
+    source_snapshot = host.get("n11_worker_source_snapshot")
+    frame = (
+        source_snapshot.get("source_frame")
+        if type(source_snapshot) is MappingProxyType
+        else None
+    )
+    if type(frame) is not MappingProxyType:
+        raise RuntimeError("n11_worker_source_frame_invalid")
+    source_frame = dict(frame)
+    scenario = worker_kwargs.pop("authority_scenario", "n11_closeout")
+    if scenario == "n11_closeout":
+        worker_target = _closeout_worker_main
+    elif scenario in {"binding_probe", "binding_probe_remove_after_first"}:
+        worker_target = _n11_binding_probe_worker
+        worker_kwargs["_remove_binding_after_first"] = (
+            scenario == "binding_probe_remove_after_first"
+        )
+    else:
+        raise RuntimeError("n11_worker_scenario_unsupported")
+    _send_worker_message(
+        connection,
+        {
+            "kind": "authority_capture",
+            "pid": os.getpid(),
+            "parent_pid": os.getppid(),
+            "pgid": os.getpgid(os.getpid()),
+            "sid": os.getsid(os.getpid()),
+            "capture_phase": "collecting",
+            "source_head": source_frame["head"],
+            "source_tree": source_frame["tree"],
+            "lock_sha256": source_frame["lock_sha256"],
+            "pyproject_sha256": source_frame["pyproject_sha256"],
+            "host_launcher_sha256": source_frame["host_launcher_sha256"],
+            "python_executable": str(Path(sys.executable).resolve(strict=True)),
+            "python_prefix": str(Path(sys.prefix).resolve(strict=True)),
+            "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+            "native_capture_profile": "locked_wheel_providers",
+            "target_module": target_module,
+            "target_source_sha256": execution.source_sha256,
+        },
+    )
+    _closeout_worker_bootstrap(
+        connection,
+        worker_target=worker_target,
+        worker_kwargs=worker_kwargs,
+        establish_session=False,
+    )
+
+
+def _n11_binding_probe_worker(
+    connection: Connection,
+    *,
+    profile_path: str,
+    **worker_kwargs: object,
+) -> None:
+    """Run a compact real-provider use twice in the captured worker process."""
+
+    remove_after_first = worker_kwargs.pop("_remove_binding_after_first", False)
+    ordinal = 0
+    _send_n11_worker_message(connection, {"kind": "worker_ready", "pid": os.getpid()})
+    host = sys.__dict__.get("_polisyos_loaded_host_v1")
+    if type(host) is not dict:
+        raise RuntimeError("n11_worker_authority_session_unavailable")
+    stage_plan = ("binding_probe_first", "binding_probe_second")
+    cache_before = {"hits": 0, "misses": 0, "maxsize": 4, "currsize": 0}
+    for result_role, stage in zip(("first", "second"), stage_plan, strict=True):
+        stage_started = time.monotonic()
+        milestones = _expected_objective_milestones(stage)
+        for milestone in milestones:
+            if milestone == "stage_started":
+                if stage == "binding_probe_second" and remove_after_first:
+                    host.pop("locked_python_member", None)
+                ordinal += 1
+                _send_n11_worker_message(
+                    connection,
+                    {
+                        "kind": "objective_progress",
+                        "stage": stage,
+                        "ordinal": ordinal,
+                        "milestone": milestone,
+                    },
+                )
+                continue
+            if milestone == "provider_import_resolved":
+                state = _n11_binding_probe_imports(host)
+            elif milestone == "source_binding_reopened":
+                state = _n11_binding_probe_members(host, state)
+            elif milestone == "backend_fit_completed":
+                result = _n11_binding_probe_fit(state)
+            ordinal += 1
+            _send_n11_worker_message(
+                connection,
+                {
+                    "kind": "objective_progress",
+                    "stage": stage,
+                    "ordinal": ordinal,
+                    "milestone": milestone,
+                },
+            )
+        result_bytes = json.dumps(result, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        cache_after = {
+            "hits": 0 if result_role == "first" else 1,
+            "misses": 1,
+            "maxsize": 4,
+            "currsize": 1,
+        }
+        _send_n11_worker_message(
+            connection,
+            {
+                "kind": "stage_result",
+                "stage": stage,
+                "result_role": result_role,
+                "worker_pid": os.getpid(),
+                "wall_time_seconds": time.monotonic() - stage_started,
+                "contract_bytes": result_bytes,
+                "cache_before": cache_before,
+                "cache_after_warmup": None,
+                "cache_after_first": cache_after if result_role == "first" else None,
+                "cache_after": cache_after,
+            },
+        )
+        if result_role == "first":
+            command = connection.recv()
+            _RunSecondPassCommand.model_validate(command, strict=True)
+    _send_n11_worker_message(connection, {"kind": "worker_complete", "pid": os.getpid()})
+    del profile_path
+
+
+def _n11_binding_probe_imports(host: dict[str, object]) -> dict[str, object]:
+    """Resolve the actual optional provider and wrapper objects in this child."""
+
+    compat_name = "polisyos.foundry.methods.catalog.causal._sklearn_compat"
+    wrapper_name = "polisyos.foundry.methods.catalog.causal.nuisance_backends"
+    compat = importlib.import_module(compat_name)
+    wrapper = importlib.import_module(wrapper_name)
+    facade = importlib.import_module("sklearn.linear_model")
+    linear = importlib.import_module("sklearn.linear_model._base")
+    logistic = importlib.import_module("sklearn.linear_model._logistic")
+    capture = host["capture"]
+    if (
+        compat.SKLEARN_AVAILABLE is not True
+        or compat.LinearRegression is not facade.LinearRegression
+        or compat.LinearRegression is not linear.LinearRegression
+        or compat.LogisticRegression is not facade.LogisticRegression
+        or compat.LogisticRegression is not logistic.LogisticRegression
+        or wrapper.LinearRegression is not compat.LinearRegression
+        or wrapper.LogisticRegression is not compat.LogisticRegression
+    ):
+        raise RuntimeError("n11_worker_provider_identity_mismatch")
+    capture.assert_binding(wrapper_name, "LinearRegression", compat_name, "LinearRegression")
+    capture.assert_binding(
+        wrapper_name, "LogisticRegression", compat_name, "LogisticRegression"
+    )
+    return {
+        "capture": capture,
+        "compat": compat,
+        "wrapper": wrapper,
+        "facade": facade,
+        "linear": linear,
+        "logistic": logistic,
+        "compat_name": compat_name,
+        "wrapper_name": wrapper_name,
+    }
+
+
+def _n11_binding_probe_members(
+    host: dict[str, object], state: dict[str, object]
+) -> dict[str, object]:
+    """Reopen the held callback at each pass and reconcile exact provider members."""
+
+    reader = host.get("locked_python_member")
+    if not callable(reader):
+        reader = host.get("n11_held_python_reader")
+    if not callable(reader):
+        raise RuntimeError("n11_worker_provider_endpoint_not_current")
+    members = [
+        reader("sklearn.linear_model"),
+        reader("sklearn.linear_model._base"),
+        reader("sklearn.linear_model._logistic"),
+    ]
+    if any(type(member) is not tuple or len(member) != 5 for member in members):
+        raise RuntimeError("n11_worker_provider_endpoint_not_current")
+    if host.get("locked_python_member") is reader:
+        host["n11_held_python_reader"] = reader
+    numpy_native = importlib.import_module("numpy._core._multiarray_umath")
+    native_reader = host.get("locked_native_member")
+    if not callable(native_reader):
+        raise RuntimeError("n11_worker_native_endpoint_not_current")
+    native_member = native_reader(numpy_native.__name__)
+    if type(native_member) is not tuple or len(native_member) != 5:
+        raise RuntimeError("n11_worker_native_endpoint_not_current")
+    capture = state["capture"]
+    events = tuple(
+        event
+        for event in capture.import_events()
+        if event.importer_name == state["compat_name"]
+        and event.provider_name == "sklearn.linear_model"
+        and {"LinearRegression", "LogisticRegression"}.issubset(event.requested_exports)
+    )
+    if len(events) != 1:
+        raise RuntimeError("n11_worker_optional_import_event_missing")
+    capture.assert_import_binding(
+        events[0],
+        importer_attribute="LinearRegression",
+        provider_export="LinearRegression",
+    )
+    capture.assert_import_binding(
+        events[0],
+        importer_attribute="LogisticRegression",
+        provider_export="LogisticRegression",
+    )
+    return {**state, "python_members": members, "native_member": native_member, "events": events}
+
+
+def _n11_binding_probe_fit(state: dict[str, object]) -> dict[str, object]:
+    """Fit both selected nuisance backends and freeze their numeric outputs."""
+
+    import numpy as np
+
+    from polisyos.foundry.methods.catalog.causal.nuisance_backends import (
+        make_outcome_backends,
+        make_propensity_backend,
+    )
+
+    compat = state["compat"]
+    propensity = make_propensity_backend(seed=19, family="lightweight")
+    x_propensity = np.asarray([[-3.0], [-2.0], [-1.0], [1.0], [2.0], [3.0]])
+    treatment = np.asarray([0, 0, 0, 1, 1, 1])
+    if propensity.name != "logistic" or type(propensity.model) is not compat.LogisticRegression:
+        raise RuntimeError("n11_worker_propensity_binding_mismatch")
+    propensity.model.fit(x_propensity, treatment)
+    probabilities = propensity.model.predict_proba(x_propensity)[:, 1]
+    if (
+        probabilities.shape != treatment.shape
+        or not np.isfinite(probabilities).all()
+        or not np.all((probabilities > 0.0) & (probabilities < 1.0))
+        or not np.all(np.diff(probabilities) > 0.0)
+    ):
+        raise RuntimeError("n11_worker_propensity_fit_invalid")
+    outcome = make_outcome_backends(seed=19, family="lightweight")
+    x_outcome = np.asarray([[0.0], [1.0], [2.0], [3.0]])
+    if outcome.name != "linear" or type(outcome.model) is not compat.LinearRegression:
+        raise RuntimeError("n11_worker_outcome_binding_mismatch")
+    outcome.model.fit(x_outcome, np.asarray([2.0, 5.0, 8.0, 11.0]))
+    line_prediction = float(outcome.model.predict(np.asarray([[4.0]]))[0])
+    if abs(line_prediction - 14.0) > 1e-12:
+        raise RuntimeError("n11_worker_outcome_prediction_invalid")
+    return {
+        "schema": "policyos.e02.n11.provider-binding-probe.v1",
+        "status": "observed_candidate",
+        "authority": False,
+        "host_pid": os.getpid(),
+        "host_parent_pid": os.getppid(),
+        "propensity_backend": propensity.name,
+        "propensity_probabilities": [float(value) for value in probabilities],
+        "outcome_backend": outcome.name,
+        "outcome_line_prediction_at_4": line_prediction,
+        "optional_import_event": {
+            "importer": state["events"][0].importer_name,
+            "provider": state["events"][0].provider_name,
+            "requested_exports": list(state["events"][0].requested_exports),
+        },
+        "wrapper_bindings": [
+            [
+                state["wrapper_name"],
+                "LinearRegression",
+                state["compat_name"],
+                "LinearRegression",
+            ],
+            [
+                state["wrapper_name"],
+                "LogisticRegression",
+                state["compat_name"],
+                "LogisticRegression",
+            ],
+        ],
+        "locked_python_members": [list(member) for member in state["python_members"]],
+        "locked_native_member": list(state["native_member"]),
+    }
+
+
 def _closeout_worker_main(
     connection: Connection,
     *,
@@ -3832,7 +4212,7 @@ def _closeout_worker_main(
     ordinal = 0
 
     def send(message: dict[str, Any]) -> None:
-        _send_worker_message(connection, message)
+        _send_n11_worker_message(connection, message)
 
     def objective_progress(stage: str, milestone: str) -> None:
         nonlocal ordinal
@@ -3950,7 +4330,7 @@ def _read_process_cpu_seconds(pid: int) -> float | None:
 
 
 def _terminate_and_profile_worker(
-    process: multiprocessing.Process,
+    process: multiprocessing.Process | _SubprocessWorkerProcess,
     *,
     profile_path: Path,
     verified_pgid: int | None,
@@ -4004,6 +4384,48 @@ def _process_group_exists(pgid: int) -> bool:
     return True
 
 
+def _process_group_members(pgid: int) -> set[int] | None:
+    """Read process IDs still attached to a POSIX process group."""
+
+    try:
+        completed = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,pgid="],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    members: set[int] = set()
+    try:
+        for line in completed.stdout.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and int(fields[1]) == pgid:
+                members.add(int(fields[0]))
+    except ValueError:
+        return None
+    return members
+
+
+def _wait_for_subprocess_group_quiet(
+    process: _SubprocessWorkerProcess,
+    pgid: int,
+    *,
+    timeout: float,
+) -> bool:
+    """Keep the direct-child PID unreaped until it is the sole group member."""
+
+    deadline = time.monotonic() + timeout
+    while True:
+        members = _process_group_members(pgid)
+        if members == {process.pid} and not process.is_alive():
+            return True
+        if members is None or time.monotonic() >= deadline:
+            return False
+        time.sleep(0.025)
+
+
 def _wait_for_process_group_exit(pgid: int, *, timeout: float) -> bool:
     deadline = time.monotonic() + timeout
     while _process_group_exists(pgid) and time.monotonic() < deadline:
@@ -4012,15 +4434,41 @@ def _wait_for_process_group_exit(pgid: int, *, timeout: float) -> bool:
 
 
 def _stop_worker(
-    process: multiprocessing.Process,
+    process: multiprocessing.Process | _SubprocessWorkerProcess,
     *,
     verified_pgid: int | None,
 ) -> bool:
     """Terminate the verified group, or only the leader before bootstrap."""
 
+    if isinstance(process, _SubprocessWorkerProcess) and process._cleanup_result is not None:
+        return process._cleanup_result
     pid = process.pid
     group_verified = verified_pgid is not None and pid is not None and verified_pgid == pid
     if group_verified:
+        if isinstance(process, _SubprocessWorkerProcess):
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(verified_pgid, signal.SIGTERM)
+            quiet = _wait_for_subprocess_group_quiet(process, verified_pgid, timeout=0.75)
+            if not quiet:
+                # The unreaped direct child still anchors this verified PGID.
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(verified_pgid, signal.SIGKILL)
+                quiet = _wait_for_subprocess_group_quiet(
+                    process,
+                    verified_pgid,
+                    timeout=1.5,
+                )
+            if quiet:
+                cleaned = process.reap(timeout=1.0)
+                process._cleanup_result = cleaned
+                return cleaned
+            # Deliver the last safe signal before reaping; never signal this
+            # numeric PGID after the direct child PID can be recycled.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(verified_pgid, signal.SIGKILL)
+            process.reap(timeout=1.0)
+            process._cleanup_result = False
+            return False
         if not process.is_alive():
             process.join(timeout=0.5)
             if not _process_group_exists(verified_pgid):
@@ -4044,6 +4492,11 @@ def _stop_worker(
     if process.is_alive():
         process.kill()
         process.join(timeout=1.0)
+    if isinstance(process, _SubprocessWorkerProcess):
+        if not process.is_alive():
+            process.reap(timeout=1.0)
+        process._cleanup_result = False
+        return False
     return not process.is_alive()
 
 
@@ -4079,12 +4532,83 @@ class _TerminalWorkerConnection(Connection):
         return chunk
 
 
+class _SubprocessWorkerProcess:
+    """Adapt a direct Authority child to the existing bounded supervisor API."""
+
+    def __init__(self, process: subprocess.Popen[bytes]) -> None:
+        self._process = process
+        self._reaped = False
+        self._cleanup_result: bool | None = None
+
+    def _observed_exitcode(self) -> int | None:
+        if self._reaped:
+            return self._process.returncode
+        info = os.waitid(
+            os.P_PID,
+            self._process.pid,
+            os.WEXITED | os.WNOHANG | os.WNOWAIT,
+        )
+        if info is None or info.si_pid == 0:
+            return None
+        if info.si_code == os.CLD_EXITED:
+            return int(info.si_status)
+        if info.si_code in {os.CLD_KILLED, os.CLD_DUMPED}:
+            return -int(info.si_status)
+        raise RuntimeError("n11_worker_exit_status_unrecognized")
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
+
+    @property
+    def exitcode(self) -> int | None:
+        return self._observed_exitcode()
+
+    def is_alive(self) -> bool:
+        return self._observed_exitcode() is None
+
+    def join(self, timeout: float | None = None) -> None:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while self.is_alive():
+            if deadline is not None and time.monotonic() >= deadline:
+                return
+            time.sleep(0.01)
+
+    def terminate(self) -> None:
+        with suppress(ProcessLookupError):
+            os.kill(self.pid, signal.SIGTERM)
+
+    def kill(self) -> None:
+        with suppress(ProcessLookupError):
+            os.kill(self.pid, signal.SIGKILL)
+
+    def reap(self, *, timeout: float) -> bool:
+        try:
+            self._process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False
+        self._reaped = True
+        return True
+
+
 def _read_worker_terminal_frame(
-    process: multiprocessing.Process,
+    process: multiprocessing.Process | _SubprocessWorkerProcess,
     connection: Connection,
     *,
     deadline: float,
+    max_frame_bytes: int = _WORKER_TERMINAL_FRAME_LIMIT_BYTES,
 ) -> bytes | None:
+    if isinstance(process, _SubprocessWorkerProcess):
+        while time.monotonic() < deadline:
+            remaining = max(0.0, deadline - time.monotonic())
+            if connection.poll(min(0.05, remaining)):
+                with _TerminalWorkerConnection(connection.fileno(), deadline=deadline) as reader:
+                    os.set_blocking(reader.fileno(), False)
+                    try:
+                        return reader.recv_bytes(max_frame_bytes)
+                    except EOFError:
+                        return None
+        raise TimeoutError("closeout_worker_terminal_wait_timeout")
     ready = wait((connection, process.sentinel), timeout=max(0.0, deadline - time.monotonic()))
     if not ready:
         raise TimeoutError("closeout_worker_terminal_wait_timeout")
@@ -4093,13 +4617,32 @@ def _read_worker_terminal_frame(
     with _TerminalWorkerConnection(connection.fileno(), deadline=deadline) as reader:
         os.set_blocking(reader.fileno(), False)
         try:
-            return reader.recv_bytes(_WORKER_TERMINAL_FRAME_LIMIT_BYTES)
+            return reader.recv_bytes(max_frame_bytes)
         except EOFError:
             return None
 
 
+def _receive_worker_message(
+    process: multiprocessing.Process | _SubprocessWorkerProcess,
+    connection: Connection,
+) -> tuple[object | None, bool]:
+    """Receive a complete message, bounding direct-child frame assembly."""
+
+    if not isinstance(process, _SubprocessWorkerProcess):
+        return connection.recv(), False
+    payload = _read_worker_terminal_frame(
+        process,
+        connection,
+        deadline=time.monotonic() + _WORKER_EXIT_GRACE_SECONDS,
+        max_frame_bytes=_WORKER_MESSAGE_FRAME_LIMIT_BYTES,
+    )
+    if payload is None:
+        return None, True
+    return pickle.loads(payload), False  # noqa: S301 - exact captured child protocol.
+
+
 def _confirm_worker_exit(
-    process: multiprocessing.Process,
+    process: multiprocessing.Process | _SubprocessWorkerProcess,
     connection: Connection,
 ) -> dict[str, Any] | None:
     """Require a clean process exit and honor an error sent during finalization."""
@@ -4144,6 +4687,112 @@ def _confirm_worker_exit(
     return None
 
 
+def _read_n11_closed_capture_receipt(
+    channel: socket.socket,
+    *,
+    expected: dict[str, object],
+    stage_results: list[dict[str, str]],
+    scenario: str,
+) -> dict[str, object]:
+    """Read the exact post-close receipt and bind it to observed worker output."""
+
+    channel.settimeout(_WORKER_EXIT_GRACE_SECONDS)
+
+    def read_exact(size: int) -> bytes:
+        value = bytearray()
+        while len(value) < size:
+            block = channel.recv(size - len(value))
+            if not block:
+                raise RuntimeError("n11_worker_closed_receipt_truncated")
+            value.extend(block)
+        return bytes(value)
+
+    size = int.from_bytes(read_exact(8), "big")
+    if size <= 0 or size > 1024 * 1024:
+        raise RuntimeError("n11_worker_closed_receipt_size_invalid")
+    try:
+        receipt = json.loads(read_exact(size))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("n11_worker_closed_receipt_invalid") from exc
+    if type(receipt) is not dict:
+        raise RuntimeError("n11_worker_closed_receipt_invalid")
+    expected_keys = {
+        "schema",
+        "status",
+        "authority",
+        "pid",
+        "parent_pid",
+        "phase",
+        "source_frame",
+        "native_capture_profile",
+        "lock_sha256",
+        "python_executable",
+        "python_prefix",
+        "python_version",
+        "target_module",
+        "target_source_sha256",
+        "locked_python_members",
+        "locked_native_members",
+        "worker_terminal",
+    }
+    if set(receipt) != expected_keys:
+        raise RuntimeError("n11_worker_closed_receipt_shape_invalid")
+    if channel.recv(1) != b"":
+        raise RuntimeError("n11_worker_closed_receipt_trailing_data")
+    expected_frame = expected.get("source_frame")
+    if type(expected_frame) is not dict:
+        raise RuntimeError("n11_worker_expected_source_frame_invalid")
+    if (
+        receipt["schema"] != "policyos.e02.n11.authority-worker-capture-closed.v1"
+        or receipt["status"] != "observed_candidate"
+        or receipt["authority"] is not False
+        or receipt["pid"] != expected["pid"]
+        or receipt["parent_pid"] != expected["parent_pid"]
+        or receipt["phase"] != "closed"
+        or receipt["source_frame"] != expected_frame
+        or receipt["native_capture_profile"] != expected["native_capture_profile"]
+        or receipt["lock_sha256"] != expected_frame["lock_sha256"]
+        or receipt["python_executable"] != expected["python_executable"]
+        or receipt["python_prefix"] != expected["python_prefix"]
+        or receipt["python_version"] != expected["python_version"]
+        or receipt["target_module"]
+        != "tools.quality.validation.check_layer3_gy_confidence_ledger"
+        or receipt["target_source_sha256"] != expected["target_source_sha256"]
+    ):
+        raise RuntimeError("n11_worker_closed_receipt_binding_mismatch")
+    members = receipt["locked_python_members"]
+    native_members = receipt["locked_native_members"]
+    if type(members) is not list or type(native_members) is not list:
+        raise RuntimeError("n11_worker_closed_provider_members_invalid")
+    if any(
+        type(row) is not list
+        or len(row) != 5
+        or any(type(value) is not str for value in row)
+        or row[4] != expected_frame["lock_sha256"]
+        for row in [*members, *native_members]
+    ):
+        raise RuntimeError("n11_worker_closed_provider_member_binding_invalid")
+    if len({row[0] for row in members}) != len(members) or len(
+        {row[0] for row in native_members}
+    ) != len(native_members):
+        raise RuntimeError("n11_worker_closed_provider_member_duplicate")
+    if scenario in {"binding_probe", "binding_probe_remove_after_first"}:
+        if {row[0] for row in members} != {
+            "sklearn.linear_model",
+            "sklearn.linear_model._base",
+            "sklearn.linear_model._logistic",
+        } or {row[0] for row in native_members} != {"numpy._core._multiarray_umath"}:
+            raise RuntimeError("n11_worker_provider_probe_members_incomplete")
+    terminal = receipt["worker_terminal"]
+    if terminal != {
+        "kind": "worker_complete",
+        "pid": expected["pid"],
+        "stage_results": stage_results,
+    }:
+        raise RuntimeError("n11_worker_terminal_receipt_mismatch")
+    return cast("dict[str, object]", receipt)
+
+
 def _run_closeout_worker(
     repo_root: Path,
     *,
@@ -4154,14 +4803,26 @@ def _run_closeout_worker(
     retained_scratch_root: Path | None = None,
     worker_target: Callable[..., None] = _closeout_worker_main,
     _bootstrap_target: Callable[..., None] = _closeout_worker_bootstrap,
+    authority_worker: bool = False,
+    authority_scenario: str = "n11_closeout",
 ) -> dict[str, Any]:
     """Monitor one two-pass worker using objective progress as the only wait signal."""
 
+    if authority_scenario not in {
+        "n11_closeout",
+        "binding_probe",
+        "binding_probe_remove_after_first",
+    }:
+        raise ValueError("n11_worker_scenario_unsupported")
     context = multiprocessing.get_context(process_start_method)
-    parent_connection, child_connection = context.Pipe(duplex=True)
     heartbeats: list[dict[str, Any]] = []
     closeout_started = time.monotonic()
-    stage_plan = _closeout_stage_plan(cold=cold)
+    authority_probe = authority_worker and authority_scenario.startswith("binding_probe")
+    stage_plan = (
+        ("binding_probe_first", "binding_probe_second")
+        if authority_probe
+        else _closeout_stage_plan(cold=cold)
+    )
     stage_plan_index = 0
     current_stage = "worker_startup"
     expected_milestones: tuple[str, ...] = ()
@@ -4196,6 +4857,12 @@ def _run_closeout_worker(
     stop_stage: str | None = None
     worker_error: dict[str, Any] | None = None
     process_group_clean = False
+    authority_host_channel: socket.socket | None = None
+    authority_expected: dict[str, object] | None = None
+    authority_capture_message: dict[str, Any] | None = None
+    authority_capture_verified = not authority_worker
+    authority_capture_receipt: dict[str, object] | None = None
+    observed_stage_results: list[dict[str, str]] = []
     retained_root = _resolve_existing_retained_scratch_root(retained_scratch_root)
     with _retained_tempdir(
         prefix="gy-n11-worker-profile-",
@@ -4211,18 +4878,68 @@ def _run_closeout_worker(
         }
         if retained_root is not None:
             worker_kwargs["retained_scratch_root"] = retained_root.as_posix()
-        process = context.Process(
-            target=_bootstrap_target,
-            kwargs={
-                "connection": child_connection,
-                "worker_target": worker_target,
-                "worker_kwargs": worker_kwargs,
-            },
-            name="n11-confidence-ledger-closeout",
-        )
-        process.start()
-        if type(process.pid) is not int or process.pid <= 0:
-            raise RuntimeError("closeout_worker_pid_unavailable")
+        parent_connection, child_connection = context.Pipe(duplex=True)
+        process: multiprocessing.Process | _SubprocessWorkerProcess | None = None
+        try:
+            if authority_worker:
+                if (
+                    worker_target is not _closeout_worker_main
+                    or _bootstrap_target is not _closeout_worker_bootstrap
+                ):
+                    raise RuntimeError("n11_authority_worker_target_override_refused")
+                worker_kwargs["authority_scenario"] = authority_scenario
+                host = sys.__dict__.get("_polisyos_loaded_host_v1")
+                launcher = host.get("launch_n11_worker") if type(host) is dict else None
+                if type(host) is not dict or not callable(launcher):
+                    raise RuntimeError("n11_worker_authority_launcher_unavailable")
+                try:
+                    process_handle, authority_host_channel, authority_expected = launcher(
+                        host,
+                        worker_channel_fd=child_connection.fileno(),
+                        worker_kwargs=worker_kwargs,
+                    )
+                except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                    raise RuntimeError("n11_worker_authority_launch_failed") from exc
+                process = _SubprocessWorkerProcess(process_handle)
+                if (
+                    process.pid != authority_expected["pid"]
+                    or type(authority_expected.get("pgid")) is not int
+                    or authority_expected["pgid"] != process.pid
+                ):
+                    raise RuntimeError("n11_worker_supervisor_pid_mismatch")
+                # The launcher independently observed PID = PGID = SID before
+                # returning; profiling readiness remains a later bootstrap fact.
+                verified_pgid = cast("int", authority_expected["pgid"])
+            else:
+                process = context.Process(
+                    target=_bootstrap_target,
+                    kwargs={
+                        "connection": child_connection,
+                        "worker_target": worker_target,
+                        "worker_kwargs": worker_kwargs,
+                    },
+                    name="n11-confidence-ledger-closeout",
+                )
+                process.start()
+            if type(process.pid) is not int or process.pid <= 0:
+                raise RuntimeError("closeout_worker_pid_unavailable")
+        except BaseException:
+            if process is not None:
+                with suppress(Exception):
+                    _stop_worker(
+                        process,
+                        verified_pgid=(
+                            process.pid
+                            if authority_worker and type(process.pid) is int
+                            else None
+                        ),
+                    )
+            child_connection.close()
+            parent_connection.close()
+            if authority_host_channel is not None:
+                authority_host_channel.close()
+            raise
+        assert process is not None
         worker_pid = process.pid
         child_connection.close()
         completed = False
@@ -4232,11 +4949,30 @@ def _run_closeout_worker(
                 pipe_eof = False
                 if parent_connection.poll(_HEARTBEAT_INTERVAL_SECONDS):
                     try:
-                        received = parent_connection.recv()
+                        received, pipe_eof = _receive_worker_message(
+                            process,
+                            parent_connection,
+                        )
                     except EOFError:
                         pipe_eof = True
                         received = None
-                    if not pipe_eof:
+                    except (
+                        AttributeError,
+                        ImportError,
+                        IndexError,
+                        OSError,
+                        TimeoutError,
+                        TypeError,
+                        ValueError,
+                        pickle.UnpicklingError,
+                    ) as exc:
+                        worker_error = {
+                            "code": "closeout_worker_wire_invalid",
+                            "error": str(exc),
+                        }
+                        stop_stage = current_stage
+                        received = None
+                    if not pipe_eof and worker_error is None:
                         try:
                             message = _validated_worker_message(received)
                         except ValidationError as exc:
@@ -4271,6 +5007,55 @@ def _run_closeout_worker(
                     if kind == "worker_error":
                         worker_error = _reported_worker_error(message)
                         stop_stage = current_stage
+                    elif authority_worker and not authority_capture_verified:
+                        frame = authority_expected.get("source_frame") if authority_expected else None
+                        if type(frame) is not dict:
+                            worker_error = {"code": "n11_worker_expected_source_frame_invalid"}
+                            stop_stage = current_stage
+                        else:
+                            expected_capture = {
+                                "kind": "authority_capture",
+                                "pid": authority_expected["pid"],
+                                "parent_pid": authority_expected["parent_pid"],
+                                "pgid": authority_expected["pgid"],
+                                "sid": authority_expected["sid"],
+                                "capture_phase": "collecting",
+                                "source_head": frame["head"],
+                                "source_tree": frame["tree"],
+                                "lock_sha256": frame["lock_sha256"],
+                                "pyproject_sha256": frame["pyproject_sha256"],
+                                "host_launcher_sha256": frame["host_launcher_sha256"],
+                                "python_executable": authority_expected["python_executable"],
+                                "python_prefix": authority_expected["python_prefix"],
+                                "python_version": authority_expected["python_version"],
+                                "native_capture_profile": authority_expected[
+                                    "native_capture_profile"
+                                ],
+                                "target_module": (
+                                    "tools.quality.validation.check_layer3_gy_confidence_ledger"
+                                ),
+                                "target_source_sha256": authority_expected[
+                                    "target_source_sha256"
+                                ],
+                            }
+                            if kind != "authority_capture" or message != expected_capture:
+                                worker_error = {
+                                    "code": "n11_worker_authority_capture_mismatch",
+                                    "observed_kind": kind,
+                                }
+                                stop_stage = current_stage
+                            else:
+                                authority_capture_message = message
+                                authority_capture_verified = True
+                                _stage_heartbeat(
+                                    heartbeats,
+                                    stage="worker_startup",
+                                    event="cpu_heartbeat",
+                                    elapsed_seconds=now - closeout_started,
+                                    progress="authority_capture_reconciled",
+                                    process_cpu_seconds=_read_process_cpu_seconds(worker_pid),
+                                    objective_progress_ordinal=None,
+                                )
                     elif not bootstrap_verified:
                         if kind != "worker_bootstrap":
                             worker_error = {
@@ -4392,7 +5177,10 @@ def _run_closeout_worker(
                             milestone_index += 1
                             if milestone == "stage_started":
                                 stage_started = now
-                                if current_stage == "cache_hit_derivation":
+                                if current_stage in {
+                                    "cache_hit_derivation",
+                                    "binding_probe_second",
+                                }:
                                     second_pass_started = True
                             _stage_heartbeat(
                                 heartbeats,
@@ -4409,7 +5197,8 @@ def _run_closeout_worker(
                             "warmup"
                             if current_stage == "warmup_owner_derivation"
                             else "second"
-                            if current_stage == "cache_hit_derivation"
+                            if current_stage
+                            in {"cache_hit_derivation", "binding_probe_second"}
                             else "first"
                         )
                         if (
@@ -4429,6 +5218,15 @@ def _run_closeout_worker(
                             }
                             stop_stage = current_stage
                         else:
+                            observed_stage_results.append(
+                                {
+                                    "stage": message["stage"],
+                                    "result_role": message["result_role"],
+                                    "contract_sha256": hashlib.sha256(
+                                        message["contract_bytes"]
+                                    ).hexdigest(),
+                                }
+                            )
                             stage_wall = message["wall_time_seconds"]
                             stage_wall_times[current_stage] = stage_wall
                             cache_before = message["cache_before"].copy()
@@ -4461,6 +5259,7 @@ def _run_closeout_worker(
                     elif kind == "worker_complete":
                         if (
                             message["pid"] != worker_pid
+                            or not authority_capture_verified
                             or stage_plan_index != len(stage_plan)
                             or first_bytes is None
                             or second_bytes is None
@@ -4473,7 +5272,10 @@ def _run_closeout_worker(
                 if stop_stage is not None:
                     break
                 stale_seconds = time.monotonic() - last_objective_at
-                stale_limit = _HISTORICAL_STAGE_SECONDS[current_stage] * 2.0
+                stale_limit = _HISTORICAL_STAGE_SECONDS.get(
+                    current_stage,
+                    _HISTORICAL_STAGE_SECONDS["worker_startup"],
+                ) * 2.0
                 if stale_seconds > stale_limit:
                     stop_stage = current_stage
                     worker_terminated = True
@@ -4508,6 +5310,23 @@ def _run_closeout_worker(
                     break
             if completed:
                 worker_error = _confirm_worker_exit(process, parent_connection)
+                if (
+                    worker_error is None
+                    and authority_worker
+                    and authority_host_channel is not None
+                    and authority_expected is not None
+                ):
+                    try:
+                        authority_capture_receipt = _read_n11_closed_capture_receipt(
+                            authority_host_channel,
+                            expected=authority_expected,
+                            stage_results=observed_stage_results,
+                            scenario=authority_scenario,
+                        )
+                    except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                        worker_error = {
+                            "code": str(exc) or "n11_worker_closed_receipt_invalid"
+                        }
                 if worker_error is not None:
                     stop_stage = current_stage
                     if process.is_alive():
@@ -4521,12 +5340,15 @@ def _run_closeout_worker(
         finally:
             process_group_clean = _stop_worker(process, verified_pgid=verified_pgid)
             parent_connection.close()
+            if authority_host_channel is not None:
+                authority_host_channel.close()
         if current_stage == "worker_startup" and "worker_startup" not in stage_wall_times:
             stage_wall_times["worker_startup"] = max(
                 0.0,
                 time.monotonic() - closeout_started,
             )
         if not process_group_clean:
+            authority_capture_receipt = None
             worker_error = worker_error or {"code": "closeout_worker_process_group_leak"}
             stop_stage = stop_stage or current_stage
         elif completed and worker_error is None and not profiling_stop:
@@ -4575,6 +5397,8 @@ def _run_closeout_worker(
         "cache_after_first": cache_after_first,
         "cache_after_second": cache_after_second,
         "second_pass_started": second_pass_started,
+        "authority_capture_message": authority_capture_message,
+        "authority_capture_receipt": authority_capture_receipt,
     }
 
 
@@ -4600,6 +5424,7 @@ def _derive_byte_stable_contract(
     catalog_path: Path,
     l5_path: Path,
     retained_scratch_root: Path | None = None,
+    authority_worker: bool = False,
 ) -> tuple[FrozenConfidenceLedgerContract, bytes]:
     """Derive twice in a killable worker and return byte-identical output."""
 
@@ -4610,6 +5435,7 @@ def _derive_byte_stable_contract(
             l5_path=l5_path,
             cold=True,
             process_start_method="spawn",
+            authority_worker=authority_worker,
         )
     else:
         worker = _run_closeout_worker(
@@ -4619,6 +5445,7 @@ def _derive_byte_stable_contract(
             cold=True,
             process_start_method="spawn",
             retained_scratch_root=retained_scratch_root,
+            authority_worker=authority_worker,
         )
     if worker["profiling_stop"]:
         raise RuntimeError("historical_stage_two_x_profiling_stop")
@@ -4647,6 +5474,8 @@ def _run_one_process_closeout(
     write_output: bool = False,
     retained_scratch_root: Path | None = None,
     _process_start_method: str = "spawn",
+    authority_worker: bool = False,
+    authority_scenario: str = "n11_closeout",
 ) -> dict[str, Any]:
     """Run one cold-or-warm owner build plus a cache-hit equivalence pass."""
 
@@ -4665,6 +5494,8 @@ def _run_one_process_closeout(
             l5_path=l5_path,
             cold=cold,
             process_start_method=_process_start_method,
+            authority_worker=authority_worker,
+            authority_scenario=authority_scenario,
         )
     else:
         worker = _run_closeout_worker(
@@ -4674,6 +5505,8 @@ def _run_one_process_closeout(
             cold=cold,
             process_start_method=_process_start_method,
             retained_scratch_root=retained_scratch_root,
+            authority_worker=authority_worker,
+            authority_scenario=authority_scenario,
         )
     first_bytes = worker["first_bytes"]
     second_bytes = worker["second_bytes"]
@@ -4715,6 +5548,8 @@ def _run_one_process_closeout(
             "worker_terminated": worker["worker_terminated"],
             "worker_profile": worker["worker_profile"],
             "second_pass_started": worker["second_pass_started"],
+            "authority_capture_message": worker["authority_capture_message"],
+            "authority_capture_receipt": worker["authority_capture_receipt"],
             "cold_closeout_budget_seconds": (
                 _HISTORICAL_STAGE_SECONDS["cold_owner_derivation"] if cold else None
             ),
@@ -4839,6 +5674,8 @@ def _run_one_process_closeout(
         "worker_terminated": worker["worker_terminated"],
         "worker_profile": worker["worker_profile"],
         "second_pass_started": worker["second_pass_started"],
+        "authority_capture_message": worker["authority_capture_message"],
+        "authority_capture_receipt": worker["authority_capture_receipt"],
     }
 
 
@@ -4907,6 +5744,7 @@ def main(argv: list[str] | None = None) -> int:
                 l5_path=args.l5_path,
                 output=output,
                 cold=False,
+                authority_worker=True,
                 **retained_root_kwargs,
             )
         except (OSError, RuntimeError, ValueError) as exc:
@@ -4919,6 +5757,7 @@ def main(argv: list[str] | None = None) -> int:
                 l5_path=args.l5_path,
                 output=output,
                 cold=True,
+                authority_worker=True,
                 **retained_root_kwargs,
             )
         except (OSError, RuntimeError, ValueError) as exc:
@@ -4932,6 +5771,7 @@ def main(argv: list[str] | None = None) -> int:
                 output=output,
                 cold=True,
                 write_output=True,
+                authority_worker=True,
                 **retained_root_kwargs,
             )
         except (OSError, RuntimeError, ValueError) as exc:
@@ -4942,6 +5782,7 @@ def main(argv: list[str] | None = None) -> int:
                 root,
                 catalog_path=args.catalog_path,
                 l5_path=args.l5_path,
+                authority_worker=True,
                 **retained_root_kwargs,
             )
             if args.rederive_audit:
@@ -4972,14 +5813,18 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if report["status"] == "pass" else 1
 
 
+def authority_main(argv: list[str]) -> int:
+    """Run the same CLI parser through its registered timing lifecycle."""
+
+    return run_timed_entrypoint(
+        main,
+        script_path=__file__,
+        argv=argv,
+        started_perf_counter=_TIMING_STARTED_AT,
+    )
+
+
 if __name__ == "__main__":
     import sys
 
-    raise SystemExit(
-        run_timed_entrypoint(
-            main,
-            script_path=__file__,
-            argv=sys.argv[1:],
-            started_perf_counter=_TIMING_STARTED_AT,
-        )
-    )
+    raise SystemExit(authority_main(sys.argv[1:]))

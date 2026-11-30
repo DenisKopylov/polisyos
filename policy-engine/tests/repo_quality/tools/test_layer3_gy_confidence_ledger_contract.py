@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import asdict, replace
 from functools import partial
+from itertools import pairwise
 from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,13 @@ L5_PATH = (
     POLICY_ENGINE_ROOT
     / "production_data/canonical/local_data_20260501/ukraine_server_support_20260410/"
     "runtime_calibration_internals/calibration/d2/measurement_registry.json"
+)
+_CAPTURED_HOST = sys.__dict__.get("_polisyos_loaded_host_v1")
+_LOCKED_CAPTURED_HOST_AVAILABLE = (
+    type(_CAPTURED_HOST) is dict
+    and _CAPTURED_HOST.get("phase") == "collecting"
+    and _CAPTURED_HOST.get("native_capture_profile") == "locked_wheel_providers"
+    and callable(_CAPTURED_HOST.get("launch_n11_worker"))
 )
 
 
@@ -2176,10 +2184,16 @@ def test_closeout_cli_requires_clean_worker_completion(
         outcome=outcome,
         finalization_path=finalization,
     )
+    run_worker = checker._run_closeout_worker
+
+    def fixture_worker(*args: object, **kwargs: object) -> dict[str, object]:
+        kwargs["authority_worker"] = False
+        return run_worker(*args, **kwargs)
+
     monkeypatch.setattr(
         checker,
         "_run_closeout_worker",
-        partial(checker._run_closeout_worker, worker_target=worker_target),
+        partial(fixture_worker, worker_target=worker_target),
     )
 
     # Scope this check to process finalization and actual artifact publication.
@@ -3073,3 +3087,248 @@ def test_new_declared_cache_projection_has_an_explicit_versioned_reader() -> Non
     assert type(parsed.consumed_inputs) is DeclaredBasisCacheSeal
     assert parsed.consumed_inputs.authority_role == "diagnostic_only"
     assert parsed.consumed_inputs.purpose_completeness_basis == "not_established"
+
+
+@pytest.mark.skipif(
+    not _LOCKED_CAPTURED_HOST_AVAILABLE,
+    reason="requires tools/authority with the locked-wheel-providers profile",
+)
+def test_n11_authority_worker_captures_and_reuses_locked_provider_across_two_passes() -> None:
+    """The direct Authority child consumes the same selected provider in both passes."""
+
+    result = checker._run_closeout_worker(
+        POLICY_ENGINE_ROOT,
+        catalog_path=CATALOG_PATH,
+        l5_path=L5_PATH,
+        cold=True,
+        process_start_method="spawn",
+        authority_worker=True,
+        authority_scenario="binding_probe",
+    )
+
+    assert result["worker_error"] is None, result["worker_error"]
+    assert result["process_group_clean"] is True
+    assert result["worker_pid"] == result["verified_pgid"]
+    assert result["bootstrap_verified"] is True
+    assert result["second_pass_started"] is True
+    capture_message = result["authority_capture_message"]
+    receipt = result["authority_capture_receipt"]
+    assert type(capture_message) is dict
+    assert type(receipt) is dict
+    assert capture_message["pid"] == result["worker_pid"]
+    assert capture_message["parent_pid"] == os.getpid()
+    assert capture_message["pgid"] == result["worker_pid"]
+    assert capture_message["sid"] == result["worker_pid"]
+    assert capture_message["capture_phase"] == "collecting"
+    assert receipt["status"] == "observed_candidate"
+    assert receipt["authority"] is False
+    assert receipt["phase"] == "closed"
+    assert receipt["pid"] == result["worker_pid"]
+    assert receipt["parent_pid"] == os.getpid()
+    assert receipt["source_frame"]["head"] == capture_message["source_head"]
+    assert receipt["source_frame"]["tree"] == capture_message["source_tree"]
+    assert receipt["lock_sha256"] == capture_message["lock_sha256"]
+    assert receipt["target_source_sha256"] == capture_message["target_source_sha256"]
+    assert {
+        row[0] for row in receipt["locked_python_members"]
+    } == {
+        "sklearn.linear_model",
+        "sklearn.linear_model._base",
+        "sklearn.linear_model._logistic",
+    }
+    assert {row[0] for row in receipt["locked_native_members"]} == {
+        "numpy._core._multiarray_umath"
+    }
+    assert result["first_bytes"] == result["second_bytes"]
+    first = json.loads(result["first_bytes"])
+    second = json.loads(result["second_bytes"])
+    assert first == second
+    assert first["optional_import_event"] == {
+        "importer": "polisyos.foundry.methods.catalog.causal._sklearn_compat",
+        "provider": "sklearn.linear_model",
+        "requested_exports": ["LinearRegression", "LogisticRegression"],
+    }
+    assert first["propensity_backend"] == "logistic"
+    probabilities = first["propensity_probabilities"]
+    assert abs(first["outcome_line_prediction_at_4"] - 14.0) <= 1e-12
+    assert len(probabilities) == 6
+    assert all(0.0 < value < 1.0 for value in probabilities)
+    assert all(left < right for left, right in pairwise(probabilities))
+    assert receipt["worker_terminal"] == {
+        "kind": "worker_complete",
+        "pid": result["worker_pid"],
+        "stage_results": [
+            {
+                "stage": "binding_probe_first",
+                "result_role": "first",
+                "contract_sha256": checker.hashlib.sha256(result["first_bytes"]).hexdigest(),
+            },
+            {
+                "stage": "binding_probe_second",
+                "result_role": "second",
+                "contract_sha256": checker.hashlib.sha256(result["second_bytes"]).hexdigest(),
+            },
+        ],
+    }
+
+
+@pytest.mark.skipif(
+    not _LOCKED_CAPTURED_HOST_AVAILABLE,
+    reason="requires tools/authority with the locked-wheel-providers profile",
+)
+def test_n11_authority_worker_refuses_a_missing_selected_wheel_before_target_import(
+    tmp_path: Path,
+) -> None:
+    """A missing nested wheel selector yields no worker protocol or target import."""
+
+    host = sys.__dict__["_polisyos_loaded_host_v1"]
+    snapshot = host["n11_worker_source_snapshot"]
+    with pytest.raises(TypeError):
+        snapshot["source_frame"]["head"] = "0" * 40
+    invalid_wheel_path = tmp_path / "wheel-directory-is-a-file"
+    invalid_wheel_path.write_bytes(b"not a wheel directory")
+    parent, child = checker.multiprocessing.get_context("spawn").Pipe(duplex=True)
+    try:
+        with pytest.raises(RuntimeError, match="n11_worker_capture_refused"):
+            host["launch_n11_worker"](
+                host,
+                worker_channel_fd=child.fileno(),
+                worker_kwargs={
+                    "authority_scenario": "missing_wheel_refusal_probe",
+                    "_missing_wheel_directory": invalid_wheel_path.as_posix(),
+                },
+            )
+    finally:
+        child.close()
+    try:
+        assert parent.poll(2.0)
+        with pytest.raises(EOFError):
+            parent.recv()
+    finally:
+        parent.close()
+
+
+@pytest.mark.skipif(
+    not _LOCKED_CAPTURED_HOST_AVAILABLE,
+    reason="requires tools/authority with the locked-wheel-providers profile",
+)
+def test_n11_authority_worker_binding_removal_blocks_terminal_and_preserves_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Removing the consumed callback before pass two prevents terminal receipt and write."""
+
+    contract = checker._read_contract(POLICY_ENGINE_ROOT / checker.OUTPUT_PATH)
+    catalog_path = tmp_path / "probe-catalog.bin"
+    catalog_path.write_bytes(b"N11 captured worker probe catalog input\n")
+    l5_path = tmp_path / "probe-l5.json"
+    l5_path.write_bytes(b"{}\n")
+    output = tmp_path / "confidence-ledger.json"
+    previous_bytes = b"previous-governed-bytes\n"
+    output.write_bytes(previous_bytes)
+    monkeypatch.setattr(checker, "_parse_contract_bytes", lambda _payload: contract)
+    monkeypatch.setattr(
+        checker,
+        "validate_payload",
+        lambda *_args, **_kwargs: {"issues": []},
+    )
+    monkeypatch.setattr(
+        checker,
+        "corrupt_field_drift_check",
+        lambda _contract: {"issues": []},
+    )
+
+    report = checker._run_one_process_closeout(
+        POLICY_ENGINE_ROOT,
+        catalog_path=catalog_path,
+        l5_path=l5_path,
+        output=output,
+        cold=True,
+        write_output=True,
+        authority_worker=True,
+        authority_scenario="binding_probe_remove_after_first",
+    )
+
+    assert report["status"] == "fail"
+    worker_issue = next(
+        issue for issue in report["issues"] if issue["code"] == "closeout_worker_error"
+    )
+    assert worker_issue["detail"] == "n11_worker_provider_endpoint_not_current"
+    assert report["second_pass_started"] is True
+    assert report["authority_capture_receipt"] is None
+    assert report["process_group_clean"] is True
+    assert output.read_bytes() == previous_bytes
+
+
+def test_confidence_ledger_authority_entry_refuses_missing_locked_wheel_profile() -> None:
+    """A protected checker entry cannot fall through to an unqualified host."""
+
+    from tools import authority_bootstrap
+
+    with pytest.raises(SystemExit, match="confidence_ledger_requires_locked_wheel_profile"):
+        authority_bootstrap.main(["confidence-ledger", "--check"])
+
+
+def test_confidence_ledger_authority_entry_dispatches_with_explicit_locked_profile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The finite outer entry passes checker argv and retained wheel selection."""
+
+    from tools import authority_bootstrap
+
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(
+        authority_bootstrap,
+        "_launch",
+        lambda mode, args, **kwargs: calls.append((mode, args, kwargs)) or 0,
+    )
+
+    assert authority_bootstrap.main(
+        [
+            "--wheel-dir",
+            str(tmp_path),
+            "--native-profile",
+            "locked-wheel-providers",
+            "confidence-ledger",
+            "--check",
+        ]
+    ) == 0
+    assert calls == [
+        (
+            "confidence-ledger",
+            ["--check"],
+            {"wheel_directory": tmp_path, "native_profile": "locked_wheel_providers"},
+        )
+    ]
+
+
+def test_authority_worker_exit_observation_keeps_the_process_group_id_owned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Popen adapter observes exit without reaping before group cleanup."""
+
+    process = checker.subprocess.Popen(
+        [sys.executable, "-I", "-S", "-B", "-c", "pass"],
+        start_new_session=True,
+    )
+    adapted = checker._SubprocessWorkerProcess(process)
+    adapted.join(timeout=10.0)
+
+    assert adapted.exitcode == 0
+    observed = os.waitid(
+        os.P_PID,
+        adapted.pid,
+        os.WEXITED | os.WNOHANG | os.WNOWAIT,
+    )
+    assert observed is not None and observed.si_pid == adapted.pid
+    assert checker._stop_worker(adapted, verified_pgid=adapted.pid) is True
+    assert process.returncode == 0
+    signal_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        checker.os,
+        "killpg",
+        lambda pgid, signum: signal_calls.append((pgid, signum)),
+    )
+    assert checker._stop_worker(adapted, verified_pgid=adapted.pid) is True
+    assert signal_calls == []

@@ -23,17 +23,19 @@ import itertools
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.parse
 import urllib.request
 import zipfile
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
-from types import CodeType, FunctionType, GetSetDescriptorType, ModuleType
+from types import CodeType, FunctionType, GetSetDescriptorType, MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
@@ -68,6 +70,11 @@ _OWNER_CAPTURE_EXPORTS = frozenset(
 )
 _ENTRY_TARGETS = {
     "tools": ("tools.cli", "main", True),
+    "confidence-ledger": (
+        "tools.quality.validation.check_layer3_gy_confidence_ledger",
+        "authority_main",
+        True,
+    ),
     "runtime": ("tools.ops_runners.runtime_cli", "main", True),
     "foundry": ("tools.ops_runners.runtime_cli", "foundry_main", True),
     "server": ("polisyos.runtime.http.profiled_server", "main", True),
@@ -963,6 +970,10 @@ def _launch(
         "locked_wheel_providers",
     }:
         raise ValueError("native_capture_profile_invalid")
+    if mode == "confidence-ledger" and (
+        wheel_directory is None or native_profile != "locked_wheel_providers"
+    ):
+        raise RuntimeError("confidence_ledger_requires_locked_wheel_profile")
     if (
         not (_PRODUCT / "src/polisyos").is_dir()
         or not (_PRODUCT / "uv.lock").is_file()
@@ -1009,6 +1020,9 @@ def _launch(
     if len(payload) > _MAX_MESSAGE:
         raise RuntimeError("host_channel_message_size_invalid")
     process: subprocess.Popen[bytes] | None = None
+    child_environment = _sanitized_environment()
+    if mode == "confidence-ledger":
+        child_environment["JAX_PLATFORMS"] = "cpu"
     try:
         # Only the selected checkout interpreter receives the fixed child
         # trampoline; arguments are passed without a shell.
@@ -1023,7 +1037,7 @@ def _launch(
                 str(child.fileno()),
             ],
             cwd=str(_PRODUCT),
-            env=_sanitized_environment(),
+            env=child_environment,
             pass_fds=(child.fileno(),),
         )
         child.close()
@@ -1040,17 +1054,165 @@ def _launch(
             raise RuntimeError("child_capture_installation_unavailable")
         return process.wait()
     except BaseException:
-        if process is not None and process.poll() is None:
-            process.terminate()
+        if process is not None and process.returncode is None:
+            with suppress(ProcessLookupError):
+                os.kill(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                process.kill()
+                with suppress(ProcessLookupError):
+                    os.kill(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
         raise
     finally:
         parent.close()
         child.close()
+
+
+def _launch_n11_worker(
+    session: dict[str, object],
+    *,
+    worker_channel_fd: int,
+    worker_kwargs: dict[str, object],
+) -> tuple[subprocess.Popen[bytes], socket.socket, dict[str, object]]:
+    """Launch one direct, source-captured N11 worker from the live host session.
+
+    The worker is the actual isolated child process started here. It receives
+    the exact source and lock snapshot already selected by this host, plus the
+    N11 protocol descriptor. It does not inherit a multiprocessing spawn hook.
+    """
+
+    if (
+        session is not _HOST_SESSION
+        or sys.__dict__.get(_HOST_SLOT) is not session
+        or session.get("phase") != "collecting"
+        or session.get("pid") != os.getpid()
+        or session.get("parent_pid") != os.getppid()
+        or session.get("native_capture_profile") != "locked_wheel_providers"
+    ):
+        raise RuntimeError("n11_worker_host_session_unavailable")
+    try:
+        os.fstat(worker_channel_fd)
+    except (OSError, TypeError, ValueError) as exc:
+        raise RuntimeError("n11_worker_channel_unavailable") from exc
+    source_snapshot = session.get("n11_worker_source_snapshot")
+    if type(source_snapshot) is not MappingProxyType:
+        raise RuntimeError("n11_worker_source_snapshot_unavailable")
+    source_frame = source_snapshot.get("source_frame")
+    sources = source_snapshot.get("sources")
+    exports = source_snapshot.get("exports")
+    if (
+        type(source_frame) is not MappingProxyType
+        or type(sources) is not MappingProxyType
+        or type(exports) is not MappingProxyType
+    ):
+        raise RuntimeError("n11_worker_source_snapshot_invalid")
+    request: dict[str, object] = {
+        "root": source_snapshot["root"],
+        "source_frame": dict(source_frame),
+        "sources": {name: list(row) for name, row in sources.items()},
+        "exports": {name: list(bindings) for name, bindings in exports.items()},
+        "unparsed_sources": list(source_snapshot["unparsed_sources"]),
+        "host_path": source_snapshot["host_path"],
+        "host_source": source_snapshot["host_source"],
+        "host_sha256": source_snapshot["host_sha256"],
+        "recorder_path": source_snapshot["recorder_path"],
+        "recorder_source": source_snapshot["recorder_source"],
+        "recorder_sha256": source_snapshot["recorder_sha256"],
+        "parent_startup_isolated": source_snapshot["parent_startup_isolated"],
+        "wheel_directory": source_snapshot["wheel_directory"],
+    }
+    if worker_kwargs.get("authority_scenario") == "missing_wheel_refusal_probe":
+        test_path = worker_kwargs.get("_missing_wheel_directory")
+        if type(test_path) is not str or Path(test_path).is_dir():
+            raise RuntimeError("n11_worker_missing_wheel_fixture_invalid")
+        request["wheel_directory"] = test_path
+    request.update(
+        {
+            "parent_pid": os.getpid(),
+            "mode": "n11_worker",
+            "argv": [],
+            "native_capture_profile": "locked_wheel_providers",
+            "worker_fd": worker_channel_fd,
+            "worker_kwargs": worker_kwargs,
+        }
+    )
+    payload = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    if len(payload) > _MAX_MESSAGE:
+        raise RuntimeError("n11_worker_request_too_large")
+
+    host_parent, host_child = socket.socketpair()
+    process: subprocess.Popen[bytes] | None = None
+    startup_deadline = time.monotonic() + 60.0
+    try:
+        interpreter = _PRODUCT / ".venv/bin/python"
+        if interpreter.resolve(strict=True) != Path(sys.executable).resolve(strict=True):
+            raise RuntimeError("n11_worker_interpreter_mismatch")
+        process = subprocess.Popen(  # noqa: S603
+            [
+                str(interpreter),
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                _CHILD,
+                str(host_child.fileno()),
+            ],
+            cwd=str(_PRODUCT),
+            env=_sanitized_environment(),
+            pass_fds=(host_child.fileno(), worker_channel_fd),
+            start_new_session=True,
+        )
+        host_child.close()
+        host_parent.settimeout(max(0.001, startup_deadline - time.monotonic()))
+        host_parent.sendall(len(payload).to_bytes(8, "big") + payload)
+        acknowledgement = bytearray()
+        expected_ack = b"installed\n"
+        while len(acknowledgement) < len(expected_ack):
+            remaining = startup_deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("n11_worker_capture_installation_timeout")
+            host_parent.settimeout(remaining)
+            block = host_parent.recv(len(expected_ack) - len(acknowledgement))
+            if not block:
+                raise RuntimeError("n11_worker_capture_installation_unavailable")
+            acknowledgement.extend(block)
+        if bytes(acknowledgement) != expected_ack:
+            raise RuntimeError("n11_worker_capture_refused")
+        pid = process.pid
+        pgid = os.getpgid(pid)
+        sid = os.getsid(pid)
+        if pid <= 0 or pgid != pid or sid != pid:
+            raise RuntimeError("n11_worker_process_group_invalid")
+        expected: dict[str, object] = {
+            "pid": pid,
+            "parent_pid": os.getpid(),
+            "pgid": pgid,
+            "sid": sid,
+            "source_frame": dict(source_frame),
+            "python_executable": str(Path(sys.executable).resolve(strict=True)),
+            "python_prefix": str(Path(sys.prefix).resolve(strict=True)),
+            "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+            "native_capture_profile": "locked_wheel_providers",
+            "target_source_sha256": sources[
+                "tools.quality.validation.check_layer3_gy_confidence_ledger"
+            ][1],
+        }
+        return process, host_parent, expected
+    except BaseException:
+        if process is not None and process.returncode is None:
+            with suppress(ProcessLookupError):
+                os.kill(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.kill(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+        host_parent.close()
+        raise
+    finally:
+        host_child.close()
 
 
 def _retained_recorder_surface(
@@ -1522,6 +1684,38 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
         profile["native_capture_scope"] = "actually-loaded-locked-wheel-providers/1"
     profile["parent_startup_isolated"] = request["parent_startup_isolated"]
     profile["parent_startup_classification"] = "host_reported_not_independent_appointment"
+    source_frame_values = cast("dict[str, str]", request["source_frame"])
+    source_roster = MappingProxyType(
+        {
+            name: tuple(member)
+            for name, member in cast(
+                "dict[str, tuple[str, str]]", request["sources"]
+            ).items()
+        }
+    )
+    export_roster = MappingProxyType(
+        {
+            name: tuple(names)
+            for name, names in cast("dict[str, list[str]]", request["exports"]).items()
+        }
+    )
+    worker_source_snapshot = MappingProxyType(
+        {
+            "root": request["root"],
+            "source_frame": MappingProxyType(dict(source_frame_values)),
+            "sources": source_roster,
+            "exports": export_roster,
+            "unparsed_sources": tuple(cast("list[str]", request["unparsed_sources"])),
+            "host_path": request["host_path"],
+            "host_source": request["host_source"],
+            "host_sha256": request["host_sha256"],
+            "recorder_path": request["recorder_path"],
+            "recorder_source": request["recorder_source"],
+            "recorder_sha256": request["recorder_sha256"],
+            "parent_startup_isolated": request["parent_startup_isolated"],
+            "wheel_directory": request["wheel_directory"],
+        }
+    )
     session = {
         "pid": os.getpid(),
         "parent_pid": os.getppid(),
@@ -1538,10 +1732,13 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
         "capture": capture,
         "external_source_selector": selector,
         "external_source_selector_failure": selector_failure,
+        "native_capture_profile": native_profile,
         "locked_python_member": locked_python_member,
         "locked_native_member": locked_native_member,
         "profile": profile,
-        "source_frame": request["source_frame"],
+        "source_frame": dict(source_frame_values),
+        "n11_worker_source_snapshot": worker_source_snapshot,
+        "launch_n11_worker": _launch_n11_worker,
         "host_sha256": request["host_sha256"],
         "recorder_sha256": request["recorder_sha256"],
         "unparsed_sources": tuple(cast("list[str]", request["unparsed_sources"])),
@@ -1554,17 +1751,155 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
     _HOST_SESSION = session
     sys.__dict__[_HOST_SLOT] = session
     sys.path[:0] = [str(_PRODUCT / "src"), str(_PRODUCT), str(site)]
-    channel.sendall(b"installed\n" if capture_failure is None else b"candidate\n")
     mode = str(request["mode"])
+    session["n11_worker"] = mode == "n11_worker"
+    session["worker_terminal"] = None
+    session["worker_stage_results"] = []
     arguments = list(cast("list[str]", request["argv"]))
+    if mode == "n11_worker" and (
+        capture_failure is not None
+        or selector is None
+        or selector_failure is not None
+        or native_profile != "locked_wheel_providers"
+        or type(request.get("worker_fd")) is not int
+        or type(request.get("worker_kwargs")) is not dict
+    ):
+        session["phase"] = "failed"
+        channel.sendall(b"candidate\n")
+        _close_host_capture(session)
+        return 1
+    channel.sendall(b"installed\n" if capture_failure is None else b"candidate\n")
+    return_code = 0
+    prepared_receipt: dict[str, object] | None = None
     try:
-        return _invoke_entry(mode, arguments)
+        if mode == "n11_worker":
+            from multiprocessing.connection import Connection
+
+            worker_connection = Connection(cast("int", request["worker_fd"]))
+            module = importlib.import_module(
+                "tools.quality.validation.check_layer3_gy_confidence_ledger"
+            )
+            handoff_if_ready()
+            entry = module.__dict__.get("_closeout_authority_worker_entry")
+            if not callable(entry):
+                raise RuntimeError("n11_worker_entry_unavailable")
+            entry_result = entry(
+                worker_connection,
+                cast("dict[str, object]", request["worker_kwargs"]),
+            )
+            return_code = entry_result if type(entry_result) is int else 0
+        else:
+            return_code = _invoke_entry(mode, arguments)
     finally:
         try:
             sys.stdout.flush()
             sys.stderr.flush()
         finally:
-            _close_host_capture(session)
+            try:
+                if mode == "n11_worker" and session.get("phase") == "collecting":
+                    prepared_receipt = _prepare_n11_worker_receipt(session)
+            finally:
+                _close_host_capture(session)
+    if mode == "n11_worker":
+        if session.get("phase") != "closed":
+            raise RuntimeError("n11_worker_capture_not_closed")
+        if prepared_receipt is None:
+            raise RuntimeError("n11_worker_capture_receipt_missing")
+        receipt = _n11_worker_closed_receipt(session, prepared_receipt)
+        payload = json.dumps(receipt, separators=(",", ":")).encode("utf-8")
+        channel.sendall(len(payload).to_bytes(8, "big") + payload)
+    return return_code
+
+
+def _prepare_n11_worker_receipt(session: dict[str, object]) -> dict[str, object]:
+    """Freeze the live worker capture and consumed provider callbacks before close."""
+
+    if (
+        session is not _HOST_SESSION
+        or sys.__dict__.get(_HOST_SLOT) is not session
+        or session.get("phase") != "collecting"
+        or session.get("pid") != os.getpid()
+        or session.get("parent_pid") != os.getppid()
+    ):
+        raise RuntimeError("n11_worker_closed_endpoint_invalid")
+    capture = session.get("capture")
+    if capture is None:
+        raise RuntimeError("n11_worker_capture_missing")
+    target_name = "tools.quality.validation.check_layer3_gy_confidence_ledger"
+    execution = capture.completed(target_name)
+    capture.assert_retained(frozenset({target_name}))
+    selector = session.get("external_source_selector")
+    if type(selector) is not _LockedWheelSourceSelector:
+        raise RuntimeError("n11_worker_source_selector_unavailable")
+    provider_names = (
+        "sklearn.linear_model",
+        "sklearn.linear_model._base",
+        "sklearn.linear_model._logistic",
+    )
+    if any(name in sys.modules and name not in selector._selected for name in provider_names):
+        raise RuntimeError("n11_worker_provider_import_unselected")
+    python_members: list[list[str]] = []
+    for name in provider_names:
+        if name in selector._selected:
+            member = session["locked_python_member"](name)
+            if type(member) is not tuple or len(member) != 5:
+                raise RuntimeError("n11_worker_provider_endpoint_not_current")
+            python_members.append(list(cast("tuple[str, str, str, str, str]", member)))
+    native_names = ("numpy._core._multiarray_umath",)
+    if any(name in sys.modules and name not in selector._selected for name in native_names):
+        raise RuntimeError("n11_worker_native_import_unselected")
+    native_members: list[list[str]] = []
+    for name in native_names:
+        if name in selector._selected:
+            member = session["locked_native_member"](name)
+            if type(member) is not tuple or len(member) != 5:
+                raise RuntimeError("n11_worker_native_endpoint_not_current")
+            native_members.append(list(cast("tuple[str, str, str, str, str]", member)))
+    source_snapshot = session.get("n11_worker_source_snapshot")
+    if type(source_snapshot) is not MappingProxyType:
+        raise RuntimeError("n11_worker_source_snapshot_unavailable")
+    source_frame = source_snapshot.get("source_frame")
+    if type(source_frame) is not MappingProxyType:
+        raise RuntimeError("n11_worker_source_frame_invalid")
+    selected_frame = dict(source_frame)
+    return {
+        "schema": "policyos.e02.n11.authority-worker-capture-closed.v1",
+        "status": "observed_candidate",
+        "authority": False,
+        "pid": os.getpid(),
+        "parent_pid": os.getppid(),
+        "phase": "collecting",
+        "source_frame": selected_frame,
+        "native_capture_profile": session["native_capture_profile"],
+        "lock_sha256": selected_frame["lock_sha256"],
+        "python_executable": str(Path(sys.executable).resolve(strict=True)),
+        "python_prefix": str(Path(sys.prefix).resolve(strict=True)),
+        "python_version": ".".join(str(part) for part in sys.version_info[:3]),
+        "target_module": target_name,
+        "target_source_sha256": execution.source_sha256,
+        "locked_python_members": python_members,
+        "locked_native_members": native_members,
+        "worker_terminal": session.get("worker_terminal"),
+    }
+
+
+def _n11_worker_closed_receipt(
+    session: dict[str, object], prepared: dict[str, object]
+) -> dict[str, object]:
+    """Bind the pre-close worker capture to a successful recorder close."""
+
+    if (
+        session is not _HOST_SESSION
+        or sys.__dict__.get(_HOST_SLOT) is not session
+        or session.get("phase") != "closed"
+        or prepared.get("phase") != "collecting"
+        or prepared.get("pid") != os.getpid()
+        or prepared.get("parent_pid") != os.getppid()
+    ):
+        raise RuntimeError("n11_worker_closed_endpoint_invalid")
+    receipt = dict(prepared)
+    receipt["phase"] = "closed"
+    return receipt
 
 
 def _close_host_capture(session: dict[str, object]) -> None:
@@ -1983,9 +2318,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             "usage: authority_bootstrap.py [--wheel-dir DIRECTORY] "
             "[--native-profile selected-modules|locked-wheel-providers] "
-            "{tools|runtime|foundry|server|polisy|causal-capabilities|"
+        "{tools|confidence-ledger|runtime|foundry|server|polisy|causal-capabilities|"
             "ukraine-data|test|diagnose} [arguments...]"
         )
+    if args[0] == "confidence-ledger" and (
+        wheel_directory is None or native_profile != "locked_wheel_providers"
+    ):
+        raise SystemExit("confidence_ledger_requires_locked_wheel_profile")
     return _launch(
         args[0], args[1:], wheel_directory=wheel_directory, native_profile=native_profile
     )

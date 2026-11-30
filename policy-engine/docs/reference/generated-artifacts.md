@@ -1952,7 +1952,7 @@ uv run python tools/quality/validation/check_layer3_gy_value_gate_contract.py --
 
 - Family id: `policy-design-case-layer3-gy-n11-confidence-ledger`
 - Lifecycle: `generated_committed`
-- Source of truth: architecture/production_quality/confidence_ledger.toml, src/polisyos/runtime/quality/confidence_ledger.py, tools/quality/validation/layer3_gy_confidence_ledger_contract.py, tools/quality/validation/check_layer3_gy_confidence_ledger.py, src/polisyos/runtime/quality/promotion_sequence.py as the N9 projection consumer, and narrow structurally recomputed N10/N13b owner projections
+- Source of truth: architecture/production_quality/confidence_ledger.toml, src/polisyos/runtime/quality/confidence_ledger.py, tools/authority_bootstrap.py, tools/quality/validation/layer3_gy_confidence_ledger_contract.py, tools/quality/validation/check_layer3_gy_confidence_ledger.py, src/polisyos/runtime/quality/promotion_sequence.py as the N9 projection consumer, and narrow structurally recomputed N10/N13b owner projections
 - Generator: GY-N11 canonical writer over the typed confidence-ledger core, data-registered instrument families, the predictable obligation-class risk schedule, durable execution/spend lineage, narrow owner-recomputed N10/N13b evidence projections, and the N9 promotion-certificate projection consumer
 - Verifier: GY-N11 recomputing checker, byte-stable canonical writer, nested corrupt-field lane, and restoring behavioral source-flip suite
 - Promotion target: N9 anytime-valid probabilistic promotion accounting and N12 epoch-reference projection only; never unconditional confidence, certificate authority, or policy authority
@@ -1969,7 +1969,7 @@ uv run python tools/quality/validation/check_layer3_gy_value_gate_contract.py --
 Canonical regeneration commands:
 
 ```bash
-JAX_PLATFORMS=cpu uv run --extra analytics --extra solvers --extra test python tools/quality/validation/check_layer3_gy_confidence_ledger.py --write --catalog-path production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb --l5-path production_data/canonical/local_data_20260501/ukraine_server_support_20260410/runtime_calibration_internals/calibration/d2/measurement_registry.json
+tools/authority --wheel-dir "${POLICYOS_N11_WHEEL_DIRECTORY:?select the retained N11 provider wheel directory}" --native-profile locked-wheel-providers confidence-ledger --write --catalog-path production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb --l5-path production_data/canonical/local_data_20260501/ukraine_server_support_20260410/runtime_calibration_internals/calibration/d2/measurement_registry.json
 ```
 
 ## `Policy Design Case Layer 3 GY generation-cycle disposition ledger`

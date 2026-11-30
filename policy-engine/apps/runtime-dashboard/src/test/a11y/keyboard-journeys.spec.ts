@@ -134,8 +134,8 @@ test.describe("runtime-dashboard keyboard-only journeys", () => {
     await tabUntilFocused(page, input, tabCounter, 80);
     await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.type("generated legal norm");
-    await expect(panel.getByRole("status")).toContainText(
-      "Candidate search returned 1 result; complete;",
+    await expect(panel.getByRole("status")).toHaveText(
+      "Candidate search returned 1 result. Search coverage is complete.",
     );
 
     await page.keyboard.press("Shift+Tab");

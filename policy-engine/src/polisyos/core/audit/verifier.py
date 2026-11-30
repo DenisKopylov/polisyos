@@ -6,6 +6,7 @@ import json
 import tempfile
 import time
 from contextlib import ExitStack
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any, cast
 
@@ -960,22 +961,14 @@ def _status_from_counts(step: StepResult) -> StepStatus:
 
 
 def _has_cycle(edges: list[tuple[str, str]]) -> bool:
-    graph: dict[str, list[str]] = {}
+    predecessors: dict[str, set[str]] = {}
     for src, tgt in edges:
-        graph.setdefault(src, []).append(tgt)
-    visited: set[str] = set()
-    stack: set[str] = set()
+        predecessors.setdefault(src, set())
+        predecessors.setdefault(tgt, set()).add(src)
 
-    def dfs(node: str) -> bool:
-        visited.add(node)
-        stack.add(node)
-        for nxt in graph.get(node, []):
-            if nxt not in visited:
-                if dfs(nxt):
-                    return True
-            elif nxt in stack:
-                return True
-        stack.remove(node)
-        return False
-
-    return any(node not in visited and dfs(node) for node in graph)
+    sorter = TopologicalSorter(predecessors)
+    try:
+        sorter.prepare()
+    except CycleError:
+        return True
+    return False

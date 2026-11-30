@@ -1,20 +1,33 @@
 import { Link, Route, Routes, useLocation } from "react-router-dom";
 import { act, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { useEffect } from "react";
 
+import { useAuthz } from "@/app/authz/AuthzProvider";
 import {
   RuntimeApiProvider,
   useRuntimeApiIncident,
 } from "@/app/providers/RuntimeApiProvider";
 import { emitRuntimeApiEvent } from "@/api/runtimeApiEvents";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 
-function RuntimeIncidentProbe() {
+function RuntimeIncidentProbe({ onMount }: { onMount?: () => void }) {
   const { incident, dismissIncident } = useRuntimeApiIncident();
   const location = useLocation();
+  const { decision } = useAuthz();
+
+  useEffect(() => {
+    onMount?.();
+  }, [onMount]);
 
   return (
     <div>
+      {decision.kind === "verified" ? (
+        <span data-testid="runtime-incident-auth-ready" />
+      ) : null}
       <span data-testid="location">{`${location.pathname}${location.search}`}</span>
       <span data-testid="incident">
         {incident ? `${incident.status}:${incident.code}` : "none"}
@@ -92,14 +105,53 @@ describe("RuntimeApiProvider", () => {
 
   it("dedupes repeated incidents within the cooldown window", async () => {
     const user = userEvent.setup();
+    const mounted = vi.fn();
+    const authRequested = vi.fn();
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await currentAuth;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
     renderWithProviders(
       <RuntimeApiProvider>
-        <RuntimeIncidentProbe />
+        <RuntimeIncidentProbe onMount={mounted} />
       </RuntimeApiProvider>,
       {
         initialEntries: ["/runs"],
       },
     );
+
+    const startupIncident = screen.getByTestId("incident");
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(mounted).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByTestId("runtime-incident-auth-ready"),
+      ).not.toBeInTheDocument();
+      act(() => {
+        emitRuntimeApiEvent({
+          code: "runtime_failed",
+          detail: "backend unavailable",
+          requestId: "req-startup",
+          source: "runtime",
+          status: 500,
+          timestamp: 500,
+        });
+      });
+      expect(startupIncident).toHaveTextContent("500:runtime_failed");
+    } finally {
+      finishAuthRead();
+    }
+    await screen.findByTestId("runtime-incident-auth-ready");
+    expect(startupIncident).not.toBeInTheDocument();
+    expect(mounted).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("incident")).toHaveTextContent("none");
 
     act(() => {
       emitRuntimeApiEvent({
@@ -154,6 +206,7 @@ describe("RuntimeApiProvider", () => {
         "500:runtime_failed",
       ),
     );
+    expect(mounted).toHaveBeenCalledTimes(2);
   });
 
   it("clears dismissible incidents when the pathname changes", async () => {
@@ -170,6 +223,7 @@ describe("RuntimeApiProvider", () => {
       },
     );
 
+    await screen.findByTestId("runtime-incident-auth-ready");
     act(() => {
       emitRuntimeApiEvent({
         code: "forbidden",
@@ -185,7 +239,15 @@ describe("RuntimeApiProvider", () => {
       expect(screen.getByTestId("incident")).toHaveTextContent("403:forbidden"),
     );
 
-    await user.click(screen.getByRole("link", { name: "platform" }));
+    const link = screen.getByRole("link", { name: "platform" });
+    const clicks: MouseEvent[] = [];
+    link.addEventListener("click", (event) => clicks.push(event), {
+      once: true,
+    });
+    expect(link).toBeInTheDocument();
+    await user.click(link);
+    expect(clicks).toHaveLength(1);
+    expect(clicks[0]?.defaultPrevented).toBe(true);
 
     await waitFor(() =>
       expect(screen.getByTestId("location")).toHaveTextContent("/platform"),

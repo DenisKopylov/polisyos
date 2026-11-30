@@ -76,17 +76,39 @@ def task_d_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return target / "policy-engine"
 
 
-def _fresh_coverage() -> dict[str, object]:
+def _fresh_coverage(scan: dict[str, object] | None = None) -> dict[str, object]:
     stored = _register()["ds18_time_semantics_coverage"]
     assert isinstance(stored, dict)  # governed fixture
 
     fresh = checker._build_ds18_time_semantics_coverage(
-        checker._ds18_time_semantics_scan(),
+        checker._ds18_time_semantics_scan() if scan is None else scan,
         frontend_freeze_commit=stored["frontend_freeze_commit"],
     )
     assert isinstance(fresh, dict)  # typed builder result
 
     return fresh
+
+
+def _fixture_role(
+    roots: dict[tuple[str, str, int], dict[str, object]],
+    selector: tuple[str, str, int],
+    classification: str,
+    *,
+    test_refs: tuple[str, ...] = (),
+    binding: str | None = None,
+    owner: tuple[str, str, int] | None = None,
+    reason: str | None = None,
+) -> checker._DS18CurrentRootRole:
+    """Bind only named fixture roots to the bytes returned by the actual scanner."""
+    return checker._DS18CurrentRootRole(
+        selector=selector,
+        root_source_sha256=roots[selector]["root_source_sha256"],
+        classification=classification,
+        behavioral_test_refs=test_refs,
+        temporal_binding=binding,
+        inherited_owner=(owner, roots[owner]["root_source_sha256"]) if owner else None,
+        reason=reason,
+    )
 
 
 def _root(
@@ -492,6 +514,119 @@ def test_current_checkpoint_preserves_task_d_and_matches_live_scanner(
     }
 
 
+def test_current_checkpoint_rejects_a_valid_but_unrelated_direct_owner(
+    current_checkpoint: tuple[Path, dict[str, object]],
+) -> None:
+    _, data = current_checkpoint
+    coverage = data["ds18_time_semantics_coverage"]
+    roots = checker._ds18_coverage_root_index(coverage)
+    viewer = (
+        "apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx",
+        "PublicDecisionViewerPage",
+        0,
+    )
+    paper = (
+        "apps/runtime-dashboard/src/features/runs/routes/RunReportPage.tsx",
+        "RunPaperDocument",
+        0,
+    )
+    assert roots[viewer]["classification"] == "inherits_admitted_dom"
+    assert roots[paper]["classification"] == "decision_bearing"
+    replacement = {"path": paper[0], "root_id": roots[paper]["root_id"]}
+    assert replacement != roots[viewer]["inherited_from"]
+    roots[viewer]["inherited_from"] = replacement
+    assert roots[viewer]["behavioral_evidence"] != roots[paper]["behavioral_evidence"]
+    roots[viewer]["behavioral_evidence"] = roots[paper]["behavioral_evidence"]
+
+    errors: list[str] = []
+    checker._validate_ds18_time_semantics_coverage(data, errors)
+    label = f"ds18_time_semantics_current_role_drift:{viewer[0]}:{roots[viewer]['root_id']}"
+    assert errors == [
+        f"{label}:behavioral_evidence",
+        f"{label}:inherited_from",
+    ]
+
+
+def test_current_checkpoint_refuses_unreviewed_changed_and_new_render_roots(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx"
+    opening = (task_d_workspace / path).read_bytes()
+    main = b'<main className="mx-auto max-w-7xl px-4 py-6">'
+    assert opening.count(main) == 1
+    source = opening.replace(main, main[:-1] + b' aria-label="Public decision">') + (
+        b'\nexport function ViewerDiagnostic() { return <aside role="status">Pending</aside>; }\n'
+    )
+    viewer = (path, "PublicDecisionViewerPage", 0)
+    diagnostic = (path, "ViewerDiagnostic", 0)
+    owner = (
+        "apps/runtime-dashboard/src/features/runs/components/PublicationPacketPanel.tsx",
+        "PublicationPacketPanel",
+        0,
+    )
+    with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
+        with pytest.raises(ValueError, match="unreviewed current root") as receipt:
+            checker._refresh_ds18_time_semantics_coverage(_register())
+        assert f"{path}:PublicDecisionViewerPage:0" in str(receipt.value)
+        assert f"{path}:ViewerDiagnostic:0" in str(receipt.value)
+
+        scan = checker._ds18_time_semantics_scan()
+        data = _register()
+        errors: list[str] = []
+        checker._validate_ds18_time_semantics_coverage(data, errors, scan=scan)
+        assert any("ds18_time_semantics_current_roles_unresolved:" in error for error in errors)
+        roots = checker._ds18_root_selector_index(scan)
+        viewer_role = _fixture_role(
+            roots,
+            viewer,
+            "inherits_admitted_dom",
+            owner=owner,
+            test_refs=tuple(checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[path]),
+        )
+        diagnostic_role = _fixture_role(
+            roots, diagnostic, "non_decision_bearing", reason="Only a query status is rendered."
+        )
+        for roles, reason in (
+            ((viewer_role,), "unreviewed current root"),
+            ((viewer_role, diagnostic_role._replace(reason=" ")), "requires only a reason"),
+            (
+                (
+                    viewer_role,
+                    diagnostic_role._replace(root_source_sha256=viewer_role.root_source_sha256),
+                ),
+                "current reviewed root digest disagrees",
+            ),
+            (
+                (viewer_role._replace(behavioral_test_refs=()), diagnostic_role),
+                "needs exact Dashboard test refs",
+            ),
+            (
+                (
+                    viewer_role._replace(
+                        inherited_owner=(diagnostic, diagnostic_role.root_source_sha256)
+                    ),
+                    diagnostic_role,
+                ),
+                "current inherited owner is not a direct decision root",
+            ),
+        ):
+            monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_ROLES", roles)
+            with pytest.raises(ValueError, match=reason):
+                checker._ds18_expected_current_root_roles(scan)
+        monkeypatch.setattr(
+            checker, "DS18_CURRENT_SOURCE_ROOT_ROLES", (viewer_role, diagnostic_role)
+        )
+        fresh = checker._refresh_ds18_time_semantics_coverage(data)
+        data["ds18_time_semantics_coverage"] = fresh
+        assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
+        errors.clear()
+        checker._validate_ds18_time_semantics_coverage(data, errors, scan=scan)
+        assert errors == []
+        roles = checker._ds18_coverage_root_index(fresh)
+        assert roles[viewer]["inherited_from"]["root_id"] == roots[owner]["root_id"]
+        assert roles[diagnostic]["non_decision_reason"] == diagnostic_role.reason
+
+
 def test_current_source_cannot_be_validated_by_the_task_d_receipt(
     current_checkpoint: tuple[Path, dict[str, object]],
 ) -> None:
@@ -573,7 +708,32 @@ def test_current_checkpoint_relocates_only_the_exact_bound_roots(
     historical = data["ds18_time_semantics_coverage"]
     archived_roots = checker._ds18_coverage_root_index(historical)
     with _checkpoint_with_source(task_d_workspace, monkeypatch, source):
-        coverage = _fresh_coverage()
+        scan = checker._ds18_time_semantics_scan()
+        roots = checker._ds18_root_selector_index(scan)
+        changed = (
+            "MemberDetailRow",
+            "DetailRow",
+            "ClassSpendRow",
+            "InstrumentDefinition",
+            "CertificateRoute",
+            "AvailableRiskSpend",
+            "NonAvailableRiskSpend",
+        )
+        monkeypatch.setattr(
+            checker,
+            "DS18_CURRENT_SOURCE_ROOT_ROLES",
+            tuple(
+                _fixture_role(
+                    roots,
+                    (path, component, 0),
+                    "inherits_admitted_dom",
+                    owner=(path, "ConfidenceLedgerRiskSpend", 3),
+                    test_refs=tuple(checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[path]),
+                )
+                for component in changed
+            ),
+        )
+        coverage = _fresh_coverage(scan)
         live_roots = checker._ds18_coverage_root_index(coverage)
         with pytest.raises(ValueError, match="membership requires a new slice"):
             checker._build_ds18_time_semantics_lineage(coverage)
@@ -656,7 +816,23 @@ def test_current_checkpoint_admits_only_a_bound_new_obligation(
     data = _register()
     historical = data["ds18_time_semantics_coverage"]["historical_lineage"]
     with _checkpoint_with_source(task_d_workspace, monkeypatch, source):
-        coverage = _fresh_coverage()
+        scan = checker._ds18_time_semantics_scan()
+        roots = checker._ds18_root_selector_index(scan)
+        monkeypatch.setattr(
+            checker,
+            "DS18_CURRENT_SOURCE_ROOT_ROLES",
+            tuple(
+                _fixture_role(
+                    roots,
+                    target,
+                    "inherits_admitted_dom",
+                    owner=(path, "ConfidenceLedgerRiskSpend", 3),
+                    test_refs=tuple(checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[path]),
+                )
+                for target in ((path, "DetailRow", 0), selector)
+            ),
+        )
+        coverage = _fresh_coverage(scan)
         live = checker._ds18_coverage_root_index(coverage)[selector]
         with pytest.raises(ValueError, match="entered obligation set"):
             checker._build_ds18_time_semantics_lineage(coverage)
@@ -727,18 +903,22 @@ def test_first_render_root_keeps_the_existing_task_d_file_identity(
         b" return <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />; }\n"
     )
     selector = (path, "CurrentMetricTiming", 0)
-    monkeypatch.setattr(
-        checker,
-        "DS18_TIME_SEMANTICS_DIRECT_FILES",
-        checker.DS18_TIME_SEMANTICS_DIRECT_FILES | {path},
-    )
-    monkeypatch.setitem(
-        checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS,
-        path,
-        checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH],
-    )
     with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
-        coverage = _fresh_coverage()
+        scan = checker._ds18_time_semantics_scan()
+        roots = checker._ds18_root_selector_index(scan)
+        review = _fixture_role(
+            roots,
+            selector,
+            "decision_bearing",
+            binding="direct_ds4",
+            test_refs=tuple(
+                checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[
+                    checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
+                ]
+            ),
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_ROLES", (review,))
+        coverage = _fresh_coverage(scan)
         live = checker._ds18_coverage_root_index(coverage)[selector]
         monkeypatch.setattr(
             checker,
@@ -776,13 +956,18 @@ def test_current_checkpoint_only_reclassifies_a_reviewed_bound_root(
     historical = data["ds18_time_semantics_coverage"]
     old_root = checker._ds18_coverage_root_index(historical)[selector]
     assert old_root["classification"] == "inherits_admitted_dom"
-    monkeypatch.setattr(
-        checker,
-        "DS18_TIME_SEMANTICS_DIRECT_FILES",
-        checker.DS18_TIME_SEMANTICS_DIRECT_FILES | {path},
-    )
     with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
-        coverage = _fresh_coverage()
+        scan = checker._ds18_time_semantics_scan()
+        roots = checker._ds18_root_selector_index(scan)
+        review = _fixture_role(
+            roots,
+            selector,
+            "decision_bearing",
+            binding="direct_ds4",
+            test_refs=tuple(checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[path]),
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_ROLES", (review,))
+        coverage = _fresh_coverage(scan)
         live = checker._ds18_coverage_root_index(coverage)[selector]
         assert live["classification"] == "decision_bearing"
         with pytest.raises(ValueError, match="classification"):
@@ -832,9 +1017,13 @@ def test_current_checkpoint_only_retires_a_present_reviewed_nondecision_root(
     historical = data["ds18_time_semantics_coverage"]
     old_root = checker._ds18_coverage_root_index(historical)[before]
     assert old_root["classification"] == "inherits_admitted_dom"
-    monkeypatch.delitem(checker.DS18_TIME_SEMANTICS_CROSS_FILE_INHERITANCE, path)
     with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
-        coverage = _fresh_coverage()
+        scan = checker._ds18_time_semantics_scan()
+        roots = checker._ds18_root_selector_index(scan)
+        reason = "The failure view renders only an operational status."
+        review = _fixture_role(roots, after, "non_decision_bearing", reason=reason)
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_ROLES", (review,))
+        coverage = _fresh_coverage(scan)
         live_roots = checker._ds18_coverage_root_index(coverage)
         live = live_roots[after]
         assert live["classification"] == "non_decision_bearing"
@@ -846,7 +1035,7 @@ def test_current_checkpoint_only_retires_a_present_reviewed_nondecision_root(
             after=after,
             before_sha256=old_root["root_source_sha256"],
             after_sha256=live["root_source_sha256"],
-            reason="The failure view renders only an operational status.",
+            reason=reason,
         )
         monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RETIREMENTS", (retirement,))
         coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
@@ -908,3 +1097,105 @@ def test_current_checkpoint_only_retires_a_present_reviewed_nondecision_root(
         errors.clear()
         checker._validate_ds18_time_semantics_lineage(coverage, errors)
         assert any("source_retirements_invalid" in error for error in errors)
+
+
+def test_current_deck_rebinds_owner_and_retires_root_into_its_vacated_selector(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "apps/runtime-dashboard/src/features/runs/routes/RunDeckPage.tsx"
+    opening = (task_d_workspace / path).read_bytes()
+    error_branch = b"  if (summary.runDetailsQuery.isError) {"
+    assert opening.count(error_branch) == 1
+    source = opening.replace(
+        error_branch,
+        b'  if (runId.length === 0) { return <aside role="status">Waiting for run</aside>; }\n'
+        + error_branch,
+    )
+    pending = (path, "RunDeckContent", 0)
+    failure = (path, "RunDeckContent", 1)
+    empty = (path, "RunDeckContent", 2)
+    decision = (path, "RunDeckContent", 3)
+    missing_id = (path, "RunDeckPage", 0)
+    forwarding = (path, "RunDeckPage", 1)
+    data = _register()
+    historical = data["ds18_time_semantics_coverage"]
+    previous = checker._ds18_coverage_root_index(historical)
+    with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
+        scan = checker._ds18_time_semantics_scan()
+        roots = checker._ds18_root_selector_index(scan)
+        assert roots[decision]["root_source_sha256"] == previous[empty]["root_source_sha256"]
+        assert roots[empty]["root_source_sha256"] == previous[failure]["root_source_sha256"]
+        assert roots[forwarding]["root_source_sha256"] == previous[forwarding]["root_source_sha256"]
+        assert previous[forwarding]["inherited_from"]["root_id"] == previous[empty]["root_id"]
+
+        reasons = {
+            pending: "Waiting for the run renders an operational status.",
+            failure: "A failed query renders no decision.",
+            empty: "An unavailable run renders an empty state.",
+            missing_id: "Missing route identity prevents rendering a decision.",
+        }
+        nondecision_reviews = tuple(
+            _fixture_role(roots, selector, "non_decision_bearing", reason=reason)
+            for selector, reason in reasons.items()
+        )
+        reviews = (
+            *nondecision_reviews,
+            _fixture_role(
+                roots,
+                decision,
+                "decision_bearing",
+                binding="direct_ds4",
+                test_refs=tuple(checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[path]),
+            ),
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_ROLES", reviews)
+        with pytest.raises(
+            ValueError, match="current inherited owner is not a direct decision root"
+        ):
+            _fresh_coverage(scan)
+
+        move = checker._DS18RootRelocation(
+            empty,
+            decision,
+            previous[empty]["root_source_sha256"],
+            roots[decision]["root_source_sha256"],
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RELOCATIONS", (move,))
+        coverage = _fresh_coverage(scan)
+        current = checker._ds18_coverage_root_index(coverage)
+        assert current[forwarding]["inherited_from"] == {
+            "path": path,
+            "root_id": roots[decision]["root_id"],
+        }
+        pairs = ((pending, failure), (failure, empty), (missing_id, missing_id))
+        retirements = tuple(
+            checker._DS18RootRetirement(
+                before,
+                after,
+                previous[before]["root_source_sha256"],
+                roots[after]["root_source_sha256"],
+                reasons[after],
+            )
+            for before, after in pairs
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RETIREMENTS", retirements)
+        refreshed = checker._refresh_ds18_time_semantics_coverage(data)
+        data["ds18_time_semantics_coverage"] = refreshed
+        assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
+        errors: list[str] = []
+        checker._validate_ds18_time_semantics_coverage(data, errors, scan=scan)
+        assert errors == []
+        archived, live = refreshed["historical_lineage"]["source_reconciliations"]
+        assert archived == historical["historical_lineage"]["source_reconciliations"][0]
+        assert live["exited_root_count"] == 3
+        (vacated,) = [row for row in live["retirements"] if row["occurrence"] == 1]
+        assert vacated["after_selector"] == checker._ds18_rebinding_destination(empty)
+
+        forged = retirements[1]._replace(after=decision, after_sha256=move.after_sha256)
+        monkeypatch.setattr(
+            checker,
+            "DS18_CURRENT_SOURCE_ROOT_RETIREMENTS",
+            (retirements[0], forged, retirements[2]),
+        )
+        with pytest.raises(ValueError, match="collides with a preserved obligation"):
+            checker._build_ds18_time_semantics_lineage(coverage)

@@ -32,7 +32,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 
 def _resolve_executable(command: str) -> str:
@@ -158,11 +158,26 @@ class _DS18RootRetirement(NamedTuple):
     reason: str
 
 
+type _DS18RootSelector = tuple[str, str, int]
+
+
+class _DS18CurrentRootRole(NamedTuple):
+    selector: _DS18RootSelector
+    root_source_sha256: str
+    classification: Literal["decision_bearing", "inherits_admitted_dom", "non_decision_bearing"]
+    behavioral_test_refs: tuple[str, ...] = ()
+    temporal_binding: Literal["direct_ds4", "strict_non_jsx_projection"] | None = None
+    inherited_owner: tuple[_DS18RootSelector, str] | None = None
+    reason: str | None = None
+
+
 # Explicit current-source relocations require reviewed old and new render roots.
 DS18_CURRENT_SOURCE_ROOT_RELOCATIONS: tuple[_DS18RootRelocation, ...] = ()
 DS18_CURRENT_SOURCE_ROOT_ADMISSIONS: tuple[_DS18RootAdmission, ...] = ()
 DS18_CURRENT_SOURCE_ROOT_RECLASSIFICATIONS: tuple[_DS18RootReclassification, ...] = ()
 DS18_CURRENT_SOURCE_ROOT_RETIREMENTS: tuple[_DS18RootRetirement, ...] = ()
+# Roles changed or added since Task-D require a separate review of the exact live root.
+DS18_CURRENT_SOURCE_ROOT_ROLES: tuple[_DS18CurrentRootRole, ...] = ()
 
 DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF = (
     "policy-engine/architecture/generated_artifacts.toml"
@@ -17466,12 +17481,10 @@ def _ds18_resolve_root_selector(
     return root
 
 
-def _build_ds18_time_semantics_coverage(
+def _ds18_historical_root_roles(
     scan: Mapping[str, Any],
-    *,
-    frontend_freeze_commit: str | None = None,
-) -> dict[str, Any]:
-    """Build explicit per-file/per-root receipts from the reconciled C06 census."""
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Preserve the original role reconciliation for the Task-D source."""
     primary_root_bindings = _ds18_primary_direct_roots(scan)
     primary_roots = {
         path_ref: tuple(bindings) for path_ref, bindings in primary_root_bindings.items()
@@ -17548,11 +17561,252 @@ def _build_ds18_time_semantics_coverage(
             return None
         return path_ref, own_roots[0]
 
+    resolved: dict[tuple[str, str], dict[str, Any]] = {}
+    for scan_file in scan.get("files", []):
+        path_ref = str(scan_file["path"])
+        for scanned_root in scan_file.get("roots", []):
+            root_id = str(scanned_root["root_id"])
+            owners = declared_root_owners.get((path_ref, root_id))
+            if owners is None:
+                file_owner = file_owner_for(path_ref)
+                owners = () if file_owner is None else (file_owner,)
+            if path_ref in DS18_TIME_SEMANTICS_STRICT_PROJECTION_FILES:
+                classification = "decision_bearing"
+                temporal_binding = "strict_non_jsx_projection"
+            elif root_id in primary_roots.get(path_ref, ()):
+                classification = "decision_bearing"
+                temporal_binding = "direct_ds4"
+            elif owners:
+                classification = "inherits_admitted_dom"
+                temporal_binding = None
+            else:
+                classification = "non_decision_bearing"
+                temporal_binding = None
+            root = {"classification": classification}
+            if classification == "decision_bearing":
+                root_specific_tests = primary_root_bindings.get(path_ref, {}).get(root_id)
+                root["behavioral_evidence"] = _ds18_behavioral_evidence(
+                    path_ref,
+                    root_specific_tests,
+                )
+                root["temporal_binding"] = temporal_binding
+                root["temporal_obligation"] = "as_of_epoch_validity"
+            elif classification == "inherits_admitted_dom":
+                if not owners:  # pragma: no cover - construction guard
+                    raise ValueError(f"DS18 inherited root has no owner: {path_ref}")
+                root["behavioral_evidence"] = _ds18_behavioral_evidence(path_ref)
+                owner_path, owner_root_id = owners[0]
+                root["inherited_from"] = {
+                    "path": owner_path,
+                    "root_id": owner_root_id,
+                }
+                root["temporal_obligation"] = "as_of_epoch_validity"
+            else:
+                root["behavioral_evidence"] = []
+                root["non_decision_reason"] = (
+                    "independently reviewed as layout, interaction, editor, "
+                    "diagnostic, or candidate-only rendering without an "
+                    "admissibility-changing recommendation/status/limitation/quantity"
+                )
+            resolved[(path_ref, root_id)] = root
+    return resolved
+
+
+def _ds18_current_owner_for_historical(
+    inherited_from: Mapping[str, Any],
+    archived_owners: Mapping[tuple[str, str], _DS18RootSelector],
+    archived_roots: Mapping[_DS18RootSelector, Mapping[str, Any]],
+    current_roots: Mapping[_DS18RootSelector, Mapping[str, Any]],
+    relocations: Mapping[_DS18RootSelector, _DS18RootRelocation],
+) -> tuple[_DS18RootSelector, str]:
+    """Resolve the exact Task-D owner through a reviewed selector move, if one exists."""
+    archived_key = (inherited_from["path"], inherited_from["root_id"])
+    archived_selector = archived_owners.get(archived_key)
+    if archived_selector is None:
+        raise ValueError(f"DS18 Task-D inherited owner is not direct: {archived_key}")
+    move = relocations.get(archived_selector)
+    if move is not None:
+        if move.before == move.after or (
+            archived_roots[archived_selector]["root_source_sha256"] != move.before_sha256
+        ):
+            raise ValueError(
+                "DS18 current inherited owner relocation disagrees: "
+                f"{_ds18_selector_label(archived_selector)}"
+            )
+        return move.after, move.after_sha256
+    owner = current_roots.get(archived_selector)
+    if owner is None:
+        raise ValueError(
+            f"DS18 current inherited owner is absent: {_ds18_selector_label(archived_selector)}"
+        )
+    return archived_selector, owner["root_source_sha256"]
+
+
+def _ds18_current_role_fields(
+    review: _DS18CurrentRootRole,
+    root: Mapping[str, Any],
+    current_roots: Mapping[_DS18RootSelector, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Derive the existing receipt fields from an exact current role and its evidence."""
+    path_ref = review.selector[0]
+    label = _ds18_selector_label(review.selector)
+    classification = review.classification
+    if classification == "non_decision_bearing":
+        if (
+            review.temporal_binding is not None
+            or review.inherited_owner is not None
+            or review.behavioral_test_refs
+            or review.reason is None
+            or not review.reason.strip()
+        ):
+            raise ValueError(f"DS18 current nondecision root requires only a reason: {label}")
+        return {
+            "classification": classification,
+            "behavioral_evidence": [],
+            "non_decision_reason": review.reason,
+        }
+    refs = review.behavioral_test_refs
+    if (
+        not refs
+        or len(set(refs)) != len(refs)
+        or any(
+            not ref.startswith("apps/runtime-dashboard/src/")
+            or ".." in PurePosixPath(ref).parts
+            or not ref.endswith((".test.ts", ".test.tsx"))
+            for ref in refs
+        )
+        or review.reason is not None
+    ):
+        raise ValueError(f"DS18 current obligated root needs exact Dashboard test refs: {label}")
+    fields = {
+        "classification": classification,
+        "behavioral_evidence": _ds18_behavioral_evidence(path_ref, refs),
+    }
+    if classification == "decision_bearing":
+        binding = review.temporal_binding
+        if (
+            review.inherited_owner is not None
+            or binding not in {"direct_ds4", "strict_non_jsx_projection"}
+            or (
+                binding == "direct_ds4"
+                and int(root.get("time_semantics_label_render_count", 0)) < 1
+            )
+            or (
+                binding == "strict_non_jsx_projection"
+                and path_ref not in DS18_TIME_SEMANTICS_STRICT_PROJECTION_FILES
+            )
+        ):
+            raise ValueError(f"DS18 current direct root lacks its temporal binding: {label}")
+        fields["temporal_binding"] = binding
+    elif classification == "inherits_admitted_dom":
+        if review.temporal_binding is not None or review.inherited_owner is None:
+            raise ValueError(f"DS18 current inherited root needs one exact owner: {label}")
+        owner_selector, owner_digest = review.inherited_owner
+        owner = _ds18_resolve_root_selector(
+            current_roots,
+            *owner_selector,
+            owner_digest,
+            role="current inherited owner",
+        )
+        fields["inherited_from"] = {"path": owner_selector[0], "root_id": owner["root_id"]}
+    else:
+        raise ValueError(f"DS18 current root classification is invalid: {label}")
+    fields["temporal_obligation"] = "as_of_epoch_validity"
+    return fields
+
+
+def _ds18_expected_current_root_roles(
+    scan: Mapping[str, Any],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Carry exact Task-D roles and require review for every changed or new render root."""
+    current_roots = _ds18_root_selector_index(scan)
+    task_d_coverage, _ = _ds18_task_d_coverage(_ds18_git_blob)
+    archived_roots = _ds18_coverage_root_index(task_d_coverage)
+    archived_owners = {
+        (selector[0], root["root_id"]): selector
+        for selector, root in archived_roots.items()
+        if root["classification"] == "decision_bearing"
+    }
+    moves = {move.before: move for move in DS18_CURRENT_SOURCE_ROOT_RELOCATIONS}
+    if len(moves) != len(DS18_CURRENT_SOURCE_ROOT_RELOCATIONS):
+        raise ValueError("DS18 current inherited owner moves must have unique origins")
+
+    reviews: dict[_DS18RootSelector, _DS18CurrentRootRole] = {}
+    for review in DS18_CURRENT_SOURCE_ROOT_ROLES:
+        if review.selector in reviews:
+            raise ValueError(
+                f"DS18 current root review is duplicated: {_ds18_selector_label(review.selector)}"
+            )
+        _ds18_resolve_root_selector(
+            current_roots,
+            *review.selector,
+            review.root_source_sha256,
+            role="current reviewed",
+        )
+        reviews[review.selector] = review
+
+    unresolved = [
+        f"{_ds18_selector_label(selector)}@{root['root_source_sha256']}"
+        for selector, root in current_roots.items()
+        if selector not in reviews
+        and (
+            selector not in archived_roots
+            or root["root_source_sha256"] != archived_roots[selector]["root_source_sha256"]
+        )
+    ]
+    if unresolved:
+        raise ValueError("DS18 unreviewed current root roles: " + ", ".join(sorted(unresolved)))
+
+    roles: dict[tuple[str, str], dict[str, Any]] = {}
+    for selector, root in current_roots.items():
+        review = reviews.get(selector)
+        if review is None:
+            archived = archived_roots[selector]
+            inherited_from = archived.get("inherited_from")
+            owner = (
+                _ds18_current_owner_for_historical(
+                    inherited_from, archived_owners, archived_roots, current_roots, moves
+                )
+                if inherited_from is not None
+                else None
+            )
+            review = _DS18CurrentRootRole(
+                selector=selector,
+                root_source_sha256=root["root_source_sha256"],
+                classification=archived["classification"],
+                behavioral_test_refs=tuple(row["path"] for row in archived["behavioral_evidence"]),
+                temporal_binding=archived.get("temporal_binding"),
+                inherited_owner=owner,
+                reason=archived.get("non_decision_reason"),
+            )
+        roles[(selector[0], root["root_id"])] = _ds18_current_role_fields(
+            review, root, current_roots
+        )
+
+    for key, role in roles.items():
+        inherited_from = role.get("inherited_from")
+        if inherited_from is not None:
+            owner = roles[(inherited_from["path"], inherited_from["root_id"])]
+            if owner["classification"] != "decision_bearing":
+                raise ValueError(
+                    f"DS18 current inherited owner is not a direct decision root: {key[0]}:{key[1]}"
+                )
+    return roles
+
+
+def _build_ds18_time_semantics_coverage(
+    scan: Mapping[str, Any],
+    *,
+    frontend_freeze_commit: str | None = None,
+) -> dict[str, Any]:
+    """Build explicit per-file/per-root receipts from the reconciled C06 census."""
+    roles = (
+        _ds18_historical_root_roles(scan)
+        if DS18_CURRENT_SOURCE_CHECKPOINT is None
+        else _ds18_expected_current_root_roles(scan)
+    )
     files: list[dict[str, Any]] = []
-    obligated_roots = 0
-    covered_roots = 0
-    decision_roots = 0
-    inherited_roots = 0
+    role_counts = Counter(role["classification"] for role in roles.values())
     for scan_file in scan.get("files", []):
         path_ref = str(scan_file["path"])
         roots: list[dict[str, Any]] = []
@@ -17573,55 +17827,7 @@ def _build_ds18_time_semantics_coverage(
                     "reviewer_receipt": DS18_TIME_SEMANTICS_REVIEWER,
                 }
             )
-            root_id = str(scanned_root["root_id"])
-            owners = declared_root_owners.get((path_ref, root_id))
-            if owners is None:
-                file_owner = file_owner_for(path_ref)
-                owners = () if file_owner is None else (file_owner,)
-            if path_ref in DS18_TIME_SEMANTICS_STRICT_PROJECTION_FILES:
-                classification = "decision_bearing"
-                temporal_binding = "strict_non_jsx_projection"
-            elif root_id in primary_roots.get(path_ref, ()):
-                classification = "decision_bearing"
-                temporal_binding = "direct_ds4"
-            elif owners:
-                classification = "inherits_admitted_dom"
-                temporal_binding = None
-            else:
-                classification = "non_decision_bearing"
-                temporal_binding = None
-            root["classification"] = classification
-            if classification == "decision_bearing":
-                decision_roots += 1
-                obligated_roots += 1
-                covered_roots += 1
-                root_specific_tests = primary_root_bindings.get(path_ref, {}).get(root_id)
-                root["behavioral_evidence"] = _ds18_behavioral_evidence(
-                    path_ref,
-                    root_specific_tests,
-                )
-                root["temporal_binding"] = temporal_binding
-                root["temporal_obligation"] = "as_of_epoch_validity"
-            elif classification == "inherits_admitted_dom":
-                inherited_roots += 1
-                obligated_roots += 1
-                covered_roots += 1
-                if not owners:  # pragma: no cover - construction guard
-                    raise ValueError(f"DS18 inherited root has no owner: {path_ref}")
-                root["behavioral_evidence"] = _ds18_behavioral_evidence(path_ref)
-                owner_path, owner_root_id = owners[0]
-                root["inherited_from"] = {
-                    "path": owner_path,
-                    "root_id": owner_root_id,
-                }
-                root["temporal_obligation"] = "as_of_epoch_validity"
-            else:
-                root["behavioral_evidence"] = []
-                root["non_decision_reason"] = (
-                    "independently reviewed as layout, interaction, editor, "
-                    "diagnostic, or candidate-only rendering without an "
-                    "admissibility-changing recommendation/status/limitation/quantity"
-                )
+            root.update(roles[(path_ref, str(scanned_root["root_id"]))])
             roots.append(root)
         files.append(
             {
@@ -17634,6 +17840,9 @@ def _build_ds18_time_semantics_coverage(
             }
         )
     scanner_receipt = _ds18_source_receipt(DS18_TIME_SEMANTICS_SCANNER_REF)
+    decision_roots = role_counts["decision_bearing"]
+    inherited_roots = role_counts["inherits_admitted_dom"]
+    obligated_roots = decision_roots + inherited_roots
     return {
         "schema_id": DS18_TIME_SEMANTICS_SCHEMA_ID,
         "owner_slice": "DS18",
@@ -17648,7 +17857,7 @@ def _build_ds18_time_semantics_coverage(
         "decision_bearing_root_count": decision_roots,
         "inherits_admitted_dom_root_count": inherited_roots,
         "obligated_root_count": obligated_roots,
-        "covered_root_count": covered_roots,
+        "covered_root_count": obligated_roots,
         "frontend_freeze_commit": frontend_freeze_commit,
         "landing_slice_rule": DS18_TIME_SEMANTICS_LANDING_RULE,
         "landing_slice_checker": (
@@ -17708,6 +17917,7 @@ def _validate_ds18_time_semantics_coverage_core(
     errors: list[str],
     *,
     post_freeze_is_landing_red: bool,
+    current_roles: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
 ) -> None:
     """Validate composition, current bytes, and independently reconciled roots."""
     if not isinstance(coverage, Mapping):
@@ -17821,6 +18031,22 @@ def _validate_ds18_time_semantics_coverage_core(
                 errors.append(f"ds18_time_semantics_root_provenance_drift:{label}")
             if root.get("reviewer_receipt") != DS18_TIME_SEMANTICS_REVIEWER:
                 errors.append(f"ds18_time_semantics_reviewer_receipt_drift:{label}")
+            if current_roles is not None:
+                role = current_roles[(path_ref, root_id)]
+                role_fields = (
+                    "classification",
+                    "behavioral_evidence",
+                    "temporal_binding",
+                    "temporal_obligation",
+                    "inherited_from",
+                    "non_decision_reason",
+                )
+                for field in role_fields:
+                    if (field in root) != (field in role) or root.get(field) != role.get(field):
+                        errors.append(f"ds18_time_semantics_current_role_drift:{label}:{field}")
+                source_evidence = [{"path": path_ref, "sha256": scanned_file["source_sha256"]}]
+                if root.get("owner_evidence") != source_evidence:
+                    errors.append(f"ds18_time_semantics_current_role_drift:{label}:owner_evidence")
             all_roots[(path_ref, root_id)] = root
 
     decision_count = 0
@@ -18075,7 +18301,8 @@ def _ds18_current_source_retirements(
             f"unreviewed={sorted(exited - reviewed.keys())}:"
             f"extra={sorted(reviewed.keys() - exited)}"
         )
-    if destinations & ((previous.keys() - exited) | set(relocations.values())):
+    reserved = (previous.keys() - exited - relocations.keys()) | set(relocations.values())
+    if destinations & reserved:
         raise ValueError("DS18 source root retirement collides with a preserved obligation")
     retirements: list[dict[str, Any]] = []
     for selector in sorted(exited):
@@ -19165,11 +19392,18 @@ def _validate_ds18_time_semantics_coverage(
     frozen = isinstance(coverage, Mapping) and isinstance(
         coverage.get("frontend_freeze_commit"), str
     )
+    current_roles = None
+    if DS18_CURRENT_SOURCE_CHECKPOINT is not None:
+        try:
+            current_roles = _ds18_expected_current_root_roles(current_scan)
+        except ValueError as exc:
+            errors.append(f"ds18_time_semantics_current_roles_unresolved:{exc}")
     _validate_ds18_time_semantics_coverage_core(
         coverage,
         current_scan,
         errors,
         post_freeze_is_landing_red=frozen,
+        current_roles=current_roles,
     )
     lineage_errors: list[str] = []
     summary = _validate_ds18_time_semantics_lineage(coverage, lineage_errors)

@@ -8,8 +8,13 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 _KEY = "selected-workflow-origin"
 _PENDING_KEY = "selected-workflow-unresolved"
@@ -19,24 +24,85 @@ _PATH = "/api/v1/control/runs"
 _TENANT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 _OTHER_TENANT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 _CELL = "018f47a0-0000-7000-8000-000000000001"
+_COMMITTED_WITHOUT_REPLY = 73
+_OWNER_ROW_QUERIES = {
+    "jobs": "SELECT * FROM control_jobs",
+    "progress": "SELECT * FROM control_job_progress",
+    "events": "SELECT * FROM control_job_events",
+    "outbox": "SELECT * FROM control_outbox_events",
+    "diagnostics": "SELECT * FROM control_diagnostic_events",
+    "intents": "SELECT * FROM runtime_operation_intents",
+}
 
 
 def _snapshot(sqlite_path: Path) -> dict[str, Any]:
-    with sqlite3.connect(sqlite_path) as connection:
+    with closing(sqlite3.connect(sqlite_path)) as connection:
+        connection.execute("BEGIN")
         return {
             "jobs": connection.execute(
                 "SELECT job_id, run_id, attempt FROM control_jobs ORDER BY job_id"
             ).fetchall(),
             "creation": connection.execute(
-                "SELECT event_id, job_id FROM control_job_events WHERE event_type = 'job_created'"
+                "SELECT event_id, job_id FROM control_job_events "
+                "WHERE event_type = 'job_created' ORDER BY event_id"
             ).fetchall(),
             "outbox": connection.execute(
-                "SELECT event_id, job_id FROM control_outbox_events WHERE topic = 'control.job.created'"
+                "SELECT event_id, job_id FROM control_outbox_events "
+                "WHERE topic = 'control.job.created' ORDER BY event_id"
             ).fetchall(),
             "intent": connection.execute(
                 "SELECT run_id, state, event_id FROM runtime_operation_intents ORDER BY run_id"
             ).fetchall(),
+            # Compare every owner column while retaining only digests of the full rows.
+            "row_digests": {
+                name: sorted(
+                    hashlib.sha256(repr(row).encode("utf-8")).hexdigest()
+                    for row in connection.execute(query)
+                )
+                for name, query in _OWNER_ROW_QUERIES.items()
+            },
         }
+
+
+def _wait_for_marker(marker: Path, *, process: subprocess.Popen[bytes] | None = None) -> None:
+    deadline = time.monotonic() + 90
+    while not marker.exists():
+        if (process is not None and process.poll() is not None) or time.monotonic() >= deadline:
+            raise AssertionError(f"Runtime did not reach {marker.name}")
+        time.sleep(0.05)
+
+
+@contextmanager
+def _runtime_process(root: Path, phase: str) -> Iterator[subprocess.Popen[bytes]]:
+    repo_root = Path(__file__).resolve().parents[4]
+    with (
+        (root / f"{phase}.log").open("wb") as output,
+        subprocess.Popen(
+            [sys.executable, "-B", str(Path(__file__).resolve()), str(root), phase],
+            cwd=repo_root,
+            env={
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join(
+                    map(str, (repo_root / "src", repo_root, repo_root / "tests"))
+                ),
+            },
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        ) as process,
+    ):
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def _assert_worker_exit(
+    process: subprocess.Popen[bytes], root: Path, phase: str, *, exit_code: int = 0
+) -> None:
+    assert process.wait(timeout=150) == exit_code, (root / f"{phase}.log").read_text(
+        encoding="utf-8"
+    )[-6000:]
 
 
 def _exercise_worker(root: Path, phase: str) -> None:
@@ -101,6 +167,8 @@ def _exercise_worker(root: Path, phase: str) -> None:
         )
     body = json.loads(body_path.read_text(encoding="utf-8"))
     reply_path = root / "committed-before-reply.json"
+    output_path = root / f"{phase}.json"
+    changed_body = {**body, "params": {"local_label": "changed intent"}}
 
     def launch(key: str, request_body: dict[str, Any] | None = None):
         return client.post(
@@ -109,7 +177,29 @@ def _exercise_worker(root: Path, phase: str) -> None:
             headers={**scope_headers, "Idempotency-Key": key},
         )
 
+    if phase == "contender":
+        with client:
+            before = _snapshot(db)
+            pending = launch(_LATE_KEY)
+            assert pending.status_code == 409, pending.text
+            assert pending.json()["code"] == "workflow_launch_intent_unresolved"
+            changed = launch(_LATE_KEY, changed_body)
+            assert changed.status_code == 409, changed.text
+            assert changed.json()["code"] == "workflow_launch_intent_body_conflict"
+            output = {
+                "pid": os.getpid(),
+                "before": before,
+                "owner": _snapshot(db),
+                "outcomes": {
+                    "same": [pending.status_code, pending.json()["code"]],
+                    "changed": [changed.status_code, changed.json()["code"]],
+                },
+            }
+        output_path.write_text(json.dumps(output, sort_keys=True), encoding="utf-8")
+        return
+
     with client:
+        before = _snapshot(db) if phase == "reader" else None
         response = launch(_KEY)
         assert response.status_code == 200, response.text
         legacy = client.post(
@@ -137,22 +227,28 @@ def _exercise_worker(root: Path, phase: str) -> None:
             assert unresolved.status_code >= 500, unresolved.text
             enqueue = service._enqueue_job
 
-            def withhold_reply(**kwargs: Any) -> None:
+            def commit_then_exit(**kwargs: Any) -> None:
+                # The durable claim is visible while job admission waits for the other request.
+                (root / "owner-pending").touch()
+                _wait_for_marker(root / "contender-joined")
                 enqueue(**kwargs)
-                raise RuntimeError("fixture interruption after commit")
+                os._exit(_COMMITTED_WITHOUT_REPLY)
 
+            output_path.write_text(
+                json.dumps(
+                    {
+                        "pid": os.getpid(),
+                        "response": response.json(),
+                        "legacy": legacy.json(),
+                        "owner": _snapshot(db),
+                    }
+                ),
+                encoding="utf-8",
+            )
             with pytest.MonkeyPatch.context() as patch:
-                patch.setattr(service, "_enqueue_job", withhold_reply)
+                patch.setattr(service, "_enqueue_job", commit_then_exit)
                 withheld = launch(_LATE_KEY)
-            assert withheld.status_code >= 500, withheld.text
-            with sqlite3.connect(db) as connection:
-                stored = connection.execute(
-                    "SELECT result_ref_json FROM runtime_operation_intents "
-                    "WHERE intent_id = ? AND state = 'completed'",
-                    (hashlib.sha256(_LATE_KEY.encode()).hexdigest(),),
-                ).fetchone()
-            assert stored is not None
-            reply_path.write_text(stored[0], encoding="utf-8")
+            raise AssertionError(f"Owner returned before the forced exit: {withheld.text}")
         else:
             assert response.headers.get("X-Idempotent-Replay") == "true"
             assert legacy.headers.get("X-Idempotent-Replay") == "true"
@@ -160,7 +256,7 @@ def _exercise_worker(root: Path, phase: str) -> None:
             assert recovered.status_code == 200, recovered.text
             assert recovered.headers.get("X-Idempotent-Replay") == "true"
             assert recovered.json() == json.loads(reply_path.read_text(encoding="utf-8"))
-            changed = launch(_KEY, {**body, "params": {"local_label": "changed intent"}})
+            changed = launch(_KEY, changed_body)
             assert changed.status_code == 409, changed.text
             assert changed.json()["code"] == "workflow_launch_intent_body_conflict"
             pending = launch(_PENDING_KEY)
@@ -178,48 +274,66 @@ def _exercise_worker(root: Path, phase: str) -> None:
             assert dual.status_code == 422, dual.text
         output = {
             "pid": os.getpid(),
+            "before": before,
             "response": response.json(),
             "legacy": legacy.json(),
             "owner": _snapshot(db),
         }
 
-    (root / f"{phase}.json").write_text(json.dumps(output, sort_keys=True), encoding="utf-8")
+    output_path.write_text(json.dumps(output, sort_keys=True), encoding="utf-8")
 
 
 def test_ordinary_workflow_intent_reopens_in_a_second_runtime_process(tmp_path: Path) -> None:
-    """A second independently initialized Runtime serves the exact original receipt."""
-    repo_root = Path(__file__).resolve().parents[4]
-    for phase in ("producer", "reader"):
-        result = subprocess.run(
-            [sys.executable, "-B", str(Path(__file__).resolve()), str(tmp_path), phase],
-            cwd=repo_root,
-            env={
-                **os.environ,
-                "PYTHONPATH": os.pathsep.join(
-                    map(str, (repo_root / "src", repo_root, repo_root / "tests"))
-                ),
-            },
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            check=False,
-            timeout=150,
-        )
-        assert result.returncode == 0, result.stdout[-6000:]
+    """A late owner commits once and exits before a fresh Runtime replays its receipt."""
+    with _runtime_process(tmp_path, "producer") as producer:
+        _wait_for_marker(tmp_path / "owner-pending", process=producer)
+        with _runtime_process(tmp_path, "contender") as contender:
+            _assert_worker_exit(contender, tmp_path, "contender")
+        assert producer.poll() is None
+        overlapping = json.loads((tmp_path / "contender.json").read_text(encoding="utf-8"))
+        assert overlapping["before"] == overlapping["owner"]
+        pending = overlapping["owner"]
+        assert sorted(row[1] for row in pending["intent"]) == ["completed", "pending", "pending"]
+        assert len(pending["jobs"]) == len(pending["creation"]) == len(pending["outbox"]) == 2
+        (tmp_path / "contender-joined").touch()
+        _assert_worker_exit(producer, tmp_path, "producer", exit_code=_COMMITTED_WITHOUT_REPLY)
+
+    with closing(sqlite3.connect(tmp_path / "control.sqlite3")) as connection:
+        stored = connection.execute(
+            "SELECT result_ref_json FROM runtime_operation_intents "
+            "WHERE intent_id = ? AND purpose = 'control.workflow_launch.v1' AND state = 'completed'",
+            (hashlib.sha256(_LATE_KEY.encode()).hexdigest(),),
+        ).fetchone()
+    assert stored is not None
+    (tmp_path / "committed-before-reply.json").write_text(stored[0], encoding="utf-8")
+
+    with _runtime_process(tmp_path, "reader") as reader:
+        _assert_worker_exit(reader, tmp_path, "reader")
+
     first = json.loads((tmp_path / "producer.json").read_text(encoding="utf-8"))
-    second = json.loads((tmp_path / "reader.json").read_text(encoding="utf-8"))
-    assert first["pid"] != second["pid"]
-    assert first["response"] == second["response"]
-    assert first["legacy"] == second["legacy"]
-    assert first["owner"] == second["owner"]
-    owner = second["owner"]
-    withheld = json.loads((tmp_path / "committed-before-reply.json").read_text(encoding="utf-8"))
-    expected = (second["response"], withheld, second["legacy"])
+    fresh = json.loads((tmp_path / "reader.json").read_text(encoding="utf-8"))
+    assert len({first["pid"], overlapping["pid"], fresh["pid"]}) == 3
+    assert first["response"] == fresh["response"]
+    assert first["legacy"] == fresh["legacy"]
+    assert fresh["before"] == fresh["owner"]
+    owner = fresh["owner"]
+    withheld = json.loads(stored[0])
+    expected = (fresh["response"], withheld, fresh["legacy"])
     assert owner["jobs"] == sorted([[item["job_id"], item["run_id"], 0] for item in expected])
     job_ids = sorted(item["job_id"] for item in expected)
     assert sorted(row[1] for row in owner["creation"]) == job_ids
     assert sorted(row[1] for row in owner["outbox"]) == job_ids
     assert sorted(row[1] for row in owner["intent"]) == ["completed", "completed", "pending"]
+    initial_rows = first["owner"]["row_digests"]
+    for table, prior in pending["row_digests"].items():
+        final = owner["row_digests"][table]
+        if table == "intents":
+            assert set(initial_rows[table]) < set(prior)
+            assert set(initial_rows[table]) < set(final)
+        else:
+            assert prior == initial_rows[table]
+            assert len(final) == len(prior) + 1
+            assert set(prior) < set(final)
 
 
 if __name__ == "__main__":

@@ -445,6 +445,55 @@ class TestMetricSearcher:
         assert response.needs_disambiguation
         assert len(response.results) >= 2
 
+    @pytest.mark.parametrize("max_results", [1, 5])
+    def test_result_limit_preserves_search_resolution(
+        self, sample_contracts: list[DataContract], max_results: int
+    ) -> None:
+        nominal, real, unemployment = sample_contracts[:3]
+        real = real.model_copy(update={"aliases": [*real.aliases, "gdp"]})
+        searcher = MetricSearcher([real, nominal, unemployment], max_results=max_results)
+
+        response = searcher.search("gdp")
+        assert response.needs_disambiguation
+        assert [result.contract.metric_id for result in response.results] == [
+            nominal.metric_id,
+            real.metric_id,
+        ][:max_results]
+        assert all(result.confidence == 1.0 for result in response.results)
+        with pytest.raises(ValueError, match="Ambiguous query"):
+            searcher.resolve("gdp")
+
+        assert searcher.search("gdp real nominal").needs_disambiguation
+        assert searcher.search("product").needs_disambiguation
+        assert searcher.resolve("unemployment").metric_id == unemployment.metric_id
+        empty = searcher.search("nonexistent_metric_xyz")
+        assert empty.needs_disambiguation and not empty.results
+
+    def test_small_display_limit_keeps_the_semantic_contender_basis(
+        self, sample_contracts: list[DataContract]
+    ) -> None:
+        query = "field canoe saffron compass"
+        template = sample_contracts[0]
+        contracts = [
+            template.model_copy(
+                update={
+                    "metric_id": f"{template.metric_id}_{index}",
+                    "description": f"{template.description} {query}",
+                }
+            )
+            for index in range(6)
+        ]
+        full = MetricSearcher(contracts).search(query)
+        limited = MetricSearcher(contracts, max_results=1).search(query)
+
+        assert full.needs_disambiguation and limited.needs_disambiguation
+        assert full.best_match is not None and limited.best_match is not None
+        assert full.best_match.route == limited.best_match.route == "semantic"
+        assert full.best_match.contract.metric_id == limited.best_match.contract.metric_id
+        assert len(full.results) == 5 and len(limited.results) == 1
+        assert full.plan_steps == limited.plan_steps
+        assert full.plan_steps[1]["candidate_count"] == len(contracts)
+
     def test_ambiguous_query_uses_best_alias_per_metric(
         self, sample_contracts: list[DataContract]
     ) -> None:
@@ -563,6 +612,54 @@ class TestMetricSearcher:
         assert "us.macro.gdp_nominal" in changed
         assert after is not None
         assert before.vector_metadata.fingerprint != after.vector_metadata.fingerprint
+
+    def test_semantic_refresh_distinguishes_omitted_empty_and_replacement_bindings(
+        self, sample_contracts: list[DataContract]
+    ) -> None:
+        metric_id = sample_contracts[0].metric_id
+        original_query = "field canoe saffron compass"
+        replacement_query = "specimen herbs lighthouse atlas"
+        original = SourceBinding(
+            metric_id=metric_id,
+            connector_id="worldbank.wdi",
+            dataset_id="NY.GDP.MKTP.CD",
+            aliases=[original_query],
+        )
+        replacement = original.model_copy(update={"aliases": [replacement_query]})
+        searcher = MetricSearcher(sample_contracts, bindings=[original])
+
+        before = searcher.semantic_index.document(metric_id)
+        match = searcher.search(original_query).best_match
+        assert before is not None and match is not None
+        assert (match.contract.metric_id, match.route) == (metric_id, "semantic")
+        assert searcher.refresh_semantic_index(sample_contracts) == []
+        retained = searcher.semantic_index.document(metric_id)
+        assert retained is not None
+        assert retained.vector_metadata.fingerprint == before.vector_metadata.fingerprint
+        assert searcher.search(original_query).best_match is not None
+
+        assert searcher.refresh_semantic_index(sample_contracts, bindings=[]) == [metric_id]
+        fresh = MetricSearcher(sample_contracts, bindings=[])
+        cleared = searcher.semantic_index.document(metric_id)
+        fresh_document = fresh.semantic_index.document(metric_id)
+        assert cleared is not None and fresh_document is not None
+        assert cleared.vector_metadata.fingerprint == fresh_document.vector_metadata.fingerprint
+        assert searcher.search(original_query).results == fresh.search(original_query).results == []
+
+        assert searcher.refresh_semantic_index(sample_contracts, bindings=[replacement]) == [
+            metric_id
+        ]
+        assert not searcher.search(original_query).results
+        updated = searcher.semantic_index.document(metric_id)
+        fresh_replacement = MetricSearcher(sample_contracts, bindings=[replacement])
+        fresh_document = fresh_replacement.semantic_index.document(metric_id)
+        assert updated is not None and fresh_document is not None
+        assert "lighthouse" in updated.tokens and "compass" not in updated.tokens
+        assert updated.vector_metadata.fingerprint == fresh_document.vector_metadata.fingerprint
+        assert (
+            searcher.search(replacement_query).results
+            == fresh_replacement.search(replacement_query).results
+        )
 
     def test_semantic_refresh_invalidates_on_binding_metadata_change(
         self, sample_contracts: list[DataContract]

@@ -83,7 +83,7 @@ def _copy_filters_template(filters_template: dict[str, list[str]]) -> dict[str, 
 
 
 class FastLaneResolver:
-    """Resolves `DataNeed` into ranked candidates and concrete fetch plans."""
+    """Rank sources and plan fetches for a selected metric."""
 
     def __init__(
         self,
@@ -130,15 +130,25 @@ class FastLaneResolver:
         warnings: list[str] = []
 
         for need in data_needs:
-            candidates = self.resolve_candidates_for_need(
+            selected_metric, candidates = self._rank_candidates_for_need(
                 need,
                 max_candidates=max_candidates_per_need,
+                prioritize_selected=True,
             )
             if not candidates:
                 warnings.append(f"No FastLane candidates for metric '{need.metric}'")
                 continue
             all_candidates.extend(candidates)
-            primary = candidates[0]
+            if selected_metric is None:
+                warnings.append(
+                    f"FastLane metric '{need.metric}' needs clarification before execution"
+                )
+                continue
+            executable = [item for item in candidates if item.metric_id == selected_metric]
+            if not executable:
+                warnings.append(f"No FastLane binding for selected metric '{selected_metric}'")
+                continue
+            primary = executable[0]
             fallbacks = [
                 FetchPlanFallback(
                     connector_id=item.connector_id,
@@ -153,7 +163,7 @@ class FastLaneResolver:
                         "rank": item.rank,
                     },
                 )
-                for item in candidates[1 : max_fallbacks + 1]
+                for item in executable[1 : max_fallbacks + 1]
             ]
             plan = FetchPlan(
                 plan_id=_stable_id("plan", need.metric, primary.connector_id, primary.dataset_id),
@@ -202,7 +212,18 @@ class FastLaneResolver:
         *,
         max_candidates: int = 5,
     ) -> list[MetricCandidate]:
-        metric_candidates = self._resolve_metric_candidates(need.metric)
+        """Return the ranked source candidates for this need."""
+        _, ranked = self._rank_candidates_for_need(need, max_candidates=max_candidates)
+        return ranked
+
+    def _rank_candidates_for_need(
+        self,
+        need: DataNeed,
+        *,
+        max_candidates: int,
+        prioritize_selected: bool = False,
+    ) -> tuple[str | None, list[MetricCandidate]]:
+        selected_metric, metric_candidates = self._resolve_metric_candidates(need.metric)
         ranked: list[MetricCandidate] = []
         for metric_candidate in metric_candidates:
             metric_id = metric_candidate.metric_id
@@ -253,6 +274,7 @@ class FastLaneResolver:
 
         ranked.sort(
             key=lambda item: (
+                prioritize_selected and item.metric_id != selected_metric,
                 -item.confidence,
                 -item.trust_score,
                 item.latency_estimate_ms if item.latency_estimate_ms is not None else 1_000_000,
@@ -261,17 +283,19 @@ class FastLaneResolver:
             )
         )
 
-        return [
+        return selected_metric, [
             candidate.model_copy(update={"rank": rank}, deep=True)
             for rank, candidate in enumerate(ranked[:max_candidates], start=1)
         ]
 
-    def _resolve_metric_candidates(self, metric_query: str) -> list[ResolvedMetricCandidate]:
+    def _resolve_metric_candidates(
+        self, metric_query: str
+    ) -> tuple[str | None, list[ResolvedMetricCandidate]]:
         query = metric_query.strip()
         if not query:
-            return []
+            return None, []
         if query in self._bindings.list_metric_ids():
-            return [
+            return query, [
                 ResolvedMetricCandidate(
                     metric_id=query,
                     confidence=1.0,
@@ -294,7 +318,7 @@ class FastLaneResolver:
                 )
             ]
         if query in self._contracts:
-            return [
+            return query, [
                 ResolvedMetricCandidate(
                     metric_id=query,
                     confidence=1.0,
@@ -334,7 +358,8 @@ class FastLaneResolver:
             for result in response.results
         ]
         if ranked:
-            return ranked
+            selected = response.best_match if not response.needs_disambiguation else None
+            return selected.contract.metric_id if selected else None, ranked
         wildcard_bindings = self._bindings.search(query, limit=10)
         seen: set[str] = set()
         fallback: list[ResolvedMetricCandidate] = []
@@ -365,7 +390,7 @@ class FastLaneResolver:
                     },
                 )
             )
-        return fallback
+        return None, fallback
 
     def _score_binding(
         self,

@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from .source_bindings import SourceBinding
 
 
+_DEFAULT_MAX_RESULTS = 5
+
+
 @dataclass
 class SearchResult:
     """
@@ -62,7 +65,7 @@ class SearchResponse:
 
     Attributes:
         results: List of search results, sorted by confidence (descending)
-        needs_disambiguation: True if human clarification is needed
+        needs_disambiguation: Whether the ranked candidates require clarification
         query: The original query string
         total_candidates: Total metrics considered
         plan_steps: Explainable ordered search-plan steps
@@ -82,7 +85,7 @@ class SearchResponse:
 
     @property
     def is_ambiguous(self) -> bool:
-        """True if there are multiple high-confidence matches."""
+        """Return whether the displayed results have a near tie."""
 
         if len(self.results) < 2:
             return False
@@ -103,7 +106,7 @@ class MetricSearcher:
         *,
         bindings: Sequence[SourceBinding] | None = None,
         threshold: float = 0.7,
-        max_results: int = 5,
+        max_results: int = _DEFAULT_MAX_RESULTS,
     ) -> None:
         self._contracts: dict[str, DataContract] = {c.metric_id: c for c in contracts}
         self._threshold = threshold
@@ -130,11 +133,16 @@ class MetricSearcher:
         *,
         bindings: Sequence[SourceBinding] | None = None,
     ) -> list[str]:
-        """Refresh lexical + semantic indices and return changed metric ids."""
+        """Refresh the indices and return changed metric IDs.
+
+        An omitted binding set keeps the current enrichment. An explicit set
+        replaces it, including when the new set is empty.
+        """
 
         next_contracts = list(contracts)
         self._contracts = {contract.metric_id: contract for contract in next_contracts}
-        self._bindings = list(bindings or self._bindings)
+        if bindings is not None:
+            self._bindings = list(bindings)
         self._alias_index = {}
         self._build_alias_index(next_contracts)
         return self._semantic_index.refresh(next_contracts, self._bindings)
@@ -207,7 +215,8 @@ class MetricSearcher:
 
         semantic_matches = self._semantic_index.search(
             query_lower,
-            limit=self._max_results * 3,
+            # A smaller display limit keeps the default semantic contender set.
+            limit=max(self._max_results, _DEFAULT_MAX_RESULTS) * 3,
             min_score=0.28,
         )
         plan_steps.append(
@@ -256,8 +265,8 @@ class MetricSearcher:
             results = lexical_matches
 
         results.sort(key=lambda item: (-item.confidence, item.binding.metric_id))
-        results = results[: self._max_results]
         needs_disambiguation = self._needs_disambiguation(results)
+        results = results[: self._max_results]
 
         for result in results:
             if result.is_deprecated:
@@ -269,7 +278,7 @@ class MetricSearcher:
 
         return SearchResponse(
             results=results,
-            needs_disambiguation=needs_disambiguation,
+            needs_disambiguation=needs_disambiguation or not results,
             query=query,
             total_candidates=len(self._contracts),
             plan_steps=plan_steps,

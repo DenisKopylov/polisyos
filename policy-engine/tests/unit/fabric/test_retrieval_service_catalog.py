@@ -31,7 +31,15 @@ from polisyos.data_forge.domains.catalog.knowledge.types import (
     MetricBindingMatch,
     ResolvedFetchTarget,
 )
-from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolveResult
+from polisyos.fabric.catalog.contract import (
+    DataContract,
+    DataContractCollection,
+    DataType,
+    Granularity,
+    PIITier,
+)
+from polisyos.fabric.catalog.resolver_fast_lane import FastLaneResolver, FastLaneResolveResult
+from polisyos.fabric.catalog.source_bindings import SourceBinding, SourceBindingCollection
 from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest, FetchResult
 from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
 from polisyos.fabric.retrieval.executor import FetchExecutor
@@ -1431,6 +1439,91 @@ def test_retrieval_service_reports_resolution_route_breakdown(tmp_path) -> None:
         "semantic": 1,
     }
     assert outcome.telemetry["resolution_routes"]["selected"] == {"semantic": 1}
+
+
+def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the same selected curated owner through FastLane and RetrievalService."""
+    monkeypatch.setenv("POLISYOS_RETRIEVAL_FASTLANE_ENABLED", "true")
+    adult = "local.labour.adult"
+    youth = "local.labour.youth"
+    curated_metrics = (
+        (adult, "Adult labor force share", ["survey employment", "adult participation"]),
+        (
+            youth,
+            "Youth labor force share",
+            ["survey employment", "adult indicator proxy", "school enrollment"],
+        ),
+    )
+    contracts = DataContractCollection(
+        schema_version="1.0",
+        contracts=[
+            DataContract(
+                metric_id=metric_id,
+                display_name=display_name,
+                description="Curated example labour measure",
+                dtype=DataType.FLOAT,
+                unit="ratio",
+                granularity=Granularity.YEARLY,
+                source_system="example",
+                source_table="series",
+                source_column="value",
+                pii_tier=PIITier.NONE,
+                aliases=aliases,
+            )
+            for metric_id, display_name, aliases in curated_metrics
+        ],
+    )
+    bindings = SourceBindingCollection(
+        bindings=[
+            SourceBinding(
+                metric_id=metric_id,
+                connector_id="worldbank.wdi",
+                dataset_id=dataset_id,
+                trust=0.7,
+                priority=priority,
+            )
+            for metric_id, dataset_id, priority in (
+                (adult, "adult-primary", 10),
+                (adult, "adult-fallback", 20),
+                (youth, "youth-primary", 5),
+            )
+        ]
+    )
+    (tmp_path / "data_contracts.json").write_text(contracts.model_dump_json(), encoding="utf-8")
+    (tmp_path / "source_bindings.json").write_text(bindings.model_dump_json(), encoding="utf-8")
+    fastlane = FastLaneResolver(curated_dir=tmp_path)
+    retrieval = RetrievalService(curated_dir=tmp_path, cas_root=tmp_path / "cas", fastlane=fastlane)
+
+    for query, expected_metric_ids in (
+        ("survey employment", {adult, youth}),
+        ("participation context", {adult}),
+    ):
+        need = DataNeed(metric=query)
+        preview = fastlane.search_catalog(metric_query=query)
+        assert {item.metric_id for item in preview} == expected_metric_ids
+        limited = fastlane.resolve([need], max_candidates_per_need=1)
+        assert not limited.fetch_plans and len(limited.candidates) == 1
+        assert limited.candidates[0].metric_id in expected_metric_ids
+        served = retrieval.resolve(
+            DataResolveRequest(data_needs=[need], mode="fastlane", allow_explore_fallback=False)
+        )
+        assert not served.fetch_plans
+        assert {item.metric_id for item in served.candidates} == expected_metric_ids
+        assert f"FastLane metric '{query}' needs clarification before execution" in served.warnings
+
+    for query in (adult, "adult participation", "indicator adult participation"):
+        observed = retrieval.resolve(
+            DataResolveRequest(data_needs=[DataNeed(metric=query)], mode="fastlane")
+        )
+        assert len(observed.fetch_plans) == 1
+        plan = observed.fetch_plans[0]
+        assert (plan.metric_id, plan.dataset_id) == (adult, "adult-primary")
+        assert [(fallback.metric_id, fallback.dataset_id) for fallback in plan.fallbacks] == [
+            (adult, "adult-fallback")
+        ]
+    assert {item.metric_id for item in observed.candidates} == {adult, youth}
 
 
 def test_fallback_to_plan_updates_metric_id_and_analytics() -> None:

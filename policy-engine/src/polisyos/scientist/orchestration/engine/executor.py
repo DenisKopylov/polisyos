@@ -132,6 +132,7 @@ if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.registry import NodeRegistry
     from polisyos.scientist.orchestration.engine.state import ExperimentState
     from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+    from polisyos.scientist.orchestration.memory.authority import MemoryAuthorityRecord
 
 _CACHE_BYPASS_DISABLED = 1
 _CACHE_BYPASS_KEY_ERROR = 2
@@ -1071,7 +1072,8 @@ def _ensure_memory_authority_for_serious_output(
     state: ExperimentState,
     *,
     publication_budget: CheckpointPublicationBudget | None = None,
-) -> ExperimentState:
+) -> tuple[ExperimentState, tuple[MemoryAuthorityRecord, ArtifactRef] | None]:
+    """Prepare verified memory state and any new record for the active run owner."""
     owner = ctx.run.artifact_tenant_context()
     if state.run_id != ctx.run.run_manifest.run_id:
         raise ValueError("memory_authority_scope_mismatch")
@@ -1139,6 +1141,7 @@ def _ensure_memory_authority_for_serious_output(
             raise ValueError("memory_authority_producer_not_established")
     elif _MEMORY_AUTHORITY_REF_PARAM in state.params:
         raise ValueError("memory_authority_history_not_established")
+    authority_to_record = None
     if producer_ref is not None:
         record_ref = producer_ref
         record = _load_memory_authority_artifact(
@@ -1178,18 +1181,7 @@ def _ensure_memory_authority_for_serious_output(
             publication_budget.require_active(
                 "workflow_memory_authority", execution_state="unknown"
             )
-        ctx.run.emit(
-            _MEMORY_AUTHORITY_PHASE,
-            _MEMORY_AUTHORITY_EVENT,
-            outputs=[record_ref],
-            metrics={
-                "authority_recorded": 1,
-                "memory_used": int(authorized.memory_used),
-                "runtime_owned": int(authorized.runtime_owned),
-                "emission_order": authorized.emission_order,
-                "serious_output_influence_order": authorized.serious_output_influence_order,
-            },
-        )
+        authority_to_record = (authorized, record_ref)
     next_state = branch_state(
         state,
         write_paths=(
@@ -1199,7 +1191,24 @@ def _ensure_memory_authority_for_serious_output(
     ).state
     next_state.params[_MEMORY_AUTHORITY_RECORD_PARAM] = authorized.to_trace_dict()
     next_state.params[_MEMORY_AUTHORITY_REF_PARAM] = record_ref.model_dump(mode="json")
-    return next_state
+    return next_state, authority_to_record
+
+
+def _emit_workflow_memory_authority(
+    ctx: ExecutionContext, record: MemoryAuthorityRecord, reference: ArtifactRef
+) -> None:
+    ctx.run.emit(
+        _MEMORY_AUTHORITY_PHASE,
+        _MEMORY_AUTHORITY_EVENT,
+        outputs=[reference],
+        metrics={
+            "authority_recorded": 1,
+            "memory_used": int(record.memory_used),
+            "runtime_owned": int(record.runtime_owned),
+            "emission_order": record.emission_order,
+            "serious_output_influence_order": record.serious_output_influence_order,
+        },
+    )
 
 
 def _workflow_selects_research_dag(workflow: WorkflowSpec, state: ExperimentState) -> bool:
@@ -1347,7 +1356,11 @@ class WorkflowExecutor:
         _validate_required_binds(workflow.required_binds, state)
         replay_source_ref = state.inputs.get(SNAPSHOT_INPUT_KEY)
         if _requires_workflow_memory_authority(state):
-            state = _ensure_memory_authority_for_serious_output(self._ctx, state)
+            state, authority_to_record = _ensure_memory_authority_for_serious_output(
+                self._ctx, state
+            )
+            if authority_to_record is not None:
+                _emit_workflow_memory_authority(self._ctx, *authority_to_record)
 
         initial_state = snapshot_state(state)
         workflow_ref = self._persist_workflow_spec(workflow, return_selected_profile=True)

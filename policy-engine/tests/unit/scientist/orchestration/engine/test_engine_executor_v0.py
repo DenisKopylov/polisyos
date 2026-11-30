@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from threading import Event
+from datetime import UTC, datetime, timedelta
+from threading import Event, get_ident
+from time import sleep
 
 import pytest
 
@@ -17,9 +19,15 @@ from polisyos.core.run.context import RunContext
 from polisyos.core.security.access_scope import AccessScope
 from polisyos.core.security.tenant_context import clear_tenant_context, tenant_scope
 from polisyos.core.trace import TraceRecord
+from polisyos.scientist.orchestration.engine import async_executor
 from polisyos.scientist.orchestration.engine.builtins import builtin_nodes
+from polisyos.scientist.orchestration.engine.checkpoint import CheckpointPublicationBudget
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
-from polisyos.scientist.orchestration.engine.errors import CycleDetectedError, UnknownNodeError
+from polisyos.scientist.orchestration.engine.errors import (
+    CycleDetectedError,
+    UnknownNodeError,
+    WorkflowTimeoutError,
+)
 from polisyos.scientist.orchestration.engine.executor import (
     WorkflowExecutionResult,
     WorkflowExecutor,
@@ -489,7 +497,10 @@ def _resume_after_memory_producer(monkeypatch, tmp_path, ctx, registry, workflow
         interruption.setattr(ctx.run, "emit", stop_after_memory_event)
         with pytest.raises(OSError, match="parked_after_memory_producer"):
             _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+    return _reopen_memory_producer(tmp_path, ctx, initial)
 
+
+def _reopen_memory_producer(tmp_path, ctx, initial):
     events = _memory_trace(ctx.run)
     assert not any(event.event == "NODE_STARTED" for event in events)
     (memory_event,) = [event for event in events if event.event == "MEMORY_AUTHORITY_RECORDED"]
@@ -648,57 +659,161 @@ def test_executor_refuses_unverified_selected_memory(tmp_path, scoped_memory_wor
         )
 
 
-def test_async_executor_cancellation_during_memory_event_admits_no_node(
+@pytest.mark.asyncio
+async def test_async_executor_cancellation_after_memory_worker_check_admits_no_event(
     monkeypatch, scoped_memory_workflow
 ):
     ctx, registry, workflow, initial = scoped_memory_workflow
-    entered = Event()
+    owner_thread = get_ident()
+    checked = Event()
     release = Event()
-    physically_finished = Event()
-    original_emit = ctx.run.trace.emit
+    worker_finished = Event()
+    physically_written: list[ArtifactRef] = []
+    original_put = ctx.store.put_bytes
+    original_check = CheckpointPublicationBudget.require_active
+    original_worker = async_executor._ensure_memory_authority_for_serious_output
 
-    def hold_physical_memory_event(record):
-        if record.event == "MEMORY_AUTHORITY_RECORDED":
-            entered.set()
-            assert release.wait(timeout=5)
-            original_emit(record)
-            physically_finished.set()
-        else:
-            original_emit(record)
+    def remember_memory_write(data, options, *, return_selected_profile=False):
+        reference = original_put(data, options, return_selected_profile=return_selected_profile)
+        if options.kind == "scientist.memory_authority_record":
+            physically_written.append(reference)
+        return reference
 
-    monkeypatch.setattr(ctx.run.trace, "emit", hold_physical_memory_event)
+    def hold_after_worker_check(budget, operation, *, execution_state="not_admitted"):
+        original_check(budget, operation, execution_state=execution_state)
+        if (
+            operation == "workflow_memory_authority"
+            and execution_state == "unknown"
+            and get_ident() != owner_thread
+        ):
+            checked.set()
+            assert release.wait(5)
 
-    async def cancel_while_event_is_entered() -> None:
-        task = asyncio.create_task(
-            LocalWorkflowRunner(max_parallelism=1).execute_workflow(
-                workflow, initial, ctx, registry
-            )
-        )
+    def observe_worker_return(*args, **kwargs):
         try:
-            assert await asyncio.to_thread(entered.wait, 5)
-            assert not physically_finished.is_set()
-            task.cancel()
-            release.set()
-            with pytest.raises(
-                asyncio.CancelledError,
-                match="execution_state=unknown; publication_operation=workflow_memory_authority",
-            ):
-                await task
+            return original_worker(*args, **kwargs)
         finally:
-            release.set()
-            if not task.done():
-                await asyncio.gather(task, return_exceptions=True)
+            worker_finished.set()
 
-    asyncio.run(cancel_while_event_is_entered())
-    assert physically_finished.is_set()
+    monkeypatch.setattr(ctx.store, "put_bytes", remember_memory_write)
+    monkeypatch.setattr(CheckpointPublicationBudget, "require_active", hold_after_worker_check)
+    monkeypatch.setattr(
+        async_executor, "_ensure_memory_authority_for_serious_output", observe_worker_return
+    )
+    runner = LocalWorkflowRunner(max_parallelism=1)
+    task = asyncio.create_task(runner.execute_workflow(workflow, initial, ctx, registry))
+    try:
+        assert await asyncio.to_thread(checked.wait, 5)
+        (ref,) = physically_written
+        assert ref.manifest_profile_sha256 and ctx.store.verify(ref).ok
+        assert ctx.run.trace_path is not None
+        before = ctx.run.trace_path.read_bytes()
+        task.cancel()
+        release.set()
+        # Observe the worker's return before the owner resumes cancellation cleanup.
+        assert worker_finished.wait(5)
+        after_worker = ctx.run.trace_path.read_bytes()
+        with pytest.raises(
+            asyncio.CancelledError,
+            match="execution_state=unknown; publication_operation=workflow_memory_authority",
+        ):
+            await task
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+    assert after_worker == before
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED", "RUN_FINALIZED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+    assert "memory_authority_record" not in initial.params
+
+
+@pytest.mark.asyncio
+async def test_async_executor_memory_event_deadline_expires_after_worker_before_admission(
+    monkeypatch, scoped_memory_workflow
+):
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    trace_path = ctx.run.trace_path
+    assert trace_path is not None
+    before = trace_path.read_bytes()
+    original_worker_wait = async_executor._run_checkpoint_blocking
+
+    async def hold_prepared_authority(*args, publication_budget, operation, **kwargs):
+        result = await original_worker_wait(
+            *args, publication_budget=publication_budget, operation=operation, **kwargs
+        )
+        if operation == "workflow_memory_authority":
+            _, authority_to_record = result
+            assert authority_to_record is not None
+            _, reference = authority_to_record
+            assert reference.manifest_profile_sha256 and ctx.store.verify(reference).ok
+            remaining = publication_budget.remaining_seconds(operation)
+            assert remaining is not None and remaining > 0
+            await asyncio.sleep(remaining + 0.025)
+        return result
+
+    monkeypatch.setattr(async_executor, "_run_checkpoint_blocking", hold_prepared_authority)
+    runner = LocalWorkflowRunner(
+        max_parallelism=1, workflow_deadline_at=datetime.now(UTC) + timedelta(seconds=2)
+    )
+    with pytest.raises(WorkflowTimeoutError) as stopped:
+        await runner.execute_workflow(workflow, initial, ctx, registry)
+    assert stopped.value.details["execution_state"] == "not_admitted"
+    assert stopped.value.details["publication_operation"] == "workflow_memory_authority_event"
+    assert trace_path.read_bytes() == before
+    assert "memory_authority_record" not in initial.params
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+async def test_async_executor_stopping_after_memory_event_retains_exact_owned_record(
+    tmp_path, monkeypatch, scoped_memory_workflow, stop
+):
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    original_emit = ctx.run.trace.emit
+    deadline = datetime.now(UTC) + timedelta(seconds=2) if stop == "deadline" else None
+
+    def stop_after_owned_event(record):
+        original_emit(record)
+        if record.event == "MEMORY_AUTHORITY_RECORDED":
+            assert asyncio.current_task() is task
+            if deadline is None:
+                task.cancel()
+            else:
+                remaining = (deadline - datetime.now(UTC)).total_seconds()
+                assert remaining > 0
+                sleep(remaining + 0.025)
+
+    monkeypatch.setattr(ctx.run.trace, "emit", stop_after_owned_event)
+    runner = LocalWorkflowRunner(max_parallelism=1, workflow_deadline_at=deadline)
+    task = asyncio.create_task(runner.execute_workflow(workflow, initial, ctx, registry))
+    if deadline is None:
+        with pytest.raises(
+            asyncio.CancelledError,
+            match="execution_state=unknown; publication_operation=workflow_memory_authority_event",
+        ):
+            await task
+    else:
+        with pytest.raises(WorkflowTimeoutError) as stopped:
+            await task
+        assert stopped.value.details["execution_state"] == "unknown"
+        assert stopped.value.details["publication_operation"] == "workflow_memory_authority_event"
     events = _memory_trace(ctx.run)
     assert not {"NODE_STARTED", "RUN_FINALIZED"}.intersection(event.event for event in events)
-    (memory_event,) = [event for event in events if event.event == "MEMORY_AUTHORITY_RECORDED"]
-    (ref,) = memory_event.refs.outputs
-    assert ref.manifest_profile_sha256
-    record = MemoryAuthorityRecord.model_validate_json(ctx.store.get_bytes(ref))
-    assert record.authority_kind == "no_memory_abstention"
     assert "memory_authority_record" not in initial.params
+
+    reopened, record, ref = _reopen_memory_producer(tmp_path, ctx, initial)
+    resumed = await LocalWorkflowRunner(max_parallelism=1).execute_workflow(
+        workflow, initial, reopened, registry
+    )
+    assert resumed.report.status == "ok"
+    assert resumed.state.params["memory_authority_record"] == record.to_trace_dict()
+    assert ArtifactRef.model_validate(resumed.state.params["memory_authority_record_ref"]) == ref
+    resumed_events = [event.event for event in _memory_trace(reopened.run)]
+    assert resumed_events.count("MEMORY_AUTHORITY_RECORDED") == 1
+    assert resumed_events.count("NODE_STARTED") == resumed_events.count("RUN_FINALIZED") == 1
+    assert resumed_events.index("MEMORY_AUTHORITY_RECORDED") < resumed_events.index("NODE_STARTED")
 
 
 def test_executor_unknown_node(tmp_path):

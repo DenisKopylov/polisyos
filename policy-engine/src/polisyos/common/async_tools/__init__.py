@@ -1058,25 +1058,32 @@ async def run_blocking_async[T](
                 if current_span is not None and current_span.is_recording():
                     # A missing event makes the controlled trace join fail closed.
                     with suppress(Exception):
+                        event_attributes: dict[str, str | bool | int] = {
+                            "call_id": observation.call_id,
+                            "helper_module": str(getattr(helper_function, "__module__", "")),
+                            "helper_code_object_id": hex(id(observation.helper_code)),
+                            "helper_source_sha256": observation.source_sha256,
+                            "caller_module": observation.caller_module,
+                            "caller_code_object_id": hex(id(observation.caller_code)),
+                            "caller_source_sha256": observation.caller_source_sha256,
+                            "profile_revision": observation.profile.revision,
+                            "profile_capacity": observation.profile.capacity,
+                            "worker_thread_ident": worker_thread_ident,
+                            "worker_is_executor": worker_is_executor,
+                            "status": status,
+                        }
+                        profile_queue_capacity = observation.profile.queue_capacity
+                        if profile_queue_capacity is not None:
+                            event_attributes["profile_queue_capacity"] = profile_queue_capacity
+                        executor_capacity = getattr(executor, "_max_workers", None)
+                        if type(executor_capacity) is int:
+                            event_attributes["executor_capacity"] = executor_capacity
+                        executor_queue_capacity = getattr(executor, "_max_queued", None)
+                        if type(executor_queue_capacity) is int:
+                            event_attributes["executor_queue_capacity"] = executor_queue_capacity
                         current_span.add_event(
                             SHARED_EXECUTOR_CALL_EVENT_NAME,
-                            {
-                                "call_id": observation.call_id,
-                                "helper_module": str(getattr(helper_function, "__module__", "")),
-                                "helper_code_object_id": hex(id(observation.helper_code)),
-                                "helper_source_sha256": observation.source_sha256,
-                                "caller_module": observation.caller_module,
-                                "caller_code_object_id": hex(id(observation.caller_code)),
-                                "caller_source_sha256": observation.caller_source_sha256,
-                                "profile_revision": observation.profile.revision,
-                                "profile_capacity": observation.profile.capacity,
-                                "profile_queue_capacity": observation.profile.queue_capacity,
-                                "executor_capacity": getattr(executor, "_max_workers", None),
-                                "executor_queue_capacity": getattr(executor, "_max_queued", None),
-                                "worker_thread_ident": worker_thread_ident,
-                                "worker_is_executor": worker_is_executor,
-                                "status": status,
-                            },
+                            event_attributes,
                         )
         return receipt
 

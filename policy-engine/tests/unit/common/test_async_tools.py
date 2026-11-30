@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from typing import get_type_hints
 
@@ -424,6 +424,71 @@ def test_run_blocking_async_keeps_event_loop_responsive() -> None:
         return ticked
 
     assert run_coro_sync(_exercise()) is True
+
+
+@pytest.mark.asyncio
+async def test_run_blocking_async_trace_attributes_preserve_zero_and_omit_unknown_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+    test_tracer,
+    in_memory_exporter,
+) -> None:
+    from polisyos.common import async_tools
+
+    executor = async_tools._SharedExecutor(max_workers=1, max_queued=0)
+    profile = async_tools.SharedExecutorProfile(
+        capacity=1,
+        revision="trace-capacity-zero-v1",
+        queue_capacity=0,
+    )
+
+    class _ExecutorWithUnavailableCapacity:
+        def __init__(self, delegate: async_tools._SharedExecutor) -> None:
+            self._delegate = delegate
+
+        @property
+        def _max_workers(self) -> None:
+            return None
+
+        def submit(self, function: Callable[[], object]) -> concurrent.futures.Future[object]:
+            return self._delegate.submit(function)
+
+    monkeypatch.setattr(async_tools, "_get_shared_executor", lambda: executor)
+    monkeypatch.setattr(async_tools, "_RUN_CORO_SYNC_EXECUTOR", executor)
+    monkeypatch.setattr(async_tools, "get_shared_executor_profile", lambda: profile)
+    try:
+        with (
+            test_tracer.start_as_current_span("shared-executor-capacity"),
+            async_tools.capture_shared_executor_observations() as observations,
+        ):
+            assert await run_blocking_async(lambda: "known") == "known"
+            monkeypatch.setattr(
+                async_tools,
+                "_get_shared_executor",
+                lambda: _ExecutorWithUnavailableCapacity(executor),
+            )
+            assert await run_blocking_async(lambda: "unknown") == "unknown"
+
+        assert len(observations.snapshot()) == 2
+        spans = in_memory_exporter.get_finished_spans()
+        assert len(spans) == 1
+        events = [
+            event
+            for event in spans[0].events
+            if event.name == async_tools.SHARED_EXECUTOR_CALL_EVENT_NAME
+        ]
+        assert len(events) == 2
+        known_attributes = dict(events[0].attributes)
+        unknown_attributes = dict(events[1].attributes)
+
+        assert known_attributes["profile_queue_capacity"] == 0
+        assert known_attributes["executor_capacity"] == 1
+        assert known_attributes["executor_queue_capacity"] == 0
+        assert unknown_attributes["profile_queue_capacity"] == 0
+        assert "executor_capacity" not in unknown_attributes
+        assert "executor_queue_capacity" not in unknown_attributes
+        assert unknown_attributes["worker_is_executor"] is True
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
 
 
 def test_run_blocking_async_times_out() -> None:

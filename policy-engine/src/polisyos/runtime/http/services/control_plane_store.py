@@ -301,6 +301,14 @@ def _job_event_topic(event_type: str) -> str:
     return f"control.job.{normalized}"
 
 
+def _job_failure_event_error_message(error_message: str) -> str:
+    return error_message[:500]
+
+
+def _job_dead_letter_error_message(error_message: str | None) -> str:
+    return (error_message or "control job failed")[:2000]
+
+
 def _progress_carrier_ref(
     *,
     progress: Mapping[str, Any] | None,
@@ -9284,7 +9292,7 @@ class ControlPlaneStore:
             self.upsert_progress(job_id=job_id, progress=progress)
         event_payload: dict[str, Any] = {
             "state": "failed",
-            "error_message": error_message[:500],
+            "error_message": _job_failure_event_error_message(error_message),
         }
         if fence is not None:
             event_payload.update({"lease_owner": fence[0], "attempt": fence[1]})
@@ -10556,9 +10564,12 @@ class ControlPlaneStore:
 
             failure = self.get_job_terminal_source_event_record(job_id)
             if (
-                failure.event_type != "job_failed"
-                or failure.payload.get("attempt") != job.attempt
-                or failure.payload.get("error_message") != job.error_message
+                job.error_message is None
+                or failure.event_type != "job_failed"
+                or failure.payload.get("state") != "failed"
+                or not _json_values_equal_strict(failure.payload.get("attempt"), job.attempt)
+                or failure.payload.get("error_message")
+                != _job_failure_event_error_message(job.error_message)
             ):
                 raise ValueError("candidate_terminal_custody_failure_not_established")
             failure_outbox = self._get_outbox_event_by_key(
@@ -10574,18 +10585,28 @@ class ControlPlaneStore:
                 "SELECT * FROM control_dead_letter_jobs WHERE job_id = ?" + lock_suffix,
                 (job_id,),
             )
+            expected_outbox_identity = _control_job_outbox_identity_envelope(job)
             if (
                 failure_outbox is None
                 or failure_outbox.job_id != job_id
                 or failure_outbox.run_id != job.run_id
-                or failure_outbox.payload.get("attempt") != job.attempt
-                or failure_outbox.payload.get("error_message") != job.error_message
+                or not _json_values_equal_strict(failure_outbox.payload.get("attempt"), job.attempt)
+                or failure_outbox.payload.get("error_message") != failure.payload["error_message"]
                 or failure_outbox.payload.get("state") != "failed"
+                or not _json_values_equal_strict(
+                    {
+                        field: failure_outbox.payload[field]
+                        for field in expected_outbox_identity
+                        if field in failure_outbox.payload
+                    },
+                    expected_outbox_identity,
+                )
                 or dead_letter is None
                 or dead_letter["attempt"] != job.attempt
                 or dead_letter["job_kind"] != job.kind
                 or dead_letter["run_id"] != job.run_id
-                or dead_letter["error_message"] != job.error_message
+                or dead_letter["pipeline_id"] != job.pipeline_id
+                or dead_letter["error_message"] != _job_dead_letter_error_message(job.error_message)
             ):
                 raise ValueError("candidate_terminal_custody_failure_history_missing")
             if not _json_values_equal_strict(job.progress, failure_outbox.payload.get("progress")):
@@ -13397,7 +13418,7 @@ class ControlPlaneStore:
             record.run_id,
             record.pipeline_id,
             record.attempt,
-            (record.error_message or "control job failed")[:2000],
+            _job_dead_letter_error_message(record.error_message),
             _iso(failed_at),
         )
         if self.backend == "sqlite":

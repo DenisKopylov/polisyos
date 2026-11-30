@@ -117,6 +117,7 @@ def _custody_case(
     *,
     interrupted_reentry: bool = False,
     first_frontier: bool = False,
+    failure_message: str = "interrupted publication",
 ) -> tuple[ControlPlaneStore, dict[str, Any], AcquisitionEvaluationFrontierRecord]:
     store = _make_store(tmp_path)
     _, frontier, _ = _bootstrap(store, tmp_path, source_job_id="source-job")
@@ -164,7 +165,7 @@ def _custody_case(
             error_message=(
                 "candidate_experiment_evaluation_recovery_required"
                 if interrupted_reentry
-                else "interrupted publication"
+                else failure_message
             ),
             progress={"state": "failed", "phase": "candidate_experiment", "attempt": attempt},
         )
@@ -833,10 +834,18 @@ def test_candidate_custody_settles_exact_failed_attempt_and_preserves_history(
     assert _rows(path, original.job_id) == after
 
 
+@pytest.mark.parametrize(
+    "failure_message",
+    ["interrupted publication", "", "x" * 2100],
+    ids=["ordinary-message", "empty-message", "truncated-message"],
+)
 def test_candidate_custody_selects_first_frontier_and_preserves_other_candidate(
     tmp_path: Path,
+    failure_message: str,
 ) -> None:
-    store, args, unrelated = _custody_case(tmp_path, first_frontier=True)
+    store, args, unrelated = _custody_case(
+        tmp_path, first_frontier=True, failure_message=failure_message
+    )
     key = args["frontier_cas"].key
     terminal = args["terminal"]
     assert key.candidate_id == terminal.policy_scope.candidate_id
@@ -844,6 +853,19 @@ def test_candidate_custody_selects_first_frontier_and_preserves_other_candidate(
     assert key != unrelated.key
     failed = args["expected_job"]
     failure = store.get_job_terminal_source_event_record(failed.job_id)
+    failure_outbox = store._get_outbox_event_by_key(
+        topic="control.job.failed", event_key=f"{failed.job_id}:job_failed"
+    )
+    expected_dead_letter_message = (
+        failure_message[:2000] if failure_message else "control job failed"
+    )
+    assert failed.error_message == failure_message[:2000]
+    assert failure.payload["error_message"] == failure_message[:500]
+    assert failure_outbox is not None
+    assert failure_outbox.payload["error_message"] == failure_message[:500]
+    assert store.list_dead_letter_jobs(acknowledged=False)[0].error_message == (
+        expected_dead_letter_message
+    )
     assert store.read_acquisition_evaluation_frontier(key) is None
 
     head = store.settle_candidate_experiment_terminal_custody(**args)
@@ -865,7 +887,118 @@ def test_candidate_custody_selects_first_frontier_and_preserves_other_candidate(
     )
     assert custody is not None
     assert custody.payload["failed_event_id"] == failure.event_id
+    assert custody.payload["failed_outbox_event_id"] == failure_outbox.event_id
+    assert custody.payload["dead_letter"]["error_message"] == expected_dead_letter_message
     assert custody.payload["frontier_before_ref"] is None
+
+
+@pytest.mark.parametrize(
+    ("target", "failure_message", "expected_refusal"),
+    [
+        ("dead-letter", "", "candidate_terminal_custody_failure_history_missing"),
+        ("event", "x" * 501, "candidate_terminal_custody_failure_not_established"),
+        ("outbox", "x" * 501, "candidate_terminal_custody_failure_history_missing"),
+    ],
+    ids=["dead-letter", "event", "outbox"],
+)
+def test_candidate_custody_rejects_unprojected_failure_messages(
+    tmp_path: Path, target: str, failure_message: str, expected_refusal: str
+) -> None:
+    store, args, _ = _custody_case(tmp_path, first_frontier=True, failure_message=failure_message)
+    path = tmp_path / "control-plane.sqlite3"
+    job = args["expected_job"]
+    if target == "dead-letter":
+        store._execute(
+            "UPDATE control_dead_letter_jobs SET error_message = ? WHERE job_id = ?",
+            (job.error_message, job.job_id),
+        )
+    elif target == "event":
+        store._execute(
+            "UPDATE control_job_events SET payload_json = json_set(payload_json, '$.error_message', ?) "
+            "WHERE job_id = ? AND event_type = 'job_failed'",
+            (job.error_message, job.job_id),
+        )
+    else:
+        store._execute(
+            "UPDATE control_outbox_events SET payload_json = json_set(payload_json, '$.error_message', ?) "
+            "WHERE job_id = ? AND topic = 'control.job.failed'",
+            (job.error_message, job.job_id),
+        )
+    rows = _rows(path, job.job_id)
+    frontier = _frontier_rows(path)
+
+    with pytest.raises(ValueError, match=expected_refusal):
+        store.settle_candidate_experiment_terminal_custody(**args)
+
+    assert _rows(path, job.job_id) == rows
+    assert _frontier_rows(path) == frontier
+
+
+@pytest.mark.parametrize(
+    ("table", "field", "value"),
+    [
+        ("event", "state", '"completed"'),
+        ("event", "attempt", "true"),
+        ("outbox", "attempt", "true"),
+        ("outbox", "job_id", '"other-job"'),
+        ("outbox", "job_kind", '"natural_language_run"'),
+        ("outbox", "run_id", '"other-run"'),
+        ("outbox", "pipeline_id", None),
+        ("outbox", "effective_execution_profile", '"research"'),
+        ("dead-letter", "pipeline_id", "other-pipeline"),
+    ],
+    ids=[
+        "event-state",
+        "event-attempt-type",
+        "outbox-attempt-type",
+        "outbox-job",
+        "outbox-kind",
+        "outbox-run",
+        "outbox-missing-pipeline",
+        "outbox-execution-profile",
+        "dead-letter-pipeline",
+    ],
+)
+def test_candidate_custody_rejects_inconsistent_failure_identity(
+    tmp_path: Path, table: str, field: str, value: str | None
+) -> None:
+    store, args, _ = _custody_case(tmp_path, first_frontier=True)
+    job = args["expected_job"]
+    path = tmp_path / "control-plane.sqlite3"
+    expected = "candidate_terminal_custody_failure_history_missing"
+    if table == "event":
+        changed = store._execute(
+            "UPDATE control_job_events SET payload_json = json_set(payload_json, ?, json(?)) "
+            "WHERE job_id = ? AND event_type = 'job_failed'",
+            (f"$.{field}", value, job.job_id),
+        )
+        expected = "candidate_terminal_custody_failure_not_established"
+    elif table == "dead-letter":
+        changed = store._execute(
+            "UPDATE control_dead_letter_jobs SET pipeline_id = ? WHERE job_id = ?",
+            (value, job.job_id),
+        )
+    elif value is None:
+        changed = store._execute(
+            "UPDATE control_outbox_events SET payload_json = json_remove(payload_json, ?) "
+            "WHERE job_id = ? AND topic = 'control.job.failed'",
+            (f"$.{field}", job.job_id),
+        )
+    else:
+        changed = store._execute(
+            "UPDATE control_outbox_events SET payload_json = json_set(payload_json, ?, json(?)) "
+            "WHERE job_id = ? AND topic = 'control.job.failed'",
+            (f"$.{field}", value, job.job_id),
+        )
+    assert changed == 1
+    rows = _rows(path, job.job_id)
+    frontier = _frontier_rows(path)
+
+    with pytest.raises(ValueError, match=expected):
+        store.settle_candidate_experiment_terminal_custody(**args)
+
+    assert _rows(path, job.job_id) == rows
+    assert _frontier_rows(path) == frontier
 
 
 @pytest.mark.parametrize("first_frontier", [False, True])

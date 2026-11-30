@@ -46,6 +46,8 @@ from polisyos.runtime.quality.non_data_acquisition import load_non_data_projecti
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from polisyos.core.contracts import CatalogRunProfile
+
 _PROJECTION_BASE_PATH = "/api/v1/exports/governed-projections"
 CONFIDENCE_LEDGER_GUARDED_SOURCE_PATH = (
     "architecture/policy_design_case/layer3_gy_confidence_ledger_contract.json"
@@ -889,10 +891,13 @@ class _OwnerValidationWorkerResult(_StrictModel):
     projection_id: ProjectionId | GuardedProjectionId
     validator_id: str
     validator_version: str
-    status: Literal["passed", "failed"]
+    status: Literal["passed", "failed", "not_run"]
     bound_aggregate_identity: str
     bound_source_identities: dict[str, str]
     bound_projection_payload_hash: str
+    bound_catalog_run_profile: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     semantic_projection_hash: str | None
     semantic_projection_hash_rule_version: str | None
     dependency_aggregate_identity: str
@@ -1197,6 +1202,7 @@ _OWNER_VALIDATION_CACHE: dict[
         str,
         tuple[tuple[str, str], ...],
         str,
+        str | None,
     ],
     _OwnerValidationCacheEntry,
 ] = {}
@@ -1286,6 +1292,7 @@ def _run_owner_validation(
     definition: _ProjectionDefinition,
     loaded: _LoadedSource,
     payload: _StrictModel,
+    catalog_run_profile: CatalogRunProfile | None = None,
 ) -> ProjectionSourceValidation:
     observed_schema = _source_schema_version(loaded.parsed)
     if (
@@ -1316,10 +1323,14 @@ def _run_owner_validation(
         loaded.content_hash,
         loaded.component_bindings,
         payload_hash,
+        catalog_run_profile,
     )
+    # A selected N13A Catalog may resolve to a publisher outside the tracked root.
     cache_enabled = definition.projection_id not in {
         GuardedProjectionId.CONFIDENCE_LEDGER_RISK_SPEND,
         ProjectionId.VALUE_GATE,
+        ProjectionId.N13A_ACQUISITION_CENSUS,
+        ProjectionId.N13A_LIVE_PROBE_JOURNAL,
     }
     if cache_enabled:
         cached = _OWNER_VALIDATION_CACHE.get(cache_key)
@@ -1343,6 +1354,8 @@ def _run_owner_validation(
             "component_bindings": dict(loaded.component_bindings),
             "projection_payload": payload_data,
         }
+        if catalog_run_profile is not None:
+            request["catalog_run_profile"] = catalog_run_profile
         worker_path = Path(__file__).with_name("governed_projection_validation_worker.py")
         environment = _owner_validation_environment(resolved_root)
         source_root = Path(__file__).resolve().parents[4]
@@ -1393,6 +1406,7 @@ def _run_owner_validation(
             or result.bound_aggregate_identity != hash_export_projection(expected_bindings)
             or result.bound_source_identities != expected_bindings
             or result.bound_projection_payload_hash != payload_hash
+            or result.bound_catalog_run_profile != catalog_run_profile
             or result.dependency_aggregate_identity
             != hash_export_projection(result.dependency_bindings)
             or any(
@@ -1443,8 +1457,11 @@ def _run_owner_validation(
 class GovernedProjectionService:
     """Project governed files lazily and cache their parsed content by SHA-256."""
 
-    def __init__(self, repository_root: Path) -> None:
+    def __init__(
+        self, repository_root: Path, *, catalog_run_profile: CatalogRunProfile | None = None
+    ) -> None:
         self._repository_root = repository_root
+        self._catalog_run_profile = catalog_run_profile
         self._path_cache: dict[Path, _FileObservation] = {}
         self._parsed_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self._projection_cache: dict[tuple[ProjectionId | GuardedProjectionId, str], bytes] = {}
@@ -1619,17 +1636,36 @@ class GovernedProjectionService:
                     ),
                 )
             else:
-                validation = _run_owner_validation(
-                    repository_root=self._repository_root,
-                    definition=definition,
-                    loaded=loaded,
-                    payload=payload,
-                )
+                if self._catalog_run_profile is not None and resolved_id in {
+                    ProjectionId.N13A_ACQUISITION_CENSUS,
+                    ProjectionId.N13A_LIVE_PROBE_JOURNAL,
+                }:
+                    validation = _run_owner_validation(
+                        repository_root=self._repository_root,
+                        definition=definition,
+                        loaded=loaded,
+                        payload=payload,
+                        catalog_run_profile=self._catalog_run_profile,
+                    )
+                else:
+                    validation = _run_owner_validation(
+                        repository_root=self._repository_root,
+                        definition=definition,
+                        loaded=loaded,
+                        payload=payload,
+                    )
                 if validation.status != "passed":
+                    disposition = (
+                        "did not run"
+                        if validation.status == "not_run"
+                        and validation.worker_validation_receipt_hash is not None
+                        else "failed"
+                    )
                     packet = self._invalid_packet(
                         definition,
                         loaded=loaded,
-                        reason=("owner validation failed: " + ", ".join(validation.issue_codes)),
+                        reason=f"owner validation {disposition}: "
+                        + ", ".join(validation.issue_codes),
                         observed_at=observed_at,
                         validation=validation,
                     )

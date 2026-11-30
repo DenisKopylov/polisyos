@@ -1,6 +1,8 @@
 import type { ReactElement } from "react";
 import { createElement } from "react";
 
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+
 /* ── Pattern definitions for colorblind-safe chart fills ── */
 
 export const PATTERN_IDS = {
@@ -164,6 +166,10 @@ export function ChartDataTable({
   columns: string[];
   rows: DataTableRow[];
 }): ReactElement {
+  const { t } = useI18n();
+  const rowLabel = t("shared.charts.accessibility.rowLabel");
+  const unavailable = t("common.unavailable");
+
   return createElement(
     "table",
     { className: "sr-only", role: "table" },
@@ -174,7 +180,7 @@ export function ChartDataTable({
       createElement(
         "tr",
         null,
-        createElement("th", { scope: "col" }, "Label"),
+        createElement("th", { scope: "col" }, rowLabel),
         ...columns.map((col) =>
           createElement("th", { key: col, scope: "col" }, col),
         ),
@@ -189,7 +195,13 @@ export function ChartDataTable({
           { key: row.label },
           createElement("th", { scope: "row" }, row.label),
           ...columns.map((col) =>
-            createElement("td", { key: col }, row.values[col] ?? "-"),
+            createElement(
+              "td",
+              { key: col },
+              row.values[col] && row.values[col] !== "-"
+                ? row.values[col]
+                : unavailable,
+            ),
           ),
         ),
       ),

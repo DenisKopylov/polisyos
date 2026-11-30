@@ -589,6 +589,31 @@
         "instrumentDefinitions": "Instrument definitions",
         "certificateRoutes": "Certificate routes",
         "downloadMachine": "Download exact MACHINE packet",
+        "readerDetails": {
+          "fields": {
+            "population_state": "Register status",
+            "population_count": "Certificates issued",
+            "authority_posture": "Institutional authority",
+            "appointment_denominator_state": "Verified appointment check",
+            "appointment_sufficiency_state": "Sufficiency of verified appointments",
+            "promotion_blockers": "Barriers to promotion",
+            "register_blockers": "Barriers to issuing certificates",
+            "would_populate_when": "Conditions for issuing certificates",
+            "verified_appointment_refs": "Verified appointments",
+            "source": {
+              "validation": {
+                "status": "Source validation"
+              }
+            }
+          },
+          "states": {
+            "valid_zero": "Confirmed empty",
+            "institutional_authority_unappointed": "Institutional authority has not been appointed",
+            "recomputed_empty": "No verified appointments were found",
+            "not_established": "Sufficiency of appointments has not been established",
+            "passed": "Source passed owner validation"
+          }
+        },
         "evaluationBlocked": {
           "title": "Confidence-ledger evaluation not established",
           "body": "The protected packet preflight did not produce an exact receipt. No packet values or download are exposed."
@@ -2737,6 +2762,8 @@
         "hide": "Hide authorship history"
       },
       "reasoningChain": {
+        "expandAll": "Expand all",
+        "collapseAll": "Collapse all",
         "totalDuration": "Total: {duration}"
       },
       "governancePassGrid": {
@@ -2816,7 +2843,12 @@
       }
     },
     "charts": {
+      "accessibility": {
+        "rowLabel": "Label"
+      },
       "common": {
+        "barChartTitle": "Bar chart",
+        "barDescription": "{title}. {count, plural, one {# bar} other {# bars}}. Highest value {value} for {name}.",
         "noDataAvailable": "No data available.",
         "confidenceIntervalShort": "{confidence}% CI",
         "confidenceIntervalBracketed": "[{confidence}% CI: {lower}, {upper}]"
@@ -2842,6 +2874,7 @@
       "uncertaintyBand": {
         "label": "Uncertainty band",
         "scalar": "scalar",
+        "scalarDescription": "{label}. Point estimate {value}{unit}. {type} at {level}% ranges from {lower} to {upper}{unit}.",
         "reportedBounds": "{type} [{lower}, {upper}]",
         "levelUnknown": "Level unknown",
         "semantics": {

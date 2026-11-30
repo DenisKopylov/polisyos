@@ -43,6 +43,7 @@ from polisyos.runtime.http.services.governed_projections import (
     DepthNAcquisitionEconomicsProjection,
     DepthNDomainRunProjection,
     GovernedProjectionPacket,
+    InvalidGovernedProjectionPacket,
     LegacyProvingGroundPayload,
     ProjectionAvailability,
     ProjectionId,
@@ -119,6 +120,14 @@ def _packet_source_ref(packet: GovernedProjectionPacket) -> str:
 
 
 def _packet_availability(packet: GovernedProjectionPacket) -> str:
+    if (
+        isinstance(packet, InvalidGovernedProjectionPacket)
+        and packet.projection_id
+        in {ProjectionId.N13A_ACQUISITION_CENSUS, ProjectionId.N13A_LIVE_PROBE_JOURNAL}
+        and packet.source.validation.status == "not_run"
+        and packet.source.validation.worker_validation_receipt_hash is not None
+    ):
+        return "not_established"
     availability = packet.availability
     return availability.value if isinstance(availability, ProjectionAvailability) else availability
 
@@ -197,16 +206,17 @@ def _compose_acquisition_economics(
 
 def _governed_source_entry(packet: GovernedProjectionPacket) -> CycleBoardCompositionSource:
     source = getattr(packet, "source", None)
+    availability = _packet_availability(packet)
     return CycleBoardCompositionSource(
         source_id=packet.projection_id.value,
         source_kind="governed_projection",
         source_ref=source.relative_path if source is not None else packet.stable_address,
-        availability=_packet_availability(packet),
+        availability=availability,
         artifact_content_hash=(source.artifact_content_hash if source is not None else None),
         source_dependency_hash=getattr(packet, "source_dependency_hash", None),
         as_of=packet.as_of,
-        freshness=packet.freshness,
-        authoritative_for=packet.authoritative_for,
+        freshness=None if availability == "not_established" else packet.freshness,
+        authoritative_for=() if availability == "not_established" else packet.authoritative_for,
         may_not_use_for=packet.may_not_use_for,
         absence_reason=getattr(packet, "absence_reason", None),
     )
@@ -393,7 +403,7 @@ def _capstone_rows(
                 source_ref=n13a_source_ref,
                 source_as_of=n13a_packet.as_of,
             )
-        elif _packet_availability(n13a_packet) in {"artifact_missing", "invalid_source"}:
+        elif not isinstance(n13a_packet, AvailableGovernedProjectionPacket):
             missing_link = _absence_from_packet(
                 n13a_packet,
                 owner_route="GY-N13a acquisition route owner",

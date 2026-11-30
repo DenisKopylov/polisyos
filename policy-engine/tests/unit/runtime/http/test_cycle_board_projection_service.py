@@ -393,6 +393,52 @@ def _row(packet: Any, role: str):
     return next(row for row in packet.payload.rows if row.domain_role == role)
 
 
+def test_cycle_board_keeps_n13a_worker_nonreceipt_distinct_from_invalid_source() -> None:
+    packets = _component_packets()
+    for source_id, reason, worker_receipt in (
+        (
+            ProjectionId.N13A_ACQUISITION_CENSUS,
+            "catalog_run_profile_unresolved",
+            _digest({"worker": "prerequisite"}),
+        ),
+        (ProjectionId.N13A_LIVE_PROBE_JOURNAL, "projection_contract_invalid", None),
+        (
+            ProjectionId.SURFACE_READINESS,
+            "sibling_not_run",
+            _digest({"worker": "other"}),
+        ),
+    ):
+        packet = _invalid(source_id, reason=reason)
+        nonreceipt = packet.source.validation.model_copy(
+            update={"status": "not_run", "worker_validation_receipt_hash": worker_receipt}
+        )
+        packets[source_id] = packet.model_copy(
+            update={
+                "authoritative_for": ("candidate_route_projection",),
+                "source": packet.source.model_copy(update={"validation": nonreceipt}),
+            }
+        )
+
+    service, _, _ = _service(packets=packets)
+    board = service.get()
+    by_id = {source.source_id: source for source in board.composition_manifest}
+    census = by_id[ProjectionId.N13A_ACQUISITION_CENSUS.value]
+    assert census.availability == "not_established"
+    assert census.absence_reason == "catalog_run_profile_unresolved"
+    assert (
+        census.artifact_content_hash
+        == packets[ProjectionId.N13A_ACQUISITION_CENSUS].source.artifact_content_hash
+    )
+    assert census.source_dependency_hash is None
+    assert not census.authoritative_for
+    assert by_id[ProjectionId.N13A_LIVE_PROBE_JOURNAL.value].availability == "invalid_source"
+    assert by_id[ProjectionId.SURFACE_READINESS.value].availability == "invalid_source"
+    for role in N10_ORDER:
+        missing_link = _row(board, role).missing_link
+        assert missing_link.availability == "not_established"
+        assert missing_link.reason == census.absence_reason
+
+
 def _paper_stage_trace_resolution(
     run_id: str,
     *,

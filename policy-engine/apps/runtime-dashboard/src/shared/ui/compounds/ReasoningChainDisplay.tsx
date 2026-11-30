@@ -79,7 +79,9 @@ function StepNode({
   onToggle: () => void;
 }) {
   const config = STEP_CONFIG[step.type];
+  const { t } = useI18n();
   const hasDetail = Boolean(step.detail || step.metadata);
+  const titleId = `reasoning-step-${step.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-title`;
   const detailId = `reasoning-step-${step.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-details`;
 
   return (
@@ -116,7 +118,9 @@ function StepNode({
           )}
         </div>
 
-        <p className="mt-0.5 text-sm font-semibold">{step.title}</p>
+        <p id={titleId} className="mt-0.5 text-sm font-semibold">
+          {step.title}
+        </p>
         <p className="text-muted mt-0.5 text-sm">{step.summary}</p>
 
         {hasDetail && (
@@ -125,10 +129,12 @@ function StepNode({
             onClick={onToggle}
             aria-controls={detailId}
             aria-expanded={isExpanded}
-            aria-label={`${isExpanded ? "Hide" : "Show"} details for ${step.title}`}
+            aria-describedby={titleId}
             className="text-muted mt-1 text-xs underline decoration-dotted underline-offset-2 hover:text-inherit"
           >
-            {isExpanded ? "Hide details" : "Show details"}
+            {isExpanded
+              ? t("shared.ui.explainabilityCard.collapse")
+              : t("shared.ui.explainabilityCard.showDetails")}
           </button>
         )}
 
@@ -218,11 +224,12 @@ export function ReasoningChainDisplay({
             <button
               type="button"
               aria-expanded={allExpanded}
-              aria-label={`${allExpanded ? "Collapse" : "Expand"} all reasoning details`}
               onClick={allExpanded ? collapseAll : expandAll}
               className="text-xs font-medium text-[var(--color-chart-primary)] hover:underline"
             >
-              {allExpanded ? "Collapse all" : "Expand all"}
+              {allExpanded
+                ? t("shared.ui.reasoningChain.collapseAll")
+                : t("shared.ui.reasoningChain.expandAll")}
             </button>
           ) : null}
         </div>

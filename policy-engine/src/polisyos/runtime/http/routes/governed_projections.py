@@ -48,6 +48,8 @@ from polisyos.runtime.http.services.run_paper_projection import RunPaperProjecti
 
 if TYPE_CHECKING:
     from fastapi import APIRouter, Depends, Query, Request, Response
+
+    from polisyos.core.contracts import CatalogRunProfile
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import APIRouter, Depends, Query, Request, Response
@@ -78,12 +80,27 @@ def _get_projection_service() -> GovernedProjectionService:
     return GovernedProjectionService(_repository_root())
 
 
+@lru_cache(maxsize=8)
+def _get_profiled_projection_service(
+    root: Path, profile: CatalogRunProfile
+) -> GovernedProjectionService:
+    return GovernedProjectionService(root, catalog_run_profile=profile)
+
+
+def _get_projection_service_for_request(request: Request) -> GovernedProjectionService:
+    container = get_runtime_container(request)
+    profile = container.config.catalog_run_profile if container is not None else None
+    if profile is None:
+        return _get_projection_service()
+    return _get_profiled_projection_service(_repository_root(), profile)
+
+
 def _get_cycle_board_projection_service(request: Request) -> CycleBoardProjectionService:
     context = get_runtime_api_context(request)
     access_scope = require_access_scope(request)
     container = get_runtime_container(request)
     return CycleBoardProjectionService(
-        projection_service=_get_projection_service(),
+        projection_service=_get_projection_service_for_request(request),
         run_index=context.run_index,
         repository_root=_repository_root(),
         movement_service=container.acquisition_movement_service if container is not None else None,
@@ -253,7 +270,7 @@ if router is not None:
             kind=f"runtime.governed_projection.{projection_id.value}",
         )
         try:
-            return _get_projection_service().get(
+            return _get_projection_service_for_request(request).get(
                 projection_id,
                 artifact_content_hash=artifact_content_hash,
                 projection_hash=projection_hash,

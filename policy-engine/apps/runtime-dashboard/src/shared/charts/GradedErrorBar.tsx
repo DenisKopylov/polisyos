@@ -2,8 +2,8 @@ import { useId, useMemo } from "react";
 
 import { cn } from "@/shared/lib/utils";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { formatNumber } from "@/shared/i18n/formatters/number";
 
-import { describeConfidenceInterval } from "./accessibility";
 import {
   buildUncertaintyPatternIds,
   resolveUncertaintyPatternFill,
@@ -45,7 +45,9 @@ export function GradedErrorBar({
   identifiability = "unknown",
   className,
 }: GradedErrorBarProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const normalizedUnit = unit.trim();
+  const unitSuffix = normalizedUnit ? ` ${normalizedUnit}` : "";
   const sorted = useMemo(
     () => [...bands].sort((left, right) => right.level - left.level),
     [bands],
@@ -79,15 +81,37 @@ export function GradedErrorBar({
   }
 
   const centerY = height / 2;
-  const ariaDescription =
-    sorted.length > 0
-      ? describeConfidenceInterval(
-          estimate,
-          sorted[0].lower,
-          sorted[0].upper,
-          sorted[0].level,
-        )
-      : `Point estimate: ${estimate.toFixed(3)}`;
+  const formattedEstimate = formatNumber(
+    estimate,
+    { minimumFractionDigits: 3, maximumFractionDigits: 3 },
+    locale,
+  );
+  const primaryBand = sorted[0];
+  const ariaDescription = primaryBand
+    ? t("shared.charts.uncertaintyBand.scalarDescription", {
+        label: label ?? t("shared.charts.uncertaintyBand.label"),
+        value: formattedEstimate,
+        type: t("shared.charts.uncertaintyBand.semantics.confidence_interval"),
+        level: formatNumber(
+          primaryBand.level * 100,
+          { maximumFractionDigits: 1 },
+          locale,
+        ),
+        lower: formatNumber(
+          primaryBand.lower,
+          { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+          locale,
+        ),
+        upper: formatNumber(
+          primaryBand.upper,
+          { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+          locale,
+        ),
+        unit: unitSuffix,
+      })
+    : label
+      ? `${label}: ${formattedEstimate}${unitSuffix}`
+      : `${formattedEstimate}${unitSuffix}`;
 
   return (
     <div
@@ -159,8 +183,8 @@ export function GradedErrorBar({
           fontWeight={700}
           fill={pointColor}
         >
-          {estimate.toFixed(3)}
-          {unit}
+          {formattedEstimate}
+          {unitSuffix}
         </text>
 
         {sorted.map((band) => (
@@ -172,7 +196,12 @@ export function GradedErrorBar({
               fontSize={10}
               fill={chartTheme.neutral}
             >
-              {band.lower.toFixed(2)}
+              {formatNumber(
+                band.lower,
+                { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+                locale,
+              )}
+              {unitSuffix}
             </text>
             <text
               x={toX(band.upper)}
@@ -181,7 +210,12 @@ export function GradedErrorBar({
               fontSize={10}
               fill={chartTheme.neutral}
             >
-              {band.upper.toFixed(2)}
+              {formatNumber(
+                band.upper,
+                { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+                locale,
+              )}
+              {unitSuffix}
             </text>
           </g>
         ))}
@@ -196,7 +230,11 @@ export function GradedErrorBar({
             fill={chartTheme.neutral}
           >
             {t("shared.charts.common.confidenceIntervalShort", {
-              confidence: Math.round(band.level * 100),
+              confidence: formatNumber(
+                band.level * 100,
+                { maximumFractionDigits: 1 },
+                locale,
+              ),
             })}
           </text>
         ))}

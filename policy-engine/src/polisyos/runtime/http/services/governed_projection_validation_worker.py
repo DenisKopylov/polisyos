@@ -11,12 +11,13 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from polisyos.runtime.http.services.governed_projection_dependencies import (
     DependencyTracker,
@@ -38,6 +39,7 @@ _N13A_JOURNAL_PATH = "architecture/policy_design_case/layer3_gy_n13a_live_probe_
 _N13A_CATALOG_PATH = (
     "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb"
 )
+_N13A_PROJECTIONS = frozenset({"n13a-acquisition-census", "n13a-live-probe-journal"})
 _N13A_SUBSTRATE_PATH = (
     "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json"
 )
@@ -383,6 +385,58 @@ def _validate_acquisition(root: Path) -> list[str]:
 
     issues.extend(_extract_issue_codes(validate_payload(payload)))
     return issues
+
+
+def _n13a_catalog_prerequisite(
+    root: Path, catalog_run_profile: object
+) -> tuple[Literal["failed", "not_run"], tuple[str, ...]] | None:
+    """Check current Catalog planning prerequisites before reading the DB rows."""
+    catalog = root / _N13A_CATALOG_PATH
+    if catalog_run_profile is None:
+        # A missing entry is observable from its parent without statting the DB.
+        try:
+            entries = os.listdir(catalog.parent)
+        except (FileNotFoundError, NotADirectoryError):
+            entries = []
+        except OSError:
+            return "failed", ("n13a_catalog_parent_unreadable",)
+        if catalog.name not in entries:
+            return "failed", ("owner_validator_dependency_missing_catalog",)
+        return "not_run", ("catalog_run_profile_unresolved",)
+    if not isinstance(catalog_run_profile, str):
+        return "failed", ("catalog_run_profile_invalid",)
+
+    from polisyos.data_forge.read_api.catalog import (
+        CatalogSelectionError,
+        _current_catalog_publish_receipt,
+        validate_catalog_run_profile,
+    )
+
+    try:
+        profile = validate_catalog_run_profile(catalog_run_profile)
+    except CatalogSelectionError as exc:
+        return "failed", (exc.code,)
+    if not catalog.is_file():
+        return "failed", ("owner_validator_dependency_missing_catalog",)
+    try:
+        receipt = _current_catalog_publish_receipt(catalog, run_profile=profile)
+    except (OSError, ValueError):
+        return "failed", ("n13a_catalog_publish_receipt_invalid",)
+    if receipt.get("state") == "current":
+        return None
+    reason = str(receipt.get("reason") or "n13a_catalog_publish_receipt_reason_missing")
+    if (
+        receipt.get("state") != "not_established"
+        or receipt.get("profile_input_coverage_state") == "malformed"
+        or reason
+        in {
+            "producer_config_intent_unreconstructable",
+            "graph_database_record_unreadable",
+            "graph_database_record_unverified",
+        }
+    ):
+        return "failed", (reason,)
+    return "not_run", (reason,)
 
 
 def _validate_n13a_canonical_recompute(root: Path) -> list[str]:
@@ -854,11 +908,29 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
     issues: list[str] = []
     semantic_projection_hash: str | None = None
     semantic_hash_rule: str | None = None
+    prerequisite = None
+    catalog_run_profile = request.get("catalog_run_profile")
+    if projection_id in _N13A_PROJECTIONS:
+        if isinstance(catalog_run_profile, str):
+            result["bound_catalog_run_profile"] = catalog_run_profile
+        if not _verify_components(root, bindings):
+            # The tracker hashes every file it sees even when the owner only stats it.
+            prerequisite = _n13a_catalog_prerequisite(root, catalog_run_profile)
+    not_run = False
+    after_issues: list[str] = []
     with tracker:
         component_issues = _verify_components(root, bindings)
         issues.extend(component_issues)
         validator = _VALIDATORS.get(projection_id)
         confidence_ledger = projection_id == "confidence-ledger-risk-spend"
+        if not issues and projection_id in _N13A_PROJECTIONS:
+            # Eligible inputs re-read current producer evidence before entering the owner.
+            if prerequisite is None:
+                prerequisite = _n13a_catalog_prerequisite(root, catalog_run_profile)
+            if prerequisite is not None:
+                status, prerequisite_issues = prerequisite
+                issues.extend(prerequisite_issues)
+                not_run = status == "not_run"
         if not issues and validator is None and not confidence_ledger:
             issues.append("owner_validator_unregistered")
         if not issues and confidence_ledger:
@@ -919,7 +991,10 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
     issues.extend(dependency_issues)
     normalized = sorted({str(code) for code in issues if str(code)})
     result["issue_codes"] = normalized
-    result["status"] = "passed" if not normalized else "failed"
+    if not_run and not after_issues and not dependency_issues:
+        result["status"] = "not_run"
+    else:
+        result["status"] = "passed" if not normalized else "failed"
     result["semantic_projection_hash"] = semantic_projection_hash if not normalized else None
     result["semantic_projection_hash_rule_version"] = semantic_hash_rule if not normalized else None
     result["dependency_bindings"] = dependency_bindings

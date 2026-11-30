@@ -210,14 +210,12 @@ export function RunComparisonVisual({
 
       {/* Delta bar chart */}
       <Card className="space-y-3">
-        <h4 className="text-sm font-semibold">
-          {t("pages.runs.compare.visual.deltaOverview")}
-        </h4>
         <BarChart
           data={metrics.map((m) => ({
             label: m.label,
             value: m.target - m.base,
           }))}
+          title={t("pages.runs.compare.visual.deltaOverview")}
           colorByValue
           height={220}
         />

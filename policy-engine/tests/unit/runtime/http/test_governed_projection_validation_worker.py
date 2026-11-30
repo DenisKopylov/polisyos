@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import builtins
 import copy
 import hashlib
 import importlib
+import importlib.util
+import io
 import json
 import os
 import shutil
@@ -48,6 +51,7 @@ def _run_worker(
     repository_root: Path,
     component_bindings: dict[str, str],
     projection_payload: dict[str, Any] | None = None,
+    catalog_run_profile: str | None = None,
 ) -> dict[str, Any]:
     environment = os.environ.copy()
     existing_pythonpath = environment.get("PYTHONPATH")
@@ -69,6 +73,7 @@ def _run_worker(
                 "repository_root": str(repository_root),
                 "component_bindings": component_bindings,
                 "projection_payload": projection_payload or {"probe": projection_id},
+                "catalog_run_profile": catalog_run_profile,
             }
         ),
         capture_output=True,
@@ -520,21 +525,203 @@ def test_owner_receipt_binds_canonical_semantic_hasher_source() -> None:
     assert "src/polisyos/pdc/_impl/gy_waist.py" in result["dependency_bindings"]
 
 
-def test_n13a_fails_closed_without_canonical_recompute_catalog() -> None:
-    census_relative = "architecture/policy_design_case/layer3_gy_n13a_acquisition_census.json"
-    journal_relative = "architecture/policy_design_case/layer3_gy_n13a_live_probe_journal.json"
-
+def test_n13a_fails_closed_without_canonical_recompute_catalog(tmp_path: Path) -> None:
     result = _run_worker(
         projection_id="n13a-acquisition-census",
-        repository_root=REPO_ROOT,
-        component_bindings={
-            census_relative: _sha256(REPO_ROOT / census_relative),
-            journal_relative: _sha256(REPO_ROOT / journal_relative),
-        },
+        repository_root=tmp_path,
+        component_bindings=_n13a_census_bindings(tmp_path),
     )
 
     assert result["status"] == "failed"
     assert result["issue_codes"] == ["owner_validator_dependency_missing_catalog"]
+
+
+def _n13a_census_bindings(root: Path) -> dict[str, str]:
+    bindings = {}
+    for relative in (worker_module._N13A_CENSUS_PATH, worker_module._N13A_JOURNAL_PATH):
+        source = _write_bytes(root, relative, (REPO_ROOT / relative).read_bytes())
+        bindings[relative] = _sha256(source)
+    return bindings
+
+
+@pytest.mark.parametrize("projection_id", ["n13a-acquisition-census", "n13a-live-probe-journal"])
+def test_n13a_worker_does_not_read_catalog_without_profile(
+    tmp_path: Path, projection_id: str
+) -> None:
+    root = tmp_path / "governed"
+    bindings = _n13a_census_bindings(root)
+    if projection_id == "n13a-live-probe-journal":
+        del bindings[worker_module._N13A_CENSUS_PATH]
+    target = _write_bytes(tmp_path, "opaque-catalog.duckdb", b"content must not be read")
+    catalog = root / worker_module._N13A_CATALOG_PATH
+    catalog.parent.mkdir(parents=True)
+    catalog.symlink_to(target)
+
+    result = _run_worker(
+        projection_id=projection_id, repository_root=root, component_bindings=bindings
+    )
+    assert result["status"] == "not_run"
+    assert result["issue_codes"] == ["catalog_run_profile_unresolved"]
+    assert result["semantic_projection_hash"] is None
+    assert worker_module._N13A_CATALOG_PATH not in result["dependency_bindings"]
+
+    result = _run_worker(
+        projection_id=projection_id,
+        repository_root=root,
+        component_bindings=bindings,
+        catalog_run_profile="unsupported-profile",
+    )
+    assert result["status"] == "failed"
+    assert result["issue_codes"] == ["unsupported_run_profile"]
+    assert result["semantic_projection_hash"] is None
+    assert worker_module._N13A_CATALOG_PATH not in result["dependency_bindings"]
+
+
+def test_n13a_worker_distinguishes_missing_publish_from_malformed_coverage(tmp_path: Path) -> None:
+    root = tmp_path / "governed"
+    bindings = _n13a_census_bindings(root)
+    snapshot = tmp_path / "snapshot"
+    db = _write_bytes(snapshot, "datasets/graph/dataset_catalog.duckdb", b"no Catalog work")
+    catalog = root / worker_module._N13A_CATALOG_PATH
+    catalog.parent.mkdir(parents=True)
+    catalog.symlink_to(db)
+
+    def get_source():
+        return _run_worker(
+            projection_id="n13a-acquisition-census",
+            repository_root=root,
+            component_bindings=bindings,
+            catalog_run_profile="prod_full",
+        )
+
+    missing = get_source()
+    assert missing["status"] == "not_run"
+    assert missing["issue_codes"] == ["producer_stage_state_absent"]
+    assert missing["semantic_projection_hash"] is None
+    assert missing["bound_catalog_run_profile"] == "prod_full"
+    assert worker_module._N13A_CATALOG_PATH not in missing["dependency_bindings"]
+
+    state = {
+        "publish": {
+            "status": "complete",
+            "input_basis": {
+                "config": {
+                    "effective_producer_config": {
+                        "resolved_profile_input_coverage": {"profiles": []}
+                    }
+                }
+            },
+        }
+    }
+    _write_bytes(snapshot, "datasets/manifests/stage_state.json", json.dumps(state).encode())
+    malformed = get_source()
+    assert malformed["status"] == "failed"
+    assert malformed["issue_codes"] == ["producer_profile_input_coverage_malformed"]
+    assert malformed["semantic_projection_hash"] is None
+    assert worker_module._N13A_CATALOG_PATH not in malformed["dependency_bindings"]
+
+
+@pytest.mark.parametrize(
+    ("profile", "issue"),
+    [(None, "catalog_run_profile_unresolved"), ("prod_full", "unmatched_batch_database")],
+)
+def test_n13a_worker_prerequisite_does_not_open_unadmitted_catalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str | None, issue: str
+) -> None:
+    import duckdb
+
+    root = tmp_path / "governed"
+    bindings = _n13a_census_bindings(root)
+    target = tmp_path / "legacy" / "dataset_catalog.duckdb"
+    target.parent.mkdir()
+    duckdb.connect(str(target)).close()
+    catalog = root / worker_module._N13A_CATALOG_PATH
+    catalog.parent.mkdir(parents=True)
+    catalog.symlink_to(target)
+    paths = {catalog, target}
+
+    def prohibit_catalog_access(operation):
+        def observed(*args, **kwargs):
+            value = (
+                args[0] if args else kwargs.get("file", kwargs.get("path", kwargs.get("database")))
+            )
+            if isinstance(value, (Path, str)) and Path(value).absolute() in paths:
+                pytest.fail(f"{operation.__name__} accessed the unadmitted Catalog")
+            return operation(*args, **kwargs)
+
+        return observed
+
+    operations = [(builtins, "open"), (io, "open"), (os, "open"), (duckdb, "connect")]
+    if profile is None:
+        operations.extend(((os, "stat"), (os, "lstat")))
+    for module, name in operations:
+        monkeypatch.setattr(module, name, prohibit_catalog_access(getattr(module, name)))
+
+    result = worker_module._validate_request(
+        {
+            "projection_id": "n13a-acquisition-census",
+            "repository_root": str(root),
+            "component_bindings": bindings,
+            "projection_payload": {"probe": "prerequisite only"},
+            "catalog_run_profile": profile,
+        }
+    )
+    assert result["status"] == "not_run"
+    assert result["issue_codes"] == [issue]
+    assert result["semantic_projection_hash"] is None
+
+
+def test_n13a_worker_rechecks_published_catalog_before_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture_spec = importlib.util.spec_from_file_location(
+        "_governed_published_catalog_fixture",
+        Path(__file__).with_name("_published_catalog_fixture.py"),
+    )
+    assert fixture_spec is not None and fixture_spec.loader is not None
+    module = importlib.util.module_from_spec(fixture_spec)
+    monkeypatch.setitem(sys.modules, fixture_spec.name, module)
+    fixture_spec.loader.exec_module(module)
+    fixture = module.build_published_catalog_fixture(tmp_path / "producer", monkeypatch)
+    try:
+        assert fixture.publish_receipt_state == "current"
+        root = tmp_path / "governed"
+        catalog = root / worker_module._N13A_CATALOG_PATH
+        catalog.parent.mkdir(parents=True)
+        catalog.symlink_to(fixture.database_path)
+        stage_state = fixture.database_path.parent.parent / "manifests/stage_state.json"
+        check = worker_module._n13a_catalog_prerequisite
+        observations = []
+
+        def withdraw_after_preflight(source_root: Path, catalog_run_profile: object):
+            status = check(source_root, catalog_run_profile)
+            observations.append(status)
+            if len(observations) == 1:
+                assert status is None
+                stage_state.rename(stage_state.with_suffix(".removed.json"))
+            return status
+
+        def unexpected_owner(_root: Path) -> list[str]:
+            pytest.fail("full rederive must not start after producer receipt withdrawal")
+
+        monkeypatch.setattr(worker_module, "_n13a_catalog_prerequisite", withdraw_after_preflight)
+        monkeypatch.setitem(worker_module._VALIDATORS, "n13a-acquisition-census", unexpected_owner)
+        result = worker_module._validate_request(
+            {
+                "projection_id": "n13a-acquisition-census",
+                "repository_root": str(root),
+                "component_bindings": _n13a_census_bindings(root),
+                "projection_payload": {"probe": "prerequisite only"},
+                "catalog_run_profile": "prod_full",
+            }
+        )
+        assert observations == [None, ("not_run", ("producer_stage_state_absent",))]
+        assert result["status"] == "not_run"
+        assert result["issue_codes"] == ["producer_stage_state_absent"]
+        assert result["semantic_projection_hash"] is None
+    finally:
+        fixture.producer_graph.close()
+        fixture.close()
 
 
 def test_n13a_canonical_recompute_rejects_corrupt_decisive_metric(

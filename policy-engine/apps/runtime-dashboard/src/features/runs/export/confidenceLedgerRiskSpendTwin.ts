@@ -2286,6 +2286,7 @@ function expectedRootText(
 ): readonly GovernedText[] {
   const result: GovernedText[] = [];
   const body = packet.payload;
+  const positiveRegister = body.positive_register;
   const push = (marker: string, value: boolean | number | string | null) =>
     result.push(
       Object.freeze({
@@ -2295,16 +2296,40 @@ function expectedRootText(
     );
   const semantic = (field: string, value: boolean | number | string | null) =>
     push(`leaf.${field}`, value);
+  type ReaderDetail = Readonly<{ state?: string }>;
+  const readerLabelOnly: ReaderDetail = {};
+  const detailTerm = (label: string, reader?: ReaderDetail) => {
+    const marker = `detail.label.${label}`;
+    if (reader === undefined) {
+      push(marker, label);
+      return;
+    }
+    const copyRoot = "pages.cycleBoard.confidenceLedger.readerDetails";
+    push(marker, catalogText(locale, `${copyRoot}.fields.${label}`));
+    if (reader.state !== undefined) {
+      push(
+        `detail.state.${label}`,
+        catalogText(locale, `${copyRoot}.states.${reader.state}`),
+      );
+    }
+    push(`detail.raw_key.${label}`, label);
+  };
   const detail = (
     label: string,
     field: string,
     value: boolean | number | string | null,
+    reader?: ReaderDetail,
   ) => {
-    push(`detail.label.${label}`, label);
+    detailTerm(label, reader);
     semantic(field, value);
   };
-  const list = (label: string, field: string, values: readonly string[]) => {
-    push(`detail.label.${label}`, label);
+  const list = (
+    label: string,
+    field: string,
+    values: readonly string[],
+    reader?: ReaderDetail,
+  ) => {
+    detailTerm(label, reader);
     if (values.length === 0) {
       semantic(`${field}.count`, 0);
     } else {
@@ -2465,7 +2490,7 @@ function expectedRootText(
       locale,
       "pages.cycleBoard.confidenceLedger.positiveEmpty.status",
       {
-        count: body.positive_register.population_count,
+        count: positiveRegister.population_count,
       },
     ),
   );
@@ -2476,47 +2501,56 @@ function expectedRootText(
   detail(
     "population_state",
     "positive.population_state",
-    body.positive_register.population_state,
+    positiveRegister.population_state,
+    { state: positiveRegister.population_state },
   );
   detail(
     "population_count",
     "positive.population_count",
-    body.positive_register.population_count,
+    positiveRegister.population_count,
+    readerLabelOnly,
   );
   detail(
     "authority_posture",
     "positive.authority_posture",
-    body.positive_register.authority_posture,
+    positiveRegister.authority_posture,
+    { state: positiveRegister.authority_posture },
   );
   detail(
     "appointment_denominator_state",
     "positive.appointment_denominator_state",
-    body.positive_register.appointment_denominator_state,
+    positiveRegister.appointment_denominator_state,
+    { state: positiveRegister.appointment_denominator_state },
   );
   detail(
     "appointment_sufficiency_state",
     "positive.appointment_sufficiency_state",
-    body.positive_register.appointment_sufficiency_state,
+    positiveRegister.appointment_sufficiency_state,
+    { state: positiveRegister.appointment_sufficiency_state },
   );
   list(
     "promotion_blockers",
     "positive.promotion_blockers",
     confidenceLedgerPromotionBlockers(packet),
+    readerLabelOnly,
   );
   list(
     "register_blockers",
     "positive.register_blockers",
-    body.positive_register.blockers.map((row) => `${row.slot}:${row.value}`),
+    positiveRegister.blockers.map((row) => `${row.slot}:${row.value}`),
+    readerLabelOnly,
   );
   list(
     "would_populate_when",
     "positive.would_populate_when",
-    body.positive_register.would_populate_when,
+    positiveRegister.would_populate_when,
+    readerLabelOnly,
   );
   list(
     "verified_appointment_refs",
     "positive.verified_appointment_refs",
-    body.positive_register.verified_appointment_refs as string[],
+    positiveRegister.verified_appointment_refs as string[],
+    readerLabelOnly,
   );
 
   section(
@@ -2588,6 +2622,7 @@ function expectedRootText(
     "source.validation.status",
     "source.validation_status",
     packet.source.validation.status,
+    { state: packet.source.validation.status },
   );
   detail(
     "worker_validation_receipt_ref",

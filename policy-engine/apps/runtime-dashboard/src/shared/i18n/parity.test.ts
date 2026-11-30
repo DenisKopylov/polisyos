@@ -539,6 +539,21 @@ const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
 // The repair archive adds copy to the two active locale catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_denominator_state",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_sufficiency_state",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.authority_posture",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.population_count",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.population_state",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.promotion_blockers",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.register_blockers",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.source.validation.status",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.verified_appointment_refs",
+  "pages.cycleBoard.confidenceLedger.readerDetails.fields.would_populate_when",
+  "pages.cycleBoard.confidenceLedger.readerDetails.states.institutional_authority_unappointed",
+  "pages.cycleBoard.confidenceLedger.readerDetails.states.not_established",
+  "pages.cycleBoard.confidenceLedger.readerDetails.states.passed",
+  "pages.cycleBoard.confidenceLedger.readerDetails.states.recomputed_empty",
+  "pages.cycleBoard.confidenceLedger.readerDetails.states.valid_zero",
   "pages.dashboard.artifactBearingRuns",
   "pages.dashboard.avgDurationSampleHint",
   "pages.dashboard.graphDatabaseNotConfirmed",
@@ -550,10 +565,16 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "pages.dashboard.sampleScopeUnknown",
   "pages.runs.report.humanDecision.gate.actionsUnavailable",
   "pages.runs.report.humanDecision.gate.evidenceLoadFailed",
+  "shared.charts.accessibility.rowLabel",
+  "shared.charts.common.barChartTitle",
+  "shared.charts.common.barDescription",
+  "shared.charts.uncertaintyBand.scalarDescription",
   "shared.ui.authorshipTimeline.heading",
   "shared.ui.authorshipTimeline.hide",
   "shared.ui.authorshipTimeline.show",
   "shared.ui.authorshipTimeline.title",
+  "shared.ui.reasoningChain.collapseAll",
+  "shared.ui.reasoningChain.expandAll",
   "shell.header.noRunsRequireReviewInSample",
   "shell.header.reviewSampleUnknown",
   "shell.header.runsInReviewSample",
@@ -628,9 +649,19 @@ const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
   "shared.a11y.contrastEnforcer.missingExemptionReason#{attribute}",
   "shared.a11y.contrastEnforcer.truncation#{shown}",
   "shared.a11y.contrastEnforcer.truncation#{total}",
+  "shared.charts.common.barDescription#{name}",
+  "shared.charts.common.barDescription#{title}",
+  "shared.charts.common.barDescription#{value}",
   "shared.charts.uncertaintyBand.reportedBounds#{lower}",
   "shared.charts.uncertaintyBand.reportedBounds#{type}",
   "shared.charts.uncertaintyBand.reportedBounds#{upper}",
+  "shared.charts.uncertaintyBand.scalarDescription#{label}",
+  "shared.charts.uncertaintyBand.scalarDescription#{level}",
+  "shared.charts.uncertaintyBand.scalarDescription#{lower}",
+  "shared.charts.uncertaintyBand.scalarDescription#{type}",
+  "shared.charts.uncertaintyBand.scalarDescription#{unit}",
+  "shared.charts.uncertaintyBand.scalarDescription#{upper}",
+  "shared.charts.uncertaintyBand.scalarDescription#{value}",
   "shell.liveUpdates.statusChanged#{runId}",
   "shell.liveUpdates.statusChanged#{status}",
   "shell.liveUpdates.waitingForDecision#{runId}",
@@ -979,6 +1010,26 @@ const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
   [
     "shared.a11y.contrastEnforcer.truncation#{total}",
     "ContrastEnforcer displays the total finding count in the fixed truncation summary.",
+  ],
+  [
+    "shared.charts.common.barDescription#{value}",
+    "BarChart reports the largest finite value with the same three decimals as its accessible table.",
+  ],
+  [
+    "shared.charts.uncertaintyBand.scalarDescription#{level}",
+    "The scalar chart reports the supplied interval level as a localized percentage, with no inferred level.",
+  ],
+  [
+    "shared.charts.uncertaintyBand.scalarDescription#{lower}",
+    "The scalar chart uses the displayed lower bound and its precision in the accessible interval.",
+  ],
+  [
+    "shared.charts.uncertaintyBand.scalarDescription#{upper}",
+    "The scalar chart uses the displayed upper bound and its precision in the accessible interval.",
+  ],
+  [
+    "shared.charts.uncertaintyBand.scalarDescription#{value}",
+    "The scalar chart uses the displayed point estimate and its precision in the accessible interval.",
   ],
 ] as const;
 for (const [identity, reason] of E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS) {
@@ -3086,8 +3137,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(179);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(222);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(184);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(227);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3144,7 +3195,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 10, invariant: 33 });
-    expect(allClassifications).toEqual({ pluralized: 10, invariant: 212 });
+    expect(allClassifications).toEqual({ pluralized: 10, invariant: 217 });
     expect(labelGuidedPaths.size).toBe(20);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

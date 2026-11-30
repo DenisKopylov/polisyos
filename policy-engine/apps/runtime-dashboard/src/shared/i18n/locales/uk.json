@@ -589,6 +589,31 @@
         "instrumentDefinitions": "Визначення інструментів",
         "certificateRoutes": "Маршрути сертифікатів",
         "downloadMachine": "Завантажити точний MACHINE packet",
+        "readerDetails": {
+          "fields": {
+            "population_state": "Стан реєстру",
+            "population_count": "Видані сертифікати",
+            "authority_posture": "Інституційний орган",
+            "appointment_denominator_state": "Перевірка підтверджених призначень",
+            "appointment_sufficiency_state": "Достатність підтверджених призначень",
+            "promotion_blockers": "Перешкоди для промоції",
+            "register_blockers": "Перешкоди для видачі сертифікатів",
+            "would_populate_when": "Умови видачі сертифікатів",
+            "verified_appointment_refs": "Підтверджені призначення",
+            "source": {
+              "validation": {
+                "status": "Перевірка джерела"
+              }
+            }
+          },
+          "states": {
+            "valid_zero": "Підтверджено, що реєстр порожній",
+            "institutional_authority_unappointed": "Інституційний орган не призначено",
+            "recomputed_empty": "Підтверджених призначень не знайдено",
+            "not_established": "Достатність призначень не встановлено",
+            "passed": "Джерело пройшло перевірку власника"
+          }
+        },
         "evaluationBlocked": {
           "title": "Оцінювання confidence ledger не встановлено",
           "body": "Protected packet preflight не створив exact receipt. Значення packet і завантаження не показуються."
@@ -2687,6 +2712,8 @@
         "hide": "Приховати історію авторства"
       },
       "reasoningChain": {
+        "expandAll": "Розгорнути все",
+        "collapseAll": "Згорнути все",
         "totalDuration": "Разом: {duration}"
       },
       "governancePassGrid": {
@@ -2819,7 +2846,12 @@
       }
     },
     "charts": {
+      "accessibility": {
+        "rowLabel": "Позначка"
+      },
       "common": {
+        "barChartTitle": "Стовпчикова діаграма",
+        "barDescription": "{title}. {count, plural, one {# стовпчик} few {# стовпчики} many {# стовпчиків} other {# стовпчика}}. Найбільше значення {value} має {name}.",
         "noDataAvailable": "Дані недоступні.",
         "confidenceIntervalShort": "{confidence}% ДІ",
         "confidenceIntervalBracketed": "[{confidence}% ДІ: {lower}, {upper}]"
@@ -2843,8 +2875,9 @@
         "summary": "{count, plural, one {# specification — {positivePct}% вище reference} few {# specifications — {positivePct}% вище reference} many {# specifications — {positivePct}% вище reference} other {# specification — {positivePct}% вище reference}}"
       },
       "uncertaintyBand": {
-        "label": "Uncertainty band",
-        "scalar": "scalar",
+        "scalarDescription": "{label}. Точкова оцінка {value}{unit}. {type} рівня {level}% охоплює значення від {lower} до {upper}{unit}.",
+        "label": "Смуга невизначеності",
+        "scalar": "скалярне значення",
         "reportedBounds": "{type} [{lower}, {upper}]",
         "levelUnknown": "Рівень невідомий",
         "semantics": {

@@ -75,17 +75,37 @@ function SemanticList({
 
 function DetailRow({
   label,
+  reader,
   children,
-}: Readonly<{ label: string; children: ReactNode }>) {
+}: Readonly<{
+  label: string;
+  reader?: Readonly<{ title: string; state?: string }>;
+  children: ReactNode;
+}>) {
   return (
     <div className="grid gap-1 py-1.5 md:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">
       <dt
         className="text-muted-foreground text-xs font-semibold tracking-wide uppercase"
         data-confidence-text={`detail.label.${label}`}
       >
-        {label}
+        {reader?.title ?? label}
       </dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0">
+        {reader?.state === undefined ? null : (
+          <p className="text-sm" data-confidence-text={`detail.state.${label}`}>
+            {reader.state}
+          </p>
+        )}
+        {reader === undefined ? null : (
+          <code
+            className="text-muted-foreground block text-xs break-words"
+            data-confidence-text={`detail.raw_key.${label}`}
+          >
+            {label}
+          </code>
+        )}
+        {children}
+      </dd>
     </div>
   );
 }
@@ -405,8 +425,23 @@ function AvailableRiskSpend({
 }>) {
   const { locale, t } = useI18n();
   const body = packet.payload;
+  const positiveRegister = body.positive_register;
   const actualRows = orderedConfidenceLedgerActualRows(packet);
   const promotionBlockers = confidenceLedgerPromotionBlockers(packet);
+  const readerDetail = (label: string, state?: string) => ({
+    label,
+    reader: {
+      title: t(
+        `pages.cycleBoard.confidenceLedger.readerDetails.fields.${label}`,
+      ),
+      state:
+        state === undefined
+          ? undefined
+          : t(
+              `pages.cycleBoard.confidenceLedger.readerDetails.states.${state}`,
+            ),
+    },
+  });
   return (
     <>
       <ConfidenceLedgerTemporalOwner packet={packet} />
@@ -517,7 +552,7 @@ function AvailableRiskSpend({
             </h3>
             <p data-confidence-text="positive.empty.status">
               {t("pages.cycleBoard.confidenceLedger.positiveEmpty.status", {
-                count: body.positive_register.population_count,
+                count: positiveRegister.population_count,
               })}
             </p>
             <p data-confidence-text="positive.empty.body">
@@ -525,66 +560,80 @@ function AvailableRiskSpend({
             </p>
           </div>
           <dl>
-            <DetailRow label="population_state">
+            <DetailRow
+              {...readerDetail(
+                "population_state",
+                positiveRegister.population_state,
+              )}
+            >
               <SemanticValue
                 field="positive.population_state"
-                value={body.positive_register.population_state ?? null}
+                value={positiveRegister.population_state}
               />
             </DetailRow>
-            <DetailRow label="population_count">
+            <DetailRow {...readerDetail("population_count")}>
               <SemanticValue
                 field="positive.population_count"
-                value={body.positive_register.population_count ?? 0}
+                value={positiveRegister.population_count}
               />
             </DetailRow>
-            <DetailRow label="authority_posture">
+            <DetailRow
+              {...readerDetail(
+                "authority_posture",
+                positiveRegister.authority_posture,
+              )}
+            >
               <SemanticValue
                 field="positive.authority_posture"
-                value={body.positive_register.authority_posture ?? null}
+                value={positiveRegister.authority_posture}
               />
             </DetailRow>
-            <DetailRow label="appointment_denominator_state">
+            <DetailRow
+              {...readerDetail(
+                "appointment_denominator_state",
+                positiveRegister.appointment_denominator_state,
+              )}
+            >
               <SemanticValue
                 field="positive.appointment_denominator_state"
-                value={
-                  body.positive_register.appointment_denominator_state ?? null
-                }
+                value={positiveRegister.appointment_denominator_state}
               />
             </DetailRow>
-            <DetailRow label="appointment_sufficiency_state">
+            <DetailRow
+              {...readerDetail(
+                "appointment_sufficiency_state",
+                positiveRegister.appointment_sufficiency_state,
+              )}
+            >
               <SemanticValue
                 field="positive.appointment_sufficiency_state"
-                value={
-                  body.positive_register.appointment_sufficiency_state ?? null
-                }
+                value={positiveRegister.appointment_sufficiency_state}
               />
             </DetailRow>
-            <DetailRow label="promotion_blockers">
+            <DetailRow {...readerDetail("promotion_blockers")}>
               <SemanticList
                 field="positive.promotion_blockers"
                 values={promotionBlockers}
               />
             </DetailRow>
-            <DetailRow label="register_blockers">
+            <DetailRow {...readerDetail("register_blockers")}>
               <SemanticList
                 field="positive.register_blockers"
-                values={body.positive_register.blockers.map(
+                values={positiveRegister.blockers.map(
                   (row) => `${row.slot}:${row.value}`,
                 )}
               />
             </DetailRow>
-            <DetailRow label="would_populate_when">
+            <DetailRow {...readerDetail("would_populate_when")}>
               <SemanticList
                 field="positive.would_populate_when"
-                values={body.positive_register.would_populate_when}
+                values={positiveRegister.would_populate_when}
               />
             </DetailRow>
-            <DetailRow label="verified_appointment_refs">
+            <DetailRow {...readerDetail("verified_appointment_refs")}>
               <SemanticList
                 field="positive.verified_appointment_refs"
-                values={
-                  body.positive_register.verified_appointment_refs as string[]
-                }
+                values={positiveRegister.verified_appointment_refs as string[]}
               />
             </DetailRow>
           </dl>
@@ -677,7 +726,12 @@ function AvailableRiskSpend({
                 value={packet.source.validation.validator_version}
               />
             </DetailRow>
-            <DetailRow label="source.validation.status">
+            <DetailRow
+              {...readerDetail(
+                "source.validation.status",
+                packet.source.validation.status,
+              )}
+            >
               <SemanticValue
                 field="source.validation_status"
                 value={packet.source.validation.status}

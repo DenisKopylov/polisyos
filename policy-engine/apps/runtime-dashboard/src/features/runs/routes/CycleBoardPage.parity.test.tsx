@@ -6,9 +6,11 @@ import type { AvailableConfidenceLedgerRiskSpendPacket } from "@polisyos/runtime
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { onTestFinished } from "vitest";
 
 import { queryKeys } from "@/api/queryKeys";
 import { packetToVisibleCycleBoard } from "@/features/runs/components/cycleBoardPresentation";
+import { LOCALE_STORAGE_KEY, SUPPORTED_LOCALES } from "@/shared/i18n/locale";
 import { decodeCycleBoardDom } from "@/test/cycleBoardDomTwin";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { cycleBoardProjectionPacketFixture } from "@/test/fixtures/depthNCycleBoard";
@@ -27,6 +29,63 @@ const RISK_SPEND_ENDPOINT =
   "*/api/v1/exports/governed-projections/confidence-ledger-risk-spend";
 const ACQUISITION_ENDPOINT =
   "*/api/v1/exports/governed-projections/acquisition-growth";
+
+const riskSpendReaderFields = [
+  ["population_state", "Register status", "Стан реєстру"],
+  ["population_count", "Certificates issued", "Видані сертифікати"],
+  ["authority_posture", "Institutional authority", "Інституційний орган"],
+  [
+    "appointment_denominator_state",
+    "Verified appointment check",
+    "Перевірка підтверджених призначень",
+  ],
+  [
+    "appointment_sufficiency_state",
+    "Sufficiency of verified appointments",
+    "Достатність підтверджених призначень",
+  ],
+  ["promotion_blockers", "Barriers to promotion", "Перешкоди для промоції"],
+  [
+    "register_blockers",
+    "Barriers to issuing certificates",
+    "Перешкоди для видачі сертифікатів",
+  ],
+  [
+    "would_populate_when",
+    "Conditions for issuing certificates",
+    "Умови видачі сертифікатів",
+  ],
+  [
+    "verified_appointment_refs",
+    "Verified appointments",
+    "Підтверджені призначення",
+  ],
+  ["source.validation.status", "Source validation", "Перевірка джерела"],
+] as const;
+
+const riskSpendReaderStates = [
+  ["population_state", "Confirmed empty", "Підтверджено, що реєстр порожній"],
+  [
+    "authority_posture",
+    "Institutional authority has not been appointed",
+    "Інституційний орган не призначено",
+  ],
+  [
+    "appointment_denominator_state",
+    "No verified appointments were found",
+    "Підтверджених призначень не знайдено",
+  ],
+  [
+    "appointment_sufficiency_state",
+    "Sufficiency of appointments has not been established",
+    "Достатність призначень не встановлено",
+  ],
+  [
+    "source.validation.status",
+    "Source passed owner validation",
+    "Джерело пройшло перевірку власника",
+  ],
+] as const;
 
 function acquisitionGrowthPacketFixture() {
   return {
@@ -424,6 +483,16 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
       apply: (root: HTMLElement) => {
         required(
           root,
+          '[data-confidence-text="detail.state.appointment_sufficiency_state"]',
+        ).textContent = "Appointments are sufficient";
+      },
+      name: "localized appointment explanation with raw leaf and bytes intact",
+      reason: "model_observation_inconsistent",
+    },
+    {
+      apply: (root: HTMLElement) => {
+        required(
+          root,
           '[data-confidence-leaf="posture.packet_may_not_use_for.0"]',
         ).remove();
         root.dataset.callerDeclaredSafe = "true";
@@ -570,38 +639,146 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
     expect(revokeObjectUrl).toHaveBeenCalledWith("blob:cycle-board");
   });
 
-  it("downloads the exact risk-spend response bytes without a second request", async () => {
-    const user = userEvent.setup();
-    const createObjectUrl = vi
-      .spyOn(URL, "createObjectURL")
-      .mockReturnValue("blob:confidence-ledger-risk-spend");
-    const revokeObjectUrl = vi
-      .spyOn(URL, "revokeObjectURL")
-      .mockImplementation(() => undefined);
-    const click = vi
-      .spyOn(HTMLAnchorElement.prototype, "click")
-      .mockImplementation(() => undefined);
-    const { riskRequests, riskWireBytes, riskWireText } =
-      await renderRealBoard();
-    expect(riskWireText).not.toBe(JSON.stringify(availableRiskPacket()));
-    expect(riskRequests()).toBe(1);
+  it.each(SUPPORTED_LOCALES)(
+    "renders localized risk-spend meanings in %s and downloads identical bytes",
+    async (locale) => {
+      const previousLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+      const previousLanguage = document.documentElement.lang;
+      onTestFinished(() => {
+        if (previousLocale === null) {
+          window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+        } else {
+          window.localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+        }
+        document.documentElement.lang = previousLanguage;
+      });
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      const user = userEvent.setup();
+      const createObjectUrl = vi
+        .spyOn(URL, "createObjectURL")
+        .mockReturnValue("blob:confidence-ledger-risk-spend");
+      const revokeObjectUrl = vi
+        .spyOn(URL, "revokeObjectURL")
+        .mockImplementation(() => undefined);
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => undefined);
+      const {
+        container,
+        riskPacket,
+        riskRequests,
+        riskWireBytes,
+        riskWireText,
+      } = await renderRealBoard();
+      expect(riskWireText).not.toBe(JSON.stringify(availableRiskPacket()));
+      expect(riskRequests()).toBe(1);
+      const riskSpend = required(
+        container,
+        '[data-confidence-surface="risk-spend"]',
+      );
+      expect(riskSpend).toHaveAttribute("data-confidence-locale", locale);
 
-    await user.click(
-      screen.getByRole("button", { name: "Download exact MACHINE packet" }),
+      for (const [key, en, uk] of riskSpendReaderFields) {
+        const term = required(
+          riskSpend,
+          `dt[data-confidence-text="detail.label.${key}"]`,
+        );
+        expect(term).toBeVisible();
+        expect(term.textContent).toBe(locale === "en" ? en : uk);
+        const diagnostic = required(
+          riskSpend,
+          `dd code[data-confidence-text="detail.raw_key.${key}"]`,
+        );
+        expect(diagnostic).toBeVisible();
+        expect(diagnostic.textContent).toBe(key);
+      }
+      for (const [key, en, uk] of riskSpendReaderStates) {
+        const state = required(
+          riskSpend,
+          `dd [data-confidence-text="detail.state.${key}"]`,
+        );
+        expect(state).toBeVisible();
+        expect(state.textContent).toBe(locale === "en" ? en : uk);
+      }
+      expect(
+        required(
+          riskSpend,
+          '[data-confidence-leaf="positive.population_count"]',
+        ).textContent,
+      ).toBe("0");
+
+      await openRiskSpendDialog(riskSpend);
+      await expect(
+        withConfidenceLedgerTestVisibilityPlatform(
+          riskSpend.ownerDocument,
+          () =>
+            evaluateConfidenceLedgerRiskSpendTwin({
+              evaluationMode: "exact_finite_schema",
+              packetCandidate: riskPacket,
+              rawPacketBytes: riskWireBytes,
+              root: riskSpend,
+              stepBudget: CONFIDENCE_LEDGER_LIVE_EVALUATION_BUDGET,
+            }),
+        ),
+      ).resolves.toMatchObject({ status: "exact" });
+      await user.keyboard("{Escape}");
+
+      await user.click(
+        screen.getByRole("button", {
+          name:
+            locale === "en"
+              ? "Download exact MACHINE packet"
+              : "Завантажити точний MACHINE packet",
+        }),
+      );
+
+      expect(riskRequests()).toBe(1);
+      expect(click).toHaveBeenCalledTimes(1);
+      const blob = createObjectUrl.mock.calls[0]?.[0];
+      expect(blob).toBeInstanceOf(Blob);
+      const downloadedBytes = await readBlobBytes(blob as Blob);
+      expect(downloadedBytes.byteLength).toBe(riskWireBytes.byteLength);
+      expect(
+        downloadedBytes.every((value, index) => value === riskWireBytes[index]),
+      ).toBe(true);
+      expect(revokeObjectUrl).toHaveBeenCalledWith(
+        "blob:confidence-ledger-risk-spend",
+      );
+    },
+  );
+
+  it("does not display or export a zero for a missing population count", async () => {
+    installPacketResponse();
+    const packet = availableRiskPacket();
+    const positiveRegister: Partial<typeof packet.payload.positive_register> = {
+      ...packet.payload.positive_register,
+    };
+    delete positiveRegister.population_count;
+    server.use(
+      http.get(RISK_SPEND_ENDPOINT, () =>
+        HttpResponse.json({
+          ...packet,
+          payload: { ...packet.payload, positive_register: positiveRegister },
+        }),
+      ),
     );
+    const { container } = renderWithProviders(<CycleBoardPage />, {
+      initialEntries: ["/runs/cycle-board"],
+    });
 
-    expect(riskRequests()).toBe(1);
-    expect(click).toHaveBeenCalledTimes(1);
-    const blob = createObjectUrl.mock.calls[0]?.[0];
-    expect(blob).toBeInstanceOf(Blob);
-    const downloadedBytes = await readBlobBytes(blob as Blob);
-    expect(downloadedBytes.byteLength).toBe(riskWireBytes.byteLength);
     expect(
-      downloadedBytes.every((value, index) => value === riskWireBytes[index]),
-    ).toBe(true);
-    expect(revokeObjectUrl).toHaveBeenCalledWith(
-      "blob:confidence-ledger-risk-spend",
-    );
+      await screen.findByRole("heading", {
+        name: "Confidence-ledger evaluation not established",
+      }),
+    ).toBeVisible();
+    expect(
+      container.querySelector(
+        '[data-confidence-leaf="positive.population_count"]',
+      ),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Download exact MACHINE packet" }),
+    ).not.toBeInTheDocument();
   });
 
   it("detects mutation of the visible acquisition packet without inventing row movement", async () => {

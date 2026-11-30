@@ -3,10 +3,7 @@ import { useId, useMemo } from "react";
 import { cn } from "@/shared/lib/utils";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 
-import {
-  describeConfidenceInterval,
-  describeTimeSeries,
-} from "./accessibility";
+import { describeTimeSeries } from "./accessibility";
 import { DisputedMarker } from "./DisputedMarker";
 import { GradedErrorBar } from "./GradedErrorBar";
 import {
@@ -160,18 +157,6 @@ export function UncertaintyBand({
   );
 
   if (typeof estimate === "number" && bands && bands.length > 0) {
-    const primaryBand = [...bands].sort(
-      (left, right) => right.level - left.level,
-    )[0];
-    const ariaLabel = primaryBand
-      ? describeConfidenceInterval(
-          estimate,
-          primaryBand.lower,
-          primaryBand.upper,
-          primaryBand.level,
-        )
-      : resolvedLabel;
-
     return (
       <div className={cn("space-y-2", className)}>
         <div className="flex items-center justify-between gap-3">
@@ -183,11 +168,7 @@ export function UncertaintyBand({
             {t("shared.charts.uncertaintyBand.scalar")}
           </span>
         </div>
-        <div
-          className="border-line bg-surface/55 rounded-2xl border px-2 py-2"
-          role="img"
-          aria-label={ariaLabel}
-        >
+        <div className="border-line bg-surface/55 rounded-2xl border px-2 py-2">
           <GradedErrorBar
             estimate={estimate}
             bands={bands}

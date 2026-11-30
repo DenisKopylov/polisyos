@@ -49,13 +49,19 @@ export type RuntimeApiScenario =
   | "network-fail";
 
 type SurfaceReadyKey =
+  | "welcome"
   | "login"
   | "dashboard"
   | "composer"
   | "runs-list"
   | "run-compare"
+  | "cycle-board"
+  | "run-deck"
+  | "public-decision-viewer"
+  | "case-workspace"
   | "run-report"
   | "run-overview"
+  | "run-causal"
   | "run-governance"
   | "run-evidence"
   | "run-workflow"
@@ -85,18 +91,26 @@ type RuntimeApiOverride = {
 
 export type DashboardRouteSurface = {
   name: string;
+  routePattern: string;
+  routeId?: string;
   path: (_metadata: RuntimeFixtureMetadata) => string;
   ready: SurfaceReadyKey;
 };
 
 const SURFACE_TEST_IDS: Record<SurfaceReadyKey, string[]> = {
+  welcome: [],
   login: ["login-page"],
   dashboard: ["dashboard-page"],
   composer: ["composer-page"],
   "runs-list": ["runs-list-page"],
   "run-compare": ["policy-diff-view"],
+  "cycle-board": [],
+  "run-deck": ["run-deck-root"],
+  "public-decision-viewer": ["public-decision-unavailable"],
+  "case-workspace": [],
   "run-report": ["run-report-page"],
   "run-overview": ["run-detail-page", "run-tab-overview"],
+  "run-causal": ["run-detail-page", "run-tab-nav", "run-tab-link-causal"],
   "run-governance": ["run-detail-page", "run-tab-governance"],
   "run-evidence": ["run-detail-page", "run-tab-evidence"],
   "run-workflow": ["run-detail-page", "run-tab-workflow"],
@@ -110,100 +124,293 @@ const SURFACE_TEST_IDS: Record<SurfaceReadyKey, string[]> = {
   trust: ["trust-posture-page"],
 };
 
+const SURFACE_TEST_ID_ALTERNATIVES: Partial<Record<SurfaceReadyKey, string[]>> =
+  {
+    "case-workspace": [
+      "case-workspace-page",
+      "case-inspection-unavailable",
+      "case-inspection-authority-abstaining",
+      "case-inspection-available",
+      "case-inspection-access-unsettled",
+      "case-inspection-access-denied",
+    ],
+    "cycle-board": [
+      "cycle-board",
+      "cycle-board-access-unsettled",
+      "cycle-board-access-denied",
+    ],
+  };
+
+const SURFACE_SELECTORS: Partial<Record<SurfaceReadyKey, string[]>> = {
+  welcome: ["main > section h1"],
+};
+
 export const DASHBOARD_ROUTE_SURFACES: DashboardRouteSurface[] = [
   {
     name: "login",
+    routePattern: "/login",
+    routeId: "auth.login",
     path: () => "/login",
     ready: "login",
   },
   {
     name: "dashboard",
+    routePattern: "/",
+    routeId: "dashboard.home",
     path: () => "/",
     ready: "dashboard",
   },
   {
     name: "composer",
+    routePattern: "/compose",
+    routeId: "composer.launch",
     path: () => "/compose",
     ready: "composer",
   },
   {
     name: "runs-list",
+    routePattern: "/runs",
+    routeId: "runs.list",
     path: () => "/runs",
     ready: "runs-list",
   },
   {
     name: "run-compare",
+    routePattern: "/runs/compare",
+    routeId: "runs.compare",
     path: (metadata) =>
       `/runs/compare?base=${metadata.core_run_id}&target=${metadata.core_run_id_secondary}`,
     ready: "run-compare",
   },
   {
+    name: "legacy-run-compare",
+    routePattern: "/compare/:runA/:runB",
+    routeId: "runs.compare",
+    path: (metadata) =>
+      `/compare/${metadata.core_run_id}/${metadata.core_run_id_secondary}`,
+    ready: "run-compare",
+  },
+  {
+    name: "cycle-board",
+    routePattern: "/runs/cycle-board",
+    routeId: "runs.cycleBoard",
+    path: () => "/runs/cycle-board",
+    ready: "cycle-board",
+  },
+  {
     name: "run-report",
+    routePattern: "/runs/:runId/report",
+    routeId: "runs.report",
     path: (metadata) => `/runs/${metadata.run_paper_bound_run_id}/report`,
     ready: "run-report",
   },
   {
+    name: "run-deck",
+    routePattern: "/runs/:runId/deck",
+    routeId: "runs.deck",
+    path: (metadata) => `/runs/${metadata.core_run_id}/deck`,
+    ready: "run-deck",
+  },
+  {
     name: "run-overview",
+    routePattern: "/runs/:runId/overview",
+    routeId: "runs.tab.overview",
     path: (metadata) => `/runs/${metadata.core_run_id}/overview`,
     ready: "run-overview",
   },
   {
+    name: "run-causal",
+    routePattern: "/runs/:runId/causal",
+    routeId: "runs.tab.causal",
+    path: (metadata) => `/runs/${metadata.core_run_id}/causal`,
+    ready: "run-causal",
+  },
+  {
     name: "run-governance",
+    routePattern: "/runs/:runId/governance",
+    routeId: "runs.tab.governance",
     path: (metadata) => `/runs/${metadata.core_run_id}/governance`,
     ready: "run-governance",
   },
   {
     name: "run-evidence",
+    routePattern: "/runs/:runId/evidence",
+    routeId: "runs.tab.evidence",
     path: (metadata) => `/runs/${metadata.core_run_id}/evidence`,
     ready: "run-evidence",
   },
   {
     name: "run-workflow",
+    routePattern: "/runs/:runId/workflow",
+    routeId: "runs.tab.workflow",
     path: (metadata) => `/runs/${metadata.core_run_id}/workflow`,
     ready: "run-workflow",
   },
   {
     name: "run-artifacts",
+    routePattern: "/runs/:runId/artifacts",
+    routeId: "runs.tab.artifacts",
     path: (metadata) => `/runs/${metadata.core_run_id}/artifacts`,
     ready: "run-artifacts",
   },
   {
     name: "run-agents",
+    routePattern: "/runs/:runId/agents",
+    routeId: "runs.tab.agents",
     path: (metadata) => `/runs/${metadata.core_run_id}/agents`,
     ready: "run-agents",
   },
   {
     name: "run-debug",
+    routePattern: "/runs/:runId/debug",
+    routeId: "runs.tab.debug",
     path: (metadata) => `/runs/${metadata.core_run_id}/debug`,
     ready: "run-debug",
   },
   {
     name: "artifact",
+    routePattern: "/artifacts/:artifactId",
+    routeId: "artifacts.inspector",
     path: (metadata) => `/artifacts/${metadata.root_artifact_id}`,
     ready: "artifact",
   },
   {
     name: "evidence",
+    routePattern: "/evidence",
+    routeId: "evidence.fabric",
     path: (metadata) =>
       `/evidence?runId=${metadata.core_run_id}&focus=promotion&promotionId=${metadata.promotion_candidate_id}`,
     ready: "evidence",
   },
   {
     name: "knowledge",
+    routePattern: "/knowledge",
+    routeId: "lex.knowledge",
     path: () => "/knowledge",
     ready: "knowledge",
   },
   {
     name: "platform",
+    routePattern: "/platform",
+    routeId: "platform.health",
     path: () => "/platform",
     ready: "platform",
   },
   {
     name: "trust",
+    routePattern: "/trust",
+    routeId: "trust.posture",
     path: () => "/trust",
     ready: "trust",
   },
+  {
+    name: "welcome",
+    routePattern: "/welcome",
+    path: () => "/welcome",
+    ready: "welcome",
+  },
+  {
+    name: "public-decision-viewer",
+    routePattern: "/public/decisions/:signedId",
+    routeId: "runs.publicDecisionViewer",
+    path: () => "/public/decisions/a11y-unknown-signed-id",
+    ready: "public-decision-viewer",
+  },
+  {
+    name: "case-workspace",
+    routePattern: "/runs/:runId/case",
+    routeId: "runs.caseWorkspace",
+    path: (metadata) => `/runs/${metadata.run_paper_bound_run_id}/case`,
+    ready: "case-workspace",
+  },
 ];
+
+export type DashboardRouteRedirect = {
+  name: string;
+  routePattern: string;
+  path: (_metadata: RuntimeFixtureMetadata) => string;
+  targetPattern: string;
+  targetPath: (_metadata: RuntimeFixtureMetadata) => string;
+  targetReady: SurfaceReadyKey;
+};
+
+/**
+ * Redirect route leaves registered in APP_ROUTES, counted separately from
+ * rendered page leaves. The wildcard is one finite route object, not an
+ * unbounded set of pages.
+ */
+export const DASHBOARD_ROUTE_REDIRECTS: DashboardRouteRedirect[] = [
+  {
+    name: "run-detail-index",
+    routePattern: "/runs/:runId",
+    path: (metadata) => `/runs/${metadata.core_run_id}`,
+    targetPattern: "/runs/:runId/overview",
+    targetPath: (metadata) => `/runs/${metadata.core_run_id}/overview`,
+    targetReady: "run-overview",
+  },
+  {
+    name: "legacy-launch-alias",
+    routePattern: "/launch",
+    path: () => "/launch",
+    targetPattern: "/compose",
+    targetPath: () => "/compose",
+    targetReady: "composer",
+  },
+  {
+    name: "legacy-sources-alias",
+    routePattern: "/sources",
+    path: () => "/sources",
+    targetPattern: "/evidence",
+    targetPath: () => "/evidence",
+    targetReady: "evidence",
+  },
+  {
+    name: "legacy-data-alias",
+    routePattern: "/data",
+    path: () => "/data",
+    targetPattern: "/evidence",
+    targetPath: () => "/evidence",
+    targetReady: "evidence",
+  },
+  {
+    name: "legacy-lex-alias",
+    routePattern: "/lex",
+    path: () => "/lex",
+    targetPattern: "/knowledge",
+    targetPath: () => "/knowledge",
+    targetReady: "knowledge",
+  },
+  {
+    name: "legacy-health-alias",
+    routePattern: "/health",
+    path: () => "/health",
+    targetPattern: "/platform",
+    targetPath: () => "/platform",
+    targetReady: "platform",
+  },
+  {
+    name: "wildcard-to-home",
+    routePattern: "*",
+    path: () => "/__a11y_unknown_route__",
+    targetPattern: "/",
+    targetPath: () => "/",
+    targetReady: "dashboard",
+  },
+];
+
+/**
+ * The identity-provider destination is configured per deployment and is not
+ * an APP_ROUTES leaf. It is an explicit external boundary for this local SPA
+ * route census; no external origin is followed or counted as a dashboard page.
+ */
+export const DASHBOARD_EXTERNAL_ROUTE_BOUNDARIES = [
+  {
+    sourcePath: "/login",
+    setting: "VITE_LOGIN_URL",
+    reason:
+      "Deployment-configured identity-provider navigation is outside the mounted APP_ROUTES tree.",
+  },
+] as const;
 
 export function readFixtureMetadata() {
   if (!cachedFixtureMetadata) {
@@ -276,6 +483,40 @@ export async function waitForDashboardSurface(
     await expect(page.getByTestId(testId)).toBeVisible({
       timeout: DEFAULT_TIMEOUT,
     });
+  }
+  const alternatives = SURFACE_TEST_ID_ALTERNATIVES[surface] ?? [];
+  if (alternatives.length > 0) {
+    await expect
+      .poll(
+        async () => {
+          for (const candidate of alternatives) {
+            if (
+              await page
+                .getByTestId(candidate)
+                .first()
+                .isVisible()
+                .catch(() => false)
+            ) {
+              return candidate;
+            }
+          }
+          return null;
+        },
+        { timeout: DEFAULT_TIMEOUT },
+      )
+      .not.toBeNull();
+  }
+  for (const selector of SURFACE_SELECTORS[surface] ?? []) {
+    await expect(page.locator(selector)).toBeVisible({
+      timeout: DEFAULT_TIMEOUT,
+    });
+  }
+  if (surface === "run-causal") {
+    await expect(page.getByTestId("run-tab-link-causal")).toHaveAttribute(
+      "aria-current",
+      "page",
+      { timeout: DEFAULT_TIMEOUT },
+    );
   }
 }
 

@@ -37,7 +37,7 @@ export function HowItWorksTimeline() {
             key={step.labelKey}
             className="flex flex-col items-center gap-4 text-center"
           >
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[linear-gradient(135deg,var(--button-primary-start),var(--button-primary-end))] text-lg font-extrabold text-[var(--button-primary-text)]">
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--panel-strong)] text-lg font-extrabold text-[var(--ink)]">
               {step.number}
             </div>
             {i < STEPS.length - 1 && (

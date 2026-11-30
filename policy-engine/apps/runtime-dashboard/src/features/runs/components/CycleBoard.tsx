@@ -49,7 +49,7 @@ function JsonValue({ value }: { value: unknown }) {
     return <span>{String(value)}</span>;
   }
   return (
-    <pre className="overflow-x-auto text-xs whitespace-pre-wrap">
+    <pre className="text-xs [overflow-wrap:anywhere] whitespace-pre-wrap">
       {JSON.stringify(value, null, 2)}
     </pre>
   );

@@ -31,10 +31,9 @@ from polisyos.ir.analytics.causal_graph import (
     GraphType,
 )
 from polisyos.ir.artifacts.contracts import (
-    ArtifactID,
     ArtifactOwnerDeclaration,
     ArtifactSelector,
-    _is_string_root_model,
+    _is_scalar_artifact_id_selector,
     _normalize_scalar_artifact_id,
     normalize_artifact_ref,
 )
@@ -2146,7 +2145,7 @@ def _literature_artifact_selector(ref: ArtifactSelector) -> ArtifactSelector:
         The canonical scalar ID or a strict mapping that retains a selected manifest
         profile when the caller supplied a complete artifact view.
     """
-    if isinstance(ref, (ArtifactID, str)) or _is_string_root_model(ref):
+    if _is_scalar_artifact_id_selector(ref):
         return _normalize_scalar_artifact_id(ref)
     return normalize_artifact_ref(ref)
 

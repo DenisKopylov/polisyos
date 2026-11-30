@@ -143,6 +143,15 @@ def _is_string_root_model(value: object) -> bool:
     )
 
 
+def _is_scalar_artifact_id_selector(value: object) -> bool:
+    """Recognize an artifact ID or string root by its actual representation."""
+    return (
+        type.__subclasscheck__(str, type(value))
+        or type.__subclasscheck__(ArtifactID, type(value))
+        or _is_string_root_model(value)
+    )
+
+
 def _normalize_scalar_artifact_id(value: object) -> ArtifactID:
     """Normalize a string ID, native IR ID, or exact scalar root-model ID."""
     facade_target = _trusted_artifact_ref_facade_target(value)

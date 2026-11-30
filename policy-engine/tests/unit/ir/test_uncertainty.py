@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -42,6 +41,7 @@ from polisyos.ir.analytics.uncertainty import (
     pull_back_envelope,
     push_forward_envelope,
 )
+from polisyos.ir.artifacts.contracts import ArtifactSelector
 from polisyos.ir.kernel.trust import TrustPolicySpec
 from polisyos.ir.model_layer.canon import CanonSpec, to_canonical_bytes
 from polisyos.ir.registry.refs import UncertaintyEnvelopeRef
@@ -172,19 +172,25 @@ def test_uncertainty_loader_preserves_selected_manifest_profile(tmp_path: Path) 
     assert load_uncertainty_envelope(fresh_reader, typed_ref) == env
 
 
-def test_uncertainty_reference_accepts_core_scalar_id_and_rejects_arbitrary_root() -> None:
+def test_uncertainty_reference_accepts_core_scalar_id_and_rejects_arbitrary_root(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "cas"
+    ref = FileSystemCAS(root).put_bytes(
+        b"{}",
+        ArtifactWriteOptions(kind="foundry.simulation_result", media_type="application/json"),
+    )
+    reader = _ensure_ir_artifact_store(FileSystemCAS(root))
+
     class ManifestReader:
         def __init__(self) -> None:
-            self.reads: list[object] = []
+            self.reads: list[ArtifactSelector] = []
 
-        def get_manifest(self, artifact_id: object) -> SimpleNamespace:
+        def get_manifest(self, artifact_id: ArtifactSelector) -> object:
             self.reads.append(artifact_id)
-            return SimpleNamespace(
-                kind="foundry.simulation_result",
-                media_type="application/json",
-            )
+            return reader.get_manifest(artifact_id)
 
-    artifact_id = "sha256:" + "a" * 64
+    artifact_id = str(ref.artifact_id)
     store = ManifestReader()
 
     normalized = _normalized_artifact_reference(store, CoreArtifactID(artifact_id))
@@ -196,6 +202,14 @@ def test_uncertainty_reference_accepts_core_scalar_id_and_rejects_arbitrary_root
     }
     assert len(store.reads) == 1
 
+    class CoreIDWithClassView(CoreArtifactID):
+        @property
+        def __class__(self) -> type:
+            raise AssertionError("Scalar selectors use their actual types")
+
+    assert _normalized_artifact_reference(store, CoreIDWithClassView(artifact_id)) == normalized
+    assert len(store.reads) == 2
+
     class RootOnlySelector:
         @property
         def root(self) -> str:
@@ -206,7 +220,7 @@ def test_uncertainty_reference_accepts_core_scalar_id_and_rejects_arbitrary_root
 
     with pytest.raises((TypeError, ValueError)):
         _normalized_artifact_reference(store, RootOnlySelector())
-    assert len(store.reads) == 1
+    assert len(store.reads) == 2
 
 
 def test_numeric_policy_canonicalizes_bounded_floats() -> None:

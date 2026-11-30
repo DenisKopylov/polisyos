@@ -17,7 +17,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from polisyos.common import serialization
 from polisyos.ir.artifacts import (
-    ArtifactID,
     get_json_artifact,
     normalize_artifact_ref,
 )
@@ -25,7 +24,7 @@ from polisyos.ir.artifacts.contracts import (
     ArtifactOwnerDeclaration,
     ArtifactSelector,
     CanonInfo,
-    _is_string_root_model,
+    _is_scalar_artifact_id_selector,
     _normalize_scalar_artifact_id,
 )
 from polisyos.ir.artifacts.io import _get_owned_json_artifact, _put_owned_json_artifact
@@ -2986,7 +2985,7 @@ def _check_response_context_input_roster(
 
 def _normalized_artifact_reference(store: ArtifactStore, ref: ArtifactSelector) -> dict[str, str]:
     """Normalize a typed ref or resolve an ID through its stored manifest."""
-    if isinstance(ref, (str, ArtifactID)) or _is_string_root_model(ref):
+    if _is_scalar_artifact_id_selector(ref):
         artifact_id = _normalize_scalar_artifact_id(ref)
         manifest = store.get_manifest(artifact_id)
         return {

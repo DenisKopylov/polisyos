@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 
 from ._lineage import InputRefLike  # noqa: TC001  # noqa: TC001
 from .contracts import (
-    ArtifactID,
     ArtifactOwnerDeclaration,
     ArtifactSelector,
     ArtifactStore,
@@ -50,7 +49,7 @@ from .contracts import (
     PutOptions,
     SchemaInfo,
     StorePutOptions,
-    _is_string_root_model,
+    _is_scalar_artifact_id_selector,
     _normalize_scalar_artifact_id,
     normalize_artifact_ref,
     normalize_input_refs,
@@ -630,7 +629,7 @@ def _project_owner_source[OwnerSourceT, OwnerConsumerT](
 
 def _artifact_selector(value: ArtifactSelector) -> ArtifactSelector:
     """Validate an artifact ID or typed selected-view ref without dropping its selector."""
-    if isinstance(value, (ArtifactID, str)) or _is_string_root_model(value):
+    if _is_scalar_artifact_id_selector(value):
         try:
             return _normalize_scalar_artifact_id(value)
         except (TypeError, ValueError) as exc:

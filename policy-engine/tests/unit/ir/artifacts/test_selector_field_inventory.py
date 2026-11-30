@@ -189,6 +189,24 @@ def test_ir_reader_accepts_scalar_root_computed_property_and_counts_both_manifes
     assert reader.payload_reads == 1
 
 
+def test_ir_reader_does_not_consult_custom_class_view_for_scalar_root(
+    tmp_path: Path,
+) -> None:
+    _, ref = _persist_ref(tmp_path)
+    reader = _CountingReader(ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas")))
+
+    class ForeignRootWithClassView(_ForeignStringRoot):
+        @property
+        def __class__(self) -> type:
+            raise AssertionError("Scalar selectors use their actual types")
+
+    selector = ForeignRootWithClassView(ref["artifact_id"])
+    assert get_json_artifact(cast("ArtifactStore", reader), selector) == {"value": "payload"}
+    assert reader.raw_manifest_reads == 1
+    assert reader.typed_manifest_reads == 1
+    assert reader.payload_reads == 1
+
+
 def test_ir_reader_rejects_scalar_root_unknown_value_before_projection_or_reads(
     tmp_path: Path,
 ) -> None:

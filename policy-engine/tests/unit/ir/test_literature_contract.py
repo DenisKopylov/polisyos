@@ -388,9 +388,16 @@ def test_literature_prior_loader_accepts_legacy_scalar_artifact_ids(tmp_path) ->
     typed_id = ArtifactID.model_validate(scalar_id)
     scalar_root = RootModel[str](root=scalar_id)
 
-    assert load_literature_causal_prior(store, scalar_id) == prior
-    assert load_literature_causal_prior(store, typed_id) == prior
-    assert load_literature_causal_prior(store, scalar_root) == prior
+    class ScalarRootWithClassView(RootModel[str]):
+        @property
+        def __class__(self) -> type:
+            raise AssertionError("Scalar selectors use their actual types")
+
+    reader = _ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
+    assert load_literature_causal_prior(reader, scalar_id) == prior
+    assert load_literature_causal_prior(reader, typed_id) == prior
+    assert load_literature_causal_prior(reader, scalar_root) == prior
+    assert load_literature_causal_prior(reader, ScalarRootWithClassView(root=scalar_id)) == prior
 
 
 def test_literature_loaders_reject_malformed_selectors_before_manifest_read(

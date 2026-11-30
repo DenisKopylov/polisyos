@@ -70,7 +70,6 @@ export function getDecisionHeadline(
 
 export function resolveRunDecisionScoreQuantity(input: {
   confidence: string | null | undefined;
-  generatedAt?: string | null;
   point?: number | null;
   runId: string;
 }): QuantityValueOutput {
@@ -85,7 +84,6 @@ export function resolveRunDecisionScoreQuantity(input: {
     metricId: "run.decision_score",
     point,
     reasonCode: "run_summary_without_runtime_quantity",
-    time: { valid_at: input.generatedAt ?? null },
     trackingIssue: "ATLAS-DS4-C06",
     unit: { code: "1", display: "ratio", system: "ucum" },
   });
@@ -202,7 +200,6 @@ export function useRunDetailSummary(
   const decisionScoreRaw = pipeline?.evaluator?.scores?.total_score ?? null;
   const decisionScore = resolveRunDecisionScoreQuantity({
     confidence: decisionView?.confidence,
-    generatedAt: decisionView?.generatedAt,
     point: decisionScoreRaw,
     runId: coreRunId ?? decisionView?.runId ?? "unknown-run",
   });

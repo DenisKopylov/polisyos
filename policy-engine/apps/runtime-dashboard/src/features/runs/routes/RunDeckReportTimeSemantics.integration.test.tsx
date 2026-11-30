@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterAll, afterEach, expect, it, onTestFinished, vi } from "vitest";
 
+import * as quantity from "@/shared/ui/quantity";
 import governanceFixture from "@/test/contracts/fixtures/governance-debug.json";
 import runDetailsFixture from "@/test/contracts/fixtures/run-details.json";
 import runTimelineFixture from "@/test/contracts/fixtures/run-timeline.json";
@@ -35,6 +36,22 @@ const errorsPath = `/api/v1/debug/runs/${coreRunId}/errors`;
 const agentsPath = `/api/v1/runs/${coreRunId}/agents`;
 const evidencePath = `/api/v1/runs/${coreRunId}/evidence-context`;
 const governancePath = `/api/v1/debug/runs/${coreRunId}/governance`;
+const decisionCardRef = {
+  artifact_id: `sha256:${"a".repeat(64)}`,
+  kind: "scientist.decision_card",
+  media_type: "application/json",
+  manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+};
+const artifactPath = `/api/v1/artifacts/${decisionCardRef.artifact_id}/content`;
+const decisionCard = {
+  confidence: "LOW",
+  generated_at: "2026-03-11T08:00:00Z",
+  key_metrics: [],
+  policy_summary: "Retained card",
+  run_id: coreRunId,
+  verdict: "REJECT",
+};
+const evaluatorScore = 0.73;
 
 const current = {
   asOf: "2026-02-11T12:02:00Z",
@@ -151,6 +168,8 @@ async function verifyMountedEpoch(route: "deck" | "report") {
         meta,
         run: {
           finished_at: runDetailsFixture.run.finished_at,
+          root_artifacts:
+            detailSource === "core_run" && !isReport ? [decisionCardRef] : [],
           run_id: coreRunId,
           source_kind: detailSource,
           status: runDetailsFixture.run.status,
@@ -190,7 +209,28 @@ async function verifyMountedEpoch(route: "deck" | "report") {
       requests.push(new URL(request.url).pathname);
       return HttpResponse.json({
         meta,
-        pipeline: { run_id: coreRunId, source_kind: "core_run" },
+        pipeline: {
+          evaluator: { scores: { total_score: evaluatorScore } },
+          run_id: coreRunId,
+          source_kind: "core_run",
+        },
+      });
+    }),
+    http.get("*/api/v1/artifacts/:artifactId/content", ({ request }) => {
+      const url = new URL(request.url);
+      requests.push(decodeURIComponent(url.pathname));
+      expect(url.searchParams.get("manifest_profile_sha256")).toBe(
+        decisionCardRef.manifest_profile_sha256,
+      );
+      return HttpResponse.json({
+        meta,
+        artifact: {
+          ...decisionCardRef,
+          max_bytes: 262144,
+          mode: "json",
+          preview: decisionCard,
+          size_bytes: JSON.stringify(decisionCard).length,
+        },
       });
     }),
     http.get("*/api/v1/runs/:runId/evidence-context", ({ request }) => {
@@ -238,7 +278,14 @@ async function verifyMountedEpoch(route: "deck" | "report") {
   expectTimeSemantics(rendered, current);
   const consumerPaths = isReport
     ? [`${paperPath}${paperSearch}`]
-    : [agentsPath, evidencePath, governancePath, timelinePath, errorsPath];
+    : [
+        agentsPath,
+        evidencePath,
+        governancePath,
+        timelinePath,
+        errorsPath,
+        artifactPath,
+      ];
   await waitFor(() =>
     expect([...requests].sort()).toEqual(
       [detailsPath, detailsPath, epochPath, ...consumerPaths].sort(),
@@ -268,9 +315,38 @@ async function verifyMountedEpoch(route: "deck" | "report") {
   return { paperSearch, paperWire, rendered, requests, surface, user };
 }
 
-it("binds Deck and its print content to the resolved Core epoch", async () => {
-  const { rendered } = await verifyMountedEpoch("deck");
+it("binds Deck to the Core epoch and preserves the separate quantity scopes", async () => {
+  const quantityRender = vi.spyOn(quantity, "Quantity");
+  const { rendered, user } = await verifyMountedEpoch("deck");
   expect(rendered).toHaveAttribute("id", "run-deck-root");
+  const blockerCount = quantityRender.mock.calls
+    .map(([props]) => props.value)
+    .reverse()
+    .find((value) => value.metric_id === "deck_blocker_count");
+  expect.soft(blockerCount).toMatchObject({
+    lineage: { status: "untraced" },
+    point: 1,
+    time: null,
+  });
+
+  const createObjectUrl = vi
+    .spyOn(URL, "createObjectURL")
+    .mockReturnValue("blob:run-deck");
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+    () => undefined,
+  );
+  await user.click(screen.getByRole("button", { name: "Export deck JSON" }));
+  const blob = createObjectUrl.mock.calls[0]?.[0];
+  if (!(blob instanceof Blob)) {
+    throw new TypeError("Run deck export did not produce a Blob");
+  }
+  const deck = JSON.parse(new TextDecoder().decode(await readBlob(blob)));
+  expect(deck.report.decisionScore).toMatchObject({
+    lineage: { status: "untraced" },
+    point: evaluatorScore,
+    time: null,
+  });
 });
 
 it("binds Report, print content and MACHINE bytes to the resolved Core run", async () => {

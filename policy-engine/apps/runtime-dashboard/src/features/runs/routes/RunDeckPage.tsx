@@ -78,7 +78,6 @@ function RunDeckContent({ runId }: { runId: string }) {
     metricId: "deck_blocker_count",
     label: t("pages.runs.report.blockers"),
     unit: { code: "{blocker}", system: "ucum", display: "blockers" },
-    time: { valid_at: summary.decisionView?.generatedAt },
   });
   const deck = useMemo(
     () => buildRunDeckSnapshot(summary, report),

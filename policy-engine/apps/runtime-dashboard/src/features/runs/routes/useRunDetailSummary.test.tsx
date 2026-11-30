@@ -486,19 +486,27 @@ describe("useRunDetailSummary", () => {
       isError: false,
       isLoading: false,
     });
-    parseDecisionCardPayloadMock.mockReturnValue({
+    const decisionCard = {
       confidence: "LOW",
       distributional: {
         breakdowns: [{ rows: [] }],
       },
+      generatedAt: "2026-03-11T08:00:00Z",
       keyMetrics: [{ formatted: "99", name: "Latency", unit: "ms", value: 99 }],
       verdict: "REJECT",
-    });
+    };
+    parseDecisionCardPayloadMock.mockReturnValue(decisionCard);
 
-    const { result } = renderHook(() => useRunDetailSummary("run-2", t));
+    const { result, rerender } = renderHook(() =>
+      useRunDetailSummary("run-2", t),
+    );
 
     expect(result.current.decisionHeadline).toBe("REJECT");
     expect(result.current.decisionScore.point).toBe(1);
+    expect(result.current.decisionView?.generatedAt).toBe(
+      decisionCard.generatedAt,
+    );
+    expect(result.current.decisionScore.time).toBeNull();
     expect(result.current.impactRows).toEqual([
       {
         display: "99ms",
@@ -506,6 +514,18 @@ describe("useRunDetailSummary", () => {
         value: 99,
       },
     ]);
+    const changedGeneratedAt = "2026-03-12T22:00:00Z";
+    parseDecisionCardPayloadMock.mockReturnValue({
+      ...decisionCard,
+      generatedAt: changedGeneratedAt,
+    });
+    rerender();
+    expect(result.current.decisionView?.generatedAt).toBe(changedGeneratedAt);
+    expect(result.current.decisionScore).toMatchObject({
+      lineage: { status: "untraced" },
+      point: 1,
+      time: null,
+    });
   });
 
   it("keeps the Core identity when it equals the stable route selector", () => {

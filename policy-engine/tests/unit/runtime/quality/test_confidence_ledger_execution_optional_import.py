@@ -53,6 +53,10 @@ def test_n5_capture_requires_actual_initializer_and_locked_members(
         ),
         "tools/_e02_first_party_forward.py": "from ._e02_first_party_base import selected\n",
         "tools/_e02_first_party_base.py": "def selected(): return 23\n",
+        "tools/_e02_first_party_consumer.py": (
+            "from ._e02_first_party_optional import selected\n"
+            "def observed(): return selected()\n"
+        ),
         "tools/_e02_package_reexport/__init__.py": (
             "from enum import Enum\n"
             "class Domain(str, Enum):\n    VALUE = 'policy'\n"
@@ -104,6 +108,32 @@ def test_n5_capture_requires_actual_initializer_and_locked_members(
         text=True,
         check=False,
         timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("profile", ["provider", "fallback"])
+def test_observability_optional_candidate_keeps_live_selected_binding(
+    tmp_path: Path, profile: str
+) -> None:
+    """Source discovery stays cold while runtime binds provider or the real fallback."""
+    product = Path(__file__).resolve().parents[4]
+    result = subprocess.run(  # noqa: S603 - fixed local interpreter and source probe
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            _OBSERVABILITY_PROBE,
+            str(product),
+            str(tmp_path),
+            profile,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stderr
 
@@ -259,9 +289,14 @@ wrapper = "tools._e02_locked_wrapper"
 facade = "e02_locked_provider"
 terminal = facade + ".base"
 first_party = tuple("tools._e02_first_party_" + name for name in ("optional", "forward", "base"))
+first_party_consumer = "tools._e02_first_party_consumer"
 direct = tuple("tools._e02_package_" + name for name in ("consumer", "forward", "reexport"))
 sources = {}
-exports = {wrapper: {"AVAILABLE", "Model"}, **dict.fromkeys(first_party, {"selected"})}
+exports = {
+    wrapper: {"AVAILABLE", "Model"},
+    **dict.fromkeys(first_party, {"selected"}),
+    first_party_consumer: {"observed"},
+}
 for source in (root / "tools").rglob("*.py"):
     relative = source.relative_to(root).as_posix()
     name = host._module_name(relative)
@@ -295,25 +330,44 @@ def assert_first_party_route_refused(source_index):
 def observe_first_party():
     modules = [importlib.import_module(name) for name in first_party]
     optional, forwarding, terminal_owner = modules
+    actual = importlib.import_module(first_party_consumer)
     original = optional.selected
     assert original is forwarding.selected is terminal_owner.selected
     assert original() == 23
+    assert actual.observed() == 23
     assert_first_party_route_refused(ledger._AuthorityImportClosureSourceIndex({}, {}))
     analysis = ledger._IntegrityAnalysisContext()
     binding = ledger._N5LockedOptionalImports(root, analysis, capture, lambda _: None)
-    source_index = ledger._AuthorityImportClosureSourceIndex(
-        {}, {}, n5_recorded_optional_imports=binding,
+    closure = ledger._resolve_authority_import_closure(
+        root,
+        first_party_consumer,
+        include_tools=True,
+        _n5_optional_imports=binding,
     )
-    candidate = ledger._source_module_import_route_candidate(
-        root, optional.__name__, "selected", directory_entries={}, source_index=source_index,
-        discovery_only=True,
-    )
-    assert candidate.route == ("symbol", terminal_owner.__name__, "selected")
-    assert candidate.package_initializer_effect_unknown is False
+    assert set(dict(closure)) == {"tools", first_party_consumer, *first_party}
     edges = binding.first_party_rows[(optional.__name__, "selected")]
     assert [edge[0] for edge in edges] == list(first_party[:2])
     assert [edge[3] for edge in edges] == list(first_party[1:])
     analysis.assert_sources_unchanged()
+    without_edge = ledger._N5LockedOptionalImports(
+        root, ledger._IntegrityAnalysisContext(), capture, lambda _: None
+    )
+    without_edge.events.pop((optional.__name__, forwarding.__name__))
+    try:
+        ledger._resolve_authority_import_closure(
+            root,
+            first_party_consumer,
+            include_tools=True,
+            _n5_optional_imports=without_edge,
+        )
+    except ledger.ConfidenceLedgerError as exc:
+        assert exc.code == "canonical_loaded_runtime_mismatch", str(exc)
+    else:
+        raise AssertionError("N5 accepted an optional alias with its initializer event removed")
+    assert not without_edge.first_party_rows
+    source_index = ledger._AuthorityImportClosureSourceIndex(
+        {}, {}, n5_recorded_optional_imports=binding,
+    )
     if profile == "first-party-alias":
         replacement = types.FunctionType(original.__code__, vars(terminal_owner), original.__name__)
         for module in modules:
@@ -466,4 +520,297 @@ else:
     actual.Selected = Model
     assert actual.observed() == 17  # Same name, object agreement and number still prove nothing.
     assert_refused(selected_member, "retained_export_changed")
+"""
+
+
+_OBSERVABILITY_PROBE = r"""
+import importlib
+import importlib.util
+import hashlib
+import sys
+from pathlib import Path
+
+product, scratch, profile = sys.argv[1:]
+product, scratch = Path(product), Path(scratch)
+site = Path(sys.prefix) / "lib/python3.14/site-packages"
+sys.path[:0] = [str(scratch), str(product / "src"), str(site)]
+plain_import_profile = sys.meta_path[:]
+
+fixture = scratch / "tools"
+fixture.mkdir(parents=True)
+(fixture / "__init__.py").write_text("", encoding="utf-8")
+(fixture / "_e02_observability.py").write_text(
+    "try:\n"
+    "    from ._e02_metrics import get_metrics\n"
+    "except ModuleNotFoundError:\n"
+    "    class _NoopMetric:\n"
+    "        def add(self, value, attrs=None): return None\n"
+    "    class MetricsRegistry:\n"
+    "        def __getattr__(self, name): return _NoopMetric()\n"
+    "    _METRICS = MetricsRegistry()\n"
+    "    def get_metrics(): return _METRICS\n",
+    encoding="utf-8",
+)
+(fixture / "_e02_metrics.py").write_text(
+    "from ._e02_metrics_parts import get_metrics\n", encoding="utf-8"
+)
+(fixture / "_e02_metrics_parts.py").write_text(
+    "class Registry:\n    def record(self): return 1\n"
+    "_REGISTRY = Registry()\n"
+    "def get_metrics(): return _REGISTRY\n",
+    encoding="utf-8",
+)
+
+class MissingOptionalModule:
+    def __init__(self, prefixes):
+        self.prefixes = prefixes
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.prefixes:
+            raise ModuleNotFoundError("forced optional-dependency absence", name=fullname)
+        return None
+
+blocker = MissingOptionalModule(
+    ["polisyos.core.observability.decorators"] if profile == "fallback" else []
+)
+if profile == "fallback":
+    sys.meta_path.insert(0, blocker)
+
+def source_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+ledger = source_module(
+    "_fixture_ledger", product / "src/polisyos/runtime/quality/confidence_ledger.py"
+)
+if profile == "fallback":
+    sys.meta_path.remove(blocker)
+module_name = "polisyos.core.observability"
+fixture_name = "tools._e02_observability"
+assert fixture_name not in sys.modules
+cold_closure = ledger._resolve_authority_import_closure(
+    scratch, fixture_name, include_tools=True
+)
+assert fixture_name not in sys.modules
+assert set(dict(cold_closure)) == {
+    "tools",
+    fixture_name,
+    "tools._e02_metrics",
+    "tools._e02_metrics_parts",
+}, cold_closure
+try:
+    strict_candidate = ledger._source_module_import_route_candidate(
+        scratch,
+        fixture_name,
+        "get_metrics",
+        directory_entries={},
+        source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+        discovery_only=True,
+    )
+except ledger.ConfidenceLedgerError as exc:
+    assert exc.code == "canonical_loaded_runtime_mismatch", str(exc)
+else:
+    assert strict_candidate.route is None, strict_candidate
+fixture_candidate = ledger._source_module_import_route_candidate(
+    scratch,
+    fixture_name,
+    "get_metrics",
+    directory_entries={},
+    source_index=ledger._AuthorityImportClosureSourceIndex(
+        {}, {}, source_closure_candidate=True
+    ),
+    discovery_only=True,
+)
+assert fixture_name not in sys.modules
+assert fixture_candidate.route == (
+    "symbol", "tools._e02_metrics_parts", "get_metrics"
+), fixture_candidate
+assert fixture_candidate.package_initializer_effect_unknown is False
+
+recorder = source_module(
+    "_fixture_recorder", product / "tools/loaded_execution_capture.py"
+)
+fallback_provider_path = scratch / "tools/_e02_metrics_parts.py"
+fallback_provider_source = fallback_provider_path.read_bytes()
+if profile == "fallback":
+    fallback_provider_path.unlink()
+fixture_source_pairs = [
+    ("tools", "tools/__init__.py"),
+    (fixture_name, "tools/_e02_observability.py"),
+    ("tools._e02_metrics", "tools/_e02_metrics.py"),
+]
+if profile == "provider":
+    fixture_source_pairs.append(
+        ("tools._e02_metrics_parts", "tools/_e02_metrics_parts.py")
+    )
+fixture_sources = {
+    name: recorder.ExpectedSource(
+        relative,
+        hashlib.sha256((scratch / relative).read_bytes()).hexdigest(),
+    )
+    for name, relative in fixture_source_pairs
+}
+capture = recorder.SourceExecutionCapture(
+    scratch,
+    fixture_sources,
+    exports={
+        fixture_name: {"get_metrics"},
+        "tools._e02_metrics": {"get_metrics"},
+        **(
+            {"tools._e02_metrics_parts": {"get_metrics"}}
+            if profile == "provider"
+            else {}
+        ),
+    },
+)
+sys.meta_path[:] = plain_import_profile
+capture.install()
+fixture_observability = importlib.import_module(fixture_name)
+fixture_recorded = None
+if profile == "provider":
+    fixture_analysis = ledger._IntegrityAnalysisContext()
+    fixture_recorded = ledger._N5LockedOptionalImports(
+        scratch, fixture_analysis, capture, lambda _: None
+    )
+if profile == "fallback":
+    assert fixture_observability.get_metrics.__module__ == fixture_name
+    fixture_observability.get_metrics().unavailable.add(1)
+    fixture_expected = ("symbol", fixture_name, "get_metrics")
+else:
+    fixture_provider = importlib.import_module("tools._e02_metrics_parts")
+    assert fixture_observability.get_metrics is fixture_provider.get_metrics
+    assert fixture_observability.get_metrics().record() == 1
+    fixture_expected = ("symbol", fixture_provider.__name__, "get_metrics")
+fixture_execution = capture.completed(fixture_name)
+capture.assert_retained(frozenset({fixture_name}))
+assert type(fixture_execution.loader) is recorder._CAPTURED_LOADER_TYPE
+assert fixture_execution.module is fixture_observability
+assert fixture_execution.relative_path == "tools/_e02_observability.py"
+original_retained_host_capture = ledger._retained_n5_host_capture
+
+class RetainedCapture:
+    def __init__(self, retained_capture):
+        self.capture = retained_capture
+
+ledger._retained_n5_host_capture = lambda: (RetainedCapture(capture), {})
+try:
+    assert ledger._source_optional_repository_origin_matches(
+        scratch,
+        fixture_observability,
+        fixture_name,
+        Path("tools/_e02_observability.py"),
+        ledger._IntegrityAnalysisContext(),
+        ledger._AuthorityImportClosureSourceIndex({}, {}),
+    )
+    if profile == "fallback":
+        fallback_provider_path.write_bytes(fallback_provider_source)
+    fixture_runtime_candidate = ledger._source_module_import_route_candidate(
+        scratch,
+        fixture_name,
+        "get_metrics",
+        directory_entries={},
+        source_index=ledger._AuthorityImportClosureSourceIndex(
+            {}, {}, n5_recorded_optional_imports=fixture_recorded
+        ),
+    )
+    if profile == "provider":
+        fixture_host_candidate = ledger._source_module_import_route_candidate(
+            scratch,
+            fixture_name,
+            "get_metrics",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+        )
+finally:
+    ledger._retained_n5_host_capture = original_retained_host_capture
+assert fixture_runtime_candidate.route == fixture_expected, fixture_runtime_candidate
+if profile == "provider":
+    assert fixture_host_candidate.route == fixture_expected, fixture_host_candidate
+    assert capture.completed_binding(fixture_name, "get_metrics") is fixture_observability.get_metrics
+else:
+    fallback_recorder = ledger._N5LockedOptionalImports(
+        scratch, ledger._IntegrityAnalysisContext(), capture, lambda _: None
+    )
+    try:
+        fallback_n5_candidate = ledger._source_module_import_route_candidate(
+            scratch,
+            fixture_name,
+            "get_metrics",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=fallback_recorder
+            ),
+            discovery_only=True,
+        )
+    except ledger.ConfidenceLedgerError as exc:
+        assert exc.code == "canonical_loaded_runtime_mismatch", str(exc)
+    else:
+        assert fallback_n5_candidate.route is None, fallback_n5_candidate
+    assert not fallback_recorder.first_party_rows
+
+source_index = ledger._AuthorityImportClosureSourceIndex({}, {})
+source_candidate = ledger._source_module_import_route_candidate(
+    product,
+    module_name,
+    "get_metrics",
+    directory_entries={},
+    source_index=ledger._AuthorityImportClosureSourceIndex(
+        {}, {}, source_closure_candidate=True
+    ),
+    discovery_only=True,
+)
+assert source_candidate.route == (
+    "symbol", "polisyos.core.observability.metrics_parts", "get_metrics"
+), source_candidate
+assert source_candidate.package_initializer_effect_unknown is True
+
+observability = importlib.import_module(module_name)
+
+if profile == "fallback":
+    selected = observability.get_metrics
+    assert selected.__module__ == module_name
+    registry = selected()
+    assert registry is vars(observability)["_METRICS"]
+    registry.unavailable_counter.add(1)
+    expected = ("symbol", module_name, "get_metrics")
+else:
+    provider = importlib.import_module("polisyos.core.observability.metrics_parts")
+    selected = provider.get_metrics
+    assert observability.get_metrics is selected
+    registry = selected()
+    assert type(registry) is provider.MetricsRegistry
+    registry.record_runtime_api_request(
+        route="/source-binding-probe", method="GET", status="200", duration_seconds=0.0
+    )
+    expected = ("symbol", provider.__name__, "get_metrics")
+
+runtime_candidate = ledger._source_module_import_route_candidate(
+    product,
+    module_name,
+    "get_metrics",
+    directory_entries={},
+    source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+)
+assert runtime_candidate.route == expected, runtime_candidate
+assert runtime_candidate.package_initializer_effect_unknown is True
+
+def replacement():
+    return selected()
+
+observability.get_metrics = replacement
+try:
+    ledger._source_module_import_route_candidate(
+        product,
+        module_name,
+        "get_metrics",
+        directory_entries={},
+        source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+    )
+except ledger.ConfidenceLedgerError as exc:
+    assert exc.code == "canonical_loaded_runtime_mismatch", str(exc)
+else:
+    raise AssertionError("replacement observability binding was accepted")
 """

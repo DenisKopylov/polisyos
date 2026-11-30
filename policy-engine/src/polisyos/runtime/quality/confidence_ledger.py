@@ -6367,6 +6367,7 @@ class _AuthorityImportClosureSourceIndex:
     diagnostic_unqualified_direct_bindings: set[tuple[str, str]] | None = None
     n5_recorded_optional_imports: _N5LockedOptionalImports | None = None
     content_by_tree: dict[ast.Module, bytes] = _dataclasses.field(default_factory=dict)
+    source_closure_candidate: bool = False
 
     def parse(self, content: bytes, *, filename: str) -> ast.Module:
         """Parse exact source bytes once within the current closure computation."""
@@ -8114,6 +8115,7 @@ def _resolve_authority_import_closure(
     include_tools: bool = False,
     _diagnostic_unqualified_direct_bindings: set[tuple[str, str]] | None = None,
     _n5_optional_imports: _N5LockedOptionalImports | None = None,
+    _allow_unrecorded_optional_import_candidates: bool = False,
 ) -> tuple[tuple[str, str], ...]:
     """Discover a repository-local source import closure candidate.
 
@@ -8124,9 +8126,12 @@ def _resolve_authority_import_closure(
     plus source-declared PEP 562 candidates. Literal dynamic targets are source
     inputs, not runtime modules, unless reached through a static edge; owner/tool
     mode additionally sees literal dynamic imports and tools. Both modes exclude
-    typing-only arms. The private diagnostic collector permits unqualified local
-    source bindings as candidates and records every such binding. That mode is
-    not evidence of the selected provider, execution, or an admissible closure.
+    typing-only arms. The N11 source-closure opt-in permits a finite first-party
+    optional-import provider as a source candidate; runtime projection still
+    binds the selected branch separately. The private diagnostic collector
+    permits unqualified local source bindings as candidates and records every
+    such binding. Neither mode proves selected provider execution or admissible
+    closure.
     """
 
     resolved: dict[str, Path] = {}
@@ -8134,7 +8139,11 @@ def _resolve_authority_import_closure(
     allowed_roots = {"polisyos", *(("tools",) if include_tools else ())}
     directory_entries: dict[Path, frozenset[str]] = {}
     source_index = _AuthorityImportClosureSourceIndex(
-        {}, {}, _diagnostic_unqualified_direct_bindings, _n5_optional_imports
+        {},
+        {},
+        _diagnostic_unqualified_direct_bindings,
+        _n5_optional_imports,
+        source_closure_candidate=_allow_unrecorded_optional_import_candidates,
     )
 
     @functools.cache
@@ -11993,6 +12002,16 @@ def _source_facade_runtime_projection(
                     "canonical_loaded_runtime_mismatch",
                     f"unreconciled package initializer effect: {facade_name}.{export_name}",
                 )
+            if candidate.binding_basis == "optional_fallback":
+                if candidate.route != ("symbol", facade_name, export_name):
+                    raise ConfidenceLedgerError(
+                        "canonical_loaded_runtime_mismatch",
+                        f"unreconciled optional fallback binding: {facade_name}.{export_name}",
+                    )
+                # The live resolver has independently matched the exact handler-local
+                # callable and its retained source. Source discovery still records only
+                # the successful provider candidate.
+                return candidate.route
             if candidate.binding_basis in {"direct", "loader_child"}:
                 route_kind, provider_name, _provider_symbol = candidate.route
                 if route_kind in {"module", "symbol"} and provider_name != facade_name:
@@ -14279,6 +14298,7 @@ class _SourceModuleImportRouteCandidate:
     route: tuple[str, str, str | None] | None
     binding_basis: Literal[
         "direct",
+        "optional_fallback",
         "source_expression",
         "literal_getattr",
         "loader_child",
@@ -14605,6 +14625,7 @@ def _source_module_import_route_candidate_body(
             binding_basis="source_expression",
             package_initializer_effect_unknown=initializer_effect_unknown,
         )
+    direct_basis: list[str] = []
     direct = (
         None
         if skip_direct_binding
@@ -14616,12 +14637,13 @@ def _source_module_import_route_candidate_body(
             source_index=source_index,
             visited=next_visited,
             discovery_only=discovery_only,
+            binding_basis_out=direct_basis,
         )
     )
     if direct is not None:
         return _SourceModuleImportRouteCandidate(
             route=direct,
-            binding_basis="direct",
+            binding_basis=direct_basis[0] if direct_basis else "direct",
             package_initializer_effect_unknown=initializer_effect_unknown,
         )
 
@@ -21420,13 +21442,37 @@ def _source_optional_repository_origin_matches(
     analysis: _IntegrityAnalysisContext,
     source_index: _AuthorityImportClosureSourceIndex,
 ) -> bool:
-    """Use the N5 recorder for its own modules and preserve native strict admission."""
+    """Use the N5 or retained host recorder before the exact native loader path."""
 
     recorded = source_index.n5_recorded_optional_imports
     if recorded is not None:
         return recorded.root == repo_root and recorded.retains_repository_source(
             module, module_name, relative
         )
+    retained = _retained_n5_host_capture()
+    if retained is not None:
+        capture = retained[0].capture
+        try:
+            execution = capture.completed(module_name)
+            capture.assert_retained(frozenset({module_name}))
+            path = analysis.bind_source_path(repo_root / relative)
+            source = analysis.source_bytes(path)
+            return (
+                execution.module is module
+                and execution.relative_path == relative.as_posix()
+                and analysis.bind_source_path(Path(execution.origin)) == path
+                and hashlib.sha256(source).hexdigest() == execution.source_sha256
+            )
+        except (
+            AttributeError,
+            ImportError,
+            KeyError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ):
+            return False
     origins = _source_loaded_module_origin_fields(module, expected_name=module_name)
     path = analysis.bind_source_path(repo_root / relative)
     return origins is not None and all(
@@ -21446,15 +21492,22 @@ def _source_optional_import_binding_route(
     directory_entries: dict[Path, frozenset[str]],
     source_index: _AuthorityImportClosureSourceIndex,
     visited: frozenset[tuple[str, str]],
+    discovery_only: bool = False,
 ) -> tuple[str, str, str | None] | None:
-    """Qualify only a currently selected, separately owned optional import.
+    """Resolve a finite first-party optional import candidate or live selection.
 
-    This is source-route discovery, not proof that a handler ran, that the
-    package initializer is pure, or that telemetry works. Local fallback state
-    and unsupported providers require their own proof and remain unresolved.
+    Discovery returns only the successful source-import candidate. Runtime
+    resolution separately binds either that imported provider object or an
+    exact local fallback defined by the selected handler. Neither route proves
+    package initializer purity or that telemetry is operational.
     """
 
-    if statement.orelse or statement.finalbody or not statement.handlers:
+    if (
+        statement.orelse
+        or statement.finalbody
+        or not statement.handlers
+        or (discovery_only and len(statement.handlers) != 1)
+    ):
         return None
     # Passive success bookkeeping does not change an imported object's owner.
     # Keep this separate from initializer-effect authority: only names/literals
@@ -21506,20 +21559,31 @@ def _source_optional_import_binding_route(
         available_names.add(target.id)
     if export_name not in imported_names:
         return None
+    source_candidate_only = (
+        discovery_only
+        and source_index.source_closure_candidate
+        and source_index.n5_recorded_optional_imports is None
+    )
     module = _passive_capture_lookup(sys.modules, module_name)
-    if type(module) is not types.ModuleType:
+    if not source_candidate_only and type(module) is not types.ModuleType:
         return None
     for handler in statement.handlers:
         if handler.name is not None or not isinstance(handler.type, ast.Name):
             return None
-        handler_type = _source_import_binding(
-            handler.type.id, tree=tree, module=module, module_name=module_name
-        )
-        if (
-            handler_type is not _builtins.ImportError
-            and handler_type is not _builtins.ModuleNotFoundError
-        ):
-            return None
+        if source_candidate_only:
+            if handler.type.id not in {"ImportError", "ModuleNotFoundError"} or (
+                _module_scope_direct_binding_sites(tree, handler.type.id)
+            ):
+                return None
+        else:
+            handler_type = _source_import_binding(
+                handler.type.id, tree=tree, module=module, module_name=module_name
+            )
+            if (
+                handler_type is not _builtins.ImportError
+                and handler_type is not _builtins.ModuleNotFoundError
+            ):
+                return None
     import_tree = ast.Module(body=statement.body, type_ignores=[])
     sites = _module_scope_direct_binding_sites(import_tree, export_name)
     if not (
@@ -21534,6 +21598,26 @@ def _source_optional_import_binding_route(
     base = _resolve_import_from_base(import_statement, package)
     if base is None:
         return None
+    if source_candidate_only:
+        candidate = _source_module_import_route_candidate(
+            repo_root,
+            base,
+            alias.name,
+            directory_entries=directory_entries,
+            source_index=source_index,
+            visited=visited,
+            discovery_only=True,
+        )
+        route = candidate.route
+        if (
+            route is None
+            or route[0] != "symbol"
+            or route[1] == module_name
+            or route[2] is None
+            or candidate.package_initializer_effect_unknown
+        ):
+            return None
+        return route
     analysis = _active_integrity_analysis()
     token = None
     if analysis is None:
@@ -21553,10 +21637,8 @@ def _source_optional_import_binding_route(
             tree=import_tree,
             module=module,
             module_name=module_name,
-            repo_root=repo_root if recorded is not None else None,
+            repo_root=repo_root,
         )
-        if type(selected) is not types.FunctionType and type(selected) is not type:
-            return None
         route = _source_module_import_route(
             repo_root,
             base,
@@ -21566,6 +21648,34 @@ def _source_optional_import_binding_route(
             visited=visited,
         )
         if route is None or route[0] != "symbol" or route[1] == module_name or route[2] is None:
+            return None
+        live_binding = _passive_capture_lookup(vars(module), export_name)
+        if (
+            not discovery_only
+            and recorded is None
+            and type(selected) is not types.FunctionType
+            and type(selected) is not type
+            and _source_optional_import_fallback_binding_matches(
+                repo_root,
+                module_name,
+                export_name,
+                relative,
+                statement,
+                source_bytes,
+                module,
+                live_binding,
+                analysis=analysis,
+                source_index=source_index,
+            )
+        ):
+            if token is not None:
+                analysis.assert_sources_unchanged()
+            return "symbol", module_name, export_name
+        if type(selected) is not types.FunctionType and type(selected) is not type:
+            return None
+        if not _source_optional_import_capture_binding_matches(
+            source_index, module_name, export_name, selected
+        ):
             return None
         provider_name, symbol = route[1], route[2]
         provider = _passive_capture_lookup(sys.modules, provider_name)
@@ -21655,6 +21765,97 @@ def _source_optional_import_binding_route(
             _ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
+def _source_optional_import_fallback_binding_matches(
+    repo_root: Path,
+    module_name: str,
+    export_name: str,
+    relative: Path,
+    statement: ast.Try,
+    source_bytes: bytes,
+    module: types.ModuleType,
+    selected: object,
+    *,
+    analysis: _IntegrityAnalysisContext,
+    source_index: _AuthorityImportClosureSourceIndex,
+) -> bool:
+    """Bind one selected handler-local callable to its exact captured source slot."""
+
+    handlers = tuple(
+        handler
+        for handler in statement.handlers
+        if isinstance(handler.type, ast.Name)
+        and handler.type.id in {"ImportError", "ModuleNotFoundError"}
+    )
+    fallback_sites = tuple(
+        child
+        for handler in handlers
+        for child in handler.body
+        if export_name in _module_scope_statement_binding_names(child)
+    )
+    if (
+        len(handlers) != 1
+        or len(fallback_sites) != 1
+        or not isinstance(fallback_sites[0], (ast.FunctionDef, ast.AsyncFunctionDef))
+        or fallback_sites[0].name != export_name
+        or fallback_sites[0].decorator_list
+        or fallback_sites[0].type_params
+        or type(selected) is not types.FunctionType
+    ):
+        return False
+    function = selected
+    source_path = analysis.bind_source_path(repo_root / relative)
+    spec = _passive_capture_lookup(vars(module), "__spec__")
+    if not (
+        analysis.source_bytes(source_path) == source_bytes
+        and _source_optional_repository_origin_matches(
+            repo_root, module, module_name, relative, analysis, source_index
+        )
+        and type(spec) is ModuleSpec
+        and type(function.__module__) is str
+        and function.__module__ == module_name
+        and function.__globals__ is vars(module)
+        and function.__builtins__ is vars(_builtins)
+        and function.__qualname__ == export_name
+        and function.__closure__ is None
+        and type(function.__code__.co_filename) is str
+        and analysis.bind_source_path(Path(function.__code__.co_filename)) == source_path
+        and function.__code__.co_firstlineno == fallback_sites[0].lineno
+        and _source_function_defaults_match(function, fallback_sites[0])
+    ):
+        return False
+    if not _source_optional_import_capture_binding_matches(
+        source_index, module_name, export_name, function
+    ):
+        return False
+    _, hashes = analysis.compiled_source_index(source_path, optimize=sys.flags.optimize)
+    code_hash = _content_hash(
+        _normalize_code_object(function.__code__, work_budget=[10000, 1024**2])
+    )
+    return code_hash in hashes.get(export_name, ())
+
+
+def _source_optional_import_capture_binding_matches(
+    source_index: _AuthorityImportClosureSourceIndex,
+    module_name: str,
+    export_name: str,
+    selected: object,
+) -> bool:
+    """Reconcile a live optional-import alias with a retained execution capture."""
+
+    recorded = source_index.n5_recorded_optional_imports
+    capture = recorded.capture if recorded is not None else None
+    if capture is None:
+        retained = _retained_n5_host_capture()
+        if retained is not None:
+            capture = retained[0].capture
+    if capture is None:
+        return True
+    try:
+        return capture.completed_binding(module_name, export_name) is selected
+    except (AttributeError, ImportError, KeyError, RuntimeError, TypeError, ValueError):
+        return False
+
+
 def _source_module_direct_binding_route(
     repo_root: Path,
     module_name: str,
@@ -21664,6 +21865,7 @@ def _source_module_direct_binding_route(
     source_index: _AuthorityImportClosureSourceIndex,
     visited: frozenset[tuple[str, str]],
     discovery_only: bool = False,
+    binding_basis_out: list[str] | None = None,
 ) -> tuple[str, str, str | None] | None:
     """Resolve one statically supported package binding, without child fallback."""
 
@@ -21792,8 +21994,16 @@ def _source_module_direct_binding_route(
             directory_entries=directory_entries,
             source_index=source_index,
             visited=visited,
+            discovery_only=discovery_only,
         )
         if selected_import_route is not None:
+            if binding_basis_out is not None:
+                binding_basis_out.append(
+                    "optional_fallback"
+                    if not discovery_only
+                    and selected_import_route == ("symbol", module_name, export_name)
+                    else "direct"
+                )
             return selected_import_route
     if (
         binding_kind == "import_from"

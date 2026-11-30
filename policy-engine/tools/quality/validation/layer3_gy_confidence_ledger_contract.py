@@ -1219,6 +1219,7 @@ def _owner_source_closure(repo_root: Path) -> tuple[tuple[str, str], ...]:
         repo_root,
         entry_modules,
         include_tools=True,
+        _allow_unrecorded_optional_import_candidates=True,
     ):
         previous = resolved.setdefault(module_name, relative_path)
         if previous != relative_path:

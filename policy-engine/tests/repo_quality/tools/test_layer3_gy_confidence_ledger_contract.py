@@ -2732,6 +2732,59 @@ def test_n11_owner_projection_retains_nested_runtime_failure_detail(
     )
 
 
+def test_n11_owner_closure_uses_cold_first_party_optional_candidates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """N11 opts into cold optional closure candidates after a strict consumer refusal."""
+    root = tmp_path
+    tools = root / "tools"
+    tools.mkdir()
+    (tools / "__init__.py").write_text("", encoding="utf-8")
+    consumer = "tools._e02_consumer"
+    (tools / "_e02_consumer.py").write_text(
+        "from ._e02_observability import get_metrics\n", encoding="utf-8"
+    )
+    (tools / "_e02_observability.py").write_text(
+        "try:\n"
+        "    from ._e02_metrics import get_metrics\n"
+        "except ModuleNotFoundError:\n"
+        "    def get_metrics(): return None\n",
+        encoding="utf-8",
+    )
+    (tools / "_e02_metrics.py").write_text(
+        "from ._e02_metrics_parts import get_metrics\n", encoding="utf-8"
+    )
+    (tools / "_e02_metrics_parts.py").write_text(
+        "def get_metrics(): return None\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(adapter, "_OWNER_SOURCE_ENTRY_MODULES", (consumer,))
+    monkeypatch.setattr(adapter, "_declared_dynamic_producer_modules", lambda _root: ())
+
+    assert consumer not in sys.modules
+    assert "tools._e02_observability" not in sys.modules
+    from polisyos.runtime.quality import confidence_ledger
+
+    with pytest.raises(
+        confidence_ledger.ConfidenceLedgerError,
+        match="unsupported direct source binding: tools\\._e02_observability\\.get_metrics",
+    ):
+        confidence_ledger._resolve_authority_import_closure(
+            root, consumer, include_tools=True
+        )
+
+    closure = adapter._owner_source_closure(root)
+    assert consumer not in sys.modules
+    assert "tools._e02_observability" not in sys.modules
+    assert set(dict(closure)) == {
+        "tools",
+        consumer,
+        "tools._e02_observability",
+        "tools._e02_metrics",
+        "tools._e02_metrics_parts",
+    }
+
+
 def test_n11_consumed_inputs_reconcile_complete_loaded_tools_closure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

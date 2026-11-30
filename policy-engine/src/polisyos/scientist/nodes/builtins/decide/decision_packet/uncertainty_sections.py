@@ -14,8 +14,7 @@ from polisyos.core.contracts import (
     SimulationResult,
     UncertaintyEnvelopeRef,
 )
-from polisyos.ir import load_uncertainty_envelope, normalize_artifact_ref
-from polisyos.ir.analytics.uncertainty import UncertaintyEnvelope
+from polisyos.ir import UncertaintyEnvelope, load_uncertainty_envelope, normalize_artifact_ref
 from polisyos.scientist.nodes.builtins.decide.decision_packet.validation import (
     _DECISION_PACKET_LOAD_ERRORS,
     _record_decision_packet_section_degraded,

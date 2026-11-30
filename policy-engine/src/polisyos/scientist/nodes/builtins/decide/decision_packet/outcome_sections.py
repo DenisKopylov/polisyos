@@ -610,7 +610,7 @@ def _build_distributional_section(
             partition_breakdown = report.get_breakdown(dimension) if dimension is not None else None
             outcome_basis = None
             if partition_breakdown is not None:
-                from polisyos.foundry.analysis.distributional import build_winners_losers_table
+                from polisyos.foundry.analysis import build_winners_losers_table
 
                 expected_partition = build_winners_losers_table(
                     [partition_breakdown], canonical_dimension=dimension

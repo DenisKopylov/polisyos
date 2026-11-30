@@ -705,7 +705,7 @@ class LessonRegistry:
             load_empirical_calibration_evidence,
         )
         from polisyos.core.artifacts import ensure_ir_artifact_store
-        from polisyos.ir.analytics.backtest import load_backtest_report
+        from polisyos.ir import load_backtest_report
 
         if ref.manifest_profile_sha256 is None:
             raise ValueError("predictive lesson requires selected evidence")

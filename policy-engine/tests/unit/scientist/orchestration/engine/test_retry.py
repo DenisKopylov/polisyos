@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from _helpers import runtime_http
 
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.contracts import BoundedLivenessConfig
@@ -34,6 +35,8 @@ from polisyos.scientist.orchestration.engine.retry import (
     execute_with_retry_sync,
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+
+runtime_api_env = runtime_http.runtime_api_env
 
 # ---------------------------------------------------------------------------
 # Fixtures

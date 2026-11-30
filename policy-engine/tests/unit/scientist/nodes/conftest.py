@@ -4,16 +4,13 @@ import logging
 
 import pytest
 
-from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from tests._helpers.artifacts import build_direct_cas_store
 
-
-@pytest.fixture
-def cas_store(tmp_path) -> FileSystemCAS:
-    return FileSystemCAS(tmp_path)
+cas_store = pytest.fixture(name="cas_store")(build_direct_cas_store)
 
 
 @pytest.fixture

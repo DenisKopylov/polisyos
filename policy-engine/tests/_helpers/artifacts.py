@@ -324,6 +324,11 @@ def store(cas_root: Path) -> FileSystemCAS:
     return FileSystemCAS(cas_root)
 
 
+def build_direct_cas_store(tmp_path: Path) -> FileSystemCAS:
+    """Build a store rooted at the test directory for a local fixture."""
+    return FileSystemCAS(tmp_path)
+
+
 @pytest.fixture
 def artifact_json_builder(store: FileSystemCAS) -> Callable[..., Any]:
     def _builder(

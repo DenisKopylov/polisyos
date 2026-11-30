@@ -79,6 +79,8 @@
 
 - **AIPW selected candidate preparation uses the supported Foundry route.** The numeric method and ABI retain exact bytes. The moved preparation selects identical parameters, samples and RNG in ten pre/post controls and never invokes the fit. The four exact unit mirrors and existing Runtime action check pass. The Foundry package floor returns to 403 of 561 loose and 209 strict mirrors. The complete static source inventory removes two unlisted routes from 20 to 18 and preserves all 2,876 admitted routes. Output `/private/tmp/policyos-e02-settlement-sensitivity.E7XoFZal/aipw-static-proof.json`.
 
+- **W1 tracked helper topology passes the current ratchet.** The unchanged stock gate compares its full tracked census with a refreshed active inventory under `ratchet_update_required`. All 86 helpers have direct consumers. The 27 layer-local conftests match the old exact path set after localizing one engine fixture. Two CAS factory copies now share one owner with their prior local scope. Duplicates, unused helpers and reverse imports are all zero. The three stock topology contracts pass from isolated tracked source and four functional checks pass on macOS. The eight Linux-only cases bind the same original fixture in collection and still need Linux for their execution. Two unordered Native overlay helpers are outside the tracked denominator. Outputs `/private/tmp/policyos-w1-retained-issuer.bQ7yHJQU/` and `Primary:policy-engine/_cache/e02/remaining-test-topology-tracked-20261130/ratchet-r2/`.
+
 ## Actionable seams
 
 | ID | Owner and files | Work and deciding result |

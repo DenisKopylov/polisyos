@@ -5,14 +5,11 @@ from typing import Any
 
 import pytest
 
-from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.governance.passes.base import PassContext
 from polisyos.core.governance.profiles import ValidationProfile
+from tests._helpers.artifacts import build_direct_cas_store
 
-
-@pytest.fixture
-def cas_store(tmp_path) -> FileSystemCAS:
-    return FileSystemCAS(tmp_path)
+cas_store = pytest.fixture(name="cas_store")(build_direct_cas_store)
 
 
 @pytest.fixture

@@ -273,7 +273,13 @@ class _WorkflowReportStatusError(ValueError):
 
 
 class WorkflowReport(BaseModel):
-    """Workflow report data model."""
+    """Record a workflow run's status and individual node outcomes.
+
+    The executor persists this report as a ``scientist.workflow_report``
+    artifact. New writes require a current execution status and node error
+    details that satisfy the strict CAS profile. Historical reports retain
+    their recorded status when read.
+    """
 
     model_config = ConfigDict(extra="forbid")
 

@@ -24,9 +24,12 @@ const {
     (_namespace: string, value: string | null | undefined, fallback: string) =>
       fallback ?? value ?? "",
   ),
-  composerTMock: vi.fn((key: string, payload?: Record<string, unknown>) =>
-    payload ? `${key}:${JSON.stringify(payload)}` : key,
-  ),
+  composerTMock: vi.fn((key: string, payload?: Record<string, unknown>) => {
+    if (key === "pages.composer.artifactIdInvalid") {
+      return "Use sha256: followed by exactly 64 hexadecimal characters.";
+    }
+    return payload ? `${key}:${JSON.stringify(payload)}` : key;
+  }),
   deleteComposerDraftMock: vi.fn(),
   loadComposerDraftMock: vi.fn(),
   saveComposerDraftMock: vi.fn(),
@@ -88,6 +91,8 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
 });
 
 import LaunchRunPage from "@/features/composer/routes/LaunchRunPage";
+
+const VALID_ARTIFACT_ID = `sha256:${"a".repeat(64)}`;
 
 function renderLaunchRunPage(
   initialEntry = "/compose",
@@ -1139,10 +1144,10 @@ describe("LaunchRunPage", () => {
         name: "pages.composer.dataSource.view",
       }),
     );
-    await user.type(
-      screen.getByPlaceholderText("pages.composer.placeholders.sha256"),
-      "sha256:data-view-request",
+    const dataSourceRef = screen.getByPlaceholderText(
+      "pages.composer.placeholders.sha256",
     );
+    await user.type(dataSourceRef, "sha256:short");
     const profile = `sha256:${"e".repeat(64)}`;
     await user.type(
       screen.getByTestId("composer-data-source-profile"),
@@ -1150,6 +1155,16 @@ describe("LaunchRunPage", () => {
     );
 
     const launchButton = screen.getByTestId("composer-launch-workflow");
+    await waitFor(() => expect(launchButton).toBeDisabled());
+    expect(
+      screen.getByText(
+        "Use sha256: followed by exactly 64 hexadecimal characters.",
+      ),
+    ).toBeInTheDocument();
+    expect(workflowMutateMock).not.toHaveBeenCalled();
+
+    await user.clear(dataSourceRef);
+    await user.type(dataSourceRef, VALID_ARTIFACT_ID);
     await waitFor(() => expect(launchButton).toBeEnabled());
     await user.click(launchButton);
 
@@ -1157,7 +1172,7 @@ describe("LaunchRunPage", () => {
       expect.objectContaining({
         data_source: {
           data_view_request_ref: {
-            artifact_id: "sha256:data-view-request",
+            artifact_id: VALID_ARTIFACT_ID,
             kind: "ir.data_view_request",
             media_type: "application/json",
             manifest_profile_sha256: profile,
@@ -1188,10 +1203,22 @@ describe("LaunchRunPage", () => {
     );
     await user.type(
       screen.getByPlaceholderText("pages.composer.placeholders.sha256"),
-      "sha256:workflow",
+      VALID_ARTIFACT_ID,
     );
+    const policySpecRef = screen.getByLabelText("pages.composer.policySpecRef");
+    await user.type(policySpecRef, "sha256:short");
 
     const launchButton = screen.getByTestId("composer-launch-workflow");
+    await waitFor(() => expect(launchButton).toBeDisabled());
+    expect(
+      screen.getByText(
+        "Use sha256: followed by exactly 64 hexadecimal characters.",
+      ),
+    ).toBeInTheDocument();
+    expect(workflowMutateMock).not.toHaveBeenCalled();
+
+    await user.clear(policySpecRef);
+    await user.type(policySpecRef, VALID_ARTIFACT_ID);
     await waitFor(() => expect(launchButton).toBeEnabled());
     await user.click(launchButton);
 
@@ -1199,9 +1226,10 @@ describe("LaunchRunPage", () => {
       expect.objectContaining({
         checkpoint_policy: "strict",
         data_source: {
-          input_bindings_ref: "sha256:workflow",
+          input_bindings_ref: VALID_ARTIFACT_ID,
         },
         mode: "workflow",
+        policy_spec_ref: VALID_ARTIFACT_ID,
       }),
       expect.any(Object),
     );

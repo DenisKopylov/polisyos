@@ -1175,6 +1175,10 @@ export function WorkflowComposerSection({
   });
   const dataSourceProfileError =
     form.formState.errors.dataSourceProfileSha256?.message;
+  const workflowFieldError = (message: string | undefined) =>
+    message === "pages.composer.artifactIdInvalid"
+      ? t("pages.composer.artifactIdInvalid")
+      : message;
   const workflowCheckpointPolicy = useWatch({
     control: form.control,
     name: "checkpointPolicy",
@@ -1315,7 +1319,9 @@ export function WorkflowComposerSection({
                   className="atlas-input--mono mt-1"
                 />
                 <FieldError
-                  message={form.formState.errors.dataSourceRef?.message}
+                  message={workflowFieldError(
+                    form.formState.errors.dataSourceRef?.message,
+                  )}
                 />
                 {dataSourceType === "view" ? (
                   <div className="mt-4">
@@ -1390,6 +1396,11 @@ export function WorkflowComposerSection({
                   placeholder={t("pages.composer.placeholders.trinity")}
                   className="atlas-input--mono mt-3"
                 />
+                <FieldError
+                  message={workflowFieldError(
+                    form.formState.errors.trinityRef?.message,
+                  )}
+                />
               </div>
               <div className="rounded-[22px] border border-[rgba(23,25,29,0.06)] bg-white/58 p-4">
                 <Label
@@ -1404,6 +1415,11 @@ export function WorkflowComposerSection({
                   placeholder={t("pages.composer.placeholders.policySpec")}
                   className="atlas-input--mono mt-3"
                 />
+                <FieldError
+                  message={workflowFieldError(
+                    form.formState.errors.policySpecRef?.message,
+                  )}
+                />
               </div>
               <div className="rounded-[22px] border border-[rgba(23,25,29,0.06)] bg-white/58 p-4">
                 <Label
@@ -1417,6 +1433,11 @@ export function WorkflowComposerSection({
                   {...form.register("modelSpecRef")}
                   placeholder={t("pages.composer.placeholders.modelSpec")}
                   className="atlas-input--mono mt-3"
+                />
+                <FieldError
+                  message={workflowFieldError(
+                    form.formState.errors.modelSpecRef?.message,
+                  )}
                 />
               </div>
             </div>

@@ -428,17 +428,18 @@
         "bindings": "Input bindings ref",
         "view": "Data view request ref",
         "profileSha256": "Manifest profile SHA-256 (optional)",
-        "profileSelectorLegacy": "Leave blank to retain the legacy string selector.",
+        "profileSelectorLegacy": "Leave blank for the profile-free legacy string form; the reference must still be a valid SHA-256 artifact ID.",
         "profileSelectorInvalid": "Use sha256: followed by 64 lowercase hexadecimal characters.",
         "profileSelectorRequiresView": "A manifest profile selector requires a data view request."
       },
+      "artifactIdInvalid": "Use sha256: followed by exactly 64 hexadecimal characters.",
       "placeholders": {
-        "sha256": "sha256:...",
+        "sha256": "sha256:<64 hexadecimal characters>",
         "manifestProfile": "sha256:<64 lowercase hex>",
-        "trinity": "sha256:trinity",
-        "policySpec": "sha256:policy-spec",
-        "modelSpec": "sha256:model-spec",
-        "dataSnapshot": "sha256:data-snapshot"
+        "trinity": "sha256:<64 hexadecimal characters>",
+        "policySpec": "sha256:<64 hexadecimal characters>",
+        "modelSpec": "sha256:<64 hexadecimal characters>",
+        "dataSnapshot": "sha256:<64 hexadecimal characters>"
       },
       "trinityBundleRef": "Trinity bundle ref",
       "checkpointPolicy": "Checkpoint policy",

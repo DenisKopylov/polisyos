@@ -428,17 +428,18 @@
         "bindings": "Ref input bindings",
         "view": "Ref data view request",
         "profileSha256": "SHA-256 профілю маніфесту (необов'язково)",
-        "profileSelectorLegacy": "Залиште поле порожнім для сумісного вибору рядковим ref.",
+        "profileSelectorLegacy": "Залиште поле порожнім для сумісної рядкової форми без профілю; посилання все одно має бути коректним ArtifactID із sha256: та 64 шістнадцятковими символами.",
         "profileSelectorInvalid": "Використовуйте sha256: і 64 рядкові шістнадцяткові символи.",
         "profileSelectorRequiresView": "Селектор профілю маніфесту потребує data view request."
       },
+      "artifactIdInvalid": "Використовуйте sha256: і рівно 64 шістнадцяткові символи.",
       "placeholders": {
-        "sha256": "sha256:...",
+        "sha256": "sha256:<64 шістнадцяткові символи>",
         "manifestProfile": "sha256:<64 lowercase hex>",
-        "trinity": "sha256:trinity",
-        "policySpec": "sha256:policy-spec",
-        "modelSpec": "sha256:model-spec",
-        "dataSnapshot": "sha256:data-snapshot"
+        "trinity": "sha256:<64 шістнадцяткові символи>",
+        "policySpec": "sha256:<64 шістнадцяткові символи>",
+        "modelSpec": "sha256:<64 шістнадцяткові символи>",
+        "dataSnapshot": "sha256:<64 шістнадцяткові символи>"
       },
       "trinityBundleRef": "Ref Trinity bundle",
       "checkpointPolicy": "Політика checkpoint",

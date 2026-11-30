@@ -5,6 +5,24 @@ import type { WorkflowRunRequest } from "@/api/hooks/useLaunchRun";
 
 const checkpointPolicySchema = z.enum(["strict", "lenient", "disabled"]);
 const manifestProfileSha256Pattern = /^sha256:[0-9a-f]{64}$/u;
+const artifactIdPattern = /^sha256:[0-9a-fA-F]{64}$/u;
+
+const workflowArtifactIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    (value) => artifactIdPattern.test(value),
+    "pages.composer.artifactIdInvalid",
+  );
+
+const optionalWorkflowArtifactIdSchema = z
+  .string()
+  .trim()
+  .refine(
+    (value) => value === "" || artifactIdPattern.test(value),
+    "pages.composer.artifactIdInvalid",
+  );
 
 const paramSchema = z.object({
   key: z.string(),
@@ -24,7 +42,7 @@ const governanceConstraintSchema = z.object({
 
 const workflowLaunchFieldsSchema = z.object({
   dataSourceType: z.enum(["snapshot", "bindings", "view"]),
-  dataSourceRef: z.string().trim().min(1),
+  dataSourceRef: workflowArtifactIdSchema,
   dataSourceProfileSha256: z
     .string()
     .trim()
@@ -33,9 +51,9 @@ const workflowLaunchFieldsSchema = z.object({
       "pages.composer.dataSource.profileSelectorInvalid",
     )
     .default(""),
-  trinityRef: z.string(),
-  policySpecRef: z.string(),
-  modelSpecRef: z.string(),
+  trinityRef: optionalWorkflowArtifactIdSchema,
+  policySpecRef: optionalWorkflowArtifactIdSchema,
+  modelSpecRef: optionalWorkflowArtifactIdSchema,
   executionIntent: z.string(),
   checkpointPolicy: checkpointPolicySchema,
   expectedOutputs: z.array(outputSchema).min(1),
@@ -64,7 +82,12 @@ export const workflowLaunchSchema = workflowLaunchFieldsSchema.superRefine(
 );
 
 export const workflowLaunchDraftSchema = workflowLaunchFieldsSchema
-  .extend({ dataSourceRef: z.string() })
+  .extend({
+    dataSourceRef: z.string(),
+    trinityRef: z.string(),
+    policySpecRef: z.string(),
+    modelSpecRef: z.string(),
+  })
   .strict()
   .superRefine(validateWorkflowProfileSelection);
 

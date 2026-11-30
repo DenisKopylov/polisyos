@@ -5,13 +5,15 @@ import {
   workflowLaunchSchema,
 } from "./forms";
 
+const VALID_ARTIFACT_ID = `sha256:${"a".repeat(64)}`;
+
 describe("composer form schemas and mappers", () => {
   it("builds workflow payload from valid workflow form values", () => {
     const parsed = workflowLaunchSchema.parse({
       dataSourceType: "snapshot",
       dataSourceProfileSha256: "",
-      dataSourceRef: "sha256:data",
-      trinityRef: "sha256:trinity",
+      dataSourceRef: VALID_ARTIFACT_ID,
+      trinityRef: VALID_ARTIFACT_ID,
       policySpecRef: "",
       modelSpecRef: "",
       executionIntent: "Review blockers first",
@@ -34,8 +36,8 @@ describe("composer form schemas and mappers", () => {
     ).toMatchObject({
       mode: "workflow",
       checkpoint_policy: "strict",
-      data_source: { data_snapshot_ref: "sha256:data" },
-      trinity_bundle_ref: "sha256:trinity",
+      data_source: { data_snapshot_ref: VALID_ARTIFACT_ID },
+      trinity_bundle_ref: VALID_ARTIFACT_ID,
       params: {
         country: "UA",
         operator_intent: "Review blockers first",
@@ -47,7 +49,7 @@ describe("composer form schemas and mappers", () => {
     const profile = `sha256:${"c".repeat(64)}`;
     const selected = workflowLaunchSchema.parse({
       dataSourceType: "view",
-      dataSourceRef: "sha256:data-view-request",
+      dataSourceRef: VALID_ARTIFACT_ID,
       dataSourceProfileSha256: profile,
       trinityRef: "",
       policySpecRef: "",
@@ -70,7 +72,7 @@ describe("composer form schemas and mappers", () => {
     });
     expect(typedBody.data_source).toEqual({
       data_view_request_ref: {
-        artifact_id: "sha256:data-view-request",
+        artifact_id: VALID_ARTIFACT_ID,
         kind: "ir.data_view_request",
         media_type: "application/json",
         manifest_profile_sha256: profile,
@@ -86,13 +88,13 @@ describe("composer form schemas and mappers", () => {
         preflightEnabled: true,
         autoMaterializationEnabled: false,
       }).data_source,
-    ).toEqual({ data_view_request_ref: "sha256:data-view-request" });
+    ).toEqual({ data_view_request_ref: VALID_ARTIFACT_ID });
   });
 
   it("refuses malformed supplied profile selectors instead of dropping them", () => {
     const malformed = workflowLaunchSchema.safeParse({
       dataSourceType: "view",
-      dataSourceRef: "sha256:data-view-request",
+      dataSourceRef: VALID_ARTIFACT_ID,
       dataSourceProfileSha256: "sha256:short",
       trinityRef: "",
       policySpecRef: "",
@@ -116,7 +118,7 @@ describe("composer form schemas and mappers", () => {
 
     const misplaced = workflowLaunchSchema.safeParse({
       dataSourceType: "snapshot",
-      dataSourceRef: "sha256:data-view-request",
+      dataSourceRef: VALID_ARTIFACT_ID,
       dataSourceProfileSha256: `sha256:${"f".repeat(64)}`,
       trinityRef: "",
       policySpecRef: "",
@@ -133,6 +135,68 @@ describe("composer form schemas and mappers", () => {
     });
     expect(misplaced.success).toBe(false);
   });
+
+  it.each(["snapshot", "bindings", "view"] as const)(
+    "refuses a malformed %s artifact ID before building a workflow request",
+    (dataSourceType) => {
+      const result = workflowLaunchSchema.safeParse({
+        dataSourceType,
+        dataSourceRef: "sha256:short",
+        dataSourceProfileSha256:
+          dataSourceType === "view" ? VALID_ARTIFACT_ID : "",
+        trinityRef: "",
+        policySpecRef: "",
+        modelSpecRef: "",
+        executionIntent: "",
+        checkpointPolicy: "strict",
+        expectedOutputs: [
+          { kind: "decision_packet", description: "Decision packet" },
+        ],
+        governanceConstraints: [
+          { scope: "legal", rule: "Surface blockers", severity: "blocker" },
+        ],
+        customParams: [],
+      });
+
+      expect(result.success).toBe(false);
+      expect(
+        result.success
+          ? []
+          : result.error.issues.map((issue) => issue.path.join(".")),
+      ).toContain("dataSourceRef");
+    },
+  );
+
+  it.each(["trinityRef", "policySpecRef", "modelSpecRef"] as const)(
+    "refuses a malformed workflow %s instead of forwarding it",
+    (field) => {
+      const result = workflowLaunchSchema.safeParse({
+        dataSourceType: "snapshot",
+        dataSourceRef: VALID_ARTIFACT_ID,
+        dataSourceProfileSha256: "",
+        trinityRef: "",
+        policySpecRef: "",
+        modelSpecRef: "",
+        [field]: "sha256:short",
+        executionIntent: "",
+        checkpointPolicy: "strict",
+        expectedOutputs: [
+          { kind: "decision_packet", description: "Decision packet" },
+        ],
+        governanceConstraints: [
+          { scope: "legal", rule: "Surface blockers", severity: "blocker" },
+        ],
+        customParams: [],
+      });
+
+      expect(result.success).toBe(false);
+      expect(
+        result.success
+          ? []
+          : result.error.issues.map((issue) => issue.path.join(".")),
+      ).toContain(field);
+    },
+  );
 
   it("builds nl payload with deduplicated model ids", () => {
     const parsed = naturalLanguageLaunchSchema.parse({

@@ -2,13 +2,16 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import type { AvailableConfidenceLedgerRiskSpendPacket } from "@polisyos/runtime-api-client";
-import { screen, waitFor, within } from "@testing-library/react";
+import type {
+  ArtifactMissingConfidenceLedgerRiskSpendPacket,
+  AvailableConfidenceLedgerRiskSpendPacket,
+} from "@polisyos/runtime-api-client";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { onTestFinished } from "vitest";
 
-import { queryKeys } from "@/api/queryKeys";
+import { confidenceLedgerRiskSpendQueryKey, queryKeys } from "@/api/queryKeys";
 import { packetToVisibleCycleBoard } from "@/features/runs/components/cycleBoardPresentation";
 import { LOCALE_STORAGE_KEY, SUPPORTED_LOCALES } from "@/shared/i18n/locale";
 import { decodeCycleBoardDom } from "@/test/cycleBoardDomTwin";
@@ -447,6 +450,124 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
         label.getByTestId("time-semantics-revalidation"),
       ).toHaveTextContent("not established");
     }
+  });
+
+  it("withholds the previous risk-spend packet and export until revalidation settles", async () => {
+    const { container, queryClient, riskPacket, riskWireBytes } =
+      await renderRealBoard();
+    const exportButton = { name: "Download exact MACHINE packet" };
+    expect(screen.getByRole("button", exportButton)).toBeEnabled();
+    const queryTime = within(
+      screen.getByTestId("confidence-ledger-risk-spend-query-time-semantics"),
+    );
+    expect(
+      queryTime.getByTestId("time-semantics-observed-at"),
+    ).toHaveTextContent(riskPacket.freshness.observed_at);
+
+    const withdrawnAt = "2026-11-30T16:26:08.303422Z";
+    const missing = {
+      absence_reason: "governed confidence-ledger source is absent",
+      as_of: withdrawnAt,
+      authoritative_for: riskPacket.authoritative_for,
+      availability: "artifact_missing",
+      export_replay_contract: riskPacket.export_replay_contract,
+      freshness: {
+        basis: "request_observation",
+        observed_at: withdrawnAt,
+        source_as_of: null,
+        state: "artifact_missing",
+      },
+      intended_audience: riskPacket.intended_audience,
+      intended_audiences: riskPacket.intended_audiences,
+      may_not_use_for: riskPacket.may_not_use_for,
+      packet_schema_version: riskPacket.packet_schema_version,
+      projection_hash: null,
+      projection_id: riskPacket.projection_id,
+      projection_rule_version: riskPacket.projection_rule_version,
+      replay_address: null,
+      replay_pins: null,
+      source_artifact_content_hash: null,
+      source_blocked_reason: null,
+      source_dependency_hash: null,
+      source_rule_version: null,
+      source_schema_version: null,
+      stable_address: riskPacket.stable_address,
+      worker_validation_receipt_hash: null,
+      worker_validation_receipt_ref: null,
+    } satisfies ArtifactMissingConfidenceLedgerRiskSpendPacket;
+    let finishRead!: () => void;
+    const currentRead = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    const requestStarted = vi.fn();
+    server.use(
+      http.get(RISK_SPEND_ENDPOINT, async () => {
+        requestStarted();
+        await currentRead;
+        return HttpResponse.json(missing);
+      }),
+    );
+    const selection = {
+      exact: true,
+      queryKey: confidenceLedgerRiskSpendQueryKey(),
+    };
+    const revalidation = queryClient.refetchQueries(selection);
+    try {
+      await waitFor(() => expect(requestStarted).toHaveBeenCalledTimes(1));
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", exportButton),
+        ).not.toBeInTheDocument();
+        expect(
+          container.querySelector('[data-confidence-surface="risk-spend"]'),
+        ).toBeNull();
+        expect(
+          queryTime.getByTestId("time-semantics-observed-at"),
+        ).not.toHaveTextContent(riskPacket.freshness.observed_at);
+      });
+      expect(screen.getByTestId("cycle-board")).toBeVisible();
+    } finally {
+      finishRead();
+      await act(() => revalidation);
+    }
+
+    expect(await screen.findByText(missing.absence_reason)).toBeVisible();
+    expect(
+      queryTime.getByTestId("time-semantics-observed-at"),
+    ).toHaveTextContent(withdrawnAt);
+    expect(screen.queryByRole("button", exportButton)).not.toBeInTheDocument();
+
+    const replacementText = JSON.stringify(riskPacket);
+    const replacementBytes = new TextEncoder().encode(replacementText);
+    const createObjectUrl = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:ds17-current");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
+    );
+    server.use(
+      http.get(
+        RISK_SPEND_ENDPOINT,
+        () =>
+          new HttpResponse(replacementText, {
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    await act(() => queryClient.refetchQueries(selection));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", exportButton));
+    expect(createObjectUrl).toHaveBeenCalledTimes(1);
+    const blob = createObjectUrl.mock.calls[0]?.[0];
+    expect(blob).toBeInstanceOf(Blob);
+    const exported = await readBlobBytes(blob as Blob);
+    expect(exported.byteLength).toBe(replacementBytes.byteLength);
+    expect(
+      exported.every((byte, index) => byte === replacementBytes[index]),
+    ).toBe(true);
+    expect(exported.byteLength).not.toBe(riskWireBytes.byteLength);
   });
 
   it("blocks when list normalization is removed while the page marker remains", async () => {

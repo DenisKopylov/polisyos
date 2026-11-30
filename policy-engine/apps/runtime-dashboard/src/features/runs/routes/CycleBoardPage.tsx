@@ -38,15 +38,17 @@ function CycleBoardQueryPanel() {
 function ConfidenceLedgerRiskSpendQueryPanel() {
   const { t } = useI18n();
   const query = useConfidenceLedgerRiskSpend();
-  const packet =
-    !query.isLoading && !query.isError && query.data?.status === "exact"
-      ? query.data.packet
-      : null;
-  const surface = query.isLoading ? (
-    <Card>
+  const waitingForObservation = query.isLoading || query.isFetching;
+  const observation =
+    waitingForObservation || query.isPaused || query.isError
+      ? undefined
+      : query.data;
+  const packet = observation?.status === "exact" ? observation.packet : null;
+  const surface = waitingForObservation ? (
+    <Card aria-busy="true">
       <PanelSkeleton rows={6} />
     </Card>
-  ) : query.isError || !query.data ? (
+  ) : !observation ? (
     <Card>
       <EmptyState
         body={t("pages.cycleBoard.confidenceLedger.loadErrorBody")}
@@ -54,7 +56,7 @@ function ConfidenceLedgerRiskSpendQueryPanel() {
       />
     </Card>
   ) : (
-    <ConfidenceLedgerRiskSpend projection={query.data} />
+    <ConfidenceLedgerRiskSpend projection={observation} />
   );
   return (
     <>

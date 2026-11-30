@@ -43,7 +43,7 @@ PUBLIC = {
     ),
 }
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.installed_worker]
 
 
 def _fixture(kind):

@@ -2,6 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { TemporalCursorProvider } from "@/app/providers/TemporalCursorProvider";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { renderWithProviders } from "@/test/render";
 import {
   mockRuntimeGetSuccess,
@@ -37,13 +39,19 @@ const selectedArtifactRef: SelectedArtifactRef = {
   media_type: "application/json",
   manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
 };
-const temporalScope: TemporalRef = {
+const temporalScope = {
   valid_at: "2026-04-15T12:00:00Z",
   tx_at: "2026-04-15T12:05:00Z",
   branch: "main",
   snapshot_id: null,
   scenario_id: null,
-};
+} satisfies TemporalRef;
+const selectionUrl = `/runs/${runId}/overview?${new URLSearchParams({
+  trust: "expanded",
+  valid_at: temporalScope.valid_at,
+  tx_at: temporalScope.tx_at,
+  branch: temporalScope.branch,
+})}`;
 const meta: LineageBatchMetaFixture = {
   generated_at: "2026-04-15T12:05:00Z",
   request_id: "run-profile-admission-integration-lineage",
@@ -72,20 +80,9 @@ afterEach(() => {
 describe("run overview profile lineage admission", () => {
   it("uses one exact Inspector subject from both profile quantity openers", async () => {
     const user = userEvent.setup();
-    window.history.replaceState(
-      null,
-      "",
-      `/runs/${runId}/overview?trust=expanded`,
-    );
     mockRuntimeGetSuccess(fabricDecisionDataPayload());
     const postSpy = mockRuntimePostSuccess(batchResponse("verified"));
-    const { queryClient } = renderWithProviders(
-      <>
-        <RunOverviewProfileLineage runId={runId} />
-        <TrustInspector />
-      </>,
-    );
-
+    const { queryClient } = renderSelectedOverview();
     const row = await screen.findByTestId("overview-decision-quantity");
     await waitFor(() =>
       expect(row).toHaveAttribute("data-profile-binding-status", "verified"),
@@ -164,20 +161,9 @@ describe("run overview profile lineage admission", () => {
 
   it("restores trust only after matching profile revalidation and rejects mismatched tuple responses", async () => {
     const user = userEvent.setup();
-    window.history.replaceState(
-      null,
-      "",
-      `/runs/${runId}/overview?trust=expanded`,
-    );
     mockRuntimeGetSuccess(fabricDecisionDataPayload());
     const postSpy = mockRuntimePostSuccess(batchResponse("verified"));
-    const { queryClient } = renderWithProviders(
-      <>
-        <RunOverviewProfileLineage runId={runId} />
-        <TrustInspector />
-      </>,
-    );
-
+    const { queryClient } = renderSelectedOverview();
     const row = await screen.findByTestId("overview-decision-quantity");
     await waitFor(() =>
       expect(row).toHaveAttribute("data-profile-binding-status", "verified"),
@@ -349,6 +335,19 @@ describe("run overview profile lineage admission", () => {
     }
   });
 });
+
+function renderSelectedOverview() {
+  window.history.replaceState(null, "", selectionUrl);
+  return renderWithProviders(
+    <TemporalCursorProvider>
+      <WorkspaceBoundary workspaceKey="runsDecisions">
+        <RunOverviewProfileLineage runId={runId} />
+      </WorkspaceBoundary>
+      <TrustInspector />
+    </TemporalCursorProvider>,
+    { initialEntries: [selectionUrl] },
+  );
+}
 
 function fabricDecisionDataPayload() {
   return {

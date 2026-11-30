@@ -21,13 +21,12 @@ import type {
 export function RunOverviewProfileLineage({ runId }: { runId: string }) {
   const { t } = useI18n();
   const fabricQuery = useRunFabricDecisionData(runId);
-  const responseMatchesRun = fabricQuery.data?.run_id === runId;
-  const quantities = responseMatchesRun
-    ? (fabricQuery.data?.quantities ?? [])
-    : [];
+  const fabricData = fabricQuery.isError ? undefined : fabricQuery.data;
+  const responseMatchesRun = fabricData?.run_id === runId;
+  const quantities = responseMatchesRun ? (fabricData?.quantities ?? []) : [];
   const temporalScope = useMemo(
-    () => temporalRef(fabricQuery.data?.temporal_scope),
-    [fabricQuery.data?.temporal_scope],
+    () => temporalRef(fabricData?.temporal_scope),
+    [fabricData?.temporal_scope],
   );
   const selectors = useMemo(
     () => lineageSelectorsFromQuantities(quantities),

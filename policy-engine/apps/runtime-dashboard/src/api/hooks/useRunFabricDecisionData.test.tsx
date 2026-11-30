@@ -10,7 +10,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { queryKeys } from "@/api/queryKeys";
+import { TemporalCursorProvider } from "@/app/providers/TemporalCursorProvider";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { fromApiTemporalScope } from "@/shared/lib/domain/temporal";
 import { RunOverviewProfileLineage } from "@/features/runs/routes/tabs/RunOverviewProfileLineage";
 import {
   boundLineageQueryKey,
@@ -24,6 +26,7 @@ import type {
   TemporalRef,
 } from "@/shared/ui/quantity/quantity.types";
 import { createQueryHookWrapper } from "@/test/queryHook";
+import { createTestQueryClient } from "@/test/queryClient";
 import { renderWithProviders } from "@/test/render";
 import {
   lineageBatchFixture,
@@ -140,7 +143,7 @@ const scopedLineageBatchCall = [
 ] as const;
 const fabricDecisionDataCall = [
   "/api/v1/runs/{run_id}/fabric-decision-data",
-  { params: { path: { run_id: runId }, query: {} } },
+  { params: { path: { run_id: runId }, query: temporalScope } },
 ] as const;
 
 afterEach(() => {
@@ -149,8 +152,8 @@ afterEach(() => {
 });
 
 describe("useRunFabricDecisionData", () => {
-  it("loads profile-bearing Fabric envelopes without minting trust authority", async () => {
-    const getSpy = mockRuntimeGetSuccess(payload);
+  it("loads unscoped Fabric envelopes without minting trust authority", async () => {
+    const getSpy = mockRuntimeGetSuccess({ ...payload, temporal_scope: null });
     const { result } = renderHook(() => useRunFabricDecisionData(runId), {
       wrapper: createQueryHookWrapper(),
     });
@@ -192,6 +195,7 @@ describe("useRunFabricDecisionData", () => {
     const row = payload.decision_data[0];
     const malformedPayload = {
       ...payload,
+      temporal_scope: null,
       decision_data: [
         {
           ...row,
@@ -213,6 +217,301 @@ describe("useRunFabricDecisionData", () => {
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.data).toBeUndefined();
     expect(result.current.error).toBeInstanceOf(Error);
+  });
+
+  it("withholds a different Fabric scope before issuing the lineage request", async () => {
+    const differentScope = { ...temporalScope, branch: "other" };
+    const getSpy = mockRuntimeGetSuccess({
+      ...payload,
+      temporal_scope: differentScope,
+    });
+    const postSpy = mockRuntimePostSuccess({
+      ...batchPayload(
+        profileGraph({
+          status: "verified",
+          trustMetadata: profileTrustMetadataFixture({
+            temporalScope: differentScope,
+            hash: "sha256:abc",
+            verifiedBy: "selected-profile-reader-fixture",
+            verifiedAt: "2026-02-11T12:02:00.000Z",
+          }),
+        }),
+        selector.lineageId,
+      ),
+      temporal_scope: differentScope,
+    });
+
+    const { queryClient } = renderRunOverview();
+    const fabricKey = queryKeys.runFabricDecisionData(
+      runId,
+      fromApiTemporalScope(temporalScope),
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryState(fabricKey)?.fetchStatus).toBe("idle"),
+    );
+    expect(getSpy.mock.calls).toEqual([fabricDecisionDataCall]);
+    expect({
+      quantityVisible: Boolean(
+        screen.queryByTestId("overview-decision-quantity"),
+      ),
+      lineageRequests: postSpy.mock.calls,
+    }).toEqual({ quantityVisible: false, lineageRequests: [] });
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(queryClient.getQueryData(fabricKey)).toBeUndefined();
+    expect(
+      queryClient.getQueryData(
+        boundLineageQueryKey(selector, runId, differentScope),
+      ),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    ["valid time", temporalScope, { ...temporalScope, valid_at: null }],
+    [
+      "transaction time",
+      temporalScope,
+      { ...temporalScope, tx_at: temporalScope.valid_at },
+    ],
+    [
+      "snapshot",
+      temporalScope,
+      { ...temporalScope, snapshot_id: "snapshot-b" },
+    ],
+    [
+      "scenario",
+      temporalScope,
+      { ...temporalScope, scenario_id: "scenario-b" },
+    ],
+    ["absent envelope", temporalScope, undefined],
+    ["null envelope", temporalScope, null],
+    ["invented scope", null, temporalScope],
+    [
+      "unrequested branch",
+      { scenario_id: "scenario-a" },
+      { branch: "main", scenario_id: "scenario-a" },
+    ],
+    [
+      "clock on branch only",
+      { branch: "main" },
+      { branch: "main", tx_at: temporalScope.tx_at },
+    ],
+    [
+      "precision loss",
+      temporalScope,
+      { ...temporalScope, valid_at: "2026-02-11T12:00:00.000001Z" },
+    ],
+    [
+      "malformed time",
+      temporalScope,
+      { ...temporalScope, valid_at: "2026-02-11 12:00:00Z" },
+    ],
+  ] satisfies Array<
+    [string, TemporalRef | null, TemporalRef | null | undefined]
+  >)(
+    "refuses an incompatible primary scope for %s",
+    async (_label, requestedScope, response) => {
+      mockRuntimeGetSuccess({ ...payload, temporal_scope: response });
+      await expect(
+        createTestQueryClient().fetchQuery(
+          runFabricDecisionDataQueryOptions(
+            runId,
+            fromApiTemporalScope(requestedScope),
+          ),
+        ),
+      ).rejects.toThrow(
+        "Fabric decision data temporal scope differs from its request",
+      );
+    },
+  );
+
+  it.each([
+    [{ branch: "main" }, { branch: "main", valid_at: null, tx_at: null }],
+    [
+      { snapshot_id: "snapshot-a" },
+      {
+        snapshot_id: "snapshot-a",
+        valid_at: temporalScope.valid_at,
+        tx_at: temporalScope.tx_at,
+      },
+    ],
+    [
+      { tx_at: temporalScope.tx_at },
+      {
+        tx_at: "2026-02-11T13:01:00.000000+01:00",
+        valid_at: temporalScope.valid_at,
+      },
+    ],
+  ] satisfies Array<[TemporalRef, TemporalRef]>)(
+    "admits the Runtime response for the selected partial scope %j",
+    async (requested, response) => {
+      mockRuntimeGetSuccess({ ...payload, temporal_scope: response });
+      await expect(
+        createTestQueryClient().fetchQuery(
+          runFabricDecisionDataQueryOptions(
+            runId,
+            fromApiTemporalScope(requested),
+          ),
+        ),
+      ).resolves.toMatchObject({ temporal_scope: response });
+    },
+  );
+
+  it("binds lineage to the admitted effective scope for a validity-only cursor", async () => {
+    const requested = { valid_at: temporalScope.valid_at, branch: "main" };
+    const resolvedScope = {
+      ...requested,
+      tx_at: temporalScope.tx_at,
+      snapshot_id: null,
+      scenario_id: null,
+    };
+    const getSpy = mockRuntimeGetSuccess({
+      ...payload,
+      temporal_scope: resolvedScope,
+    });
+    const postSpy = mockRuntimePostSuccess({
+      ...batchPayload(
+        profileGraph({
+          status: "verified",
+          trustMetadata: profileTrustMetadataFixture({
+            temporalScope: resolvedScope,
+            hash: "sha256:abc",
+            verifiedBy: "selected-profile-reader-fixture",
+            verifiedAt: "2026-02-11T12:02:00.000Z",
+          }),
+        }),
+        selector.lineageId,
+      ),
+      temporal_scope: resolvedScope,
+    });
+
+    const validAt = encodeURIComponent(temporalScope.valid_at ?? "");
+    renderRunOverview(`/runs/${runId}?valid_at=${validAt}&branch=main`);
+    const row = await screen.findByTestId("overview-decision-quantity");
+    await waitFor(() =>
+      expect(row).toHaveAttribute("data-profile-binding-status", "verified"),
+    );
+    expect(getSpy).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/runs/{run_id}/fabric-decision-data",
+      { params: { path: { run_id: runId }, query: requested } },
+    );
+    expect(postSpy).toHaveBeenCalledExactlyOnceWith("/api/v1/lineage/batch", {
+      body: scopedLineageBatchCall[1].body,
+      params: {
+        query: {
+          ...requested,
+          tx_at: resolvedScope.tx_at,
+          snapshot_id: undefined,
+          scenario_id: undefined,
+        },
+      },
+    });
+    expect(row).toHaveAttribute(
+      "data-profile-temporal-scope",
+      JSON.stringify({
+        valid_at: resolvedScope.valid_at,
+        tx_at: resolvedScope.tx_at,
+        branch: resolvedScope.branch,
+        snapshot_id: null,
+        scenario_id: null,
+      }),
+    );
+  });
+
+  it("withholds the previously verified quantity when a new cursor receives the old scope", async () => {
+    const getSpy = mockRuntimeGetSuccess(payload);
+    const postSpy = mockRuntimePostSuccess(
+      batchPayload(
+        profileGraph({
+          status: "verified",
+          trustMetadata: declaredTrustMetadata,
+        }),
+        selector.lineageId,
+      ),
+    );
+
+    const { queryClient } = renderRunOverview();
+    await waitFor(() =>
+      expect(screen.getByTestId("overview-decision-quantity")).toHaveAttribute(
+        "data-profile-binding-status",
+        "verified",
+      ),
+    );
+
+    const newScope = { ...temporalScope, branch: "selected-next" };
+    act(() => {
+      window.history.replaceState(
+        null,
+        "",
+        requestUrl.replace("branch=main", "branch=selected-next"),
+      );
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(
+      screen.queryByTestId("overview-decision-quantity"),
+    ).not.toBeInTheDocument();
+    expect(getSpy.mock.calls).toEqual([
+      fabricDecisionDataCall,
+      [
+        "/api/v1/runs/{run_id}/fabric-decision-data",
+        { params: { path: { run_id: runId }, query: newScope } },
+      ],
+    ]);
+    expect(postSpy.mock.calls).toEqual([scopedLineageBatchCall]);
+    expect(
+      queryClient.getQueryData(
+        queryKeys.runFabricDecisionData(runId, fromApiTemporalScope(newScope)),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("retires active lineage when a same-cursor refresh returns a different scope", async () => {
+    const getSpy = mockRuntimeGetSuccess(payload);
+    const postSpy = mockRuntimePostSuccess(
+      batchPayload(
+        profileGraph({
+          status: "verified",
+          trustMetadata: declaredTrustMetadata,
+        }),
+        selector.lineageId,
+      ),
+    );
+    const { queryClient } = renderRunOverview();
+    await waitFor(() =>
+      expect(screen.getByTestId("overview-decision-quantity")).toHaveAttribute(
+        "data-profile-binding-status",
+        "verified",
+      ),
+    );
+    const fabricKey = queryKeys.runFabricDecisionData(
+      runId,
+      fromApiTemporalScope(temporalScope),
+    );
+    getSpy.mockResolvedValueOnce({
+      data: {
+        ...payload,
+        temporal_scope: { ...temporalScope, branch: "other" },
+      },
+      error: undefined,
+      response: new Response(null, { status: 200 }),
+    } as never);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: fabricKey });
+    });
+
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(
+      screen.queryByTestId("overview-decision-quantity"),
+    ).not.toBeInTheDocument();
+    expect(queryClient.getQueryData(fabricKey)).toMatchObject({
+      temporal_scope: temporalScope,
+    });
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["quantity-lineage-batch"],
+      });
+    });
+    expect(postSpy.mock.calls).toEqual([scopedLineageBatchCall]);
   });
 
   it("joins displayed Fabric quantity to its exact run/profile/time batch graph", async () => {
@@ -431,13 +730,15 @@ describe("useRunFabricDecisionData", () => {
   });
 });
 
-function renderRunOverview() {
-  window.history.replaceState(null, "", requestUrl);
+function renderRunOverview(url = requestUrl) {
+  window.history.replaceState(null, "", url);
   return renderWithProviders(
-    <WorkspaceBoundary workspaceKey="runsDecisions">
-      <RunOverviewProfileLineage runId={runId} />
-    </WorkspaceBoundary>,
-    { initialEntries: [requestUrl] },
+    <TemporalCursorProvider>
+      <WorkspaceBoundary workspaceKey="runsDecisions">
+        <RunOverviewProfileLineage runId={runId} />
+      </WorkspaceBoundary>
+    </TemporalCursorProvider>,
+    { initialEntries: [url] },
   );
 }
 

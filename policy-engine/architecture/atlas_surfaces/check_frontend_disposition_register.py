@@ -3088,15 +3088,24 @@ def _typescript_reference_hybrid_keys(
 def _typescript_reference_identities_from_anchors(
     anchors: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, str]]:
-    """Create stable identities from explicit navigation-only migration anchors.
+    """Create stable identities from semantic selectors or navigation-only anchors.
 
     The anchor is deliberately a creation aid: the returned identity never encodes
-    its line and validation later resolves only the direct-syntax binding.
+    its line and validation later resolves only the direct-syntax binding. Semantic
+    selectors skip line navigation when the owner and member already identify one AST
+    construct.
     """
     sources = {
         str(anchor["path"]): (REPO_ROOT / str(anchor["path"])).read_text(encoding="utf-8")
         for anchor in anchors
     }
+
+    def anchor_locator(anchor: Mapping[str, Any]) -> str:
+        selector = str(anchor.get("discriminator", "unlabeled"))
+        if "line" in anchor:
+            return f"{anchor['path']}:{anchor['line']}"
+        return f"{anchor['path']}#{anchor['role']}={selector}"
+
     requests = [
         {
             "sourcePath": str(anchor["path"]),
@@ -3109,9 +3118,8 @@ def _typescript_reference_identities_from_anchors(
     anchor_errors: list[str] = []
     for anchor, facts in zip(anchors, facts_by_anchor, strict=True):
         matches = _typescript_reference_anchor_matches(facts, anchor)
-        diagnostic = f"{anchor['path']}:{anchor['line']}:{anchor['role']}:" + str(
-            anchor.get("descriptor_id", "unlabeled")
-        )
+        locator = anchor_locator(anchor)
+        diagnostic = f"{locator}:{anchor['role']}:" + str(anchor.get("descriptor_id", "unlabeled"))
         if facts.get("sourceMissing") or not matches:
             anchor_errors.append("typescript_reference_binding_missing_or_renamed:" + diagnostic)
         elif len(matches) != 1:
@@ -3121,16 +3129,17 @@ def _typescript_reference_identities_from_anchors(
     identities: list[dict[str, str]] = []
     for anchor, facts in zip(anchors, facts_by_anchor, strict=True):
         matches = _typescript_reference_anchor_matches(facts, anchor)
+        locator = anchor_locator(anchor)
         if facts.get("sourceMissing") or not matches:
             raise ValueError(
                 "typescript_reference_binding_missing_or_renamed:"
-                + f"{anchor['path']}:{anchor['line']}:{anchor['role']}:"
+                + f"{locator}:{anchor['role']}:"
                 + str(anchor.get("descriptor_id", "unlabeled"))
             )
         if len(matches) != 1:
             raise ValueError(
                 "typescript_reference_binding_ambiguous:"
-                + f"{anchor['path']}:{anchor['line']}:{anchor['role']}:"
+                + f"{locator}:{anchor['role']}:"
                 + str(anchor.get("descriptor_id", "unlabeled"))
             )
         match = matches[0]
@@ -3170,8 +3179,10 @@ def _typescript_reference_identities_from_anchors(
 def _typescript_reference_anchor_matches(
     facts: Mapping[str, Any], anchor: Mapping[str, Any]
 ) -> list[Mapping[str, Any]]:
-    """Select an AST construct by syntax start, then navigation-only containment."""
+    """Select by a declared semantic selector or syntax start and containment."""
     matches = facts["matches"]
+    if anchor.get("semantic_selector") is True:
+        return matches
     exact_start_matches = [
         match for match in facts["matches"] if int(match.get("startLine", 0)) == int(anchor["line"])
     ]
@@ -3541,11 +3552,6 @@ _C21C_STRUCTURED_HINTS = {
         "json",
         "/entries[debt_id=ds4-waist-cgf-disposition]",
         "c70f0656487e81fc889b19d3f5198eb930eac5e9289d85d99c445cd4785868af",
-    ),
-    "architecture/atlas_surfaces/ds4-waist-debt-register.json:37": (
-        "json",
-        "/entries[debt_id=ds4-waist-decision-grade]",
-        "621616705e0a72e62ca87bb18a23aba5b1e60dbff8d6ddadd365c31eb32d0fee",
     ),
     "schemas/runtime_api_v1.openapi.json:2221": (
         "json",
@@ -4248,10 +4254,10 @@ DS10_QUERY_KEYS_IDENTITY = (
     "aGFpbiI6WyJ2YXJpYWJsZTpxdWVyeUtleXMiLCJzeW1ib2w6cXVlcnlLZXlzIiwicmVzb2x2ZWQ6"
     "cXVlcnlLZXlzIiwiZGVjbGFyYXRpb246YXBwcy9ydW50aW1lLWRhc2hib2FyZC9zcmMvYXBpL3F1"
     "ZXJ5S2V5cy50czpWYXJpYWJsZURlY2xhcmF0aW9uIl0sImRpc2NyaW1pbmF0b3IiOiJxdWVyeUtl"
-    "eXMiLCJub3JtYWxpemVkX3Rva2Vuc19zaGEyNTYiOiJkNDViZDRjZWE0MDIzM2VjMzcyMTA5YWM1"
-    "ZTk2M2NkNmM0NWIyZDI2MzU4ODhlYTFkNmQxNDY2OTE1MjY2OTAxIiwicm9sZSI6InZhcmlhYmxl"
+    "eXMiLCJub3JtYWxpemVkX3Rva2Vuc19zaGEyNTYiOiJiMmQyMTBkOGQ2NTQxMGJjNjY4OWQ1NGEx"
+    "ZjdhZmQ5N2JhMGE2ZTNiZjQ0Mjg5ZmE0YThlZGY4Mjc5M2RmNGM2Iiwicm9sZSI6InZhcmlhYmxl"
     "X2RlY2xhcmF0aW9uIiwic291cmNlX3BhdGgiOiJhcHBzL3J1bnRpbWUtZGFzaGJvYXJkL3NyYy9h"
-    "cGkvcXVlcnlLZXlzLnRzIiwic3RydWN0dXJhbF9wYXRoIjpbIkZpcnN0U3RhdGVtZW50OjQiLCJW"
+    "cGkvcXVlcnlLZXlzLnRzIiwic3RydWN0dXJhbF9wYXRoIjpbIkZpcnN0U3RhdGVtZW50OjUiLCJW"
     "YXJpYWJsZURlY2xhcmF0aW9uTGlzdDoxIiwiVmFyaWFibGVEZWNsYXJhdGlvbjowIl0sInZlcnNp"
     "b24iOjF9"
 )
@@ -4443,8 +4449,8 @@ PRODUCER_BINDING_DEBT_DESCRIPTORS = {
                 "QXV0aE1lIiwiZGVjbGFyYXRpb246YXBwcy9ydW50aW1lLWRhc2hib2FyZC"
                 "9zcmMvYXBpL2hvb2tzL3VzZUF1dGhNZS50czpGdW5jdGlvbkRlY2xhcmF0"
                 "aW9uIl0sImRpc2NyaW1pbmF0b3IiOiJmZXRjaEF1dGhNZSIsIm5vcm1hbG"
-                "l6ZWRfdG9rZW5zX3NoYTI1NiI6IjZkMjU2OWQyZTNjMjA2NjAxODY4YzU5"
-                "ZWE3MGE1ZjAxMTMwNGNmMWJlNmEyNjdiYjU1MGJhNzk2ZDg5NTExYWQiLC"
+                "l6ZWRfdG9rZW5zX3NoYTI1NiI6ImU4MmMzNjc2ZmE3MWYxYmI3MmIyMzlm"
+                "OGI1OGE4NWY0OTNlNDdkYmZlMmU1NjNiZjgxYzU0MDA5YmJjYTIxYTQiLC"
                 "Jyb2xlIjoibmFtZWRfZGVjbGFyYXRpb24iLCJzb3VyY2VfcGF0aCI6ImFw"
                 "cHMvcnVudGltZS1kYXNoYm9hcmQvc3JjL2FwaS9ob29rcy91c2VBdXRoTW"
                 "UudHMiLCJzdHJ1Y3R1cmFsX3BhdGgiOltdLCJ2ZXJzaW9uIjoxfQ"
@@ -4500,39 +4506,6 @@ PRODUCER_BINDING_DEBT_DESCRIPTORS = {
             "AtlasEnforcementTests.test_generated_cgf_disposition_union_tracks_"
             "generation_cycle_owner_contract exits 0 after the canonical generation-cycle "
             "owner publishes a public typed owner contract through the runtime schema"
-        ),
-    },
-    "c06-decision-grade-generated-contract-debt": {
-        "finding_kind": "producer_binding_debt",
-        "disposition": "rebind_pending",
-        "status": "open_debt",
-        "owner_slice": "DS5",
-        "capability_states": [
-            "producer_missing",
-            "artifact_missing",
-            "bridge_missing",
-            "consumer_missing",
-            "verification_missing",
-            "surface_missing",
-            "semantic_test_missing",
-        ],
-        "evidence_refs": [
-            _C21C_FROZEN_STRUCTURED_IDENTITIES[
-                "architecture/atlas_surfaces/ds4-waist-debt-register.json:37"
-            ],
-            "src/polisyos/pdc/_impl/layer2_readiness.py:39",
-            "docs/plans/active/atlas-slices/DS5-enforcement-waist.md#ds5-c06",
-        ],
-        "rationale": (
-            "DecisionGrade has a PDC owner but no OpenAPI or generated-client export; "
-            "the DS4 waist row assigns its singular swap point to C14. C06 records "
-            "the missing generated producer contract and does not pre-empt C14."
-        ),
-        "closure_signal": (
-            "python3 -m unittest architecture.atlas_surfaces.test_atlas_enforcement."
-            "AtlasEnforcementTests.test_generated_decision_grade_union_tracks_pdc_owner "
-            "exits 0 after C14 publishes the generated DecisionGrade contract from "
-            "the PDC owner"
         ),
     },
     "producer-binding-readiness-scientific-depth": {
@@ -9432,9 +9405,6 @@ DS8_COMPANION_REFERENCE_PATHS = {
     "c06-cgf-public-vocabulary-producer-debt": (
         "architecture/atlas_surfaces/ds4-waist-debt-register.json"
     ),
-    "c06-decision-grade-generated-contract-debt": (
-        "architecture/atlas_surfaces/ds4-waist-debt-register.json"
-    ),
     "c08b-auth-session-revision-producer-debt": ("apps/runtime-dashboard/src/api/queryKeys.ts"),
 }
 DS8_STRANGLE_IN_SCOPE = frozenset(
@@ -11917,13 +11887,19 @@ _C21B_DESCRIPTOR_HINTS = {
         "RunSummary",
     ),
     "packages/runtime-api-client/types.ts:10012": ("type_property", "components.RunSummary"),
-    "packages/runtime-api-client/types.ts:10031": ("type_property", "components.finished_at"),
-    "packages/runtime-api-client/types.ts:10058": ("type_property", "components.status"),
+    "packages/runtime-api-client/types.ts:10031": (
+        "generated_schema_property",
+        "components.schemas.RunSummary.finished_at",
+    ),
+    "packages/runtime-api-client/types.ts:10058": (
+        "generated_schema_property",
+        "components.schemas.RunSummary.status",
+    ),
     "apps/runtime-dashboard/src/features/runs/api/useDepthNCycleBoardProjection.ts:156": (
         "exported_declaration",
         "depthNCycleBoardProjectionQueryOptions",
     ),
-    "packages/runtime-api-client/types.ts:2446": ("type_property", "components.AuthMeResponse"),
+    "packages/runtime-api-client/types.ts:2411": ("type_property", "components.AuthMeResponse"),
     "apps/runtime-dashboard/src/api/hooks/useAuthMe.ts:42": ("named_declaration", "fetchAuthMe"),
     "apps/runtime-dashboard/src/api/queryKeys.ts:11": ("variable_declaration", "queryKeys"),
     "apps/runtime-dashboard/src/features/composer/state/composerDraftRepository.ts:15": (
@@ -11950,15 +11926,54 @@ _C21B_DESCRIPTOR_HINTS = {
     "apps/runtime-dashboard/src/api/types.ts:2513": ("type_property", "components.permissions"),
 }
 
+_C21B_DESCRIPTOR_SEMANTIC_SELECTORS = frozenset(
+    {
+        "packages/runtime-api-client/types.ts:10012",
+        "packages/runtime-api-client/types.ts:10031",
+        "packages/runtime-api-client/types.ts:10058",
+        "packages/runtime-api-client/types.ts:2411",
+        "apps/runtime-dashboard/src/api/hooks/useAuthMe.ts:42",
+        "apps/runtime-dashboard/src/api/queryKeys.ts:11",
+    }
+)
 
-def _c21c_structured_identity_literals() -> dict[str, str]:
-    """Return the five live C21c identities; line hints are migration-only."""
+_C21B_DESCRIPTOR_REUSE_REGISTERED_IDENTITY = frozenset(
+    {
+        "packages/runtime-api-client/types.ts:10012",
+        "packages/runtime-api-client/types.ts:10031",
+        "packages/runtime-api-client/types.ts:10058",
+        "packages/runtime-api-client/types.ts:2411",
+    }
+)
+
+
+def _c21b_descriptor_anchor(reference: str) -> dict[str, Any]:
+    """Select a known descriptor by exact role or original migration locator."""
+    role, discriminator = _C21B_DESCRIPTOR_HINTS[reference]
+    path, line = reference.rsplit(":", 1)
+    anchor: dict[str, Any] = {"path": path, "role": role, "discriminator": discriminator}
+    if reference in _C21B_DESCRIPTOR_SEMANTIC_SELECTORS:
+        anchor["semantic_selector"] = True
+    else:
+        anchor["line"] = int(line)
+    return anchor
+
+
+def _c21c_structured_identity_literals(
+    references: Sequence[str] | None = None,
+) -> dict[str, str]:
+    """Return selected C21c identities; no argument checks the complete set."""
     identities: dict[str, str] = {}
-    for reference, (
-        format_adapter,
-        selector,
-        _value_sha256,
-    ) in _C21C_STRUCTURED_HINTS.items():
+    selected_references = list(
+        dict.fromkeys(_C21C_STRUCTURED_HINTS if references is None else references)
+    )
+    unknown_references = [
+        reference for reference in selected_references if reference not in _C21C_STRUCTURED_HINTS
+    ]
+    if unknown_references:
+        raise ValueError("c21c_structured_hint_missing:" + ";".join(unknown_references))
+    for reference in selected_references:
+        format_adapter, selector, _value_sha256 = _C21C_STRUCTURED_HINTS[reference]
         source_path, _line = reference.rsplit(":", 1)
         source = (REPO_ROOT / source_path).read_text(encoding="utf-8")
         identity = _structured_reference_identity(
@@ -11973,27 +11988,74 @@ def _c21c_structured_identity_literals() -> dict[str, str]:
     return identities
 
 
-def _c21b_descriptor_identity_literals() -> dict[str, str]:
-    """Return the 15 static descriptor identities; line hints are creation-only."""
-    anchors = []
-    for reference, (role, discriminator) in _C21B_DESCRIPTOR_HINTS.items():
-        path, line = reference.rsplit(":", 1)
-        anchors.append(
-            {"path": path, "line": int(line), "role": role, "discriminator": discriminator}
-        )
+def _c21b_descriptor_identity_literals(
+    references: Sequence[str] | None = None,
+) -> dict[str, str]:
+    """Return selected C21b descriptor identities; no argument checks the complete set."""
+    selected_references = list(
+        dict.fromkeys(_C21B_DESCRIPTOR_HINTS if references is None else references)
+    )
+    unknown_references = [
+        reference for reference in selected_references if reference not in _C21B_DESCRIPTOR_HINTS
+    ]
+    if unknown_references:
+        raise ValueError("c21b_descriptor_hint_missing:" + ";".join(unknown_references))
+    anchors = [_c21b_descriptor_anchor(reference) for reference in selected_references]
     identities = _typescript_reference_identities_from_anchors(anchors)
-    return {
-        reference: identity["encoded_identity"]
-        for reference, identity in zip(_C21B_DESCRIPTOR_HINTS, identities, strict=True)
+    resolved: dict[str, str] = {}
+    for reference, identity in zip(selected_references, identities, strict=True):
+        encoded_identity = identity["encoded_identity"]
+        if reference in _C21B_DESCRIPTOR_REUSE_REGISTERED_IDENTITY:
+            encoded_identity = _c21b_registered_semantic_identity(identity)
+        resolved[reference] = encoded_identity
+    return resolved
+
+
+def _c21b_registered_semantic_identity(identity: Mapping[str, str]) -> str:
+    """Reuse one registered identity after its exact owner and content revalidate."""
+    signature = {
+        "source_path": identity["source_path"],
+        "role": identity["role"],
+        "discriminator": identity["discriminator"],
+        "declaration_chain": json.loads(identity["declaration_chain"]),
+        "normalized_tokens_sha256": identity["normalized_tokens_sha256"],
     }
+    data = _load_json(REGISTER_PATH)
+    references = [
+        reference
+        for finding in data["supplemental_findings"]
+        for reference in finding["evidence_refs"]
+    ]
+    references.extend(
+        reference
+        for census in data["reference_censuses"]
+        for probe in census["probes"]
+        for reference in probe["observed_refs"]
+    )
+    source = (REPO_ROOT / identity["source_path"]).read_text(encoding="utf-8")
+    candidates: set[str] = set()
+    for reference in references:
+        source_path, marker, _payload = reference.partition("#ts-identity=")
+        if not marker or source_path != identity["source_path"]:
+            continue
+        payload = _typescript_reference_identity_payload(reference)
+        if any(payload[key] != value for key, value in signature.items()):
+            continue
+        record = _typescript_reference_identity_record(reference)
+        if _validate_typescript_reference_identity(record, {source_path: source}) == []:
+            candidates.add(reference)
+    label = f"{identity['source_path']}#{identity['role']}={identity['discriminator']}"
+    if not candidates:
+        raise ValueError("c21b_registered_semantic_identity_missing:" + label)
+    if len(candidates) != 1:
+        raise ValueError("c21b_registered_semantic_identity_ambiguous:" + label)
+    return next(iter(candidates))
 
 
 def _c21b_identity_anchor(reference: str) -> dict[str, Any] | None:
     """Return the explicit direct-syntax role for a gated TypeScript reference."""
     if reference in _C21B_DESCRIPTOR_HINTS:
-        role, discriminator = _C21B_DESCRIPTOR_HINTS[reference]
-        path, line = reference.rsplit(":", 1)
-        return {"path": path, "line": int(line), "role": role, "discriminator": discriminator}
+        return _c21b_descriptor_anchor(reference)
     match = re.match(r"^(.*?):(\d+)$", reference)
     if not match or Path(match.group(1)).suffix not in {".ts", ".tsx"}:
         return None
@@ -12165,15 +12227,15 @@ def _c21c_surgical_identity_text(text: str) -> str:
         for reference in probe["observed_refs"]
     )
     structured = [reference for reference in references if "#structured-identity=" in reference]
-    if len(structured) != 5 or set(structured) != set(_C21C_FROZEN_STRUCTURED_IDENTITIES.values()):
+    if Counter(structured) != Counter(_C21C_FROZEN_STRUCTURED_IDENTITIES.values()):
         raise ValueError("c21c_structured_identity_partition_drift")
     if any(reference in references for reference in _C21C_STRUCTURED_HINTS):
         raise ValueError("c21c_legacy_structured_line_reference")
     line_reference_re = re.compile(r"^(.*?):\d+(?::\d+)?$")
     line_references = [reference for reference in references if line_reference_re.match(reference)]
     if (
-        len(line_references) != 12
-        or len({line_reference_re.match(reference).group(1) for reference in line_references}) != 10
+        len(line_references) != 11
+        or len({line_reference_re.match(reference).group(1) for reference in line_references}) != 9
     ):
         raise ValueError("c21c_navigation_residual_drift")
     if any(
@@ -21808,7 +21870,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--print-c21b-descriptor-identities",
         action="store_true",
-        help="print no-write full C21a literals for the 15 descriptor bindings",
+        help="print the complete C21b migration identities when all source owners resolve",
     )
     parser.add_argument(
         "--write-report", action="store_true", help="regenerate the report projection"
@@ -22232,7 +22294,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     if args.print_c21b_descriptor_identities:
-        _emit_cli(json.dumps(_c21b_descriptor_identity_literals(), indent=2, sort_keys=True))
+        try:
+            identities = _c21b_descriptor_identity_literals()
+        except ValueError as exc:
+            _emit_cli(str(exc), stderr=True)
+            return 1
+        _emit_cli(json.dumps(identities, indent=2, sort_keys=True))
         return 0
 
     baseline_text = BASELINE_PATH.read_text(encoding="utf-8")

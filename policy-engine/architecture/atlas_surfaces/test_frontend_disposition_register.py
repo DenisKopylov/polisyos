@@ -16,7 +16,7 @@ import unittest
 from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, get_args
 from unittest import mock
 
 import pytest
@@ -1497,9 +1497,29 @@ class ProducerBindingDebtTests(unittest.TestCase):
     def _migrated_descriptor_refs(cls, references: list[str]) -> list[str]:
         """Project legacy fixtures through independently derived identity maps."""
         if cls._c21b_identity_by_hint is None:
-            cls._c21b_identity_by_hint = checker._c21b_descriptor_identity_literals()
+            cls._c21b_identity_by_hint = {}
+        selected_c21b_hints = [
+            reference
+            for reference in references
+            if reference in checker._C21B_DESCRIPTOR_HINTS
+            and reference not in cls._c21b_identity_by_hint
+        ]
+        if selected_c21b_hints:
+            cls._c21b_identity_by_hint.update(
+                checker._c21b_descriptor_identity_literals(selected_c21b_hints)
+            )
         if cls._c21c_identity_by_hint is None:
-            cls._c21c_identity_by_hint = checker._c21c_structured_identity_literals()
+            cls._c21c_identity_by_hint = {}
+        selected_c21c_hints = [
+            reference
+            for reference in references
+            if reference in checker._C21C_STRUCTURED_HINTS
+            and reference not in cls._c21c_identity_by_hint
+        ]
+        if selected_c21c_hints:
+            cls._c21c_identity_by_hint.update(
+                checker._c21c_structured_identity_literals(selected_c21c_hints)
+            )
         return [
             cls._c21c_identity_by_hint.get(
                 reference,
@@ -1605,7 +1625,6 @@ class ProducerBindingDebtTests(unittest.TestCase):
             "raw-transport-denominator-drift",
             "semantic-copy-issuer-panel-consumer-deferral",
             "c06-cgf-public-vocabulary-producer-debt",
-            "c06-decision-grade-generated-contract-debt",
             "c08b-auth-session-revision-producer-debt",
             "c07b-dashboard-generated-client-single-owner-debt",
         } == set(descriptors)
@@ -1790,7 +1809,6 @@ class ProducerBindingDebtTests(unittest.TestCase):
         """Keep only the C06 producer planes whose owners remain absent."""
         expected = {
             "c06-cgf-public-vocabulary-producer-debt": "no public typed owner exists",
-            "c06-decision-grade-generated-contract-debt": "C14",
         }
         data = json.loads(REGISTER_PATH.read_text(encoding="utf-8"))
         descriptors = checker.PRODUCER_BINDING_DEBT_DESCRIPTORS
@@ -2137,26 +2155,63 @@ class ProducerBindingDebtTests(unittest.TestCase):
         self.assertIn(  # noqa: PT009
             f"producer_binding_debt_drift:{finding_id}:capability_states", errors
         )
-        self.assertEqual(  # noqa: PT009
-            {
-                "finding_id": "c06-decision-grade-generated-contract-debt",
-                **checker.PRODUCER_BINDING_DEBT_DESCRIPTORS[
-                    "c06-decision-grade-generated-contract-debt"
-                ],
-                "decision_date": checker.DECISION_DATE,
-            },
-            rows["c06-decision-grade-generated-contract-debt"],
+
+    def test_c14_retires_only_the_generated_decision_grade_debt(self) -> None:
+        """Reconcile the live owner and refuse reinsertion of the retired debt."""
+        from polisyos.pdc._impl.layer2_readiness import DecisionGrade
+
+        finding_id = "c06-decision-grade-generated-contract-debt"
+        current_text = REGISTER_PATH.read_text(encoding="utf-8")
+        # C14's producer supersedes an exact DS4 missing-export record.
+        transition_commit = "6c10de7afeb43b691db1cf18efe98a31caaa21bd"
+        source_path = "architecture/atlas_surfaces/ds4-waist-debt-register.json"
+        old_source = _git_text(transition_commit + "^", source_path)
+        current_source = (checker.REPO_ROOT / source_path).read_text(encoding="utf-8")
+        historical_register = _register_text_at("ce0d89d75")
+        original_debt = _supplemental_rows(historical_register)[finding_id]
+        old_ref = original_debt["evidence_refs"][0]
+        assert (
+            checker._validate_structured_reference_identity(
+                {"encoded_identity": old_ref}, {source_path: old_source}
+            )
+            == []
         )
-        closure_command = expected["closure_signal"].split(" exits 0", 1)[0]
-        self.assertNotEqual(  # noqa: PT009
-            0,
-            subprocess.run(  # noqa: S602 - shell syntax is the checked-in closure-signal contract under test
-                closure_command,
-                cwd=checker.REPO_ROOT,
-                shell=True,
-                check=False,
-            ).returncode,
+        assert checker._validate_structured_reference_identity(
+            {"encoded_identity": old_ref}, {source_path: current_source}
+        ) == ["structured_reference_content_drift"]
+
+        schemas = json.loads(
+            (checker.REPO_ROOT / "schemas/runtime_api_v1.openapi.json").read_text(encoding="utf-8")
+        )["components"]["schemas"]
+        assert schemas["DecisionGrade"]["enum"] == list(get_args(DecisionGrade.__value__))
+        assert {"$ref": "#/components/schemas/DecisionGrade"} in schemas["AuthorityBoundary"][
+            "properties"
+        ]["decision_grade"]["anyOf"]
+        current_row = next(
+            row
+            for row in json.loads(current_source)["entries"]
+            if row["debt_id"] == "ds4-waist-decision-grade"
         )
+        anchor = current_row["generated_client_anchor"]
+        assert anchor["anchor_kind"] == "present_projection"
+        assert (
+            checker._typescript_identity_reference_errors(
+                [anchor["canonical_identity"], anchor["schema_identity"]]
+            )
+            == []
+        )
+
+        rows = _supplemental_rows(current_text)
+        assert finding_id not in rows
+        assert rows["c06-cgf-public-vocabulary-producer-debt"]["status"] == "open_debt"
+        assert rows["c08b-auth-session-revision-producer-debt"]["status"] == "open_debt"
+        restored = _with_historical_supplemental_rows(
+            current_text, historical_register, {finding_id}
+        )
+        errors: list[str] = []
+        checker._validate_producer_binding_debt_findings(json.loads(restored), errors)
+        assert errors == [f"producer_binding_debt_descriptor_missing:{finding_id}"]
+        assert checker._remove_supplemental_finding_text(restored, finding_id) == current_text
 
     def test_semantic_copy_debt_narrows_after_issuer_lands(self) -> None:
         """An issuer landing clears only the producer half of this debt."""
@@ -5996,10 +6051,7 @@ id = "target"
     def test_live_c21c_selector_hashes_are_complete_and_frozen(self) -> None:
         expected_hashes = {
             "architecture/atlas_surfaces/ds4-waist-debt-register.json:16": (
-                "b503e66f352769e60481dc523209b1a26fc76db7925efb901098cf7a9d9c8b1b"
-            ),
-            "architecture/atlas_surfaces/ds4-waist-debt-register.json:37": (
-                "399e89a188beb761be92339723ce1f399f80da100aa23d32201c18f38a319248"
+                "c70f0656487e81fc889b19d3f5198eb930eac5e9289d85d99c445cd4785868af"
             ),
             "schemas/runtime_api_v1.openapi.json:2221": (
                 "7983a50e47d9c0a6e7785de9367614512ce2be27a3e183ac7d844cb4dba6bd3f"
@@ -6031,7 +6083,7 @@ id = "target"
         assert set(checker._C21C_FROZEN_STRUCTURED_IDENTITIES.values()) == set(
             descriptor_references
         )
-        assert len(descriptor_references) == 5
+        assert len(descriptor_references) == 4
 
 
 class DS5LineAddressCensusTests(unittest.TestCase):
@@ -6083,18 +6135,18 @@ class DS5LineAddressCensusTests(unittest.TestCase):
                 ),
             )
 
-        assert len(references) == 261, "ds5_line_address_total_reference_drift"
-        assert len(line_references) == 12, "ds5_line_address_line_reference_drift"
+        assert len(references) == 263, "ds5_line_address_total_reference_drift"
+        assert len(line_references) == 11, "ds5_line_address_line_reference_drift"
         assert (
             len(
                 {self._LINE_REFERENCE_RE.match(reference).group(1) for reference in line_references}
             )
-            == 10
+            == 9
         ), "ds5_line_address_line_file_drift"
         assert extension_counts == {
             "TSX": (0, 0),
             "TS": (6, 4),
-            "PY": (4, 4),
+            "PY": (3, 3),
             "JSON": (0, 0),
             "MD": (2, 2),
             "TOML": (0, 0),
@@ -6111,8 +6163,8 @@ class DS5LineAddressCensusTests(unittest.TestCase):
         c21c_structured_references = [
             reference for reference in references if "#structured-identity=" in reference
         ]
-        assert len(navigation_references) == 12, "ds5_line_address_navigation_reference_drift"
-        assert len(c21c_structured_references) == 5, (
+        assert len(navigation_references) == 11, "ds5_line_address_navigation_reference_drift"
+        assert len(c21c_structured_references) == 4, (
             "ds5_line_address_c21c_structured_reference_drift"
         )
         assert (
@@ -6150,13 +6202,13 @@ class DS5LineAddressCensusTests(unittest.TestCase):
         assert len(authority_evidence_line_references) == 0, (
             "ds5_line_address_authority_evidence_line_drift"
         )
-        assert len(descriptor_evidence_line_references) == 12, (
+        assert len(descriptor_evidence_line_references) == 11, (
             "ds5_line_address_descriptor_evidence_line_drift"
         )
         identity_references = [
             reference for reference in references if "#ts-identity=" in reference
         ]
-        assert len(identity_references) == 155, "ds5_c21b_identity_reference_drift"
+        assert len(identity_references) == 157, "ds5_c21b_identity_reference_drift"
         identity_payloads = [
             json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
             for _path, payload in (
@@ -6168,7 +6220,7 @@ class DS5LineAddressCensusTests(unittest.TestCase):
                 isinstance(payload.get("discriminator"), str) and bool(payload["discriminator"])
                 for payload in identity_payloads
             )
-            == 155
+            == 157
         ), "ds5_c21b_identity_discriminator_drift"
         observed_identities = [
             reference
@@ -6191,8 +6243,8 @@ class DS5LineAddressCensusTests(unittest.TestCase):
             for reference in finding["evidence_refs"]
             if "#ts-identity=" in reference
         ]
-        assert len(observed_identities) == 28, "ds5_c21b_observed_identity_drift"
-        assert len(authority_identities) == 118, "ds5_c21b_authority_identity_drift"
+        assert len(observed_identities) == 31, "ds5_c21b_observed_identity_drift"
+        assert len(authority_identities) == 117, "ds5_c21b_authority_identity_drift"
         assert len(descriptor_identities) == 9, "ds5_c21b_descriptor_identity_drift"
         structured_descriptor_identities = [
             reference
@@ -6201,7 +6253,7 @@ class DS5LineAddressCensusTests(unittest.TestCase):
             for reference in finding["evidence_refs"]
             if "#structured-identity=" in reference
         ]
-        assert len(structured_descriptor_identities) == 5, "ds5_c21c_descriptor_identity_drift"
+        assert len(structured_descriptor_identities) == 4, "ds5_c21c_descriptor_identity_drift"
         assert set(checker._C21C_FROZEN_STRUCTURED_IDENTITIES.values()) == set(
             structured_descriptor_identities
         ), "ds5_c21c_descriptor_identity_set_drift"
@@ -6220,9 +6272,9 @@ class DS5LineAddressCensusTests(unittest.TestCase):
                     (sink["prop_declaration"]["path"], sink["prop_declaration"]["line"])
                 )
             receipt_slots.extend((site["path"], site["line"]) for site in sink["consumer_sites"])
-        assert len(authority_rows) == 39, "ds5_line_address_authority_row_drift"
-        assert len(receipt_slots) == 130, "ds5_line_address_nested_slot_drift"
-        assert len({path for path, _line in receipt_slots}) == 36, (
+        assert len(authority_rows) == 36, "ds5_line_address_authority_row_drift"
+        assert len(receipt_slots) == 128, "ds5_line_address_nested_slot_drift"
+        assert len({path for path, _line in receipt_slots}) == 41, (
             "ds5_line_address_nested_file_drift"
         )
 
@@ -6239,6 +6291,131 @@ class DS5LineAddressCensusTests(unittest.TestCase):
         ]
 
         assert legacy_gated_ts == [], "ds5_c21b_legacy_gated_typescript_reference"
+
+    def test_c21b_run_summary_properties_keep_their_registered_semantic_identity(self) -> None:
+        """Resolve generated fields by schema owner and name, not their old line numbers."""
+        source_path = "packages/runtime-api-client/types.ts"
+        source = (checker.REPO_ROOT / source_path).read_text(encoding="utf-8")
+        data = json.loads(REGISTER_PATH.read_text(encoding="utf-8"))
+        stored_references = [
+            reference
+            for finding in data["supplemental_findings"]
+            for reference in finding["evidence_refs"]
+            if reference.startswith(source_path + "#ts-identity=")
+        ]
+        stored_references.extend(
+            reference
+            for census in data["reference_censuses"]
+            for probe in census["probes"]
+            for reference in probe["observed_refs"]
+            if reference.startswith(source_path + "#ts-identity=")
+        )
+        stored_by_discriminator: dict[str, str] = {}
+        for reference in stored_references:
+            _path, _marker, payload_text = reference.partition("#ts-identity=")
+            payload = json.loads(
+                base64.urlsafe_b64decode(payload_text + "=" * (-len(payload_text) % 4))
+            )
+            if payload["role"] == "generated_schema_property" and payload["discriminator"] in {
+                "components.schemas.RunSummary.finished_at",
+                "components.schemas.RunSummary.status",
+            }:
+                stored_by_discriminator[payload["discriminator"]] = reference
+
+        self.assertEqual(  # noqa: PT009
+            {
+                "components.schemas.RunSummary.finished_at",
+                "components.schemas.RunSummary.status",
+            },
+            set(stored_by_discriminator),
+        )
+        selected_hints = [
+            "packages/runtime-api-client/types.ts:10031",
+            "packages/runtime-api-client/types.ts:10058",
+        ]
+        generated = checker._c21b_descriptor_identity_literals(selected_hints)
+        expected_by_hint = {
+            "packages/runtime-api-client/types.ts:10031": (
+                "components.schemas.RunSummary.finished_at"
+            ),
+            "packages/runtime-api-client/types.ts:10058": "components.schemas.RunSummary.status",
+        }
+        relocated = source.replace(
+            "        RunSummary: {",
+            "        C21bOutsideSelector: { status: string };\n        RunSummary: {",
+            1,
+        )
+        self.assertNotEqual(source, relocated)  # noqa: PT009
+        for hint, discriminator in expected_by_hint.items():
+            with self.subTest(discriminator=discriminator):
+                reference = generated[hint]
+                self.assertEqual(stored_by_discriminator[discriminator], reference)  # noqa: PT009
+                record = checker._typescript_reference_identity_record(reference)
+                self.assertEqual(  # noqa: PT009
+                    [],
+                    checker._validate_typescript_reference_identity(record, {source_path: source}),
+                )
+                self.assertEqual(  # noqa: PT009
+                    [],
+                    checker._validate_typescript_reference_identity(
+                        record, {source_path: relocated}
+                    ),
+                )
+
+                if discriminator.endswith("finished_at"):
+                    old_property = "finished_at?: string | null;"
+                    renamed_property = "ended_at?: string | null;"
+                    duplicate_property = old_property + "\n            finished_at?: string | null;"
+                else:
+                    old_property = "status: string;"
+                    renamed_property = "state: string;"
+                    duplicate_property = old_property + "\n            status: string;"
+                owner_start = source.index("        RunSummary: {")
+                owner_end = source.index("        RunTerminality:", owner_start)
+                owner = source[owner_start:owner_end]
+                self.assertIn(old_property, owner)  # noqa: PT009
+                renamed_owner = owner.replace(old_property, renamed_property, 1)
+                duplicated_owner = owner.replace(old_property, duplicate_property, 1)
+                renamed = source[:owner_start] + renamed_owner + source[owner_end:]
+                duplicated = source[:owner_start] + duplicated_owner + source[owner_end:]
+                self.assertNotEqual(source, renamed)  # noqa: PT009
+                self.assertNotEqual(source, duplicated)  # noqa: PT009
+                self.assertEqual(  # noqa: PT009
+                    ["typescript_reference_binding_missing_or_renamed"],
+                    checker._validate_typescript_reference_identity(record, {source_path: renamed}),
+                )
+                self.assertEqual(  # noqa: PT009
+                    ["typescript_reference_binding_ambiguous"],
+                    checker._validate_typescript_reference_identity(
+                        record, {source_path: duplicated}
+                    ),
+                )
+
+    def test_c21b_complete_descriptor_census_keeps_the_retired_query_owner_red(self) -> None:
+        """All 15 descriptors are checked; the changed hero owner is not a name-only rebind."""
+        hints = list(checker._C21B_DESCRIPTOR_HINTS)
+        retired_hook = (
+            "apps/runtime-dashboard/src/features/runs/api/useDepthNCycleBoardProjection.ts:156"
+        )
+        self.assertEqual(15, len(hints))  # noqa: PT009
+        self.assertIn(retired_hook, hints)  # noqa: PT009
+        resolved = checker._c21b_descriptor_identity_literals(
+            [reference for reference in hints if reference != retired_hook]
+        )
+        self.assertEqual(14, len(resolved))  # noqa: PT009
+        self.assertEqual(set(hints) - {retired_hook}, set(resolved))  # noqa: PT009
+
+        expected_missing = (
+            "typescript_reference_binding_missing_or_renamed:"
+            "apps/runtime-dashboard/src/features/runs/api/"
+            "useDepthNCycleBoardProjection.ts:156:exported_declaration:unlabeled"
+        )
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdout", stdout), mock.patch("sys.stderr", stderr):
+            exit_code = checker.main(["--print-c21b-descriptor-identities"])
+        assert exit_code == 1
+        assert stdout.getvalue() == ""
+        assert stderr.getvalue().strip() == expected_missing
 
     def test_c21b_surgical_writer_is_idempotent_on_migrated_register(self) -> None:
         """Migrate the exact pre-C21b register against its matching source tree."""
@@ -6287,7 +6464,7 @@ class DS5LineAddressCensusTests(unittest.TestCase):
                 if "authority_sink" not in finding
                 for reference in finding["evidence_refs"]
             ),
-        ) == (28, 118, 6)
+        ) == (28, 118, 7)
         assert (
             sum(
                 reference in self._BOUNDS_ONLY_REFS for reference in self._live_references(migrated)
@@ -6435,7 +6612,7 @@ class DS5LineAddressCensusTests(unittest.TestCase):
         ] == validate_with_source(renamed)
 
     def test_c21c_surgical_writer_is_idempotent_with_navigation_residual(self) -> None:
-        """The governed writer leaves only the 12 declared navigation lines."""
+        """The governed writer leaves only the 11 declared navigation lines."""
         predecessor = _register_text_at("ceccb074658240e1161aa8d85e5f2707dd2d698b")
         predecessor_references = set(self._live_references(json.loads(predecessor)))
         original = REGISTER_PATH.read_text(encoding="utf-8")
@@ -6475,8 +6652,8 @@ class DS5LineAddressCensusTests(unittest.TestCase):
             reference for reference in references if self._LINE_REFERENCE_RE.match(reference)
         ]
         assert set(checker._C21C_FROZEN_STRUCTURED_IDENTITIES.values()) == set(structured)
-        assert len(structured) == 5
-        assert len(remaining_lines) == 12
+        assert len(structured) == 4
+        assert len(remaining_lines) == 11
 
     def test_c21c_real_gate_ignores_json_move_but_rejects_rename_and_content(
         self,
@@ -6489,7 +6666,7 @@ class DS5LineAddressCensusTests(unittest.TestCase):
             for reference in self._live_references(data)
             if reference.startswith(f"{source_path}#structured-identity=")
         ]
-        assert len(stored_references) == 2
+        assert len(stored_references) == 1
         selected_reference = next(
             reference
             for reference in stored_references

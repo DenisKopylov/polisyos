@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from polisyos.common.timestamps import ensure_utc, parse_iso_datetime
+from polisyos.common import timestamps
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     InputRef,
@@ -150,7 +150,7 @@ class LessonQuery(BaseModel):
     @field_validator("as_of")
     @classmethod
     def _validate_as_of(cls, value: datetime | None) -> datetime | None:
-        return ensure_utc(value) if value is not None else None
+        return timestamps.ensure_utc(value) if value is not None else None
 
     @classmethod
     def for_search_context(cls, context: Mapping[str, Any]) -> tuple[LessonQuery, TransferContext]:
@@ -264,7 +264,7 @@ class LessonPattern(BaseModel):
     @field_validator("effective_as_of", "evidence_anchor")
     @classmethod
     def _validate_effective_time(cls, value: datetime | None) -> datetime | None:
-        return ensure_utc(value) if value is not None else None
+        return timestamps.ensure_utc(value) if value is not None else None
 
     @model_validator(mode="after")
     def _validate_grade_basis(self) -> LessonPattern:
@@ -403,9 +403,9 @@ def _prepare_lesson_card_for_write(card: LessonCard) -> LessonCard:
     card_data = card.model_dump(mode="python")
     card_data["schema_version"] = "2.0"
     current_card = LessonCard.model_validate(card_data)
-    current_card.created_at = ensure_utc(current_card.created_at)
+    current_card.created_at = timestamps.ensure_utc(current_card.created_at)
     if current_card.last_accessed_at is not None:
-        current_card.last_accessed_at = ensure_utc(current_card.last_accessed_at)
+        current_card.last_accessed_at = timestamps.ensure_utc(current_card.last_accessed_at)
     return current_card
 
 
@@ -890,13 +890,13 @@ class LessonRegistry:
             existing.artifact_ref = card_ref
             existing.lesson_id = normalized_card.lesson_id
             existing.occurrence_count += 1
-            previous_seen = parse_iso_datetime(existing.last_seen)
+            previous_seen = timestamps.parse_iso_datetime(existing.last_seen)
             existing.last_seen = max(previous_seen, now) if previous_seen is not None else now
             existing.last_accessed_at = max(
                 (
                     stamp
                     for value in (existing.last_accessed_at, normalized_card.last_accessed_at)
-                    if (stamp := parse_iso_datetime(value)) is not None
+                    if (stamp := timestamps.parse_iso_datetime(value)) is not None
                 ),
                 default=None,
             )
@@ -1321,8 +1321,8 @@ class LessonRegistry:
             if effective is None and any(
                 stamp is not None and stamp > now
                 for stamp in (
-                    parse_iso_datetime(entry.last_seen),
-                    parse_iso_datetime(recorded.created_at),
+                    timestamps.parse_iso_datetime(entry.last_seen),
+                    timestamps.parse_iso_datetime(recorded.created_at),
                 )
             ):
                 continue
@@ -1373,8 +1373,8 @@ class LessonRegistry:
             if entry.invalidated or any(
                 stamp is not None and stamp > now
                 for stamp in (
-                    parse_iso_datetime(entry.first_seen),
-                    parse_iso_datetime(entry.last_seen),
+                    timestamps.parse_iso_datetime(entry.first_seen),
+                    timestamps.parse_iso_datetime(entry.last_seen),
                 )
             ):
                 continue
@@ -1881,9 +1881,9 @@ class LessonRegistry:
         query: LessonQuery, *, target_context: TransferContext | None = None
     ) -> datetime:
         """Bind one evidence cutoff across routes before reading or writing."""
-        declared_as_of = ensure_utc(query.as_of) if query.as_of is not None else None
+        declared_as_of = timestamps.ensure_utc(query.as_of) if query.as_of is not None else None
         target_time = (
-            ensure_utc(target_context.timestamp)
+            timestamps.ensure_utc(target_context.timestamp)
             if target_context is not None and "timestamp" in target_context.model_fields_set
             else None
         )
@@ -2043,7 +2043,9 @@ class LessonRegistry:
     @staticmethod
     def _activity_anchor(entry: LessonIndexEntry) -> datetime | None:
         """Return the usage clock used only for retention and garbage collection."""
-        return parse_iso_datetime(entry.last_accessed_at) or parse_iso_datetime(entry.last_seen)
+        return timestamps.parse_iso_datetime(
+            entry.last_accessed_at
+        ) or timestamps.parse_iso_datetime(entry.last_seen)
 
     @staticmethod
     def _access_path(index_path: Path, lesson_id: str) -> Path:
@@ -2070,10 +2072,10 @@ class LessonRegistry:
     @staticmethod
     def _evidence_anchor(entry: LessonIndexEntry, card: LessonCard) -> datetime | None:
         """Use the selected transfer or latest local evidence time, never usage time."""
-        created_at = parse_iso_datetime(card.created_at)
+        created_at = timestamps.parse_iso_datetime(card.created_at)
         if card.transfer_chain:
             return created_at
-        last_seen = parse_iso_datetime(entry.last_seen)
+        last_seen = timestamps.parse_iso_datetime(entry.last_seen)
         return (
             max(last_seen, created_at) if last_seen is not None and created_at is not None else None
         )
@@ -2297,7 +2299,7 @@ class LessonRegistry:
 
     @staticmethod
     def _entry_priority(entry: LessonIndexEntry) -> tuple[bool, float, int, float]:
-        last_seen = parse_iso_datetime(entry.last_seen)
+        last_seen = timestamps.parse_iso_datetime(entry.last_seen)
         return (
             entry.invalidated,
             -entry.provenance_weight,

@@ -40,7 +40,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
-from polisyos.core.contracts.runtime import (
+from polisyos.core.contracts import (
     CompletedExAnteCandidateSource,
     MethodMetricCandidateScore,
 )

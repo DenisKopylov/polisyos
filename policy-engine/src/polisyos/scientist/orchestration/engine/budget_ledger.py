@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core import errors as core_errors
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
-from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+from polisyos.core.contracts import SelectedArtifactRef
 from polisyos.core.llm.cache_settlement import CacheSettlementSession
 from polisyos.core.llm.settlement import LLMProducerEvent
 from polisyos.scientist.orchestration.engine.budget import BudgetState

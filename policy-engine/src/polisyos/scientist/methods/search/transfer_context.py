@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from polisyos.common.timestamps import ensure_utc, parse_iso_datetime
+from polisyos.common import timestamps
 from polisyos.core.security import (
     get_current_access_scope_or_none,
     get_current_tenant_id_or_none,
@@ -74,7 +74,7 @@ class TransferContext(BaseModel):
     @field_validator("timestamp")
     @classmethod
     def _validate_timestamp(cls, value: datetime) -> datetime:
-        return ensure_utc(value)
+        return timestamps.ensure_utc(value)
 
     @model_validator(mode="after")
     def _validate_tenant_scope(self) -> TransferContext:
@@ -355,10 +355,10 @@ def _scope_provenance_weight(*, same_scope: bool, same_domain: bool) -> float:
 def _provenance_weight_at_age(
     base: float, *, created_at: datetime, as_of: datetime, ttl_days: int
 ) -> float:
-    evidence_time = parse_iso_datetime(created_at)
+    evidence_time = timestamps.parse_iso_datetime(created_at)
     if evidence_time is None:
         return 0.0
-    age = max(timedelta(), ensure_utc(as_of) - evidence_time)
+    age = max(timedelta(), timestamps.ensure_utc(as_of) - evidence_time)
     if age > timedelta(days=ttl_days * 2):
         return 0.0
     if age > timedelta(days=ttl_days):

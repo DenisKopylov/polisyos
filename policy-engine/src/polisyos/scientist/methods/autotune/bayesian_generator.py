@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 
-from polisyos.common.timestamps import parse_iso_datetime
+from polisyos.common import timestamps
 from polisyos.core.artifacts import (
     ArtifactID,
     ArtifactRef,
@@ -1353,7 +1353,9 @@ class BayesianCandidateGenerator:
             timestamp = (
                 None
                 if getattr(entry, "iteration", 0) == -1
-                else parse_iso_datetime(getattr(entry, "timestamp", entry_mapping.get("timestamp")))
+                else timestamps.parse_iso_datetime(
+                    getattr(entry, "timestamp", entry_mapping.get("timestamp"))
+                )
             )
             duration = getattr(
                 entry, "duration_seconds", entry_mapping.get("duration_seconds", 0.0)

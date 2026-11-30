@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
-from polisyos.common.timestamps import ensure_utc, parse_iso_datetime
+from polisyos.common import timestamps
 from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
 from polisyos.core.canon import CanonSpec, fingerprint
 from polisyos.scientist.methods.search.objective import (
@@ -425,7 +425,7 @@ class TransferLearningManager:
             "stage_a_passed": evaluation.stage_a_passed,
             "stage_b_result": evaluation.stage_b_result,
             "status": evaluation.status.value,
-            "timestamp": ensure_utc(evaluation.timestamp).isoformat(),
+            "timestamp": timestamps.ensure_utc(evaluation.timestamp).isoformat(),
             "wall_time_seconds": evaluation.wall_time_seconds,
             "provenance_ref": evaluation.provenance_ref,
             "metadata": dict(evaluation.metadata),
@@ -708,7 +708,7 @@ class TransferLearningManager:
         metadata.setdefault("source_candidate_id", candidate_id)
         provenance_ref = row.get("provenance_ref")
         raw_timestamp = row.get("timestamp")
-        timestamp = parse_iso_datetime(raw_timestamp)
+        timestamp = timestamps.parse_iso_datetime(raw_timestamp)
 
         try:
             if raw_timestamp is not None and timestamp is None:

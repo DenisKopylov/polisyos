@@ -282,6 +282,15 @@ Detailed reference: [Artifacts](artifacts.md)
 | `GET`  | `/api/v1/debug/runs/{run_id}/feedback`                    | Recorded feedback and post-deployment signals | OpenAPI |
 | `GET`  | `/api/v1/debug/runs/{left_run_id}/compare/{right_run_id}` | Compare two runs                              | OpenAPI |
 
+The governance response reports `debug.legal_executed` as `true` when the
+verified workflow report records one successful `legal_check` for the run and
+its legal report matches the final state's selected reference. A legal report
+link in the governance projection must identify the same artifact and manifest
+profile. An explicit skip with no report in the workflow output, final state,
+or projection returns `false`. Missing or foreign workflow evidence yields
+`null`, as do conflicting report references. A tenant mismatch returns `403`
+before the route exposes report links.
+
 ## Related Pages
 
 - [Runs](runs.md)

@@ -33,6 +33,7 @@ import types
 import typing
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
+from copy import deepcopy as _deepcopy
 from dataclasses import dataclass
 from enum import Enum, IntEnum
 from fractions import Fraction
@@ -6368,6 +6369,9 @@ class _AuthorityImportClosureSourceIndex:
     n5_recorded_optional_imports: _N5LockedOptionalImports | None = None
     content_by_tree: dict[ast.Module, bytes] = _dataclasses.field(default_factory=dict)
     source_closure_candidate: bool = False
+    imported_maps_by_content: dict[
+        tuple[str, Path, Path, bytes, str, tuple[int, int], bytes], dict[str, object]
+    ] = _dataclasses.field(default_factory=dict)
 
     def parse(self, content: bytes, *, filename: str) -> ast.Module:
         """Parse exact source bytes once within the current closure computation."""
@@ -10262,12 +10266,13 @@ def _source_imported_facade_mappings(
         if provider_path is None:
             invalid.add(local_name)
             continue
+        logical_provider = repo_root / provider_path
         try:
             analysis = _active_integrity_analysis()
             provider_bytes = (
-                analysis.source_bytes(repo_root / provider_path)
+                analysis.source_bytes(logical_provider)
                 if analysis is not None
-                else (repo_root / provider_path).read_bytes()
+                else logical_provider.read_bytes()
             )
             provider_tree = source_index.parse(provider_bytes, filename=provider_path.as_posix())
         except (OSError, SyntaxError, ValueError):
@@ -10277,20 +10282,43 @@ def _source_imported_facade_mappings(
         if len(provider_sites) != 1 or provider_sites[0][0] != "assignment":
             invalid.add(local_name)
             continue
-        maps, invalid_maps, _namespace_effect_unknown = _source_declared_facade_mapping_values(
-            provider_tree,
-            frozenset({alias.name}),
-            source_module_name=base,
-        )
-        provider_map = maps.get(alias.name)
-        if alias.name in invalid_maps or type(provider_map) is not dict:
-            invalid.add(local_name)
-            continue
+        # Keep the literal declaration local to this source index. Recheck its
+        # lexical owner and physical source before every lookup, and bind the
+        # current AST because the index can also process edited source views.
+        cache_key = None
+        cached_map = None
+        if analysis is not None:
+            cache_key = (
+                base,
+                logical_provider.absolute(),
+                analysis.bind_source_path(logical_provider),
+                provider_bytes,
+                alias.name,
+                sys.version_info[:2],
+                hashlib.sha256(ast.dump(provider_tree, include_attributes=True).encode()).digest(),
+            )
+            cached_map = source_index.imported_maps_by_content.get(cache_key)
+        if cached_map is None:
+            maps, invalid_maps, _namespace_effect_unknown = _source_declared_facade_mapping_values(
+                provider_tree,
+                frozenset({alias.name}),
+                source_module_name=base,
+            )
+            provider_map = maps.get(alias.name)
+            if alias.name in invalid_maps or type(provider_map) is not dict:
+                invalid.add(local_name)
+                continue
+        else:
+            provider_map = cached_map
         try:
             _literal_facade_value_projection(provider_map)
         except (ConfidenceLedgerError, TypeError, ValueError):
             invalid.add(local_name)
             continue
+        if cached_map is not None:
+            provider_map = _deepcopy(provider_map)
+        elif cache_key is not None:
+            source_index.imported_maps_by_content[cache_key] = _deepcopy(provider_map)
         imported[local_name] = provider_map
     return imported, frozenset(invalid)
 

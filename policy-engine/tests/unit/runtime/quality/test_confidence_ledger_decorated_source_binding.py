@@ -1437,6 +1437,76 @@ def __dir__():
     assert scans == ["resolve_lazy_export", "lazy_dir"]
 
 
+def test_imported_facade_mapping_reopens_source_and_isolates_memoized_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    product = Path(__file__).resolve().parents[4]
+    importer = Path("src/polisyos/ir/analytics/__init__.py")
+    provider = Path("src/polisyos/ir/api.py")
+    for relative in (importer, provider):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((product / relative).read_bytes())
+
+    index = ledger._AuthorityImportClosureSourceIndex({}, {})
+    analysis = ledger._IntegrityAnalysisContext()
+    tree = index.parse(analysis.source_bytes(tmp_path / importer), filename=importer.as_posix())
+    export = "ANALYTICS_FACADE_EXPORTS"
+    caller = "polisyos.ir.analytics"
+    original = ledger._source_declared_facade_mapping_values
+    scans: list[str | None] = []
+
+    def observe(*args, **kwargs):
+        scans.append(kwargs["source_module_name"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, "_source_declared_facade_mapping_values", observe)
+
+    def project(snapshot: ledger._IntegrityAnalysisContext):
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(snapshot)
+        try:
+            return ledger._source_imported_facade_mappings(
+                tmp_path,
+                caller,
+                tree,
+                frozenset({export}),
+                directory_entries={},
+                source_index=index,
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    selected = ("polisyos.ir.analytics._truthfulness", "TruthfulnessTier")
+    maps, invalid = project(analysis)
+    assert not invalid and maps[export]["TruthfulnessTier"] == selected
+    maps[export]["TruthfulnessTier"] = ("foreign.provider", "TruthfulnessTier")
+    second, invalid = project(analysis)
+    assert not invalid and second[export]["TruthfulnessTier"] == selected
+    second[export]["TruthfulnessTier"] = ("different.provider", "TruthfulnessTier")
+    assert project(analysis)[0][export]["TruthfulnessTier"] == selected
+    assert scans == ["polisyos.ir.api"]
+
+    provider_bytes = analysis.source_bytes(tmp_path / provider)
+    provider_tree = index.parse(provider_bytes, filename=provider.as_posix())
+    _, assignment, _ = ledger._module_scope_direct_binding_sites(provider_tree, export)[0]
+    assert isinstance(assignment, ast.AnnAssign)
+    original_value = assignment.value
+    assignment.value = ast.Constant(value=None)
+    assert project(analysis) == ({}, frozenset({export}))
+    assignment.value = original_value
+    assert project(analysis)[0][export]["TruthfulnessTier"] == selected
+    assert scans == ["polisyos.ir.api"] * 2
+    analysis.assert_sources_unchanged()
+
+    (tmp_path / provider).write_text(f"{export} = None\n", encoding="utf-8")
+    assert project(ledger._IntegrityAnalysisContext()) == ({}, frozenset({export}))
+    assert scans == ["polisyos.ir.api"] * 3
+    with pytest.raises(
+        ledger.ConfidenceLedgerError, match="source changed during integrity analysis"
+    ):
+        analysis.assert_sources_unchanged()
+
+
 def test_data_forge_lazy_export_map_binds_catalog_selection_error_live():
     from polisyos.data_forge.read_api import catalog
 

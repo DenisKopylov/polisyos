@@ -282,6 +282,8 @@ const chatPersistStorage: PersistStorage<PersistedChatState, boolean> = {
 };
 
 type ChatState = {
+  /** In-memory owner of callbacks for the current conversation. */
+  conversationGeneration: number;
   messages: ChatMessage[];
   isStreaming: boolean;
   currentRunId: string | null;
@@ -306,6 +308,16 @@ type ChatState = {
   newSession: () => void;
 };
 
+function nextConversation(state: ChatState, session?: ConversationSession) {
+  return {
+    conversationGeneration: state.conversationGeneration + 1,
+    messages: session?.messages ?? [],
+    isStreaming: false,
+    currentRunId: null,
+    activeSessionId: session?.id ?? null,
+  };
+}
+
 let messageCounter = 0;
 function nextMessageId(): string {
   return `msg_${Date.now()}_${++messageCounter}`;
@@ -318,6 +330,7 @@ function nextSessionId(): string {
 export const useChatStore = create<ChatState>()(
   persist(
     (set, get) => ({
+      conversationGeneration: 0,
       messages: [],
       isStreaming: false,
       currentRunId: null,
@@ -362,13 +375,7 @@ export const useChatStore = create<ChatState>()(
       setStreaming: (streaming) => set({ isStreaming: streaming }),
       setCurrentRunId: (runId) => set({ currentRunId: runId }),
 
-      clearHistory: () =>
-        set({
-          messages: [],
-          isStreaming: false,
-          currentRunId: null,
-          activeSessionId: null,
-        }),
+      clearHistory: () => set((state) => nextConversation(state)),
 
       saveSession: (title) => {
         let previousSessions: ConversationSession[] = [];
@@ -434,19 +441,15 @@ export const useChatStore = create<ChatState>()(
       },
 
       loadSession: (sessionId) => {
-        const session = get().sessions.find((s) => s.id === sessionId);
-        if (!session) return;
-        set({
-          messages: session.messages,
-          activeSessionId: sessionId,
-          isStreaming: false,
-          currentRunId: null,
-        });
+        const state = get();
+        const session = state.sessions.find((s) => s.id === sessionId);
+        if (session) set(nextConversation(state, session));
       },
 
       deleteSession: (sessionId) => {
         const state = get();
         const snapshot = {
+          conversationGeneration: state.conversationGeneration,
           activeSessionId: state.activeSessionId,
           currentRunId: state.currentRunId,
           isStreaming: state.isStreaming,
@@ -467,20 +470,9 @@ export const useChatStore = create<ChatState>()(
         try {
           set((current) => ({
             sessions: current.sessions.filter((s) => s.id !== sessionId),
-            messages:
-              current.activeSessionId === sessionId ? [] : current.messages,
-            isStreaming:
-              current.activeSessionId === sessionId
-                ? false
-                : current.isStreaming,
-            currentRunId:
-              current.activeSessionId === sessionId
-                ? null
-                : current.currentRunId,
-            activeSessionId:
-              current.activeSessionId === sessionId
-                ? null
-                : current.activeSessionId,
+            ...(current.activeSessionId === sessionId
+              ? nextConversation(current)
+              : {}),
           }));
           if (
             persistenceWriteAttempts === attemptsBeforeDelete + 1 &&
@@ -499,12 +491,7 @@ export const useChatStore = create<ChatState>()(
         const state = get();
         // Auto-save current if non-empty
         if (state.messages.length > 0 && !state.saveSession()) return;
-        set({
-          messages: [],
-          isStreaming: false,
-          currentRunId: null,
-          activeSessionId: null,
-        });
+        set((current) => nextConversation(current));
       },
     }),
     {
@@ -526,13 +513,10 @@ export function hydrateChatStoreForIdentity(
   currentChatScope = null;
   persistenceSuppressed = true;
   try {
-    useChatStore.setState({
-      activeSessionId: null,
-      currentRunId: null,
-      isStreaming: false,
-      messages: [],
+    useChatStore.setState((state) => ({
+      ...nextConversation(state),
       sessions: [],
-    });
+    }));
   } finally {
     persistenceSuppressed = false;
   }

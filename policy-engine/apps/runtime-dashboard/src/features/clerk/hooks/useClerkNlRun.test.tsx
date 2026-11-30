@@ -1,5 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 
+import type { RunLaunchResponse } from "@/api/hooks/useLaunchNlRun";
+import type { RealtimeSubscriptionHandlers } from "@/app/realtime/types";
+
 const {
   buildNaturalLanguageLaunchRequestMock,
   closeMock,
@@ -47,7 +50,58 @@ vi.mock("../domain/clerkDefaults", () => ({
 }));
 
 import { useClerkNlRun } from "./useClerkNlRun";
-import { useChatStore } from "../state/useChatStore";
+import {
+  hydrateChatStoreForIdentity,
+  useChatStore,
+} from "../state/useChatStore";
+
+const identity = { tenantId: "tenant-a", userId: "principal-a" };
+const finishedAt = "2026-11-30T10:00:00Z";
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<Value>((finish, fail) => {
+    resolve = finish;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function accepted(runId: string): RunLaunchResponse {
+  return {
+    effective_execution_profile: "dev",
+    job_id: `job-${runId}`,
+    message: "accepted",
+    meta: { request_id: `request-${runId}` },
+    run_id: runId,
+    status: "accepted",
+  };
+}
+
+function streamHandlers(index: number): RealtimeSubscriptionHandlers {
+  return subscribeMock.mock.calls[index]?.[1] as RealtimeSubscriptionHandlers;
+}
+
+function deliver(
+  handlers: RealtimeSubscriptionHandlers,
+  update: { status: string; finished_at?: string },
+) {
+  handlers.onMessage?.(
+    new MessageEvent("snapshot", { data: JSON.stringify(update) }),
+  );
+}
+
+function beginSubmit(
+  result: { current: ReturnType<typeof useClerkNlRun> },
+  question: string,
+) {
+  let submission!: Promise<void>;
+  act(() => {
+    submission = result.current.submit(question);
+  });
+  return submission;
+}
 
 function resetStore() {
   useChatStore.setState({
@@ -73,7 +127,7 @@ describe("useClerkNlRun", () => {
 
   beforeEach(() => {
     localStorage.clear();
-    resetStore();
+    hydrateChatStoreForIdentity(identity);
     buildNaturalLanguageLaunchRequestMock.mockClear();
     closeMock.mockReset();
     launchMutationMock.mockReset();
@@ -199,5 +253,181 @@ describe("useClerkNlRun", () => {
     expect(useChatStore.getState().isStreaming).toBe(true);
     expect(useChatStore.getState().currentRunId).toBe("run-stream");
     expect(closeMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["accepted", "rejected", "transport error"] as const)(
+    "ignores a superseded %s launch after reset and a new pending launch",
+    async (outcome) => {
+      const oldReply = deferred<RunLaunchResponse>();
+      const newReply = deferred<RunLaunchResponse>();
+      launchMutationMock
+        .mockReturnValueOnce(oldReply.promise)
+        .mockReturnValueOnce(newReply.promise);
+      const { result } = renderHook(() => useClerkNlRun());
+      const oldLaunch = beginSubmit(result, "old question");
+      act(() => useChatStore.getState().newSession());
+      const newLaunch = beginSubmit(result, "new question");
+      expect(useChatStore.getState().messages[0]?.content).toBe("new question");
+
+      await act(async () => {
+        if (outcome === "transport error") {
+          oldReply.reject(new Error("old transport failure"));
+        } else {
+          oldReply.resolve({ ...accepted("old-run"), status: outcome });
+        }
+        await oldLaunch;
+      });
+      expect(subscribeMock).not.toHaveBeenCalled();
+      expect(useChatStore.getState()).toMatchObject({
+        currentRunId: null,
+        isStreaming: true,
+      });
+      expect(useChatStore.getState().messages.at(-1)).not.toHaveProperty(
+        "error",
+      );
+
+      await act(async () => {
+        newReply.resolve(accepted("new-run"));
+        await newLaunch;
+      });
+      expect(useChatStore.getState().currentRunId).toBe("new-run");
+      expect(useChatStore.getState().isStreaming).toBe(true);
+      expect(subscribeMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["new", "same"] as const)(
+    "ignores old SSE terminal and errors during a replacement launch in the %s conversation",
+    async (conversation) => {
+      const replacement = deferred<RunLaunchResponse>();
+      const closeOld = vi.fn();
+      const closeNew = vi.fn();
+      launchMutationMock
+        .mockResolvedValueOnce(accepted("old-run"))
+        .mockReturnValueOnce(replacement.promise);
+      subscribeMock
+        .mockReturnValueOnce({ close: closeOld })
+        .mockReturnValueOnce({ close: closeNew });
+      const { result } = renderHook(() => useClerkNlRun());
+
+      await act(async () => result.current.submit("old question"));
+      const oldStream = streamHandlers(0);
+      act(() => {
+        if (conversation === "new") {
+          useChatStore.getState().newSession();
+        } else {
+          oldStream.onError?.(new Event("error"));
+        }
+      });
+      const newLaunch = beginSubmit(result, "new question");
+      act(() => {
+        oldStream.onError?.(new Event("error"));
+        deliver(oldStream, { status: "completed", finished_at: finishedAt });
+      });
+      expect(closeOld).toHaveBeenCalledTimes(1);
+      expect(useChatStore.getState()).toMatchObject({
+        currentRunId: null,
+        isStreaming: true,
+      });
+
+      await act(async () => {
+        replacement.resolve(accepted("new-run"));
+        await newLaunch;
+      });
+      act(() => {
+        deliver(oldStream, { status: "completed", finished_at: finishedAt });
+      });
+      expect(closeNew).not.toHaveBeenCalled();
+      expect(useChatStore.getState().currentRunId).toBe("new-run");
+
+      const newStream = streamHandlers(1);
+      act(() => newStream.onError?.(new Event("error")));
+      expect(useChatStore.getState().isStreaming).toBe(false);
+      expect(useChatStore.getState().currentRunId).toBe("new-run");
+      act(() => newStream.onOpen?.(new Event("open")));
+      expect(useChatStore.getState().isStreaming).toBe(true);
+      act(() => {
+        deliver(newStream, { status: "completed", finished_at: finishedAt });
+      });
+      expect(useChatStore.getState()).toMatchObject({
+        currentRunId: null,
+        isStreaming: false,
+      });
+      expect(useChatStore.getState().messages.at(-1)).toMatchObject({
+        runFinishedAt: finishedAt,
+        runId: "new-run",
+        runStatus: "completed",
+      });
+      expect(closeNew).toHaveBeenCalledTimes(1);
+      act(() => hydrateChatStoreForIdentity(identity));
+      expect(useChatStore.getState().currentRunId).toBeNull();
+    },
+  );
+
+  it("releases a live subscription only after a history change actually lands", async () => {
+    useChatStore.getState().addUserMessage("saved question");
+    const saved = useChatStore.getState().saveSession();
+    launchMutationMock.mockResolvedValue(accepted("current-run"));
+    const { result } = renderHook(() => useClerkNlRun());
+    await act(async () => result.current.submit("active question"));
+    const currentStream = streamHandlers(0);
+
+    const persistence = vi.spyOn(Storage.prototype, "setItem");
+    persistence.mockImplementation(() => {
+      throw new Error("storage write failed");
+    });
+    try {
+      act(() => {
+        useChatStore.getState().newSession();
+        useChatStore.getState().deleteSession(saved);
+      });
+      expect(useChatStore.getState().currentRunId).toBe("current-run");
+      expect(closeMock).not.toHaveBeenCalled();
+      act(() => deliver(currentStream, { status: "running" }));
+      expect(useChatStore.getState().messages.at(-1)?.runStatus).toBe(
+        "running",
+      );
+    } finally {
+      persistence.mockRestore();
+    }
+
+    act(() => useChatStore.getState().loadSession(saved));
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    act(() =>
+      deliver(currentStream, { status: "failed", finished_at: finishedAt }),
+    );
+    expect(useChatStore.getState()).toMatchObject({
+      currentRunId: null,
+      isStreaming: false,
+      messages: [expect.objectContaining({ content: "saved question" })],
+    });
+  });
+
+  it("releases live streams on unmount and does not attach streams for a late launch", async () => {
+    const reply = deferred<RunLaunchResponse>();
+    launchMutationMock
+      .mockResolvedValueOnce(accepted("stream-before-unmount"))
+      .mockReturnValueOnce(reply.promise);
+    const live = renderHook(() => useClerkNlRun());
+    await act(async () => live.result.current.submit("active question"));
+    const handlers = streamHandlers(0);
+    live.unmount();
+    const beforeOldEvent = useChatStore.getState();
+    act(() =>
+      deliver(handlers, { status: "completed", finished_at: finishedAt }),
+    );
+    expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(useChatStore.getState()).toBe(beforeOldEvent);
+
+    const pending = renderHook(() => useClerkNlRun());
+    const launch = beginSubmit(pending.result, "pending before unmount");
+    pending.unmount();
+    const beforeOldLaunch = useChatStore.getState();
+    await act(async () => {
+      reply.resolve(accepted("result-after-unmount"));
+      await launch;
+    });
+    expect(subscribeMock).toHaveBeenCalledTimes(1);
+    expect(useChatStore.getState()).toBe(beforeOldLaunch);
   });
 });

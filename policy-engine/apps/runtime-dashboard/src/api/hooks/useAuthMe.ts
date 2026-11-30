@@ -4,7 +4,10 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 
-import { authAwareRuntimeFetch } from "@/app/auth/authSession";
+import {
+  authAwareRuntimeFetch,
+  captureAuthSessionGuard,
+} from "@/app/auth/authSession";
 import { buildRuntimeApiUrl } from "@/api/url";
 import { createRuntimeApiError } from "@/api/http";
 import { queryKeys } from "@/api/queryKeys";
@@ -42,27 +45,35 @@ export const FALLBACK_AUTH_ME: AuthMePayload = {
 };
 
 async function fetchAuthMe(): Promise<AuthMePayload> {
-  const response = await authAwareRuntimeFetch(
-    new Request(buildRuntimeApiUrl("/api/v1/auth/me"), {
-      headers: {
-        accept: "application/json",
-      },
-    }),
-  );
-  const contentType = response.headers.get("content-type") ?? "";
-  const payload = contentType.includes("application/json")
-    ? await response.json()
-    : null;
-
-  if (!response.ok || !payload) {
-    throw createRuntimeApiError(
-      response,
-      payload,
-      "Failed to load auth principal",
+  const requireCurrentSession = captureAuthSessionGuard();
+  try {
+    const response = await authAwareRuntimeFetch(
+      new Request(buildRuntimeApiUrl("/api/v1/auth/me"), {
+        headers: {
+          accept: "application/json",
+        },
+      }),
     );
-  }
+    requireCurrentSession();
+    const contentType = response.headers.get("content-type") ?? "";
+    const payload = contentType.includes("application/json")
+      ? await response.json()
+      : null;
+    requireCurrentSession();
 
-  return authMeSchema.parse(payload);
+    if (!response.ok || !payload) {
+      throw createRuntimeApiError(
+        response,
+        payload,
+        "Failed to load auth principal",
+      );
+    }
+
+    return authMeSchema.parse(payload);
+  } catch (error) {
+    requireCurrentSession();
+    throw error;
+  }
 }
 
 export function authMeQueryOptions() {

@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 
 import { useLaunchNlRun } from "@/api/hooks/useLaunchNlRun";
 import { useLlmProfiles } from "@/api/hooks/useLlmProfiles";
@@ -12,6 +12,11 @@ import {
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { buildClerkFormDefaults } from "../domain/clerkDefaults";
 import { hasProducerFinishedAt, useChatStore } from "../state/useChatStore";
+
+type RunActivity = {
+  conversationGeneration: number;
+  subscription: RealtimeSubscription | null;
+};
 
 export function useClerkNlRun() {
   const { locale } = useI18n();
@@ -29,42 +34,84 @@ export function useClerkNlRun() {
       : null;
   const launchMutation = useLaunchNlRun(recoveryScope);
   const profilesQuery = useLlmProfiles();
-  const store = useChatStore();
-  const sseRef = useRef<RealtimeSubscription | null>(null);
+  const isStreaming = useChatStore((state) => state.isStreaming);
+  const conversationGeneration = useChatStore(
+    (state) => state.conversationGeneration,
+  );
+  const activityRef = useRef<RunActivity | null>(null);
+  const mountedRef = useRef(false);
+
+  const closeCurrentActivity = useCallback(() => {
+    const activity = activityRef.current;
+    activityRef.current = null;
+    activity?.subscription?.close();
+  }, []);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      closeCurrentActivity();
+    };
+  }, [closeCurrentActivity]);
+
+  useLayoutEffect(() => {
+    const activity = activityRef.current;
+    if (
+      activity &&
+      activity.conversationGeneration !== conversationGeneration
+    ) {
+      closeCurrentActivity();
+    }
+  }, [closeCurrentActivity, conversationGeneration]);
 
   const defaultModelId = profilesQuery.data?.profiles?.[0]?.model_id ?? null;
 
   const submit = useCallback(
     async (question: string, domainHint?: string) => {
-      store.addUserMessage(question);
+      if (!mountedRef.current) return;
+      closeCurrentActivity();
+      const store = useChatStore.getState();
+      const activity: RunActivity = {
+        conversationGeneration: store.conversationGeneration,
+        subscription: null,
+      };
+      activityRef.current = activity;
+      const isCurrentActivity = () =>
+        activityRef.current === activity &&
+        useChatStore.getState().conversationGeneration ===
+          activity.conversationGeneration;
 
-      const systemMsgId = `sys_${Date.now()}`;
+      const userMsgId = store.addUserMessage(question);
+      const systemMsgId = `sys_${userMsgId}`;
       store.addSystemMessage({
         id: systemMsgId,
         content: "",
         timestamp: Date.now(),
       });
+      store.setCurrentRunId(null);
       store.setStreaming(true);
 
-      const defaults = buildClerkFormDefaults(defaultModelId);
-      const formValues: NaturalLanguageLaunchFormValues = {
-        ...defaults,
-        nlRequest: question,
-        domainHint: domainHint || "",
-      };
-
-      const body = buildNaturalLanguageLaunchRequest(formValues, {
-        locale,
-        preflightEnabled: true,
-        autoMaterializationEnabled: true,
-        maxParallelConstraint: 1,
-        maxIterationsConstraint: 10,
-      });
-
       try {
+        const defaults = buildClerkFormDefaults(defaultModelId);
+        const formValues: NaturalLanguageLaunchFormValues = {
+          ...defaults,
+          nlRequest: question,
+          domainHint: domainHint || "",
+        };
+
+        const body = buildNaturalLanguageLaunchRequest(formValues, {
+          locale,
+          preflightEnabled: true,
+          autoMaterializationEnabled: true,
+          maxParallelConstraint: 1,
+          maxIterationsConstraint: 10,
+        });
         const result = await launchMutation.mutateAsync(body);
+        if (!isCurrentActivity()) return;
 
         if (result.status !== "accepted" || !result.run_id) {
+          closeCurrentActivity();
           store.updateSystemMessage(systemMsgId, {
             content: result.message ?? "Launch rejected",
             controlJobId: result.job_id,
@@ -81,13 +128,12 @@ export function useClerkNlRun() {
           content: "",
         });
 
-        // Subscribe to SSE for live updates
-        sseRef.current?.close();
         const transport = getSseRealtimeTransport();
-        sseRef.current = transport.subscribe(
+        const subscription = transport.subscribe(
           { channel: "runs.byId", runId },
           {
             onMessage: (event) => {
+              if (!isCurrentActivity()) return;
               try {
                 const payload = JSON.parse(event.data) as {
                   status?: string;
@@ -111,21 +157,32 @@ export function useClerkNlRun() {
                 }
 
                 if (runIsFinished) {
+                  closeCurrentActivity();
                   store.setStreaming(false);
                   store.setCurrentRunId(null);
-                  sseRef.current?.close();
-                  sseRef.current = null;
                 }
               } catch {
                 // ignore parse errors
               }
             },
             onError: () => {
-              store.setStreaming(false);
+              if (isCurrentActivity()) store.setStreaming(false);
+            },
+            onOpen: () => {
+              if (isCurrentActivity() && !useChatStore.getState().isStreaming) {
+                store.setStreaming(true);
+              }
             },
           },
         );
+        if (isCurrentActivity()) {
+          activity.subscription = subscription;
+        } else {
+          subscription.close();
+        }
       } catch (err) {
+        if (!isCurrentActivity()) return;
+        closeCurrentActivity();
         store.updateSystemMessage(systemMsgId, {
           content:
             err instanceof Error ? err.message : "Failed to launch analysis",
@@ -134,12 +191,12 @@ export function useClerkNlRun() {
         store.setStreaming(false);
       }
     },
-    [defaultModelId, launchMutation, locale, store],
+    [closeCurrentActivity, defaultModelId, launchMutation, locale],
   );
 
   return {
     submit,
-    isLoading: launchMutation.isPending || store.isStreaming,
+    isLoading: isStreaming,
     recovery: launchMutation.recovery,
     defaultModelId,
   };

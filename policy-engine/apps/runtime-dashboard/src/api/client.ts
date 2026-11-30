@@ -1,6 +1,9 @@
 import createClient from "openapi-fetch";
 
-import { authAwareRuntimeFetch } from "@/app/auth/authSession";
+import {
+  authAwareRuntimeFetch,
+  AuthSessionChangedError,
+} from "@/app/auth/authSession";
 import { API_BASE_URL } from "@/shared/lib/constants";
 import { emitRuntimeApiEvent } from "./runtimeApiEvents";
 import type { paths } from "./types";
@@ -12,6 +15,7 @@ export const runtimeApiClient = createClient<paths>({
 
 runtimeApiClient.use({
   onError({ error, request, schemaPath }) {
+    if (error instanceof AuthSessionChangedError) return;
     emitRuntimeApiEvent({
       status: 0,
       code: "runtime_api_network_error",

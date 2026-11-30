@@ -36,7 +36,20 @@ let state: AuthSessionState = {
   refreshedAt: null,
   status: "anonymous",
 };
+let sessionGeneration = 0;
 let refreshPromise: Promise<string | null> | null = null;
+
+function startNewSessionGeneration() {
+  sessionGeneration += 1;
+  refreshPromise = null;
+}
+
+export class AuthSessionChangedError extends Error {
+  constructor() {
+    super("Runtime session changed while the request was pending");
+    this.name = "AuthSessionChangedError";
+  }
+}
 
 function emitState(nextState: Partial<AuthSessionState>) {
   state = {
@@ -131,7 +144,8 @@ function withAccessToken(request: Request, accessToken: string | null) {
   });
 }
 
-async function performRefresh(context: RefreshContext) {
+async function performRefresh(context: RefreshContext, generation: number) {
+  if (generation !== sessionGeneration) return null;
   const refreshUrl = resolveRefreshUrl();
   if (!refreshUrl || typeof fetch !== "function") {
     logger.warn({
@@ -153,6 +167,7 @@ async function performRefresh(context: RefreshContext) {
     lastError: null,
     status: "refreshing",
   });
+  if (generation !== sessionGeneration) return null;
   logger.info({
     event: "auth.refresh.started",
     message: "Refreshing runtime session",
@@ -174,6 +189,7 @@ async function performRefresh(context: RefreshContext) {
     headers,
     method: "POST",
   });
+  if (generation !== sessionGeneration) return null;
 
   if (!response.ok) {
     logger.warn({
@@ -197,6 +213,7 @@ async function performRefresh(context: RefreshContext) {
   const payload = contentType.includes("application/json")
     ? await response.json()
     : null;
+  if (generation !== sessionGeneration) return null;
   const accessToken = extractAccessToken(payload);
 
   if (!accessToken) {
@@ -246,6 +263,7 @@ export function subscribeAuthSession(listener: AuthSessionListener) {
 }
 
 export function setAuthAccessToken(accessToken: string | null) {
+  startNewSessionGeneration();
   emitState({
     accessToken,
     lastError: null,
@@ -255,6 +273,7 @@ export function setAuthAccessToken(accessToken: string | null) {
 }
 
 export function clearAuthSession(reason?: string) {
+  startNewSessionGeneration();
   emitState({
     accessToken: null,
     lastError: reason ?? null,
@@ -267,47 +286,100 @@ export async function refreshAuthSession(context: RefreshContext) {
     return refreshPromise;
   }
 
-  refreshPromise = performRefresh(context).finally(() => {
-    refreshPromise = null;
-  });
-  return refreshPromise;
+  const generation = sessionGeneration;
+  const attempt = Promise.resolve()
+    .then(() => performRefresh(context, generation))
+    .then(
+      (accessToken) => (generation === sessionGeneration ? accessToken : null),
+      (error: unknown) => {
+        if (generation !== sessionGeneration) return null;
+        emitState({
+          accessToken: null,
+          lastError: "refresh_request_failed",
+          status: "expired",
+        });
+        if (generation !== sessionGeneration) return null;
+        throw error;
+      },
+    )
+    .finally(() => {
+      if (refreshPromise === attempt) refreshPromise = null;
+    });
+  refreshPromise = attempt;
+  return attempt;
+}
+
+function requireCurrentSession(generation: number) {
+  if (generation !== sessionGeneration) {
+    throw new AuthSessionChangedError();
+  }
+}
+
+/** Capture the session that owns a request and its asynchronous publication. */
+export function captureAuthSessionGuard(): () => void {
+  const generation = sessionGeneration;
+  return () => requireCurrentSession(generation);
+}
+
+async function fetchForSession(request: Request, generation: number) {
+  return fetch(request).then(
+    (response) => {
+      requireCurrentSession(generation);
+      return response;
+    },
+    (error: unknown) => {
+      requireCurrentSession(generation);
+      throw error;
+    },
+  );
 }
 
 export async function authAwareRuntimeFetch(input: Request) {
+  const generation = sessionGeneration;
   const initialRequest = withAccessToken(input, state.accessToken);
   const retryRequest = initialRequest.clone();
-  const response = await fetch(initialRequest);
 
-  if (
-    response.status !== 401 ||
-    initialRequest.headers.get("x-runtime-dashboard-replay") === "1" ||
-    isRefreshRequest(initialRequest.url)
-  ) {
-    return response;
+  try {
+    const response = await fetchForSession(initialRequest, generation);
+    requireCurrentSession(generation);
+
+    if (
+      response.status !== 401 ||
+      initialRequest.headers.get("x-runtime-dashboard-replay") === "1" ||
+      isRefreshRequest(initialRequest.url)
+    ) {
+      return response;
+    }
+
+    const accessToken = await refreshAuthSession({
+      reason: "response_401",
+      requestUrl: initialRequest.url,
+    });
+    requireCurrentSession(generation);
+
+    if (!accessToken) {
+      return response;
+    }
+
+    const replayHeaders = new Headers(retryRequest.headers);
+    replayHeaders.set("authorization", `Bearer ${accessToken}`);
+    replayHeaders.set("x-runtime-dashboard-replay", "1");
+    const replayRequest = new Request(retryRequest, {
+      headers: replayHeaders,
+    });
+
+    logger.info({
+      event: "auth.refresh.replay",
+      message: "Replaying runtime request after successful refresh",
+      tags: {
+        requestUrl: input.url,
+      },
+    });
+    const replayResponse = await fetchForSession(replayRequest, generation);
+    requireCurrentSession(generation);
+    return replayResponse;
+  } catch (error) {
+    requireCurrentSession(generation);
+    throw error;
   }
-
-  const accessToken = await refreshAuthSession({
-    reason: "response_401",
-    requestUrl: initialRequest.url,
-  });
-
-  if (!accessToken) {
-    return response;
-  }
-
-  const replayHeaders = new Headers(retryRequest.headers);
-  replayHeaders.set("authorization", `Bearer ${accessToken}`);
-  replayHeaders.set("x-runtime-dashboard-replay", "1");
-  const replayRequest = new Request(retryRequest, {
-    headers: replayHeaders,
-  });
-
-  logger.info({
-    event: "auth.refresh.replay",
-    message: "Replaying runtime request after successful refresh",
-    tags: {
-      requestUrl: input.url,
-    },
-  });
-  return fetch(replayRequest);
 }

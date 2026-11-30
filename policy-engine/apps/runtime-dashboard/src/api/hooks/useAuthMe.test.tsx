@@ -7,6 +7,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 
 import { queryKeys } from "@/api/queryKeys";
+import { subscribeRuntimeApiEvents } from "@/api/runtimeApiEvents";
+import { setAuthAccessToken } from "@/app/auth/authSession";
 import { TEST_AUTH_ME } from "@/test/fixtures/authMe";
 import { createTestQueryClient } from "@/test/queryClient";
 
@@ -20,7 +22,8 @@ vi.mock("@/api/url", () => ({
   ),
 }));
 
-vi.mock("@/app/auth/authSession", () => ({
+vi.mock("@/app/auth/authSession", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/app/auth/authSession")>()),
   authAwareRuntimeFetch: (...args: unknown[]) =>
     authAwareRuntimeFetchMock(...args),
 }));
@@ -176,4 +179,48 @@ describe("useAuthMe", () => {
     expect(queryFn).toBeDefined();
     await expect(queryFn!({} as never)).rejects.toThrow();
   });
+
+  it.each(["principal", "401", "body error"] as const)(
+    "refuses a superseded %s whose response body arrives after relogin",
+    async (outcome) => {
+      setAuthAccessToken("session-a");
+      const observedIncident = vi.fn();
+      const unsubscribe = subscribeRuntimeApiEvents(observedIncident);
+      try {
+        let stream!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            stream = controller;
+          },
+        });
+        authAwareRuntimeFetchMock.mockResolvedValueOnce(
+          new Response(body, {
+            headers: { "content-type": "application/json" },
+            status: outcome === "401" ? 401 : 200,
+          }),
+        );
+
+        const queryFn = authMeQueryOptions().queryFn!;
+        const pending = queryFn({} as never);
+        await vi.waitFor(() => expect(body.locked).toBe(true));
+        setAuthAccessToken("session-b");
+        if (outcome === "body error") {
+          stream.error(new TypeError("old body disconnected"));
+        } else {
+          const payload =
+            outcome === "401" ? { detail: "old unauthorized" } : TEST_AUTH_ME;
+          stream.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
+          stream.close();
+        }
+
+        await expect(pending).rejects.toMatchObject({
+          name: "AuthSessionChangedError",
+        });
+        expect(observedIncident).not.toHaveBeenCalled();
+      } finally {
+        unsubscribe();
+        setAuthAccessToken(null);
+      }
+    },
+  );
 });

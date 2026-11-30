@@ -25,6 +25,7 @@ from polisyos.runtime.http.errors import (
 from polisyos.runtime.http.resilience import (
     AsyncDependencyGuard,
     BlockingDependencyGuard,
+    GuardedDependencyProxy,
     build_runtime_cas_guard,
     build_runtime_control_store_guard,
 )
@@ -292,8 +293,8 @@ async def test_local_rate_refusal_does_not_invoke_legacy_cancel_hook() -> None:
 class _ObservedThreadPool(ThreadPoolExecutor):
     """Expose the actual Future produced for a queued guard operation."""
 
-    def __init__(self) -> None:
-        super().__init__(max_workers=1)
+    def __init__(self, *, max_workers: int = 1) -> None:
+        super().__init__(max_workers=max_workers)
         self.capture = False
         self.submitted = threading.Event()
         self.captured_future: Future[Any] | None = None
@@ -436,6 +437,77 @@ def test_blocking_guard_queued_deadline_cancels_without_late_callback() -> None:
     finally:
         release.set()
         guard.close()
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def test_guard_shutdown_seals_only_its_operations_on_a_shared_executor() -> None:
+    executor = _ObservedThreadPool(max_workers=2)
+    callers = ThreadPoolExecutor(max_workers=3)
+    owned = GuardedDependencyProxy(
+        target=object(),
+        guard=BlockingDependencyGuard(
+            dependency_name="owned-dependency",
+            timeout_seconds=5,
+            breaker=_RecordingCircuitBreaker(),
+            executor=executor,
+        ),
+    )
+    sibling = GuardedDependencyProxy(
+        target=object(),
+        guard=BlockingDependencyGuard(
+            dependency_name="other-dependency",
+            timeout_seconds=5,
+            breaker=_RecordingCircuitBreaker(),
+            executor=executor,
+        ),
+    )
+    owner_entered = threading.Event()
+    sibling_entered = threading.Event()
+    release_owned = threading.Event()
+    release_sibling = threading.Event()
+
+    def owned_call() -> int:
+        owner_entered.set()
+        assert release_owned.wait(5)
+        return owned.run_operation(lambda: 17)
+
+    def sibling_call() -> int:
+        sibling_entered.set()
+        assert release_sibling.wait(5)
+        return 21
+
+    try:
+        running = callers.submit(owned.run_operation, owned_call)
+        unrelated = callers.submit(sibling.run_operation, sibling_call)
+        assert owner_entered.wait(2) and sibling_entered.wait(2)
+        executor.capture = True
+        queued = callers.submit(owned.run_operation, lambda: pytest.fail("sealed queue ran"))
+        assert executor.submitted.wait(2)
+
+        admitted = owned.seal_for_shutdown()
+        assert len(admitted) == 2
+        assert executor.captured_future in admitted
+        assert executor.captured_future is not None and executor.captured_future.cancelled()
+        assert sum(operation.running() for operation in admitted) == 1
+        with pytest.raises(FutureCancelledError):
+            queued.result(timeout=2)
+        with pytest.raises(RuntimeDependencyUnavailableError, match="guard is draining"):
+            owned.run_operation(lambda: pytest.fail("sealed guard admitted new work"))
+
+        release_owned.set()
+        assert running.result(timeout=2) == 17
+        assert all(operation.done() for operation in admitted)
+        assert not unrelated.done()
+        owned.close()
+        assert sibling.run_operation(lambda: 22) == 22
+        release_sibling.set()
+        assert unrelated.result(timeout=2) == 21
+    finally:
+        release_owned.set()
+        release_sibling.set()
+        owned.close()
+        sibling.close()
+        callers.shutdown(wait=True, cancel_futures=True)
         executor.shutdown(wait=True, cancel_futures=True)
 
 

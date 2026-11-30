@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from polisyos.runtime.http.dependencies import (
 )
 from polisyos.runtime.http.errors import RuntimeDependencyTimeoutError
 from polisyos.runtime.http.mutation_policy import build_runtime_mutation_services
-from polisyos.runtime.http.resilience import build_runtime_opa_async_guard
+from polisyos.runtime.http.resilience import GuardedDependencyProxy, build_runtime_opa_async_guard
 from polisyos.runtime.http.services.acquisition_action_service import (
     AcquisitionActionService,
 )
@@ -30,6 +31,7 @@ from polisyos.runtime.http.services.control_registry_providers import (
     ControlRegistryProviders,
     resolve_control_registry_providers,
 )
+from polisyos.runtime.http.services.control_worker import ControlWorker
 from polisyos.runtime.http.services.public_decision_verification_configuration import (
     build_public_decision_verification_service,
 )
@@ -976,14 +978,45 @@ class RuntimeServiceContainer:
         self.lifecycle.mark("stopping")
         try:
             control_service = self.control_service
-            if control_service is not None and hasattr(control_service, "close"):
+            worker = getattr(control_service, "_worker", None)
+            if isinstance(worker, ControlWorker):
                 if await_worker_drain:
-                    worker = getattr(control_service, "_worker", None)
-                    if worker is not None and not worker.stop(timeout=0):
+                    stopped = worker.stop(timeout=0)
+                    if not stopped:
                         await worker.wait_for_dispatch_drain()
+                        stopped = worker.stop(timeout=0)
+                else:
+                    stopped = worker.stop()
+                if not stopped:
+                    raise RuntimeDependencyTimeoutError(
+                        "embedded_control_worker",
+                        detail="Embedded control worker is still draining",
+                    )
+
+            runtime_store = getattr(self.runtime_api_context, "store", None)
+            owned_stores = [runtime_store]
+            if control_service is not None:
+                if getattr(control_service, "_owns_control_store", False):
+                    owned_stores.append(control_service._control_store)
+                if getattr(control_service, "_owns_artifact_store", False):
+                    owned_stores.append(control_service._artifact_store)
+            operations = {
+                operation
+                for store in owned_stores
+                if isinstance(store, GuardedDependencyProxy)
+                for operation in store.seal_for_shutdown()
+            }
+            while any(not operation.done() for operation in operations):
+                if not await_worker_drain:
+                    raise RuntimeDependencyTimeoutError(
+                        "runtime_dependencies",
+                        detail="Runtime dependency operations are still draining",
+                    )
+                await asyncio.sleep(0.1)
+
+            if control_service is not None and hasattr(control_service, "close"):
                 control_service.close()
             await _close_maybe_async(self.review_collaboration_hub)
-            runtime_store = getattr(self.runtime_api_context, "store", None)
             if runtime_store is not None and hasattr(runtime_store, "close"):
                 runtime_store.close()
             if self.llm_prompt_cache is not None:

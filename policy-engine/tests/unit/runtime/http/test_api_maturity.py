@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack, contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 
@@ -20,8 +21,14 @@ from polisyos.runtime.http.errors import (
     RuntimeDependencyTimeoutError,
     RuntimeDependencyUnavailableError,
 )
+from polisyos.runtime.http.resilience import GuardedDependencyProxy, guard_runtime_control_store
+from polisyos.runtime.http.services import control_plane_store as store_module
 from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
-from polisyos.runtime.http.services.control_plane_store import ControlJobRecord, ControlPlaneStore
+from polisyos.runtime.http.services.control_plane_store import (
+    ControlJobLeaseLostError,
+    ControlJobRecord,
+    ControlPlaneStore,
+)
 
 try:
     from fastapi.testclient import TestClient
@@ -392,6 +399,209 @@ async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
             await asyncio.gather(shutdown_task, return_exceptions=True)
         if container.lifecycle.status == "stopping":
             await container.shutdown(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["owned", "takeover", "direct", "cancel", "borrowed"])
+async def test_runtime_shutdown_accounts_for_a_started_guard_operation_after_timeout(
+    tmp_path, monkeypatch, pytestconfig, case: str
+) -> None:
+    database = tmp_path / "control.sqlite3"
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "embedded")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(database))
+    monkeypatch.setenv("POLISYOS_RUNTIME_CONTROL_STORE_TIMEOUT_SECONDS", "0.5")
+    monkeypatch.delenv("POLISYOS_CONTROL_SQLITE_LEASE_RENEWAL_MAX_SECONDS", raising=False)
+    observed_at = datetime(2026, 12, 1, tzinfo=UTC)
+    monkeypatch.setattr(store_module, "_utc_now", lambda: observed_at)
+    if case == "borrowed":
+        borrowed = guard_runtime_control_store(
+            ControlPlaneStore(backend="sqlite", sqlite_path=database)
+        )
+        init = ControlPlaneService.__init__
+
+        def compose_with_borrowed_control(service, **kwargs) -> None:
+            init(service, control_store=borrowed, **kwargs)
+
+        monkeypatch.setattr(ControlPlaneService, "__init__", compose_with_borrowed_control)
+    else:
+        borrowed = None
+
+    producer_entered = Event()
+    release_producer = Event()
+    producer_finished = Event()
+    handler_returned = Event()
+    dispositions: list[str] = []
+    effects: list[str] = []
+    job_id = "job-guarded-dependency-during-shutdown"
+
+    def handle(service: ControlPlaneService, job: ControlJobRecord) -> None:
+        try:
+            service._control_store.upsert_progress(job_id=job.job_id, progress={"late_value": 17})
+        except RuntimeDependencyTimeoutError as timeout:
+            dispositions.append(timeout.diagnostic()["wait_disposition"])  # type: ignore[attr-defined]
+        finally:
+            handler_returned.set()
+
+    monkeypatch.setattr(ControlPlaneService, "_process_control_job", handle)
+    app = create_runtime_api_app(
+        cas_root=tmp_path / "cas",
+        core_runs_root=tmp_path / "runs",
+        repo_root=Path(pytestconfig.rootpath),
+        allow_fixture_identity=True,
+    )
+    container = app.state.runtime_container
+    lifespan = AsyncExitStack()
+    task: asyncio.Task[None] | None = None
+    reader = None
+    worker = None
+    try:
+        await lifespan.enter_async_context(app.router.lifespan_context(app))
+        service = container.control_service
+        assert service is not None and service._owns_control_store is (borrowed is None)
+        worker = service._worker
+        guard = service._control_store
+        cas = container.runtime_api_context.store
+        assert worker is not None and isinstance(guard, GuardedDependencyProxy)
+        assert isinstance(cas, GuardedDependencyProxy)
+        assert service._artifact_store is cas and not service._owns_artifact_store
+        write_progress = guard._target.upsert_progress
+
+        def finish_late(*, job_id: str, progress: dict) -> None:
+            if progress.get("late_value") != 17:
+                write_progress(job_id=job_id, progress=progress)
+                return
+            producer_entered.set()
+            try:
+                assert release_producer.wait(15)
+                write_progress(job_id=job_id, progress=progress)
+            except ControlJobLeaseLostError:
+                effects.append("stale_refused")
+                raise
+            else:
+                effects.append("committed")
+            finally:
+                producer_finished.set()
+
+        monkeypatch.setattr(guard._target, "upsert_progress", finish_late)
+        guard.create_job(
+            job_id=job_id,
+            kind="workflow_run",
+            run_id="run-guarded-dependency-during-shutdown",
+            pipeline_id=None,
+            requested_execution_profile=None,
+            effective_execution_profile="dev",
+            policy_flags={},
+            capability_manifest_ref=None,
+            payload_ref=None,
+            submitted_by="fixture",
+        )
+        worker.wake()
+        assert await asyncio.to_thread(producer_entered.wait, 5)
+        assert await asyncio.to_thread(handler_returned.wait, 5)
+        assert dispositions == ["running_at_observation"]
+
+        if case == "direct":
+            with pytest.raises(RuntimeDependencyTimeoutError) as pending:
+                await container.shutdown(app)
+            assert pending.value.code == "runtime_dependencies_timeout"
+        else:
+            task = asyncio.create_task(lifespan.aclose())
+            if case == "borrowed":
+                await asyncio.wait_for(task, timeout=5)
+            else:
+                async with asyncio.timeout(5):
+                    while not guard._guard._sealed_for_shutdown and not task.done():
+                        await asyncio.sleep(0.01)
+                assert not task.done()
+
+        assert worker._thread is not None and not worker._thread.is_alive()
+        assert not producer_finished.is_set() and not guard._guard._closed
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runtime.test"
+        ) as client:
+            lifecycle = (await client.get("/api/v1/health")).json()["lifecycle"]
+        if case == "borrowed":
+            assert lifecycle["status"] == "stopped" and lifecycle["stopped_at"] is not None
+            assert guard.get_job(job_id) is not None
+        else:
+            assert lifecycle["status"] == "stopping" and lifecycle["stopped_at"] is None
+            assert not cas._guard._closed
+            with pytest.raises(RuntimeDependencyUnavailableError, match="guard is draining"):
+                guard.get_job(job_id)
+            with pytest.raises(RuntimeDependencyUnavailableError, match="guard is draining"):
+                cas.has("sha256:" + "0" * 64)
+
+        reader = ControlPlaneStore(backend="sqlite", sqlite_path=database, _bootstrap_schema=False)
+        before = reader.get_job(job_id)
+        assert before is not None
+        assert (before.state, before.attempt, before.lease_owner) == (
+            "running",
+            1,
+            worker.worker_id,
+        )
+        assert "late_value" not in before.progress
+        if case == "takeover":
+            observed_at += timedelta(seconds=61)
+            replacement = reader.lease_next_job(worker_id="replacement", lease_seconds=60)
+            assert replacement is not None and replacement.attempt == 2
+            with reader.job_execution_fence(job_id=job_id, worker_id="replacement", attempt=2):
+                reader.upsert_progress(job_id=job_id, progress={"winner": 21})
+        if case == "cancel":
+            assert task is not None
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert container.lifecycle.status == "stopping" and not guard._guard._closed
+            assert not producer_finished.is_set()
+
+        release_producer.set()
+        assert await asyncio.to_thread(producer_finished.wait, 5)
+        if case == "direct":
+            await lifespan.aclose()
+        elif case == "cancel":
+            await container.shutdown(app, await_worker_drain=True)
+        else:
+            assert task is not None
+            await asyncio.wait_for(task, timeout=5)
+
+        result = reader.get_job(job_id)
+        assert result is not None
+        if case == "takeover":
+            assert effects == ["stale_refused"]
+            assert (result.attempt, result.lease_owner, result.progress.get("winner")) == (
+                2,
+                "replacement",
+                21,
+            )
+            assert "late_value" not in result.progress
+        else:
+            assert effects == ["committed"]
+            assert (result.attempt, result.lease_owner, result.progress.get("late_value")) == (
+                1,
+                worker.worker_id,
+                17,
+            )
+        assert container.lifecycle.status == "stopped"
+        assert guard._guard._closed is (borrowed is None)
+        assert cas._guard._closed
+    finally:
+        release_producer.set()
+        if worker is not None:
+            await asyncio.to_thread(worker.stop, timeout=5)
+        if producer_entered.is_set():
+            await asyncio.to_thread(producer_finished.wait, 5)
+        if task is None:
+            await lifespan.aclose()
+        else:
+            await asyncio.gather(task, return_exceptions=True)
+        if container.lifecycle.status == "stopping":
+            await container.shutdown(app, await_worker_drain=True)
+        if reader is not None:
+            reader.close()
+        if borrowed is not None:
+            borrowed.close()
 
 
 def test_api_version_headers_surface_deprecation_policy(monkeypatch, tmp_path) -> None:

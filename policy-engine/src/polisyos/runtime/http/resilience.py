@@ -223,6 +223,9 @@ class BlockingDependencyGuard:
         self._unavailable_exception_types = unavailable_exception_types
         self._unavailable_exception_predicate = unavailable_exception_predicate
         self._execution = threading.local()
+        self._attempts_lock = threading.Lock()
+        self._attempts: set[Future[Any]] = set()
+        self._sealed_for_shutdown = False
 
     def _snapshot(self) -> _BlockingGuardSnapshot:
         return _BlockingGuardSnapshot(
@@ -256,6 +259,18 @@ class BlockingDependencyGuard:
 
     def record_failure(self) -> None:
         self._breaker.record_failure()
+
+    def _seal_for_shutdown(self) -> tuple[Future[Any], ...]:
+        with self._attempts_lock:
+            self._sealed_for_shutdown = True
+            attempts = tuple(self._attempts)
+        for attempt in attempts:
+            attempt.cancel()
+        return attempts
+
+    def _forget_attempt(self, attempt: Future[Any]) -> None:
+        with self._attempts_lock:
+            self._attempts.discard(attempt)
 
     def close(self) -> None:
         self._closed = True
@@ -350,8 +365,19 @@ def _run_blocking_snapshot[T](
             finally:
                 snapshot.execution.attempt = None
 
-        submitted_at = time.monotonic()
-        future = snapshot.executor.submit(context.run, _invoke)
+        with guard._attempts_lock:
+            if guard._sealed_for_shutdown:
+                raise RuntimeDependencyUnavailableError(
+                    snapshot.dependency_name,
+                    detail=f"{snapshot.dependency_name} dependency guard is draining",
+                )
+            submitted_at = time.monotonic()
+            future = snapshot.executor.submit(context.run, _invoke)
+            guard._attempts.add(future)
+        future.add_done_callback(guard._forget_attempt)
+    except RuntimeDependencyUnavailableError:
+        release_cancelled(lease)
+        raise
     except RuntimeError as exc:
         release_cancelled(lease)
         raise RuntimeDependencyUnavailableError(
@@ -525,6 +551,10 @@ class GuardedDependencyProxy:
         """Run a complete operation, including its transaction, on one worker."""
 
         return _run_guarded_dependency(self._guard, operation)
+
+    def seal_for_shutdown(self) -> tuple[Future[Any], ...]:
+        """Stop this guard accepting calls and return the operations already admitted."""
+        return self._guard._seal_for_shutdown()
 
     def _run_registered_stock_scoped_read(
         self, operation: str, reader: Callable[..., Any], selector: Any, *args: Any, **kwargs: Any

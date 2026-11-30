@@ -19,7 +19,7 @@ Rollback path: keep authz fail-closed, move to read-only or reduced-write mode, 
 | Coordination owner | `@platform-owners`                                                                                                                                            |
 | Security owner     | security/compliance owner when OPA, trust stores, or identity are involved                                                                                    |
 | Historical receipt | 2026-04-17, D1-L1 documentation validation pass; no current runtime verdict                                                                                   |
-| Evidence anchors   | `tests/unit/runtime/http/test_runtime_api_authz.py`, `tests/unit/runtime/http/test_control_hardening.py`, `tests/unit/runtime/http/test_resilience_guards.py` |
+| Evidence anchors   | `tests/unit/runtime/http/test_deployment_security.py::test_opa_transport_requires_json_boolean_true`; `tests/unit/runtime/http/test_runtime_api_authz.py`; `tests/unit/runtime/http/test_control_hardening.py`; `tests/unit/runtime/http/test_resilience_guards.py` |
 | Rollback posture   | keep authz fail-closed, move to read-only or reduced-write mode, never bypass integrity verification to restore traffic                                       |
 
 ## Symptom
@@ -62,6 +62,18 @@ Rollback path: keep authz fail-closed, move to read-only or reduced-write mode, 
    - CAS availability;
    - integrity mismatch;
    - OPA reachability/policy decision shape.
+
+   For OPA, distinguish a policy denial from a dependency failure. A successful
+   response with an object `result` allows only when `result.allow` is the JSON
+   boolean `true`; missing, false, null, string, array, and numeric values are
+   policy `DENY` responses. They preserve OPA `deny_reasons` when present and do
+   not synthesize the `OPA_UNREACHABLE` dependency marker. In the selected
+   enforcing Runtime path, a policy denial without that marker is
+   `403 authorization_denied`. A non-200 response, timeout, or missing or
+   non-object `result` fails closed with `OPA_UNREACHABLE`; Runtime records an
+   OPA breaker failure and returns `503 authz_dependency_unavailable`. Check the
+   decision/input and policy for the first case; check sidecar health and the
+   endpoint for the second. Do not bypass authorization to clear either signal.
 
 4. Inspect runtime logs and traces by `request_id` rather than by time range
    only.

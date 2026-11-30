@@ -170,9 +170,20 @@ middleware tests rather than only to architecture prose.
 | Tenant context discipline  | code requiring tenant scope raises when context is absent                         | `tests/unit/core/security/test_tenant_context.py`                                         |
 | Runtime read authorization | cross-tenant run/artifact access returns typed `403` problems                     | `tests/unit/runtime/http/test_runtime_api_authz.py`                                       |
 | Property coverage          | run/artifact tenant guards fail closed across generated tenant combinations       | `tests/property/runtime/http/test_access_invariants_properties.py`                       |
-| OPA dependency posture     | timeout or denial returns typed deny/timeout responses                            | `tests/unit/runtime/http/test_runtime_api_authz.py`                                       |
+| OPA decision response     | only JSON boolean `result.allow: true` allows; a missing or non-boolean value denies | `tests/unit/runtime/http/test_deployment_security.py::test_opa_transport_requires_json_boolean_true` |
 
 <!-- markdownlint-enable MD060 -->
+
+`OPAClient` and the deployment `DeploymentOPAClient` share this decision rule.
+On an object `result`, `false`, a missing `allow`, `null`, a string, an array, or
+a number is a policy `DENY`; any OPA `deny_reasons` are retained and the result
+does not synthesize the `OPA_UNREACHABLE` dependency marker. A non-200 response,
+timeout, or missing or non-object `result` fails closed as `DENY` with
+`OPA_UNREACHABLE`. The selected enforcing Runtime path maps a policy denial
+without that marker to `403 authorization_denied`; the marker maps to
+`503 authz_dependency_unavailable`. The loopback contract test exercises both
+clients and distinguishes a policy denial from timeout and missing-result
+failures: `tests/unit/runtime/http/test_deployment_security.py::test_opa_transport_requires_json_boolean_true`.
 
 Focused local check:
 

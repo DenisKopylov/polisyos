@@ -33,8 +33,15 @@ jobs:
       - name: Setup generated-client toolchain
         uses: ./.github/actions/setup-runtime-dashboard
 
+      - name: Setup OPA
+        uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2.4.0
+        with:
+          version: "1.15.2"
+
       - name: Verify runtime HTTP dependencies
-        run: uv run python -c "import fastapi, jwt"
+        run: |
+          uv run python -c "import fastapi, jwt"
+          opa version
 
       - name: Run runtime HTTP suite
         run: |

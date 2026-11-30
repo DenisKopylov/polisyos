@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from copy import deepcopy
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _POLICY_DIR = _REPO_ROOT / "ops" / "policy" / "policies"
+_POLICY_CHART = _REPO_ROOT / "ops" / "cloud" / "helm" / "polisyos-cell"
 _OPA_REPRODUCTION_COMMAND = (
     "opa check --strict ops/policy/policies && opa test --fail-on-empty -v ops/policy/policies"
 )
@@ -144,12 +146,68 @@ def test_rego_permission_vocabulary_matches_canonical_server_enum() -> None:
     rego_permissions = set(_opa_eval("data.polisyos.authz.action_permission.permission_vocabulary"))
     server_permissions = {permission.value for permission in RuntimePermission}
 
-    assert len(server_permissions) == 34
     assert rego_permissions == server_permissions
     service_read_contracts = _opa_eval(
         "data.polisyos.authz.action_permission.service_read_contracts"
     )
     assert set(service_read_contracts) == {RuntimePermission.RUNS_VIEW.value}
+
+
+def _runtime_policy_bytes(policy_dir: Path) -> dict[str, bytes]:
+    return {
+        path.name: path.read_bytes()
+        for path in policy_dir.glob("*.rego")
+        if not path.name.endswith("_test.rego")
+    }
+
+
+def test_shipped_rego_modules_match_the_canonical_bundle() -> None:
+    canonical_policies = _runtime_policy_bytes(_POLICY_DIR)
+    assert canonical_policies
+    assert _runtime_policy_bytes(_POLICY_CHART / "policies") == canonical_policies
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="requires native Helm chart render")
+def test_rendered_opa_configmap_preserves_exact_canonical_policy_bytes() -> None:
+    yaml = pytest.importorskip("yaml")
+    rendered = subprocess.run(
+        [
+            "helm",
+            "template",
+            "runtime-authorization",
+            str(_POLICY_CHART),
+            "--set",
+            "cell.id=cell-opa-parity",
+            "--show-only",
+            "templates/configmap-opa-policies.yaml",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    configmap = yaml.safe_load(rendered.stdout)
+
+    assert configmap["kind"] == "ConfigMap"
+    assert configmap["metadata"]["name"].endswith("-opa-policies")
+    actual = {name: value.encode("utf-8") for name, value in configmap["data"].items()}
+    assert actual == _runtime_policy_bytes(_POLICY_DIR)
+
+
+def test_rego_deployment_only_permissions_have_no_canonical_role_grant() -> None:
+    role_permission_values = {
+        permission.value for role in PolicyOSRole for permission in permissions_for_roles({role})
+    }
+    deployment_only = set(
+        _opa_eval("data.polisyos.authz.action_permission.deployment_only_permissions")
+    )
+
+    assert deployment_only == {
+        RuntimePermission.JOBS_CANCEL.value,
+        RuntimePermission.REGISTERED_SQL_ADMIT.value,
+        RuntimePermission.REGISTERED_SQL_REGISTER.value,
+        RuntimePermission.REGISTERED_SQL_WITHDRAW.value,
+    }
+    assert deployment_only.isdisjoint(role_permission_values)
 
 
 def test_human_decision_permission_and_owned_resource_match_rego(
@@ -176,9 +234,34 @@ def test_rego_action_resource_contracts_match_live_guarded_router(
         for permission, resources in raw_contracts.items()
     }
 
-    assert rego_contracts == _live_action_contracts(runtime_api_env["app"])
+    app = runtime_api_env["app"]
+    assert rego_contracts == _live_action_contracts(app)
     assert set(_opa_eval("data.polisyos.authz.action_permission.binding_authority_vocabulary")) == {
         authority.value for authority in BindingAuthority
+    }
+
+    protected_paths = _opa_eval("data.polisyos.authz.action_permission.protected_resource_paths")
+    actual_paths: dict[str, set[tuple[str, str]]] = {}
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or not route_action_permission_dependencies(route):
+            continue
+        requirement = get_route_authorization_requirement(route)
+        resource = requirement.resource_binding.resource_kind
+        if resource not in protected_paths:
+            continue
+        segments = (
+            route.param_convertors[segment[1:-1]].regex
+            if segment.startswith("{") and segment.endswith("}")
+            else re.escape(segment).replace(r"\-", "-")
+            for segment in route.path_format.split("/")
+        )
+        path_pattern = f"^{'/'.join(segments)}$"
+        actual_paths.setdefault(resource, set()).update(
+            (method, path_pattern) for method in route.methods
+        )
+    assert actual_paths == {
+        resource: {(contract["method"], pattern) for pattern in contract["patterns"]}
+        for resource, contract in protected_paths.items()
     }
 
 

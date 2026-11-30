@@ -40,9 +40,13 @@ Helm chart for isolating a PolicyOS cell through namespaces, network policy, quo
 
 ## OPA Policies and Synchronization
 
-The chart contains a copy of the policies in `policies/*.rego` (tenant boundary, role access, data classification, delegation guard, decision, vulnerability, and deploy).
+The chart contains the runtime and deployment policy modules in `policies/*.rego`,
+including the action permission projection that the runtime decision module consumes.
 
-The source of truth for development is `ops/policy/policies/*.rego`; the chart copy must be synchronized before release.
+The source of truth is `ops/policy/policies/*.rego`. Synchronize the chart's
+non-test modules before release. The runtime parity tests check the complete
+packaged set and compare the rendered ConfigMap values to the canonical bytes
+when Helm is available.
 
 ## Related Directories
 

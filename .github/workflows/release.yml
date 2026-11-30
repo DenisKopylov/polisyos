@@ -310,8 +310,15 @@ jobs:
           tar -C /tmp/release-dashboard -xzf /tmp/release-assets/runtime-dashboard-dist-*.tar.gz
           test -f /tmp/release-dashboard/index.html
 
+      - name: Setup OPA
+        uses: open-policy-agent/setup-opa@b2b258e089860efaadaaf71bf6e3aecb4a3eeff1 # v2.4.0
+        with:
+          version: "1.15.2"
+
       - name: Run runtime canary smoke
-        run: uv run pytest tests/unit/runtime/http
+        run: |
+          opa version
+          uv run pytest tests/unit/runtime/http
 
       - name: Run benchmark canary smoke
         env:

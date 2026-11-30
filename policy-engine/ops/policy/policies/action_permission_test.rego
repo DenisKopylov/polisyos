@@ -33,22 +33,57 @@ runtime_action_input_with_method(permission, resource_class, authority, resource
 	},
 }
 
+runtime_action_input_at(candidate, method, path, source) := object.union(candidate, {
+	"request": {"method": method, "path": path},
+	"identity": object.union(candidate.identity, {"authorization_source": source}),
+	"peer": {"spiffe_id": ""},
+})
+
 owned_action_contracts := {
-	{"permission": permission, "resource_class": resource_class}
-	|
+{"permission": permission, "resource_class": resource_class} |
 	some permission
 	some resource_class, authorities in action_permission.action_contracts[permission]
 	"ownership_verified" in authorities
 }
 
 wrong_owned_action_contracts := {
-	{"permission": permission, "resource_class": resource_class, "authority": wrong_authority}
-	|
+{"permission": permission, "resource_class": resource_class, "authority": wrong_authority} |
 	some permission
 	some resource_class, authorities in action_permission.action_contracts[permission]
 	"ownership_verified" in authorities
 	some wrong_authority in {"candidate", "tenant_collection"}
 	not wrong_authority in authorities
+}
+
+protected_owned_action_examples := {
+	"runtime.control_job.cancel": {
+		"method": "POST",
+		"path": "/api/v1/control/jobs/job-a/cancel",
+		"source": "deployment_service_principal",
+	},
+	"runtime.run.human_decision_recovery": {
+		"method": "POST",
+		"path": "/api/v1/runs/run-a/human-decisions/recovery",
+		"source": "canonical_role_permissions",
+	},
+	"runtime.run.model_input_use_result": {
+		"method": "GET",
+		"path": "/api/v1/runs/run-a/model-input-use/job-a/n5-result",
+		"source": "canonical_role_permissions",
+	},
+}
+
+owned_action_input(contract, authority, tenant, grants) := runtime_action_input_at(
+	runtime_action_input(contract.permission, contract.resource_class, authority, tenant, grants),
+	example.method,
+	example.path,
+	example.source,
+) if {
+	example := object.get(protected_owned_action_examples, contract.resource_class, {
+		"method": "POST",
+		"path": "/api/v1/runtime-mutation",
+		"source": "canonical_role_permissions",
+	})
 }
 
 runtime_service_read_input(path, resource_tenant, grants, source) := {
@@ -202,23 +237,20 @@ test_model_revision_terminal_custody_keeps_existing_evidence_acquire_route if {
 test_every_ownership_verified_contract_requires_exact_grant_and_tenant if {
 	count(owned_action_contracts) > 0
 	every contract in owned_action_contracts {
-		action_permission.allow with input as runtime_action_input(
-			contract.permission,
-			contract.resource_class,
+		action_permission.allow with input as owned_action_input(
+			contract,
 			"ownership_verified",
 			"tenant-a",
 			[contract.permission],
 		)
-		not action_permission.allow with input as runtime_action_input(
-			contract.permission,
-			contract.resource_class,
+		not action_permission.allow with input as owned_action_input(
+			contract,
 			"ownership_verified",
 			"tenant-a",
 			[],
 		)
-		not action_permission.allow with input as runtime_action_input(
-			contract.permission,
-			contract.resource_class,
+		not action_permission.allow with input as owned_action_input(
+			contract,
 			"ownership_verified",
 			"tenant-b",
 			[contract.permission],
@@ -230,14 +262,81 @@ test_every_ownership_verified_contract_rejects_tenant_compatible_wrong_authority
 	count(owned_action_contracts) > 0
 	count(wrong_owned_action_contracts) > 0
 	every contract in wrong_owned_action_contracts {
-		not action_permission.allow with input as runtime_action_input(
-			contract.permission,
-			contract.resource_class,
+		not action_permission.allow with input as owned_action_input(
+			contract,
 			contract.authority,
 			"tenant-a",
 			[contract.permission],
 		)
 	}
+}
+
+test_mixed_deployment_grants_keep_launch_read_and_cancel_distinct if {
+	grants := ["jobs.cancel", "runs.launch", "runs.view", "sources.registered_sql.admit"]
+	path := "/api/v1/control/jobs/job-a/cancel"
+	source := "deployment_service_principal"
+	launch := runtime_action_input("runs.launch", "runtime.run_collection", "tenant_collection", "tenant-a", grants)
+	cancel := runtime_action_input("jobs.cancel", "runtime.control_job.cancel", "ownership_verified", "tenant-a", grants)
+	decision.allow with input as runtime_action_input_at(launch, "POST", "/api/v1/control/runs", source)
+	decision.allow with input as object.union(
+		runtime_service_read_input("/api/v1/control/jobs/job-a", "tenant-a", grants, source),
+		{"peer": {"spiffe_id": ""}},
+	)
+	decision.allow with input as runtime_action_input_at(cancel, "POST", path, source)
+	not decision.allow with input as runtime_action_input_at(cancel, "POST", path, "canonical_role_permissions")
+	not decision.allow with input as runtime_action_input_at(launch, "POST", path, source)
+	not decision.allow with input as runtime_action_input_at(cancel, "POST", "/api/v1/control/runs", source)
+	not decision.allow with input as runtime_action_input_at(cancel, "GET", path, source)
+}
+
+test_registered_sql_requires_the_exact_deployment_grant_operation_and_path if {
+	base_path := "/api/v1/control/registered-sql"
+	source := "deployment_service_principal"
+	operations := {
+		"admit": {"resource": "materialization", "path": "materializations"},
+		"register": {"resource": "registration", "path": "registrations"},
+		"withdraw": {"resource": "withdrawal", "path": "withdrawals"},
+	}
+	every operation, contract in operations {
+		permission := sprintf("sources.registered_sql.%s", [operation])
+		resource := sprintf("runtime.registered_sql.%s", [contract.resource])
+		path := sprintf("%s/%s", [base_path, contract.path])
+		exact := runtime_action_input(permission, resource, "request_bound", "", [permission])
+		ordinary_grant := runtime_action_input(permission, resource, "request_bound", "", ["evidence.acquire"])
+		decision.allow with input as runtime_action_input_at(exact, "POST", path, source)
+		not decision.allow with input as runtime_action_input_at(exact, "POST", path, "canonical_role_permissions")
+		not decision.allow with input as runtime_action_input_at(ordinary_grant, "POST", path, source)
+		sibling_paths := {other.path | some sibling, other in operations; sibling != operation}
+		every sibling in sibling_paths {
+			sibling_path := sprintf("%s/%s", [base_path, sibling])
+			not decision.allow with input as runtime_action_input_at(exact, "POST", sibling_path, source)
+		}
+	}
+}
+
+test_native_terminal_custody_is_distinct_from_ordinary_use if {
+	path := "/api/v1/runs/run-a/model-input-use/job-a/terminal-custody"
+	source := "canonical_role_permissions"
+	ordinary := runtime_action_input("runs.launch", "runtime.evidence.model_input.use", "request_bound", "", ["runs.launch"])
+	custody := runtime_action_input("runs.launch", "runtime.evidence.model_input.use.terminal_custody", "request_bound", "", ["runs.launch"])
+	decision.allow with input as runtime_action_input_at(custody, "POST", path, source)
+	not decision.allow with input as runtime_action_input_at(ordinary, "POST", path, source)
+	not decision.allow with input as runtime_action_input_at(custody, "GET", path, source)
+}
+
+test_protected_result_get_requires_its_bound_action if {
+	path := "/api/v1/runs/run-a/model-input-use/job-a/n5-result"
+	resource := "runtime.run.model_input_use_result"
+	scoped := runtime_action_input("runs.review", resource, "ownership_verified", "tenant-a", ["runs.review"])
+	selected := runtime_action_input_at(scoped, "GET", path, "canonical_role_permissions")
+	decision.allow with input as selected
+
+	legacy_identity := object.remove(selected.identity, {"authorization_source", "permissions"})
+	unbound := object.remove(selected, {"action", "identity"})
+	legacy := object.union(unbound, {"identity": legacy_identity})
+	not decision.allow with input as legacy
+	ordinary_read := object.union(legacy, {"request": {"method": "GET", "path": "/api/v1/runs/run-a"}})
+	decision.allow with input as ordinary_read
 }
 
 test_allows_candidate_predictive_calibration_write_for_run_owner if {
@@ -260,7 +359,6 @@ test_allows_candidate_predictive_calibration_read_for_run_owner if {
 		"GET",
 	)
 }
-
 
 test_denies_candidate_predictive_calibration_write_for_another_tenant if {
 	not action_permission.allow with input as runtime_action_input(

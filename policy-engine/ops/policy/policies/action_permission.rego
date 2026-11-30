@@ -32,6 +32,7 @@ permission_vocabulary := {
 	"fabric.impact.analyze",
 	"fabric.quality.read",
 	"fabric.trust.read",
+	"jobs.cancel",
 	"knowledge.search",
 	"knowledge.trigger",
 	"knowledge.view",
@@ -49,6 +50,9 @@ permission_vocabulary := {
 	"runs.review",
 	"runs.view",
 	"scenarios.create",
+	"sources.registered_sql.admit",
+	"sources.registered_sql.register",
+	"sources.registered_sql.withdraw",
 }
 
 binding_authority_vocabulary := {
@@ -62,6 +66,13 @@ binding_authority_vocabulary := {
 authorization_source_vocabulary := {
 	"canonical_role_permissions",
 	"deployment_service_principal",
+}
+
+deployment_only_permissions := {
+	"jobs.cancel",
+	"sources.registered_sql.admit",
+	"sources.registered_sql.register",
+	"sources.registered_sql.withdraw",
 }
 
 unsafe_methods := {"POST", "PUT", "PATCH", "DELETE"}
@@ -86,6 +97,7 @@ action_contracts := {
 	},
 	"evidence.acquire": {
 		"runtime.evidence.acquisition": {"request_bound"},
+		"runtime.evidence.acquisition.candidate_experiment": {"request_bound"},
 		candidate_terminal_custody_resource_class: {"request_bound"},
 		model_revision_terminal_custody_resource_class: {"request_bound"},
 	},
@@ -104,6 +116,7 @@ action_contracts := {
 	"fabric.impact.analyze": {"runtime.fabric.impact": {"ownership_verified", "request_bound"}},
 	"fabric.quality.read": {"runtime.fabric.quality_batch": {"ownership_verified"}},
 	"fabric.trust.read": {"runtime.fabric.trust_batch": {"ownership_verified"}},
+	"jobs.cancel": {"runtime.control_job.cancel": {"ownership_verified"}},
 	"knowledge.search": {"runtime.lex_workspace.search": {"tenant_collection"}},
 	"knowledge.trigger": {"runtime.lex_workspace.trigger": {"tenant_collection"}},
 	"lineage.batch.read": {"runtime.lineage.batch": {"ownership_verified"}},
@@ -119,6 +132,9 @@ action_contracts := {
 	},
 	"runs.human_decisions.create": {"runtime.run.human_decision": {"ownership_verified"}},
 	"runs.launch": {
+		"runtime.evidence.candidate_experiment.reuse": {"request_bound"},
+		"runtime.evidence.model_input.use": {"request_bound"},
+		"runtime.evidence.model_input.use.terminal_custody": {"request_bound"},
 		"runtime.run_collection": {"tenant_collection"},
 		"runtime.run_collection.nl": {"tenant_collection"},
 	},
@@ -134,24 +150,90 @@ action_contracts := {
 		"runtime.run.human_decision_evidence": {"ownership_verified"},
 		"runtime.run.human_decision_gate": {"ownership_verified"},
 		"runtime.run.human_decision_record": {"ownership_verified"},
+		"runtime.run.human_decision_recovery": {"ownership_verified"},
 		"runtime.run.human_decision_review_effectiveness": {"ownership_verified"},
 		"runtime.run.method_execution_selection": {"ownership_verified"},
 		"runtime.run.method_metrics": {"ownership_verified"},
+		"runtime.run.model_input_use_result": {"ownership_verified"},
 		"runtime.run_paper": {"tenant_collection"},
 	},
 	"scenarios.create": {"runtime.run.scenario.candidate": {"candidate", "ownership_verified"}},
+	"sources.registered_sql.admit": {"runtime.registered_sql.materialization": {"request_bound"}},
+	"sources.registered_sql.register": {"runtime.registered_sql.registration": {"request_bound"}},
+	"sources.registered_sql.withdraw": {"runtime.registered_sql.withdrawal": {"request_bound"}},
+}
+
+# These exact server routes need a path match in both directions. A different
+# resource cannot authorize one of these paths, and the resource cannot travel
+# to another path or method. Dynamic segments are single route parameters.
+protected_resource_paths := {
+	candidate_terminal_custody_resource_class: {
+		"method": "POST",
+		"patterns": {"^/api/v1/runs/[^/]+/candidate-acquisition-experiment/[^/]+/terminal-custody$"},
+	},
+	model_revision_terminal_custody_resource_class: {
+		"method": "POST",
+		"patterns": {"^/api/v1/runs/[^/]+/acquisition-routes/[^/]+/terminal-custody$"},
+	},
+	"runtime.control_job.cancel": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/jobs/[^/]+/cancel$"},
+	},
+	"runtime.evidence.acquisition.candidate_experiment": {
+		"method": "POST",
+		"patterns": {
+			"^/api/v1/runs/[^/]+/candidate-acquisition-experiment/[^/]+/decision-request$",
+			"^/api/v1/runs/[^/]+/candidate-acquisition-experiment/[^/]+/execute$",
+		},
+	},
+	"runtime.evidence.candidate_experiment.reuse": {
+		"method": "POST",
+		"patterns": {
+			"^/api/v1/runs/[^/]+/candidate-acquisition-experiment/[^/]+/reuse/decision-request$",
+			"^/api/v1/runs/[^/]+/candidate-acquisition-experiment/[^/]+/reuse/execute$",
+		},
+	},
+	"runtime.evidence.model_input.use": {
+		"method": "POST",
+		"patterns": {
+			"^/api/v1/runs/[^/]+/model-input-use/decision-request$",
+			"^/api/v1/runs/[^/]+/model-input-use/execute$",
+		},
+	},
+	"runtime.evidence.model_input.use.terminal_custody": {
+		"method": "POST",
+		"patterns": {"^/api/v1/runs/[^/]+/model-input-use/[^/]+/terminal-custody$"},
+	},
+	"runtime.registered_sql.materialization": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/registered-sql/materializations$"},
+	},
+	"runtime.registered_sql.registration": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/registered-sql/registrations$"},
+	},
+	"runtime.registered_sql.withdrawal": {
+		"method": "POST",
+		"patterns": {"^/api/v1/control/registered-sql/withdrawals$"},
+	},
+	"runtime.run.human_decision_recovery": {
+		"method": "POST",
+		"patterns": {"^/api/v1/runs/[^/]+/human-decisions/recovery$"},
+	},
+	"runtime.run.model_input_use_result": {
+		"method": "GET",
+		"patterns": {"^/api/v1/runs/[^/]+/model-input-use/[^/]+/n5-result$"},
+	},
 }
 
 # Deployment-managed service principals never inherit a role-shaped read
 # surface. These are the exact GET paths required by the runtime canary after
-# launch; the grant still comes from the canonical 33-value vocabulary.
-service_read_contracts := {
-	"runs.view": {
-		"^/api/v1/control/jobs/[^/]+$",
-		"^/api/v1/runs/[^/]+$",
-		"^/api/v1/runs/[^/]+/(agents|lineage|timeline)$",
-	},
-}
+# launch; the grant still comes from the canonical permission vocabulary.
+service_read_contracts := {"runs.view": {
+	"^/api/v1/control/jobs/[^/]+$",
+	"^/api/v1/runs/[^/]+$",
+	"^/api/v1/runs/[^/]+/(agents|lineage|timeline)$",
+}}
 
 resource_class_vocabulary contains resource_class if {
 	some permission in permission_vocabulary
@@ -164,6 +246,10 @@ action_request if {
 
 action_request if {
 	input.request.method in unsafe_methods
+}
+
+action_request if {
+	protected_request_path
 }
 
 principal_projection_request if {
@@ -220,6 +306,15 @@ principal_has_permission if {
 	action_permission in principal_permissions
 }
 
+action_grant_source_allow if {
+	known_authorization_source
+	not action_permission in deployment_only_permissions
+}
+
+action_grant_source_allow if {
+	authorization_source == "deployment_service_principal"
+}
+
 service_read_path_allow if {
 	input.request.method == "GET"
 	is_array(principal_permissions)
@@ -261,21 +356,17 @@ acquisition_mutation_path if {
 	regex.match("^/api/v1/runs/[^/]+/acquisition-routes/[^/]+/(decision-request|execute)$", input.request.path)
 }
 
-candidate_terminal_custody_path if {
-	regex.match("^/api/v1/runs/[^/]+/candidate-acquisition-experiment/[^/]+/terminal-custody$", input.request.path)
-}
-
-model_revision_terminal_custody_path if {
-	regex.match("^/api/v1/runs/[^/]+/acquisition-routes/[^/]+/terminal-custody$", input.request.path)
+protected_request_path if {
+	some _class, contract in protected_resource_paths
+	some pattern in contract.patterns
+	regex.match(pattern, input.request.path)
 }
 
 request_path_resource_allow if {
 	not acquisition_get_path
 	not acquisition_mutation_path
-	not candidate_terminal_custody_path
-	not model_revision_terminal_custody_path
-	resource_class != candidate_terminal_custody_resource_class
-	resource_class != model_revision_terminal_custody_resource_class
+	not protected_request_path
+	not resource_class in object.keys(protected_resource_paths)
 }
 
 request_path_resource_allow if {
@@ -289,15 +380,10 @@ request_path_resource_allow if {
 }
 
 request_path_resource_allow if {
-	candidate_terminal_custody_path
-	input.request.method == "POST"
-	resource_class == candidate_terminal_custody_resource_class
-}
-
-request_path_resource_allow if {
-	model_revision_terminal_custody_path
-	input.request.method == "POST"
-	resource_class == model_revision_terminal_custody_resource_class
+	contract := protected_resource_paths[resource_class]
+	input.request.method == contract.method
+	some pattern in contract.patterns
+	regex.match(pattern, input.request.path)
 }
 
 tenant_binding_allow if {
@@ -331,7 +417,7 @@ allow if {
 	known_action_permission
 	known_resource_class
 	known_binding_authority
-	known_authorization_source
+	action_grant_source_allow
 	principal_permissions_known
 	principal_has_permission
 	action_resource_contract_allow
@@ -379,6 +465,12 @@ deny_reasons contains "ACTION_BINDING_AUTHORITY_UNKNOWN" if {
 deny_reasons contains "ACTION_AUTHORIZATION_SOURCE_UNKNOWN" if {
 	action_request
 	not known_authorization_source
+}
+
+deny_reasons contains "ACTION_AUTHORIZATION_SOURCE_DENY" if {
+	action_request
+	known_authorization_source
+	not action_grant_source_allow
 }
 
 deny_reasons contains "ACTION_PRINCIPAL_PERMISSION_VOCABULARY_INVALID" if {

@@ -9,10 +9,7 @@ metadata:
 data:
   {{- $chartPolicies := .Files.Glob "policies/*.rego" }}
   {{- if gt (len $chartPolicies) 0 }}
-  {{- range $path, $content := $chartPolicies }}
-  {{ base $path }}: |
-{{ $content | toString | nindent 4 }}
-  {{- end }}
+{{ $chartPolicies.AsConfig | indent 2 }}
   {{- else if .Values.opa.policies }}
   {{- range $name, $policy := .Values.opa.policies }}
   {{ $name }}: |

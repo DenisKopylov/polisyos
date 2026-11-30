@@ -16,6 +16,7 @@ def _scan_temporal_source(
     monkeypatch: pytest.MonkeyPatch,
     *,
     source_text: str | None = None,
+    use_collector: bool = False,
 ) -> list[dict[str, Any]]:
     for scope in ("src", "tools", "apps", "packages"):
         (tmp_path / scope).mkdir(exist_ok=True)
@@ -41,6 +42,8 @@ importlib = None
     monkeypatch.setattr(
         module, "DYNAMIC_IMPORTS_PATH", tmp_path / "architecture/imports/dynamic.toml"
     )
+    if use_collector:
+        return module.collect_dynamic_imports()
     source_paths = module._dynamic_source_paths("src")
     source_context = module._dynamic_read_source_context(source_paths)
     source_bindings = module._DynamicImportSourceBindings(
@@ -269,6 +272,55 @@ importlib = None
 """
     entries = _scan_temporal_source(preflight, tmp_path, monkeypatch, source_text=source_text)
     assert [entry["pattern"] for entry in entries] == ["polisyos.hidden"]
+
+
+@pytest.mark.parametrize(
+    "receiver_setup",
+    [
+        "replacement = unknown_receiver\n",
+        """class OpaqueImporter:
+    @property
+    def import_module(self):
+        return opaque()
+
+replacement = OpaqueImporter()
+""",
+    ],
+    ids=("unknown", "descriptor"),
+)
+def test_later_opaque_receiver_vetoes_earlier_module_call_proof(
+    receiver_setup: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_text = (
+        receiver_setup
+        + """import importlib
+
+def load_hidden():
+    importlib.import_module("polisyos.hidden")
+
+load_hidden()
+importlib = replacement
+"""
+    )
+    entries = _scan_temporal_source(
+        preflight,
+        tmp_path,
+        monkeypatch,
+        source_text=source_text,
+        use_collector=True,
+    )
+    assert [entry["pattern"] for entry in entries] == ["polisyos.hidden"]
+
+    with pytest.raises(preflight.DynamicImportCollectionError, match="deferred source effects"):
+        _scan_temporal_source(
+            preflight,
+            tmp_path,
+            monkeypatch,
+            source_text=source_text + "load_hidden()\n",
+            use_collector=True,
+        )
 
 
 def test_module_time_call_with_joined_global_state_fails_closed(

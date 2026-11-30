@@ -1384,15 +1384,14 @@ def _dynamic_immutable_literal(node: ast.AST | None) -> bool:
 
 def _dynamic_function_has_unmodeled_implicit_dispatch(
     function: ast.FunctionDef | ast.AsyncFunctionDef,
-    environment: Mapping[str, _DynamicImportBinding],
+    importer_member_lookups: Mapping[ast.Attribute, bool] | None,
 ) -> bool:
     """Fail closed on any AST form without an admitted implicit-effect rule.
 
-    Explicit calls remain the source scanner's responsibility. Pure operations are
-    admitted only on immutable literal operands; names may have been rebound.
+    Explicit calls remain the source scanner's responsibility. Implicit operations
+    require an immutable literal or an exact lookup proved during ordinary transfer.
     Unknown future expression, statement, and operator classes are refused.
     """
-    del environment
     allowed_ops = (
         ast.Add,
         ast.Sub,
@@ -1487,7 +1486,9 @@ def _dynamic_function_has_unmodeled_implicit_dispatch(
                 ):
                     return True
             elif isinstance(node, ast.Attribute):
-                if not _dynamic_immutable_literal(node.value):
+                if not _dynamic_immutable_literal(node.value) and not (
+                    importer_member_lookups is not None and importer_member_lookups.get(node, False)
+                ):
                     return True
             elif isinstance(node, ast.Subscript):
                 if not (
@@ -7283,7 +7284,8 @@ class _DynamicImportSourceScanner:
         self._source_code_depth = 0
         self._source_code_opaque_effect = False
         self._active_code_builtins: _DynamicImportBinding | None = None
-        self._module_time_proven_scope_ids: set[object] = set()
+        self._module_time_scope_proofs: dict[object, bool] = {}
+        self._ordinary_importer_member_lookups: dict[int, dict[ast.Attribute, bool]] = {}
         self._active_module_function_stack: list[str] = []
         self._active_module_function_invocation_states: list[
             tuple[
@@ -7361,7 +7363,7 @@ class _DynamicImportSourceScanner:
         """Scan one tree while its selected source root remains pinned."""
         self.future_annotations = _future_annotations_enabled(tree)
         self._module_function_summaries.clear()
-        self._module_time_proven_scope_ids.clear()
+        self._module_time_scope_proofs.clear()
         self._active_module_function_stack.clear()
         self._active_module_function_invocation_states.clear()
         self._active_module_environment = None
@@ -8332,6 +8334,17 @@ class _DynamicImportSourceScanner:
         if isinstance(node, ast.Name):
             return self._lookup(node.id, environment)
         if isinstance(node, ast.Attribute):
+            lookups = (
+                self._ordinary_importer_member_lookups.get(id(scope_info))
+                if node.attr == "import_module"
+                and isinstance(node.value, ast.Name)
+                and isinstance(node.ctx, ast.Load)
+                else None
+            )
+            previously_resolved = lookups is not None and lookups.get(node, True)
+            if lookups is not None:
+                # Any unproved visit, including an early descriptor return, vetoes this site.
+                lookups[node] = False
             base = self._expression_binding(
                 node.value,
                 environment,
@@ -8464,6 +8477,19 @@ class _DynamicImportSourceScanner:
                         node.attr,
                         value,
                     )
+            if lookups is not None and previously_resolved:
+                member_absent = (
+                    base.kind == "none"
+                    and not _is_guarded_importer_binding(base)
+                    and not _dynamic_has_guarded_payload(base)
+                )
+                member_resolved = (
+                    base.kind == "module"
+                    and base.name == "importlib"
+                    and value.kind == "callable"
+                    and value.name == "importlib.import_module"
+                )
+                lookups[node] = member_absent or member_resolved
             return replace(value, receiver=base)
         if isinstance(node, ast.JoinedStr):
             components = tuple(
@@ -11247,11 +11273,15 @@ class _DynamicImportSourceScanner:
                             argument_bindings,
                             summary.defaults,
                         )
-                        if parameter_bindings is None and scanner._source_code_depth:
-                            raise DynamicImportCollectionError(
-                                f"{self.relative_path}:{node.lineno}: reconstructed arguments do not bind"
-                            )
-                        if parameter_bindings is not None:
+                        if parameter_bindings is None:
+                            if scanner._source_code_depth:
+                                raise DynamicImportCollectionError(
+                                    f"{self.relative_path}:{node.lineno}: reconstructed arguments do not bind"
+                                )
+                            scanner._module_time_scope_proofs[
+                                scanner._source_node_identity(function)
+                            ] = False
+                        else:
                             invocation_state = (
                                 tuple(sorted(parameter_bindings.items())),
                                 tuple(sorted(branch_environment.items())),
@@ -11280,6 +11310,9 @@ class _DynamicImportSourceScanner:
                                         "call depth exceeds the bounded summary limit"
                                     )
                                 returned: list[_DynamicImportBinding] = []
+                                lookups: dict[ast.Attribute, bool] | None = (
+                                    None if scanner._source_code_depth else {}
+                                )
                                 scanner._active_module_function_stack.append(identity)
                                 scanner._active_module_function_invocation_states.append(
                                     (identity, invocation_state)
@@ -11299,19 +11332,22 @@ class _DynamicImportSourceScanner:
                                         branch_environment,
                                         return_bindings=returned,
                                         parameter_bindings=parameter_bindings,
+                                        importer_member_lookups=lookups,
                                     )
                                     implicit = _dynamic_function_has_unmodeled_implicit_dispatch(
-                                        function, branch_environment
+                                        function, lookups
                                     )
                                     if implicit and scanner._source_code_depth:
                                         raise DynamicImportCollectionError(
                                             f"{self.relative_path}:{node.lineno}: reconstructed source body "
                                             "has opaque implicit dispatch"
                                         )
-                                    if not implicit:
-                                        scanner._module_time_proven_scope_ids.add(
-                                            scanner._source_node_identity(function)
-                                        )
+                                    scope = scanner._source_node_identity(function)
+                                    # Every transferred invocation must support the scope proof.
+                                    scanner._module_time_scope_proofs[scope] = (
+                                        not implicit
+                                        and scanner._module_time_scope_proofs.get(scope, True)
+                                    )
                                 finally:
                                     scanner._active_module_function_invocation_states.pop()
                                     scanner._active_module_function_stack.pop()
@@ -11667,7 +11703,7 @@ class _DynamicImportSourceScanner:
     ) -> None:
         """Fail closed when a call crosses a change to an observed importer root."""
         for deferred in pending_scopes:
-            if self._source_node_identity(deferred.node) in self._module_time_proven_scope_ids:
+            if self._module_time_scope_proofs.get(self._source_node_identity(deferred.node)):
                 continue
             mutated = [
                 name
@@ -12835,6 +12871,7 @@ class _DynamicImportSourceScanner:
         return_bindings: list[_DynamicImportBinding] | None = None,
         parameter_bindings: Mapping[str, _DynamicImportBinding] | None = None,
         final_environments: list[dict[str, _DynamicImportBinding]] | None = None,
+        importer_member_lookups: dict[ast.Attribute, bool] | None = None,
     ) -> None:
         declaration_only = not self._active_module_function_stack
         previous_opaque_effect = self._source_code_opaque_effect
@@ -12917,6 +12954,8 @@ class _DynamicImportSourceScanner:
                     )
         if return_bindings is not None:
             self._active_function_returns.append(return_bindings)
+        if importer_member_lookups is not None:
+            self._ordinary_importer_member_lookups[id(scope_info)] = importer_member_lookups
         try:
             if isinstance(node, ast.Lambda):
                 returned = self._expression_binding(
@@ -12941,6 +12980,8 @@ class _DynamicImportSourceScanner:
                 if return_bindings is not None and not self._block_terminates(body_nodes):
                     return_bindings.append(_DYNAMIC_NONE)
         finally:
+            if importer_member_lookups is not None:
+                del self._ordinary_importer_member_lookups[id(scope_info)]
             if return_bindings is not None:
                 self._active_function_returns.pop()
         if final_environments is not None:

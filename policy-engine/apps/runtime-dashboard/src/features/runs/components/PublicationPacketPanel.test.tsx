@@ -10,13 +10,13 @@ import {
   type EpochSemantics,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import {
-  epochProjection,
   epochStalenessAbsenceFixture,
   epochStalenessPositiveFixture,
 } from "@/test/fixtures/epochStaleness";
 import { renderWithProviders } from "@/test/render";
 import type { PolicyDesignCaseProjection } from "@polisyos/runtime-api-client";
 
+import { admitEpochStalenessResponseBytes } from "../domain/epochStaleness";
 import {
   buildPublicDecisionPacket as buildPublicDecisionPacketRaw,
   type PublicDecisionPacketInput,
@@ -147,15 +147,22 @@ function governanceIssue(): GovernanceIssueView {
 }
 
 describe("PublicationPacketPanel trust framing", () => {
-  it("keeps the packet and issuance when the owner epoch becomes unestablished", () => {
+  it("keeps the packet and issuance when the owner epoch becomes unestablished", async () => {
     const runId = "R_core_api_001";
     const input = {
       decisionView: { ...baseDecisionView, runId },
       evidenceContext: { ...tracedEvidenceContext, runId },
       runId,
     };
-    const current = epochProjection(epochStalenessPositiveFixture());
-    const refused = epochProjection(epochStalenessAbsenceFixture());
+    const [current, refused] = await Promise.all(
+      [epochStalenessPositiveFixture(), epochStalenessAbsenceFixture()].map(
+        async (fixture) => {
+          const bytes = new TextEncoder().encode(JSON.stringify(fixture));
+          const { response } = await admitEpochStalenessResponseBytes(bytes);
+          return response.projection;
+        },
+      ),
+    );
     expect(current.run_id).toBe(runId);
     expect(refused.run_id).toBe(runId);
     const { rerender } = renderWithProviders(

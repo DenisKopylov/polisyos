@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import io
 import json
+import subprocess
+import tarfile
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 ATLAS_DIR = Path(__file__).resolve().parent
 CHECKER_PATH = ATLAS_DIR / "check_frontend_disposition_register.py"
-REGISTER_PATH = ATLAS_DIR / "frontend-disposition-register.json"
+TYPED_TASK_D_REGISTER_COMMIT = "ce0d89d75a2639ae652b180e62169addb1cae3e3"
 
 _SPEC = importlib.util.spec_from_file_location(
     "ds18_time_semantics_lineage_checker",
@@ -22,7 +31,48 @@ _SPEC.loader.exec_module(checker)
 
 
 def _register() -> dict[str, object]:
-    return json.loads(REGISTER_PATH.read_text(encoding="utf-8"))
+    """Load the current-schema migration of the unchanged Task-D lineage."""
+    return json.loads(
+        checker._ds18_git_blob(
+            TYPED_TASK_D_REGISTER_COMMIT,
+            checker.DS18_TIME_SEMANTICS_GIT_REGISTER_REF,
+        )
+    )
+
+
+def _git(repo: Path, *args: str) -> bytes:
+    return subprocess.check_output(  # noqa: S603 - controlled Git fixture commands
+        ["git", *args],  # noqa: S607 - tests use the repository Git binary
+        cwd=repo,
+    )
+
+
+@pytest.fixture(scope="module")
+def task_d_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Materialize the exact old TS tree; share immutable Git objects and the scanner tooling."""
+    repo = checker.REPO_ROOT.parent
+    target = tmp_path_factory.mktemp("ds18-checkpoint")
+    _git(target, "init", "--quiet")
+    common = Path(
+        _git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()
+    )
+    (target / ".git/objects/info/alternates").write_text(
+        str(common / "objects") + "\n", encoding="utf-8"
+    )
+    _, source = checker.DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS[0]
+    snapshot = _git(
+        repo,
+        "archive",
+        source,
+        "--",
+        checker.DS18_TIME_SEMANTICS_SOURCE_GIT_ROOT,
+        checker.DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF,
+        checker.DS18_TIME_SEMANTICS_SCANNER_GIT_REF,
+    )
+    with tarfile.open(fileobj=io.BytesIO(snapshot)) as archive:
+        archive.extractall(target, filter="data")
+    _git(target, "read-tree", source)
+    return target / "policy-engine"
 
 
 def _fresh_coverage() -> dict[str, object]:
@@ -88,11 +138,16 @@ def _admit_as_unrelated_direct(
     root.pop("non_decision_reason", None)
 
 
-def test_complete_lineage_pins_the_77_plus_17_plus_32_composition() -> None:
+def test_complete_lineage_pins_the_77_plus_17_plus_32_composition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_CHECKPOINT", None)
     data = _register()
     assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
     coverage = data["ds18_time_semantics_coverage"]
     assert isinstance(coverage, dict)  # governed fixture
+    archived, _ = checker._ds18_task_d_coverage(checker._ds18_git_blob)
+    assert coverage["historical_lineage"] == archived["historical_lineage"]
 
     assert (  # mapping is generated from pinned Git blobs
         checker._build_ds18_time_semantics_lineage(coverage) == coverage["historical_lineage"]
@@ -116,7 +171,9 @@ def test_complete_lineage_pins_the_77_plus_17_plus_32_composition() -> None:
     }
 
 
-def test_same_total_swap_rejects_loss_of_a_frozen_obligation() -> None:
+def test_same_total_swap_rejects_loss_of_a_frozen_obligation(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     data = _register()
     coverage = data["ds18_time_semantics_coverage"]
     assert isinstance(coverage, dict)  # governed fixture
@@ -135,12 +192,14 @@ def test_same_total_swap_rejects_loss_of_a_frozen_obligation() -> None:
     _admit_as_unrelated_direct(_first_nondecision_root(coverage), evidence=evidence)
 
     current_only_errors: list[str] = []
-    checker._validate_ds18_time_semantics_coverage_core(
-        coverage,
-        checker._ds18_time_semantics_scan(),
-        current_only_errors,
-        post_freeze_is_landing_red=True,
-    )
+    with monkeypatch.context() as fixture_scope:
+        fixture_scope.setattr(checker, "REPO_ROOT", task_d_workspace)
+        checker._validate_ds18_time_semantics_coverage_core(
+            coverage,
+            checker._ds18_time_semantics_scan(),
+            current_only_errors,
+            post_freeze_is_landing_red=True,
+        )
     assert current_only_errors == []  # proves the scalar proxy gap
 
     lineage_errors: list[str] = []
@@ -217,7 +276,11 @@ def test_landing_identity_is_bound_to_the_ratified_composition() -> None:
     assert "ds18_time_semantics_lineage_composition_identity_drift" in errors
 
 
-def test_dashboard_source_freeze_reconciles_exact_mapping_rebindings() -> None:
+def test_dashboard_source_freeze_reconciles_exact_mapping_rebindings(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(checker, "REPO_ROOT", task_d_workspace)
+    monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_CHECKPOINT", None)
     fresh = _fresh_coverage()
 
     lineage = checker._build_ds18_time_semantics_lineage(fresh)
@@ -338,3 +401,140 @@ def test_source_checkpoint_binds_current_scanner_and_manifest_bytes() -> None:
     assert any(
         error.startswith("ds18_time_semantics_source_current_artifact_drift:") for error in errors
     )
+
+
+@pytest.fixture
+def current_checkpoint(
+    task_d_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[Path, dict[str, object]]]:
+    """Create one real source-only commit with the same obligation selectors."""
+    monkeypatch.setattr(checker, "REPO_ROOT", task_d_workspace)
+    adjustment = task_d_workspace / checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
+    original = adjustment.read_bytes()
+    repo = task_d_workspace.parent
+    _, archived_source = checker.DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS[0]
+    try:
+        # Move the real render roots without changing their subtrees or ownership.
+        adjustment.write_bytes(b"\n" + original)
+        _git(repo, "add", "--", str(adjustment.relative_to(repo)))
+        tree = _git(repo, "write-tree").decode().strip()
+        current = (
+            _git(
+                repo,
+                "-c",
+                "user.name=DS18 fixture",
+                "-c",
+                "user.email=ds18-fixture@example.invalid",
+                "commit-tree",
+                tree,
+                "-p",
+                archived_source,
+                "-m",
+                "Rebind DS18 source positions",
+            )
+            .decode()
+            .strip()
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_CHECKPOINT", current)
+        with_current = _register()
+        coverage = _fresh_coverage()
+        coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
+        with_current["ds18_time_semantics_coverage"] = coverage
+        yield adjustment, with_current
+    finally:
+        adjustment.write_bytes(original)
+        _git(repo, "read-tree", archived_source)
+
+
+def test_current_checkpoint_preserves_task_d_and_matches_live_scanner(
+    current_checkpoint: tuple[Path, dict[str, object]],
+) -> None:
+    _, data = current_checkpoint
+    old = _register()["ds18_time_semantics_coverage"]["historical_lineage"]
+    current = data["ds18_time_semantics_coverage"]["historical_lineage"]
+    assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
+    assert current["freeze"] == old["freeze"]
+    assert current["landings"] == old["landings"]
+    assert current["source_reconciliations"][0] == old["source_reconciliations"][0]
+    receipt = current["source_reconciliations"][1]
+    assert receipt["source_checkpoint_commit"] == checker.DS18_CURRENT_SOURCE_CHECKPOINT
+    assert receipt["rebound_root_count"] == 17
+    assert all(
+        row["before"]["root_source_sha256"] == row["after"]["root_source_sha256"]
+        for row in receipt["rebindings"]
+    )
+    errors: list[str] = []
+    summary = checker._validate_ds18_time_semantics_coverage(data, errors)
+    assert errors == []
+    assert summary["current_obligated_root_count"] == 126
+    assert summary["source_reconciliations"][checker.DS18_CURRENT_SOURCE_RECONCILIATION_ID] == {
+        "entered": 0,
+        "exited": 0,
+        "rebound": 17,
+    }
+
+
+def test_current_source_cannot_be_validated_by_the_task_d_receipt(
+    current_checkpoint: tuple[Path, dict[str, object]],
+) -> None:
+    # The fixture's real modified TS still exists. The old artifact has no terminal receipt.
+    assert current_checkpoint[0].is_file()
+    errors: list[str] = []
+    checker._validate_ds18_time_semantics_coverage(_register(), errors)
+    assert "ds18_time_semantics_current_source_checkpoint_required" in errors
+    assert "ds18_time_semantics_source_bytes_drift:Task-D-dashboard-freeze:exit=1" in errors
+
+
+@pytest.mark.parametrize("remove_source", [False, True], ids=["mutated-file", "removed-file"])
+def test_current_checkpoint_refuses_changed_live_source(
+    current_checkpoint: tuple[Path, dict[str, object]], remove_source: bool
+) -> None:
+    source, data = current_checkpoint
+    if remove_source:
+        source.unlink()
+    else:
+        source.write_bytes(b"// Changed after the source checkpoint.\n" + source.read_bytes())
+    errors: list[str] = []
+    checker._validate_ds18_time_semantics_coverage(data, errors)
+    assert "ds18_time_semantics_source_bytes_drift:E02-dashboard-current:exit=1" in errors
+    assert any(
+        error.startswith("ds18_time_semantics_landing_slice_reconciliation_required:")
+        for error in errors
+    )
+
+
+@pytest.mark.parametrize("duplicate", [False, True], ids=["wrong-coordinate", "duplicate-stage"])
+def test_current_checkpoint_rejects_wrong_or_duplicate_snapshot(
+    current_checkpoint: tuple[Path, dict[str, object]], duplicate: bool
+) -> None:
+    _, data = current_checkpoint
+    coverage = data["ds18_time_semantics_coverage"]
+    steps = coverage["historical_lineage"]["source_reconciliations"]
+    if duplicate:
+        steps.append(copy.deepcopy(steps[-1]))
+        assert checker._schema_errors(data, checker.SCHEMA_PATH)
+    else:
+        steps[-1]["source_checkpoint_commit"] = steps[0]["source_checkpoint_commit"]
+    errors: list[str] = []
+    checker._validate_ds18_time_semantics_lineage(coverage, errors)
+    assert "ds18_time_semantics_source_composition_identity_drift" in errors
+
+
+def test_current_source_checkpoint_requires_a_commit_object(
+    current_checkpoint: tuple[Path, dict[str, object]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, data = current_checkpoint
+    coverage = data["ds18_time_semantics_coverage"]
+    steps = coverage["historical_lineage"]["source_reconciliations"]
+    current = steps[-1]["source_checkpoint_commit"]
+    tree = _git(checker.REPO_ROOT.parent, "rev-parse", f"{current}^{{tree}}").decode().strip()
+    monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_CHECKPOINT", tree)
+    steps[-1]["source_checkpoint_commit"] = tree
+
+    errors: list[str] = []
+    checker._validate_ds18_time_semantics_coverage(data, errors)
+    assert errors == [
+        "ds18_time_semantics_source_checkpoint_configuration_invalid:"
+        "DS18 current source checkpoint must resolve to its exact Git commit"
+    ]

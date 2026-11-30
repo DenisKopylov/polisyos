@@ -2563,9 +2563,10 @@
         "rebindings"
       ],
       "properties": {
-        "landing_id": { "const": "Task-D-dashboard-freeze" },
+        "landing_id": { "$ref": "#/$defs/nonEmptyString" },
         "source_checkpoint_commit": {
-          "const": "03c5783609271c27d6f3d212b76dda7eddef2074"
+          "type": "string",
+          "pattern": "^[a-f0-9]{40}$"
         },
         "source_root": { "const": "apps/runtime-dashboard/src" },
         "generated_manifest_sha256": { "$ref": "#/$defs/sha256" },
@@ -2578,11 +2579,10 @@
         "obligation_count_summary": { "type": "integer", "minimum": 1 },
         "entered_root_count": { "const": 0 },
         "exited_root_count": { "const": 0 },
-        "rebound_root_count": { "type": "integer", "minimum": 1 },
+        "rebound_root_count": { "type": "integer", "minimum": 0 },
         "rebound_manifest_sha256": { "$ref": "#/$defs/sha256" },
         "rebindings": {
           "type": "array",
-          "minItems": 1,
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/ds18SourceRebinding" }
         }
@@ -2621,8 +2621,26 @@
         "source_reconciliations": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 1,
-          "items": { "$ref": "#/$defs/ds18SourceReconciliation" }
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/ds18SourceReconciliation",
+              "properties": {
+                "landing_id": { "const": "Task-D-dashboard-freeze" },
+                "source_checkpoint_commit": {
+                  "const": "03c5783609271c27d6f3d212b76dda7eddef2074"
+                },
+                "rebound_root_count": { "minimum": 1 },
+                "rebindings": { "minItems": 1 }
+              }
+            },
+            {
+              "$ref": "#/$defs/ds18SourceReconciliation",
+              "properties": {
+                "landing_id": { "const": "E02-dashboard-current" }
+              }
+            }
+          ],
+          "items": false
         }
       }
     },

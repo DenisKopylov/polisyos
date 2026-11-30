@@ -1528,16 +1528,24 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
     from polisyos.fabric.data_plane import modes as modes_mod
     from polisyos.fabric.data_plane import streaming as streaming_mod
     from polisyos.fabric.data_plane.streaming import StreamDatasetRunResult
+    from polisyos.fabric.ingestion.ingestion_providers import resolve_ingestion_dependencies
     from polisyos.fabric.ingestion.source_collection import source_namespace
 
     _use_lifecycle_stream_profile(monkeypatch)
 
     captured_manifests: list[dict[str, object]] = []
     registry = object()
+    no_op_metrics = SimpleNamespace(record_fabric_query=lambda **_kwargs: None)
+    dependencies = resolve_ingestion_dependencies(
+        registry=cast("Any", registry),
+        tracer=cast("Any", object()),
+        metrics=cast("Any", no_op_metrics),
+        source_progress_readers=(),
+    )
     monkeypatch.setattr(
         modes_mod,
         "_resolve_ingestion_dependencies",
-        lambda _dependencies: SimpleNamespace(registry=registry, source_progress_readers=()),
+        lambda _dependencies: dependencies,
     )
     monkeypatch.setattr(
         modes_mod,
@@ -1600,7 +1608,7 @@ def test_run_streaming_windowed_consumes_registered_and_legacy_result_summaries(
 
     def _admit_window(_store: object, selected_ref: object) -> dict[str, object]:
         admitted_windows.append(selected_ref)
-        return {}
+        return {"data": []}
 
     monkeypatch.setattr(streaming_mod, "read_stream_window", _admit_window)
     monkeypatch.setattr(

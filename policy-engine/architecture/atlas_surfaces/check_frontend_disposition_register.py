@@ -108,6 +108,13 @@ DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS = (
         "03c5783609271c27d6f3d212b76dda7eddef2074",
     ),
 )
+DS18_TASK_D_COVERAGE_COMMIT = "3898e02f4eda5b1d9be9dafb41974418b6142d85"
+DS18_TASK_D_REGISTER_SHA256 = (
+    "sha256:ca0f711c7bce550ac5fe11f7adc7798c3dbcc89580b43157ccbca934e22d0b2c"
+)
+DS18_CURRENT_SOURCE_RECONCILIATION_ID = "E02-dashboard-current"
+# Bind an actual published source commit after the current roots are reconciled.
+DS18_CURRENT_SOURCE_CHECKPOINT: str | None = None
 DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF = (
     "policy-engine/architecture/generated_artifacts.toml"
 )
@@ -17992,11 +17999,40 @@ def _ds18_checkpoint_source_paths(
     return paths
 
 
+def _ds18_checkpoint_file_digests(commit: str, paths: Sequence[str]) -> dict[str, str]:
+    """Read the exact checkpoint TS blobs in one Git batch."""
+    queries = [f"{commit}:policy-engine/{path}" for path in paths]
+    if any("\n" in query for query in queries):
+        raise ValueError("DS18 source checkpoint contains a newline in a path")
+    command = subprocess.run(
+        ["git", "cat-file", "--batch"],  # noqa: S607 - fixed Git tool
+        input=("\n".join(queries) + "\n").encode("utf-8"),
+        cwd=REPO_ROOT.parent,
+        capture_output=True,
+        check=True,
+    )
+    stream = io.BytesIO(command.stdout)
+    result: dict[str, str] = {}
+    for path in paths:
+        header = stream.readline().split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise ValueError(f"DS18 source checkpoint blob is missing: {path}")
+        length = int(header[2])
+        body = stream.read(length)
+        if len(body) != length or stream.read(1) != b"\n":
+            raise ValueError(f"DS18 source checkpoint blob is truncated: {path}")
+        result[path] = "sha256:" + hashlib.sha256(body).hexdigest()
+    if stream.read(1):
+        raise ValueError("DS18 source checkpoint returned unexpected blobs")
+    return result
+
+
 def _ds18_source_checkpoint_errors(
     reconciliation: Mapping[str, Any],
     coverage: Mapping[str, Any],
     *,
     current_artifact_loader: Callable[[str], bytes] | None = None,
+    historical: bool = False,
 ) -> list[str]:
     """Bind a source reconciliation to the complete frozen scanner universe."""
     errors: list[str] = []
@@ -18013,39 +18049,35 @@ def _ds18_source_checkpoint_errors(
             return (REPO_ROOT / path_ref[len(prefix) :]).read_bytes()
     else:
         load_current_artifact = current_artifact_loader
+    artifact_paths = {
+        "generated_manifest_sha256": DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF,
+        "scanner_sha256": DS18_TIME_SEMANTICS_SCANNER_GIT_REF,
+    }
     try:
-        generated_manifest = _ds18_git_blob(
-            commit,
-            DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF,
+        checkpoint_bytes = {
+            field: _ds18_git_blob(commit, path) for field, path in artifact_paths.items()
+        }
+        current_digests = (
+            {
+                field: "sha256:" + hashlib.sha256(load_current_artifact(path)).hexdigest()
+                for field, path in artifact_paths.items()
+            }
+            if not historical
+            else {}
         )
-        scanner = _ds18_git_blob(
-            commit,
-            DS18_TIME_SEMANTICS_SCANNER_GIT_REF,
-        )
-        current_generated_manifest = load_current_artifact(
-            DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF
-        )
-        current_scanner = load_current_artifact(DS18_TIME_SEMANTICS_SCANNER_GIT_REF)
         checkpoint_paths = _ds18_checkpoint_source_paths(
             commit,
-            generated_outputs=_ds18_generated_output_paths(generated_manifest),
+            generated_outputs=_ds18_generated_output_paths(
+                checkpoint_bytes["generated_manifest_sha256"]
+            ),
         )
     except (OSError, subprocess.SubprocessError, UnicodeDecodeError, ValueError):
         return [f"ds18_time_semantics_source_coordinate_unresolvable:{landing_id}:{commit}"]
-    expected_digests = {
-        "generated_manifest_sha256": ("sha256:" + hashlib.sha256(generated_manifest).hexdigest()),
-        "scanner_sha256": "sha256:" + hashlib.sha256(scanner).hexdigest(),
-    }
-    current_digests = {
-        "generated_manifest_sha256": (
-            "sha256:" + hashlib.sha256(current_generated_manifest).hexdigest()
-        ),
-        "scanner_sha256": ("sha256:" + hashlib.sha256(current_scanner).hexdigest()),
-    }
-    for field, expected in expected_digests.items():
+    for field, material in checkpoint_bytes.items():
+        expected = "sha256:" + hashlib.sha256(material).hexdigest()
         if reconciliation.get(field) != expected:
             errors.append(f"ds18_time_semantics_source_artifact_drift:{landing_id}:{field}")
-        if current_digests[field] != expected:
+        if not historical and current_digests[field] != expected:
             errors.append(f"ds18_time_semantics_source_current_artifact_drift:{landing_id}:{field}")
     files = coverage.get("files")
     if not isinstance(files, list):
@@ -18059,6 +18091,21 @@ def _ds18_source_checkpoint_errors(
             f"ds18_time_semantics_source_path_drift:{landing_id}:"
             f"checkpoint_only={sorted(checkpoint_paths - current_paths)}:"
             f"current_only={sorted(current_paths - checkpoint_paths)}"
+        )
+        return errors
+    if historical:
+        try:
+            checkpoint_digests = _ds18_checkpoint_file_digests(commit, sorted(current_paths))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            errors.append(
+                f"ds18_time_semantics_source_coordinate_unresolvable:{landing_id}:{commit}"
+            )
+            return errors
+        errors.extend(
+            f"ds18_time_semantics_source_checkpoint_hash_drift:{landing_id}:{row['path']}"
+            for row in files
+            if isinstance(row, Mapping)
+            and row.get("source_sha256") != checkpoint_digests[str(row.get("path"))]
         )
         return errors
     completed = subprocess.run(  # noqa: S603 - fixed Git command
@@ -18236,6 +18283,41 @@ def _ds18_lineage_state_at_git_coordinate(
     return artifact, coverage, roots, _ds18_obligated_roots(roots)
 
 
+def _ds18_task_d_coverage(
+    git_blob_loader: Callable[[str, str], bytes],
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    """Read the immutable coverage that closed the Task-D source reconciliation."""
+    artifact = git_blob_loader(DS18_TASK_D_COVERAGE_COMMIT, DS18_TIME_SEMANTICS_GIT_REGISTER_REF)
+    if "sha256:" + hashlib.sha256(artifact).hexdigest() != DS18_TASK_D_REGISTER_SHA256:
+        raise ValueError("DS18 Task-D register digest disagrees with the archived receipt")
+    coverage = json.loads(artifact)["ds18_time_semantics_coverage"]
+    (receipt,) = coverage["historical_lineage"]["source_reconciliations"]
+    if not isinstance(coverage, Mapping) or not isinstance(receipt, Mapping):
+        raise ValueError("DS18 Task-D register has an invalid source receipt")
+    return coverage, receipt
+
+
+def _ds18_source_coordinates() -> tuple[tuple[str, str], ...]:
+    """Admit only the configured checkpoint sequence."""
+    checkpoints = DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS
+    current = DS18_CURRENT_SOURCE_CHECKPOINT
+    if current is None:
+        return checkpoints
+    if re.fullmatch(r"[a-f0-9]{40}", current) is None:
+        raise ValueError("DS18 current source checkpoint coordinate is invalid")
+    if any(commit == current for _, commit in checkpoints):
+        raise ValueError("DS18 current source checkpoint duplicates a historical coordinate")
+    resolved = subprocess.run(  # noqa: S603 - fixed Git command, validated coordinate
+        ["git", "rev-parse", "--verify", f"{current}^{{commit}}"],  # noqa: S607
+        cwd=REPO_ROOT.parent,
+        capture_output=True,
+        check=False,
+    )
+    if resolved.returncode != 0 or resolved.stdout.strip() != current.encode("ascii"):
+        raise ValueError("DS18 current source checkpoint must resolve to its exact Git commit")
+    return (*checkpoints, (DS18_CURRENT_SOURCE_RECONCILIATION_ID, current))
+
+
 def _build_ds18_time_semantics_lineage(
     current_coverage: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -18299,27 +18381,41 @@ def _build_ds18_time_semantics_lineage(
         )
         previous_roots = checkpoint_roots
         previous_obligated = checkpoint_obligated
-    current_obligated = _ds18_obligated_roots(_ds18_coverage_root_index(current_coverage))
-    entered = set(current_obligated) - set(previous_obligated)
-    exited = set(previous_obligated) - set(current_obligated)
-    if entered or exited:
-        raise ValueError(
-            "DS18 current obligation membership requires a new slice landing:"
-            f"entered={sorted(entered)}:exited={sorted(exited)}"
-        )
+    task_d_coverage, task_d_receipt = _ds18_task_d_coverage(_ds18_git_blob)
+    if DS18_CURRENT_SOURCE_CHECKPOINT is None and any(
+        current_coverage.get(field) != task_d_coverage.get(field)
+        for field in ("file_manifest_sha256", "root_manifest_sha256")
+    ):
+        raise ValueError("DS18 current source differs from Task-D and needs a current checkpoint")
     source_reconciliations: list[dict[str, Any]] = []
-    for landing_id, source_checkpoint_commit in DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS:
+    for landing_id, source_checkpoint_commit in _ds18_source_coordinates():
+        historical = landing_id != DS18_CURRENT_SOURCE_RECONCILIATION_ID
+        stage_coverage = task_d_coverage if historical else current_coverage
+        stage_roots = _ds18_obligated_roots(_ds18_coverage_root_index(stage_coverage))
+        entered = set(stage_roots) - set(previous_obligated)
+        exited = set(previous_obligated) - set(stage_roots)
+        if entered or exited:
+            raise ValueError(
+                "DS18 current obligation membership requires a new slice landing:"
+                f"entered={sorted(entered)}:exited={sorted(exited)}"
+            )
+        if not historical and any(
+            stage_roots[selector]["classification"]
+            != previous_obligated[selector]["classification"]
+            for selector in stage_roots
+        ):
+            raise ValueError("DS18 current source checkpoint changes an obligation classification")
         rebindings = [
             {
                 "path": selector[0],
                 "component_identity": selector[1],
                 "occurrence": selector[2],
                 "before": _ds18_obligation_binding(previous_obligated[selector]),
-                "after": _ds18_obligation_binding(current_obligated[selector]),
+                "after": _ds18_obligation_binding(stage_roots[selector]),
             }
-            for selector in sorted(current_obligated)
+            for selector in sorted(stage_roots)
             if _ds18_obligation_binding(previous_obligated[selector])
-            != _ds18_obligation_binding(current_obligated[selector])
+            != _ds18_obligation_binding(stage_roots[selector])
         ]
         generated_manifest = _ds18_git_blob(
             source_checkpoint_commit,
@@ -18332,17 +18428,17 @@ def _build_ds18_time_semantics_lineage(
         reconciliation = {
             "landing_id": landing_id,
             "source_checkpoint_commit": source_checkpoint_commit,
-            "source_root": current_coverage["source_root"],
+            "source_root": stage_coverage["source_root"],
             "generated_manifest_sha256": (
                 "sha256:" + hashlib.sha256(generated_manifest).hexdigest()
             ),
             "scanner_sha256": "sha256:" + hashlib.sha256(scanner).hexdigest(),
-            "source_file_count_summary": current_coverage["source_file_count"],
-            "root_count_summary": current_coverage["root_count"],
-            "file_manifest_sha256": current_coverage["file_manifest_sha256"],
-            "root_manifest_sha256": current_coverage["root_manifest_sha256"],
-            "obligation_manifest_sha256": (_ds18_obligation_manifest_sha256(current_obligated)),
-            "obligation_count_summary": len(current_obligated),
+            "source_file_count_summary": stage_coverage["source_file_count"],
+            "root_count_summary": stage_coverage["root_count"],
+            "file_manifest_sha256": stage_coverage["file_manifest_sha256"],
+            "root_manifest_sha256": stage_coverage["root_manifest_sha256"],
+            "obligation_manifest_sha256": (_ds18_obligation_manifest_sha256(stage_roots)),
+            "obligation_count_summary": len(stage_roots),
             "entered_root_count": 0,
             "exited_root_count": 0,
             "rebound_root_count": len(rebindings),
@@ -18351,12 +18447,15 @@ def _build_ds18_time_semantics_lineage(
         }
         checkpoint_errors = _ds18_source_checkpoint_errors(
             reconciliation,
-            current_coverage,
+            stage_coverage,
+            historical=historical,
         )
         if checkpoint_errors:
             raise ValueError(";".join(checkpoint_errors))
+        if historical and reconciliation != task_d_receipt:
+            raise ValueError("DS18 Task-D source receipt disagrees with the archived receipt")
         source_reconciliations.append(reconciliation)
-        previous_obligated = current_obligated
+        previous_obligated = stage_roots
     return {
         "schema_id": DS18_TIME_SEMANTICS_LINEAGE_SCHEMA_ID,
         "predicate_provenance": "recomputed",
@@ -18582,6 +18681,12 @@ def _validate_ds18_time_semantics_lineage(
     if not isinstance(source_reconciliations, list) or not source_reconciliations:
         errors.append("ds18_time_semantics_source_reconciliations_invalid")
         source_reconciliations = []
+    try:
+        coordinates = _ds18_source_coordinates()
+        task_d_coverage, task_d_receipt = _ds18_task_d_coverage(git_blob_loader)
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as exc:
+        errors.append(f"ds18_time_semantics_source_checkpoint_configuration_invalid:{exc}")
+        return None
     declared_source_composition = tuple(
         (
             reconciliation.get("landing_id"),
@@ -18591,8 +18696,9 @@ def _validate_ds18_time_semantics_lineage(
         else (None, None)
         for reconciliation in source_reconciliations
     )
-    if declared_source_composition != DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS:
+    if declared_source_composition not in (DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS, coordinates):
         errors.append("ds18_time_semantics_source_composition_identity_drift")
+        return None
     source_counts: dict[str, dict[str, int]] = {}
     for index, reconciliation in enumerate(source_reconciliations):
         if not isinstance(reconciliation, Mapping):
@@ -18602,23 +18708,46 @@ def _validate_ds18_time_semantics_lineage(
         if not isinstance(landing_id, str) or not landing_id:
             errors.append(f"ds18_time_semantics_source_identity_invalid:{index}")
             continue
-        errors.extend(_ds18_source_checkpoint_errors(reconciliation, coverage))
-        entered_selectors = set(current_obligated) - set(composed_obligated)
-        exited_selectors = set(composed_obligated) - set(current_obligated)
+        historical = landing_id != DS18_CURRENT_SOURCE_RECONCILIATION_ID
+        stage_coverage = task_d_coverage if historical else coverage
+        stage_obligated = (
+            _ds18_obligated_roots(_ds18_coverage_root_index(task_d_coverage))
+            if historical
+            else current_obligated
+        )
+        if historical and reconciliation != task_d_receipt:
+            errors.append(f"ds18_time_semantics_archived_source_receipt_drift:{landing_id}")
+        errors.extend(
+            _ds18_source_checkpoint_errors(reconciliation, stage_coverage, historical=True)
+        )
+        entered_selectors = set(stage_obligated) - set(composed_obligated)
+        exited_selectors = set(composed_obligated) - set(stage_obligated)
+        if entered_selectors or exited_selectors:
+            errors.append(f"ds18_time_semantics_source_membership_drift:{landing_id}")
         rebound_selectors = {
             selector
-            for selector in set(composed_obligated) & set(current_obligated)
+            for selector in set(composed_obligated) & set(stage_obligated)
             if _ds18_obligation_binding(composed_obligated[selector])
-            != _ds18_obligation_binding(current_obligated[selector])
+            != _ds18_obligation_binding(stage_obligated[selector])
         }
+        if not historical:
+            for selector in sorted(rebound_selectors):
+                if (
+                    stage_obligated[selector]["classification"]
+                    != composed_obligated[selector]["classification"]
+                ):
+                    errors.append(
+                        "ds18_time_semantics_source_classification_drift:"
+                        f"{landing_id}:{_ds18_selector_label(selector)}"
+                    )
         expected_summaries = {
-            "source_root": coverage.get("source_root"),
-            "source_file_count_summary": coverage.get("source_file_count"),
-            "root_count_summary": coverage.get("root_count"),
-            "file_manifest_sha256": coverage.get("file_manifest_sha256"),
-            "root_manifest_sha256": coverage.get("root_manifest_sha256"),
-            "obligation_manifest_sha256": (_ds18_obligation_manifest_sha256(current_obligated)),
-            "obligation_count_summary": len(current_obligated),
+            "source_root": stage_coverage.get("source_root"),
+            "source_file_count_summary": stage_coverage.get("source_file_count"),
+            "root_count_summary": stage_coverage.get("root_count"),
+            "file_manifest_sha256": stage_coverage.get("file_manifest_sha256"),
+            "root_manifest_sha256": stage_coverage.get("root_manifest_sha256"),
+            "obligation_manifest_sha256": (_ds18_obligation_manifest_sha256(stage_obligated)),
+            "obligation_count_summary": len(stage_obligated),
             "entered_root_count": len(entered_selectors),
             "exited_root_count": len(exited_selectors),
             "rebound_root_count": len(rebound_selectors),
@@ -18663,7 +18792,7 @@ def _validate_ds18_time_semantics_lineage(
                     "ds18_time_semantics_source_rebinding_before_drift:"
                     f"{landing_id}:{_ds18_selector_label(selector)}"
                 )
-            if entry.get("after") != _ds18_obligation_binding(current_obligated[selector]):
+            if entry.get("after") != _ds18_obligation_binding(stage_obligated[selector]):
                 errors.append(
                     "ds18_time_semantics_source_rebinding_after_drift:"
                     f"{landing_id}:{_ds18_selector_label(selector)}"
@@ -18675,7 +18804,7 @@ def _validate_ds18_time_semantics_lineage(
         if reconciliation.get("rebound_manifest_sha256") != rebound_sha256:
             errors.append(f"ds18_time_semantics_source_rebinding_manifest_drift:{landing_id}")
         composed_obligated.update(
-            {selector: current_obligated[selector] for selector in rebound_selectors}
+            {selector: stage_obligated[selector] for selector in rebound_selectors}
         )
         source_counts[landing_id] = {
             "entered": len(entered_selectors),
@@ -18729,7 +18858,21 @@ def _validate_ds18_time_semantics_coverage(
         errors,
         post_freeze_is_landing_red=frozen,
     )
-    return _validate_ds18_time_semantics_lineage(coverage, errors)
+    lineage_errors: list[str] = []
+    summary = _validate_ds18_time_semantics_lineage(coverage, lineage_errors)
+    errors.extend(lineage_errors)
+    if isinstance(coverage, Mapping):
+        lineage = coverage.get("historical_lineage")
+        steps = lineage.get("source_reconciliations") if isinstance(lineage, Mapping) else None
+        if (
+            DS18_CURRENT_SOURCE_CHECKPOINT is not None
+            and isinstance(steps, list)
+            and len(steps) == 1
+        ):
+            errors.append("ds18_time_semantics_current_source_checkpoint_required")
+        if summary is not None and not lineage_errors and isinstance(steps, list) and steps:
+            errors.extend(_ds18_source_checkpoint_errors(steps[-1], coverage))
+    return summary
 
 
 def _validate_ds18_historical_time_semantics_coverage(

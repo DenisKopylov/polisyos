@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from polisyos.core.contracts.runtime import (
     RunTimelineEvent,
     RunTimelineSummary,
     RunTimelineView,
+    TemporalEventPoint,
     TemporalRef,
     TemporalScope,
     UnitRef,
@@ -47,7 +49,26 @@ def test_temporal_capabilities_expose_supported_surfaces_and_ranges(runtime_api_
     assert capabilities["valid_range"]["earliest"]
     assert capabilities["valid_range"]["latest"]
     assert capabilities["tx_range"]["latest"]
-    assert capabilities["event_points"]
+    observed = client.get(f"/api/v1/runs/{run_id}")
+    timeline = client.get(f"/api/v1/runs/{run_id}/timeline")
+    assert observed.status_code == 200, observed.text
+    assert timeline.status_code == 200, timeline.text
+    details = observed.json()["run"]
+    trace = timeline.json()["timeline"]["events"][:200]
+    observed_timestamps = {
+        f"{run_id}:trace:{event['index']}": event["timestamp"]
+        for event in trace
+        if event["timestamp"] is not None
+    }
+    assert observed_timestamps
+    observed_timestamps.update(
+        {f"{run_id}:start": details["started_at"], f"{run_id}:finish": details["finished_at"]}
+    )
+    points = capabilities["event_points"]
+    assert {point["id"]: point["timestamp"] for point in points} == observed_timestamps
+    assert all(point["observed"] for point in points)
+    assert all(point["valid_at"] is None and point["tx_at"] is None for point in points)
+
     surfaces = {item["surface"]: item for item in capabilities["surfaces"]}
     assert surfaces["run_details"]["supported"] is True
     assert surfaces["run_timeline"]["supported"] is True
@@ -55,6 +76,52 @@ def test_temporal_capabilities_expose_supported_surfaces_and_ranges(runtime_api_
     assert surfaces["run_quantities"]["supported"] is True
     assert surfaces["run_agents"]["supported"] is False
     assert surfaces["run_agents"]["reason_code"] == "temporal_surface_unsupported"
+    assert all(
+        point in points
+        for surface in surfaces.values()
+        for point in surface["nearest_event_points"]
+    )
+
+    context = runtime_api_env["app"].state.runtime_api_ctx
+    indexed = context.run_index.get_run(run_id)
+    without_run_time = replace(
+        indexed,
+        details=indexed.details.model_copy(update={"started_at": None, "finished_at": None}),
+    )
+    fallback_service = TemporalService()
+    scoped = fallback_service.build_capabilities(run=without_run_time)
+    global_scope = fallback_service.build_capabilities()
+    assert [point.id for point in scoped.event_points] == [f"{run_id}:now"]
+    assert [point.id for point in global_scope.event_points] == ["now"]
+    for view in (scoped, global_scope):
+        (point,) = view.event_points
+        assert point.kind == "now"
+        assert point.observed is True
+        assert point.valid_at is None and point.tx_at is None
+        assert view.valid_range.earliest <= point.timestamp <= view.valid_range.latest
+        assert view.tx_range.earliest <= point.timestamp <= view.tx_range.latest
+
+
+def test_temporal_capabilities_preserve_explicitly_supplied_event_time_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    temporal = TemporalService()
+    observation = datetime(2026, 4, 16, 12, tzinfo=UTC)
+    sourced = TemporalEventPoint(
+        id="policy-source-transition",
+        timestamp=observation,
+        kind="policy_change",
+        label="Recorded policy transition",
+        valid_at=observation - timedelta(days=1),
+        tx_at=observation - timedelta(hours=1),
+    )
+    monkeypatch.setattr(temporal, "_event_points_for_run", lambda _run: [sourced])
+
+    capabilities = temporal.build_capabilities()
+    assert capabilities.event_points == [sourced]
+    assert capabilities.default_scope.valid_at == observation
+    assert capabilities.default_scope.valid_at != sourced.valid_at
+    assert all(surface.nearest_event_points == [sourced] for surface in capabilities.surfaces)
 
 
 def test_run_temporal_scope_is_echoed_in_supported_surfaces(runtime_api_env) -> None:
@@ -367,7 +434,9 @@ def test_temporal_scope_out_of_range_returns_typed_payload(runtime_api_env) -> N
     assert payload["code"] == "temporal_scope_out_of_range"
     assert payload["extensions"]["valid_range"]["earliest"]
     assert payload["extensions"]["tx_range"]["latest"]
-    assert payload["extensions"]["nearest_event_points"]
+    nearby = payload["extensions"]["nearest_event_points"]
+    assert nearby
+    assert all(point["valid_at"] is None and point["tx_at"] is None for point in nearby)
 
 
 def test_unsupported_temporal_surface_fails_closed(runtime_api_env) -> None:

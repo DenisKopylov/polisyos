@@ -353,7 +353,7 @@ class TemporalService:
         run: IndexedRunRecord | None = None,
         active_scope: TemporalScope | None = None,
     ) -> TemporalCapabilitiesView:
-        """Return supported temporal surfaces, ranges, and event points."""
+        """Describe supported queries, cursor ranges, and observed event markers."""
         event_points = _dedupe_event_points(self._event_points_for_run(run))
         valid_range = _range_from_events(
             event_points,
@@ -576,6 +576,7 @@ class TemporalService:
         if run is None:
             now = datetime.now(UTC).replace(microsecond=0)
             return [TemporalEventPoint(id="now", timestamp=now, kind="now", label="Now")]
+        # The run index and trace provide recorded event times for these markers.
         points: list[TemporalEventPoint] = []
         started_at = _normalize_datetime(run.details.started_at, field_name="started_at")
         finished_at = _normalize_datetime(run.details.finished_at, field_name="finished_at")
@@ -586,8 +587,6 @@ class TemporalService:
                     timestamp=started_at,
                     kind="run_start",
                     label="Run started",
-                    valid_at=started_at,
-                    tx_at=started_at,
                 )
             )
         if self._timeline_service is not None:
@@ -601,8 +600,6 @@ class TemporalService:
                         timestamp=timestamp,
                         kind=_event_kind(event.event),
                         label=f"{event.phase}.{event.event}",
-                        valid_at=timestamp,
-                        tx_at=timestamp,
                     )
                 )
         if finished_at is not None:
@@ -612,8 +609,6 @@ class TemporalService:
                     timestamp=finished_at,
                     kind="run_finish",
                     label="Run finished",
-                    valid_at=finished_at,
-                    tx_at=finished_at,
                 )
             )
         if not points:
@@ -623,9 +618,7 @@ class TemporalService:
                     id=f"{run.run_id}:now",
                     timestamp=now,
                     kind="now",
-                    label="Current runtime state",
-                    valid_at=now,
-                    tx_at=now,
+                    label="API read time",
                 )
             )
         return points

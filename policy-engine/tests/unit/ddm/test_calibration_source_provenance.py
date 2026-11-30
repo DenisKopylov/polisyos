@@ -416,7 +416,7 @@ def test_cli_mbb_records_reproducible_indices_and_bound_source(tmp_path: Path) -
     assert provenance.calibration_method == "moving_block_bootstrap_quantile"
     assert provenance.bootstrap is not None
     lineage = provenance.bootstrap
-    assert lineage.algorithm == "polisyos.ddm.mbb_lcg_v1"
+    assert lineage.algorithm == "polisyos.ddm.mbb_random_v2"
     assert lineage.seed == report.random_seed
     assert lineage.block_length == report.block_length
     assert lineage.source_coordinate_sha256 == hashlib.sha256(
@@ -430,8 +430,34 @@ def test_cli_mbb_records_reproducible_indices_and_bound_source(tmp_path: Path) -
         ).encode("utf-8")
     ).hexdigest()
     assert [draw.seed for draw in lineage.draws] == [7, 8]
-    assert [draw.block_starts for draw in lineage.draws] == [(0, 0), (1, 1)]
+    assert [draw.block_starts for draw in lineage.draws] == [(1, 0), (0, 1)]
     expected_plan = [
+        {
+            "source_stream_id": "cal-stream",
+            "seed": 7,
+            "sample_size": 4,
+            "block_starts": [1, 0],
+        },
+        {
+            "source_stream_id": "cal-stream",
+            "seed": 8,
+            "sample_size": 4,
+            "block_starts": [0, 1],
+        },
+    ]
+    assert lineage.index_plan_sha256 == hashlib.sha256(
+        json.dumps(expected_plan, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    source_rows = [item.row_number for item in provenance.calibration_window.observations]
+    assert [source_rows[index] for index in (1, 2, 0, 1)] == [3, 4, 2, 3]
+    assert [source_rows[index] for index in (0, 1, 1, 2)] == [2, 3, 3, 4]
+    assert report.threshold == pytest.approx(0.13)
+    _assert_saved_report_schema(report)
+
+    legacy_payload = report.model_dump(mode="json")
+    legacy_bootstrap = legacy_payload["input_provenance"]["bootstrap"]
+    legacy_bootstrap["algorithm"] = "polisyos.ddm.mbb_lcg_v1"
+    legacy_plan = [
         {
             "source_stream_id": "cal-stream",
             "seed": 7,
@@ -445,14 +471,19 @@ def test_cli_mbb_records_reproducible_indices_and_bound_source(tmp_path: Path) -
             "block_starts": [1, 1],
         },
     ]
-    assert lineage.index_plan_sha256 == hashlib.sha256(
-        json.dumps(expected_plan, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    legacy_bootstrap["draws"] = legacy_plan
+    legacy_bootstrap["index_plan_sha256"] = hashlib.sha256(
+        json.dumps(legacy_plan, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-    source_rows = [item.row_number for item in provenance.calibration_window.observations]
-    assert [source_rows[index] for index in (0, 1, 0, 1)] == [2, 3, 2, 3]
-    assert [source_rows[index] for index in (1, 2, 1, 2)] == [3, 4, 3, 4]
-    assert report.threshold == pytest.approx(0.12)
-    _assert_saved_report_schema(report)
+    replayed_legacy_report = CalibrationReport.model_validate(legacy_payload)
+    assert replayed_legacy_report.input_provenance is not None
+    assert replayed_legacy_report.input_provenance.bootstrap is not None
+    assert replayed_legacy_report.input_provenance.bootstrap.algorithm == (
+        "polisyos.ddm.mbb_lcg_v1"
+    )
+    assert [
+        draw.block_starts for draw in replayed_legacy_report.input_provenance.bootstrap.draws
+    ] == [(0, 0), (1, 1)]
 
     payload = report.model_dump(mode="json")
     payload["random_seed"] = 8

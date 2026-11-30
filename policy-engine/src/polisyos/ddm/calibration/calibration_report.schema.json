@@ -156,7 +156,7 @@
         "draws"
       ],
       "properties": {
-        "algorithm": { "const": "polisyos.ddm.mbb_lcg_v1" },
+        "algorithm": { "enum": ["polisyos.ddm.mbb_lcg_v1", "polisyos.ddm.mbb_random_v2"] },
         "seed": { "type": "integer" },
         "block_length": { "type": "integer", "minimum": 1 },
         "replicates_per_source_stream": { "type": "integer", "minimum": 1 },

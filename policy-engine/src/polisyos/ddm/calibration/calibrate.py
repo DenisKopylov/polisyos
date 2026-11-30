@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import math
+import random
 import sys
 from collections import defaultdict
 from dataclasses import dataclass
@@ -16,6 +17,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+
+BootstrapAlgorithm = Literal[
+    "polisyos.ddm.mbb_lcg_v1",
+    "polisyos.ddm.mbb_random_v2",
+]
+_LEGACY_BOOTSTRAP_ALGORITHM: BootstrapAlgorithm = "polisyos.ddm.mbb_lcg_v1"
+_CURRENT_BOOTSTRAP_ALGORITHM: BootstrapAlgorithm = "polisyos.ddm.mbb_random_v2"
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -144,7 +152,7 @@ class BootstrapIndexLineage(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    algorithm: Literal["polisyos.ddm.mbb_lcg_v1"]
+    algorithm: BootstrapAlgorithm
     seed: int
     block_length: int = Field(ge=1)
     replicates_per_source_stream: int = Field(ge=1)
@@ -691,14 +699,25 @@ def moving_block_bootstrap(
     block_length: int,
     sample_size: int,
     seed: int = 0,
+    algorithm: BootstrapAlgorithm = _CURRENT_BOOTSTRAP_ALGORITHM,
 ) -> list[float]:
-    """Sample a stream with replacement while preserving local autocorrelation."""
+    """Sample a stream with replacement while preserving local autocorrelation.
+
+    Args:
+        values: Finite stationary observations in time order.
+        block_length: Number of adjacent observations kept in each sampled block.
+        sample_size: Number of observations in the returned stream.
+        seed: Deterministic seed for the selected sampling algorithm.
+        algorithm: Versioned sampler. The default is the current v2 sampler;
+            select v1 to reproduce the previous seeded sequence.
+    """
 
     sampled_values, _ = moving_block_bootstrap_with_indices(
         values,
         block_length=block_length,
         sample_size=sample_size,
         seed=seed,
+        algorithm=algorithm,
     )
     return sampled_values
 
@@ -709,8 +728,18 @@ def moving_block_bootstrap_with_indices(
     block_length: int,
     sample_size: int,
     seed: int = 0,
+    algorithm: BootstrapAlgorithm = _CURRENT_BOOTSTRAP_ALGORITHM,
 ) -> tuple[list[float], list[int]]:
-    """Return a bootstrap sample and the exact source indices used to build it."""
+    """Return a bootstrap sample and the exact source indices used to build it.
+
+    Args:
+        values: Finite stationary observations in time order.
+        block_length: Number of adjacent observations kept in each sampled block.
+        sample_size: Number of observations in the returned stream.
+        seed: Deterministic seed for the selected sampling algorithm.
+        algorithm: Versioned sampler. The default is the current v2 sampler;
+            select v1 to reproduce the previous seeded sequence.
+    """
 
     if not values:
         raise ValueError("values must not be empty")
@@ -726,6 +755,7 @@ def moving_block_bootstrap_with_indices(
         block_length=block_length,
         sample_size=sample_size,
         seed=seed,
+        algorithm=algorithm,
     )
     return [values[index] for index in sampled_indices], sampled_indices
 
@@ -737,8 +767,19 @@ def bootstrap_stationary_streams(
     stream_length: int,
     n_streams: int,
     seed: int = 0,
+    algorithm: BootstrapAlgorithm = _CURRENT_BOOTSTRAP_ALGORITHM,
 ) -> list[list[float]]:
-    """Create no-drift replay streams from one stationary statistic series."""
+    """Create no-drift replay streams from one stationary statistic series.
+
+    Args:
+        values: Finite stationary observations in time order.
+        block_length: Number of adjacent observations kept in each sampled block.
+        stream_length: Number of observations in each returned stream.
+        n_streams: Number of independent seeded streams to create.
+        seed: Base deterministic seed.
+        algorithm: Versioned sampler. The default is the current v2 sampler;
+            select v1 to reproduce the previous seeded sequences.
+    """
 
     if n_streams <= 0:
         raise ValueError("n_streams must be positive")
@@ -748,6 +789,7 @@ def bootstrap_stationary_streams(
             block_length=block_length,
             sample_size=stream_length,
             seed=seed + index,
+            algorithm=algorithm,
         )
         for index in range(n_streams)
     ]
@@ -760,8 +802,23 @@ def stratified_bootstrap_stationary_streams(
     stream_length: int,
     n_streams: int,
     seed: int = 0,
+    algorithm: BootstrapAlgorithm = _CURRENT_BOOTSTRAP_ALGORITHM,
 ) -> list[list[float]]:
-    """Create no-drift streams by bootstrapping within declared strata."""
+    """Create no-drift streams by bootstrapping within declared strata.
+
+    The current algorithm samples contiguous blocks within each stratum before
+    interleaving the strata. The legacy identity retains the previous seeded
+    output for replay.
+
+    Args:
+        strata_values: Nonempty time-ordered observations per declared stratum.
+        block_length: Number of adjacent within-stratum observations per block.
+        stream_length: Number of interleaved observations in each output.
+        n_streams: Number of independently seeded streams to create.
+        seed: Base deterministic seed.
+        algorithm: Versioned sampler. The default is the current v2 sampler;
+            select v1 to reproduce the previous seeded sequences.
+    """
 
     if not strata_values:
         raise ValueError("strata_values must not be empty")
@@ -773,17 +830,35 @@ def stratified_bootstrap_stationary_streams(
     strata = sorted(strata_values)
     streams: list[list[float]] = []
     for stream_index in range(n_streams):
-        stream: list[float] = []
-        for offset in range(stream_length):
-            stratum = strata[offset % len(strata)]
-            sample = moving_block_bootstrap(
+        if algorithm == _LEGACY_BOOTSTRAP_ALGORITHM:
+            stream: list[float] = []
+            for offset in range(stream_length):
+                stratum = strata[offset % len(strata)]
+                sample = moving_block_bootstrap(
+                    strata_values[stratum],
+                    block_length=block_length,
+                    sample_size=1,
+                    seed=seed + stream_index * stream_length + offset,
+                    algorithm=algorithm,
+                )
+                stream.extend(sample)
+            streams.append(stream)
+            continue
+
+        sampled_by_offset: dict[int, float] = {}
+        for stratum_index, stratum in enumerate(strata):
+            offsets = range(stratum_index, stream_length, len(strata))
+            if not offsets:
+                continue
+            sampled_values = moving_block_bootstrap(
                 strata_values[stratum],
                 block_length=block_length,
-                sample_size=1,
-                seed=seed + stream_index * stream_length + offset,
+                sample_size=len(offsets),
+                seed=seed + stream_index * len(strata) + stratum_index,
+                algorithm=algorithm,
             )
-            stream.extend(sample)
-        streams.append(stream)
+            sampled_by_offset.update(zip(offsets, sampled_values, strict=True))
+        streams.append([sampled_by_offset[offset] for offset in range(stream_length)])
     return streams
 
 
@@ -986,6 +1061,7 @@ def _derive_mbb_indices(
     block_length: int,
     sample_size: int,
     seed: int,
+    algorithm: BootstrapAlgorithm,
 ) -> tuple[list[int], list[int]]:
     if source_length <= 0:
         raise ValueError("source stream must not be empty")
@@ -994,7 +1070,12 @@ def _derive_mbb_indices(
     if sample_size <= 0:
         raise ValueError("sample_size must be positive")
 
-    rng = _DeterministicRng(seed)
+    if algorithm == _LEGACY_BOOTSTRAP_ALGORITHM:
+        rng: _DeterministicRng | random.Random = _DeterministicRng(seed)
+    elif algorithm == _CURRENT_BOOTSTRAP_ALGORITHM:
+        rng = random.Random(seed)  # noqa: S311 - simulation sampling is not security-sensitive
+    else:
+        raise ValueError(f"unsupported bootstrap algorithm: {algorithm}")
     sampled_indices: list[int] = []
     block_starts: list[int] = []
     max_start = source_length - block_length + 1
@@ -1215,6 +1296,7 @@ def _validate_bootstrap_draw_sources(
             block_length=lineage.block_length,
             sample_size=draw.sample_size,
             seed=draw.seed,
+            algorithm=lineage.algorithm,
         )
         if draw.block_starts != tuple(expected_starts):
             raise ValueError("MBB block starts do not follow the declared algorithm and seed")
@@ -1242,11 +1324,10 @@ def _bootstrap_calibration_streams(
                 block_length=block_length,
                 sample_size=len(values),
                 seed=draw_seed,
+                algorithm=_CURRENT_BOOTSTRAP_ALGORITHM,
             )
-            block_starts = tuple(
-                sampled_indices[offset]
-                for offset in range(0, len(sampled_indices), block_length)
-            )
+            block_offsets = range(0, len(sampled_indices), block_length)
+            block_starts = tuple(sampled_indices[offset] for offset in block_offsets)
             draws.append(
                 BootstrapIndexDraw(
                     source_stream_id=stream_id,
@@ -1258,7 +1339,7 @@ def _bootstrap_calibration_streams(
             streams.append(sampled_values)
 
     lineage = BootstrapIndexLineage(
-        algorithm="polisyos.ddm.mbb_lcg_v1",
+        algorithm=_CURRENT_BOOTSTRAP_ALGORITHM,
         seed=seed,
         block_length=block_length,
         replicates_per_source_stream=replicates_per_source_stream,

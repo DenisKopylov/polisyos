@@ -324,7 +324,7 @@ def create_runtime_api_app(
                 install_registered_sql_live_grant_verifier(app)
             yield
         finally:
-            await runtime_container.shutdown(app)
+            await runtime_container.shutdown(app, await_worker_drain=True)
 
     app = FastAPI(
         title="PolicyOS Runtime API",

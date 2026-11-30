@@ -207,7 +207,10 @@ inspect the route owners for route-only or newly wired behavior.
 During Runtime shutdown, the health payload can report `stopping` while an
 embedded control worker still owns an active attempt. A bounded shutdown
 call reports `embedded_control_worker_timeout` and retains the dependencies
-used by that attempt. Final shutdown follows a confirmed worker drain. See
+used by that attempt. The normal ASGI lifespan awaits the same worker
+asynchronously and closes those dependencies after a confirmed drain.
+Lifespan cancellation while the worker is active leaves the service in
+`stopping`. See
 the [worker shutdown runbook](../../runbooks/runtime-graceful-shutdown-and-stuck-worker.md).
 
 ### Runs

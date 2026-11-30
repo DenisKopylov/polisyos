@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import uuid
 from collections.abc import Callable
@@ -169,6 +170,12 @@ class ControlWorker:
         except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError) as exc:
             logger.debug("Control worker lease release skipped during shutdown: %s", exc)
         return True
+
+    async def wait_for_dispatch_drain(self) -> None:
+        """Observe the requested stop until the poll loop and dispatch have finished."""
+        thread = self._thread
+        while (thread is not None and thread.is_alive()) or self._dispatch_lock.locked():
+            await asyncio.sleep(self._poll_interval_s)
 
     def wake(self) -> None:
         """Wake the polling loop so newly queued jobs are leased immediately."""

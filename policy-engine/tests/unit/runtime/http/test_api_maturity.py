@@ -21,7 +21,7 @@ from polisyos.runtime.http.errors import (
     RuntimeDependencyUnavailableError,
 )
 from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
-from polisyos.runtime.http.services.control_plane_store import ControlJobRecord
+from polisyos.runtime.http.services.control_plane_store import ControlJobRecord, ControlPlaneStore
 
 try:
     from fastapi.testclient import TestClient
@@ -250,13 +250,15 @@ def test_runtime_lifecycle_health_tracks_startup_and_shutdown(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shutdown_path", ["direct", "lifespan", "cancel_lifespan"])
 async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
-    tmp_path, monkeypatch, pytestconfig
+    tmp_path, monkeypatch, pytestconfig, shutdown_path: str
 ) -> None:
+    control_database = tmp_path / "control.sqlite3"
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "embedded")
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
-    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "control.sqlite3"))
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(control_database))
     monkeypatch.delenv("POLISYOS_CONTROL_SQLITE_LEASE_RENEWAL_MAX_SECONDS", raising=False)
     handler_entered = Event()
     release_handler = Event()
@@ -280,6 +282,7 @@ async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
     container = app.state.runtime_container
     worker = None
     lifespan = AsyncExitStack()
+    shutdown_task: asyncio.Task[None] | None = None
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://runtime.test"
@@ -307,10 +310,25 @@ async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
             )
             worker.wake()
             assert await asyncio.to_thread(handler_entered.wait, 5)
-            with pytest.raises(RuntimeDependencyTimeoutError) as pending:
-                await lifespan.aclose()
 
-            assert pending.value.code == "embedded_control_worker_timeout"
+            if shutdown_path == "direct":
+                with pytest.raises(RuntimeDependencyTimeoutError) as pending:
+                    await container.shutdown(app)
+                assert pending.value.code == "embedded_control_worker_timeout"
+            else:
+                shutdown_task = asyncio.create_task(lifespan.aclose())
+                async with asyncio.timeout(5):
+                    while not worker._stop.is_set():
+                        await asyncio.sleep(0.01)
+                assert not shutdown_task.done()
+                if shutdown_path == "lifespan":
+                    await asyncio.sleep(4.1)
+                    assert not shutdown_task.done()
+                else:
+                    shutdown_task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await shutdown_task
+
             waiting = await client.get("/ready")
             assert waiting.status_code == 200
             assert waiting.json()["status"] == "degraded"
@@ -331,17 +349,32 @@ async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
             assert worker.dispatch_once() is False
 
             release_handler.set()
-            await asyncio.to_thread(thread.join, 5)
+            if shutdown_path == "lifespan":
+                assert shutdown_task is not None
+                await asyncio.wait_for(shutdown_task, timeout=5)
+            else:
+                await asyncio.to_thread(thread.join, 5)
+                assert container.lifecycle.status == "stopping"
+                if shutdown_path == "direct":
+                    await lifespan.aclose()
+                else:
+                    await container.shutdown(app)
             assert not thread.is_alive()
-            completed = store.get_job(job_id)
-            assert (
-                completed is not None and completed.state == "completed" and completed.attempt == 1
+            fresh = ControlPlaneStore(
+                backend="sqlite", sqlite_path=control_database, _bootstrap_schema=False
             )
-            [worker_row] = store.list_worker_leases(active_only=False)
-            assert (worker_row.state, worker_row.active_job_id) == ("stopped", None)
-            assert container.lifecycle.status == "stopping"
-
-            await container.shutdown(app)
+            try:
+                completed = fresh.get_job(job_id)
+                assert completed is not None
+                assert (completed.state, completed.attempt, completed.lease_owner) == (
+                    "completed",
+                    1,
+                    None,
+                )
+                [worker_row] = fresh.list_worker_leases(active_only=False)
+                assert (worker_row.state, worker_row.active_job_id) == ("stopped", None)
+            finally:
+                fresh.close()
             stopped = await client.get("/api/v1/health")
             assert stopped.json()["lifecycle"]["status"] == "stopped"
             assert stopped.json()["lifecycle"]["stopped_at"] is not None
@@ -353,7 +386,10 @@ async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
         release_handler.set()
         if worker is not None:
             await asyncio.to_thread(worker.stop, timeout=5)
-        await lifespan.aclose()
+        if shutdown_task is None:
+            await lifespan.aclose()
+        else:
+            await asyncio.gather(shutdown_task, return_exceptions=True)
         if container.lifecycle.status == "stopping":
             await container.shutdown(app)
 

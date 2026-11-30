@@ -971,12 +971,17 @@ class RuntimeServiceContainer:
             self.lifecycle.mark("failed", error=str(exc))
             raise
 
-    async def shutdown(self, app: Any) -> None:
-        """Close owned resources in dependency order."""
+    async def shutdown(self, app: Any, *, await_worker_drain: bool = False) -> None:
+        """Close owned resources in dependency order with an optional lifespan drain wait."""
         self.lifecycle.mark("stopping")
         try:
-            if self.control_service is not None and hasattr(self.control_service, "close"):
-                self.control_service.close()
+            control_service = self.control_service
+            if control_service is not None and hasattr(control_service, "close"):
+                if await_worker_drain:
+                    worker = getattr(control_service, "_worker", None)
+                    if worker is not None and not worker.stop(timeout=0):
+                        await worker.wait_for_dispatch_drain()
+                control_service.close()
             await _close_maybe_async(self.review_collaboration_hub)
             runtime_store = getattr(self.runtime_api_context, "store", None)
             if runtime_store is not None and hasattr(runtime_store, "close"):

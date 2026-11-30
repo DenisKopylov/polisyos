@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from math import isfinite
 from typing import TYPE_CHECKING, cast
 
 from polisyos.berl.adapters import (
@@ -107,6 +108,8 @@ from polisyos.berl.service.results import (
     _top_feature_from_vectors,
 )
 
+_PREDICTION_BASELINE_PARAM = "prediction_baseline"
+
 type _AdapterRoute = ExplanationAdapter | UnavailableAdapter
 type _BuiltinAdapter = (
     ALEAdapter
@@ -191,6 +194,8 @@ class ExplanationOrchestrator:
     def explain(self, model: ScalarModel, request: ExplanationRequest) -> ExplanationBundle:
         """Return an audited ExplanationBundle for one scalar prediction."""
 
+        adapter_params = dict(request.adapter_params)
+        adapter_params.pop(_PREDICTION_BASELINE_PARAM, None)
         context = ExplanationContext(
             feature_names=request.feature_names,
             output_scale=request.output_scale,
@@ -202,7 +207,7 @@ class ExplanationOrchestrator:
             ),
             random_seed=request.random_seed,
             params={
-                **dict(request.adapter_params),
+                **adapter_params,
                 "background_rows": tuple(request.background_rows),
                 "lime_radius": request.perturbation_radius,
             },
@@ -386,6 +391,16 @@ class ExplanationOrchestrator:
         )
         params = dict(raw.params)
         params.pop(_REUSED_METHOD_INDEX_PARAM, None)
+        # This v1 parameter reports the executed adapter's measurement. The bundle
+        # parameter map carries no independent proof of producer provenance.
+        params.pop(_PREDICTION_BASELINE_PARAM, None)
+        prediction_baseline = raw.prediction_baseline
+        if (
+            type(adapter) in (KernelSHAPAdapter, TreeSHAPAdapter)
+            and prediction_baseline is not None
+            and isfinite(prediction_baseline)
+        ):
+            params[_PREDICTION_BASELINE_PARAM] = prediction_baseline
         params["requested_method_id"] = requested_method_id
         params["effective_method_id"] = effective_method_id
         if raw_fallback:

@@ -115,6 +115,7 @@ class KernelSHAPAdapter:
             },
             requested_method_id=self.method_id,
             effective_method_id=self.effective_method_id,
+            prediction_baseline=values_cache.get(frozenset()),
         )
 
     def reconstruct_delta(

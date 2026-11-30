@@ -44,6 +44,13 @@ BERL does not currently admit a verified observed-feature conditional law or sam
 conditional producer must bind its law, source population, feature order, and version before this
 adapter can make a conditional claim.
 
+For a selected local explanation, the stock KernelSHAP adapter records the
+model score it computed for the empty coalition in the bundle's method
+parameters. It reuses that computation and leaves the value absent if it did
+not score the coalition. A display reader needs to bind the independently
+verified producer, model, prediction and artifact profile before interpreting
+this field. The persisted v1 parameters remain opaque on a generic read.
+
 Persisted bundle consumers use one fixed kind/media/schema contract and preserve the full selected
 manifest profile. `persist_explanation_bundle` opts into the store's producer-side
 `return_selected_profile` result and refuses a profileless write result; it never reconstructs the

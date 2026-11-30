@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from math import fsum
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
@@ -11,13 +12,16 @@ from polisyos.berl import ExplanationRequest
 from polisyos.core.artifacts.store import FileSystemCAS
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from polisyos.berl.adapters.protocol import ExplanationContext, RawExplanation, ScalarModel
     from polisyos.ir import ExplanationBundleRef
     from polisyos.scientist.orchestration.engine.context import ExecutionContext
 
 pytestmark = pytest.mark.integration
 
 
-def _model(features: dict[str, float]) -> float:
+def _model(features: Mapping[str, float]) -> float:
     return features["x1"] + 2 * features["x2"]
 
 
@@ -102,6 +106,7 @@ def test_explain_and_persist_persists_aliases_for_fresh_berl_phase5_and_runtime_
     assert loaded.methods[1].fallback is False
     assert loaded.methods[1].fallback_reason is None
     assert loaded.methods[1].params["reused_method_index"] == 0
+    assert [method.params.get("prediction_baseline") for method in loaded.methods] == [1.0, 1.0]
     # The two requests share one effective adapter run, so the existing producer has
     # no disagreement report; its diagnostic-only profile must survive persistence.
     assert loaded.disagreement is None
@@ -261,6 +266,110 @@ def test_selected_display_uses_actual_independent_comparison_and_heldout_bounds(
     assert component.status == ("blocked" if expected_refusals else "pass")
     for reason in expected_refusals:
         assert any(reason in item for item in component.blockers)
+
+
+def test_selected_kernel_prediction_baseline_reconstructs_independent_prediction(
+    tmp_path: Path,
+) -> None:
+    from polisyos.berl import (
+        explain_and_persist,
+        load_explanation_bundle,
+        persist_explanation_bundle,
+    )
+    from polisyos.berl.contracts.schema import explanation_bundle_schema_id
+    from polisyos.core.artifacts.manifest import SchemaInfo
+    from polisyos.core.artifacts.store import PutOptions
+    from polisyos.core.canon import CanonSpec
+
+    request = _request(methods=("kernel_shap", "gradient"))
+    request = replace(
+        request, adapter_params={**request.adapter_params, "prediction_baseline": 123.0}
+    )
+    store = FileSystemCAS(tmp_path)
+    ref = explain_and_persist(_model, request, store)
+    fresh_store = FileSystemCAS(tmp_path)
+    bundle = load_explanation_bundle(fresh_store, ref)
+    kernel, gradient = bundle.methods
+    baseline = kernel.params.get("prediction_baseline")
+    assert isinstance(baseline, float)
+    assert ref.manifest_profile_sha256 is not None
+    assert bundle.schema_version == "1.0.0"
+    assert bundle.prediction.prediction_id == request.prediction_id
+    assert bundle.prediction.row_id == request.row_id
+    assert bundle.prediction.output_scale == request.output_scale
+    assert bundle.model.model_hash == request.model_hash
+    assert bundle.feature_context.feature_schema_version == request.feature_schema_version
+    background_mean = fsum(_model(row) for row in request.background_rows) / len(
+        request.background_rows
+    )
+    assert baseline == background_mean == 1.0
+    assert bundle.prediction.raw_score == _model(request.x) == 3.0
+    assert {attribution.feature: attribution.value for attribution in kernel.attributions} == {
+        "x1": pytest.approx(2 / 3),
+        "x2": pytest.approx(4 / 3),
+    }
+    assert baseline + fsum(a.value for a in kernel.attributions) == pytest.approx(
+        bundle.prediction.raw_score
+    )
+    assert "prediction_baseline" not in gradient.params
+    assert _phase5_result(tmp_path, ref, "phase5-kernel-prediction-baseline").publishable
+
+    foreign_view = store.put_json(
+        bundle.model_dump(mode="json", round_trip=True),
+        PutOptions(
+            kind=ref.kind,
+            media_type=ref.media_type,
+            schema=SchemaInfo(name=explanation_bundle_schema_id(), version="0.9.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    assert str(foreign_view.artifact_id) == str(ref.artifact_id)
+    assert foreign_view.manifest_profile_sha256 is not None
+    assert foreign_view.manifest_profile_sha256 != ref.manifest_profile_sha256
+    for invalid_profile in (foreign_view.manifest_profile_sha256, f"sha256:{'0' * 64}"):
+        invalid_ref = ref.model_copy(update={"manifest_profile_sha256": invalid_profile})
+        with pytest.raises(ValueError, match="explanation_bundle_manifest_contract_mismatch"):
+            load_explanation_bundle(fresh_store, invalid_ref)
+    assert load_explanation_bundle(fresh_store, ref) == bundle
+
+    # Old v1 writers could place arbitrary numbers in this open parameter map.
+    legacy_params = {**kernel.params, "prediction_baseline": 99.0}
+    legacy_kernel = kernel.model_copy(update={"params": legacy_params})
+    legacy_bundle = bundle.model_copy(update={"methods": [legacy_kernel, gradient]})
+    legacy_ref = persist_explanation_bundle(store, legacy_bundle)
+    historical = load_explanation_bundle(fresh_store, legacy_ref)
+    assert historical == legacy_bundle
+    assert historical.methods[0].params["prediction_baseline"] == 99.0
+    assert getattr(historical.methods[0], "prediction_baseline", None) is None
+    assert _phase5_result(tmp_path, legacy_ref, "phase5-kernel-legacy-baseline").publishable
+
+
+def test_selected_kernel_baseline_is_reserved_to_the_stock_adapter(tmp_path: Path) -> None:
+    from polisyos.berl import ExplanationOrchestrator, explain_and_persist, load_explanation_bundle
+    from polisyos.berl.adapters import KernelSHAPAdapter
+
+    class CallerAdapter(KernelSHAPAdapter):
+        def explain(
+            self, model: ScalarModel, x: Mapping[str, float], context: ExplanationContext
+        ) -> RawExplanation:
+            assert "prediction_baseline" not in context.params
+            raw = super().explain(model, x, context)
+            return replace(raw, prediction_baseline=99.0, params={"prediction_baseline": 99.0})
+
+    request = _request(methods=("kernel_shap",))
+    request = replace(
+        request, adapter_params={**request.adapter_params, "prediction_baseline": 111.0}
+    )
+    ref = explain_and_persist(
+        _model,
+        request,
+        FileSystemCAS(tmp_path),
+        orchestrator=ExplanationOrchestrator(adapters={"kernel_shap": CallerAdapter()}),
+    )
+    (method,) = load_explanation_bundle(FileSystemCAS(tmp_path), ref).methods
+    assert method.effective_method_id == "kernel_shap"
+    assert "prediction_baseline" not in method.params
 
 
 def test_alias_display_requires_bound_reuse_evidence_and_refuses_fabricated_comparison() -> None:

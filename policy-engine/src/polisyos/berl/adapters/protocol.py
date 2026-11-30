@@ -46,6 +46,7 @@ class RawExplanation:
     effective_method_id: str | None = None
     fallback: bool = False
     fallback_reason: str | None = None
+    prediction_baseline: float | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -611,6 +611,9 @@ def build_slice0_fixture_catalog_graph(graph_root: str | Path | None = None) -> 
     """Build the committed GY Slice-0 fixture catalog graph for runtime bindings."""
 
     from polisyos.data_forge.domains.catalog.batch.graph_builder import build_graph
+    from polisyos.data_forge.domains.catalog.knowledge.search import (
+        DatasetCatalogGraph,
+    )
     from polisyos.data_forge.domains.catalog.knowledge.types import (
         DatasetAccess,
         DatasetCoverage,
@@ -619,11 +622,6 @@ def build_slice0_fixture_catalog_graph(graph_root: str | Path | None = None) -> 
         DistributionRecord,
     )
 
-    dataset_catalog_graph_cls = resolve_lazy_export(
-        "DatasetCatalogGraph",
-        exports=_EXPORTS,
-        namespace=globals(),
-    )
     records = [
         DatasetRecord(
             id="catalog://worldbank/enterprise-surveys/ukraine/msme-credit-access",
@@ -997,7 +995,7 @@ def build_slice0_fixture_catalog_graph(graph_root: str | Path | None = None) -> 
             cache_key=_catalog_graph_cache_key(kind="gy-slice0-fixture", records=records),
             build=build,
         )
-    return dataset_catalog_graph_cls(db_path=root / "catalog.duckdb", index_dir=root)
+    return DatasetCatalogGraph(db_path=root / "catalog.duckdb", index_dir=root)
 
 
 def build_production_data_contract_catalog_graph(
@@ -1008,12 +1006,10 @@ def build_production_data_contract_catalog_graph(
     """Build a DatasetCatalogGraph from committed production-data contracts."""
 
     from polisyos.data_forge.domains.catalog.batch.graph_builder import build_graph
-
-    dataset_catalog_graph_cls = resolve_lazy_export(
-        "DatasetCatalogGraph",
-        exports=_EXPORTS,
-        namespace=globals(),
+    from polisyos.data_forge.domains.catalog.knowledge.search import (
+        DatasetCatalogGraph,
     )
+
     source_root = (
         Path(production_root).expanduser()
         if production_root is not None
@@ -1058,7 +1054,7 @@ def build_production_data_contract_catalog_graph(
             cache_key=_catalog_graph_cache_key(kind="production-data-contracts", records=records),
             build=build,
         )
-    return dataset_catalog_graph_cls(db_path=root / "catalog.duckdb", index_dir=root)
+    return DatasetCatalogGraph(db_path=root / "catalog.duckdb", index_dir=root)
 
 
 def _production_contract_dataset_record(

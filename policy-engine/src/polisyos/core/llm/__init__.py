@@ -68,6 +68,9 @@ from polisyos.core.llm.settlement import (
     LLMSettledResponse as LLMSettledResponse,
 )
 from polisyos.core.llm.settlement import (
+    LLMSettlementAck as LLMSettlementAck,
+)
+from polisyos.core.llm.settlement import (
     LLMSettlementIntegrityError as LLMSettlementIntegrityError,
 )
 from polisyos.core.llm.settlement import (
@@ -85,6 +88,7 @@ __all__.extend(
         "LLMProducerIntent",
         "LLMProducerSettlement",
         "LLMSettledResponse",
+        "LLMSettlementAck",
         "LLMSettlementIntegrityError",
         "LLMSettlementOwnershipError",
         "has_managed_prepared_producer_request",

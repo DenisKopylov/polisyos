@@ -334,6 +334,124 @@ def test_builds_method_report_from_actual_execution_outputs_with_foundry_refs() 
     assert selected["result_summary"]["point_estimate"] == 0.04
 
 
+def test_method_quality_withholds_unbound_historical_evalue(tmp_path) -> None:
+    """A reopened legacy quality view cannot restore an unbound E-value."""
+    from polisyos.core import artifacts
+    from polisyos.core.canon import CanonSpec
+    from polisyos.foundry.validation.method_quality import persist_foundry_method_report_for_state
+    from polisyos.ir.analytics.sensitivity import SensitivityResult, persist_sensitivity_result
+
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    causal_result = store.put_json(
+        {"report": {"method": "tmle", "point_estimate": 2.026}},
+        artifacts.PutOptions(
+            kind="scientist.method_result.causal.treatment_effects",
+            media_type="application/json",
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    historical = {
+        "status": "completed",
+        "eValue": 14.65,
+        "e_value_ci_lower": 12.0,
+        "E-value-result": {"rr_equivalent": 7.58},
+        "conversion_method": "ate_to_rr_log",
+        "eValueStatus": "available",
+        "is_robust": True,
+        "rosenbaum_gamma": 2.0,
+        "metadata": {"metric_checks": {"e-value": True, "rosenbaum_gamma": True}},
+        "interpretation": "E-value=14.650 Rosenbaum_Gamma=2.000",
+    }
+    report_ref = store.put_json(
+        {
+            "method": "tmle",
+            "point_estimate": 2.026,
+            "metadata": {"sensitivity_auto": historical},
+        },
+        artifacts.PutOptions(kind="ir.causal_effect_report", media_type="application/json"),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    original = store.get_bytes(report_ref)
+    old_numeric = SensitivityResult(e_value=14.65, rosenbaum_gamma=3.0)
+    selected_ref = persist_sensitivity_result(
+        artifacts.ensure_ir_artifact_store(store),
+        old_numeric,
+        inputs=[artifacts.input_ref_from_artifact_ref(causal_result, role="causal_method_result")],
+    )
+    foreign_ref = persist_sensitivity_result(
+        artifacts.ensure_ir_artifact_store(store),
+        old_numeric,
+        inputs=[artifacts.input_ref_from_artifact_ref(report_ref, role="causal_method_result")],
+    )
+    assert foreign_ref.artifact_id == selected_ref.artifact_id
+    assert foreign_ref.manifest_profile_sha256 != selected_ref.manifest_profile_sha256
+    for sensitivity, expected_gamma in ((None, 2.0), (foreign_ref, 2.0), (selected_ref, 3.0)):
+        state = {
+            "artifacts_index": {
+                "causal_method_result_ref": causal_result,
+                "causal_report_ref": report_ref,
+                "sensitivity_result_ref": sensitivity,
+            },
+        }
+        fresh = artifacts.FileSystemCAS(store.root)
+        quality_ref, quality = persist_foundry_method_report_for_state(fresh, state)
+        persisted = artifacts.load_core_json_artifact(fresh, quality_ref)
+        for report in (quality, persisted):
+            visible = report["selected_methods"][0]["sensitivity"]
+            assert visible["rosenbaum_gamma"] == expected_gamma
+            assert visible["e_value_status"] == "not_established"
+            assert "e_value" not in visible
+            assert "e_value_ci_lower" not in visible
+            assert "eValue" not in visible
+            assert "E-value-result" not in visible
+            assert "conversion_method" not in visible
+            assert "interpretation" not in visible
+        assert fresh.get_bytes(report_ref) == original
+    assert (
+        normalize_foundry_method_report({"selected_methods": [_method(sensitivity=historical)]})[
+            "selected_methods"
+        ][0]["sensitivity"]["e_value_status"]
+        == "not_established"
+    )
+
+
+def test_standalone_method_quality_keeps_explicit_typed_evalue() -> None:
+    """The owning standalone dispatcher retains its explicit ratio conversion."""
+    import math
+
+    import numpy as np
+
+    from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
+    from polisyos.foundry.methods.catalog.causal.sensitivity_metrics import SensitivityMetrics
+    from polisyos.foundry.methods.causal import GraphCausalData, ensure_causal_methods_registered
+    from polisyos.foundry.validation.method_quality import (
+        build_foundry_method_report_from_execution_result,
+    )
+
+    ensure_causal_methods_registered()
+    data = GraphCausalData(
+        data=np.array([[0.0, 0.0], [1.0, 1.0], [0.0, 1.0], [1.0, 0.0]]),
+        column_names=["treatment", "outcome"],
+        treatment="treatment",
+        outcome="outcome",
+    )
+    result = MethodDispatcher.get_instance().dispatch(
+        method_class=SensitivityMetrics,
+        signature=SensitivityMetrics.signature,
+        state=data,
+        params={"point_estimate": math.log(2.0), "conversion_method": "ate_to_rr_log"},
+        seed=18,
+    )
+    report = build_foundry_method_report_from_execution_result(result)
+    selected = report["selected_methods"][0]["sensitivity"]
+    assert selected["e_value"] == 2.0 + math.sqrt(2.0)
+    assert selected["conversion_method"] == "ate_to_rr_log"
+    assert selected["e_value_result"]["rr_equivalent"] == 2.0
+    assert report["representation_projection_scope"] == "historical_compatibility_audit_only"
+
+
 def test_execution_report_selects_causal_method_after_execution() -> None:
     data_snapshot_ref = "sha256:" + "a" * 64
     input_bindings_ref = "sha256:" + "b" * 64

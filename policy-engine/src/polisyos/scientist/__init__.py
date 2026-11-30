@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         match_blueprint_hte_profile,
         prepare_blueprint_hte_context,
     )
+    from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
 
 __all__ = [
     "create_n4_producer_binding",
@@ -61,6 +62,7 @@ __all__ = [
     "build_knowledge_tool_registry",
     "create_traced_gateway_client",
     "GatewayLLMConfig",
+    "GatewayLLMResponse",
     "gateway_cache_reuse_scope",
     "is_llm_simulation_mode_enabled",
     "discover_scientist_nodes",
@@ -223,6 +225,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "create_traced_gateway_client",
     ),
     "GatewayLLMConfig": ("polisyos.scientist.orchestration.llm.factory", "GatewayLLMConfig"),
+    "GatewayLLMResponse": (
+        "polisyos.scientist.orchestration.llm.gateway_client",
+        "GatewayLLMResponse",
+    ),
     "gateway_cache_reuse_scope": (
         "polisyos.scientist.orchestration.llm.factory",
         "gateway_cache_reuse_scope",

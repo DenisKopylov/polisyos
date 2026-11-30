@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import logging
+import math
+
+import pytest
 
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
@@ -93,7 +96,13 @@ from polisyos.ir.analytics.normative_arbitration import (
     persist_normative_arbitration_result,
 )
 from polisyos.ir.analytics.partial_identification import BoundsBundle, persist_bounds_bundle
-from polisyos.ir.analytics.sensitivity import SensitivityResult, persist_sensitivity_result
+from polisyos.ir.analytics.sensitivity import (
+    EValueResult,
+    SensitivityResult,
+    persist_sensitivity_analysis_bundle,
+    persist_sensitivity_result,
+    sensitivity_analysis_bundle_from_result,
+)
 from polisyos.ir.analytics.strategic import (
     EquilibriumSelectionSummary,
     EquilibriumSetSummary,
@@ -220,6 +229,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_POLICY_RECOMMENDATION_REF,
     ARTIFACT_REISSUE_PACKET_REF,
     ARTIFACT_RESEARCH_DAG_REF,
+    ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF,
     ARTIFACT_SENSITIVITY_RESULT_REF,
     ARTIFACT_SIMULATION_RESULT_REF,
     ARTIFACT_STRATEGIC_RESPONSE_BUNDLE_REF,
@@ -2309,7 +2319,8 @@ def test_build_decision_packet_includes_calibration_validation_summary(tmp_path)
     )
 
 
-def test_build_decision_packet_includes_sensitivity_section(tmp_path) -> None:
+@pytest.mark.parametrize("source", ["unlinked", "causal_report", "bundle", "untyped", "omitted"])
+def test_build_decision_packet_includes_sensitivity_section(tmp_path, source: str) -> None:
     store = FileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store).bundle_ref
     run = RunContext.start(
@@ -2322,20 +2333,87 @@ def test_build_decision_packet_includes_sensitivity_section(tmp_path) -> None:
     trinity_ref = _persist_trinity_bundle(store, {"trinity": {}})
     state_snapshot_ref = _persist_state_snapshot(store)
     data_snapshot_ref = _persist_data_snapshot(store, data_ref=state_snapshot_ref)
-    sensitivity_ref = persist_sensitivity_result(
-        _ensure_ir_artifact_store(store),
-        SensitivityResult(
-            e_value=1.8,
-            e_value_ci_lower=1.3,
-            conversion_method="ate_to_rr_log",
-            robustness_value=0.08,
-            partial_r2_treatment=0.05,
-            rosenbaum_gamma=1.4,
-            rosenbaum_p_value=0.07,
-            is_robust=True,
-            interpretation="synthetic sensitivity summary",
+    ir_store = _ensure_ir_artifact_store(store)
+    e_value, e_value_ci_lower = 1.8, 1.3
+    point_rr = e_value**2 / (2 * e_value - 1)
+    ci_rr = (e_value_ci_lower**2 / (2 * e_value_ci_lower - 1), 1.4)
+    point_estimate = math.log(point_rr)
+    report_ref = persist_causal_effect_report(
+        ir_store,
+        CausalEffectReport(
+            method=CausalMethod.DOWHY_BACKDOOR,
+            status=EstimationStatus.SUCCESS,
+            estimand="ATE",
+            point_estimate=point_estimate,
+            confidence_interval=(math.log(ci_rr[0]), math.log(ci_rr[1])),
+            inference_method="backdoor.linear_regression",
+            sample_size=120,
+            n_treated=60,
+            n_control=60,
+            pre_periods=0,
+            post_periods=0,
         ),
     )
+    artifacts = {
+        ARTIFACT_CAUSAL_REPORT_REF: ArtifactRef.model_validate(report_ref.model_dump(mode="json"))
+    }
+    result = SensitivityResult(
+        e_value=e_value if source != "omitted" else None,
+        e_value_ci_lower=e_value_ci_lower if source != "omitted" else None,
+        conversion_method="ate_to_rr_log" if source != "omitted" else None,
+        e_value_result=(
+            EValueResult(
+                raw_effect=point_estimate,
+                rr_equivalent=point_rr,
+                ci_rr=ci_rr,
+                method="ate_to_rr_log",
+            )
+            if source != "omitted"
+            else None
+        ),
+        robustness_value=0.08,
+        partial_r2_treatment=0.05,
+        rosenbaum_gamma=1.4,
+        rosenbaum_p_value=0.07,
+        is_robust=True,
+        interpretation=("E-value = 1.8" if source != "omitted" else "Rosenbaum gamma = 1.4"),
+        metadata={
+            "thresholds": {"eValue": 1.25, "rosenbaum_gamma": 1.25},
+            "metric_checks": (
+                {"eValue": True, "rosenbaum_gamma": True}
+                if source != "omitted"
+                else {"rosenbaum_gamma": True}
+            ),
+        },
+    )
+    source_key = ARTIFACT_SENSITIVITY_RESULT_REF
+    if source == "bundle":
+        source_key = ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF
+        sensitivity_ref = persist_sensitivity_analysis_bundle(
+            ir_store, sensitivity_analysis_bundle_from_result(result)
+        )
+    elif source == "untyped":
+        sensitivity_ref = store.put_json(
+            {**result.model_dump(mode="json"), "unknown_field": True},
+            PutOptions(kind="ir.sensitivity_result", media_type="application/json"),
+            canon_spec=CanonSpec(forbid_floats=False),
+        )
+    else:
+        sensitivity_ref = persist_sensitivity_result(
+            ir_store,
+            result,
+            inputs=(
+                [
+                    input_ref_from_artifact_ref(
+                        artifacts[ARTIFACT_CAUSAL_REPORT_REF], role="causal_report"
+                    )
+                ]
+                if source == "causal_report"
+                else None
+            ),
+        )
+    artifacts[source_key] = ArtifactRef.model_validate(sensitivity_ref.model_dump(mode="json"))
+    raw_source = store.get_bytes(sensitivity_ref.artifact_id)
 
     state = ExperimentState(
         run_id="R_packet_sensitivity",
@@ -2344,16 +2422,51 @@ def test_build_decision_packet_includes_sensitivity_section(tmp_path) -> None:
             INPUT_REGISTRY_BUNDLE_REF: registry_bundle,
             INPUT_DATA_SNAPSHOT_REF: data_snapshot_ref,
         },
-        artifacts_index={ARTIFACT_SENSITIVITY_RESULT_REF: sensitivity_ref},
+        artifacts_index=artifacts,
     )
     outcome = BuildDecisionPacketNode().execute(ctx, state)
-    packet_ref = outcome.artifacts[0]
-    payload = from_canonical_bytes(store.get_bytes(packet_ref.artifact_id))
+    reader = FileSystemCAS(tmp_path)
+    payload = from_canonical_bytes(reader.get_bytes(outcome.artifacts[0].artifact_id))
+    section = payload["sensitivity"]
 
-    assert payload["sensitivity"]["ref"] == str(sensitivity_ref.artifact_id)
-    assert payload["sensitivity"]["content"]["e_value"] == 1.8
-    assert payload["sensitivity"]["content"]["is_robust"] is True
-    assert payload["sensitivity"]["content"]["summary"]["status"] == "robust"
+    assert reader.get_bytes(sensitivity_ref.artifact_id) == raw_source
+    assert section["ref"] == str(sensitivity_ref.artifact_id)
+    assert section.get("e_value_status") == "not_established"
+    assert section.get("e_value_reason") == "selected_effect_scale_not_established"
+    if source == "untyped":
+        assert "content" not in section
+        assert section["parse_warning"] == "sensitivity_parse_failed"
+        return
+
+    if source != "bundle":
+        content = section["content"]
+        assert content.get("e_value") is None
+        assert content.get("e_value_ci_lower") is None
+        assert content.get("e_value_result") is None
+        assert content["summary"].get("e_value") is None
+        assert content["rosenbaum_gamma"] == 1.4
+        assert content["robustness_value"] == 0.08
+        assert content.get("is_robust") is (True if source == "omitted" else None)
+        assert "eValue" not in content["metadata"]["thresholds"]
+        assert content["metadata"]["metric_checks"] == {"rosenbaum_gamma": True}
+
+    bundle_ref = outcome.state.artifacts_index[ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF]
+    bundle = from_canonical_bytes(reader.get_bytes(bundle_ref.artifact_id))
+    published_bundle = (
+        section["content"] if source == "bundle" else section["sensitivity_analysis_bundle"]
+    )
+    assert published_bundle == bundle
+    indices = {index["name"]: index for index in bundle["indices"]}
+    assert indices["rosenbaum_gamma"]["estimate"] == 1.4
+    assert indices["robustness_value"]["estimate"] == 0.08
+    if source != "omitted":
+        assert indices["e_value"]["estimate"] is None
+        assert indices["e_value"]["ci"] is None
+        assert indices["e_value"]["blocking_reason"] == "selected_effect_scale_not_established"
+    assert bundle["source_payloads"]["legacy"].get("e_value") is None
+    assert bundle["source_payloads"]["legacy"].get("is_robust") is (
+        True if source == "omitted" else None
+    )
 
 
 def test_build_decision_packet_records_degraded_paths_for_invalid_sensitivity_artifact(
@@ -2418,15 +2531,23 @@ def test_build_decision_packet_includes_causal_validity_section(tmp_path) -> Non
                 "honest_hte": {"enabled": True},
             },
             "checks": {
+                "sensitivity": {
+                    "status": "success",
+                    "e_value": 1.8,
+                    "rosenbaum_gamma": 1.4,
+                    "is_robust": True,
+                },
                 "icp_invariance": {"status": "success"},
                 "proximal_bridge": {"status": "success"},
                 "recoverability": {"status": "skipped", "reason": "missing_mgraph"},
                 "pag_refinement": {"status": "success"},
             },
-            "capability_matrix": {"icp_invariance": "available"},
+            "capability_matrix": {"e_values": "available", "icp_invariance": "available"},
         },
         PutOptions(kind="scientist.causal_validity_bundle", media_type="application/json"),
+        canon_spec=CanonSpec(forbid_floats=False),
     )
+    raw_validity = store.get_bytes(validity_ref.artifact_id)
 
     state = ExperimentState(
         run_id="R_packet_causal_validity",
@@ -2439,10 +2560,24 @@ def test_build_decision_packet_includes_causal_validity_section(tmp_path) -> Non
     )
     outcome = BuildDecisionPacketNode().execute(ctx, state)
     packet_ref = outcome.artifacts[0]
-    payload = from_canonical_bytes(store.get_bytes(packet_ref.artifact_id))
+    reader = FileSystemCAS(tmp_path)
+    payload = from_canonical_bytes(reader.get_bytes(packet_ref.artifact_id))
 
+    assert reader.get_bytes(validity_ref.artifact_id) == raw_validity
     assert payload["causal_validity"]["ref"] == str(validity_ref.artifact_id)
-    assert payload["causal_validity"]["content"]["checks"]["icp_invariance"]["status"] == "success"
+    content = payload["causal_validity"]["content"]
+    assert content["checks"]["sensitivity"] == {
+        "status": "success",
+        "e_value": None,
+        "e_value_status": "not_established",
+        "e_value_reason": "selected_effect_scale_not_established",
+        "rosenbaum_gamma": 1.4,
+    }
+    assert content["checks"]["icp_invariance"]["status"] == "success"
+    assert content["capability_matrix"] == {
+        "e_values": "not_established",
+        "icp_invariance": "available",
+    }
     assert payload["diagnostics_summary"]["icp_status"] == "success"
     assert payload["diagnostics_summary"]["pag_refinement_status"] == "success"
 

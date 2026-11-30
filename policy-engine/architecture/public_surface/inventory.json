@@ -3862,8 +3862,8 @@
         {
           "module": "polisyos.core.llm",
           "facade_mode_observed": "eager_exports",
-          "export_count": 32,
-          "known_export_count": 32,
+          "export_count": 33,
+          "known_export_count": 33,
           "exports": [
             "SECRET_AND_PII_SCAN_SCOPES",
             "SECRET_PII_DETECTOR_VERSION",
@@ -3893,6 +3893,7 @@
             "LLMProducerIntent",
             "LLMProducerSettlement",
             "LLMSettledResponse",
+            "LLMSettlementAck",
             "LLMSettlementIntegrityError",
             "LLMSettlementOwnershipError",
             "has_managed_prepared_producer_request",
@@ -3922,8 +3923,8 @@
                 "path": "src/polisyos/core/llm/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3083,
-                "sha256": "b83b838ef76a54d430f8161efeb6ab4baba3652caaa1a354f58f5201ef8b00d0"
+                "bytes": 3198,
+                "sha256": "45416b14f8724f57354584cae14f78ae9fa5fd1a002da942f34255ebfb5b728f"
               },
               {
                 "path": "src/polisyos/core/llm",
@@ -4812,8 +4813,8 @@
         "polisyos.ir.world"
       ],
       "major_subsystem": true,
-      "export_count": 545,
-      "known_export_count": 545,
+      "export_count": 546,
+      "known_export_count": 546,
       "exports": [
         "GATE_REQUEST_SCHEMA_VERSION",
         "SLOT_ID_PATTERN",
@@ -5304,6 +5305,7 @@
         "load_post_adaptation_policy_value_summary",
         "load_posterior_summary",
         "load_proof_bundle",
+        "load_sensitivity_analysis_bundle",
         "load_sensitivity_result",
         "load_simulation_result_subject_uncertainty_projection",
         "load_simulation_result_uncertainty_admission",
@@ -5370,8 +5372,8 @@
         {
           "module": "polisyos.ir",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 545,
-          "known_export_count": 545,
+          "export_count": 546,
+          "known_export_count": 546,
           "exports": [
             "GATE_REQUEST_SCHEMA_VERSION",
             "SLOT_ID_PATTERN",
@@ -5862,6 +5864,7 @@
             "load_post_adaptation_policy_value_summary",
             "load_posterior_summary",
             "load_proof_bundle",
+            "load_sensitivity_analysis_bundle",
             "load_sensitivity_result",
             "load_simulation_result_subject_uncertainty_projection",
             "load_simulation_result_uncertainty_admission",
@@ -5943,8 +5946,8 @@
                 "path": "src/polisyos/ir/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 77054,
-                "sha256": "a04f718b8b2c300465931a1cb76adeef82e25b0d8418c9a42d535d708bc227dd"
+                "bytes": 77232,
+                "sha256": "85455161db7d36f00ffe2c428b288da075baab197d3d2e5f771cc375c5ed4132"
               },
               {
                 "path": "src/polisyos/ir",
@@ -14709,8 +14712,8 @@
         "polisyos.scientist.policy_design"
       ],
       "major_subsystem": true,
-      "export_count": 52,
-      "known_export_count": 52,
+      "export_count": 53,
+      "known_export_count": 53,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -14752,6 +14755,7 @@
         "build_knowledge_tool_registry",
         "create_traced_gateway_client",
         "GatewayLLMConfig",
+        "GatewayLLMResponse",
         "gateway_cache_reuse_scope",
         "is_llm_simulation_mode_enabled",
         "discover_scientist_nodes",
@@ -14774,8 +14778,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 52,
-          "known_export_count": 52,
+          "export_count": 53,
+          "known_export_count": 53,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -14817,6 +14821,7 @@
             "build_knowledge_tool_registry",
             "create_traced_gateway_client",
             "GatewayLLMConfig",
+            "GatewayLLMResponse",
             "gateway_cache_reuse_scope",
             "is_llm_simulation_mode_enabled",
             "discover_scientist_nodes",
@@ -14854,8 +14859,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10146,
-                "sha256": "e60720734b98cad9b0cbdba4dded87ef55c377853f431a866e045f68f7735c82"
+                "bytes": 10387,
+                "sha256": "4b31c8085e0b5f7af0fc9784aeb17d215f6eae4b64317b02bef5265973e02c07"
               },
               {
                 "path": "src/polisyos/scientist",

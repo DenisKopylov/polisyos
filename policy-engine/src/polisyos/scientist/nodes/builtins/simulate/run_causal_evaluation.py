@@ -430,25 +430,23 @@ def _build_refutation_params(
 def _build_sensitivity_params(
     *,
     report: CausalEffectReport,
-    method_params: dict[str, Any],
     state: ExperimentState,
     data: GraphCausalData,
 ) -> dict[str, Any]:
-    params: dict[str, Any] = {
-        "point_estimate": report.point_estimate,
-        "sample_size": data.sample_size,
-        "covariates": list(data.covariates),
-    }
-    if report.confidence_interval is not None:
-        params["confidence_interval"] = [
-            float(report.confidence_interval[0]),
-            float(report.confidence_interval[1]),
-        ]
-    if report.standard_error is not None:
-        params["standard_error"] = float(report.standard_error)
-    if "baseline_risk" in method_params:
-        params["baseline_risk"] = method_params["baseline_risk"]
-    params.update(_coerce_method_params(state.params.get("causal_sensitivity_params")))
+    """Bind sensitivity analysis to the selected estimate and observation count."""
+    params = _coerce_method_params(state.params.get("causal_sensitivity_params"))
+    params.update(
+        point_estimate=report.point_estimate,
+        confidence_interval=(
+            list(report.confidence_interval) if report.confidence_interval is not None else None
+        ),
+        standard_error=report.standard_error,
+        sample_size=data.sample_size,
+        conversion_method="omit_e_value",
+    )
+    params.setdefault("covariates", list(data.covariates))
+    # The current causal report carries no independently selected risk scale or baseline.
+    params.pop("baseline_risk", None)
     return params
 
 
@@ -887,13 +885,10 @@ def _recompute_failed_sensitivity(
     if attempt_ref is None:
         raise ValueError("sensitivity_failure_evidence_missing")
     offered = _load_output_contract_json(ctx, attempt_ref)
-    params = dict(state.causal_method_params or state.params.get("causal_method_params") or {})
     spec = JobSpec(
         job_kind="method",
         method_fqn="causal.sensitivity.sensitivity_metrics@1.0.0",
-        method_params=_build_sensitivity_params(
-            report=report, method_params=params, state=state, data=data
-        ),
+        method_params=_build_sensitivity_params(report=report, state=state, data=data),
         seed=int(state.params.get("random_seed", 0) or 0),
     )
     if offered.get("spec") != spec.model_dump(mode="json"):
@@ -1460,7 +1455,6 @@ class RunCausalEvaluationNode:
                     method_fqn="causal.sensitivity.sensitivity_metrics@1.0.0",
                     method_params=_build_sensitivity_params(
                         report=report,
-                        method_params=method_params,
                         state=state,
                         data=sensitivity_input,
                     ),

@@ -672,6 +672,7 @@ class SensitivityMetrics:
     def pure_step(
         state: GraphCausalData | Mapping[str, Any], params: Mapping[str, Any]
     ) -> dict[str, Any]:
+        """Compute sensitivity diagnostics with the selected E-value conversion policy."""
         data = (
             state if isinstance(state, GraphCausalData) else GraphCausalData.model_validate(state)
         )
@@ -687,25 +688,30 @@ class SensitivityMetrics:
             sample_size = int(data.sample_size)
         else:
             sample_size = int(sample_size_raw)
-        baseline_risk = _to_optional_float(params.get("baseline_risk"), name="baseline_risk")
-        if baseline_risk is not None and not (0.0 < baseline_risk < 1.0):
-            warnings.append("baseline_risk must be in (0,1); ignored")
-            baseline_risk = None
-
         requested_conversion = str(params.get("conversion_method", "auto"))
-        conversion_method, conversion_warning = _resolve_conversion_method(
-            requested=requested_conversion,
-            baseline_risk=baseline_risk,
-        )
-        if conversion_warning:
-            warnings.append(conversion_warning)
-
-        e_value, e_value_ci_lower, e_value_result = _compute_evalue(
-            point_estimate=point_estimate,
-            confidence_interval=confidence_interval,
-            conversion_method=conversion_method,
-            baseline_risk=baseline_risk,
-        )
+        if requested_conversion == "omit_e_value":
+            conversion_method = None
+            e_value = None
+            e_value_ci_lower = None
+            e_value_result = None
+            warnings.append("selected_effect_scale_not_established")
+        else:
+            baseline_risk = _to_optional_float(params.get("baseline_risk"), name="baseline_risk")
+            if baseline_risk is not None and not (0.0 < baseline_risk < 1.0):
+                warnings.append("baseline_risk must be in (0,1); ignored")
+                baseline_risk = None
+            conversion_method, conversion_warning = _resolve_conversion_method(
+                requested=requested_conversion,
+                baseline_risk=baseline_risk,
+            )
+            if conversion_warning:
+                warnings.append(conversion_warning)
+            e_value, e_value_ci_lower, e_value_result = _compute_evalue(
+                point_estimate=point_estimate,
+                confidence_interval=confidence_interval,
+                conversion_method=conversion_method,
+                baseline_risk=baseline_risk,
+            )
 
         robustness_value, partial_r2_treatment, robustness_warning = _compute_robustness(
             point_estimate=point_estimate,

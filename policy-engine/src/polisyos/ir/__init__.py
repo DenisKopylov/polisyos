@@ -526,6 +526,7 @@ __all__ = [
     "load_post_adaptation_policy_value_summary",
     "load_posterior_summary",
     "load_proof_bundle",
+    "load_sensitivity_analysis_bundle",
     "load_sensitivity_result",
     "load_simulation_result_subject_uncertainty_projection",
     "load_simulation_result_uncertainty_admission",
@@ -1893,6 +1894,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "load_posterior_summary": (
         "polisyos.ir.analytics.posterior_summary",
         "load_posterior_summary",
+    ),
+    "load_sensitivity_analysis_bundle": (
+        "polisyos.ir.analytics.sensitivity",
+        "load_sensitivity_analysis_bundle",
     ),
     "load_sensitivity_result": (
         "polisyos.ir.analytics.sensitivity",

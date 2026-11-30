@@ -684,6 +684,174 @@ def test_fail_when_method_output_report_is_invalid(
     assert "report is invalid" in outcome.error.message
 
 
+def test_causal_sensitivity_omits_unestablished_effect_scale(tmp_path):
+    """A selected mean-difference estimate cannot be projected as a log risk ratio."""
+    from polisyos.core import artifacts
+    from polisyos.foundry.methods.causal import HTEObservationalData
+    from polisyos.ir.analytics.causal import CausalEffectReport, EstimationStatus
+    from polisyos.ir.analytics.sensitivity import (
+        SensitivityResult,
+        load_sensitivity_result,
+        persist_sensitivity_result,
+    )
+    from polisyos.scientist.compute.job_spec import JobSpec
+    from polisyos.scientist.compute.runner import run_job
+    from polisyos.scientist.methods.causal.validity import persist_causal_validity_bundle
+    from polisyos.scientist.nodes.builtins.simulate import run_causal_evaluation as owner
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+
+    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    rng = np.random.default_rng(77)
+    covariate = rng.normal(size=80)
+    treatment = rng.binomial(1, 0.5, size=80).astype(float)
+    outcome = 20.0 + 2.0 * treatment + 0.4 * covariate + rng.normal(scale=0.3, size=80)
+    data = HTEObservationalData(
+        outcome=outcome,
+        treatment=treatment,
+        covariates=covariate[:, None],
+        feature_names=["observed_covariate"],
+    )
+    source = store.put_json(
+        data.model_dump(mode="json"),
+        PutOptions(
+            kind="ir.observational_data",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.ir.ObservationalData", version="1.0"),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    fqn = "causal.treatment_effects.tmle@1.0.0"
+    method_params = {
+        "propensity_backend": "logistic",
+        "outcome_backend": "linear",
+        "calibration_mode": "none",
+        "outcome_scaling": "raw",
+        "crossfit_folds": 3,
+        "n_repeats": 1,
+        "random_seed": 18,
+        "ci_mode": "wald",
+        "inference_profile": "regular_iid",
+        "coverage_guard": "off",
+    }
+    validity_settings = {
+        "enabled": True,
+        "enable_icp": False,
+        "enable_proximal": False,
+        "enable_recoverability": False,
+        "enable_pag_refinement": False,
+    }
+    state = ExperimentState(
+        run_id="R_fg35_continuous",
+        observational_data_ref=source,
+        causal_method_fqn=fqn,
+        causal_method_params=method_params,
+        params={"causal_validity": validity_settings},
+    )
+    # The candidate MethodJob does not grant EvalSafety admission to a workflow.
+    ctx = SimpleNamespace(store=store)
+    owner.ensure_causal_methods_registered()
+    causal = owner._run_primary_causal_job(
+        ctx=ctx,
+        state=state,
+        spec=JobSpec(job_kind="method", method_fqn=fqn, method_params=method_params, seed=18),
+        observational_data=data,
+    )
+    assert not causal.issues
+    assert causal.method_result_ref is not None
+    report = CausalEffectReport.model_validate(
+        artifacts.load_core_json_artifact(store, causal.method_result_ref)["report"]
+    )
+    assert report.status == EstimationStatus.SUCCESS
+    assert report.point_estimate == pytest.approx(2.0, abs=0.2)
+    assert min(outcome) > 19.0
+    rows = owner._coerce_sensitivity_input(data)
+    assert rows is not None
+    offered = state.model_copy(
+        update={
+            "params": {
+                **state.params,
+                "causal_sensitivity_params": {
+                    "point_estimate": 0.1,
+                    "confidence_interval": [0.05, 0.15],
+                    "standard_error": 0.01,
+                    "sample_size": 10,
+                    "conversion_method": "ate_to_rr_approx",
+                    "baseline_risk": 0.4,
+                    "alpha": 0.10,
+                },
+            }
+        }
+    )
+    params = owner._build_sensitivity_params(report=report, state=offered, data=rows)
+    assert params["point_estimate"] == report.point_estimate
+    assert params["confidence_interval"] == list(report.confidence_interval)
+    assert params["standard_error"] == report.standard_error
+    assert params["sample_size"] == 80
+    assert params["alpha"] == 0.10
+    sensitivity = run_job(
+        JobSpec(
+            job_kind="method",
+            method_fqn="causal.sensitivity.sensitivity_metrics@1.0.0",
+            method_params=params,
+            seed=18,
+        ),
+        cas_root=store.root,
+        method_state=rows,
+    )
+    assert not sensitivity.issues
+    assert sensitivity.method_result_ref is not None
+    saved_method = artifacts.load_core_json_artifact(store, sensitivity.method_result_ref)
+    diagnostics = SensitivityResult.model_validate(saved_method["sensitivity_result"])
+    inputs = [
+        artifacts.input_ref_from_artifact_ref(ref, role=role)
+        for role, ref in (
+            ("causal_method_result", causal.method_result_ref),
+            ("causal_method_evidence", causal.method_evidence_ref),
+            ("causal_sensitivity_method_result", sensitivity.method_result_ref),
+            ("causal_sensitivity_method_evidence", sensitivity.method_evidence_ref),
+        )
+        if ref is not None
+    ]
+    result_ref = persist_sensitivity_result(
+        _ensure_ir_artifact_store(store), diagnostics, inputs=inputs
+    )
+    fresh = artifacts.FileSystemCAS(store.root)
+    reopened = load_sensitivity_result(_ensure_ir_artifact_store(fresh), result_ref)
+    assert reopened == diagnostics
+    assert reopened.e_value is None
+    assert reopened.e_value_ci_lower is None
+    assert reopened.e_value_result is None
+    assert reopened.conversion_method is None
+    assert reopened.rosenbaum_gamma is not None
+    assert "selected_effect_scale_not_established" in saved_method["warnings"]
+    validity_ref = persist_causal_validity_bundle(
+        ctx=ctx,
+        state=offered,
+        report=report,
+        method_fqn=fqn,
+        method_params=method_params,
+        observational_data=data,
+        seed=18,
+        sensitivity_ref=owner._to_core_artifact_ref(result_ref),
+        sensitivity_auto={
+            "status": "success",
+            "e_value": 14.65,
+            "rosenbaum_gamma": reopened.rosenbaum_gamma,
+        },
+        inputs=inputs,
+    )
+    assert validity_ref is not None
+    validity = artifacts.load_core_json_artifact(fresh, validity_ref)
+    assert validity["checks"]["sensitivity"]["e_value"] is None
+    assert validity["checks"]["sensitivity"]["e_value_status"] == "not_established"
+    assert (
+        validity["checks"]["sensitivity"]["e_value_reason"]
+        == "selected_effect_scale_not_established"
+    )
+    assert validity["capability_matrix"]["e_values"] == "not_established"
+
+
 @pytest.fixture
 def causal_recorded_output_case(tmp_path, monkeypatch):
     """Actual recorded source and MethodBackend, no guarded-node admission shortcut."""

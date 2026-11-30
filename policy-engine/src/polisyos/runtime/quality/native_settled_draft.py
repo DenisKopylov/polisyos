@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
     from datetime import datetime
 
-    from polisyos.core.llm.settlement import LLMProducerSettlement, LLMSettledResponse
+    from polisyos.core.llm import LLMProducerSettlement, LLMSettledResponse
     from polisyos.runtime.quality.design_generation import LLMGenerationCall
     from polisyos.scientist.orchestration.engine.budget_ledger import (
         BudgetLedgerProducerRecord,
@@ -93,7 +93,7 @@ def _verify_settled_draft(
     failed_at: datetime,
 ) -> LLMProducerSettlement:
     """Read the exact settled bytes and exclude later work in the same action window."""
-    from polisyos.core.llm.settlement import (
+    from polisyos.core.llm import (
         LLMProducerEvent,
         LLMProducerSettlement,
         LLMSettlementAck,
@@ -427,7 +427,7 @@ def _settled_n4_response(
     spend: BudgetLedgerSpendReceipt,
     response_text: str,
 ) -> LLMProducerSettlement:
-    from polisyos.core.llm.settlement import (
+    from polisyos.core.llm import (
         LLMProducerEvent,
         LLMProducerSettlement,
         LLMSettlementAck,
@@ -465,9 +465,9 @@ def _verify_baseline_n4_response(
     calls: tuple[LLMGenerationCall, ...],
 ) -> LLMSettledResponse:
     """Reconcile one original producer receipt with its selected durable source bytes."""
-    from polisyos.core.llm.settlement import LLMSettledResponse
+    from polisyos.core.llm import LLMSettledResponse
+    from polisyos.scientist import GatewayLLMResponse
     from polisyos.scientist.orchestration.engine.budget_ledger import _reentry_prefix
-    from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
 
     if (
         snapshot.ledger_id != window.ledger_id
@@ -658,7 +658,7 @@ def _adopt_settled_n4(
     producer_context: Mapping[str, Any] | None,
 ) -> LLMSettledResponse | None:
     """Adopt selected settled N4 outputs or fence work that replays paid requests."""
-    from polisyos.core.llm.settlement import LLMSettledResponse
+    from polisyos.core.llm import LLMSettledResponse
 
     adoption = _N4_ACTIVE.get()
     if adoption is None:
@@ -701,7 +701,7 @@ def _adopt_settled_n4(
                 raise ValueError("native_settled_n4_draft_request_mismatch")
             adoption.latest_proof = proof
             adoption.draft_consumed = True
-            from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
+            from polisyos.scientist import GatewayLLMResponse
 
             return LLMSettledResponse(
                 GatewayLLMResponse(
@@ -746,7 +746,7 @@ def _adopt_settled_n4(
                 raise ValueError("native_settled_n4_occurrence_request_mismatch")
             adoption.latest_proof = proof
             adoption.occurrence_index += 1
-            from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
+            from polisyos.scientist import GatewayLLMResponse
 
             return LLMSettledResponse(
                 GatewayLLMResponse(content=selected.response_text, model=settlement.event.model),
@@ -825,9 +825,8 @@ def _adopt_settled_draft(
         return _adopt_settled_n4(client, kwargs, producer_context)
     if producer_context is None:
         raise ValueError("native_settled_draft_producer_context_missing")
-    from polisyos.core.llm import TracedLLMClient
-    from polisyos.core.llm.settlement import LLMSettledResponse
-    from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
+    from polisyos.core.llm import LLMSettledResponse, TracedLLMClient
+    from polisyos.scientist import GatewayLLMResponse
 
     with adoption.lock:
         if producer_context["stage"] != "draft":

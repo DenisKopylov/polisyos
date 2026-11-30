@@ -168,3 +168,8 @@ scope name remains compatible. Factory construction and Native preflight use
 the same live simulation-flag parser. Entering the scope binds the supplied
 producer ledger and cache-reuse guard; it does not issue action permission,
 settlement, source authority or publication rights.
+
+The facade also exposes `GatewayLLMResponse`, the existing normalized
+completion payload. Native recovery uses this type to carry the selected
+response bytes and model through the existing settlement boundary. Usage is
+unknown when the retained settlement has no usage evidence.

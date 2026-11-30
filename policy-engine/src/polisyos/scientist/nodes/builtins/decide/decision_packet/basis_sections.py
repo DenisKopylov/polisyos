@@ -26,7 +26,11 @@ from polisyos.ir import (
     CausalSensitivityResultRef,
     NormativeArbitrationResult,
     NormativeArbitrationResultRef,
+    SensitivityAnalysisBundle,
+    SensitivityAnalysisBundleRef,
+    SensitivityAnalysisIndex,
     load_normative_arbitration_result,
+    load_sensitivity_analysis_bundle,
     load_sensitivity_result,
     persist_sensitivity_analysis_bundle,
     sensitivity_analysis_bundle_from_result,
@@ -49,6 +53,7 @@ from polisyos.scientist.nodes.builtins.decide.decision_packet_support import _pa
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_ENSEMBLE_REF,
     ARTIFACT_CAUSAL_REPORT_REF,
+    ARTIFACT_CAUSAL_VALIDITY_BUNDLE_REF,
     ARTIFACT_ECONOMETRIC_EVIDENCE_REF,
     ARTIFACT_INPUT_BINDING_REPORT_REF,
     ARTIFACT_NORMATIVE_ARBITRATION_RESULT_REF,
@@ -65,6 +70,11 @@ from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 
 logger = common_logger.get_logger(__name__)
+
+_SENSITIVITY_E_VALUE_UNAVAILABLE = {
+    "e_value_status": "not_established",
+    "e_value_reason": "selected_effect_scale_not_established",
+}
 
 
 def _model_artifact_refs(value: object) -> tuple[ArtifactRef, ...]:
@@ -345,7 +355,11 @@ def _build_aux_artifact_section(
     try:
         artifact_obj = load_core_json_artifact(ctx.store, ref)
         if isinstance(artifact_obj, dict):
-            payload["content"] = artifact_obj
+            payload["content"] = (
+                _project_causal_validity_sensitivity(artifact_obj)
+                if key == ARTIFACT_CAUSAL_VALIDITY_BUNDLE_REF
+                else artifact_obj
+            )
         else:
             payload["content_type"] = type(artifact_obj).__name__
     except _DECISION_PACKET_LOAD_ERRORS as exc:
@@ -361,24 +375,119 @@ def _build_aux_artifact_section(
     return payload
 
 
+def _is_e_value_field(name: str) -> bool:
+    normalized = "".join(character for character in name.casefold() if character.isalnum())
+    return normalized.startswith("evalue") or normalized == "conversionmethod"
+
+
+def _without_unbound_e_values(value: Any) -> tuple[Any, bool]:
+    if isinstance(value, list):
+        projected = [_without_unbound_e_values(item) for item in value]
+        return [item for item, _ in projected], any(removed for _, removed in projected)
+    if not isinstance(value, dict):
+        return value, False
+
+    payload: dict[str, Any] = {}
+    included_e_value = False
+    for key, item in value.items():
+        if _is_e_value_field(key):
+            included_e_value = included_e_value or (
+                item is not None and key not in _SENSITIVITY_E_VALUE_UNAVAILABLE
+            )
+            continue
+        payload[key], removed = _without_unbound_e_values(item)
+        # A configured threshold alone does not participate in the verdict.
+        included_e_value = included_e_value or (removed and key != "thresholds")
+    if included_e_value:
+        payload.pop("is_robust", None)
+        payload.pop("interpretation", None)
+    return payload, included_e_value
+
+
+def _project_causal_validity_sensitivity(content: dict[str, Any]) -> dict[str, Any]:
+    projection = dict(content)
+    checks = content.get("checks")
+    sensitivity = checks.get("sensitivity") if isinstance(checks, dict) else None
+    if isinstance(sensitivity, dict):
+        sensitivity_projection, _ = _without_unbound_e_values(sensitivity)
+        projection["checks"] = {
+            **checks,
+            "sensitivity": {
+                **sensitivity_projection,
+                "e_value": None,
+                **_SENSITIVITY_E_VALUE_UNAVAILABLE,
+            },
+        }
+    capabilities = content.get("capability_matrix")
+    if isinstance(capabilities, dict) and "e_values" in capabilities:
+        projection["capability_matrix"] = {
+            **capabilities,
+            "e_values": _SENSITIVITY_E_VALUE_UNAVAILABLE["e_value_status"],
+        }
+    return projection
+
+
+def _project_sensitivity_bundle(
+    bundle: SensitivityAnalysisBundle,
+) -> SensitivityAnalysisBundle:
+    return bundle.model_copy(
+        update={
+            "indices": [
+                SensitivityAnalysisIndex(
+                    name=index.name,
+                    parameter=index.parameter,
+                    source=index.source,
+                    blocking_reason=_SENSITIVITY_E_VALUE_UNAVAILABLE["e_value_reason"],
+                )
+                if _is_e_value_field(index.name)
+                or (index.parameter is not None and _is_e_value_field(index.parameter))
+                else index.model_copy(
+                    update={"metadata": _without_unbound_e_values(index.metadata)[0]}
+                )
+                for index in bundle.indices
+            ],
+            "source_payloads": _without_unbound_e_values(bundle.source_payloads)[0],
+            "diagnostics": _without_unbound_e_values(bundle.diagnostics)[0],
+        }
+    )
+
+
 def _build_sensitivity_section(
     ctx: ExecutionContext,
     artifacts_index: dict[str, ArtifactRef],
     *,
     packet_payload: dict[str, object] | None = None,
 ) -> dict[str, object] | None:
-    from polisyos.core.artifacts import load_core_json_artifact
-
+    # DecisionPacket has no admitted risk-scale input for the selected causal effect.
+    # A matching effect estimate or a typed conversion does not supply that evidence.
     canonical_ref = artifacts_index.get(ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF)
+    canonical_failure = None
     if canonical_ref is not None:
         try:
-            artifact_obj = load_core_json_artifact(ctx.store, canonical_ref)
+            store = _ensure_ir_artifact_store(ctx.store)
+            bundle_ref = SensitivityAnalysisBundleRef.model_validate(
+                canonical_ref.model_dump(mode="json")
+            )
+            bundle = load_sensitivity_analysis_bundle(store, bundle_ref)
+            projection = _project_sensitivity_bundle(bundle)
+            if projection != bundle:
+                bundle_ref = persist_sensitivity_analysis_bundle(
+                    store,
+                    projection,
+                    inputs=[input_ref_from_artifact_ref(canonical_ref, role="sensitivity_bundle")],
+                )
             return {
                 "ref": str(canonical_ref.artifact_id),
-                "sensitivity_analysis_bundle_ref": str(canonical_ref.artifact_id),
-                "content": artifact_obj,
+                "sensitivity_analysis_bundle_ref": str(bundle_ref.artifact_id),
+                "content": projection.model_dump(mode="json"),
+                **_SENSITIVITY_E_VALUE_UNAVAILABLE,
             }
         except _DECISION_PACKET_LOAD_ERRORS as exc:
+            canonical_failure = {
+                "ref": str(canonical_ref.artifact_id),
+                "parse_warning": "sensitivity_bundle_parse_failed",
+                **_SENSITIVITY_E_VALUE_UNAVAILABLE,
+            }
             _record_decision_packet_section_degraded(
                 packet_payload,
                 operation="load_sensitivity_analysis_bundle",
@@ -390,8 +499,11 @@ def _build_sensitivity_section(
 
     ref = artifacts_index.get(ARTIFACT_SENSITIVITY_RESULT_REF)
     if ref is None:
-        return None
-    payload: dict[str, object] = {"ref": str(ref.artifact_id)}
+        return canonical_failure
+    payload: dict[str, object] = {
+        "ref": str(ref.artifact_id),
+        **_SENSITIVITY_E_VALUE_UNAVAILABLE,
+    }
     try:
         result = load_sensitivity_result(
             _ensure_ir_artifact_store(ctx.store),
@@ -406,29 +518,17 @@ def _build_sensitivity_section(
             ref=ref,
             artifact_key=ARTIFACT_SENSITIVITY_RESULT_REF,
         )
-        try:
-            artifact_obj = load_core_json_artifact(ctx.store, ref)
-            if isinstance(artifact_obj, dict):
-                payload["content"] = artifact_obj
-        except _DECISION_PACKET_LOAD_ERRORS as fallback_exc:
-            payload["parse_warning"] = "artifact_parse_failed"
-            _record_decision_packet_section_degraded(
-                packet_payload,
-                operation="load_sensitivity_fallback_artifact",
-                reason="sensitivity_fallback_artifact_load_failed",
-                exc=fallback_exc,
-                ref=ref,
-                artifact_key=ARTIFACT_SENSITIVITY_RESULT_REF,
-            )
-        payload.setdefault("parse_warning", "sensitivity_parse_failed")
+        payload["parse_warning"] = "sensitivity_parse_failed"
         return payload
 
-    content = result.model_dump(mode="json")
+    content, _ = _without_unbound_e_values(result.model_dump(mode="json"))
     try:
-        bundle = sensitivity_analysis_bundle_from_result(
-            result,
-            bundle_id=f"legacy_sensitivity_result_{str(ref.artifact_id)[:12]}",
-            source_ref=str(ref.artifact_id),
+        bundle = _project_sensitivity_bundle(
+            sensitivity_analysis_bundle_from_result(
+                result,
+                bundle_id=f"legacy_sensitivity_result_{str(ref.artifact_id)[:12]}",
+                source_ref=str(ref.artifact_id),
+            )
         )
         bundle_ref = persist_sensitivity_analysis_bundle(
             _ensure_ir_artifact_store(ctx.store),
@@ -447,10 +547,10 @@ def _build_sensitivity_section(
             ref=ref,
             artifact_key=ARTIFACT_SENSITIVITY_RESULT_REF,
         )
+    is_robust = content.get("is_robust")
+    summary_status = {True: "robust", False: "fragile"}.get(is_robust, "not_established")
     content["summary"] = {
-        "status": "robust" if result.is_robust else "fragile",
-        "e_value": result.e_value,
-        "e_value_ci_lower": result.e_value_ci_lower,
+        "status": summary_status,
         "robustness_value": result.robustness_value,
         "rosenbaum_gamma": result.rosenbaum_gamma,
         "benchmark_covariate_count": len(result.benchmark_covariates),

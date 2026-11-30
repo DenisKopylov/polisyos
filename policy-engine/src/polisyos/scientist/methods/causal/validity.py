@@ -314,7 +314,9 @@ def _build_sensitivity_check(
             if sensitivity_ref is not None
             else _normalize_optional_string(sensitivity_auto.get("artifact_id"))
         ),
-        "e_value": _normalize_optional_float(sensitivity_auto.get("e_value")),
+        "e_value": None,
+        "e_value_status": "not_established",
+        "e_value_reason": "selected_effect_scale_not_established",
         "rosenbaum_gamma": _normalize_optional_float(sensitivity_auto.get("rosenbaum_gamma")),
         "is_robust": (
             bool(sensitivity_auto.get("is_robust")) if "is_robust" in sensitivity_auto else None
@@ -1021,7 +1023,7 @@ def _build_capability_matrix(
     checks: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, str]:
     return {
-        "e_values": "available",
+        "e_values": str(checks.get("sensitivity", {}).get("e_value_status", "not_established")),
         "sensitivity_reporting": "available",
         "honest_causal_forest_ci": "available",
         "spatial_interference_hodge": _capability_state(checks.get("spatial_interference")),

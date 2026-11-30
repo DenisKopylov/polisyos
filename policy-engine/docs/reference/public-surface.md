@@ -88,14 +88,14 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
 | `polisyos.core` | `public_stable` | `lazy_facade` | 135 | `team-polisyos` | `src/polisyos/core/README.md` |
-| `polisyos.ir` | `public_stable` | `lazy_facade` | 545 | `team-polisyos` | `src/polisyos/ir/README.md` |
+| `polisyos.ir` | `public_stable` | `lazy_facade` | 546 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 56 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 31 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 52 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 53 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -384,7 +384,7 @@ timestamps
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
-| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 32 |
+| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 33 |
 | `polisyos.core.llm.cache_settlement` | `src/polisyos/core/llm/cache_settlement.py` | `eager_exports` | 8 |
 | `polisyos.core.observability` | `src/polisyos/core/observability/__init__.py` | `eager_exports` | 25 |
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
@@ -1952,7 +1952,7 @@ SafetyPass
 - Facade: `eager_exports`
 - Summary: Exports LLM pricing, retry, tracing, and response-normalization helpers.
 
-<details><summary>Entrypoint exports (32)</summary>
+<details><summary>Entrypoint exports (33)</summary>
 
 ```text
 SECRET_AND_PII_SCAN_SCOPES
@@ -1983,6 +1983,7 @@ LLMProducerEvent
 LLMProducerIntent
 LLMProducerSettlement
 LLMSettledResponse
+LLMSettlementAck
 LLMSettlementIntegrityError
 LLMSettlementOwnershipError
 has_managed_prepared_producer_request
@@ -2394,7 +2395,7 @@ security
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 545 |
+| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 546 |
 | `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 334 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
@@ -2414,7 +2415,7 @@ security
 - Facade: `lazy_facade`
 - Summary: Expose the stable IR contract surface through a lazy package facade.
 
-<details><summary>Entrypoint exports (545)</summary>
+<details><summary>Entrypoint exports (546)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
@@ -2906,6 +2907,7 @@ load_policy_recommendation
 load_post_adaptation_policy_value_summary
 load_posterior_summary
 load_proof_bundle
+load_sensitivity_analysis_bundle
 load_sensitivity_result
 load_simulation_result_subject_uncertainty_projection
 load_simulation_result_uncertainty_admission
@@ -4095,7 +4097,7 @@ world_event_id_from_payload
 
 </details>
 
-<details><summary>Supported exports (545)</summary>
+<details><summary>Supported exports (546)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
@@ -4587,6 +4589,7 @@ load_policy_recommendation
 load_post_adaptation_policy_value_summary
 load_posterior_summary
 load_proof_bundle
+load_sensitivity_analysis_bundle
 load_sensitivity_result
 load_simulation_result_subject_uncertainty_projection
 load_simulation_result_uncertainty_admission
@@ -6855,7 +6858,7 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 52 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 53 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
@@ -6874,7 +6877,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (52)</summary>
+<details><summary>Entrypoint exports (53)</summary>
 
 ```text
 create_n4_producer_binding
@@ -6917,6 +6920,7 @@ build_epoch_claim_lifecycle_bridge
 build_knowledge_tool_registry
 create_traced_gateway_client
 GatewayLLMConfig
+GatewayLLMResponse
 gateway_cache_reuse_scope
 is_llm_simulation_mode_enabled
 discover_scientist_nodes
@@ -7678,7 +7682,7 @@ trace_to_mutation_hints
 
 </details>
 
-<details><summary>Supported exports (52)</summary>
+<details><summary>Supported exports (53)</summary>
 
 ```text
 create_n4_producer_binding
@@ -7721,6 +7725,7 @@ build_epoch_claim_lifecycle_bridge
 build_knowledge_tool_registry
 create_traced_gateway_client
 GatewayLLMConfig
+GatewayLLMResponse
 gateway_cache_reuse_scope
 is_llm_simulation_mode_enabled
 discover_scientist_nodes

@@ -33,8 +33,10 @@ telemetry, cost estimation, response parsing, and retry logic so domain packages
 - `LLMManagedProducerOutcomeError` carries the existing typed producer outcome.
 - `has_managed_prepared_producer_request` checks the existing managed request
   scope used by the Scientist clients.
-- `LLMProducerSettlement` and `LLMSettledResponse` are the existing managed
-  settlement boundary types consumed by Runtime.
+- `LLMProducerEvent`, `LLMSettlementAck`, `LLMProducerSettlement`, and
+  `LLMSettledResponse` carry the managed settlement. Runtime recovery
+  reconciles the original event and payload digest against the durable ledger
+  before reconstructing the response envelope.
 - `LLMSettlementIntegrityError` and `LLMAccountingError` retain the original
   strict-settlement and traced-accounting error identities.
 - `LLMResponseData`

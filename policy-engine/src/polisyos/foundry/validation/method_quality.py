@@ -1779,7 +1779,21 @@ def _sensitivity_from_payloads(
     report: dict[str, Any],
     evidence: dict[str, Any],
     result: dict[str, Any],
+    live_result: bool,
 ) -> dict[str, Any]:
+    if live_result:
+        from polisyos.foundry.methods.catalog.causal.sensitivity_metrics import SensitivityResult
+
+        native = output.get("sensitivity_result")
+        if (
+            isinstance(native, SensitivityResult)
+            and native.e_value is not None
+            and native.e_value_result is not None
+            and native.conversion_method == native.e_value_result.method
+            and native.conversion_method in {"ate_to_rr_log", "ate_to_rr_approx"}
+        ):
+            return native.model_dump(mode="json")
+
     metadata = _mapping(report.get("metadata"))
     artifacts = _mapping(evidence.get("artifacts"))
     explicit = _first_mapping(
@@ -1793,6 +1807,7 @@ def _sensitivity_from_payloads(
         artifacts.get("sensitivity"),
     )
     if explicit:
+        explicit = _unbound_sensitivity_projection(explicit)
         status = _text(explicit.get("status")).casefold()
         if status == "completed":
             explicit = {**explicit, "status": "pass"}
@@ -1809,6 +1824,50 @@ def _sensitivity_from_payloads(
             "rationale": metadata.get("sensitivity_not_applicable_rationale"),
         }
     return {}
+
+
+def _strip_unselected_e_value(value: Any) -> tuple[Any, bool]:
+    """Remove E-value aliases in a stored sensitivity mapping and its metadata."""
+    if isinstance(value, list):
+        items = [_strip_unselected_e_value(item) for item in value]
+        return [item for item, _ in items], any(changed for _, changed in items)
+    if not isinstance(value, Mapping):
+        return value, False
+    projected = {}
+    removed = False
+    for key, item in value.items():
+        metric = "".join(char for char in key.casefold() if char.isalnum())
+        if metric.startswith("evalue") or metric == "conversionmethod":
+            removed = True
+            continue
+        projected[key], changed = _strip_unselected_e_value(item)
+        removed = removed or changed
+    return projected, removed
+
+
+def _unbound_sensitivity_projection(sensitivity: dict[str, Any]) -> dict[str, Any]:
+    """Keep non-E-value diagnostics while withholding an unbound effect scale."""
+    projection, removed = _strip_unselected_e_value(sensitivity)
+    if not removed:
+        return projection
+    projection.pop("interpretation", None)
+    projection.pop("is_robust", None)
+    projection["e_value_status"] = "not_established"
+    projection["e_value_reason"] = "selected_effect_scale_not_established"
+    if not any(
+        projection.get(key) is not None
+        for key in ("rosenbaum_gamma", "robustness_value", "robustness", "refutation_count")
+    ) and _status_pass(projection):
+        projection.pop("present", None)
+        projection["status"] = "not_established"
+    return projection
+
+
+def _reopen_method_sensitivity(method: dict[str, Any]) -> dict[str, Any]:
+    sensitivity = _mapping(method.get("sensitivity"))
+    if not sensitivity:
+        return method
+    return {**method, "sensitivity": _unbound_sensitivity_projection(sensitivity)}
 
 
 def _input_diagnostics_from_payloads(
@@ -2056,6 +2115,7 @@ def _selected_method_from_output(
             report=report,
             evidence=evidence,
             result=result,
+            live_result=isinstance(execution_result, MethodResult),
         ),
         "input_diagnostics": _input_diagnostics_from_payloads(
             report=report,
@@ -2478,13 +2538,19 @@ def normalize_foundry_method_report(
             canary_kind=canary_kind,
         )
     selected_methods = [
-        method for method in report.get("selected_methods", []) if isinstance(method, dict)
+        _reopen_method_sensitivity(method)
+        for method in report.get("selected_methods", [])
+        if isinstance(method, dict)
     ]
     candidate_methods = [
-        method for method in report.get("candidate_methods", []) if isinstance(method, dict)
+        _reopen_method_sensitivity(method)
+        for method in report.get("candidate_methods", [])
+        if isinstance(method, dict)
     ]
     rejected_methods = [
-        method for method in report.get("rejected_methods", []) if isinstance(method, dict)
+        _reopen_method_sensitivity(method)
+        for method in report.get("rejected_methods", [])
+        if isinstance(method, dict)
     ]
     expected = expected_method_expectations or report.get("expected_method_expectations") or []
     expected = (
@@ -2584,6 +2650,34 @@ def _artifact_payload_from_sections(
     return ref, _load_json_artifact(store, ref_value) or {}
 
 
+def _selected_causal_sensitivity(
+    store: object, *, sensitivity: object, causal_result: object
+) -> tuple[str | None, dict[str, Any]]:
+    """Read typed sensitivity only through its exact selected causal result lineage."""
+    from polisyos.core.artifacts import ensure_ir_artifact_store, input_ref_from_artifact_ref
+    from polisyos.ir import CausalSensitivityResultRef, load_sensitivity_result
+
+    if sensitivity is None or causal_result is None:
+        return None, {}
+    try:
+        sensitivity_ref = CausalSensitivityResultRef.model_validate(sensitivity)
+        causal_ref = ArtifactRef.model_validate(causal_result)
+        if (
+            sensitivity_ref.manifest_profile_sha256 is None
+            or causal_ref.manifest_profile_sha256 is None
+            or not store.verify(causal_ref).ok
+        ):
+            return None, {}
+        manifest = store.get_manifest(sensitivity_ref)
+        expected = input_ref_from_artifact_ref(causal_ref, role="causal_method_result")
+        if [item for item in manifest.inputs if item.role == expected.role] != [expected]:
+            return None, {}
+        result = load_sensitivity_result(ensure_ir_artifact_store(store), sensitivity_ref)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None, {}
+    return str(sensitivity_ref.artifact_id), result.model_dump(mode="json")
+
+
 def _method_outputs_from_state(store: object, state: object) -> list[dict[str, Any]]:
     artifacts = _state_section(state, "artifacts_index")
     reports = _state_section(state, "reports_index")
@@ -2611,12 +2705,10 @@ def _method_outputs_from_state(store: object, state: object) -> list[dict[str, A
         params=params,
         key="causal_report_ref",
     )
-    sensitivity_ref, sensitivity_result = _artifact_payload_from_sections(
-        store=store,
-        artifacts=artifacts,
-        reports=reports,
-        params=params,
-        key="sensitivity_result_ref",
+    sensitivity_ref, sensitivity_result = _selected_causal_sensitivity(
+        store,
+        sensitivity=artifacts.get("sensitivity_result_ref"),
+        causal_result=artifacts.get("causal_method_result_ref"),
     )
     if any((causal_result_ref, causal_evidence_ref, causal_report_ref, causal_result)):
         outputs.append(

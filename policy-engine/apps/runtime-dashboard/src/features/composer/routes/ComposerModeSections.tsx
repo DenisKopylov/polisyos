@@ -63,7 +63,9 @@ import { launchStatusTone } from "../domain/launchPresentation";
 import {
   buildComposerDraftKey,
   deleteComposerDraft,
-  loadComposerDraft,
+  loadComposerDraftResult,
+  mergeAndSaveComposerDraft,
+  mergeComposerDraftValues,
   saveComposerDraft,
   type ComposerDraftMode,
   type ComposerDraftRecord,
@@ -972,10 +974,14 @@ function useComposerDraftPersistence<
   const hydratedRef = useRef(false);
   const latestValuesRef = useRef<TFieldValues>(defaults);
   const saveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef(false);
   const persistenceDisabledRef = useRef(false);
+  const loadUnavailableRef = useRef(false);
   const scopeGenerationRef = useRef(0);
   const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
-  const { isDirty } = useFormState({ control: form.control });
+  const { dirtyFields, isDirty } = useFormState({ control: form.control });
+  // React Hook Form tracks per-field preservation only while this is subscribed.
+  void dirtyFields;
   const dirtyRef = useRef(false);
   const [restoredDraft, setRestoredDraft] =
     useState<ComposerDraftRecord | null>(null);
@@ -1009,12 +1015,67 @@ function useComposerDraftPersistence<
     });
   }, [clearDraft, draftKey, fromRunId, mode, scope, upsertDraft]);
 
+  const schedulePersist = useCallback(() => {
+    if (loadUnavailableRef.current) {
+      return;
+    }
+    persistenceDisabledRef.current = false;
+    pendingSaveRef.current = true;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      pendingSaveRef.current = false;
+      persistLatest();
+    }, 400);
+  }, [persistLatest]);
+
   useLayoutEffect(() => {
     let cancelled = false;
     const generation = scopeGenerationRef.current + 1;
     scopeGenerationRef.current = generation;
+    const retireOwner = () => {
+      const dirtyFieldsSnapshot = form.formState.dirtyFields;
+      const hasDirtyValues = Object.keys(dirtyFieldsSnapshot).length > 0;
+      const shouldFlush =
+        !persistenceDisabledRef.current &&
+        !loadUnavailableRef.current &&
+        (pendingSaveRef.current ||
+          (hydratedRef.current && dirtyRef.current) ||
+          (!hydratedRef.current && hasDirtyValues));
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingSaveRef.current = false;
+      if (shouldFlush && scope) {
+        if (!hydratedRef.current) {
+          if (hasDirtyValues) {
+            void mergeAndSaveComposerDraft(
+              scope,
+              {
+                fromRunId,
+                key: draftKey,
+                mode,
+                updatedAt: Date.now(),
+                values: defaults,
+              },
+              form.getValues() as ComposerDraftValues,
+              dirtyFieldsSnapshot,
+            );
+          }
+        } else {
+          latestValuesRef.current = form.getValues();
+          persistLatest();
+        }
+      }
+      cancelled = true;
+      scopeGenerationRef.current += 1;
+    };
     hydratedRef.current = false;
     persistenceDisabledRef.current = false;
+    loadUnavailableRef.current = false;
     latestValuesRef.current = defaults;
     dirtyRef.current = false;
     clearDraft(draftKey);
@@ -1024,65 +1085,85 @@ function useComposerDraftPersistence<
 
     if (!scope) {
       hydratedRef.current = true;
-      return () => {
-        cancelled = true;
-      };
+      return retireOwner;
     }
 
-    void loadComposerDraft(scope, draftKey).then((draft) => {
+    void loadComposerDraftResult(scope, draftKey).then((result) => {
       if (cancelled || generation !== scopeGenerationRef.current) {
         return;
       }
+      if (result.status === "unavailable") {
+        loadUnavailableRef.current = true;
+        hydratedRef.current = true;
+        setRestoredDraft(null);
+        return;
+      }
+      const draft = result.status === "found" ? result.draft : null;
       hydrateDraft(draft ?? null);
-      const nextValues =
+      const baseValues =
         (draft?.values as TFieldValues | undefined) ?? defaults;
-      latestValuesRef.current = nextValues;
-      form.reset(nextValues);
+      const merge = mergeComposerDraftValues(
+        baseValues,
+        defaults as ComposerDraftValues,
+        form.getValues() as ComposerDraftValues,
+        form.formState.dirtyFields,
+      );
+      form.reset(baseValues);
+      if (merge.patches.length > 0) {
+        form.reset(merge.values as TFieldValues, { keepDefaultValues: true });
+      }
       hydratedRef.current = true;
+      latestValuesRef.current = form.getValues();
+      if (merge.patches.length > 0) {
+        dirtyRef.current = true;
+        schedulePersist();
+      } else {
+        dirtyRef.current = false;
+      }
       setRestoredDraft(draft ?? null);
     });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [clearDraft, defaults, draftKey, form, hydrateDraft, scope, scopeKey]);
+    return retireOwner;
+  }, [
+    clearDraft,
+    defaults,
+    draftKey,
+    form,
+    hydrateDraft,
+    fromRunId,
+    mode,
+    persistLatest,
+    schedulePersist,
+    scope,
+    scopeKey,
+  ]);
 
   useEffect(() => {
-    const subscription = form.watch((values) => {
+    const subscription = form.watch((values, { name, type }) => {
       latestValuesRef.current = values as TFieldValues;
-      if (!hydratedRef.current || !dirtyRef.current) {
+      if (!hydratedRef.current || !name) {
         return;
       }
-      persistenceDisabledRef.current = false;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
+      const fieldIsDirty = form.getFieldState(name).isDirty;
+      if (!fieldIsDirty && type !== "change") {
+        return;
       }
-      saveTimerRef.current = window.setTimeout(() => {
-        persistLatest();
-      }, 400);
+      dirtyRef.current = true;
+      schedulePersist();
     });
 
     return () => {
       subscription.unsubscribe();
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      if (
-        hydratedRef.current &&
-        dirtyRef.current &&
-        !persistenceDisabledRef.current
-      ) {
-        persistLatest();
-      }
     };
-  }, [form, persistLatest]);
+  }, [form, schedulePersist]);
 
   const discardDraft = useCallback(() => {
     scopeGenerationRef.current += 1;
     setHydratedScopeKey(scopeKey);
     hydratedRef.current = true;
+    pendingSaveRef.current = false;
     persistenceDisabledRef.current = true;
+    loadUnavailableRef.current = false;
     dirtyRef.current = false;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);

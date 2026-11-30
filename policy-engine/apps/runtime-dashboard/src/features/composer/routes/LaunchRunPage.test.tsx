@@ -1,8 +1,9 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState, type ReactElement } from "react";
+import { useState, type ReactElement, type ReactNode } from "react";
 
 import { runtimeApiClient } from "@/api/client";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import type { ComposerDraftRecord } from "@/features/composer/state/composerDraftRepository";
 import { useComposerDraftStore } from "@/features/composer/state/useComposerDraftStore";
 import { renderRouteWithProviders } from "@/test/routes";
@@ -11,6 +12,7 @@ const {
   composerLabelMock,
   composerTMock,
   deleteComposerDraftMock,
+  mergeAndSaveComposerDraftMock,
   loadComposerDraftMock,
   saveComposerDraftMock,
   useAuthzMock,
@@ -31,6 +33,7 @@ const {
     return payload ? `${key}:${JSON.stringify(payload)}` : key;
   }),
   deleteComposerDraftMock: vi.fn(),
+  mergeAndSaveComposerDraftMock: vi.fn(),
   loadComposerDraftMock: vi.fn(),
   saveComposerDraftMock: vi.fn(),
   useAuthzMock: vi.fn(),
@@ -68,13 +71,56 @@ vi.mock("@/app/authz/AuthzProvider", async () => {
   };
 });
 
-vi.mock("@/features/composer/state/composerDraftRepository", () => ({
-  buildComposerDraftKey: (mode: string, fromRunId: string | null) =>
-    `${mode}:${fromRunId ?? "new"}`,
-  deleteComposerDraft: (...args: unknown[]) => deleteComposerDraftMock(...args),
-  loadComposerDraft: (...args: unknown[]) => loadComposerDraftMock(...args),
-  saveComposerDraft: (...args: unknown[]) => saveComposerDraftMock(...args),
-}));
+vi.mock("@/app/providers/FeatureFlagProvider", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/app/providers/FeatureFlagProvider")
+  >("@/app/providers/FeatureFlagProvider");
+  const { DEFAULT_FEATURE_FLAGS } = await vi.importActual<
+    typeof import("@/shared/lib/featureFlags")
+  >("@/shared/lib/featureFlags");
+  return {
+    ...actual,
+    // Route behavior starts from the settled default feature projection.
+    FeatureFlagProvider: ({ children }: { children: ReactNode }) => children,
+    useFeatureFlag: (key: Parameters<typeof actual.useFeatureFlag>[0]) =>
+      DEFAULT_FEATURE_FLAGS[key],
+    useFeatureFlags: () =>
+      ({ flags: DEFAULT_FEATURE_FLAGS }) as ReturnType<
+        typeof actual.useFeatureFlags
+      >,
+  };
+});
+
+vi.mock("@/features/composer/state/composerDraftRepository", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/features/composer/state/composerDraftRepository")
+  >("@/features/composer/state/composerDraftRepository");
+  return {
+    ...actual,
+    buildComposerDraftKey: (mode: string, fromRunId: string | null) =>
+      `${mode}:${fromRunId ?? "new"}`,
+    deleteComposerDraft: (...args: unknown[]) =>
+      deleteComposerDraftMock(...args),
+    loadComposerDraft: (...args: unknown[]) => loadComposerDraftMock(...args),
+    loadComposerDraftResult: (...args: unknown[]) =>
+      Promise.resolve(loadComposerDraftMock(...args)).then((result) => {
+        if (
+          typeof result === "object" &&
+          result !== null &&
+          "status" in result
+        ) {
+          return result;
+        }
+        return result === null
+          ? { status: "missing" as const }
+          : { status: "found" as const, draft: result };
+      }),
+    mergeComposerDraftValues: actual.mergeComposerDraftValues,
+    mergeAndSaveComposerDraft: (...args: unknown[]) =>
+      mergeAndSaveComposerDraftMock(...args),
+    saveComposerDraft: (...args: unknown[]) => saveComposerDraftMock(...args),
+  };
+});
 
 vi.mock("@/shared/i18n/LocaleProvider", async () => {
   const actual = await vi.importActual<
@@ -97,9 +143,18 @@ const VALID_ARTIFACT_ID = `sha256:${"a".repeat(64)}`;
 function renderLaunchRunPage(
   initialEntry = "/compose",
   element: ReactElement = <LaunchRunPage />,
+  options: { enforceWorkspaceBoundary?: boolean } = {},
 ) {
+  const routedElement =
+    options.enforceWorkspaceBoundary === false ? (
+      element
+    ) : (
+      <WorkspaceBoundary workspaceKey="scenarioComposer">
+        {element}
+      </WorkspaceBoundary>
+    );
   return renderRouteWithProviders({
-    element,
+    element: routedElement,
     path: "/compose",
     initialEntry,
     extraRoutes: [
@@ -131,12 +186,56 @@ function deferred<Value>() {
   return { promise, resolve };
 }
 
+function savedNaturalLanguageDraft(
+  nlRequest = "Previously saved request",
+  domainHint = "energy",
+): ComposerDraftRecord {
+  return {
+    fromRunId: null,
+    key: "nl:new",
+    mode: "nl",
+    updatedAt: 1_710_000_000_000,
+    values: {
+      nlRequest,
+      executionIntent: "",
+      domainHint,
+      selectedLlmModels: ["openai/gpt-5.4"],
+      maxParallelModels: 2,
+      runBudgetUsd: "",
+      runBudgetScope: "",
+      boundedCandidateExperiment: false,
+      perModelBudgetUsd: "",
+      maxIterations: 3,
+      checkpointPolicy: "strict",
+      nlDataSourceRef: "",
+      nlDataSourceProfileSha256: "",
+      valueDataProfileArtifactId: "",
+      valueDataProfileSha256: "",
+      valueDataUnitId: "",
+      modelSpecArtifactId: "",
+      modelSpecProfileSha256: "",
+      policySpecArtifactId: "",
+      policySpecProfileSha256: "",
+      calibrationRuleArtifactId: "",
+      calibrationRuleProfileSha256: "",
+      expectedOutputs: [
+        { kind: "decision_packet", description: "Saved decision packet" },
+      ],
+      governanceConstraints: [
+        { scope: "legal", rule: "Keep legal review", severity: "blocker" },
+      ],
+    },
+  };
+}
+
 describe("LaunchRunPage", () => {
   beforeEach(() => {
     composerLabelMock.mockClear();
     composerTMock.mockClear();
     useComposerDraftStore.getState().reset();
     deleteComposerDraftMock.mockReset();
+    mergeAndSaveComposerDraftMock.mockReset();
+    mergeAndSaveComposerDraftMock.mockResolvedValue(true);
     loadComposerDraftMock.mockReset();
     loadComposerDraftMock.mockResolvedValue(null);
     saveComposerDraftMock.mockReset();
@@ -151,7 +250,26 @@ describe("LaunchRunPage", () => {
       },
     });
     useMaybeAuthzMock.mockReset();
-    useMaybeAuthzMock.mockReturnValue(null);
+    useMaybeAuthzMock.mockImplementation(() => {
+      const authz = useAuthzMock();
+      const permissions = new Set(["runs.launch"]);
+      const can = (permission: string) => permissions.has(permission);
+      return {
+        can,
+        decision:
+          authz.status === "ready"
+            ? {
+                can,
+                isWorkspaceAllowed: (workspaceKey: string) =>
+                  workspaceKey === "scenarioComposer" && can("runs.launch"),
+                kind: "verified",
+              }
+            : { kind: "unknown" },
+        errorKind: null,
+        status: authz.status,
+        user: authz.user,
+      };
+    });
     useCapabilitiesMock.mockReset();
     useCapabilitiesMock.mockReturnValue({
       data: {
@@ -213,6 +331,527 @@ describe("LaunchRunPage", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("keeps the composer closed until workspace authorization is ready", () => {
+    useAuthzMock.mockReturnValue({ status: "loading", user: undefined });
+
+    renderLaunchRunPage();
+
+    expect(
+      screen.getByText("shell.header.workspaceAccessChecking"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("composer-page")).not.toBeInTheDocument();
+    expect(loadComposerDraftMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves edits made while the scoped saved draft is loading", async () => {
+    const load = deferred<ComposerDraftRecord | null>();
+    loadComposerDraftMock.mockReturnValue(load.promise);
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+    expect(loadComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      "nl:new",
+    );
+
+    const brief = screen.getByTestId("composer-nl-brief");
+    expect(brief).toBeEnabled();
+    await user.click(brief);
+    await user.type(brief, "Typed during hydration");
+    expect(loadComposerDraftMock).toHaveBeenCalledTimes(1);
+    expect(brief).toHaveValue("Typed during hydration");
+
+    await act(async () => {
+      load.resolve(savedNaturalLanguageDraft());
+      await Promise.resolve();
+    });
+
+    expect(brief).toHaveValue("Typed during hydration");
+    expect(screen.getByLabelText("pages.composer.domainHint")).toHaveValue(
+      "energy",
+    );
+    await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalledTimes(1));
+    expect(saveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({
+          domainHint: "energy",
+          nlRequest: "Typed during hydration",
+        }),
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        useComposerDraftStore.getState().drafts["nl:new"]?.values,
+      ).toMatchObject({
+        domainHint: "energy",
+        nlRequest: "Typed during hydration",
+      });
+    });
+  });
+
+  it("keeps a pre-hydration output edit attached to its kind after stored reorder", async () => {
+    const load = deferred<unknown>();
+    const loadedDraft: ComposerDraftRecord = {
+      ...savedNaturalLanguageDraft(),
+      values: {
+        ...savedNaturalLanguageDraft().values,
+        expectedOutputs: [
+          {
+            description: "Untouched governance description",
+            kind: "governance_summary",
+          },
+          {
+            description: "Saved decision description",
+            kind: "decision_packet",
+          },
+        ],
+      },
+    };
+    loadComposerDraftMock.mockReturnValue(load.promise);
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+    const visibleDescriptions = screen.getAllByPlaceholderText(
+      "pages.composer.expectedOutputDescriptionPlaceholder",
+    );
+    expect(visibleDescriptions[0]).toHaveValue(
+      "pages.composer.defaults.decisionPacketDescription",
+    );
+    await user.clear(visibleDescriptions[0]!);
+    await user.type(visibleDescriptions[0]!, "Edited decision description");
+
+    await act(async () => {
+      load.resolve({ status: "found", draft: loadedDraft });
+      await Promise.resolve();
+    });
+
+    const hydratedDescriptions = screen.getAllByPlaceholderText(
+      "pages.composer.expectedOutputDescriptionPlaceholder",
+    );
+    expect(hydratedDescriptions[0]).toHaveValue(
+      "Untouched governance description",
+    );
+    expect(hydratedDescriptions[1]).toHaveValue("Edited decision description");
+    await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalledTimes(1));
+    expect(saveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({
+        key: "nl:new",
+        values: expect.objectContaining({
+          expectedOutputs: [
+            {
+              description: "Untouched governance description",
+              kind: "governance_summary",
+            },
+            {
+              description: "Edited decision description",
+              kind: "decision_packet",
+            },
+          ],
+        }),
+      }),
+    );
+  });
+
+  it("keeps an appended output visible and saves it after missing-draft hydration", async () => {
+    const load = deferred<unknown>();
+    loadComposerDraftMock.mockReturnValue(load.promise);
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+
+    expect(
+      screen.getAllByPlaceholderText(
+        "pages.composer.expectedOutputKindPlaceholder",
+      ),
+    ).toHaveLength(2);
+    await user.click(
+      screen.getByRole("button", { name: "pages.composer.addOutput" }),
+    );
+    let kinds = screen.getAllByPlaceholderText(
+      "pages.composer.expectedOutputKindPlaceholder",
+    );
+    let descriptions = screen.getAllByPlaceholderText(
+      "pages.composer.expectedOutputDescriptionPlaceholder",
+    );
+    expect(kinds).toHaveLength(3);
+    await user.type(kinds[2]!, "policy_metric");
+    await user.type(descriptions[2]!, "Added during hydration");
+
+    await act(async () => {
+      load.resolve({ status: "missing" });
+      await Promise.resolve();
+    });
+
+    kinds = screen.getAllByPlaceholderText(
+      "pages.composer.expectedOutputKindPlaceholder",
+    );
+    descriptions = screen.getAllByPlaceholderText(
+      "pages.composer.expectedOutputDescriptionPlaceholder",
+    );
+    expect(kinds).toHaveLength(3);
+    expect(kinds[2]).toHaveValue("policy_metric");
+    expect(descriptions[2]).toHaveValue("Added during hydration");
+
+    await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalledTimes(1));
+    const savedDraft = saveComposerDraftMock.mock.calls[0]?.[1] as
+      | ComposerDraftRecord
+      | undefined;
+    expect(savedDraft?.values.expectedOutputs).toHaveLength(3);
+    expect(savedDraft?.values.expectedOutputs[2]).toEqual({
+      description: "Added during hydration",
+      kind: "policy_metric",
+    });
+  });
+
+  it("does not autosave when an edited row cannot be matched to stored rows", async () => {
+    const loadedDraft: ComposerDraftRecord = {
+      ...savedNaturalLanguageDraft(),
+      values: {
+        ...savedNaturalLanguageDraft().values,
+        governanceConstraints: [
+          { rule: "Saved legal rule", scope: "legal", severity: "blocker" },
+          { rule: "Saved budget rule", scope: "budget", severity: "warning" },
+        ],
+      },
+    };
+    loadComposerDraftMock.mockResolvedValue({
+      status: "found",
+      draft: loadedDraft,
+    });
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+    const firstRule = screen.getAllByPlaceholderText(
+      "pages.composer.constraintRulePlaceholder",
+    )[0]!;
+    await user.clear(firstRule);
+    await user.type(firstRule, "Edited legal rule");
+
+    await waitFor(() =>
+      expect(
+        screen.getAllByPlaceholderText(
+          "pages.composer.constraintRulePlaceholder",
+        )[0],
+      ).toHaveValue("Saved legal rule"),
+    );
+    expect(
+      screen.getAllByPlaceholderText(
+        "pages.composer.constraintRulePlaceholder",
+      )[1],
+    ).toHaveValue("Saved budget rule");
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+    });
+    expect(saveComposerDraftMock).not.toHaveBeenCalled();
+  });
+
+  it("does not autosave over a draft when its stored record is unavailable", async () => {
+    loadComposerDraftMock.mockResolvedValue({ status: "unavailable" });
+    const user = userEvent.setup();
+    const rendered = renderLaunchRunPage();
+    await waitFor(() => expect(loadComposerDraftMock).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await user.type(screen.getByTestId("composer-nl-brief"), "Keep local text");
+
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+    });
+    expect(saveComposerDraftMock).not.toHaveBeenCalled();
+    rendered.unmount();
+    expect(mergeAndSaveComposerDraftMock).not.toHaveBeenCalled();
+  });
+
+  it("merges a departing pre-hydration edit without acknowledging a later owner", async () => {
+    const initialLoad = deferred<ComposerDraftRecord | null>();
+    const pendingMerge = deferred<boolean>();
+    loadComposerDraftMock
+      .mockReturnValueOnce(initialLoad.promise)
+      .mockResolvedValueOnce(
+        savedNaturalLanguageDraft("Second owner saved request", "custom"),
+      );
+    mergeAndSaveComposerDraftMock.mockReturnValueOnce(pendingMerge.promise);
+    const user = userEvent.setup();
+    const departingOwner = renderLaunchRunPage();
+    await user.type(
+      screen.getByTestId("composer-nl-brief"),
+      "Typed before leaving",
+    );
+
+    departingOwner.unmount();
+
+    expect(mergeAndSaveComposerDraftMock).toHaveBeenCalledTimes(1);
+    expect(mergeAndSaveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({ nlRequest: "" }),
+      }),
+      expect.objectContaining({ nlRequest: "Typed before leaving" }),
+      expect.objectContaining({ nlRequest: true }),
+    );
+    expect(saveComposerDraftMock).not.toHaveBeenCalled();
+
+    const currentOwner = renderLaunchRunPage();
+    expect(
+      await screen.findByDisplayValue("Second owner saved request"),
+    ).toBeInTheDocument();
+    expect(
+      useComposerDraftStore.getState().drafts["nl:new"]?.values,
+    ).toMatchObject({
+      domainHint: "custom",
+      nlRequest: "Second owner saved request",
+    });
+
+    await act(async () => {
+      initialLoad.resolve(savedNaturalLanguageDraft("Old owner result"));
+      pendingMerge.resolve(true);
+      await Promise.resolve();
+    });
+
+    expect(
+      useComposerDraftStore.getState().drafts["nl:new"]?.values,
+    ).toMatchObject({
+      domainHint: "custom",
+      nlRequest: "Second owner saved request",
+    });
+    expect(screen.getByTestId("composer-nl-brief")).toHaveValue(
+      "Second owner saved request",
+    );
+    currentOwner.unmount();
+  });
+
+  it("passes a leaf dirty mask for pre-hydration output edits", async () => {
+    const initialLoad = deferred<ComposerDraftRecord | null>();
+    const pendingMerge = deferred<boolean>();
+    const retainedDraft = {
+      ...savedNaturalLanguageDraft(),
+      values: {
+        ...savedNaturalLanguageDraft().values,
+        expectedOutputs: [
+          { description: "Saved decision output", kind: "decision_packet" },
+          {
+            description: "Retained governance output",
+            kind: "governance_summary",
+          },
+        ],
+      },
+    } satisfies ComposerDraftRecord;
+    loadComposerDraftMock
+      .mockReturnValueOnce(initialLoad.promise)
+      .mockResolvedValueOnce(retainedDraft);
+    mergeAndSaveComposerDraftMock.mockReturnValueOnce(pendingMerge.promise);
+    const user = userEvent.setup();
+    const departingOwner = renderLaunchRunPage();
+    const firstDescription = screen.getAllByPlaceholderText(
+      "pages.composer.expectedOutputDescriptionPlaceholder",
+    )[0]!;
+    await user.clear(firstDescription);
+    await user.type(firstDescription, "Edited decision output");
+
+    departingOwner.unmount();
+
+    expect(mergeAndSaveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({ key: "nl:new", mode: "nl" }),
+      expect.objectContaining({
+        expectedOutputs: [
+          { description: "Edited decision output", kind: "decision_packet" },
+          {
+            description: "pages.composer.defaults.governanceSummaryDescription",
+            kind: "governance_summary",
+          },
+        ],
+      }),
+      expect.objectContaining({
+        expectedOutputs: [expect.objectContaining({ description: true })],
+      }),
+    );
+
+    const currentOwner = renderLaunchRunPage();
+    expect(
+      await screen.findByDisplayValue("Retained governance output"),
+    ).toBeInTheDocument();
+    await act(async () => {
+      initialLoad.resolve(retainedDraft);
+      pendingMerge.resolve(true);
+      await Promise.resolve();
+    });
+    expect(
+      useComposerDraftStore.getState().drafts["nl:new"]?.values,
+    ).toMatchObject({
+      expectedOutputs: retainedDraft.values.expectedOutputs,
+    });
+    currentOwner.unmount();
+  });
+
+  it("does not write an untouched saved draft after field-array mount notifications", async () => {
+    const load = deferred<ComposerDraftRecord | null>();
+    loadComposerDraftMock.mockReturnValue(load.promise);
+    renderLaunchRunPage();
+
+    await act(async () => {
+      load.resolve(savedNaturalLanguageDraft());
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("composer-nl-brief")).toHaveValue(
+      "Previously saved request",
+    );
+
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 450));
+    });
+
+    expect(saveComposerDraftMock).not.toHaveBeenCalled();
+    expect(
+      useComposerDraftStore.getState().drafts["nl:new"]?.values,
+    ).toMatchObject({ nlRequest: "Previously saved request" });
+  });
+
+  it("flushes a merged draft when leaving before its debounce", async () => {
+    const load = deferred<ComposerDraftRecord | null>();
+    loadComposerDraftMock.mockReturnValue(load.promise);
+    const user = userEvent.setup();
+    const rendered = renderLaunchRunPage();
+    const brief = screen.getByTestId("composer-nl-brief");
+    await user.type(brief, "Typed during hydration");
+
+    await act(async () => {
+      load.resolve(savedNaturalLanguageDraft());
+      await Promise.resolve();
+    });
+    expect(brief).toHaveValue("Typed during hydration");
+    expect(saveComposerDraftMock).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("pages.composer.unsavedChanges"),
+    ).toBeInTheDocument();
+
+    rendered.unmount();
+
+    expect(saveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({
+          domainHint: "energy",
+          nlRequest: "Typed during hydration",
+        }),
+      }),
+    );
+  });
+
+  it("does not acknowledge a scoped save after its workspace owner unmounts", async () => {
+    const initialLoad = deferred<ComposerDraftRecord | null>();
+    const pendingSave = deferred<boolean>();
+    loadComposerDraftMock.mockReturnValueOnce(initialLoad.promise);
+    saveComposerDraftMock.mockReturnValue(pendingSave.promise);
+    const firstUser = userEvent.setup();
+    const firstOwner = renderLaunchRunPage();
+
+    await act(async () => {
+      initialLoad.resolve(null);
+      await Promise.resolve();
+    });
+    await firstUser.type(
+      screen.getByTestId("composer-nl-brief"),
+      "Owned by the first workspace",
+    );
+    await waitFor(() => expect(saveComposerDraftMock).toHaveBeenCalled());
+    expect(saveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({
+          nlRequest: "Owned by the first workspace",
+        }),
+      }),
+    );
+
+    firstOwner.unmount();
+    const secondOwner = renderLaunchRunPage();
+    await waitFor(() => expect(loadComposerDraftMock).toHaveBeenCalledTimes(2));
+    expect(useComposerDraftStore.getState().drafts).toEqual({});
+
+    await act(async () => {
+      pendingSave.resolve(true);
+      await Promise.resolve();
+    });
+
+    expect(useComposerDraftStore.getState().drafts).toEqual({});
+    expect(
+      screen.queryByText("pages.composer.restoredDraftTitle"),
+    ).not.toBeInTheDocument();
+    secondOwner.unmount();
+  });
+
+  it("flushes the departing tenant before a same-mounted owner changes", async () => {
+    const tenantALoad = deferred<ComposerDraftRecord | null>();
+    const tenantBLoad = deferred<ComposerDraftRecord | null>();
+    const pendingSave = deferred<boolean>();
+    loadComposerDraftMock
+      .mockImplementationOnce(() => tenantALoad.promise)
+      .mockImplementation(() => tenantBLoad.promise);
+    saveComposerDraftMock.mockReturnValue(pendingSave.promise);
+    const user = userEvent.setup();
+    renderLaunchRunPage("/compose", <ComposerIdentityRerenderHarness />);
+
+    await act(async () => {
+      tenantALoad.resolve(null);
+      await Promise.resolve();
+    });
+    const brief = screen.getByTestId("composer-nl-brief");
+    await user.type(brief, "Tenant A draft before identity change");
+    expect(saveComposerDraftMock).not.toHaveBeenCalled();
+
+    useAuthzMock.mockReturnValue({
+      status: "ready",
+      user: {
+        tenant_id: "tenant-b",
+        cell_id: "cell-b",
+        user_id: "reviewer-b",
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Refresh identity" }));
+
+    await waitFor(() => expect(loadComposerDraftMock).toHaveBeenCalledTimes(2));
+    expect(loadComposerDraftMock).toHaveBeenNthCalledWith(
+      2,
+      { tenantId: "tenant-b", userId: "reviewer-b" },
+      "nl:new",
+    );
+    expect(saveComposerDraftMock).toHaveBeenCalledTimes(1);
+    expect(saveComposerDraftMock).toHaveBeenCalledWith(
+      { tenantId: "tenant-a", userId: "reviewer-a" },
+      expect.objectContaining({
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: expect.objectContaining({
+          nlRequest: "Tenant A draft before identity change",
+        }),
+      }),
+    );
+
+    await act(async () => {
+      tenantBLoad.resolve(null);
+      pendingSave.resolve(true);
+      await Promise.resolve();
+    });
+
+    expect(useComposerDraftStore.getState().drafts).toEqual({});
+    expect(
+      screen.queryByText("pages.composer.restoredDraftTitle"),
+    ).not.toBeInTheDocument();
+  });
+
   it("uses settled Authz scope for draft hydration and launch recovery", async () => {
     renderLaunchRunPage();
 
@@ -267,7 +906,9 @@ describe("LaunchRunPage", () => {
     useAuthzMock.mockReturnValue({ status: "loading", user: undefined });
     loadComposerDraftMock.mockReturnValue(new Promise(() => undefined));
 
-    renderLaunchRunPage();
+    renderLaunchRunPage("/compose", <LaunchRunPage />, {
+      enforceWorkspaceBoundary: false,
+    });
 
     await waitFor(() => {
       expect(useComposerDraftStore.getState().drafts).toEqual({});
@@ -724,9 +1365,19 @@ describe("LaunchRunPage", () => {
         return true;
       },
     );
+    const recoveryPermissions = new Set(["runs.launch", "runs.view"]);
+    const canRecover = (permission: string) =>
+      recoveryPermissions.has(permission);
     useMaybeAuthzMock.mockReturnValue({
+      can: canRecover,
+      decision: {
+        can: canRecover,
+        isWorkspaceAllowed: (workspaceKey: string) =>
+          workspaceKey === "scenarioComposer" && canRecover("runs.launch"),
+        kind: "verified",
+      },
+      errorKind: null,
       status: "ready",
-      can: (permission: string) => permission === "runs.view",
       user: { tenant_id: "tenant-a", cell_id: "cell-a", user_id: "reviewer-a" },
     });
     const mutate = vi.fn();

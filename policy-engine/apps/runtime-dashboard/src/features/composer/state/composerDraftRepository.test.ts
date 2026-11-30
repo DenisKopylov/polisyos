@@ -97,6 +97,14 @@ function createMemoryPort() {
   };
 }
 
+function deferred<Value>() {
+  let resolve: (value: Value) => void = () => undefined;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 describe("composerDraftRepository", () => {
   it("builds stable logical keys for new and cloned drafts", () => {
     expect(buildComposerDraftKey("workflow", null)).toBe("workflow:new");
@@ -212,6 +220,149 @@ describe("composerDraftRepository", () => {
       Date.parse(storedWorkflow.envelope.expiresAt) -
         Date.parse(storedWorkflow.envelope.issuedAt),
     ).toBe(24 * 60 * 60 * 1_000);
+  });
+
+  it("merges a departing dirty patch after queued same-key saves", async () => {
+    const port = createMemoryPort();
+    const repository = createComposerDraftRepository({
+      clock: () => new Date("2026-08-14T10:00:00.000Z"),
+      database: port,
+    });
+    const defaultValues = {
+      ...nlDraft.values,
+      expectedOutputs: [
+        { description: "Default decision", kind: "decision_packet" },
+        { description: "Default governance", kind: "governance_summary" },
+      ],
+    };
+    const storedDraft: ComposerDraftRecord = {
+      ...nlDraft,
+      values: {
+        ...defaultValues,
+        expectedOutputs: [
+          { description: "Untouched governance", kind: "governance_summary" },
+          { description: "Saved decision", kind: "decision_packet" },
+        ],
+      },
+    };
+    await repository.save(scope, storedDraft);
+    const physicalKey = port.put.mock.calls[0]![0].key;
+    const storedAtStart = port.records.get(physicalKey);
+    const initialRead = deferred<unknown>();
+    port.get.mockImplementationOnce(() => initialRead.promise);
+
+    const initialLoad = repository.load(scope, nlDraft.key);
+    const concurrentDraft: ComposerDraftRecord = {
+      ...storedDraft,
+      updatedAt: nlDraft.updatedAt + 1,
+      values: { ...storedDraft.values, domainHint: "concurrent update" },
+    };
+    const concurrentSave = repository.save(scope, concurrentDraft);
+    const departingDraft: ComposerDraftRecord = {
+      ...nlDraft,
+      values: { ...defaultValues, nlRequest: "" },
+    };
+    const departingMerge = repository.mergeAndSave(
+      scope,
+      departingDraft,
+      {
+        ...defaultValues,
+        nlRequest: "Typed before leaving",
+        expectedOutputs: [
+          { description: "Typed decision", kind: "decision_packet" },
+          { description: "Default governance", kind: "governance_summary" },
+        ],
+      },
+      { nlRequest: true, expectedOutputs: [{ description: true }] },
+    );
+
+    expect(port.put).toHaveBeenCalledTimes(1);
+    initialRead.resolve(storedAtStart);
+    await expect(initialLoad).resolves.toEqual(storedDraft);
+    await expect(concurrentSave).resolves.toBe(true);
+    await expect(departingMerge).resolves.toBe(true);
+
+    await expect(repository.load(scope, nlDraft.key)).resolves.toMatchObject({
+      values: {
+        domainHint: "concurrent update",
+        nlRequest: "Typed before leaving",
+        expectedOutputs: [
+          {
+            description: "Untouched governance",
+            kind: "governance_summary",
+          },
+          { description: "Typed decision", kind: "decision_packet" },
+        ],
+      },
+    });
+  });
+
+  it("writes only for confirmed absence and refuses unavailable or invalid records", async () => {
+    const missingPort = createMemoryPort();
+    const missingRepository = createComposerDraftRepository({
+      clock: () => new Date("2026-08-14T10:00:00.000Z"),
+      database: missingPort,
+    });
+    const departingDraft: ComposerDraftRecord = {
+      ...nlDraft,
+      values: { ...nlDraft.values, nlRequest: "" },
+    };
+    const currentValues = {
+      ...nlDraft.values,
+      nlRequest: "Typed before leaving",
+    };
+    await expect(
+      missingRepository.loadResult(scope, nlDraft.key),
+    ).resolves.toEqual({ status: "missing" });
+    await expect(
+      missingRepository.mergeAndSave(scope, departingDraft, currentValues, {
+        nlRequest: true,
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      missingRepository.load(scope, nlDraft.key),
+    ).resolves.toMatchObject({
+      values: {
+        domainHint: "custom",
+        nlRequest: "Typed before leaving",
+      },
+    });
+
+    const failedReadPort = createMemoryPort();
+    failedReadPort.get.mockRejectedValue(new Error("IndexedDB unavailable"));
+    const failedReadRepository = createComposerDraftRepository({
+      clock: () => new Date("2026-08-14T10:00:00.000Z"),
+      database: failedReadPort,
+    });
+    await expect(
+      failedReadRepository.loadResult(scope, nlDraft.key),
+    ).resolves.toEqual({ status: "unavailable" });
+    await expect(
+      failedReadRepository.mergeAndSave(scope, departingDraft, currentValues, {
+        nlRequest: true,
+      }),
+    ).resolves.toBe(false);
+    expect(failedReadPort.put).not.toHaveBeenCalled();
+
+    const invalidPort = createMemoryPort();
+    const invalidRepository = createComposerDraftRepository({
+      clock: () => new Date("2026-08-14T10:00:00.000Z"),
+      database: invalidPort,
+    });
+    await invalidRepository.save(scope, nlDraft);
+    const physicalKey = invalidPort.put.mock.calls[0]![0].key;
+    const invalidRecord = { envelope: { invalid: true }, key: physicalKey };
+    invalidPort.records.set(physicalKey, invalidRecord);
+    await expect(
+      invalidRepository.loadResult(scope, nlDraft.key),
+    ).resolves.toEqual({ status: "unavailable" });
+    await expect(
+      invalidRepository.mergeAndSave(scope, departingDraft, currentValues, {
+        nlRequest: true,
+      }),
+    ).resolves.toBe(false);
+    expect(invalidPort.records.get(physicalKey)).toBe(invalidRecord);
+    expect(invalidPort.put).toHaveBeenCalledTimes(1);
   });
 
   it("keeps launch-level budget refinements when saving natural-language drafts", async () => {
@@ -488,5 +639,103 @@ describe("composerDraftRepository", () => {
       repository.save(scope, hostilePayload as unknown as ComposerDraftRecord),
     ).resolves.toBe(false);
     expect(port.put).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("merges a changed output by its unique kind and preserves sibling rows", async () => {
+  const port = createMemoryPort();
+  const repository = createComposerDraftRepository({
+    clock: () => new Date("2026-08-14T10:00:00.000Z"),
+    database: port,
+  });
+  const defaultOutputs = [
+    { description: "Default decision", kind: "decision_packet" },
+    { description: "Default governance", kind: "governance_summary" },
+  ];
+  const savedDraft: ComposerDraftRecord = {
+    ...nlDraft,
+    values: {
+      ...nlDraft.values,
+      expectedOutputs: [
+        { description: "Untouched governance", kind: "governance_summary" },
+        { description: "Saved decision", kind: "decision_packet" },
+      ],
+    },
+  };
+  const defaultsDraft: ComposerDraftRecord = {
+    ...nlDraft,
+    values: { ...nlDraft.values, expectedOutputs: defaultOutputs },
+  };
+  const currentValues = {
+    ...defaultsDraft.values,
+    expectedOutputs: [
+      { description: "Edited decision", kind: "decision_packet" },
+      { description: "Default governance", kind: "governance_summary" },
+    ],
+  };
+
+  await repository.save(scope, savedDraft);
+  await expect(
+    repository.mergeAndSave(scope, defaultsDraft, currentValues, {
+      expectedOutputs: [{ description: true }],
+    }),
+  ).resolves.toBe(true);
+  await expect(repository.load(scope, nlDraft.key)).resolves.toMatchObject({
+    values: {
+      expectedOutputs: [
+        {
+          description: "Untouched governance",
+          kind: "governance_summary",
+        },
+        { description: "Edited decision", kind: "decision_packet" },
+      ],
+    },
+  });
+});
+
+it("withholds dirty rows when a stored array has no safe correspondence", async () => {
+  const port = createMemoryPort();
+  const repository = createComposerDraftRepository({
+    clock: () => new Date("2026-08-14T10:00:00.000Z"),
+    database: port,
+  });
+  const storedConstraints = [
+    { rule: "Saved legal", scope: "legal", severity: "blocker" },
+    { rule: "Saved budget", scope: "budget", severity: "warning" },
+  ];
+  const savedDraft: ComposerDraftRecord = {
+    ...nlDraft,
+    values: {
+      ...nlDraft.values,
+      governanceConstraints: storedConstraints,
+    },
+  };
+  const defaultsDraft: ComposerDraftRecord = {
+    ...nlDraft,
+    values: {
+      ...nlDraft.values,
+      governanceConstraints: [
+        { rule: "Default legal", scope: "legal", severity: "blocker" },
+        { rule: "Default budget", scope: "budget", severity: "warning" },
+      ],
+    },
+  };
+  const currentValues = {
+    ...defaultsDraft.values,
+    governanceConstraints: [
+      { rule: "Edited legal", scope: "legal", severity: "blocker" },
+      { rule: "Default budget", scope: "budget", severity: "warning" },
+    ],
+  };
+
+  await repository.save(scope, savedDraft);
+  await expect(
+    repository.mergeAndSave(scope, defaultsDraft, currentValues, {
+      governanceConstraints: [{ rule: true }],
+    }),
+  ).resolves.toBe(false);
+  expect(port.put).toHaveBeenCalledTimes(1);
+  await expect(repository.load(scope, nlDraft.key)).resolves.toMatchObject({
+    values: { governanceConstraints: storedConstraints },
   });
 });

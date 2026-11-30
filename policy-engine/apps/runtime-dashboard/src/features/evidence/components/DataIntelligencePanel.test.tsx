@@ -1,6 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import type { ReactElement } from "react";
 
 import { RuntimeApiRequestError } from "@/api/http";
 import type {
@@ -11,10 +13,13 @@ import type {
   DataPreviewRequest,
   DataPreviewResponse,
 } from "@/api/hooks/usePreviewFetchPlan";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import type {
   RunEvidenceContext,
   RunEvidencePlan,
 } from "@/shared/lib/domain/evidence";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 
 const {
@@ -168,6 +173,27 @@ function readExport(blob: Blob): Promise<string> {
     reader.onload = () => resolve(String(reader.result));
     reader.readAsText(blob);
   });
+}
+
+function mountEvidencePanel(panel: ReactElement) {
+  const inWorkspace = (content: ReactElement) => (
+    <WorkspaceBoundary workspaceKey="evidenceFabric">
+      {content}
+    </WorkspaceBoundary>
+  );
+  const view = renderWithProviders(inWorkspace(panel), {
+    interactiveProviders: true,
+  });
+  return {
+    ...view,
+    rerender: (content: ReactElement) => view.rerender(inWorkspace(content)),
+  };
+}
+
+async function renderEvidencePanel(panel = <DataIntelligencePanel />) {
+  const view = mountEvidencePanel(panel);
+  await screen.findByTestId("evidence-discover");
+  return view;
 }
 
 describe("DataIntelligencePanel", () => {
@@ -383,13 +409,12 @@ describe("DataIntelligencePanel", () => {
       });
       const runId = mode === "context" ? runContext.runId : null;
       const queueRunId = useRunContext ? runContext.runId : null;
-      renderWithProviders(
+      await renderEvidencePanel(
         <DataIntelligencePanel
           mode={mode}
           runId={runId}
           runContext={useRunContext ? runContext : null}
         />,
-        { interactiveProviders: true },
       );
 
       await user.click(
@@ -423,9 +448,7 @@ describe("DataIntelligencePanel", () => {
 
   it("renders workspace intelligence controls and dispatches resolve, discover, preview, and promotion actions", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<DataIntelligencePanel />, {
-      interactiveProviders: true,
-    });
+    await renderEvidencePanel();
 
     expect(
       screen.getByText("pages.evidence.sourceAtlasTitle"),
@@ -561,7 +584,7 @@ describe("DataIntelligencePanel", () => {
     },
   ])(
     "shows the last-run count consistently in both panels for $name",
-    ({ lastUpdated, isError, expected }) => {
+    async ({ lastUpdated, isError, expected }) => {
       useDataIndexStatsMock.mockReturnValue({
         data: {
           stats: {
@@ -575,9 +598,7 @@ describe("DataIntelligencePanel", () => {
         error: isError ? new Error("index stats refresh failed") : null,
         isError,
       });
-      renderWithProviders(<DataIntelligencePanel />, {
-        interactiveProviders: true,
-      });
+      await renderEvidencePanel();
 
       const lastRunGroups = screen.getAllByRole("group", {
         name: "panels.dataIntelligence.docsAddedLastRun",
@@ -618,9 +639,7 @@ describe("DataIntelligencePanel", () => {
         return useMutation({ mutationFn: discover });
       },
     );
-    const view = renderWithProviders(<DataIntelligencePanel />, {
-      interactiveProviders: true,
-    });
+    const view = await renderEvidencePanel();
 
     await user.type(
       screen.getByLabelText("panels.dataIntelligence.metric"),
@@ -647,9 +666,7 @@ describe("DataIntelligencePanel", () => {
 
   it("keeps catalog profile selection explicit and explains unresolved or conflicting intent", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<DataIntelligencePanel />, {
-      interactiveProviders: true,
-    });
+    await renderEvidencePanel();
 
     const profileSelect = screen.getByLabelText(
       "panels.dataIntelligence.catalogRunProfile",
@@ -695,9 +712,7 @@ describe("DataIntelligencePanel", () => {
       },
     );
 
-    const view = renderWithProviders(<DataIntelligencePanel />, {
-      interactiveProviders: true,
-    });
+    const view = await renderEvidencePanel();
     await user.click(
       screen.getByRole("button", { name: "panels.dataIntelligence.preview" }),
     );
@@ -781,9 +796,7 @@ describe("DataIntelligencePanel", () => {
           );
         },
       );
-      renderWithProviders(<DataIntelligencePanel />, {
-        interactiveProviders: true,
-      });
+      await renderEvidencePanel();
       await user.click(
         screen.getByRole("button", { name: "panels.dataIntelligence.preview" }),
       );
@@ -813,9 +826,7 @@ describe("DataIntelligencePanel", () => {
         );
       },
     );
-    renderWithProviders(<DataIntelligencePanel />, {
-      interactiveProviders: true,
-    });
+    await renderEvidencePanel();
     await user.click(
       screen.getByRole("button", { name: "panels.dataIntelligence.preview" }),
     );
@@ -861,20 +872,45 @@ describe("DataIntelligencePanel", () => {
         return useControlledPreviewMutation(readPreview);
       },
     );
-    const view = renderWithProviders(
+
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    const authRequested = vi.fn();
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await currentAuth;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+    const view = mountEvidencePanel(
       <DataIntelligencePanel
         mode="context"
         runId="run-first"
         selectedPlan={selectedPlan}
       />,
-      { interactiveProviders: true },
     );
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(readPreview).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("evidence-discover")).not.toBeInTheDocument();
+    } finally {
+      finishAuthRead();
+    }
     expect(await screen.findByText(/"rows":"12"/)).toBeVisible();
+    expect(readPreview).toHaveBeenCalledTimes(1);
     expect(readPreview).toHaveBeenCalledWith(
       {
         allow_fallback: true,
         fetch_plan: expect.objectContaining({
+          connector_id: "primary-A",
+          dataset_id: "requested-series",
+          metric_id: "inflation",
+          plan_id: "context-plan",
           source_lane: "catalog",
+          date_start: "2020",
           date_end: "2024",
           fallbacks: [],
           filters: { country: ["US"] },
@@ -904,7 +940,7 @@ describe("DataIntelligencePanel", () => {
     expect(readPreview).toHaveBeenCalledTimes(2);
   });
 
-  it("displays the typed refusal code for a runtime profile conflict", () => {
+  it("displays the typed refusal code for a runtime profile conflict", async () => {
     useResolveDataNeedsMock.mockReturnValueOnce({
       data: null,
       error: new RuntimeApiRequestError(
@@ -924,9 +960,7 @@ describe("DataIntelligencePanel", () => {
       mutate: resolveMutateMock,
     });
 
-    renderWithProviders(<DataIntelligencePanel />, {
-      interactiveProviders: true,
-    });
+    await renderEvidencePanel();
 
     expect(
       screen.getByText(/catalog_run_profile_conflict/),
@@ -954,7 +988,7 @@ describe("DataIntelligencePanel", () => {
       sourceLane: "fastlane",
     };
 
-    renderWithProviders(
+    await renderEvidencePanel(
       <DataIntelligencePanel
         mode="context"
         runId="run-77"
@@ -1027,7 +1061,6 @@ describe("DataIntelligencePanel", () => {
         degradedMessages={["Missing artifact lineage"]}
         onResetContext={onResetContext}
       />,
-      { interactiveProviders: true },
     );
 
     await waitFor(() => {
@@ -1055,7 +1088,7 @@ describe("DataIntelligencePanel", () => {
     expect(onResetContext).toHaveBeenCalled();
   });
 
-  it("disables promotion decisions when another reviewer holds the active lease", () => {
+  it("disables promotion decisions when another reviewer holds the active lease", async () => {
     useReviewCollaborationEnabledMock.mockReturnValue(true);
     useReviewCollaborationSurfaceMock.mockReturnValue({
       cursors: [],
@@ -1081,7 +1114,7 @@ describe("DataIntelligencePanel", () => {
       status: "live",
     });
 
-    renderWithProviders(
+    await renderEvidencePanel(
       <DataIntelligencePanel
         mode="context"
         runId="R_core_api_001"
@@ -1133,7 +1166,6 @@ describe("DataIntelligencePanel", () => {
           status: "pending",
         }}
       />,
-      { interactiveProviders: true },
     );
 
     expect(
@@ -1150,9 +1182,9 @@ describe("DataIntelligencePanel", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders the selected artifact manifest profile in run context", () => {
+  it("renders the selected artifact manifest profile in run context", async () => {
     const manifestProfile = `sha256:${"c".repeat(64)}`;
-    renderWithProviders(
+    await renderEvidencePanel(
       <DataIntelligencePanel
         mode="context"
         runId="run-profiled"
@@ -1163,7 +1195,6 @@ describe("DataIntelligencePanel", () => {
           manifest_profile_sha256: manifestProfile,
         }}
       />,
-      { interactiveProviders: true },
     );
 
     expect(

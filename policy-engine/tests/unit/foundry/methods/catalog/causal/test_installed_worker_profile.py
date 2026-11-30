@@ -43,6 +43,8 @@ PUBLIC = {
     ),
 }
 
+pytestmark = pytest.mark.integration
+
 
 def _fixture(kind):
     path = Path(os.environ["E02_" + kind.upper() + "_FIXTURE_PATH"])

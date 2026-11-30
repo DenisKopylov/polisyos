@@ -1,8 +1,7 @@
 """Measure a 500-observation DID chain and a two-variable LP dispatch.
 
 Run with:
-    pytest tests/unit/foundry/benchmarks/test_chain_perf.py -o 'python_classes=Benchmark*' \
-        -m benchmark --benchmark-only -v
+    pytest tests/unit/foundry/benchmarks/test_chain_perf.py -m benchmark --benchmark-only -v
 """
 
 from __future__ import annotations
@@ -62,7 +61,7 @@ def _assert_did_result(
     assert report.point_estimate is not None and np.isfinite(report.point_estimate)
 
 
-class BenchmarkChainExecution:
+class TestChainExecution:
     def test_sync_chain_n500(self, benchmark, did_chain, sample_state, module_registry):
         """The synchronous DID must return a complete result within its timing bound."""
         results: list[ChainExecutionResult] = []
@@ -99,7 +98,7 @@ class BenchmarkChainExecution:
         assert benchmark.stats["mean"] < 10.0
 
 
-class BenchmarkDispatcher:
+class TestDispatcher:
     def test_dispatch_overhead(self, benchmark, module_registry):
         """Dispatch must solve the selected LP within its timing bound."""
         from polisyos.foundry.methods.backends.dispatch import MethodDispatcher

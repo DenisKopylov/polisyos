@@ -19,8 +19,10 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -631,6 +633,22 @@ _DYNAMIC_COMPREHENSION_VALUE_LIMIT = 1024
 
 
 @dataclass(frozen=True, slots=True)
+class _DynamicSourceNodeLocator:
+    """Exact selected-source identity for one AST node without retaining its tree."""
+
+    path: Path
+    relative_path: str
+    content_sha256: str
+    node_type: str
+    node_name: str | None
+    lineno: int
+    col_offset: int
+    end_lineno: int | None
+    end_col_offset: int | None
+    structure_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class _DynamicSourceCodeOrigin:
     """Selected immutable code identity, separate from a mutable function object."""
 
@@ -639,7 +657,7 @@ class _DynamicSourceCodeOrigin:
     content_sha256: str
     source_module: str
     relative_path: str
-    node: ast.FunctionDef
+    node_locator: _DynamicSourceNodeLocator
     free_variables: tuple[str, ...] = ()
 
 
@@ -904,8 +922,9 @@ class _DefinitionTimeCallVisitor(ast.NodeVisitor):
 class _DynamicImportFunctionSummary:
     """A module-local function and its exact definition-time default values."""
 
-    node: ast.FunctionDef | ast.AsyncFunctionDef
     defaults: Mapping[str, _DynamicImportBinding]
+    node_locator: _DynamicSourceNodeLocator | None = None
+    node_without_source_context: ast.FunctionDef | ast.AsyncFunctionDef | None = None
 
 
 _DYNAMIC_UNKNOWN = _DynamicImportBinding("unknown")
@@ -2323,17 +2342,17 @@ def _dynamic_immutable_literal_mapping_binding(
 
 @dataclass(frozen=True)
 class _DynamicImportSourceMember:
-    """One selected source file and its exact parsed input bytes."""
+    """One selected source path and its exact, content-pinned input bytes."""
 
     path: Path
     relative_path: str
     content_sha256: str
-    tree: ast.Module
+    source_bytes: bytes
 
 
 @dataclass(frozen=True)
 class _DynamicImportSourceContext:
-    """Invocation-local identity and effects for a complete selected source set."""
+    """Invocation-local identity, pinned inputs, and bounded parsed-tree reuse."""
 
     identity: str
     members: tuple[_DynamicImportSourceMember, ...]
@@ -2341,6 +2360,151 @@ class _DynamicImportSourceContext:
     source_class_effects: frozenset[str] | None = None
     module_namespace_effects: tuple[tuple[str, tuple[str, ...] | None], ...] | None = None
     source_mapping_effects: frozenset[str] | None = None
+    tree_cache_limit: int = 16
+    _members_by_path: Mapping[Path, _DynamicImportSourceMember] = dataclass_field(
+        default_factory=dict,
+        init=False,
+        compare=False,
+        repr=False,
+    )
+    _tree_cache: OrderedDict[Path, ast.Module] = dataclass_field(
+        default_factory=OrderedDict,
+        compare=False,
+        repr=False,
+    )
+    _active_trees: dict[Path, tuple[ast.Module, int]] = dataclass_field(
+        default_factory=dict,
+        compare=False,
+        repr=False,
+    )
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_members_by_path", {member.path: member for member in self.members})
+        if self.tree_cache_limit < 1:
+            raise ValueError("dynamic import AST cache limit must be positive")
+
+    def member_for_path(self, path: Path) -> _DynamicImportSourceMember | None:
+        """Return the selected member for one exact physical path."""
+        return self._members_by_path.get(path)
+
+    def tree_for(self, member: _DynamicImportSourceMember) -> ast.Module:
+        """Return a parsed tree from pinned bytes, retaining only a bounded LRU."""
+        selected = self._members_by_path.get(member.path)
+        if selected is not member:
+            raise DynamicImportCollectionError(
+                f"{member.relative_path}: source member is outside the selected context"
+            )
+        active = self._active_trees.get(member.path)
+        if active is not None:
+            return active[0]
+        cached = self._tree_cache.get(member.path)
+        if cached is not None:
+            self._tree_cache.move_to_end(member.path)
+            return cached
+        try:
+            source = member.source_bytes.decode("utf-8")
+            tree = ast.parse(source, filename=str(member.path))
+        except (SyntaxError, UnicodeError, ValueError, RecursionError) as error:
+            raise DynamicImportCollectionError(
+                f"{member.relative_path}: {type(error).__name__}: {error}"
+            ) from error
+        self._tree_cache[member.path] = tree
+        while len(self._tree_cache) > self.tree_cache_limit:
+            self._tree_cache.popitem(last=False)
+        return tree
+
+    def activate_tree(self, member: _DynamicImportSourceMember, tree: ast.Module) -> None:
+        """Pin one selected AST root for the duration of an active scan."""
+        if self._members_by_path.get(member.path) is not member:
+            raise DynamicImportCollectionError(
+                f"{member.relative_path}: source member is outside the selected context"
+            )
+        active = self._active_trees.get(member.path)
+        if active is None:
+            self._active_trees[member.path] = (tree, 1)
+        elif active[0] is tree:
+            self._active_trees[member.path] = (tree, active[1] + 1)
+        else:
+            raise DynamicImportCollectionError(
+                f"{member.relative_path}: active source tree identity changed during scan"
+            )
+
+    def deactivate_tree(self, member: _DynamicImportSourceMember, tree: ast.Module) -> None:
+        """Release one active scan's strong root pin."""
+        active = self._active_trees.get(member.path)
+        if active is None or active[0] is not tree:
+            raise DynamicImportCollectionError(
+                f"{member.relative_path}: active source tree pin is unbalanced"
+            )
+        if active[1] == 1:
+            del self._active_trees[member.path]
+        else:
+            self._active_trees[member.path] = (tree, active[1] - 1)
+
+    def tree_for_path(self, path: Path) -> ast.Module | None:
+        """Return a selected parsed tree, or ``None`` for an unselected path."""
+        member = self.member_for_path(path)
+        return self.tree_for(member) if member is not None else None
+
+    def node_locator(
+        self,
+        member: _DynamicImportSourceMember,
+        node: ast.AST,
+    ) -> _DynamicSourceNodeLocator | None:
+        """Bind a node to exact selected bytes using structure and full location."""
+        selected = self._members_by_path.get(member.path)
+        if selected is not member:
+            return None
+        lineno = getattr(node, "lineno", None)
+        col_offset = getattr(node, "col_offset", None)
+        if not isinstance(lineno, int) or not isinstance(col_offset, int):
+            return None
+        structure = ast.dump(node, annotate_fields=True, include_attributes=False)
+        locator = _DynamicSourceNodeLocator(
+            path=member.path,
+            relative_path=member.relative_path,
+            content_sha256=member.content_sha256,
+            node_type=type(node).__name__,
+            node_name=getattr(node, "name", None),
+            lineno=lineno,
+            col_offset=col_offset,
+            end_lineno=getattr(node, "end_lineno", None),
+            end_col_offset=getattr(node, "end_col_offset", None),
+            structure_sha256=hashlib.sha256(structure.encode("utf-8")).hexdigest(),
+        )
+        return locator
+
+    def resolve_node(
+        self,
+        locator: _DynamicSourceNodeLocator,
+    ) -> ast.AST | None:
+        """Resolve a node only from the same selected path, digest, and structure."""
+        member = self.member_for_path(locator.path)
+        if (
+            member is None
+            or member.relative_path != locator.relative_path
+            or member.content_sha256 != locator.content_sha256
+        ):
+            return None
+        tree = self.tree_for(member)
+        match: ast.AST | None = None
+        for candidate in ast.walk(tree):
+            if (
+                type(candidate).__name__ != locator.node_type
+                or getattr(candidate, "name", None) != locator.node_name
+                or getattr(candidate, "lineno", None) != locator.lineno
+                or getattr(candidate, "col_offset", None) != locator.col_offset
+                or getattr(candidate, "end_lineno", None) != locator.end_lineno
+                or getattr(candidate, "end_col_offset", None) != locator.end_col_offset
+            ):
+                continue
+            structure = ast.dump(candidate, annotate_fields=True, include_attributes=False)
+            if hashlib.sha256(structure.encode("utf-8")).hexdigest() != locator.structure_sha256:
+                continue
+            if match is not None:
+                return None
+            match = candidate
+        return match
 
 
 @dataclass(frozen=True)
@@ -2450,8 +2614,14 @@ def _dynamic_hook_global_names(
     return frozenset((collector.read_names - local_names - nonlocal_names) | global_names)
 
 
-def _dynamic_read_source_context(paths: Sequence[Path]) -> _DynamicImportSourceContext:
-    """Read and parse every selected source member once for this collector call."""
+def _dynamic_read_source_context(
+    paths: Sequence[Path],
+    *,
+    tree_cache_limit: int = 16,
+) -> _DynamicImportSourceContext:
+    """Pin every selected input and preflight syntax without retaining every AST."""
+    if tree_cache_limit < 1:
+        raise ValueError("dynamic import AST cache limit must be positive")
     members: list[_DynamicImportSourceMember] = []
     identity = hashlib.sha256()
     for path in paths:
@@ -2468,8 +2638,15 @@ def _dynamic_read_source_context(paths: Sequence[Path]) -> _DynamicImportSourceC
         identity.update(relative_path.encode("utf-8"))
         identity.update(b"\0")
         identity.update(bytes.fromhex(digest))
-        members.append(_DynamicImportSourceMember(path, relative_path, digest, tree))
-    return _DynamicImportSourceContext(identity.hexdigest(), tuple(members))
+        members.append(_DynamicImportSourceMember(path, relative_path, digest, content))
+        # Syntax remains preflighted in original path order, but parsed trees are
+        # reconstructed from these exact bytes only when a consumer needs them.
+        del tree, source
+    return _DynamicImportSourceContext(
+        identity.hexdigest(),
+        tuple(members),
+        tree_cache_limit=tree_cache_limit,
+    )
 
 
 _DYNAMIC_LAZY_EXPORT_RESOLVER_FQN = "polisyos.ir.api.resolve_lazy_export"
@@ -2685,10 +2862,10 @@ class _DynamicImportSourceBindings:
         )
         self._source_root_model_effects: dict[str, bool] = {}
         self._source_root_model_effects_in_progress: set[str] = set()
-        self.source_trees_by_path = (
-            {member.path: member.tree for member in source_context.members}
+        self.selected_source_paths = (
+            {member.path for member in source_context.members}
             if source_context is not None
-            else {}
+            else None
         )
         source_root = SRC_ROOT.resolve()
         for path in self.source_paths:
@@ -2703,16 +2880,11 @@ class _DynamicImportSourceBindings:
                 self.module_paths[module] = path
 
     def _selected_source_module_names(self) -> frozenset[str]:
-        selected_paths = (
-            {member.path for member in self.source_context.members}
-            if self.source_context is not None
-            else None
-        )
         return frozenset(
             module
             for module, path in self.module_paths.items()
             if module not in self.ambiguous_modules
-            and (selected_paths is None or path in selected_paths)
+            and (self.selected_source_paths is None or path in self.selected_source_paths)
         )
 
     def invalidate_source_classes(self, source_names: Iterable[str]) -> None:
@@ -2964,10 +3136,11 @@ class _DynamicImportSourceBindings:
         if path is None or module in self.ambiguous_modules:
             self.trees[module] = None
             return None
-        if path in self.source_trees_by_path:
-            tree = self.source_trees_by_path[path]
-            self.trees[module] = tree
-            return tree
+        if self.source_context is not None:
+            if path not in self.selected_source_paths:
+                self.trees[module] = None
+                return None
+            return self.source_context.tree_for_path(path)
         try:
             source = path.read_text(encoding="utf-8")
             tree = ast.parse(source, filename=_dynamic_source_label(path))
@@ -2975,6 +3148,24 @@ class _DynamicImportSourceBindings:
             tree = None
         self.trees[module] = tree
         return tree
+
+    def _same_selected_node(self, module: str, left: ast.AST, right: ast.AST) -> bool:
+        """Compare exact selected-source node identities across bounded reparses."""
+        if left is right:
+            return True
+        if self.source_context is None:
+            return False
+        path = self.module_paths.get(module)
+        member = self.source_context.member_for_path(path) if path is not None else None
+        if member is None:
+            return False
+        left_locator = self.source_context.node_locator(member, left)
+        right_locator = self.source_context.node_locator(member, right)
+        return (
+            left_locator is not None
+            and left_locator == right_locator
+            and self.source_context.resolve_node(left_locator) is not None
+        )
 
     def _source_function_definition(
         self, source_name: str
@@ -2984,7 +3175,11 @@ class _DynamicImportSourceBindings:
         if not separator or not source_module.startswith("polisyos."):
             return None
         path = self.module_paths.get(source_module)
-        if path is None or path not in self.source_trees_by_path:
+        if (
+            path is None
+            or self.source_context is None
+            or self.source_context.member_for_path(path) is None
+        ):
             return None
         environment = self._module_environment(source_module, ())
         if environment is None:
@@ -3021,7 +3216,9 @@ class _DynamicImportSourceBindings:
         is_package = path.name == "__init__.py"
         found_boundary = before_statement is None
         for statement in tree.body:
-            if statement is before_statement:
+            if before_statement is not None and self._same_selected_node(
+                module, statement, before_statement
+            ):
                 found_boundary = True
                 break
             if isinstance(statement, ast.Import):
@@ -3047,8 +3244,9 @@ class _DynamicImportSourceBindings:
                     identity = None
         return identity if found_boundary else None
 
-    @staticmethod
     def _source_class_name_is_unshadowed(
+        self,
+        module: str,
         class_node: ast.ClassDef,
         name: str,
         before_statement: ast.stmt,
@@ -3057,7 +3255,7 @@ class _DynamicImportSourceBindings:
         local_names: set[str] = set()
         global_names: set[str] = set()
         for statement in class_node.body:
-            if statement is before_statement:
+            if self._same_selected_node(module, statement, before_statement):
                 return name not in local_names and name not in global_names
             bound_names, statement_globals, _ = _scope_local_bindings((statement,))
             local_names.update(bound_names)
@@ -3078,6 +3276,7 @@ class _DynamicImportSourceBindings:
             name,
             before_statement=class_node,
         ) == expected_identity and self._source_class_name_is_unshadowed(
+            module,
             class_node,
             name,
             before_statement,
@@ -3270,6 +3469,7 @@ class _DynamicImportSourceBindings:
             or binding.origin_name != f"{module}.{callback}"
             or tree is None
             or not self._source_class_name_is_unshadowed(
+                module,
                 class_node,
                 callback,
                 before_statement=statement,
@@ -3357,6 +3557,7 @@ class _DynamicImportSourceBindings:
                 "typing.ClassVar",
             )
             and self._source_class_name_is_unshadowed(
+                module,
                 class_node,
                 "str",
                 before_statement=statement,
@@ -3429,6 +3630,7 @@ class _DynamicImportSourceBindings:
 
     def _source_class_builtin_is_unshadowed(
         self,
+        module: str,
         module_environment: Mapping[str, _DynamicImportBinding],
         class_node: ast.ClassDef,
         name: str,
@@ -3436,6 +3638,7 @@ class _DynamicImportSourceBindings:
     ) -> bool:
         """Require a builtin decorator name to be unbound in both active namespaces."""
         return name not in module_environment and self._source_class_name_is_unshadowed(
+            module,
             class_node,
             name,
             before_statement=statement,
@@ -3607,6 +3810,7 @@ class _DynamicImportSourceBindings:
                 isinstance(decorator, ast.Name)
                 and decorator.id == "staticmethod"
                 and self._source_class_builtin_is_unshadowed(
+                    module,
                     module_environment,
                     class_node,
                     "staticmethod",
@@ -3715,6 +3919,7 @@ class _DynamicImportSourceBindings:
                         isinstance(decorated, ast.Name)
                         and decorated.id in {"classmethod", "staticmethod", "property"}
                         and self._source_class_builtin_is_unshadowed(
+                            module,
                             class_environment,
                             class_node,
                             decorated.id,
@@ -5133,18 +5338,15 @@ class _DynamicImportSourceBindings:
         if path is None:
             self._module_execution_snapshots[module] = None
             return None
-        member = (
-            next(
-                (candidate for candidate in self.source_context.members if candidate.path == path),
-                None,
-            )
-            if self.source_context is not None
-            else None
-        )
+        member = self.source_context.member_for_path(path) if self.source_context is not None else None
         if self.source_context is not None and member is None:
             self._module_execution_snapshots[module] = None
             return None
-        tree = member.tree if member is not None else self._module_tree(module)
+        tree = (
+            self.source_context.tree_for(member)
+            if member is not None and self.source_context is not None
+            else self._module_tree(module)
+        )
         if tree is None:
             self._module_execution_snapshots[module] = None
             return None
@@ -5901,7 +6103,7 @@ class _DynamicImportSourceBindings:
                 (
                     index
                     for index, statement in enumerate(tree.body)
-                    if statement is before_statement
+                    if self._same_selected_node(module, statement, before_statement)
                 ),
                 None,
             )
@@ -7076,11 +7278,12 @@ class _DynamicImportSourceScanner:
         self._module_possible_rebindings: set[str] = set()
         self._active_function_returns: list[list[_DynamicImportBinding]] = []
         self._module_function_summaries: dict[str, _DynamicImportFunctionSummary] = {}
+        self._active_tree_is_selected = False
         self._invalidated_function_code: set[str] = set()
         self._source_code_depth = 0
         self._source_code_opaque_effect = False
         self._active_code_builtins: _DynamicImportBinding | None = None
-        self._module_time_proven_scope_ids: set[int] = set()
+        self._module_time_proven_scope_ids: set[object] = set()
         self._active_module_function_stack: list[str] = []
         self._active_module_function_invocation_states: list[
             tuple[
@@ -7093,7 +7296,7 @@ class _DynamicImportSourceScanner:
         ] = []
         self._active_module_environment: dict[str, _DynamicImportBinding] | None = None
         self._recorded_entry_ids: set[str] = set()
-        self._recorded_sink_sites: set[tuple[int, str]] = set()
+        self._recorded_sink_sites: set[tuple[object, str]] = set()
         self._module_execution_active = False
         self._module_namespace_complete = True
         self._module_namespace_written_names: set[str] = set()
@@ -7138,6 +7341,24 @@ class _DynamicImportSourceScanner:
         return entries, tuple(self.sink_sites)
 
     def scan(self, tree: ast.Module) -> list[dict[str, Any]]:
+        member = (
+            self.source_context.member_for_path(self.source_path)
+            if self.source_context is not None
+            else None
+        )
+        self._active_tree_is_selected = (
+            member is not None and self.source_context.tree_for(member) is tree
+        )
+        if self._active_tree_is_selected and member is not None and self.source_context is not None:
+            self.source_context.activate_tree(member, tree)
+        try:
+            return self._scan_tree(tree)
+        finally:
+            if self._active_tree_is_selected and member is not None and self.source_context is not None:
+                self.source_context.deactivate_tree(member, tree)
+
+    def _scan_tree(self, tree: ast.Module) -> list[dict[str, Any]]:
+        """Scan one tree while its selected source root remains pinned."""
         self.future_annotations = _future_annotations_enabled(tree)
         self._module_function_summaries.clear()
         self._module_time_proven_scope_ids.clear()
@@ -7193,6 +7414,20 @@ class _DynamicImportSourceScanner:
             elif isinstance(scope, ast.TypeAlias):
                 self._scan_type_parameter_fields(scope, environment, pending)
         return self.entries
+
+    def _source_node_identity(self, node: ast.AST) -> object:
+        """Return a digest-bound locator for selected nodes, else invocation identity."""
+        member = (
+            self.source_context.member_for_path(self.source_path)
+            if self.source_context is not None
+            else None
+        )
+        locator = (
+            self.source_context.node_locator(member, node)
+            if self.source_context is not None and member is not None
+            else None
+        )
+        return locator if locator is not None else id(node)
 
     def _invalidate_type_checking_modules(
         self,
@@ -10553,11 +10788,18 @@ class _DynamicImportSourceScanner:
     ) -> _DynamicSourceCodeOrigin:
         """Bind a plain source body to the invocation-local selected byte context."""
         member = (
-            next(
-                (item for item in self.source_context.members if item.path == self.source_path),
-                None,
-            )
-            if self.source_context
+            self.source_context.member_for_path(self.source_path)
+            if self.source_context is not None
+            else None
+        )
+        node_locator = (
+            self.source_context.node_locator(member, function)
+            if self.source_context is not None and member is not None
+            else None
+        )
+        selected_node = (
+            self.source_context.resolve_node(node_locator)
+            if self.source_context is not None and node_locator is not None
             else None
         )
         if (
@@ -10566,7 +10808,8 @@ class _DynamicImportSourceScanner:
             or not isinstance(function, ast.FunctionDef)
             or function.decorator_list
             or getattr(function, "type_params", ())
-            or not any(item is function for item in ast.walk(member.tree))
+            or node_locator is None
+            or not isinstance(selected_node, ast.FunctionDef)
             or any(
                 isinstance(item, ast.Name) and item.id in {"__class__", "super"}
                 for item in ast.walk(function)
@@ -10582,9 +10825,36 @@ class _DynamicImportSourceScanner:
             member.content_sha256,
             self.module_name,
             self.relative_path,
-            function,
+            node_locator,
             free_variables,
         )
+
+    def _summary_node(
+        self,
+        summary: _DynamicImportFunctionSummary | None,
+    ) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        """Resolve a module function summary from its exact locator when evicted."""
+        if summary is None:
+            return None
+        node = summary.node_without_source_context
+        if node is None and summary.node_locator is not None and self.source_context is not None:
+            node = self.source_context.resolve_node(summary.node_locator)
+        return node if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+
+    def _code_origin_node(
+        self,
+        origin: _DynamicSourceCodeOrigin,
+    ) -> ast.FunctionDef | None:
+        """Resolve captured code only from its original exact source member."""
+        if (
+            self.source_context is None
+            or origin.context_identity != self.source_context.identity
+            or origin.relative_path != origin.node_locator.relative_path
+            or origin.content_sha256 != origin.node_locator.content_sha256
+        ):
+            return None
+        node = self.source_context.resolve_node(origin.node_locator)
+        return node if isinstance(node, ast.FunctionDef) else None
 
     def _capture_source_code(
         self,
@@ -10601,7 +10871,8 @@ class _DynamicImportSourceScanner:
                 )
             if target.kind == "source_function":
                 summary = self._module_function_summaries.get(target.origin_name or "")
-                origin = self._selected_code_origin(summary.node, node) if summary else None
+                summary_node = self._summary_node(summary) if summary else None
+                origin = self._selected_code_origin(summary_node, node) if summary_node else None
             elif target.kind == "source_method":
                 origin = target.code_origin
             else:
@@ -10674,6 +10945,8 @@ class _DynamicImportSourceScanner:
                 or self.source_context is None
                 or origin.context_identity != self.source_context.identity
                 or origin.source_module != self.module_name
+                or origin.relative_path != origin.node_locator.relative_path
+                or origin.content_sha256 != origin.node_locator.content_sha256
                 or origin.free_variables
             ):
                 raise DynamicImportCollectionError(
@@ -10715,13 +10988,10 @@ class _DynamicImportSourceScanner:
         if scanner is not None:
             return scanner
         source_path = self.source_bindings.module_paths.get(source_module)
-        member = next(
-            (
-                candidate
-                for candidate in self.source_context.members
-                if candidate.path == source_path
-            ),
-            None,
+        member = (
+            self.source_context.member_for_path(source_path)
+            if source_path is not None
+            else None
         )
         if member is None:
             raise DynamicImportCollectionError(
@@ -10743,7 +11013,7 @@ class _DynamicImportSourceScanner:
                 source_function_scanners=self._source_function_scanners,
                 source_function_module_stack=self._source_function_module_stack,
             )
-            scanner.scan(member.tree)
+            scanner.scan(self.source_context.tree_for(member))
             self._source_function_scanners[source_module] = scanner
             return scanner
         finally:
@@ -10878,7 +11148,10 @@ class _DynamicImportSourceScanner:
                         "is ambiguous"
                     )
                 summary = (
-                    _DynamicImportFunctionSummary(binding.code_origin.node, {})
+                    _DynamicImportFunctionSummary(
+                        defaults={},
+                        node_locator=binding.code_origin.node_locator,
+                    )
                     if binding.kind in {"reconstructed_function", "source_closure"}
                     and binding.code_origin is not None
                     else scanner._module_function_summaries.get(identity)
@@ -10939,7 +11212,12 @@ class _DynamicImportSourceScanner:
                     scanner._source_code_depth += 1
                     scanner._active_code_builtins = binding.function_builtins
                 scanner._active_module_environment = branch_environment
-                function = summary.node
+                function = scanner._summary_node(summary)
+                if function is None:
+                    raise DynamicImportCollectionError(
+                        f"{self.relative_path}:{node.lineno}: selected source function node "
+                        "could not be resolved from its exact source identity"
+                    )
                 branch_result = _DYNAMIC_OTHER
                 branch_invoked = False
                 pushed_target_module = scanner is not self and scanner.module_name is not None
@@ -11031,7 +11309,9 @@ class _DynamicImportSourceScanner:
                                             "has opaque implicit dispatch"
                                         )
                                     if not implicit:
-                                        scanner._module_time_proven_scope_ids.add(id(function))
+                                        scanner._module_time_proven_scope_ids.add(
+                                            scanner._source_node_identity(function)
+                                        )
                                 finally:
                                     scanner._active_module_function_invocation_states.pop()
                                     scanner._active_module_function_stack.pop()
@@ -11252,7 +11532,17 @@ class _DynamicImportSourceScanner:
                             raise DynamicImportCollectionError(
                                 f"{self.relative_path}:{call.lineno}: source code origin is unavailable"
                             )
-                        pending.append(alternative.code_origin.node)
+                        if self.source_context is None:
+                            raise DynamicImportCollectionError(
+                                f"{self.relative_path}:{call.lineno}: source code context is unavailable"
+                            )
+                        code_node = self._code_origin_node(alternative.code_origin)
+                        if code_node is None:
+                            raise DynamicImportCollectionError(
+                                f"{self.relative_path}:{call.lineno}: source code node could not "
+                                "be resolved from its exact source identity"
+                            )
+                        pending.append(code_node)
                         relevant.update(self._observed_importer_binding_names)
                         relevant.update(_DYNAMIC_IMPORT_GUARDED_ROOTS)
                         continue
@@ -11361,7 +11651,13 @@ class _DynamicImportSourceScanner:
                             "summary is unavailable; inventory is incomplete"
                         )
                     if scanner is self:
-                        pending.append(summary.node)
+                        function = self._summary_node(summary)
+                        if function is None:
+                            raise DynamicImportCollectionError(
+                                f"{self.relative_path}:{call.lineno}: deferred source function "
+                                "node could not be resolved from its exact source identity"
+                            )
+                        pending.append(function)
         return frozenset(relevant)
 
     def _raise_for_unproven_temporal_invocations(
@@ -11371,7 +11667,7 @@ class _DynamicImportSourceScanner:
     ) -> None:
         """Fail closed when a call crosses a change to an observed importer root."""
         for deferred in pending_scopes:
-            if id(deferred.node) in self._module_time_proven_scope_ids:
+            if self._source_node_identity(deferred.node) in self._module_time_proven_scope_ids:
                 continue
             mutated = [
                 name
@@ -11665,7 +11961,7 @@ class _DynamicImportSourceScanner:
                     "notes": _dynamic_notes(self.relative_path, pattern, allowed_targets),
                 }
             )
-        site_identity = (id(node), resolved_call)
+        site_identity = (self._source_node_identity(node), resolved_call)
         if site_identity not in self._recorded_sink_sites:
             self._recorded_sink_sites.add(site_identity)
             self.sink_sites.append(_DynamicImportSite(node=node, call_name=resolved_call))
@@ -11824,9 +12120,24 @@ class _DynamicImportSourceScanner:
                 )
             elif scope_info is self._module_scope_info:
                 identity = f"{self.relative_path}:{node.lineno}:{node.col_offset}"
+                member = (
+                    self.source_context.member_for_path(self.source_path)
+                    if self.source_context is not None
+                    else None
+                )
+                node_locator = (
+                    self.source_context.node_locator(member, node)
+                    if (
+                        self._active_tree_is_selected
+                        and self.source_context is not None
+                        and member is not None
+                    )
+                    else None
+                )
                 self._module_function_summaries[identity] = _DynamicImportFunctionSummary(
-                    node=node,
                     defaults=defaults,
+                    node_locator=node_locator,
+                    node_without_source_context=node if node_locator is None else None,
                 )
                 environment[node.name] = _DynamicImportBinding(
                     "source_function",
@@ -12728,14 +13039,14 @@ def collect_dynamic_imports() -> list[dict[str, Any]]:
     local_context = replace(source_context, type_checking_effects=())
     first_entries: list[dict[str, Any]] = []
     shared_effect_sources: dict[str, set[str]] = {}
-    for member in source_context.members:
+    for member in local_context.members:
         scanner = _DynamicImportSourceScanner(
             member.path,
             relative_path=member.relative_path,
             source_bindings=source_bindings,
             source_context=local_context,
         )
-        first_entries.extend(scanner.scan(member.tree))
+        first_entries.extend(scanner.scan(local_context.tree_for(member)))
         for module in scanner._type_checking_invalidated_modules:
             shared_effect_sources.setdefault(module, set()).add(member.relative_path)
 
@@ -12777,7 +13088,7 @@ def collect_dynamic_imports() -> list[dict[str, Any]]:
                     relative_path=member.relative_path,
                     source_bindings=complete_bindings,
                     source_context=complete_context,
-                ).scan(member.tree)
+                ).scan(complete_context.tree_for(member))
             )
     return sorted(entries, key=lambda item: (item["source_file"], item["line"], item["pattern"]))
 

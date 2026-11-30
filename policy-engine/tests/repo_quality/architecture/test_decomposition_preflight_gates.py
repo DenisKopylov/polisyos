@@ -9090,7 +9090,10 @@ def test_dynamic_import_deferred_summary_resolves_actual_template_source_functio
         path for path in source_paths if preflight.module_fqn_from_path(path) in selected_modules
     ]
     assert {preflight.module_fqn_from_path(path) for path in selected_paths} == selected_modules
-    source_context = preflight._dynamic_read_source_context(selected_paths)
+    source_context = preflight._dynamic_read_source_context(
+        selected_paths,
+        tree_cache_limit=1,
+    )
     source_bindings = preflight._DynamicImportSourceBindings(
         source_paths,
         source_context=source_context,
@@ -9107,11 +9110,12 @@ def test_dynamic_import_deferred_summary_resolves_actual_template_source_functio
         source_bindings=source_bindings,
         source_context=source_context,
     )
-    scanner.scan(member.tree)
+    scanner.scan(source_context.tree_for(member))
     streaming_hash = scanner._module_environment["streaming_hash"]
     assert streaming_hash.kind == "union"
     assert streaming_hash.items is not None
     assert {item.kind for item in streaming_hash.items} == {"other", "source_function"}
+    assert len(source_context._tree_cache) <= 1
 
 
 def test_dynamic_import_source_bindings_resolve_berl_lazy_facade_reference() -> None:
@@ -10383,7 +10387,7 @@ def test_dynamic_import_collector_scans_template_hash_functions_in_source_contex
         source_context=context,
     )
 
-    assert scanner.scan(template_member.tree) == []
+    assert scanner.scan(context.tree_for(template_member)) == []
     assert "polisyos.core.canon.hashing" in scanner._source_function_scanners
 
 
@@ -10508,7 +10512,7 @@ def test_dynamic_import_scans_actual_chronology_anchor_recursive_closure() -> No
         source_context=context,
     )
 
-    assert scanner.scan(member.tree) == []  # noqa: S101
+    assert scanner.scan(context.tree_for(member)) == []  # noqa: S101
 
 
 def test_dynamic_import_recursive_argument_transition_stays_in_inventory() -> None:
@@ -10807,7 +10811,9 @@ def test_dynamic_import_collector_preserves_aliased_importer_in_foreign_function
     )
 
     assert (
-        scanner.scan(next(member.tree for member in context.members if member.path == template))
+        scanner.scan(
+            context.tree_for(next(member for member in context.members if member.path == template))
+        )
         == []
     )
     foreign = scanner._source_function_scanners["polisyos.core.canon.hashing"]
@@ -11698,7 +11704,7 @@ def test_dynamic_import_resolves_core_lazy_exports_after_finite_owner_updates() 
             "src/polisyos/core/artifacts/ownership.py",
         )
     ]
-    source_context = preflight._dynamic_read_source_context(source_paths)
+    source_context = preflight._dynamic_read_source_context(source_paths, tree_cache_limit=1)
     bindings = preflight._DynamicImportSourceBindings(
         source_paths,
         source_context=source_context,
@@ -11711,7 +11717,7 @@ def test_dynamic_import_resolves_core_lazy_exports_after_finite_owner_updates() 
         source_bindings=bindings,
         source_context=source_context,
     )
-    scanner.scan(epoch_member.tree)
+    scanner.scan(source_context.tree_for(epoch_member))
     core_snapshot = bindings._module_execution_snapshot("polisyos.core")
     assert core_snapshot is not None  # noqa: S101
     core_exports = dict(core_snapshot.namespace)["_LAZY_EXPORTS"]

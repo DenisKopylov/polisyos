@@ -57,6 +57,116 @@ importlib = None
     return scanner.scan(tree)
 
 
+def test_dynamic_source_context_reparses_only_pinned_bytes_after_eviction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gc
+    from dataclasses import replace
+
+    first = tmp_path / "src/polisyos/first.py"
+    second = tmp_path / "src/polisyos/second.py"
+    first.parent.mkdir(parents=True)
+    first.write_text("def selected():\n    return 7\n", encoding="utf-8")
+    second.write_text("VALUE = 2\n", encoding="utf-8")
+    monkeypatch.setattr(preflight, "REPO_ROOT", tmp_path)
+
+    context = preflight._dynamic_read_source_context([first, second], tree_cache_limit=1)
+    replica = preflight._dynamic_read_source_context([first, second], tree_cache_limit=1)
+    assert context.identity == replica.identity
+    first_member = context.member_for_path(first)
+    replica_member = replica.member_for_path(first)
+    second_member = context.member_for_path(second)
+    assert first_member is not None
+    assert replica_member is not None
+    assert second_member is not None
+
+    first_tree = context.tree_for(first_member)
+    effect_view = replace(context, type_checking_effects=())
+    assert effect_view._tree_cache is context._tree_cache
+    assert effect_view.tree_for(first_member) is first_tree
+    function = next(node for node in first_tree.body if isinstance(node, ast.FunctionDef))
+    locator = context.node_locator(first_member, function)
+    assert locator is not None
+    replica_function = next(
+        node
+        for node in replica.tree_for(replica_member).body
+        if isinstance(node, ast.FunctionDef)
+    )
+    assert replica.node_locator(replica_member, replica_function) == locator
+
+    del replica_function
+    context.activate_tree(first_member, first_tree)
+    context.tree_for(second_member)  # Evict first.py from the one-tree cache.
+    assert effect_view.tree_for(first_member) is first_tree
+    context.deactivate_tree(first_member, first_tree)
+    del function, first_tree
+    gc.collect()
+    first.write_text("def broken(:\n", encoding="utf-8")
+    reparsed = context.tree_for(first_member)
+    selected = next(node for node in reparsed.body if isinstance(node, ast.FunctionDef))
+    assert selected.name == "selected"
+    assert context.resolve_node(locator) is not None
+    assert len(context._tree_cache) == 1
+
+    invalid = tmp_path / "src/polisyos/invalid.py"
+    invalid.write_text("def invalid(:\n", encoding="utf-8")
+    unreadable_later = tmp_path / "src/polisyos/missing.py"
+    with pytest.raises(preflight.DynamicImportCollectionError) as raised:
+        preflight._dynamic_read_source_context([invalid, unreadable_later])
+    assert f"{preflight._dynamic_source_label(invalid)}: SyntaxError:" in str(raised.value)
+
+
+def test_source_statement_boundaries_survive_cache_eviction_with_late_rebinds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gc
+
+    source_root = tmp_path / "src"
+    module_path = source_root / "polisyos/boundary.py"
+    other_path = source_root / "polisyos/other.py"
+    module_path.parent.mkdir(parents=True)
+    module_path.write_text(
+        "import importlib as loader\nearlier = loader\nloader = None\nlater = loader\n",
+        encoding="utf-8",
+    )
+    other_path.write_text("VALUE = 1\n", encoding="utf-8")
+    monkeypatch.setattr(preflight, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(preflight, "SRC_ROOT", source_root)
+
+    paths = [module_path, other_path]
+    context = preflight._dynamic_read_source_context(paths, tree_cache_limit=1)
+    bindings = preflight._DynamicImportSourceBindings(paths, source_context=context)
+    member = context.member_for_path(module_path)
+    other_member = context.member_for_path(other_path)
+    assert member is not None
+    assert other_member is not None
+    tree = context.tree_for(member)
+    earlier = tree.body[1]
+    later = tree.body[3]
+    del tree
+    context.tree_for(other_member)
+    gc.collect()
+
+    assert (
+        bindings._source_import_identity(
+            "polisyos.boundary",
+            "loader",
+            before_statement=earlier,
+        )
+        == "importlib"
+    )
+    assert (
+        bindings._source_import_identity(
+            "polisyos.boundary",
+            "loader",
+            before_statement=later,
+        )
+        is None
+    )
+
+
 def test_module_call_uses_callsite_globals_before_late_rebinding(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -546,7 +656,7 @@ def dispatch():
         preflight, "DYNAMIC_IMPORTS_PATH", tmp_path / "architecture/imports/dynamic.toml"
     )
     source_paths = preflight._dynamic_source_paths("src")
-    source_context = preflight._dynamic_read_source_context(source_paths)
+    source_context = preflight._dynamic_read_source_context(source_paths, tree_cache_limit=1)
     source_bindings = preflight._DynamicImportSourceBindings(
         source_paths,
         source_context=source_context,

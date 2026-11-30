@@ -223,12 +223,16 @@ def test_calibration_facade_and_boundary_checks_use_real_import_edges(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from tools.quality.validation import architecture_report_only_contracts
+    from tools.quality.validation import (
+        architecture_import_graph,
+        architecture_report_only_contracts,
+    )
 
     repo_root = tmp_path / "architecture-fixture"
     policy_path = repo_root / "architecture/imports/policy.toml"
     boundary_path = repo_root / "architecture/packages/boundaries.toml"
     public_path = repo_root / "architecture/public_surface/contract.toml"
+    import_contracts_path = repo_root / "architecture/imports/contracts.toml"
     source_root = repo_root / "src/polisyos"
 
     fixture_files = {
@@ -241,13 +245,14 @@ internal_prefix = "polisyos"
 src_root = "../../src"
 
 [roots]
-known = ["foundry", "calibration", "scientist", "core"]
+known = ["foundry", "calibration", "scientist", "core", "runtime"]
 
 [internal.allow]
 foundry = ["foundry", "calibration", "core"]
 calibration = ["calibration", "core"]
 scientist = ["scientist", "core"]
 core = ["core"]
+runtime = ["runtime"]
 """,
         boundary_path: """\
 [package_boundaries]
@@ -277,6 +282,18 @@ module = "polisyos.core"
 owner = "team-core"
 allowed_dependencies = ["polisyos.core"]
 forbidden_dependencies = []
+
+[[package]]
+module = "polisyos.runtime"
+owner = "team-runtime"
+allowed_dependencies = ["polisyos.runtime"]
+forbidden_dependencies = []
+
+[[package]]
+module = "polisyos.runtime.quality"
+owner = "team-runtime"
+allowed_dependencies = ["polisyos.runtime.quality"]
+forbidden_dependencies = []
 """,
         public_path: """\
 [[package]]
@@ -294,24 +311,51 @@ supported_entrypoints = ["polisyos.scientist"]
 [[package]]
 module = "polisyos.core"
 supported_entrypoints = ["polisyos.core"]
+
+[[package]]
+module = "polisyos.runtime"
+supported_entrypoints = ["polisyos.runtime"]
+
+[[package]]
+module = "polisyos.runtime.quality"
+supported_entrypoints = ["polisyos.runtime.quality"]
 """,
+        import_contracts_path: "[importlinter]\ncontracts = []\n",
         source_root / "foundry/__init__.py": "",
         source_root / "foundry/consumer.py": (
             "from polisyos.calibration import evaluate_continuous\n"
         ),
         source_root / "calibration/__init__.py": (
+            "__all__ = ('evaluate_continuous',)\n"
             "from polisyos.calibration.diagnostics.continuous import evaluate_continuous\n"
+            "ordinary_value = 42\n"
         ),
         source_root / "calibration/diagnostics/__init__.py": "",
         source_root / "calibration/diagnostics/continuous.py": (
             "def evaluate_continuous():\n    return None\n"
         ),
+        source_root / "calibration/evaluate_continuous.py": "",
+        source_root / "calibration/private_child.py": "",
         source_root / "scientist/__init__.py": "",
         source_root / "core/__init__.py": "",
+        source_root / "runtime/__init__.py": "",
+        source_root / "runtime/consumer.py": (
+            "from polisyos.runtime.quality import public_child, private_child\n"
+        ),
+        source_root / "runtime/quality/__init__.py": (
+            "__all__ = ('public_child',)\nfrom .public_child import VALUE as public_child\n"
+        ),
+        source_root / "runtime/quality/public_child.py": "VALUE = 1\n",
+        source_root / "runtime/quality/private_child.py": "VALUE = 2\n",
     }
     for path, content in fixture_files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+
+    # Resolve from each selected policy root without changing guardrail globals.
+    # The second copy has the same source bytes at a different absolute path.
+    copied_repo_root = tmp_path / "architecture-fixture-copy"
+    shutil.copytree(repo_root, copied_repo_root)
 
     def run_import_policy() -> int:
         return lint_imports.main(
@@ -329,26 +373,199 @@ supported_entrypoints = ["polisyos.core"]
     # resolves its private implementation. Both architecture collectors accept
     # this path, and the direction-matrix linter accepts the package edge.
     hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    copied_hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(
+        copied_repo_root
+    )
     forbidden_edges = architecture_report_only_contracts._collect_forbidden_package_edges(repo_root)
+    assert hidden_edges == copied_hidden_edges
     assert not any(key.startswith("polisyos.foundry.consumer->") for key in hidden_edges)
     assert not any(key.startswith("polisyos.foundry.consumer->") for key in forbidden_edges)
     assert run_import_policy() == 0
     capsys.readouterr()
 
-    # Directly reaching into the implementation is rejected by the real AST
-    # edge collector, while the facade's own same-package import remains valid.
+    # A name declared and bound by the facade remains a public-parent import
+    # even when a same-named child file exists. An undeclared file-backed name
+    # in the same from-list is reported as the effective child target.
     (source_root / "foundry/consumer.py").write_text(
-        "from polisyos.calibration.diagnostics.continuous import evaluate_continuous\n",
+        "from polisyos.calibration import evaluate_continuous, private_child, ordinary_value\n",
         encoding="utf-8",
     )
     hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
-    assert "polisyos.foundry.consumer->polisyos.calibration.diagnostics.continuous" in (
-        hidden_edges
+    fromlist_child_edge = "polisyos.foundry.consumer->polisyos.calibration.private_child"
+    assert fromlist_child_edge in hidden_edges
+    fromlist_edges = hidden_edges
+    assert fromlist_edges[fromlist_child_edge]["resolution_status"] == "recomputed"
+    assert "polisyos.foundry.consumer->polisyos.calibration.evaluate_continuous" not in hidden_edges
+    assert "polisyos.foundry.consumer->polisyos.calibration.ordinary_value" not in hidden_edges
+    assert not (source_root / "calibration/ordinary_value.py").exists()
+
+    # The source resolver supports both accepted module-path layouts. The
+    # version-2 policy contract itself requires its source root above the
+    # prefix, so exercise the package-root layout at the resolver seam.
+    package_root_ref = lint_imports.ImportRef(
+        source_file=source_root / "foundry/consumer.py",
+        source_module="polisyos.foundry.consumer",
+        target_module="polisyos.calibration",
+        imported_names=("evaluate_continuous", "private_child", "ordinary_value"),
+        lineno=1,
+        in_type_checking=False,
+    )
+    package_root_targets = architecture_import_graph._fromlist_hidden_targets(
+        repo_root,
+        package_root_ref,
+        source_root=source_root,
+        internal_prefix="polisyos",
+        supported_entrypoints={"polisyos.calibration"},
+        facade_cache={},
+        source_module_cache={},
+    )
+    assert package_root_targets == (
+        (
+            "polisyos.calibration.private_child",
+            "recomputed",
+            "name_not_declared_export",
+        ),
+    )
+
+    # Annotation-only declarations do not bind a module attribute, and an
+    # ordinary package without a getter falls back to its child file even when
+    # it has no export declaration at all.
+    (source_root / "calibration/__init__.py").write_text(
+        "__all__ = ()\nprivate_child: int\n", encoding="utf-8"
+    )
+    hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    assert hidden_edges[fromlist_child_edge]["resolution_status"] == "recomputed"
+    assert hidden_edges[fromlist_child_edge]["resolution_reason"] == "name_not_declared_export"
+
+    # A literal scalar binding shadows a same-named child file without
+    # creating a dependency on that child.
+    (source_root / "calibration/__init__.py").write_text(
+        "__all__ = ()\nprivate_child = 42\n", encoding="utf-8"
+    )
+    (source_root / "calibration/private_child.py").write_text("VALUE = 1\n", encoding="utf-8")
+    hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    assert fromlist_child_edge not in hidden_edges
+    (source_root / "calibration/__init__.py").write_text("", encoding="utf-8")
+    hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    assert hidden_edges[fromlist_child_edge]["resolution_status"] == "recomputed"
+    assert hidden_edges[fromlist_child_edge]["resolution_reason"] == "name_not_declared_export"
+
+    # A reflective namespace write can create the apparent facade attribute;
+    # without executing the package it must remain unresolved and fail the
+    # active boundary delta gate.
+    (source_root / "calibration/__init__.py").write_text(
+        "__all__ = ()\nglobals().update({'private_child': 42})\n", encoding="utf-8"
+    )
+    unresolved_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    assert unresolved_edges[fromlist_child_edge]["resolution_status"] == "not_established"
+    assert (
+        unresolved_edges[fromlist_child_edge]["resolution_reason"]
+        == "facade_namespace_write_unresolved"
+    )
+    assert architecture_report_only_contracts._import_boundary_delta_errors(
+        architecture_report_only_contracts._build_import_boundary_summary(repo_root)
+    )
+    (source_root / "calibration/__init__.py").write_text(
+        "__all__ = ()\n"
+        "globals().update({'__all__': ('private_child',)})\n"
+        "def __getattr__(name):\n"
+        "    if name not in __all__:\n"
+        "        raise AttributeError(name)\n"
+        "    return resolve_export(name)\n",
+        encoding="utf-8",
+    )
+    unresolved_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    assert unresolved_edges[fromlist_child_edge]["resolution_status"] == "not_established"
+    assert (
+        unresolved_edges[fromlist_child_edge]["resolution_reason"]
+        == "facade_namespace_write_unresolved"
+    )
+
+    # Nested public packages have a distinct boundary even though they share a
+    # top-level root. The classifier must preserve the declared facade member
+    # and expose the undeclared child at that package boundary.
+    (source_root / "calibration/__init__.py").write_text(
+        "__all__ = ('evaluate_continuous',)\n"
+        "from polisyos.calibration.diagnostics.continuous import evaluate_continuous\n"
+        "ordinary_value = 42\n",
+        encoding="utf-8",
+    )
+    hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    assert "polisyos.runtime.consumer->polisyos.runtime.quality.private_child" in hidden_edges
+    assert "polisyos.runtime.consumer->polisyos.runtime.quality.public_child" not in hidden_edges
+
+    # Direct and from-list forms identify one effective child edge regardless
+    # of source order; the proven direct source edge is the strongest evidence.
+    hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    direct_child_edge = "polisyos.foundry.consumer->polisyos.calibration.private_child"
+    for imports in (
+        "import polisyos.calibration.private_child\n"
+        "from polisyos.calibration import private_child\n",
+        "from polisyos.calibration import private_child\n"
+        "import polisyos.calibration.private_child\n",
+    ):
+        (source_root / "foundry/consumer.py").write_text(imports, encoding="utf-8")
+        hidden_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+        assert direct_child_edge in hidden_edges
+        assert "resolution_status" not in hidden_edges[direct_child_edge]
+    (source_root / "foundry/consumer.py").write_text(
+        "import polisyos.calibration.private_child\n", encoding="utf-8"
     )
     (source_root / "foundry/consumer.py").write_text(
         "from polisyos.calibration import evaluate_continuous\n",
         encoding="utf-8",
     )
+
+    # A dynamic facade route is kept explicitly unresolved. The active delta
+    # gate must not discard that uncertainty as a clean comparison.
+    (source_root / "runtime/quality/__init__.py").write_text(
+        "if condition:\n    private_child = object()\n"
+        "__all__ = discover_exports()\n"
+        "def __getattr__(name):\n    return resolve_export(name)\n",
+        encoding="utf-8",
+    )
+    (source_root / "runtime/consumer.py").write_text(
+        "from polisyos.runtime.quality import private_child\n",
+        encoding="utf-8",
+    )
+    unresolved_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+    unresolved_key = "polisyos.runtime.consumer->polisyos.runtime.quality.private_child"
+    assert unresolved_edges[unresolved_key]["resolution_status"] == "not_established"
+    assert unresolved_edges[unresolved_key]["resolution_reason"] == "facade_binding_unresolved"
+    summary = architecture_report_only_contracts._build_import_boundary_summary(repo_root)
+    assert summary["current_hidden_edge_count"] == 0
+    assert summary["not_established_candidate_count"] == 1
+    assert summary["not_established_candidates"][0]["key"] == unresolved_key
+    assert unresolved_key not in summary["unregistered_added_edge_keys"]
+    assert architecture_report_only_contracts._import_boundary_delta_errors(summary)
+
+    # A direct module-valued binding omitted from the public export list stays
+    # unresolved, and a direct edge wins that uncertainty in either order.
+    (source_root / "runtime/quality/__init__.py").write_text(
+        "__all__ = ()\nfrom . import private_child\n", encoding="utf-8"
+    )
+    unlisted_bound_edges = architecture_report_only_contracts._collect_hidden_import_edges(
+        repo_root
+    )
+    assert unlisted_bound_edges[unresolved_key]["resolution_status"] == "not_established"
+    assert unlisted_bound_edges[unresolved_key]["resolution_reason"] == "bound_but_unlisted"
+
+    (source_root / "runtime/quality/__init__.py").write_text(
+        "if condition:\n    private_child = object()\n"
+        "__all__ = discover_exports()\n"
+        "def __getattr__(name):\n    return resolve_export(name)\n",
+        encoding="utf-8",
+    )
+    for imports in (
+        "import polisyos.runtime.quality.private_child\n"
+        "from polisyos.runtime.quality import private_child\n",
+        "from polisyos.runtime.quality import private_child\n"
+        "import polisyos.runtime.quality.private_child\n",
+    ):
+        (source_root / "runtime/consumer.py").write_text(imports, encoding="utf-8")
+        merged_edges = architecture_report_only_contracts._collect_hidden_import_edges(repo_root)
+        assert unresolved_key in merged_edges
+        assert "resolution_status" not in merged_edges[unresolved_key]
 
     # Upper-layer imports are rejected by the package-boundary collector and
     # the enforced direction matrix.
@@ -365,6 +582,196 @@ supported_entrypoints = ["polisyos.core"]
     )
     assert run_import_policy() != 0
     assert "calibration -> foundry" in capsys.readouterr().out
+
+
+def test_declared_lazy_fromlist_routes_are_preserved_from_selected_source_root(
+    tmp_path: Path,
+) -> None:
+    from tools.devx.architecture import guardrails
+    from tools.quality.validation import architecture_import_graph
+
+    route_names = {
+        "polisyos.common": ("serialization", "logger", "async_tools", "timestamps"),
+        "polisyos.core": ("run", "errors", "discovery"),
+        "polisyos.core.contracts": ("epoch", "chronology"),
+    }
+    source_file = SOURCE_ROOT / "foundry" / "__init__.py"
+    omitted_ref = lint_imports.ImportRef(
+        source_file=source_file,
+        source_module="polisyos.foundry.consumer",
+        target_module="polisyos.common",
+        imported_names=("serialization",),
+        lineno=1,
+        in_type_checking=False,
+    )
+    omitted_root = tmp_path / "selected-source-omits-facade"
+    assert (
+        architecture_import_graph._fromlist_hidden_targets(
+            REPO_ROOT,
+            omitted_ref,
+            source_root=omitted_root,
+            internal_prefix="polisyos",
+            supported_entrypoints={"polisyos.common"},
+            facade_cache={},
+            source_module_cache={},
+        )
+        == ()
+    )
+
+    # Reuse the canonical facade resolver against the actual default-root
+    # source, then against a byte-identical relocated package tree.
+    common_source = SOURCE_ROOT / "common/__init__.py"
+    common_tree = ast.parse(common_source.read_text(encoding="utf-8"))
+    assert (
+        guardrails._facade_lazy_child_target(
+            "polisyos.common", common_source, common_tree, "serialization"
+        )
+        == "polisyos.common.serialization"
+    )
+    relocated_repo = tmp_path / "relocated-source-repo"
+    relocated_src = relocated_repo / "src"
+    relocated_package = relocated_src / "polisyos/common"
+    relocated_package.parent.mkdir(parents=True)
+    shutil.copytree(SOURCE_ROOT / "common", relocated_package)
+    relocated_source = relocated_package / "__init__.py"
+    relocated_scope = guardrails._SelectedSourceScope(
+        repo_root=relocated_repo,
+        src_root=relocated_src,
+        internal_prefix="polisyos",
+    )
+    assert (
+        guardrails._facade_lazy_child_target(
+            "polisyos.common",
+            relocated_source,
+            ast.parse(relocated_source.read_text(encoding="utf-8")),
+            "serialization",
+            source_scope=relocated_scope,
+        )
+        == "polisyos.common.serialization"
+    )
+
+    # The delegated read_api route keeps its catalogue contract after moving
+    # the selected source tree. The loader proof reads the typed surface table
+    # and the actual route mapping through this per-call scope.
+    default_read_api_source = SOURCE_ROOT / "data_forge/read_api/__init__.py"
+    assert (
+        guardrails._facade_lazy_child_target(
+            "polisyos.data_forge.read_api",
+            default_read_api_source,
+            ast.parse(default_read_api_source.read_text(encoding="utf-8")),
+            "legal",
+        )
+        == "polisyos.data_forge.read_api.legal"
+    )
+    read_api_package = relocated_src / "polisyos/data_forge/read_api"
+    shutil.copytree(SOURCE_ROOT / "data_forge/read_api", read_api_package)
+    read_api_source = read_api_package / "__init__.py"
+    read_api_tree = ast.parse(read_api_source.read_text(encoding="utf-8"))
+    read_api_scope = guardrails._SelectedSourceScope(
+        repo_root=relocated_repo,
+        src_root=relocated_src,
+        internal_prefix="polisyos",
+    )
+    assert (
+        guardrails._facade_lazy_child_target(
+            "polisyos.data_forge.read_api",
+            read_api_source,
+            read_api_tree,
+            "legal",
+            source_scope=read_api_scope,
+        )
+        == "polisyos.data_forge.read_api.legal"
+    )
+    read_api_ref = lint_imports.ImportRef(
+        source_file=source_file,
+        source_module="polisyos.foundry.consumer",
+        target_module="polisyos.data_forge.read_api",
+        imported_names=("legal",),
+        lineno=1,
+        in_type_checking=False,
+    )
+    assert (
+        architecture_import_graph._fromlist_hidden_targets(
+            relocated_repo,
+            read_api_ref,
+            source_root=relocated_src,
+            internal_prefix="polisyos",
+            supported_entrypoints={"polisyos.data_forge.read_api"},
+            facade_cache={},
+            source_module_cache={},
+        )
+        == ()
+    )
+
+    route_source = read_api_package / "surface_routes.py"
+    route_text = route_source.read_text(encoding="utf-8")
+    legal_route = '    "legal": "polisyos.data_forge.read_api.legal",\n'
+    assert route_text.count(legal_route) == 1
+    route_source.write_text(route_text.replace(legal_route, "", 1), encoding="utf-8")
+    assert (
+        guardrails._facade_lazy_child_target(
+            "polisyos.data_forge.read_api",
+            read_api_source,
+            read_api_tree,
+            "legal",
+            source_scope=read_api_scope,
+        )
+        is None
+    )
+    assert architecture_import_graph._fromlist_hidden_targets(
+        relocated_repo,
+        read_api_ref,
+        source_root=relocated_src,
+        internal_prefix="polisyos",
+        supported_entrypoints={"polisyos.data_forge.read_api"},
+        facade_cache={},
+        source_module_cache={},
+    ) == (
+        (
+            "polisyos.data_forge.read_api.legal",
+            "not_established",
+            "declared_binding_unproven",
+        ),
+    )
+    route_source.write_text(route_text, encoding="utf-8")
+    reflective_tree = ast.parse(
+        read_api_source.read_text(encoding="utf-8")
+        + "\nglobals().update({'_READ_API_SURFACE_MODULES': {}})\n"
+    )
+    assert (
+        guardrails._facade_lazy_child_target(
+            "polisyos.data_forge.read_api",
+            read_api_source,
+            reflective_tree,
+            "legal",
+            source_scope=read_api_scope,
+        )
+        is None
+    )
+
+    facade_cache: dict[str, tuple[Path, ast.Module] | None] = {}
+    source_module_cache: dict[str, tuple[Path | None, str | None]] = {}
+
+    for parent, names in route_names.items():
+        for name in names:
+            ref = lint_imports.ImportRef(
+                source_file=source_file,
+                source_module="polisyos.foundry.consumer",
+                target_module=parent,
+                imported_names=(name,),
+                lineno=1,
+                in_type_checking=False,
+            )
+            targets = architecture_import_graph._fromlist_hidden_targets(
+                REPO_ROOT,
+                ref,
+                source_root=REPO_ROOT / "src",
+                internal_prefix="polisyos",
+                supported_entrypoints={parent},
+                facade_cache=facade_cache,
+                source_module_cache=source_module_cache,
+            )
+            assert targets == (), f"{parent}.{name} was not preserved: {targets!r}"
 
 
 def test_runtime_corpus_edge_is_replaced_by_live_projection_denominator(

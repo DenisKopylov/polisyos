@@ -58,6 +58,31 @@ DEFAULT_EXCEPTION_FILE = REPO_ROOT / "architecture" / "exceptions" / "guardrails
 DEFAULT_EXCEPTION_REGISTRY = REPO_ROOT / "architecture" / "guardrail_exceptions_registry.md"
 DEFAULT_MODULE_SIZE_BUDGET = REPO_ROOT / "architecture" / "module_size_budget.toml"
 DEFAULT_MAX_EXPIRY_DAYS = 90
+
+
+@dataclass(frozen=True)
+class _SelectedSourceScope:
+    """Immutable repository/source roots for one selected-tree proof."""
+
+    repo_root: Path
+    src_root: Path
+    internal_prefix: str = "polisyos"
+
+    def __post_init__(self) -> None:
+        repo_root = self.repo_root.resolve()
+        src_root = self.src_root.resolve()
+        if not src_root.is_relative_to(repo_root):
+            raise ValueError("selected source root must be inside its repository root")
+        object.__setattr__(self, "repo_root", repo_root)
+        object.__setattr__(self, "src_root", src_root)
+
+
+def _selected_source_scope(
+    source_scope: _SelectedSourceScope | None,
+) -> _SelectedSourceScope:
+    return source_scope or _SelectedSourceScope(REPO_ROOT, SRC_ROOT)
+
+
 STATUS_RETIREMENT_STANDALONE_NOTICE = (
     "Standalone Atlas gate: "
     "architecture/atlas_surfaces/check_status_retirement_inventory.py is not run by "
@@ -681,11 +706,22 @@ def _parse_guardrail_exceptions(path: Path) -> list[GuardrailException]:
     return results
 
 
-def _module_name_for_path(file_path: Path) -> tuple[str, bool] | None:
-    relative = file_path.relative_to(SRC_ROOT)
-    parts = list(relative.parts)
-    if not parts or parts[0] != "polisyos":
+def _module_name_for_path(
+    file_path: Path,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
+) -> tuple[str, bool] | None:
+    scope = _selected_source_scope(source_scope)
+    try:
+        relative = file_path.relative_to(scope.src_root)
+    except ValueError:
         return None
+    parts = list(relative.parts)
+    if not parts or parts[0] != scope.internal_prefix:
+        if scope.src_root.name == scope.internal_prefix:
+            parts.insert(0, scope.internal_prefix)
+        else:
+            return None
     if parts[-1] == "__init__.py":
         return ".".join(parts[:-1]), True
     parts[-1] = parts[-1].removesuffix(".py")
@@ -905,9 +941,17 @@ def _module_scope_symbol_bindings(tree: ast.Module, symbol: str) -> Iterator[ast
             yield node
 
 
-def _export_source_locator(source: Path) -> str:
+def _export_source_locator(
+    source: Path,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
+) -> str:
     """Use a canonical repository locator in reproducible generated refusals."""
-    return source.relative_to(REPO_ROOT).as_posix()
+    repo_root = _selected_source_scope(source_scope).repo_root
+    try:
+        return source.relative_to(repo_root).as_posix()
+    except ValueError:
+        return source.as_posix()
 
 
 def _module_namespace_uses_are_closed(
@@ -915,6 +959,7 @@ def _module_namespace_uses_are_closed(
     source: Path | None = None,
     *,
     allowed_sequence_extensions: frozenset[int] = frozenset(),
+    source_scope: _SelectedSourceScope | None = None,
 ) -> bool:
     """Accept only read-only namespace access and exact lazy-name caching.
 
@@ -1198,7 +1243,7 @@ def _module_namespace_uses_are_closed(
             return False
     closed_sequence_extensions = set(allowed_sequence_extensions)
     if source is not None:
-        declaration_resolver = _StaticExportResolver(source, tree)
+        declaration_resolver = _StaticExportResolver(source, tree, source_scope=source_scope)
         for statement in tree.body:
             if isinstance(
                 statement, ast.Expr
@@ -1213,6 +1258,7 @@ def _module_namespace_uses_are_closed(
         valid_getattr_cache,
         valid_dir_function,
         frozenset(closed_sequence_extensions),
+        source_scope=source_scope,
     )
 
 
@@ -1225,6 +1271,8 @@ def _facade_callable_effects_are_closed(
     valid_getattr_cache: Callable[[ast.Call], bool],
     valid_dir_function: Callable[[ast.FunctionDef | ast.AsyncFunctionDef], bool],
     allowed_sequence_extensions: frozenset[int] = frozenset(),
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> bool:
     """Bound facade call effects to loader, finite-map, and read-only hook forms.
 
@@ -1235,7 +1283,8 @@ def _facade_callable_effects_are_closed(
     Imported helpers are accepted only when their source is bound and their existing
     read-api catalog or exact loader proof establishes the returned module.
     """
-    module_info = None if source is None else _module_name_for_path(source)
+    scope = _selected_source_scope(source_scope)
+    module_info = None if source is None else _module_name_for_path(source, source_scope=scope)
 
     def has_static_dict_initializer(symbol: str) -> bool:
         initializers: list[ast.AST] = []
@@ -1258,7 +1307,7 @@ def _facade_callable_effects_are_closed(
     def imported_surface_helper(name: str) -> bool:
         if source is None or module_info is None:
             return False
-        imported = _imported_function_source(module_info[0], source, tree, name)
+        imported = _imported_function_source(module_info[0], source, tree, name, source_scope=scope)
         if imported is None:
             return False
         imported_module, imported_source, imported_tree = imported
@@ -1271,7 +1320,7 @@ def _facade_callable_effects_are_closed(
             or (name == "load_surface" and not _has_exact_positional_parameters(helper, "name"))
         ):
             return False
-        records = _read_api_surface_records(imported_source, imported_tree)
+        records = _read_api_surface_records(imported_source, imported_tree, source_scope=scope)
         return bool(
             imported_module == "polisyos.data_forge.read_api.surfaces" and records is not None
         )
@@ -1645,7 +1694,14 @@ class _StaticExportResolver:
     An unsupported expression is undecided, never an empty export manifest.
     """
 
-    def __init__(self, source_file: Path, tree: ast.Module) -> None:
+    def __init__(
+        self,
+        source_file: Path,
+        tree: ast.Module,
+        *,
+        source_scope: _SelectedSourceScope | None = None,
+    ) -> None:
+        self._source_scope = _selected_source_scope(source_scope)
         self._trees = {source_file: tree}
         self._active: set[tuple[Path, str]] = set()
         self._resolved: dict[tuple[Path, str], int] = {}
@@ -1661,8 +1717,16 @@ class _StaticExportResolver:
 
     def _tree(self, source: Path) -> ast.Module:
         if source not in self._trees:
-            self._trees[source] = ast.parse(admitted_read_bytes(source, REPO_ROOT))
+            self._trees[source] = ast.parse(
+                admitted_read_bytes(source, self._source_scope.repo_root)
+            )
         return self._trees[source]
+
+    def _source_locator(self, source: Path) -> str:
+        return _export_source_locator(source, source_scope=self._source_scope)
+
+    def _facade_source(self, module: str) -> Path:
+        return _facade_source_for(module, source_scope=self._source_scope)
 
     @staticmethod
     def _direct_mapping_update(tree: ast.Module, symbol: str, node: ast.AST) -> bool:
@@ -1738,7 +1802,7 @@ class _StaticExportResolver:
             bindings = list(_module_scope_symbol_bindings(self._tree(source), "MappingProxyType"))
             if len(bindings) != 1 or not isinstance(bindings[0], ast.ImportFrom):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved mapping wrapper: {_export_source_locator(source)}"
+                    f"Unresolved mapping wrapper: {self._source_locator(source)}"
                 )
             imported = bindings[0]
             if imported.module != "types" or not any(
@@ -1747,12 +1811,12 @@ class _StaticExportResolver:
                 for alias in imported.names
             ):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved mapping wrapper: {_export_source_locator(source)}"
+                    f"Unresolved mapping wrapper: {self._source_locator(source)}"
                 )
             wrapped = self._closed_static_value(source, node.args[0], local_values)
             if not isinstance(wrapped, dict):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved mapping wrapper value: {_export_source_locator(source)}"
+                    f"Unresolved mapping wrapper value: {self._source_locator(source)}"
                 )
             return wrapped
         if isinstance(node, ast.Name):
@@ -1762,7 +1826,7 @@ class _StaticExportResolver:
             bindings = list(_module_scope_symbol_bindings(self._tree(source), node.id))
             if any((source, node.id) == active for active in self._mapping_active):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static mapping cycle: {_export_source_locator(source)}:{node.id}"
+                    f"Unresolved static mapping cycle: {self._source_locator(source)}:{node.id}"
                 )
             if (
                 len(bindings) == 1
@@ -1786,7 +1850,7 @@ class _StaticExportResolver:
                     expanded = self._closed_static_value(source, value_node, local_values)
                     if not isinstance(expanded, dict):
                         raise _UnresolvedExportDeclarationError(
-                            f"Unresolved static mapping expansion: {_export_source_locator(source)}"
+                            f"Unresolved static mapping expansion: {self._source_locator(source)}"
                         )
                     mapping.update(expanded)
                     continue
@@ -1796,7 +1860,7 @@ class _StaticExportResolver:
                     hash(key)
                 except TypeError as exc:
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved unhashable static mapping key: {_export_source_locator(source)}"
+                        f"Unresolved unhashable static mapping key: {self._source_locator(source)}"
                     ) from exc
                 mapping[key] = value
             return mapping
@@ -1812,19 +1876,19 @@ class _StaticExportResolver:
                     or item.format_spec is not None
                 ):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved static mapping format: {_export_source_locator(source)}"
+                        f"Unresolved static mapping format: {self._source_locator(source)}"
                     )
                 value = self._closed_static_value(source, item.value, local_values)
                 if not isinstance(value, str):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved non-string static mapping format: {_export_source_locator(source)}"
+                        f"Unresolved non-string static mapping format: {self._source_locator(source)}"
                     )
                 pieces.append(value)
             return "".join(pieces)
         if isinstance(node, ast.DictComp):
             if len(node.generators) != 1 or node.generators[0].is_async or node.generators[0].ifs:
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static mapping comprehension: {_export_source_locator(source)}"
+                    f"Unresolved static mapping comprehension: {self._source_locator(source)}"
                 )
             generator = node.generators[0]
             iterable = self._closed_static_value(source, generator.iter, local_values)
@@ -1832,7 +1896,7 @@ class _StaticExportResolver:
                 items = tuple(iterable)
             else:
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static mapping iteration: {_export_source_locator(source)}"
+                    f"Unresolved static mapping iteration: {self._source_locator(source)}"
                 )
 
             def bind_target(target: ast.AST, value: object) -> dict[str, object]:
@@ -1841,14 +1905,14 @@ class _StaticExportResolver:
                 if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (tuple, list)):
                     if len(target.elts) != len(value):
                         raise _UnresolvedExportDeclarationError(
-                            f"Unresolved static mapping unpack: {_export_source_locator(source)}"
+                            f"Unresolved static mapping unpack: {self._source_locator(source)}"
                         )
                     bound: dict[str, object] = {}
                     for child, item in zip(target.elts, value, strict=True):
                         bound.update(bind_target(child, item))
                     return bound
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static mapping target: {_export_source_locator(source)}"
+                    f"Unresolved static mapping target: {self._source_locator(source)}"
                 )
 
             mapping = {}
@@ -1860,12 +1924,12 @@ class _StaticExportResolver:
                     hash(key)
                 except TypeError as exc:
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved unhashable static mapping key: {_export_source_locator(source)}"
+                        f"Unresolved unhashable static mapping key: {self._source_locator(source)}"
                     ) from exc
                 mapping[key] = value
             return mapping
         raise _UnresolvedExportDeclarationError(
-            f"Unresolved static mapping value: {_export_source_locator(source)}:{ast.unparse(node)}"
+            f"Unresolved static mapping value: {self._source_locator(source)}:{ast.unparse(node)}"
         )
 
     def _mapping_references_are_closed(
@@ -2072,7 +2136,7 @@ class _StaticExportResolver:
         key = (source, symbol)
         if key in self._mapping_active:
             raise _UnresolvedExportDeclarationError(
-                f"Unresolved static mapping cycle: {_export_source_locator(source)}:{symbol}"
+                f"Unresolved static mapping cycle: {self._source_locator(source)}:{symbol}"
             )
         self._mapping_active.add(key)
         try:
@@ -2085,14 +2149,14 @@ class _StaticExportResolver:
                     for alias in imported.names
                     if alias.name != "*" and (alias.asname or alias.name) == symbol
                 ]
-                info = _module_name_for_path(source)
+                info = _module_name_for_path(source, source_scope=self._source_scope)
                 module = _resolve_import_module(*info, imported) if info is not None else None
                 if len(matches) != 1 or module is None or not module.startswith("polisyos."):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved imported static mapping: {_export_source_locator(source)}:{symbol}"
+                        f"Unresolved imported static mapping: {self._source_locator(source)}:{symbol}"
                     )
                 self._allowed_reads.add((source, id(imported)))
-                return self._closed_static_mapping(_facade_source_for(module), matches[0].name)
+                return self._closed_static_mapping(self._facade_source(module), matches[0].name)
             updates = [
                 node
                 for node in bindings
@@ -2135,19 +2199,19 @@ class _StaticExportResolver:
                 or any(node.lineno <= base[0].end_lineno for node in updates)
             ):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static mapping declaration: {_export_source_locator(source)}:{symbol}"
+                    f"Unresolved static mapping declaration: {self._source_locator(source)}:{symbol}"
                 )
             mapping = self._closed_static_value(source, base[0].value, {})
             if not isinstance(mapping, dict):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static mapping declaration: {_export_source_locator(source)}:{symbol}"
+                    f"Unresolved static mapping declaration: {self._source_locator(source)}:{symbol}"
                 )
             for update in sorted(updates, key=lambda item: item.lineno):
                 if self._direct_mapping_item_assignment(tree, symbol, update):
                     target = update.targets[0]
                     if not isinstance(target, ast.Subscript):
                         raise _UnresolvedExportDeclarationError(
-                            f"Unresolved direct mapping update: {_export_source_locator(source)}:{symbol}"
+                            f"Unresolved direct mapping update: {self._source_locator(source)}:{symbol}"
                         )
                     mapping_key = ast.literal_eval(target.slice)
                     value = self._closed_static_value(source, update.value, {})
@@ -2157,18 +2221,18 @@ class _StaticExportResolver:
                 addition = self._closed_static_value(source, update.args[0], {})
                 if not isinstance(addition, dict):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved static mapping update: {_export_source_locator(source)}:{symbol}"
+                        f"Unresolved static mapping update: {self._source_locator(source)}:{symbol}"
                     )
                 mapping.update(addition)
                 self._allowed_mapping_updates.add((source, id(update)))
                 self._allowed_reads.add((source, id(update.func.value)))
             if not self._mapping_values_are_immutable(mapping):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved mutable static mapping values: {_export_source_locator(source)}:{symbol}"
+                    f"Unresolved mutable static mapping values: {self._source_locator(source)}:{symbol}"
                 )
             if not self._mapping_references_are_closed(source, symbol, base[0], updates):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static mapping consumer: {_export_source_locator(source)}:{symbol}"
+                    f"Unresolved static mapping consumer: {self._source_locator(source)}:{symbol}"
                 )
             return mapping
         finally:
@@ -2194,7 +2258,7 @@ class _StaticExportResolver:
         key = (source, symbol)
         if key in self._mapping_active:
             raise _UnresolvedExportDeclarationError(
-                f"Unresolved static sequence cycle: {_export_source_locator(source)}:{symbol}"
+                f"Unresolved static sequence cycle: {self._source_locator(source)}:{symbol}"
             )
         self._mapping_active.add(key)
         try:
@@ -2224,12 +2288,12 @@ class _StaticExportResolver:
                 or any(node.lineno <= base[0].end_lineno for node in extensions)
             ):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static sequence declaration: {_export_source_locator(source)}:{symbol}"
+                    f"Unresolved static sequence declaration: {self._source_locator(source)}:{symbol}"
                 )
             values = self._value(source, base[0].value)
             if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static export sequence: {_export_source_locator(source)}:{symbol}"
+                    f"Unresolved static export sequence: {self._source_locator(source)}:{symbol}"
                 )
             for extension in extensions:
                 addition = self._value(source, extension.args[0])
@@ -2237,14 +2301,14 @@ class _StaticExportResolver:
                     isinstance(item, str) for item in addition
                 ):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved static sequence extension: {_export_source_locator(source)}:{symbol}"
+                        f"Unresolved static sequence extension: {self._source_locator(source)}:{symbol}"
                     )
                 values.extend(addition)
                 self._allowed_sequence_extensions.add((source, id(extension)))
                 self._allowed_reads.add((source, id(extension.func.value)))
             if not self._mapping_references_are_closed(source, symbol, base[0], extensions):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved static sequence consumer: {_export_source_locator(source)}:{symbol}"
+                    f"Unresolved static sequence consumer: {self._source_locator(source)}:{symbol}"
                 )
             return values
         finally:
@@ -2383,16 +2447,18 @@ class _StaticExportResolver:
         if cached is not None:
             return cached
         result = False
-        info = _module_name_for_path(source)
+        info = _module_name_for_path(source, source_scope=self._source_scope)
         if info is not None and info[1]:
             tree = self._tree(source)
             getter = _top_level_function(tree, "__getattr__")
-            exports = _static_string_collection(source, tree, "__all__")
+            exports = _static_string_collection(
+                source, tree, "__all__", source_scope=self._source_scope
+            )
             if (
                 getter is not None
                 and _has_exact_positional_parameters(getter, "name")
                 and exports is not None
-                and _module_namespace_uses_are_closed(tree, source)
+                and _module_namespace_uses_are_closed(tree, source, source_scope=self._source_scope)
             ):
                 parents = {
                     child: parent
@@ -2495,7 +2561,7 @@ class _StaticExportResolver:
         key = (source, symbol)
         if key in self._active:
             raise _UnresolvedExportDeclarationError(
-                f"Unresolved export declaration cycle: {_export_source_locator(source)}:{symbol}"
+                f"Unresolved export declaration cycle: {self._source_locator(source)}:{symbol}"
             )
         self._active.add(key)
         try:
@@ -2509,7 +2575,7 @@ class _StaticExportResolver:
                 base = [node for node in bindings if node not in extensions]
                 if len(base) != 1:
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved conditional/mutated exports: {_export_source_locator(source)}:{symbol}"
+                        f"Unresolved conditional/mutated exports: {self._source_locator(source)}:{symbol}"
                     )
                 self._resolved[key] = base[0].end_lineno
                 return values
@@ -2519,7 +2585,7 @@ class _StaticExportResolver:
                 base = [node for node in bindings if node not in updates]
                 if len(base) != 1:
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved conditional/mutated exports: {_export_source_locator(source)}:{symbol}"
+                        f"Unresolved conditional/mutated exports: {self._source_locator(source)}:{symbol}"
                     )
                 self._resolved[key] = base[0].end_lineno
                 return dict.fromkeys(mapping)
@@ -2534,7 +2600,7 @@ class _StaticExportResolver:
                 )
                 if id(node) not in direct_nodes or not (supported_assignment or supported_import):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved conditional/mutated exports: {_export_source_locator(source)}:{symbol}"
+                        f"Unresolved conditional/mutated exports: {self._source_locator(source)}:{symbol}"
                     )
             declarations: list[ast.AST] = []
             imported: list[tuple[ast.ImportFrom, str]] = []
@@ -2561,7 +2627,7 @@ class _StaticExportResolver:
                 elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name):
                     if node.target.id == symbol:
                         raise _UnresolvedExportDeclarationError(
-                            f"Unresolved mutated export declaration: {_export_source_locator(source)}:{symbol}"
+                            f"Unresolved mutated export declaration: {self._source_locator(source)}:{symbol}"
                         )
                 elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
                     function = node.value.func
@@ -2571,7 +2637,7 @@ class _StaticExportResolver:
                         and function.value.id == symbol
                     ):
                         raise _UnresolvedExportDeclarationError(
-                            f"Unresolved mutated export declaration: {_export_source_locator(source)}:{symbol}"
+                            f"Unresolved mutated export declaration: {self._source_locator(source)}:{symbol}"
                         )
             if len(declarations) == 1 and not imported:
                 value = self._value(source, declarations[0])
@@ -2579,21 +2645,21 @@ class _StaticExportResolver:
                 return value
             if len(imported) == 1 and not declarations:
                 node, imported_name = imported[0]
-                info = _module_name_for_path(source)
+                info = _module_name_for_path(source, source_scope=self._source_scope)
                 if info is None:
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved export import source: {_export_source_locator(source)}"
+                        f"Unresolved export import source: {self._source_locator(source)}"
                     )
                 module = _resolve_import_module(*info, node)
                 if module is None or not module.startswith("polisyos."):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved export import: {_export_source_locator(source)}:{symbol}"
+                        f"Unresolved export import: {self._source_locator(source)}:{symbol}"
                     )
-                value = self.resolve(_facade_source_for(module), imported_name)
+                value = self.resolve(self._facade_source(module), imported_name)
                 self._resolved[key] = node.end_lineno
                 return value
             raise _UnresolvedExportDeclarationError(
-                f"Unresolved or ambiguous export declaration: {_export_source_locator(source)}:{symbol}"
+                f"Unresolved or ambiguous export declaration: {self._source_locator(source)}:{symbol}"
             )
         finally:
             self._active.remove(key)
@@ -2632,7 +2698,7 @@ class _StaticExportResolver:
                     expanded = self._value(source, item.value)
                     if not isinstance(expanded, (list, tuple, set, frozenset, dict)):
                         raise _UnresolvedExportDeclarationError(
-                            f"Unresolved export expansion: {_export_source_locator(source)}"
+                            f"Unresolved export expansion: {self._source_locator(source)}"
                         )
                     # Python iterates a mapping over its keys. Match that source
                     # declaration semantics without evaluating the mapping owner.
@@ -2641,7 +2707,7 @@ class _StaticExportResolver:
                     values.append(self._value(source, item))
             if not all(isinstance(item, str) for item in values):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved non-string export item: {_export_source_locator(source)}"
+                    f"Unresolved non-string export item: {self._source_locator(source)}"
                 )
             if isinstance(node, ast.Tuple):
                 return tuple(values)
@@ -2670,14 +2736,14 @@ class _StaticExportResolver:
                     mapping = self._value(source, value)
                     if not isinstance(mapping, dict):
                         raise _UnresolvedExportDeclarationError(
-                            f"Unresolved export mapping expansion: {_export_source_locator(source)}"
+                            f"Unresolved export mapping expansion: {self._source_locator(source)}"
                         )
                     keys.update(mapping)
                 elif isinstance(key, ast.Constant) and isinstance(key.value, str):
                     keys[key.value] = None
                 else:
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved export mapping key: {_export_source_locator(source)}"
+                        f"Unresolved export mapping key: {self._source_locator(source)}"
                     )
             return keys
         if isinstance(node, ast.JoinedStr):
@@ -2692,12 +2758,12 @@ class _StaticExportResolver:
                     or item.format_spec is not None
                 ):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved export string format: {_export_source_locator(source)}"
+                        f"Unresolved export string format: {self._source_locator(source)}"
                     )
                 value = self._value(source, item.value)
                 if not isinstance(value, str):
                     raise _UnresolvedExportDeclarationError(
-                        f"Unresolved non-string export format: {_export_source_locator(source)}"
+                        f"Unresolved non-string export format: {self._source_locator(source)}"
                     )
                 pieces.append(value)
             return "".join(pieces)
@@ -2715,7 +2781,7 @@ class _StaticExportResolver:
         ):
             if any(_module_scope_symbol_bindings(self._tree(source), node.func.id)):
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved shadowed export builtin: {_export_source_locator(source)}:{node.func.id}"
+                    f"Unresolved shadowed export builtin: {self._source_locator(source)}:{node.func.id}"
                 )
             value = self._value(source, node.args[0])
             if isinstance(value, (dict, list, tuple)) and all(
@@ -2727,7 +2793,7 @@ class _StaticExportResolver:
         if strings is not None:
             return strings
         raise _UnresolvedExportDeclarationError(
-            f"Unresolved export expression: {_export_source_locator(source)}:{ast.unparse(node)}"
+            f"Unresolved export expression: {self._source_locator(source)}:{ast.unparse(node)}"
         )
 
     @staticmethod
@@ -2785,7 +2851,7 @@ class _StaticExportResolver:
                     ):
                         if not self._admit_passive_alias(source, node):
                             raise _UnresolvedExportDeclarationError(
-                                f"Unresolved export binding consumer: {_export_source_locator(source)}:{node.id}"
+                                f"Unresolved export binding consumer: {self._source_locator(source)}:{node.id}"
                             )
                         changed = True
                 if not changed:
@@ -2800,12 +2866,12 @@ class _StaticExportResolver:
     def _refuse_effect(self, source: Path, node: ast.AST) -> None:
         raise _UnresolvedExportDeclarationError(
             f"Unresolved import-time {type(node).__name__} outside pure-declaration grammar: "
-            f"{_export_source_locator(source)}:{ast.unparse(node)}"
+            f"{self._source_locator(source)}:{ast.unparse(node)}"
         )
 
     def _import_source(self, source: Path, node: ast.ImportFrom | ast.Import, name: str) -> Path:
         if isinstance(node, ast.ImportFrom):
-            info = _module_name_for_path(source)
+            info = _module_name_for_path(source, source_scope=self._source_scope)
             module = _resolve_import_module(*info, node) if info is not None else None
         else:
             module = name
@@ -2813,7 +2879,7 @@ class _StaticExportResolver:
         # granted purity by its name, including standard-library imports.
         if module is None or not (module == "polisyos" or module.startswith("polisyos.")):
             self._refuse_effect(source, node)
-        imported = _facade_source_for(module)
+        imported = self._facade_source(module)
         self._tree(imported)
         self._passive_modules.add(imported)
         self._read_package_initializers(module)
@@ -2821,11 +2887,17 @@ class _StaticExportResolver:
 
     def _read_package_initializers(self, module: str) -> None:
         parts = module.split(".")
+        if (
+            self._source_scope.src_root.name == self._source_scope.internal_prefix
+            and parts
+            and parts[0] == self._source_scope.internal_prefix
+        ):
+            parts = parts[1:]
         for length in range(1, len(parts)):
-            initializer = SRC_ROOT.joinpath(*parts[:length], "__init__.py")
+            initializer = self._source_scope.src_root.joinpath(*parts[:length], "__init__.py")
             # Canonical namespace-package directories have no initializer. The
             # admitted stat records this bounded absence; no loader is executed.
-            if admitted_is_file(initializer, REPO_ROOT):
+            if admitted_is_file(initializer, self._source_scope.repo_root):
                 self._tree(initializer)
                 self._passive_modules.add(initializer)
 
@@ -2833,7 +2905,7 @@ class _StaticExportResolver:
         key = (source, name)
         if key in self._passive_active:
             raise _UnresolvedExportDeclarationError(
-                f"Unresolved passive binding cycle: {_export_source_locator(source)}:{name}"
+                f"Unresolved passive binding cycle: {self._source_locator(source)}:{name}"
             )
         bindings = list(_module_scope_symbol_bindings(self._tree(source), name))
         if not bindings and name in vars(builtins) and not module_binding:
@@ -2848,14 +2920,14 @@ class _StaticExportResolver:
         ]
         if updates and extensions:
             raise _UnresolvedExportDeclarationError(
-                f"Unresolved mixed passive collection updates: {_export_source_locator(source)}:{name}"
+                f"Unresolved mixed passive collection updates: {self._source_locator(source)}:{name}"
             )
         if updates or extensions:
             mutations = updates or extensions
             base = [node for node in bindings if node not in mutations]
             if len(base) != 1 or base[0] not in self._tree(source).body:
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved passive collection binding: {_export_source_locator(source)}:{name}"
+                    f"Unresolved passive collection binding: {self._source_locator(source)}:{name}"
                 )
             try:
                 if updates:
@@ -2864,12 +2936,12 @@ class _StaticExportResolver:
                     self._closed_static_sequence(source, name)
             except (OSError, ValueError, TypeError, SyntaxError) as exc:
                 raise _UnresolvedExportDeclarationError(
-                    f"Unresolved passive collection binding: {_export_source_locator(source)}:{name}"
+                    f"Unresolved passive collection binding: {self._source_locator(source)}:{name}"
                 ) from exc
             bindings = base
         if len(bindings) != 1 or bindings[0] not in self._tree(source).body:
             raise _UnresolvedExportDeclarationError(
-                f"Unresolved passive binding: {_export_source_locator(source)}:{name}"
+                f"Unresolved passive binding: {self._source_locator(source)}:{name}"
             )
         self._passive_active.add(key)
         try:
@@ -3150,8 +3222,11 @@ def _export_namespace_write_may_change(
     tree: ast.Module,
     selected_names: frozenset[str],
     source: Path | None = None,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> bool:
     """Reject reflective writes whose key can change a selected export or route."""
+    scope = _selected_source_scope(source_scope)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     namespace_factories = {"globals", "locals", "vars"}
     builtin_modules: set[str] = set()
@@ -3166,7 +3241,7 @@ def _export_namespace_write_may_change(
                 if alias.name == "sys":
                     sys_modules.add(local)
                 if source is not None:
-                    info = _module_name_for_path(source)
+                    info = _module_name_for_path(source, source_scope=scope)
                     if info is not None and alias.name == info[0]:
                         module_aliases.add(local)
         elif isinstance(statement, ast.ImportFrom):
@@ -3561,7 +3636,7 @@ def _export_namespace_write_may_change(
     }
     allowed_sequence_extensions: set[int] = set()
     if source is not None:
-        declaration_resolver = _StaticExportResolver(source, tree)
+        declaration_resolver = _StaticExportResolver(source, tree, source_scope=scope)
         allowed_sequence_extensions = {
             id(statement.value)
             for statement in tree.body
@@ -4981,13 +5056,25 @@ def _observed_facade_mode(*, exports: tuple[str, ...], has_getattr: bool) -> str
     return "module_doc_only"
 
 
-def _facade_source_for(module: str) -> Path:
-    relative = Path(*module.split("."))
-    candidates = (
-        (SRC_ROOT / relative).with_suffix(".py"),
-        SRC_ROOT / relative / "__init__.py",
-    )
-    resolved = tuple(path for path in candidates if admitted_is_file(path, REPO_ROOT))
+def _facade_source_for(
+    module: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
+) -> Path:
+    scope = _selected_source_scope(source_scope)
+    parts = module.split(".")
+    if not parts or parts[0] != scope.internal_prefix:
+        raise FileNotFoundError(f"Module `{module}` is outside the selected source scope")
+    relative_parts = parts[1:] if scope.src_root.name == scope.internal_prefix else parts
+    if relative_parts:
+        relative = Path(*relative_parts)
+        candidates = (
+            (scope.src_root / relative).with_suffix(".py"),
+            scope.src_root / relative / "__init__.py",
+        )
+    else:
+        candidates = (scope.src_root / "__init__.py",)
+    resolved = tuple(path for path in candidates if admitted_is_file(path, scope.repo_root))
     if len(resolved) != 1:
         rendered = ", ".join(str(path) for path in candidates)
         raise FileNotFoundError(
@@ -5216,8 +5303,10 @@ def _static_string_collection(
     source: Path,
     tree: ast.Module,
     symbol: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> tuple[str, ...] | None:
-    resolver = _StaticExportResolver(source, tree)
+    resolver = _StaticExportResolver(source, tree, source_scope=source_scope)
     try:
         value = resolver.resolve(source, symbol)
     except (OSError, ValueError, TypeError, SyntaxError):
@@ -5406,10 +5495,15 @@ def _function_body_without_docstring(function: ast.FunctionDef) -> list[ast.stmt
 
 
 def _read_api_surface_route_mappings(
-    source: Path, tree: ast.Module, mapping_names: tuple[str, str]
+    source: Path,
+    tree: ast.Module,
+    mapping_names: tuple[str, str],
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> tuple[dict[str, str], dict[str, str]] | None:
     """Read the two literal route maps only from a pure local owner module."""
-    info = _module_name_for_path(source)
+    scope = _selected_source_scope(source_scope)
+    info = _module_name_for_path(source, source_scope=scope)
     if info is None:
         return None
     imports: dict[str, tuple[str, str]] = {}
@@ -5431,8 +5525,8 @@ def _read_api_surface_route_mappings(
     if route_module != "polisyos.data_forge.read_api.surface_routes":
         return None
     try:
-        route_source = _facade_source_for(route_module)
-        route_tree = ast.parse(admitted_read_bytes(route_source, REPO_ROOT))
+        route_source = _facade_source_for(route_module, source_scope=scope)
+        route_tree = ast.parse(admitted_read_bytes(route_source, scope.repo_root))
     except (OSError, ValueError, SyntaxError):
         return None
     remote_names = {remote for _, remote in imports.values()}
@@ -5486,6 +5580,8 @@ def _read_api_surface_route_mappings(
 def _read_api_surface_records(
     source: Path,
     tree: ast.Module,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> dict[str, str] | None:
     """Resolve a read_api registry through its typed table and source helpers."""
     record_class = next(
@@ -5555,7 +5651,10 @@ def _read_api_surface_records(
         expected_routes, include_attributes=False
     ):
         route_maps = _read_api_surface_route_mappings(
-            source, tree, ("READ_API_SURFACE_MODULES", "READ_API_SURFACE_SUMMARIES")
+            source,
+            tree,
+            ("READ_API_SURFACE_MODULES", "READ_API_SURFACE_SUMMARIES"),
+            source_scope=source_scope,
         )
         if route_maps is None:
             return None
@@ -5688,13 +5787,83 @@ return import_module(module)
     return records
 
 
+def _read_api_surface_routes_for_facade(
+    module: str,
+    source: Path,
+    tree: ast.Module,
+    symbol: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
+) -> dict[str, str] | None:
+    """Bind the read_api lazy route map to its selected typed catalogue."""
+    if module != "polisyos.data_forge.read_api" or symbol != "_READ_API_SURFACE_MODULES":
+        return None
+    scope = _selected_source_scope(source_scope)
+    info = _module_name_for_path(source, source_scope=scope)
+    bindings = list(_module_scope_symbol_bindings(tree, symbol))
+    if (
+        info is None
+        or info[0] != module
+        or len(bindings) != 1
+        or not isinstance(bindings[0], ast.ImportFrom)
+        or bindings[0] not in tree.body
+        or _export_namespace_write_may_change(tree, frozenset({symbol}), source, source_scope=scope)
+    ):
+        return None
+    binding = bindings[0]
+    imported_module = _resolve_import_module(*info, binding)
+    imported_names = [
+        alias.name
+        for alias in binding.names
+        if alias.name != "*" and (alias.asname or alias.name) == symbol
+    ]
+    if imported_module != "polisyos.data_forge.read_api.surface_routes" or imported_names != [
+        "READ_API_SURFACE_MODULES"
+    ]:
+        return None
+
+    resolver = _StaticExportResolver(source, tree, source_scope=scope)
+    try:
+        routes = resolver._closed_static_mapping(source, symbol)
+        # Resolve through the public bounded export path as well: it checks the
+        # imported alias and its selected-tree consumers, while the mapping
+        # reader above preserves the route values needed by the loader proof.
+        resolved_keys = resolver.resolve(source, symbol)
+    except (OSError, ValueError, TypeError, SyntaxError):
+        return None
+    if (
+        not isinstance(resolved_keys, dict)
+        or set(resolved_keys) != set(routes)
+        or not resolver.selected_collection_consumers_are_closed()
+        or not all(
+            isinstance(name, str) and isinstance(target, str) and target.startswith(f"{module}.")
+            for name, target in routes.items()
+        )
+    ):
+        return None
+
+    imported_helper = _imported_function_source(
+        module, source, tree, "available_surfaces", source_scope=scope
+    )
+    if imported_helper is None or imported_helper[0] != "polisyos.data_forge.read_api.surfaces":
+        return None
+    _, helper_source, helper_tree = imported_helper
+    records = _read_api_surface_records(helper_source, helper_tree, source_scope=scope)
+    if records is None or records != routes:
+        return None
+    return routes
+
+
 def _imported_function_source(
     module: str,
     source: Path,
     tree: ast.Module,
     symbol: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> tuple[str, Path, ast.Module] | None:
-    info = _module_name_for_path(source)
+    scope = _selected_source_scope(source_scope)
+    info = _module_name_for_path(source, source_scope=scope)
     if info is None:
         return None
     bindings = list(_symbol_binding_nodes(tree, symbol))
@@ -5719,8 +5888,8 @@ def _imported_function_source(
         return None
     imported_module, imported_symbol, _ = matches[0]
     try:
-        imported_source = _facade_source_for(imported_module)
-        imported_tree = ast.parse(admitted_read_bytes(imported_source, REPO_ROOT))
+        imported_source = _facade_source_for(imported_module, source_scope=scope)
+        imported_tree = ast.parse(admitted_read_bytes(imported_source, scope.repo_root))
     except (OSError, ValueError, TypeError, SyntaxError, FileNotFoundError):
         return None
     if _top_level_function(imported_tree, imported_symbol) is None:
@@ -5736,10 +5905,26 @@ def _resolve_module_loader_expression(
     alias_name: str,
     *,
     seen: frozenset[tuple[str, str]] = frozenset(),
+    source_scope: _SelectedSourceScope | None = None,
 ) -> str | None:
     if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
         if _import_module_callable_is_stdlib(tree, node.func):
             argument = node.args[0]
+            if (
+                isinstance(argument, ast.Subscript)
+                and isinstance(argument.value, ast.Name)
+                and argument.value.id == "_READ_API_SURFACE_MODULES"
+                and isinstance(argument.slice, ast.Name)
+                and argument.slice.id == "name"
+            ):
+                routes = _read_api_surface_routes_for_facade(
+                    module,
+                    source,
+                    tree,
+                    argument.value.id,
+                    source_scope=source_scope,
+                )
+                return None if routes is None else routes.get(alias_name)
             if (
                 isinstance(argument, ast.Attribute)
                 and argument.attr == "module"
@@ -5747,7 +5932,7 @@ def _resolve_module_loader_expression(
                 and isinstance(argument.value.func, ast.Name)
                 and argument.value.func.id == "get_surface"
             ):
-                records = _read_api_surface_records(source, tree)
+                records = _read_api_surface_records(source, tree, source_scope=source_scope)
                 return None if records is None else records.get(alias_name)
             return _static_module_name(
                 argument,
@@ -5758,7 +5943,13 @@ def _resolve_module_loader_expression(
             helper = _top_level_function(tree, node.func.id)
             helper_module, helper_source, helper_tree = module, source, tree
             if helper is None:
-                imported = _imported_function_source(module, source, tree, node.func.id)
+                imported = _imported_function_source(
+                    module,
+                    source,
+                    tree,
+                    node.func.id,
+                    source_scope=source_scope,
+                )
                 if imported is None:
                     return None
                 helper_module, helper_source, helper_tree = imported
@@ -5766,7 +5957,11 @@ def _resolve_module_loader_expression(
             if (
                 helper is None
                 or not _loader_helper_body_is_closed(helper)
-                or not _module_namespace_uses_are_closed(helper_tree, helper_source)
+                or not _module_namespace_uses_are_closed(
+                    helper_tree,
+                    helper_source,
+                    source_scope=source_scope,
+                )
                 or len(node.args) != 1
                 or not isinstance(node.args[0], ast.Name)
                 or not _has_exact_positional_parameters(helper, node.args[0].id)
@@ -5786,6 +5981,7 @@ def _resolve_module_loader_expression(
                     value,
                     alias_name,
                     seen=seen | {key},
+                    source_scope=source_scope,
                 )
                 for value in return_values
             }
@@ -5798,9 +5994,16 @@ def _static_collection_for_facade(
     source: Path,
     tree: ast.Module,
     symbol: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> tuple[str, ...] | None:
+    if symbol == "_READ_API_SURFACE_MODULES":
+        routes = _read_api_surface_routes_for_facade(
+            module, source, tree, symbol, source_scope=source_scope
+        )
+        return None if routes is None else tuple(routes)
     if symbol != "_SURFACE_NAMES":
-        return _static_string_collection(source, tree, symbol)
+        return _static_string_collection(source, tree, symbol, source_scope=source_scope)
     assignment = _module_level_assignment(tree, symbol)
     expected = ast.parse("frozenset(available_surfaces())", mode="eval").body
     if assignment is None or assignment.value is None:
@@ -5811,12 +6014,16 @@ def _static_collection_for_facade(
         expected, include_attributes=False
     ):
         return None
-    facade_info = _imported_function_source(module, source, tree, "available_surfaces")
-    loader_info = _imported_function_source(module, source, tree, "load_surface")
+    facade_info = _imported_function_source(
+        module, source, tree, "available_surfaces", source_scope=source_scope
+    )
+    loader_info = _imported_function_source(
+        module, source, tree, "load_surface", source_scope=source_scope
+    )
     if facade_info is None or loader_info is None or facade_info[0] != loader_info[0]:
         return None
     _helper_module, helper_source, helper_tree = facade_info
-    records = _read_api_surface_records(helper_source, helper_tree)
+    records = _read_api_surface_records(helper_source, helper_tree, source_scope=source_scope)
     if records is None:
         return None
     return tuple(
@@ -5832,6 +6039,8 @@ def _condition_for_facade_alias(
     tree: ast.Module,
     condition: ast.AST,
     alias_name: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> bool | None:
     if (
         not isinstance(condition, ast.Compare)
@@ -5848,6 +6057,7 @@ def _condition_for_facade_alias(
         source,
         tree,
         condition.comparators[0].id,
+        source_scope=source_scope,
     )
     if collection is None:
         return None
@@ -5866,6 +6076,8 @@ def _block_returns_exact_child_module(
     statements: list[ast.stmt],
     alias_name: str,
     expected_module: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> bool:
     module_values: dict[str, str] = {}
     for statement in statements:
@@ -5881,12 +6093,20 @@ def _block_returns_exact_child_module(
                 return False
             continue
         if isinstance(statement, ast.If):
-            branch = _condition_for_facade_alias(module, source, tree, statement.test, alias_name)
+            branch = _condition_for_facade_alias(
+                module, source, tree, statement.test, alias_name, source_scope=source_scope
+            )
             if branch is None:
                 return False
             selected = statement.body if branch else statement.orelse
             if _block_returns_exact_child_module(
-                module, source, tree, selected, alias_name, expected_module
+                module,
+                source,
+                tree,
+                selected,
+                alias_name,
+                expected_module,
+                source_scope=source_scope,
             ):
                 return True
             if selected and any(isinstance(item, (ast.Return, ast.Raise)) for item in selected):
@@ -5899,7 +6119,7 @@ def _block_returns_exact_child_module(
                 return False
             if len(targets) == 1 and isinstance(targets[0], ast.Name):
                 resolved = _resolve_module_loader_expression(
-                    module, source, tree, value, alias_name
+                    module, source, tree, value, alias_name, source_scope=source_scope
                 )
                 if resolved is None:
                     return False
@@ -5922,7 +6142,9 @@ def _block_returns_exact_child_module(
             if isinstance(statement.value, ast.Name):
                 return module_values.get(statement.value.id) == expected_module
             return (
-                _resolve_module_loader_expression(module, source, tree, statement.value, alias_name)
+                _resolve_module_loader_expression(
+                    module, source, tree, statement.value, alias_name, source_scope=source_scope
+                )
                 == expected_module
             )
         if isinstance(statement, ast.Raise):
@@ -6018,6 +6240,8 @@ def _facade_lazy_child_target(
     source: Path,
     tree: ast.Module,
     alias_name: str,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
 ) -> str | None:
     """Prove a declared lazy child alias returns the exact child module object.
 
@@ -6025,10 +6249,11 @@ def _facade_lazy_child_target(
     facade's first applicable name gate and each source-defined loader helper to
     a standard importlib.import_module call. It never imports a candidate module.
     """
-    module_info = _module_name_for_path(source)
+    scope = _selected_source_scope(source_scope)
+    module_info = _module_name_for_path(source, source_scope=scope)
     if module_info is None or module_info[0] != module:
         return None
-    exports = _static_string_collection(source, tree, "__all__")
+    exports = _static_string_collection(source, tree, "__all__", source_scope=scope)
     if exports is None or alias_name not in exports:
         return None
     getter = _top_level_function(tree, "__getattr__")
@@ -6037,7 +6262,10 @@ def _facade_lazy_child_target(
         or list(_module_scope_symbol_bindings(tree, "__getattr__")) != [getter]
         or not _has_exact_positional_parameters(getter, "name")
         or _export_namespace_write_may_change(
-            tree, frozenset((*exports, "__all__", "__getattr__")), source
+            tree,
+            frozenset((*exports, "__all__", "__getattr__")),
+            source,
+            source_scope=scope,
         )
         or not _lazy_route_import_bindings_are_closed(tree, getter)
     ):
@@ -6048,12 +6276,20 @@ def _facade_lazy_child_target(
     for index, statement in enumerate(body):
         if not isinstance(statement, ast.If):
             return None
-        branch = _condition_for_facade_alias(module, source, tree, statement.test, alias_name)
+        branch = _condition_for_facade_alias(
+            module, source, tree, statement.test, alias_name, source_scope=scope
+        )
         if branch is None:
             return None
         if branch:
             if _block_returns_exact_child_module(
-                module, source, tree, statement.body, alias_name, expected_module
+                module,
+                source,
+                tree,
+                statement.body,
+                alias_name,
+                expected_module,
+                source_scope=scope,
             ):
                 return expected_module
             return None
@@ -6073,7 +6309,13 @@ def _facade_lazy_child_target(
         ):
             return None
         if _block_returns_exact_child_module(
-            module, source, tree, body[index + 1 :], alias_name, expected_module
+            module,
+            source,
+            tree,
+            body[index + 1 :],
+            alias_name,
+            expected_module,
+            source_scope=scope,
         ):
             return expected_module
         return None
@@ -9180,9 +9422,7 @@ def run_sync(args: argparse.Namespace) -> int:
     public_inventory = build_public_surface_inventory(public_policies)
     families = _parse_generated_artifacts(args.generated_manifest)
     deep_import_edges = (
-        collect_deep_import_edges(public_policies)
-        if not args.skip_deep_import_baseline
-        else None
+        collect_deep_import_edges(public_policies) if not args.skip_deep_import_baseline else None
     )
 
     _write_if_changed(

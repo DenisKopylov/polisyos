@@ -10,6 +10,7 @@ if TYPE_CHECKING:
         FindingLike,
     )
 
+import ast
 import datetime as dt
 import fnmatch
 import json
@@ -531,47 +532,316 @@ def _collect_hidden_import_edges(
     config = lint_imports.read_policy(policy_path)
     imports, _, _, _, _ = lint_imports.parse_imports(config, cache_root=None)
     exceptions = _services.dispatch("_read_import_exceptions", repo_root)
+    supported_entrypoints = {
+        entrypoint for entrypoints in public_packages.values() for entrypoint in entrypoints
+    }
     edges: dict[str, dict[str, Any]] = {}
+    facade_cache: dict[str, tuple[Path, ast.Module] | None] = {}
+    source_module_cache: dict[str, tuple[Path | None, str | None]] = {}
+
+    def evidence_rank(candidate: dict[str, Any]) -> int:
+        status = candidate.get("resolution_status")
+        if status == "not_established":
+            return 0
+        return 1 if status is not None else 2
+
+    def record_edge(
+        ref: lint_imports.ImportRef,
+        target_module: str,
+        *,
+        resolution_status: str | None = None,
+        resolution_reason: str | None = None,
+    ) -> None:
+        if not lint_imports.is_internal_module(target_module, config.internal_prefix):
+            return
+        source_package = _services.dispatch(
+            "_package_for_module", ref.source_module, package_modules
+        )
+        target_package = _services.dispatch("_package_for_module", target_module, package_modules)
+        if source_package is None or target_package is None or source_package == target_package:
+            return
+        if _services.dispatch("_is_public_target", target_module, target_package, public_packages):
+            return
+
+        target_root = lint_imports.root_for_module(target_module, config.internal_prefix)
+        key = f"{ref.source_module}->{target_module}"
+        edge: dict[str, Any] = {
+            "key": key,
+            "source_module": ref.source_module,
+            "source_package": source_package,
+            "source_file": lint_imports.format_path(repo_root, ref.source_file),
+            "lineno": ref.lineno,
+            "target_module": target_module,
+            "target_package": target_package,
+            "target_root": target_root or "",
+            "registered_exception": _services.dispatch(
+                "_registered_import_exception_id",
+                repo_root=repo_root,
+                ref=(
+                    ref
+                    if target_module == ref.target_module
+                    else lint_imports.ImportRef(
+                        source_file=ref.source_file,
+                        source_module=ref.source_module,
+                        target_module=target_module,
+                        imported_names=(),
+                        lineno=ref.lineno,
+                        in_type_checking=ref.in_type_checking,
+                    )
+                ),
+                exceptions=exceptions,
+                target_root=target_root,
+            ),
+        }
+        if resolution_status is not None:
+            edge["resolution_status"] = resolution_status
+            edge["resolution_reason"] = resolution_reason
+        existing = edges.get(key)
+        if existing is None:
+            edges[key] = edge
+            return
+
+        new_rank = evidence_rank(edge)
+        old_rank = evidence_rank(existing)
+        new_order = (
+            str(edge.get("source_file", "")),
+            int(edge.get("lineno", 0)),
+            str(edge.get("resolution_reason", "")),
+        )
+        old_order = (
+            str(existing.get("source_file", "")),
+            int(existing.get("lineno", 0)),
+            str(existing.get("resolution_reason", "")),
+        )
+        if new_rank > old_rank or (new_rank == old_rank and new_order < old_order):
+            edges[key] = edge
 
     for ref in imports:
         if not lint_imports.is_internal_module(ref.target_module, config.internal_prefix):
             continue
-        source_package = _services.dispatch(
-            "_package_for_module", ref.source_module, package_modules
-        )
-        target_package = _services.dispatch(
-            "_package_for_module", ref.target_module, package_modules
-        )
-        if source_package is None or target_package is None or source_package == target_package:
-            continue
-        if _services.dispatch(
-            "_is_public_target", ref.target_module, target_package, public_packages
+        record_edge(ref, ref.target_module)
+        for target_module, status, reason in _fromlist_hidden_targets(
+            repo_root,
+            ref,
+            source_root=config.src_root,
+            internal_prefix=config.internal_prefix,
+            supported_entrypoints=supported_entrypoints,
+            facade_cache=facade_cache,
+            source_module_cache=source_module_cache,
         ):
+            record_edge(
+                ref,
+                target_module,
+                resolution_status=status,
+                resolution_reason=reason,
+            )
+    return edges
+
+
+def _fromlist_hidden_targets(
+    repo_root: Path,
+    ref: lint_imports.ImportRef,
+    *,
+    source_root: Path,
+    internal_prefix: str,
+    supported_entrypoints: set[str],
+    facade_cache: dict[str, tuple[Path, ast.Module] | None],
+    source_module_cache: dict[str, tuple[Path | None, str | None]],
+) -> tuple[tuple[str, str, str | None], ...]:
+    """Resolve selected-root child fallbacks through the canonical facade proof."""
+    if not ref.imported_names or "*" in ref.imported_names:
+        return ()
+    if ref.target_module not in supported_entrypoints:
+        return ()
+
+    if ref.target_module not in source_module_cache:
+        source_module_cache[ref.target_module] = _resolve_selected_source_module_file(
+            source_root, internal_prefix, ref.target_module
+        )
+    parent_path, parent_reason = source_module_cache[ref.target_module]
+    if (
+        parent_reason is not None
+        or parent_path is None
+        or parent_path.name != "__init__.py"
+        or not parent_path.is_file()
+    ):
+        return ()
+
+    candidate_names: list[str] = []
+    for name in ref.imported_names:
+        if not name.isidentifier():
+            continue
+        child_module = f"{ref.target_module}.{name}"
+        if child_module not in source_module_cache:
+            source_module_cache[child_module] = _resolve_selected_source_module_file(
+                source_root, internal_prefix, child_module
+            )
+        child_path, child_reason = source_module_cache[child_module]
+        if child_reason is None and child_path is not None and child_path.is_file():
+            candidate_names.append(name)
+    if not candidate_names:
+        return ()
+
+    from tools.devx.architecture import guardrails
+
+    try:
+        source_scope = guardrails._SelectedSourceScope(
+            repo_root=repo_root,
+            src_root=source_root,
+            internal_prefix=internal_prefix,
+        )
+    except ValueError:
+        return tuple(
+            (f"{ref.target_module}.{name}", "not_established", "source_scope_unresolved")
+            for name in sorted(candidate_names)
+        )
+
+    if ref.target_module not in facade_cache:
+        try:
+            facade_cache[ref.target_module] = (
+                parent_path,
+                ast.parse(parent_path.read_text(encoding="utf-8")),
+            )
+        except (OSError, SyntaxError, UnicodeError):
+            facade_cache[ref.target_module] = None
+    facade = facade_cache[ref.target_module]
+    facade_tree = None if facade is None else facade[1]
+    declared_exports = (
+        None
+        if facade_tree is None
+        else guardrails._static_string_collection(
+            parent_path,
+            facade_tree,
+            "__all__",
+            source_scope=source_scope,
+        )
+    )
+    classified: dict[str, tuple[str, str | None]] = {}
+    for name in candidate_names:
+        target_module = f"{ref.target_module}.{name}"
+        if facade_tree is not None and guardrails._export_namespace_write_may_change(
+            facade_tree,
+            frozenset({name, "__all__", "__getattr__"}),
+            parent_path,
+            source_scope=source_scope,
+        ):
+            classified[target_module] = (
+                "not_established",
+                "facade_namespace_write_unresolved",
+            )
             continue
 
-        target_root = lint_imports.root_for_module(ref.target_module, config.internal_prefix)
-        key = f"{ref.source_module}->{ref.target_module}"
-        edges.setdefault(
-            key,
-            {
-                "key": key,
-                "source_module": ref.source_module,
-                "source_package": source_package,
-                "source_file": lint_imports.format_path(repo_root, ref.source_file),
-                "lineno": ref.lineno,
-                "target_module": ref.target_module,
-                "target_package": target_package,
-                "target_root": target_root or "",
-                "registered_exception": _services.dispatch(
-                    "_registered_import_exception_id",
-                    repo_root=repo_root,
-                    ref=ref,
-                    exceptions=exceptions,
-                    target_root=target_root,
-                ),
-            },
+        binding_state = (
+            False
+            if facade_tree is None
+            else _module_attribute_binding_state(facade_tree, name, guardrails=guardrails)
         )
-    return edges
+        if binding_state is None:
+            classified[target_module] = ("not_established", "facade_binding_unresolved")
+            continue
+        if binding_state is True:
+            if declared_exports is not None and name in declared_exports:
+                continue
+            if declared_exports is None:
+                reason = "export_manifest_unresolved"
+            elif _direct_bound_value_is_not_a_module(facade_tree, name, guardrails=guardrails):
+                continue
+            else:
+                reason = "bound_but_unlisted"
+            classified[target_module] = ("not_established", reason)
+            continue
+
+        lazy_child_target = (
+            None
+            if facade_tree is None
+            else guardrails._facade_lazy_child_target(
+                ref.target_module,
+                parent_path,
+                facade_tree,
+                name,
+                source_scope=source_scope,
+            )
+        )
+        if lazy_child_target == target_module:
+            continue
+        if facade_tree is None:
+            reason = "export_manifest_unresolved"
+            status = "not_established"
+        elif (
+            _module_attribute_binding_state(facade_tree, "__getattr__", guardrails=guardrails)
+            is False
+        ):
+            reason = "name_not_declared_export"
+            status = "recomputed"
+        elif declared_exports is None:
+            reason = "export_manifest_unresolved"
+            status = "not_established"
+        elif name in declared_exports:
+            reason = "declared_binding_unproven"
+            status = "not_established"
+        else:
+            reason = "facade_getattr_route_unresolved"
+            status = "not_established"
+        classified[target_module] = (status, reason)
+    return tuple((module, *classified[module]) for module in sorted(classified))
+
+
+def _resolve_selected_source_module_file(
+    source_root: Path, internal_prefix: str, module_name: str
+) -> tuple[Path | None, str | None]:
+    """Resolve one source module under either accepted import-policy root layout."""
+    parts = module_name.split(".")
+    if not parts or parts[0] != internal_prefix or any(not part.isidentifier() for part in parts):
+        return None, "module_outside_source_root"
+    relative_parts = parts[1:] if source_root.name == internal_prefix else parts
+    stem = source_root.joinpath(*relative_parts) if relative_parts else source_root
+    selected = next(
+        (path for path in (stem / "__init__.py", stem.with_suffix(".py")) if path.is_file()),
+        None,
+    )
+    if selected is None:
+        return None, "module_missing"
+    try:
+        if not selected.resolve().is_relative_to(source_root.resolve()):
+            return None, "module_outside_source_root"
+    except OSError:
+        return None, "module_unreadable"
+    return selected, None
+
+
+def _module_attribute_binding_state(
+    tree: ast.Module, symbol: str, *, guardrails: Any
+) -> bool | None:
+    """Use the shared module-scope binding grammar without executing the facade."""
+    bindings = list(guardrails._module_scope_symbol_bindings(tree, symbol))
+    if guardrails._direct_public_binding(tree, symbol, bindings) is not None:
+        return True
+    if not bindings:
+        return False
+    if (
+        len(bindings) == 1
+        and bindings[0] in tree.body
+        and isinstance(bindings[0], ast.AnnAssign)
+        and bindings[0].value is None
+    ):
+        return False
+    return None
+
+
+def _direct_bound_value_is_not_a_module(tree: ast.Module, symbol: str, *, guardrails: Any) -> bool:
+    """Prove a direct literal or undecorated function value is not a child module."""
+    bindings = list(guardrails._module_scope_symbol_bindings(tree, symbol))
+    binding = guardrails._direct_public_binding(tree, symbol, bindings)
+    if isinstance(binding, (ast.FunctionDef, ast.AsyncFunctionDef)) and not binding.decorator_list:
+        return True
+    value = getattr(binding, "value", None)
+    if value is None:
+        return False
+    try:
+        ast.literal_eval(value)
+    except (ValueError, TypeError, SyntaxError):
+        return False
+    return True
 
 
 def _boundary_packages(
@@ -742,10 +1012,23 @@ def _build_import_boundary_summary(
 ) -> dict[str, Any]:
     public_packages = _services.dispatch("_load_public_surface_packages", repo_root)
     package_modules = sorted(public_packages, key=len, reverse=True)
-    current_edges = _services.dispatch("_collect_hidden_import_edges", repo_root)
+    collected_edges = _services.dispatch("_collect_hidden_import_edges", repo_root)
+    unresolved_edges = {
+        key: edge
+        for key, edge in collected_edges.items()
+        if edge.get("resolution_status") == "not_established"
+    }
+    current_edges = {
+        key: edge for key, edge in collected_edges.items() if key not in unresolved_edges
+    }
     baseline_edges = _services.dispatch("_load_deep_import_baseline", repo_root)
+    comparable_baseline = {
+        key: edge for key, edge in baseline_edges.items() if key not in unresolved_edges
+    }
     current_by_pair = _services.dispatch("_package_edge_sets", current_edges, package_modules)
-    baseline_by_pair = _services.dispatch("_package_edge_sets", baseline_edges, package_modules)
+    baseline_by_pair = _services.dispatch(
+        "_package_edge_sets", comparable_baseline, package_modules
+    )
     all_pairs = sorted(set(current_by_pair) | set(baseline_by_pair))
 
     package_level_deltas: list[dict[str, Any]] = []
@@ -796,7 +1079,17 @@ def _build_import_boundary_summary(
             "_import_boundary_rule",
         ),
         "current_hidden_edge_count": len(current_edges),
-        "baseline_hidden_edge_count": len(baseline_edges),
+        "baseline_hidden_edge_count": len(comparable_baseline),
+        "not_established_candidate_count": len(unresolved_edges),
+        "not_established_candidates": [
+            {
+                "key": key,
+                "source_module": str(edge.get("source_module", "")),
+                "target_module": str(edge.get("target_module", "")),
+                "reason": str(edge.get("resolution_reason", "")),
+            }
+            for key, edge in sorted(unresolved_edges.items())[:100]
+        ],
         "added_hidden_edge_count": total_added,
         "removed_hidden_edge_count": total_removed,
         "registered_added_hidden_edge_count": total_registered_added,
@@ -848,6 +1141,19 @@ def _import_boundary_findings(
                 f"drift_count={contract['drift_count']}",
             )
         )
+    if summary.get("not_established_candidate_count", 0):
+        examples = [
+            str(item.get("key", "")) for item in summary.get("not_established_candidates", [])[:5]
+        ]
+        findings.append(
+            _services.finding(
+                "import-boundary-resolution",
+                "report_only",
+                "architecture/imports/policy.toml",
+                "effective from-list child target is not established",
+                (f"count={summary['not_established_candidate_count']} examples={examples!r}"),
+            )
+        )
     return findings
 
 
@@ -889,6 +1195,17 @@ def _import_boundary_delta_errors(
                     f"unregistered_added={row['unregistered_added_hidden_edges']} "
                     f"examples={row['added_edge_keys'][:5]!r}"
                 ),
+            )
+        )
+    for item in summary.get("not_established_candidates", []):
+        key = str(item.get("key", "unknown"))
+        errors.append(
+            _services.finding(
+                "import-boundary-resolution",
+                "error",
+                key,
+                "cannot establish the effective from-list child target",
+                str(item.get("reason", "not_established")),
             )
         )
     return errors

@@ -10,14 +10,18 @@ import asyncio
 import json
 import math
 import os
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from aiohttp import web
 
 import polisyos.fabric.connectors.reference.rest_json as rest_json_module
 from polisyos.fabric.connectors.base import (
     ConnectionConfig,
+    ConnectionHandle,
     FetchRequest,
     FetchResult,
     HealthStatus,
@@ -33,8 +37,10 @@ from polisyos.fabric.connectors.reference.rest_json import (
     PaginationStrategy,
     _extract_nested,
 )
+from polisyos.fabric.connectors.resilience import RetryExhaustedError, RetryPolicy
+from polisyos.fabric.connectors.sources.rest_json import RestJsonConnector
 from polisyos.fabric.connectors.testing import ConnectorTestHarness
-from polisyos.fabric.connectors.types import RateLimitError
+from polisyos.fabric.connectors.types import FetchError, RateLimitError
 from polisyos.fabric.quality.safety import UnsafeDataPathError
 from polisyos.ir.connectors import DataVersion, QualityTier, VersionStrategy
 
@@ -336,6 +342,171 @@ async def test_rest_json_fetch_binds_last_modified_source_marker(
 # =============================================================================
 # Integration tests (local aiohttp server)
 # =============================================================================
+
+
+@asynccontextmanager
+async def _connected_rest_endpoint(
+    handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+    *,
+    max_retries: int = 1,
+) -> AsyncIterator[tuple[RestJsonConnector, ConnectionHandle]]:
+    app = web.Application()
+    app.router.add_get("/records", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        connector = RestJsonConnector()
+        handle = await connector.connect(
+            ConnectionConfig(
+                url=f"http://127.0.0.1:{runner.addresses[0][1]}/records",
+                headers={"X-REST-PageSize": "1"},
+                max_retries=max_retries,
+                retry_delay_seconds=0.0,
+            )
+        )
+        try:
+            yield connector, handle
+        finally:
+            await connector.disconnect(handle)
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fail_page", "veto", "budget", "failures", "expected_pages", "succeeds"),
+    [
+        (1, True, 5, 1, [1], False),
+        (2, True, 5, 1, [1, 2], False),
+        (1, False, 1, 1, [1], False),
+        (2, False, 7, 5, [1, 2, 2, 2, 2, 2, 2], True),
+    ],
+)
+async def test_actual_rest_page_retry_obeys_request_veto_and_handle_budget(
+    fail_page: int,
+    veto: bool,
+    budget: int,
+    failures: int,
+    expected_pages: list[int],
+    succeeds: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Keep the legacy fixed-delay variant fast while exercising the real retries.
+    monkeypatch.setattr(RetryPolicy, "calculate_delay", lambda _policy, _attempt: 0.0)
+    pages: list[int] = []
+
+    async def endpoint(request: web.Request) -> web.StreamResponse:
+        page = int(request.query["page"])
+        pages.append(page)
+        if page == fail_page and pages.count(page) <= failures:
+            return web.Response(status=503)
+        return web.json_response({"data": [{"id": 1}] if page == 1 else []})
+
+    async with _connected_rest_endpoint(endpoint, max_retries=budget) as (connector, handle):
+        request = FetchRequest(dataset_id="records", retryable=not veto)
+        if succeeds:
+            result = await connector.fetch(handle, request)
+            assert result.data == [{"id": 1}]
+        else:
+            with pytest.raises(FetchError) as raised:
+                await connector.fetch(handle, request)
+            if veto:
+                assert raised.value.request_params is not None
+                assert raised.value.request_params["status_code"] == 503
+            else:
+                error = raised.value.__cause__
+                assert isinstance(error, RetryExhaustedError)
+                assert error.attempts == budget
+        assert pages == expected_pages
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("validator", "value", "all_pages"),
+    [
+        ("ETag", '"terminal-only"', False),
+        ("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT", False),
+        ("ETag", '"repeated-page-validator"', True),
+    ],
+)
+async def test_actual_paginated_rest_versions_bind_the_full_response(
+    validator: str, value: str, all_pages: bool
+) -> None:
+    pages: list[int] = []
+    selected_id = 1
+
+    async def endpoint(request: web.Request) -> web.StreamResponse:
+        page = int(request.query["page"])
+        pages.append(page)
+        headers = {validator: value} if all_pages or page == 2 else {}
+        return web.json_response(
+            {"data": [{"id": selected_id}] if page == 1 else []}, headers=headers
+        )
+
+    async with _connected_rest_endpoint(endpoint) as (connector, handle):
+        request = FetchRequest(dataset_id="records")
+        first = await connector.fetch(handle, request)
+        selected_id = 2
+        second = await connector.fetch(handle, request)
+    assert pages == [1, 2, 1, 2]
+    assert first.data == [{"id": 1}]
+    assert second.data == [{"id": 2}]
+    for result in (first, second):
+        assert result.version.strategy is VersionStrategy.CONTENT_HASH
+        assert result.version.value == result.version.content_hash
+        assert result.source_updated_at is None
+    assert second.version.is_newer_than(first.version)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_actual_malformed_rest_429_returns_typed_fetch_failure() -> None:
+    observed: list[str] = []
+
+    async def endpoint(request: web.Request) -> web.StreamResponse:
+        observed.append(request.query["page"])
+        return web.Response(
+            status=429,
+            headers={"Retry-After": "0", "X-RateLimit-Remaining": "invalid-integer"},
+        )
+
+    async with _connected_rest_endpoint(endpoint) as (connector, handle):
+        with pytest.raises(FetchError) as raised:
+            await connector.fetch(handle, FetchRequest(dataset_id="records", retryable=False))
+        cause = raised.value.__cause__
+        assert isinstance(cause, RateLimitError)
+        assert cause.limit_remaining == 0
+        assert handle.get_state("rest_json")["rate_limit_remaining"] is None
+    assert observed == ["1"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_actual_rest_cancellation_is_not_a_fetch_failure_or_retry() -> None:
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    observed: list[str] = []
+
+    async def endpoint(request: web.Request) -> web.StreamResponse:
+        observed.append(request.query["page"])
+        entered.set()
+        await release.wait()
+        return web.json_response({"data": []})
+
+    async with _connected_rest_endpoint(endpoint, max_retries=5) as (connector, handle):
+        task = asyncio.create_task(connector.fetch(handle, FetchRequest(dataset_id="records")))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+    assert observed == ["1"]
 
 
 @pytest.mark.integration

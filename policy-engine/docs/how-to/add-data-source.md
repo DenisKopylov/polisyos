@@ -65,6 +65,12 @@ example, `bridge_missing`, `consumer_missing`, or `semantic_test_missing`).
 | GeoJSON                     | `GeoJSONConnector`                                        |
 | JSONL event stream          | `EventStreamConnector`                                    |
 
+The generic `rest.json` connector applies the caller's retry policy and the
+connection's attempt budget to each page. Its single-response version can use
+ETag or Last-Modified. Paginated results use content identity over all selected
+pages. Rate metadata failures and exhausted attempts report a `FetchError`
+at the ingestion boundary, and cancellation still reaches the caller.
+
 If you need a new custom connector, start with the scaffold:
 
 ```bash

@@ -6,7 +6,7 @@ Capabilities
 FULL_FETCH            Fetch all pages of a paginated endpoint.
 DATE_RANGE_FILTER     Injects date_start/date_end into query params.
 INCREMENTAL_FETCH     Adds a "since" param for incremental fetches.
-RATE_LIMIT_AWARE      Parses rate limit headers and raises RateLimitError on 429.
+RATE_LIMIT_AWARE      Uses rate limit headers for retry and reports failed fetches.
 
 Design Decisions
 ----------------
@@ -14,7 +14,8 @@ Design Decisions
 * Pagination supports PAGE_NUMBER and CURSOR strategies.
 * A dot-path extractor pulls data from nested JSON envelopes.
 * Response JSON is parsed from raw bytes once (avoids double-read issues).
-* Versioning uses ETag -> Last-Modified -> content hash -> now fallback.
+* Single responses may use ETag or Last-Modified. Paginated responses use
+  the content hash of all fetched pages.
 
 Example ConnectionConfig
 ------------------------
@@ -67,6 +68,8 @@ from polisyos.fabric.connectors.base import (
 from polisyos.fabric.connectors.contracts import make_schema_id
 from polisyos.fabric.connectors.http_limits import read_bounded_response_body
 from polisyos.fabric.connectors.resilience import (
+    RetryExhaustedError,
+    RetryPolicy,
     with_circuit_breaker,
     with_rate_limit,
     with_retry,
@@ -446,16 +449,25 @@ class GenericRESTConnector(BaseConnector[list[dict[str, Any]]]):
         cursor: str | None = None
         has_more = True
         seen_cursors: set[str] = set()
-        etag: str | None = None
-        last_modified: str | None = None
-        etag_mismatch = False
-        last_modified_mismatch = False
+        first_page_headers: Mapping[str, str] = {}
 
         rate_limit_rps = handle.config.rate_limit_rps
         if rate_limit_rps is not None:
             _validate_rate_limit_rps(rate_limit_rps)
         session = await self._get_session(handle)
-        request_page = self._page_request
+        retry_policy = RetryPolicy(
+            max_attempts=max(1, int(handle.config.max_retries)),
+            base_delay=handle.config.retry_delay_seconds,
+            max_delay=max(60.0, handle.config.retry_delay_seconds),
+        )
+
+        async def request_page(
+            handle: ConnectionHandle, *, request: FetchRequest
+        ) -> _PageRequestResult:
+            # Give the retry owner the caller's request without changing the
+            # provider-scoped rate limiter and circuit breaker keys.
+            return await self._page_request(handle, session, handle.config.url, params, headers)
+
         while has_more:
             if pages_seen >= cfg["max_pages"]:
                 raise FetchError(
@@ -468,30 +480,22 @@ class GenericRESTConnector(BaseConnector[list[dict[str, Any]]]):
             elif cursor:
                 params[cfg["cursor_param"]] = cursor
 
-            body, resp_headers, bytes_xferred = await request_page(
-                handle,
-                session,
-                handle.config.url,
-                params,
-                headers,
-            )
+            try:
+                body, resp_headers, bytes_xferred = await retry_policy.execute(
+                    request_page, handle, request=request
+                )
+            except (RetryExhaustedError, RateLimitError, aiohttp.ClientError, TimeoutError) as exc:
+                raise FetchError(
+                    message=f"REST page request failed ({type(exc).__name__})",
+                    connector_id=self.connector_id,
+                    dataset_id=request.dataset_id,
+                ) from exc
             pages_seen += 1
             total_bytes += bytes_xferred
             payload_chunks.append(body["_raw"])
 
-            page_etag = resp_headers.get("ETag")
-            if page_etag:
-                if etag is None:
-                    etag = page_etag
-                elif etag != page_etag:
-                    etag_mismatch = True
-
-            page_last_modified = resp_headers.get("Last-Modified")
-            if page_last_modified:
-                if last_modified is None:
-                    last_modified = page_last_modified
-                elif last_modified != page_last_modified:
-                    last_modified_mismatch = True
+            if pages_seen == 1:
+                first_page_headers = resp_headers
 
             rl = resp_headers.get("X-RateLimit-Remaining")
             if rl is not None:
@@ -548,21 +552,15 @@ class GenericRESTConnector(BaseConnector[list[dict[str, Any]]]):
 
         duration_ms = (time.monotonic() - start) * 1000
         fetched_at = datetime.now(UTC)
-        parsed_last_modified = _parse_http_datetime(
-            last_modified if not last_modified_mismatch else None
-        )
+        version_headers = first_page_headers if pages_seen == 1 else {}
         version = self._build_version(
             content_hash=streaming_hash(payload_chunks, prefix=True),
-            etag=etag if not etag_mismatch else None,
-            last_modified=last_modified if not last_modified_mismatch else None,
+            etag=version_headers.get("ETag"),
+            last_modified=version_headers.get("Last-Modified"),
             fetched_at=fetched_at,
         )
         source_updated_at = (
-            parsed_last_modified
-            if version.strategy is VersionStrategy.TIMESTAMP
-            and parsed_last_modified is not None
-            and version.timestamp == parsed_last_modified
-            else None
+            version.timestamp if version.strategy is VersionStrategy.TIMESTAMP else None
         )
 
         return FetchResult(
@@ -633,9 +631,7 @@ class GenericRESTConnector(BaseConnector[list[dict[str, Any]]]):
             return handle.config.rate_limit_rps
 
         wrapped = with_rate_limit(rate_limit_rps=rate_for_handle)(func)
-        wrapped = with_circuit_breaker()(wrapped)
-        wrapped = with_retry(max_attempts=5, base_delay=1.0)(wrapped)
-        return wrapped
+        return with_circuit_breaker()(wrapped)
 
     async def _request_page_raw(
         self,
@@ -665,15 +661,15 @@ class GenericRESTConnector(BaseConnector[list[dict[str, Any]]]):
                 )
                 state["retry_after"] = retry_after
                 rl = resp.headers.get("X-RateLimit-Remaining")
-                if rl is not None:
-                    try:
-                        state["rate_limit_remaining"] = int(rl)
-                    except ValueError:
-                        state["rate_limit_remaining"] = None
+                try:
+                    remaining = int(rl) if rl else None
+                except ValueError:
+                    remaining = None
+                state["rate_limit_remaining"] = remaining
                 raise RateLimitError(
                     connector_id=self.connector_id,
                     retry_after=int(retry_after) if retry_after is not None else None,
-                    limit_remaining=int(resp.headers.get("X-RateLimit-Remaining", 0) or 0),
+                    limit_remaining=remaining or 0,
                 )
 
             if resp.status != 200:

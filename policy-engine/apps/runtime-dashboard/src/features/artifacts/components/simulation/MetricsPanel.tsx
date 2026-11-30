@@ -13,6 +13,7 @@ import {
 
 import MetricValidationComparisonTable from "@/features/artifacts/components/MetricValidationComparisonTable";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import type { ProductLocale } from "@/shared/i18n/locale";
 import { UncertaintyBand } from "@/shared/charts";
 import { Select } from "@polisyos/atlas-ui";
 import { chartTheme } from "@/shared/ui";
@@ -21,7 +22,9 @@ import {
   getReportedInterval,
   type ReportedInterval,
   type SimulationMetric,
+  type TimeAxisKind,
   type TimeSeries,
+  type TimeSeriesPoint,
 } from "@/shared/lib/domain/simulation";
 import type {
   MetricValidationComparisonRow,
@@ -43,6 +46,55 @@ function normalizeMagnitude(value: number, max: number): number {
     return 0.1;
   }
   return clamp(Math.abs(value) / max, 0.1, 1);
+}
+
+function formatPValue(value: number, locale: ProductLocale): string {
+  if (value !== 0 && Math.abs(value) < 0.00005) {
+    return formatNumber(value, { maximumSignificantDigits: 4 }, locale);
+  }
+
+  return formatNumber(
+    value,
+    { minimumFractionDigits: 4, maximumFractionDigits: 4 },
+    locale,
+  );
+}
+
+function formatAxisTick(
+  value: unknown,
+  axisKind: TimeAxisKind,
+  locale: ProductLocale,
+): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "";
+  }
+
+  return formatNumber(
+    value,
+    axisKind === "ordinal_step"
+      ? { maximumFractionDigits: 0 }
+      : { maximumSignificantDigits: 15 },
+    locale,
+  );
+}
+
+function chartPoint(point: TimeSeriesPoint): TimeSeriesPoint {
+  if (point.step !== null) {
+    return point;
+  }
+
+  return {
+    ...point,
+    value: null,
+    baseline: null,
+    policy: null,
+    observed: null,
+    fitted: null,
+    lower1: null,
+    upper1: null,
+    lower2: null,
+    upper2: null,
+  };
 }
 
 export function ReportedIntervalSummary({
@@ -99,7 +151,7 @@ export default function MetricsPanel({
   timeSeries,
   showUncertainty,
 }: MetricsPanelProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>(
     () => timeSeries[0]?.id ?? "",
   );
@@ -113,6 +165,13 @@ export default function MetricsPanel({
       timeSeries.find((series) => series.id === selectedSeriesId) ?? fallback
     );
   }, [selectedSeriesId, timeSeries]);
+
+  const axisLabel = selectedSeries
+    ? t(
+        `pages.artifacts.simulation.metricsPanel.axis.${selectedSeries.axisKind === "source_time" ? "sourceTime" : "ordinalStep"}`,
+      )
+    : "";
+  const chartPoints = selectedSeries?.points.map(chartPoint) ?? [];
 
   const maxMetricMagnitude = useMemo(
     () => Math.max(...metrics.map((item) => Math.abs(item.value)), 0),
@@ -159,9 +218,9 @@ export default function MetricsPanel({
                     <p className="text-muted text-xs">
                       {metric.testLabel ?? "Stat test"}
                       {metric.pAdj != null
-                        ? `, p_adj=${metric.pAdj.toFixed(4)}`
+                        ? `, p_adj=${formatPValue(metric.pAdj, locale)}`
                         : metric.pValue != null
-                          ? `, p=${metric.pValue.toFixed(4)}`
+                          ? `, p=${formatPValue(metric.pValue, locale)}`
                           : ""}
                       {metric.significant != null
                         ? metric.significant
@@ -231,14 +290,26 @@ export default function MetricsPanel({
         </div>
 
         {selectedSeries ? (
-          <div className="border-line bg-panel h-80 rounded-xl border p-2">
+          <div
+            role="img"
+            aria-label={axisLabel}
+            className="border-line bg-panel h-80 rounded-xl border p-2"
+          >
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
-                data={selectedSeries.points}
-                margin={{ top: 12, right: 16, left: 4, bottom: 8 }}
+                data={chartPoints}
+                margin={{ top: 12, right: 16, left: 4, bottom: 28 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
-                <XAxis dataKey="step" tick={{ fontSize: 12 }} />
+                <XAxis
+                  aria-label={axisLabel}
+                  dataKey="step"
+                  label={{ value: axisLabel, position: "insideBottom", dy: 20 }}
+                  tick={{ fontSize: 12 }}
+                  tickFormatter={(value: unknown) =>
+                    formatAxisTick(value, selectedSeries.axisKind, locale)
+                  }
+                />
                 <YAxis tick={{ fontSize: 12 }} />
                 <Tooltip />
                 <Legend />
@@ -250,6 +321,7 @@ export default function MetricsPanel({
                     stroke={chartTheme.secondary}
                     strokeWidth={2}
                     dot={false}
+                    connectNulls={false}
                     name={selectedSeries.label}
                   />
                 ) : null}
@@ -262,6 +334,7 @@ export default function MetricsPanel({
                       stroke={chartTheme.tertiary}
                       strokeWidth={2}
                       dot={false}
+                      connectNulls={false}
                       name="Observed"
                     />
                     <Line
@@ -270,6 +343,7 @@ export default function MetricsPanel({
                       stroke={chartTheme.success}
                       strokeWidth={2}
                       dot={false}
+                      connectNulls={false}
                       name="Fitted"
                     />
                   </>
@@ -319,6 +393,7 @@ export default function MetricsPanel({
                       stroke={chartTheme.tertiary}
                       strokeWidth={2}
                       dot={false}
+                      connectNulls={false}
                       name="Baseline"
                     />
                     <Line
@@ -327,6 +402,7 @@ export default function MetricsPanel({
                       stroke={chartTheme.success}
                       strokeWidth={2}
                       dot={false}
+                      connectNulls={false}
                       name="Policy"
                     />
                   </>

@@ -68,23 +68,30 @@ export type SimulationMetric = {
   assumptionWarnings?: string[];
 };
 
+export type TimeAxisKind = "source_time" | "ordinal_step";
+
+type ParsedTimeAxis =
+  | { kind: "ordinal_step" }
+  | { kind: "source_time"; coordinates: Array<number | null> };
+
 export type TimeSeriesPoint = {
-  step: number;
-  value?: number;
-  baseline?: number;
-  policy?: number;
-  observed?: number;
-  fitted?: number;
-  lower1?: number;
-  upper1?: number;
-  lower2?: number;
-  upper2?: number;
+  step: number | null;
+  value?: number | null;
+  baseline?: number | null;
+  policy?: number | null;
+  observed?: number | null;
+  fitted?: number | null;
+  lower1?: number | null;
+  upper1?: number | null;
+  lower2?: number | null;
+  upper2?: number | null;
 };
 
 export type TimeSeries = {
   id: string;
   label: string;
   mode: "single" | "baseline_policy" | "observed_fitted";
+  axisKind: TimeAxisKind;
   points: TimeSeriesPoint[];
   supportsUncertainty: boolean;
 };
@@ -145,8 +152,9 @@ export type CalibrationParam = {
 
 export type CalibrationSeries = {
   target: string;
+  axisKind: TimeAxisKind;
   points: Array<{
-    step: number;
+    step: number | null;
     observed: number | null;
     fitted: number | null;
   }>;
@@ -154,8 +162,8 @@ export type CalibrationSeries = {
 
 export type CalibrationModel = {
   totalLoss: number | null;
-  lossHistory: number[];
-  gradNormHistory: number[];
+  lossHistory: Array<number | null>;
+  gradNormHistory: Array<number | null>;
   fitRows: CalibrationFitRow[];
   params: CalibrationParam[];
   series: CalibrationSeries[];
@@ -220,10 +228,32 @@ const KEY_TO_LABEL: Record<
   n_agents: { label: "Agents", unit: "", scale: 1 },
 };
 
-function toNumberArray(value: unknown): number[] {
-  return asArray(value)
-    .map((item) => asNumber(item))
-    .filter((item): item is number => item !== null);
+function toAlignedNumberArray(value: unknown): Array<number | null> {
+  return Array.from(asArray(value), (item) => asNumber(item));
+}
+
+function readTimeAxis(record: Record<string, unknown>): ParsedTimeAxis {
+  const time = record.time;
+  if (time === null || time === undefined) {
+    return { kind: "ordinal_step" };
+  }
+
+  return {
+    kind: "source_time",
+    coordinates: Array.isArray(time)
+      ? Array.from(time, (coordinate) =>
+          typeof coordinate === "number" && Number.isFinite(coordinate)
+            ? coordinate
+            : null,
+        )
+      : [],
+  };
+}
+
+function timeStepAt(axis: ParsedTimeAxis, index: number): number | null {
+  return axis.kind === "source_time"
+    ? (axis.coordinates[index] ?? null)
+    : index;
 }
 
 function readArtifactSelector(value: unknown): SelectedArtifactRef | null {
@@ -580,12 +610,13 @@ function parseMetrics(
 function seriesFromSingleArray(
   id: string,
   label: string,
-  values: number[],
+  values: Array<number | null>,
 ): TimeSeries {
   return {
     id,
     label,
     mode: "single",
+    axisKind: "ordinal_step",
     supportsUncertainty: false,
     points: values.map((value, index) => ({
       step: index,
@@ -597,17 +628,21 @@ function seriesFromSingleArray(
 function seriesFromComparison(
   id: string,
   label: string,
-  observed: number[],
-  fitted: number[],
-  time: number[],
+  observed: Array<number | null>,
+  fitted: Array<number | null>,
+  axis: ParsedTimeAxis,
 ): TimeSeries {
-  const count = Math.max(observed.length, fitted.length);
+  const count = Math.max(
+    observed.length,
+    fitted.length,
+    axis.kind === "source_time" ? axis.coordinates.length : 0,
+  );
   const points: TimeSeriesPoint[] = [];
   for (let index = 0; index < count; index += 1) {
     points.push({
-      step: time[index] ?? index,
-      observed: observed[index],
-      fitted: fitted[index],
+      step: timeStepAt(axis, index),
+      observed: observed[index] ?? null,
+      fitted: fitted[index] ?? null,
     });
   }
 
@@ -615,6 +650,7 @@ function seriesFromComparison(
     id,
     label,
     mode: "observed_fitted",
+    axisKind: axis.kind,
     supportsUncertainty: false,
     points,
   };
@@ -623,25 +659,34 @@ function seriesFromComparison(
 function seriesFromBaselinePolicy(
   id: string,
   label: string,
-  baseline: number[],
-  policy: number[],
-  lower1: number[],
-  upper1: number[],
-  lower2: number[],
-  upper2: number[],
+  baseline: Array<number | null>,
+  policy: Array<number | null>,
+  lower1: Array<number | null>,
+  upper1: Array<number | null>,
+  lower2: Array<number | null>,
+  upper2: Array<number | null>,
+  axis: ParsedTimeAxis,
 ): TimeSeries {
-  const count = Math.max(baseline.length, policy.length);
+  const count = Math.max(
+    baseline.length,
+    policy.length,
+    lower1.length,
+    upper1.length,
+    lower2.length,
+    upper2.length,
+    axis.kind === "source_time" ? axis.coordinates.length : 0,
+  );
   const points: TimeSeriesPoint[] = [];
 
   for (let index = 0; index < count; index += 1) {
     points.push({
-      step: index,
-      baseline: baseline[index],
-      policy: policy[index],
-      lower1: lower1[index],
-      upper1: upper1[index],
-      lower2: lower2[index],
-      upper2: upper2[index],
+      step: timeStepAt(axis, index),
+      baseline: baseline[index] ?? null,
+      policy: policy[index] ?? null,
+      lower1: lower1[index] ?? null,
+      upper1: upper1[index] ?? null,
+      lower2: lower2[index] ?? null,
+      upper2: upper2[index] ?? null,
     });
   }
 
@@ -649,11 +694,10 @@ function seriesFromBaselinePolicy(
     id,
     label,
     mode: "baseline_policy",
-    supportsUncertainty:
-      lower1.length > 0 ||
-      upper1.length > 0 ||
-      lower2.length > 0 ||
-      upper2.length > 0,
+    axisKind: axis.kind,
+    supportsUncertainty: [lower1, upper1, lower2, upper2].some((bounds) =>
+      bounds.some((bound) => bound !== null),
+    ),
     points,
   };
 }
@@ -661,14 +705,14 @@ function seriesFromBaselinePolicy(
 function parseTimeSeries(payload: Record<string, unknown>): TimeSeries[] {
   const series: TimeSeries[] = [];
 
-  const lossHistory = toNumberArray(payload.loss_history);
+  const lossHistory = toAlignedNumberArray(payload.loss_history);
   if (lossHistory.length > 1) {
     series.push(
       seriesFromSingleArray("loss_history", "Loss History", lossHistory),
     );
   }
 
-  const gradNormHistory = toNumberArray(payload.grad_norm_history);
+  const gradNormHistory = toAlignedNumberArray(payload.grad_norm_history);
   if (gradNormHistory.length > 1) {
     series.push(
       seriesFromSingleArray(
@@ -686,8 +730,12 @@ function parseTimeSeries(payload: Record<string, unknown>): TimeSeries[] {
       if (!seriesRecord) {
         continue;
       }
-      const baseline = toNumberArray(seriesRecord.baseline);
-      const policy = toNumberArray(seriesRecord.policy);
+      const baseline = toAlignedNumberArray(seriesRecord.baseline);
+      const policy = toAlignedNumberArray(seriesRecord.policy);
+      const lower1 = toAlignedNumberArray(seriesRecord.lower_1sigma);
+      const upper1 = toAlignedNumberArray(seriesRecord.upper_1sigma);
+      const lower2 = toAlignedNumberArray(seriesRecord.lower_2sigma);
+      const upper2 = toAlignedNumberArray(seriesRecord.upper_2sigma);
       if (baseline.length > 0 || policy.length > 0) {
         series.push(
           seriesFromBaselinePolicy(
@@ -695,10 +743,11 @@ function parseTimeSeries(payload: Record<string, unknown>): TimeSeries[] {
             toDisplayLabel(id),
             baseline,
             policy,
-            toNumberArray(seriesRecord.lower_1sigma),
-            toNumberArray(seriesRecord.upper_1sigma),
-            toNumberArray(seriesRecord.lower_2sigma),
-            toNumberArray(seriesRecord.upper_2sigma),
+            lower1,
+            upper1,
+            lower2,
+            upper2,
+            readTimeAxis(seriesRecord),
           ),
         );
       }
@@ -712,14 +761,14 @@ function parseTimeSeries(payload: Record<string, unknown>): TimeSeries[] {
       if (!comparison) {
         continue;
       }
-      const observed = toNumberArray(comparison.real);
-      const fitted = toNumberArray(comparison.model);
+      const observed = toAlignedNumberArray(comparison.real);
+      const fitted = toAlignedNumberArray(comparison.model);
       if (observed.length === 0 && fitted.length === 0) {
         continue;
       }
-      const time = toNumberArray(comparison.time);
+      const axis = readTimeAxis(comparison);
       series.push(
-        seriesFromComparison(id, toDisplayLabel(id), observed, fitted, time),
+        seriesFromComparison(id, toDisplayLabel(id), observed, fitted, axis),
       );
     }
   }
@@ -732,7 +781,7 @@ function parseTimeSeries(payload: Record<string, unknown>): TimeSeries[] {
     if (alreadyIncluded) {
       continue;
     }
-    const values = toNumberArray(value);
+    const values = toAlignedNumberArray(value);
     if (values.length > 1) {
       series.push(seriesFromSingleArray(key, toDisplayLabel(key), values));
     }
@@ -881,17 +930,22 @@ function parseCalibration(
       if (!comparison) {
         continue;
       }
-      const observed = toNumberArray(comparison.real);
-      const fitted = toNumberArray(comparison.model);
+      const observed = toAlignedNumberArray(comparison.real);
+      const fitted = toAlignedNumberArray(comparison.model);
       if (observed.length === 0 && fitted.length === 0) {
         continue;
       }
-      const time = toNumberArray(comparison.time);
-      const count = Math.max(observed.length, fitted.length);
+      const axis = readTimeAxis(comparison);
+      const count = Math.max(
+        observed.length,
+        fitted.length,
+        axis.kind === "source_time" ? axis.coordinates.length : 0,
+      );
       series.push({
         target,
+        axisKind: axis.kind,
         points: Array.from({ length: count }, (_, index) => ({
-          step: time[index] ?? index,
+          step: timeStepAt(axis, index),
           observed: observed[index] ?? null,
           fitted: fitted[index] ?? null,
         })),
@@ -903,8 +957,8 @@ function parseCalibration(
 
   return {
     totalLoss: asNumber(payload.total_loss),
-    lossHistory: toNumberArray(payload.loss_history),
-    gradNormHistory: toNumberArray(payload.grad_norm_history),
+    lossHistory: toAlignedNumberArray(payload.loss_history),
+    gradNormHistory: toAlignedNumberArray(payload.grad_norm_history),
     fitRows,
     params,
     series,

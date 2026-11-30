@@ -442,10 +442,21 @@ describe("ReasoningChainDisplay", () => {
         ]}
       />,
     );
+    const disclosure = screen.getByRole("button", {
+      name: "Show details",
+      description: "Step",
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Extra info")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText("Show details"));
-    expect(screen.getByText("Extra info")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Hide details"));
+
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAccessibleName("Collapse");
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Extra info")).toBeVisible();
+
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAccessibleName("Show details");
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("Extra info")).not.toBeInTheDocument();
   });
 

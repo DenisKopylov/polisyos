@@ -5,6 +5,7 @@ import { screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import type { QuantityValueOutput } from "@polisyos/runtime-api-client";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { renderWithProviders } from "@/test/render";
 import { FactorImportanceChart } from "@/shared/ui/compounds/FactorImportanceChart";
 import { SensitivityPlot } from "@/shared/ui/compounds/SensitivityPlot";
@@ -13,6 +14,7 @@ import { AnimatedNumber } from "./AnimatedNumber";
 import { BSTSVisualization } from "./BSTSVisualization";
 import { DiDVisualization } from "./DiDVisualization";
 import { ForestPlot } from "./ForestPlot";
+import { describeForestPlot } from "./accessibility";
 import {
   ChartQuantityEvidence,
   chartQuantityInterval,
@@ -103,6 +105,14 @@ const c07Resolutions = (
 ).lint.resolutions.filter((resolution) => resolution.cluster_id === "C07");
 
 describe("chart quantity semantics", () => {
+  it("keeps the existing two-argument forest description behavior", () => {
+    expect(
+      describeForestPlot([{ label: "Estimate", estimate: 0.2 }], null),
+    ).toBe(
+      "Forest plot with 1 studies. Direction relative to a reference is unavailable.",
+    );
+  });
+
   it("renders decision time next to a quantity instead of leaving as_of implicit", () => {
     renderWithProviders(
       <ChartQuantityEvidence
@@ -327,7 +337,7 @@ describe("chart quantity semantics", () => {
     ).toEqual(["interval-reference"]);
     expect(
       screen.getByRole("img", {
-        name: "Forest plot with 1 studies. Direction relative to a reference is unavailable.",
+        name: "Forest plot with 1 estimate. Direction relative to a reference is unavailable.",
       }),
     ).not.toContainElement(forestEvidence[0]!);
     const specificationEvidence = screen.getAllByTestId(
@@ -401,7 +411,7 @@ describe("chart quantity semantics", () => {
     );
 
     const chart = screen.getByRole("img", {
-      name: /Forest plot with 1 studies/u,
+      name: /Forest plot with 1 estimate/u,
     });
     expect(chart).not.toHaveAccessibleName(
       /positive effects|negative or null effects/u,
@@ -411,6 +421,276 @@ describe("chart quantity semantics", () => {
     expect(
       within(evidence).getByRole("button", { name: /interval-reference/u }),
     ).toBeInTheDocument();
+  });
+
+  it("reports estimate counts around a scalar reference without asserting effect authority", () => {
+    renderWithProviders(
+      <ForestPlot
+        estimates={[
+          {
+            ci: { level: 0.8, lower: 0.1, upper: 0.6 },
+            estimate: 0.2,
+            id: "above-reference",
+            label: "Above reference",
+          },
+          {
+            ci: { level: 0.9, lower: -0.4, upper: 0.2 },
+            estimate: 0,
+            id: "at-reference",
+            label: "At reference",
+          },
+        ]}
+        referenceValue={zeroReference}
+      />,
+    );
+
+    expect(
+      screen.getByRole("img", {
+        name: "Forest plot with 2 estimates. Above the reference (1). At or below it (1).",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("localizes ForestPlot's accessible table and reports its actual interval level", () => {
+    renderWithProviders(
+      <ForestPlot
+        estimates={[
+          {
+            ci: { level: 0.8, lower: -0.23456, upper: 0.65432 },
+            estimate: 0.12345,
+            id: "reported-level",
+            label: "Reported estimate",
+            weight: 0.25,
+          },
+          {
+            ci: { level: 1, lower: -0.2, upper: 0.4 },
+            estimate: 0.1,
+            id: "invalid-level",
+            label: "Invalid level estimate",
+          },
+        ]}
+      />,
+    );
+
+    const table = screen.getByRole("table");
+    expect(
+      screen.getByText("Forest plot data", { selector: "figcaption" }),
+    ).toBeVisible();
+    expect(within(table).getByRole("caption")).toHaveTextContent(
+      "Forest plot data",
+    );
+    expect(
+      within(table).getByRole("columnheader", { name: "Estimate" }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole("columnheader", {
+        name: "Interval lower bound",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole("columnheader", {
+        name: "Interval upper bound",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole("columnheader", { name: "Reported level" }),
+    ).toBeInTheDocument();
+    expect(
+      within(table).getByRole("columnheader", { name: "Weight" }),
+    ).toBeInTheDocument();
+
+    const reportedRow = within(table).getByRole("row", {
+      name: /Reported estimate/u,
+    });
+    expect(reportedRow).toHaveTextContent("0.1235");
+    expect(reportedRow).toHaveTextContent("-0.2346");
+    expect(reportedRow).toHaveTextContent("0.6543");
+    expect(reportedRow).toHaveTextContent("80%");
+    expect(reportedRow).toHaveTextContent("25.0%");
+    expect(screen.getByText("-0.37")).toBeInTheDocument();
+    expect(screen.getByText("0.79")).toBeInTheDocument();
+    expect(screen.getAllByText("25.0%")).toHaveLength(2);
+
+    const invalidRow = within(table).getByRole("row", {
+      name: /Invalid level estimate/u,
+    });
+    expect(within(invalidRow).getAllByRole("cell")[3]).toHaveTextContent(
+      "Unavailable",
+    );
+  });
+
+  it("uses the Ukrainian ForestPlot table labels and localized percent", () => {
+    const previousLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
+    localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+
+    try {
+      renderWithProviders(
+        <ForestPlot
+          estimates={[
+            {
+              ci: { level: 0.805, lower: -0.2, upper: 0.6 },
+              estimate: 0.1,
+              id: "uk-reported-level",
+              label: "Оцінка",
+              weight: 0.25,
+            },
+          ]}
+        />,
+      );
+
+      const table = screen.getByRole("table");
+      expect(
+        screen.getByText("Дані лісової діаграми", { selector: "figcaption" }),
+      ).toBeVisible();
+      expect(within(table).getByRole("caption")).toHaveTextContent(
+        "Дані лісової діаграми",
+      );
+      expect(
+        screen.getByRole("img", {
+          name: /Лісова діаграма з\s*1 оцінкою\. Напрямок щодо орієнтира недоступний\./u,
+        }),
+      ).toBeInTheDocument();
+      expect(
+        within(table).getByRole("columnheader", {
+          name: "Нижня межа інтервалу",
+        }),
+      ).toBeInTheDocument();
+      expect(table).toHaveTextContent(/80,5\s*%/u);
+      expect(table).toHaveTextContent("0,1000");
+      expect(table).toHaveTextContent("-0,2000");
+      expect(table).toHaveTextContent("0,6000");
+      expect(table).toHaveTextContent(/25,0\s*%/u);
+      expect(screen.getByText("-0,32")).toBeInTheDocument();
+      expect(screen.getByText("0,72")).toBeInTheDocument();
+      expect(screen.getAllByText(/25,0\s*%/u)).toHaveLength(2);
+    } finally {
+      if (previousLocale === null) {
+        localStorage.removeItem(LOCALE_STORAGE_KEY);
+      } else {
+        localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+      }
+    }
+  });
+
+  it("keeps a measured zero distinct from an invalid weight", () => {
+    renderWithProviders(
+      <ForestPlot
+        estimates={[
+          {
+            ci: { level: 0.8, lower: 0, upper: 0 },
+            estimate: 0,
+            id: "measured-zero",
+            label: "Measured zero",
+            weight: 0,
+          },
+          {
+            ci: { level: 0.8, lower: 0, upper: 0 },
+            estimate: 0,
+            id: "invalid-weight",
+            label: "Invalid weight",
+            weight: Number.NaN,
+          },
+        ]}
+      />,
+    );
+
+    const table = screen.getByRole("table");
+    const zeroRow = within(table).getByRole("row", {
+      name: /Measured zero/u,
+    });
+    const zeroCells = within(zeroRow).getAllByRole("cell");
+    expect(zeroCells[0]).toHaveTextContent("0.0000");
+    expect(zeroCells[1]).toHaveTextContent("0.0000");
+    expect(zeroCells[2]).toHaveTextContent("0.0000");
+    expect(zeroCells[4]).toHaveTextContent("0.0%");
+
+    const invalidWeightRow = within(table).getByRole("row", {
+      name: /Invalid weight/u,
+    });
+    expect(within(invalidWeightRow).getAllByRole("cell")[4]).toHaveTextContent(
+      "Unavailable",
+    );
+    expect(screen.getAllByText("0.0%")).toHaveLength(2);
+    expect(screen.queryByText("NaN%", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("reports nonfinite effect values as unavailable without plotting invalid geometry", () => {
+    const invalidEstimate = {
+      ci: {
+        level: Number.NaN,
+        lower: Number.NEGATIVE_INFINITY,
+        upper: Number.NaN,
+      },
+      estimate: Number.NaN,
+      id: "invalid-numeric-values",
+      label: "Invalid numeric values",
+      weight: Number.POSITIVE_INFINITY,
+    } as unknown as ComponentProps<typeof ForestPlot>["estimates"][number];
+
+    renderWithProviders(
+      <ForestPlot
+        estimates={[
+          {
+            ci: { level: 0.8, lower: 0.1, upper: 0.4 },
+            estimate: 0.2,
+            id: "finite-estimate",
+            label: "Finite estimate",
+            weight: 0,
+          },
+          invalidEstimate,
+        ]}
+      />,
+    );
+
+    const table = screen.getByRole("table");
+    const invalidRow = within(table).getByRole("row", {
+      name: /Invalid numeric values/u,
+    });
+    const invalidCells = within(invalidRow).getAllByRole("cell");
+    expect(invalidCells).toHaveLength(5);
+    expect(invalidCells.map((cell) => cell.textContent)).toEqual(
+      Array(5).fill("Unavailable"),
+    );
+    expect(screen.getByText("0.06")).toBeInTheDocument();
+    expect(screen.getByText("0.45")).toBeInTheDocument();
+    expect(
+      screen.getByRole("img", { name: /Forest plot with 1 estimate/u }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/NaN|Infinity/u)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["zero", 0],
+    ["one", 1],
+    ["negative", -0.1],
+    ["not finite", Number.NaN],
+    ["infinite", Number.POSITIVE_INFINITY],
+    ["null", null],
+    ["missing", undefined],
+  ])("renders an unavailable label for a %s interval level", (_name, level) => {
+    const ci: Record<string, unknown> = {
+      lower: -0.2,
+      upper: 0.6,
+    };
+    if (level !== undefined) {
+      ci.level = level;
+    }
+
+    const estimate = {
+      ci,
+      estimate: 0.1,
+      id: `invalid-${_name}`,
+      label: "Invalid reported level",
+    } as unknown as ComponentProps<typeof ForestPlot>["estimates"][number];
+
+    renderWithProviders(<ForestPlot estimates={[estimate]} />);
+
+    const row = within(screen.getByRole("table")).getByRole("row", {
+      name: /Invalid reported level/u,
+    });
+    expect(within(row).getAllByRole("cell")[3]).toHaveTextContent(
+      "Unavailable",
+    );
   });
 
   it("omits reference claims when a chart receives no producer value", () => {

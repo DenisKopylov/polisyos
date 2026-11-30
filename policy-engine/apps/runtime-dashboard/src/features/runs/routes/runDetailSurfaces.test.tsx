@@ -12,6 +12,7 @@ import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { untracedDecisionQuantity } from "@/shared/ui/quantity";
 import { buildFeatureFlags } from "@/test/featureFlags";
 import {
@@ -94,27 +95,37 @@ const {
   useTelemetryTrackMock: vi.fn(),
 }));
 
-vi.mock("@/shared/i18n/LocaleProvider", () => ({
-  useOptionalI18n: () => ({
-    label: (
-      _namespace: string,
-      value: string | null | undefined,
-      fallback: string,
-    ) => fallback ?? value ?? "",
-    t: (key: string) => key,
-  }),
-  useI18n: () => ({
-    label: (
-      _namespace: string,
-      value: string | null | undefined,
-      fallback: string,
-    ) => fallback ?? value ?? "",
-    t: (key: string) =>
-      key === "pages.cycleBoard.globalCohortLink"
-        ? "Cycle Board global cohort — not this run"
-        : key,
-  }),
-}));
+vi.mock("@/shared/i18n/LocaleProvider", async (importOriginal) => {
+  const { useOptionalI18n } =
+    await importOriginal<typeof import("@/shared/i18n/LocaleProvider")>();
+  const label = (
+    _namespace: string,
+    value: string | null | undefined,
+    fallback: string,
+  ) => fallback ?? value ?? "";
+
+  return {
+    useOptionalI18n: () => ({ label, t: (key: string) => key }),
+    useI18n: () => {
+      const { t } = useOptionalI18n();
+      return {
+        label,
+        t: (...args: Parameters<typeof t>) => {
+          const [key] = args;
+          if (
+            key.startsWith("shared.charts.uncertaintyBand.") ||
+            key === "shared.charts.common.confidenceIntervalShort"
+          ) {
+            return t(...args);
+          }
+          return key === "pages.cycleBoard.globalCohortLink"
+            ? "Cycle Board global cohort — not this run"
+            : key;
+        },
+      };
+    },
+  };
+});
 
 vi.mock("@/features/runs/api/useEpochStaleness", () => ({
   useEpochStaleness: (...args: unknown[]) => useEpochStalenessMock(...args),
@@ -1410,6 +1421,7 @@ describe("run detail surfaces", () => {
   });
 
   it("picks a complete typed 80% interval ahead of unusable 95% bounds", async () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
     const decisionView = parseDecisionCardPayload({
       governance: { verdict: "review" },
       simulation_results: { invalid: 0.4, observed: 0.5 },
@@ -1438,16 +1450,17 @@ describe("run detail surfaces", () => {
     const summary = within(
       await screen.findByTestId("run-detail-uncertainty-visual"),
     );
-    expect(summary.getAllByText("Observed").length).toBeGreaterThan(0);
-    expect(
-      summary.getAllByRole("img", { name: /80% confidence interval/i }).length,
-    ).toBeGreaterThan(0);
-    expect(
-      summary.queryByRole("img", { name: /95% confidence interval/i }),
-    ).toBeNull();
+    const chart = summary.getByRole("img", {
+      name: "Observed. Point estimate 0.500. Confidence interval at 80% ranges from 0.20 to 0.80.",
+    });
+    expect(chart).toBeVisible();
+    expect(within(chart).getByText("80% CI")).toBeVisible();
+    expect(summary.getAllByRole("img")).toHaveLength(1);
+    expect(summary.queryByText(/95%/)).not.toBeInTheDocument();
   });
 
   it("renders complete untyped bounds with an explicit unknown level and no confidence chart", async () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
     const decisionView = parseDecisionCardPayload({
       governance: { verdict: "review" },
       simulation_results: { observed: 0.5 },
@@ -1461,11 +1474,9 @@ describe("run detail surfaces", () => {
       await screen.findByTestId("run-detail-uncertainty-visual"),
     );
     expect(
-      summary.getByText(/shared\.charts\.uncertaintyBand\.levelUnknown/),
-    ).toBeInTheDocument();
-    expect(
-      summary.queryByRole("img", { name: /confidence interval/i }),
-    ).toBeNull();
+      summary.getByText("Reported interval [0.2, 0.8] · Level unknown"),
+    ).toBeVisible();
+    expect(summary.queryByRole("img")).not.toBeInTheDocument();
   });
 
   it("label text shape blocker count timestamp and truthiness do not change posture", async () => {

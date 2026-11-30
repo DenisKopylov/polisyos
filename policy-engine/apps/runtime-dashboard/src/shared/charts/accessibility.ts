@@ -142,7 +142,25 @@ export function describeConfidenceInterval(
 export function describeForestPlot(
   studies: Array<{ label: string; estimate: number }>,
   referencePoint: number | null,
+  translate?: ReturnType<typeof useI18n>["t"],
 ): string {
+  if (translate) {
+    if (referencePoint === null) {
+      return translate("shared.charts.forestPlot.descriptionWithoutReference", {
+        count: studies.length,
+      });
+    }
+
+    const aboveReferenceCount = studies.filter(
+      (study) => study.estimate > referencePoint,
+    ).length;
+    return translate("shared.charts.forestPlot.descriptionWithReference", {
+      above: aboveReferenceCount,
+      atOrBelow: studies.length - aboveReferenceCount,
+      count: studies.length,
+    });
+  }
+
   if (referencePoint === null) {
     return `Forest plot with ${studies.length} studies. Direction relative to a reference is unavailable.`;
   }

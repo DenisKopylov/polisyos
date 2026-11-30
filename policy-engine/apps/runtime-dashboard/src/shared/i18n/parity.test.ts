@@ -101,6 +101,17 @@ const COUNT_MESSAGE_ALLOWLIST = new Map<string, string>([
   ],
 ]);
 
+const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
+  ["above", "Number of finite estimates above the supplied reference."],
+  [
+    "atOrBelow",
+    "Number of finite estimates at or below the supplied reference.",
+  ],
+] as const;
+const ADDITIVE_NUMERIC_VARIABLE_NAMES = new Set<string>(
+  ADDITIVE_NUMERIC_VARIABLE_REASONS.map(([variable]) => variable),
+);
+
 const NUMERIC_VARIABLE_REASONS = new Map<string, string>([
   [
     "admitted",
@@ -209,6 +220,7 @@ const NUMERIC_VARIABLE_REASONS = new Map<string, string>([
   ["warned", "Warning tally."],
   ["warnings", "Warning tally."],
   ["winners", "Population-share quantity."],
+  ...ADDITIVE_NUMERIC_VARIABLE_REASONS,
 ]);
 
 const NUMERIC_VARIABLE_KEY_SET_SHA256 =
@@ -554,6 +566,8 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "pages.cycleBoard.confidenceLedger.readerDetails.states.passed",
   "pages.cycleBoard.confidenceLedger.readerDetails.states.recomputed_empty",
   "pages.cycleBoard.confidenceLedger.readerDetails.states.valid_zero",
+  "pages.artifacts.simulation.metricsPanel.axis.ordinalStep",
+  "pages.artifacts.simulation.metricsPanel.axis.sourceTime",
   "pages.dashboard.artifactBearingRuns",
   "pages.dashboard.avgDurationSampleHint",
   "pages.dashboard.graphDatabaseNotConfirmed",
@@ -568,6 +582,14 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "shared.charts.accessibility.rowLabel",
   "shared.charts.common.barChartTitle",
   "shared.charts.common.barDescription",
+  "shared.charts.forestPlot.caption",
+  "shared.charts.forestPlot.columns.estimate",
+  "shared.charts.forestPlot.columns.intervalLower",
+  "shared.charts.forestPlot.columns.intervalUpper",
+  "shared.charts.forestPlot.columns.reportedLevel",
+  "shared.charts.forestPlot.columns.weight",
+  "shared.charts.forestPlot.descriptionWithReference",
+  "shared.charts.forestPlot.descriptionWithoutReference",
   "shared.charts.uncertaintyBand.scalarDescription",
   "shared.ui.authorshipTimeline.heading",
   "shared.ui.authorshipTimeline.hide",
@@ -652,6 +674,8 @@ const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
   "shared.charts.common.barDescription#{name}",
   "shared.charts.common.barDescription#{title}",
   "shared.charts.common.barDescription#{value}",
+  "shared.charts.forestPlot.descriptionWithReference#{above}",
+  "shared.charts.forestPlot.descriptionWithReference#{atOrBelow}",
   "shared.charts.uncertaintyBand.reportedBounds#{lower}",
   "shared.charts.uncertaintyBand.reportedBounds#{type}",
   "shared.charts.uncertaintyBand.reportedBounds#{upper}",
@@ -678,6 +702,7 @@ const NON_COUNT_MESSAGE_COUNT =
 const ADDITIVE_VARIABLE_NAMES = new Set([
   ...MODEL_INPUT_USE_VARIABLE_NAMES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_NAMES,
+  ...ADDITIVE_NUMERIC_VARIABLE_NAMES,
   "attribute",
   "dimension",
   "shown",
@@ -1014,6 +1039,14 @@ const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
   [
     "shared.charts.common.barDescription#{value}",
     "BarChart reports the largest finite value with the same three decimals as its accessible table.",
+  ],
+  [
+    "shared.charts.forestPlot.descriptionWithReference#{above}",
+    "ForestPlot presents the count above the supplied reference next to a fixed comparison label.",
+  ],
+  [
+    "shared.charts.forestPlot.descriptionWithReference#{atOrBelow}",
+    "ForestPlot presents the count at or below the supplied reference next to a fixed comparison label.",
   ],
   [
     "shared.charts.uncertaintyBand.scalarDescription#{level}",
@@ -2999,6 +3032,9 @@ describe("locale catalogs", () => {
     const baseDeclaredVariableNames = declaredVariableNames.filter(
       (variable) => !ADDITIVE_VARIABLE_NAMES.has(variable),
     );
+    const baseNumericVariableNames = [...NUMERIC_VARIABLE_REASONS.keys()]
+      .filter((variable) => !ADDITIVE_NUMERIC_VARIABLE_NAMES.has(variable))
+      .sort(comparePaths);
     const baseNonNumericVariableNames = [...NON_NUMERIC_VARIABLE_REASONS.keys()]
       .filter((variable) => !ADDITIVE_VARIABLE_NAMES.has(variable))
       .sort(comparePaths);
@@ -3064,7 +3100,7 @@ describe("locale catalogs", () => {
 
     expect(paths.size).toBe(26);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(43);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(92);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(94);
     expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(137);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
@@ -3076,8 +3112,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(229);
-    expect(new Set(declaredVariableNames).size).toBe(229);
+    expect(declaredVariableNames).toHaveLength(231);
+    expect(new Set(declaredVariableNames).size).toBe(231);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
@@ -3137,8 +3173,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(184);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(227);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(186);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(229);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3154,9 +3190,7 @@ describe("locale catalogs", () => {
     expect(
       crypto
         .createHash("sha256")
-        .update(
-          [...NUMERIC_VARIABLE_REASONS.keys()].sort(comparePaths).join("\n"),
-        )
+        .update(baseNumericVariableNames.join("\n"))
         .digest("hex"),
     ).toBe(NUMERIC_VARIABLE_KEY_SET_SHA256);
     expect(
@@ -3195,7 +3229,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 10, invariant: 33 });
-    expect(allClassifications).toEqual({ pluralized: 10, invariant: 217 });
+    expect(allClassifications).toEqual({ pluralized: 10, invariant: 219 });
     expect(labelGuidedPaths.size).toBe(20);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

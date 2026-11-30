@@ -230,6 +230,106 @@ describe("PolicyDiffView", () => {
     expect(distribution.queryByText("Unavailable")).not.toBeInTheDocument();
   });
 
+  it("keeps a seventh populated quantile row after six empty rows", async () => {
+    const [template] = policyDiffFixture.deltas ?? [];
+    if (!template) {
+      throw new Error("Comparison fixture must provide a delta template");
+    }
+    mockRuntimeGetSuccess({
+      ...policyDiffFixture,
+      deltas: [
+        ...Array.from({ length: 6 }, (_, index) => ({
+          ...template,
+          metric_id: `empty_distribution_${index + 1}`,
+          label: `Empty distribution ${index + 1}`,
+          delta_distribution: {
+            quantiles: {},
+            mean_shift: null,
+            median_shift: null,
+            ci_overlap: null,
+          },
+        })),
+        {
+          ...template,
+          metric_id: "late_quantile_evidence",
+          label: "Later quantile evidence",
+          delta_distribution: {
+            quantiles: { "0.5": 0, p90: 0.125 },
+            mean_shift: null,
+            median_shift: 0,
+            ci_overlap: null,
+          },
+        },
+      ],
+    });
+    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+
+    const distribution = within(
+      await screen.findByRole("region", { name: "Distribution delta" }),
+    );
+    expect(distribution.getByText("Later quantile evidence")).toBeVisible();
+    expect(
+      distribution.queryByText(/Empty distribution/u),
+    ).not.toBeInTheDocument();
+    expect(distribution.getByText("0.5", { exact: true })).toBeVisible();
+    expect(
+      distribution.queryByText("p50", { exact: true }),
+    ).not.toBeInTheDocument();
+    expect(
+      distribution.getAllByRole("term").map((term) => term.textContent),
+    ).toEqual(["0.5", "p90"]);
+    expect(
+      distribution
+        .getAllByRole("definition")
+        .map((definition) => definition.textContent),
+    ).toEqual(["0", "0.125"]);
+    expect(distribution.queryByText("Unavailable")).not.toBeInTheDocument();
+  });
+
+  it("removes the seventh quantile row when its evidence is removed", async () => {
+    const [template] = policyDiffFixture.deltas ?? [];
+    if (!template) {
+      throw new Error("Comparison fixture must provide a delta template");
+    }
+    mockRuntimeGetSuccess({
+      ...policyDiffFixture,
+      deltas: [
+        ...Array.from({ length: 6 }, (_, index) => ({
+          ...template,
+          metric_id: `empty_distribution_${index + 1}`,
+          label: `Empty distribution ${index + 1}`,
+          delta_distribution: {
+            quantiles: {},
+            mean_shift: null,
+            median_shift: null,
+            ci_overlap: null,
+          },
+        })),
+        {
+          ...template,
+          metric_id: "late_quantile_evidence",
+          label: "Later quantile evidence",
+          delta_distribution: undefined,
+        },
+      ],
+    });
+    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+
+    const distribution = within(
+      await screen.findByRole("region", { name: "Distribution delta" }),
+    );
+    expect(distribution.getByText("Unavailable")).toBeVisible();
+    expect(
+      distribution.queryByText("Later quantile evidence"),
+    ).not.toBeInTheDocument();
+    expect(
+      distribution.queryByText("0.5", { exact: true }),
+    ).not.toBeInTheDocument();
+    expect(
+      distribution.queryByText("p90", { exact: true }),
+    ).not.toBeInTheDocument();
+  });
+
   it("reproduces selected metric from URL and updates the deep link on selection", async () => {
     mockRuntimeGetSuccess(policyDiffFixture);
     const user = userEvent.setup();

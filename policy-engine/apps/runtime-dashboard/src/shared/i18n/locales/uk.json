@@ -2069,7 +2069,11 @@
           "keyMetrics": "Ключові метрики",
           "ciRange": "ДІ: [{lower}, {upper}]",
           "timeSeries": "Часові ряди",
-          "noTimeSeries": "Для цього артефакту не знайдено даних часових рядів."
+          "noTimeSeries": "Для цього артефакту не знайдено даних часових рядів.",
+          "axis": {
+            "sourceTime": "Часові координати джерела",
+            "ordinalStep": "Крок"
+          }
         },
         "viewer": {
           "title": "Simulation Results Viewer",
@@ -2863,6 +2867,18 @@
       },
       "frequencyDots": {
         "outOf": "із {total}"
+      },
+      "forestPlot": {
+        "caption": "Дані лісової діаграми",
+        "descriptionWithoutReference": "{count, plural, one {Лісова діаграма з # оцінкою.} few {Лісова діаграма з # оцінками.} many {Лісова діаграма з # оцінками.} other {Лісова діаграма з # оцінками.}} Напрямок щодо орієнтира недоступний.",
+        "descriptionWithReference": "{count, plural, one {Лісова діаграма з # оцінкою.} few {Лісова діаграма з # оцінками.} many {Лісова діаграма з # оцінками.} other {Лісова діаграма з # оцінками.}} Вище за орієнтир ({above, number}). На рівні орієнтира або нижче ({atOrBelow, number}).",
+        "columns": {
+          "estimate": "Оцінка",
+          "intervalLower": "Нижня межа інтервалу",
+          "intervalUpper": "Верхня межа інтервалу",
+          "reportedLevel": "Заявлений рівень",
+          "weight": "Вага"
+        }
       },
       "hypotheticalOutcomePlot": {
         "framesPerSecond": "{fps} fps"

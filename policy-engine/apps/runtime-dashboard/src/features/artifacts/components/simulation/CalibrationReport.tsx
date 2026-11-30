@@ -12,8 +12,26 @@ import {
 
 import type { CalibrationModel } from "@/shared/lib/domain/simulation";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import type { ProductLocale } from "@/shared/i18n/locale";
 import { Select } from "@polisyos/atlas-ui";
 import { chartTheme } from "@/shared/ui";
+import { formatNumber } from "@/shared/i18n/formatters/number";
+
+function formatAxisTick(
+  value: unknown,
+  isOrdinal: boolean,
+  locale: ProductLocale,
+): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return "";
+  }
+
+  return formatNumber(
+    value,
+    isOrdinal ? { maximumFractionDigits: 0 } : { maximumSignificantDigits: 15 },
+    locale,
+  );
+}
 
 type CalibrationReportProps = {
   calibration: CalibrationModel | null;
@@ -22,7 +40,7 @@ type CalibrationReportProps = {
 export default function CalibrationReport({
   calibration,
 }: CalibrationReportProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [selectedSeriesTarget, setSelectedSeriesTarget] = useState<string>(
     calibration?.series[0]?.target ?? "",
   );
@@ -60,6 +78,17 @@ export default function CalibrationReport({
     step: index,
     value,
   }));
+  const stepAxisLabel = t(
+    "pages.artifacts.simulation.metricsPanel.axis.ordinalStep",
+  );
+  const seriesAxisLabel = selectedSeries
+    ? t(
+        `pages.artifacts.simulation.metricsPanel.axis.${selectedSeries.axisKind === "source_time" ? "sourceTime" : "ordinalStep"}`,
+      )
+    : stepAxisLabel;
+  const seriesChartData = selectedSeries?.points.map((point) =>
+    point.step === null ? { ...point, observed: null, fitted: null } : point,
+  );
 
   return (
     <section className="border-line bg-panel space-y-3 rounded-xl border p-4">
@@ -107,14 +136,30 @@ export default function CalibrationReport({
       </div>
 
       {lossData.length > 1 ? (
-        <div className="bg-canvas/20 border-line h-64 rounded-xl border p-2">
+        <div
+          role="img"
+          aria-label={stepAxisLabel}
+          className="bg-canvas/20 border-line h-64 rounded-xl border p-2"
+        >
           <ResponsiveContainer width="100%" height="100%">
             <LineChart
               data={lossData}
-              margin={{ top: 12, right: 16, left: 8, bottom: 8 }}
+              margin={{ top: 12, right: 16, left: 8, bottom: 28 }}
             >
               <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
-              <XAxis dataKey="step" tick={{ fontSize: 12 }} />
+              <XAxis
+                aria-label={stepAxisLabel}
+                dataKey="step"
+                label={{
+                  value: stepAxisLabel,
+                  position: "insideBottom",
+                  dy: 20,
+                }}
+                tick={{ fontSize: 12 }}
+                tickFormatter={(value: unknown) =>
+                  formatAxisTick(value, true, locale)
+                }
+              />
               <YAxis tick={{ fontSize: 12 }} />
               <Tooltip />
               <Legend />
@@ -124,6 +169,7 @@ export default function CalibrationReport({
                 stroke={chartTheme.secondary}
                 strokeWidth={2}
                 dot={false}
+                connectNulls={false}
                 name={t("pages.artifacts.simulation.calibrationReport.loss")}
               />
             </LineChart>
@@ -234,17 +280,37 @@ export default function CalibrationReport({
             </Select>
           </div>
           {selectedSeries ? (
-            <div className="border-line bg-panel h-64 rounded-lg border p-2">
+            <div
+              role="img"
+              aria-label={seriesAxisLabel}
+              className="border-line bg-panel h-64 rounded-lg border p-2"
+            >
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
-                  data={selectedSeries.points}
-                  margin={{ top: 12, right: 16, left: 8, bottom: 8 }}
+                  data={seriesChartData}
+                  margin={{ top: 12, right: 16, left: 8, bottom: 28 }}
                 >
                   <CartesianGrid
                     strokeDasharray="3 3"
                     stroke={chartTheme.grid}
                   />
-                  <XAxis dataKey="step" tick={{ fontSize: 12 }} />
+                  <XAxis
+                    aria-label={seriesAxisLabel}
+                    dataKey="step"
+                    label={{
+                      value: seriesAxisLabel,
+                      position: "insideBottom",
+                      dy: 20,
+                    }}
+                    tick={{ fontSize: 12 }}
+                    tickFormatter={(value: unknown) =>
+                      formatAxisTick(
+                        value,
+                        selectedSeries.axisKind === "ordinal_step",
+                        locale,
+                      )
+                    }
+                  />
                   <YAxis tick={{ fontSize: 12 }} />
                   <Tooltip />
                   <Legend />
@@ -254,6 +320,7 @@ export default function CalibrationReport({
                     stroke={chartTheme.tertiary}
                     strokeWidth={2}
                     dot={false}
+                    connectNulls={false}
                     name={t(
                       "pages.artifacts.simulation.calibrationReport.observed",
                     )}
@@ -264,6 +331,7 @@ export default function CalibrationReport({
                     stroke={chartTheme.success}
                     strokeWidth={2}
                     dot={false}
+                    connectNulls={false}
                     name={t(
                       "pages.artifacts.simulation.calibrationReport.fitted",
                     )}

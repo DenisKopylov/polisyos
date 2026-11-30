@@ -206,24 +206,25 @@ describe("simulation domain", () => {
         id: "gdp_change",
         label: "Gdp Change",
         mode: "baseline_policy",
+        axisKind: "ordinal_step",
         points: [
           {
             baseline: 1,
             lower1: 0.8,
-            lower2: undefined,
+            lower2: null,
             policy: 3,
             step: 0,
             upper1: 1.2,
-            upper2: undefined,
+            upper2: null,
           },
           {
             baseline: 2,
             lower1: 1.8,
-            lower2: undefined,
+            lower2: null,
             policy: 4,
             step: 1,
             upper1: 2.2,
-            upper2: undefined,
+            upper2: null,
           },
         ],
         supportsUncertainty: true,
@@ -232,6 +233,7 @@ describe("simulation domain", () => {
         id: "observed_income",
         label: "Observed Income",
         mode: "observed_fitted",
+        axisKind: "source_time",
         points: [
           { fitted: 11, observed: 10, step: 1 },
           { fitted: 13, observed: 12, step: 2 },
@@ -242,6 +244,7 @@ describe("simulation domain", () => {
         id: "extra_metric_history",
         label: "Extra Metric History",
         mode: "single",
+        axisKind: "ordinal_step",
         points: [
           { step: 0, value: 5 },
           { step: 1, value: 6 },
@@ -250,6 +253,126 @@ describe("simulation domain", () => {
         supportsUncertainty: false,
       },
     ]);
+  });
+
+  it("preserves missing chart slots and distinguishes source time from ordinal steps", () => {
+    const model = normalizeSimulationPayload("foundry.metrics", {
+      loss_history: [1, null, 3],
+      series_comparison: {
+        calendar_gap: {
+          time: [2019, 2020, 2021],
+          real: [10, null, 12],
+          model: [11, null, 13],
+        },
+        invalid_time_coordinate: {
+          time: [2019, "2020", 2021],
+          real: [20, 21, 22],
+          model: [30, 31, 32],
+        },
+        null_time_coordinate: {
+          time: [2019, null, 2021],
+          real: [40, 41, 42],
+          model: [50, 51, 52],
+        },
+        no_time_axis: {
+          time: null,
+          real: [60, null, 62],
+          model: [70, null, 72],
+        },
+        longer_time_axis: {
+          time: [2019, 2020, 2021],
+          real: [80, 81],
+          model: [90],
+        },
+      },
+      time_series: {
+        baseline_policy: {
+          baseline: [100, null, 102],
+          policy: [110, null, 112],
+        },
+        empty_bounds: {
+          baseline: [1, 2],
+          policy: [2, 3],
+          lower_1sigma: [null, null],
+          upper_1sigma: [null, null],
+        },
+        zero_bound: {
+          baseline: [1, 2],
+          policy: [2, 3],
+          lower_1sigma: [0, null],
+        },
+      },
+    });
+    if (!model) {
+      throw new Error("metrics payload should produce a simulation model");
+    }
+
+    const seriesById = new Map(
+      model.timeSeries.map((series) => [series.id, series]),
+    );
+    expect(seriesById.get("calendar_gap")).toMatchObject({
+      axisKind: "source_time",
+      points: [
+        { step: 2019, observed: 10, fitted: 11 },
+        { step: 2020, observed: null, fitted: null },
+        { step: 2021, observed: 12, fitted: 13 },
+      ],
+    });
+    expect(seriesById.get("invalid_time_coordinate")).toMatchObject({
+      axisKind: "source_time",
+      points: [
+        { step: 2019, observed: 20, fitted: 30 },
+        { step: null, observed: 21, fitted: 31 },
+        { step: 2021, observed: 22, fitted: 32 },
+      ],
+    });
+    expect(seriesById.get("null_time_coordinate")).toMatchObject({
+      axisKind: "source_time",
+      points: [
+        { step: 2019, observed: 40, fitted: 50 },
+        { step: null, observed: 41, fitted: 51 },
+        { step: 2021, observed: 42, fitted: 52 },
+      ],
+    });
+    expect(seriesById.get("no_time_axis")).toMatchObject({
+      axisKind: "ordinal_step",
+      points: [
+        { step: 0, observed: 60, fitted: 70 },
+        { step: 1, observed: null, fitted: null },
+        { step: 2, observed: 62, fitted: 72 },
+      ],
+    });
+    expect(seriesById.get("longer_time_axis")).toMatchObject({
+      axisKind: "source_time",
+      points: [
+        { step: 2019, observed: 80, fitted: 90 },
+        { step: 2020, observed: 81, fitted: null },
+        { step: 2021, observed: null, fitted: null },
+      ],
+    });
+    expect(seriesById.get("baseline_policy")).toMatchObject({
+      axisKind: "ordinal_step",
+      points: [
+        { step: 0, baseline: 100, policy: 110 },
+        { step: 1, baseline: null, policy: null },
+        { step: 2, baseline: 102, policy: 112 },
+      ],
+    });
+    expect(seriesById.get("empty_bounds")).toMatchObject({
+      supportsUncertainty: false,
+    });
+    expect(seriesById.get("zero_bound")).toMatchObject({
+      supportsUncertainty: true,
+      points: [{ lower1: 0 }, { lower1: null }],
+    });
+    expect(seriesById.get("loss_history")).toMatchObject({
+      axisKind: "ordinal_step",
+      points: [
+        { step: 0, value: 1 },
+        { step: 1, value: null },
+        { step: 2, value: 3 },
+      ],
+    });
   });
 
   it("normalizes calibration reports into metrics, charts, and fit summaries", () => {
@@ -268,13 +391,13 @@ describe("simulation domain", () => {
           },
         },
       },
-      grad_norm_history: [0.9, 0.4],
-      loss_history: [3, 2, 1],
+      grad_norm_history: [0.9, null, 0.4],
+      loss_history: [3, null, 1],
       series_comparison: {
         gdp: {
-          model: [1.1, 2.1],
-          real: [1, 2],
-          time: [0, 1],
+          model: [1.1, null, 2.1],
+          real: [1, null, 2],
+          time: [0, 1, 2],
         },
       },
       total_loss: "0.25",
@@ -301,8 +424,8 @@ describe("simulation domain", () => {
             target: "gdp",
           },
         ],
-        gradNormHistory: [0.9, 0.4],
-        lossHistory: [3, 2, 1],
+        gradNormHistory: [0.9, null, 0.4],
+        lossHistory: [3, null, 1],
         params: [
           {
             ciLower: 0.2,
@@ -313,9 +436,11 @@ describe("simulation domain", () => {
         ],
         series: [
           {
+            axisKind: "source_time",
             points: [
               { fitted: 1.1, observed: 1, step: 0 },
-              { fitted: 2.1, observed: 2, step: 1 },
+              { fitted: null, observed: null, step: 1 },
+              { fitted: 2.1, observed: 2, step: 2 },
             ],
             target: "gdp",
           },
@@ -332,6 +457,16 @@ describe("simulation domain", () => {
         }),
       ],
       sourceKind: "calibration_report",
+    });
+    expect(
+      model?.timeSeries.find((series) => series.id === "gdp"),
+    ).toMatchObject({
+      axisKind: "source_time",
+      points: [
+        { step: 0, observed: 1, fitted: 1.1 },
+        { step: 1, observed: null, fitted: null },
+        { step: 2, observed: 2, fitted: 2.1 },
+      ],
     });
   });
 

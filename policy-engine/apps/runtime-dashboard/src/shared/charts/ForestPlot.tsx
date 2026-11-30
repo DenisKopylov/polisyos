@@ -1,5 +1,8 @@
 import { useId, useMemo } from "react";
 
+import { formatNumber, formatPercent } from "@/shared/i18n/formatters/number";
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+import type { Locale } from "@/shared/i18n/locale";
 import { cn } from "@/shared/lib/utils";
 
 import { ChartDataTable, describeForestPlot } from "./accessibility";
@@ -33,6 +36,18 @@ type ForestPlotProps = {
 const ROW_HEIGHT = 32;
 const LABEL_WIDTH = 160;
 const WEIGHT_WIDTH = 48;
+const TABLE_NUMBER_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  maximumFractionDigits: 4,
+  minimumFractionDigits: 4,
+};
+const AXIS_TICK_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  maximumFractionDigits: 2,
+  minimumFractionDigits: 2,
+};
+const WEIGHT_FORMAT_OPTIONS: Intl.NumberFormatOptions = {
+  maximumFractionDigits: 1,
+  minimumFractionDigits: 1,
+};
 
 export function ForestPlot({
   estimates,
@@ -41,8 +56,13 @@ export function ForestPlot({
   title,
   className,
 }: ForestPlotProps) {
+  const { locale, t } = useI18n();
   const all = pooled ? [...estimates, pooled] : estimates;
-  const allValues = all.flatMap((estimate) => [
+  const plotEstimates = estimates.filter(hasPlottableEstimate);
+  const plotPooled =
+    pooled && hasPlottableEstimate(pooled) ? pooled : undefined;
+  const plotted = plotPooled ? [...plotEstimates, plotPooled] : plotEstimates;
+  const allValues = plotted.flatMap((estimate) => [
     estimate.ci.lower,
     estimate.ci.upper,
     estimate.estimate,
@@ -51,7 +71,7 @@ export function ForestPlot({
   const domainValues =
     referencePoint === null ? allValues : [...allValues, referencePoint];
 
-  const totalRows = estimates.length + (pooled ? 2 : 0);
+  const totalRows = plotEstimates.length + (plotPooled ? 2 : 0);
   const padding = { top: 28, bottom: 16 };
   const svgHeight = padding.top + totalRows * ROW_HEIGHT + padding.bottom;
   const plotLeft = LABEL_WIDTH;
@@ -63,22 +83,65 @@ export function ForestPlot({
     () => buildUncertaintyPatternIds(patternSeed.replace(/:/g, "")),
     [patternSeed],
   );
-  const ariaDescription = describeForestPlot(estimates, referencePoint);
+  const ariaDescription = describeForestPlot(plotEstimates, referencePoint, t);
+  const estimateColumn = t("shared.charts.forestPlot.columns.estimate");
+  const lowerColumn = t("shared.charts.forestPlot.columns.intervalLower");
+  const upperColumn = t("shared.charts.forestPlot.columns.intervalUpper");
+  const levelColumn = t("shared.charts.forestPlot.columns.reportedLevel");
+  const weightColumn = t("shared.charts.forestPlot.columns.weight");
+  const columns = [
+    estimateColumn,
+    lowerColumn,
+    upperColumn,
+    levelColumn,
+    weightColumn,
+  ];
+  const resolvedTitle = title?.trim()
+    ? title
+    : t("shared.charts.forestPlot.caption");
   const tableRows = useMemo(
     () =>
       all.map((estimate) => ({
         label: estimate.label,
         values: {
-          Estimate: estimate.estimate.toFixed(4),
-          "CI Lower": estimate.ci.lower.toFixed(4),
-          "CI Upper": estimate.ci.upper.toFixed(4),
-          Weight:
-            estimate.weight != null
-              ? `${(estimate.weight * 100).toFixed(1)}%`
-              : "-",
+          [estimateColumn]: formatFiniteNumber(
+            estimate.estimate,
+            TABLE_NUMBER_FORMAT_OPTIONS,
+            locale,
+          ),
+          [lowerColumn]: formatFiniteNumber(
+            estimate.ci.lower,
+            TABLE_NUMBER_FORMAT_OPTIONS,
+            locale,
+          ),
+          [upperColumn]: formatFiniteNumber(
+            estimate.ci.upper,
+            TABLE_NUMBER_FORMAT_OPTIONS,
+            locale,
+          ),
+          [levelColumn]: isReportedIntervalLevel(estimate.ci.level)
+            ? formatFinitePercent(
+                estimate.ci.level,
+                { maximumFractionDigits: 4 },
+                locale,
+              )
+            : "-",
+          [weightColumn]: formatFinitePercent(
+            estimate.weight,
+            WEIGHT_FORMAT_OPTIONS,
+            locale,
+          ),
         },
       })),
-    [all],
+    [
+      all,
+      estimateColumn,
+      lowerColumn,
+      upperColumn,
+      levelColumn,
+      weightColumn,
+      locale,
+    ],
   );
 
   if (domainValues.length === 0) {
@@ -86,6 +149,9 @@ export function ForestPlot({
       <figure
         className={cn("border-border bg-card rounded-xl border p-4", className)}
       >
+        <figcaption className="text-foreground mb-3 text-sm font-semibold">
+          {resolvedTitle}
+        </figcaption>
         {referenceValue ? (
           <ChartQuantityEvidence value={referenceValue} />
         ) : null}
@@ -108,7 +174,7 @@ export function ForestPlot({
 
   const refX = referencePoint === null ? null : toX(referencePoint);
   const maxWeight = Math.max(
-    ...estimates.map((estimate) => estimate.weight ?? 1),
+    ...plotEstimates.map((estimate) => estimate.weight).filter(isFiniteNumber),
     1,
   );
   const axisTicks = [
@@ -121,11 +187,9 @@ export function ForestPlot({
     <figure
       className={cn("border-border bg-card rounded-xl border p-4", className)}
     >
-      {title ? (
-        <figcaption className="text-foreground mb-3 text-sm font-semibold">
-          {title}
-        </figcaption>
-      ) : null}
+      <figcaption className="text-foreground mb-3 text-sm font-semibold">
+        {resolvedTitle}
+      </figcaption>
       {referenceValue ? (
         <div className="mb-3" data-testid="forest-reference-evidence">
           <ChartQuantityEvidence value={referenceValue} />
@@ -140,7 +204,7 @@ export function ForestPlot({
           aria-label={ariaDescription}
         >
           <defs>
-            {all.map((estimate) => {
+            {plotted.map((estimate) => {
               const gradientId = `${patternSeed.replace(/:/g, "")}-${estimate.id}-ci`;
               const palette: UncertaintyPalette = estimate.disputed
                 ? "disputed"
@@ -179,9 +243,13 @@ export function ForestPlot({
             />
           )}
 
-          {estimates.map((estimate, index) => {
+          {plotEstimates.map((estimate, index) => {
             const cy = padding.top + index * ROW_HEIGHT + ROW_HEIGHT / 2;
-            const pointRadius = 3 + ((estimate.weight ?? 0) / maxWeight) * 5;
+            const pointRadius =
+              3 +
+              ((isFiniteNumber(estimate.weight) ? estimate.weight : 0) /
+                maxWeight) *
+                5;
             const palette: UncertaintyPalette = estimate.disputed
               ? "disputed"
               : "default";
@@ -265,7 +333,7 @@ export function ForestPlot({
                   fill={pointColor}
                   rx={1.5}
                 />
-                {estimate.weight != null ? (
+                {isFiniteNumber(estimate.weight) ? (
                   <text
                     x={svgWidth - plotRight + 8}
                     y={cy}
@@ -273,26 +341,30 @@ export function ForestPlot({
                     fontSize={chartDefaults.tickFontSize}
                     fill={chartTheme.neutral}
                   >
-                    {(estimate.weight * 100).toFixed(1)}%
+                    {formatFinitePercent(
+                      estimate.weight,
+                      WEIGHT_FORMAT_OPTIONS,
+                      locale,
+                    )}
                   </text>
                 ) : null}
               </g>
             );
           })}
 
-          {pooled ? (
+          {plotPooled ? (
             <>
               <line
                 x1={plotLeft}
                 y1={
                   padding.top +
-                  estimates.length * ROW_HEIGHT +
+                  plotEstimates.length * ROW_HEIGHT +
                   ROW_HEIGHT * 0.25
                 }
                 x2={svgWidth - plotRight}
                 y2={
                   padding.top +
-                  estimates.length * ROW_HEIGHT +
+                  plotEstimates.length * ROW_HEIGHT +
                   ROW_HEIGHT * 0.25
                 }
                 stroke={chartTheme.grid}
@@ -300,15 +372,15 @@ export function ForestPlot({
               {(() => {
                 const cy =
                   padding.top +
-                  (estimates.length + 1) * ROW_HEIGHT +
+                  (plotEstimates.length + 1) * ROW_HEIGHT +
                   ROW_HEIGHT / 2;
                 const diamondHalf = 7;
                 const pointColor = resolveUncertaintyPaletteColor(
-                  pooled.disputed ? "disputed" : "default",
+                  plotPooled.disputed ? "disputed" : "default",
                 );
-                const px = toX(pooled.estimate);
-                const lx = toX(pooled.ci.lower);
-                const rx = toX(pooled.ci.upper);
+                const px = toX(plotPooled.estimate);
+                const lx = toX(plotPooled.ci.lower);
+                const rx = toX(plotPooled.ci.upper);
                 return (
                   <g>
                     <text
@@ -320,7 +392,7 @@ export function ForestPlot({
                       fontWeight={700}
                       fill={chartTheme.axis}
                     >
-                      {pooled.label}
+                      {plotPooled.label}
                     </text>
                     <polygon
                       points={`${lx},${cy} ${px},${cy - diamondHalf} ${rx},${cy} ${px},${cy + diamondHalf}`}
@@ -349,16 +421,48 @@ export function ForestPlot({
               fontSize={chartDefaults.tickFontSize}
               fill={chartTheme.axis}
             >
-              {tick.toFixed(2)}
+              {formatFiniteNumber(tick, AXIS_TICK_FORMAT_OPTIONS, locale)}
             </text>
           ))}
         </svg>
       </div>
       <ChartDataTable
-        caption={title ?? "Forest plot data"}
-        columns={["Estimate", "CI Lower", "CI Upper", "Weight"]}
+        caption={resolvedTitle}
+        columns={columns}
         rows={tableRows}
       />
     </figure>
   );
+}
+
+function hasPlottableEstimate(estimate: EffectEstimate): boolean {
+  return (
+    isFiniteNumber(estimate.estimate) &&
+    isFiniteNumber(estimate.ci.lower) &&
+    isFiniteNumber(estimate.ci.upper)
+  );
+}
+
+function isReportedIntervalLevel(value: unknown): value is number {
+  return isFiniteNumber(value) && value > 0 && value < 1;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function formatFiniteNumber(
+  value: unknown,
+  options: Intl.NumberFormatOptions,
+  locale: Locale,
+): string {
+  return isFiniteNumber(value) ? formatNumber(value, options, locale) : "-";
+}
+
+function formatFinitePercent(
+  value: unknown,
+  options: Intl.NumberFormatOptions,
+  locale: Locale,
+): string {
+  return isFiniteNumber(value) ? formatPercent(value, options, locale) : "-";
 }

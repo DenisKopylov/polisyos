@@ -2066,7 +2066,11 @@
           "keyMetrics": "Key Metrics",
           "ciRange": "CI: [{lower}, {upper}]",
           "timeSeries": "Time Series",
-          "noTimeSeries": "No time series data found for this artifact."
+          "noTimeSeries": "No time series data found for this artifact.",
+          "axis": {
+            "sourceTime": "Source time",
+            "ordinalStep": "Step"
+          }
         },
         "viewer": {
           "title": "Simulation Results Viewer",
@@ -2860,6 +2864,18 @@
       },
       "frequencyDots": {
         "outOf": "out of {total}"
+      },
+      "forestPlot": {
+        "caption": "Forest plot data",
+        "descriptionWithoutReference": "{count, plural, one {Forest plot with # estimate.} other {Forest plot with # estimates.}} Direction relative to a reference is unavailable.",
+        "descriptionWithReference": "{count, plural, one {Forest plot with # estimate.} other {Forest plot with # estimates.}} Above the reference ({above, number}). At or below it ({atOrBelow, number}).",
+        "columns": {
+          "estimate": "Estimate",
+          "intervalLower": "Interval lower bound",
+          "intervalUpper": "Interval upper bound",
+          "reportedLevel": "Reported level",
+          "weight": "Weight"
+        }
       },
       "hypotheticalOutcomePlot": {
         "framesPerSecond": "{fps} fps"

@@ -86,26 +86,18 @@ def test_legal_evaluation_resolves_only_owned_ir_trinity_bundle(tmp_path) -> Non
 
 
 def test_legal_evaluation_writes_refs_from_owned_ir_trinity_bundle(tmp_path) -> None:
+    from polisyos.core.artifacts import ensure_ir_artifact_store
     from polisyos.core.contracts.trinity import TrinityBundleRef
+    from polisyos.ir.trinity import persist_trinity_bundle_artifact
     from polisyos.lex.legal_evaluation.evaluate import _load_trinity_bundle_refs
 
     cas = FileSystemCAS(tmp_path)
     bundle = _trinity_bundle_for_legal_ref_resolution()
-    trinity_ref = cas.put_json(
-        bundle.model_dump(mode="json"),
-        PutOptions(
-            kind=TrinityBundle.ARTIFACT_KIND,
-            media_type=TrinityBundle.ARTIFACT_MEDIA_TYPE,
-            schema=SchemaInfo(
-                name=TrinityBundle.ARTIFACT_SCHEMA_NAME,
-                version=TrinityBundle.ARTIFACT_SCHEMA_VERSION,
-            ),
-        ),
-    )
+    trinity_ref = persist_trinity_bundle_artifact(ensure_ir_artifact_store(cas), bundle)
 
     policy_ref, model_ref = _load_trinity_bundle_refs(
         cas=cas,
-        trinity_bundle_ref=TrinityBundleRef(artifact_id=trinity_ref.artifact_id),
+        trinity_bundle_ref=TrinityBundleRef.model_validate(trinity_ref.model_dump(mode="python")),
     )
 
     policy_manifest = cas.get_manifest(policy_ref.artifact_id)

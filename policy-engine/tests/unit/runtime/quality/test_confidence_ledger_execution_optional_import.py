@@ -42,11 +42,7 @@ def test_n5_capture_requires_actual_initializer_and_locked_members(
             "try:\n"
             + "    from e02_locked_provider import Model, SVC\n"
             + "    AVAILABLE = True\n"
-            + (
-                "except Exception:\n"
-                if profile.endswith("-exception")
-                else "except ImportError:\n"
-            )
+            + ("except Exception:\n" if profile.endswith("-exception") else "except ImportError:\n")
             + "    AVAILABLE = False\n"
             + "    class Model:\n"
             + "        def predict(self): return -17\n"
@@ -64,8 +60,7 @@ def test_n5_capture_requires_actual_initializer_and_locked_members(
         "tools/_e02_first_party_forward.py": "from ._e02_first_party_base import selected\n",
         "tools/_e02_first_party_base.py": "def selected(): return 23\n",
         "tools/_e02_first_party_consumer.py": (
-            "from ._e02_first_party_optional import selected\n"
-            "def observed(): return selected()\n"
+            "from ._e02_first_party_optional import selected\ndef observed(): return selected()\n"
         ),
         "tools/_e02_package_reexport/__init__.py": (
             "from enum import Enum\n"
@@ -175,6 +170,129 @@ def test_n11_callable_facades_have_only_finite_cold_candidates() -> None:
             root, execute, "api", directory_entries={}, source_index=index, discovery_only=True
         )
     assert not any(name.startswith("polisyos.foundry") for name in sys.modules.keys() - before)
+
+
+def test_n11_observability_reexport_has_a_provisional_source_route() -> None:
+    """Discover the real nested owner while leaving the unrecorded route unqualified."""
+    root = ledger._loaded_policy_engine_root()
+    facade = "polisyos.core.observability"
+    forwarding = "polisyos.foundry.runtime.fingerprint"
+    expected = (
+        ("DeterminismTier", "DeterminismTier"),
+        ("_get_determinism_tier", "get_determinism_tier"),
+    )
+    source_index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+    for export, terminal in expected:
+        route = ledger._source_module_import_route_candidate(
+            root,
+            forwarding,
+            export,
+            directory_entries={},
+            source_index=source_index,
+            discovery_only=True,
+        )
+        assert route.route == ("symbol", f"{facade}.determinism", terminal)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=f"package initializer namespace effect is unresolved: {facade}.{terminal}",
+        ):
+            ledger._source_module_import_route(
+                root,
+                forwarding,
+                export,
+                directory_entries={},
+                source_index=source_index,
+            )
+        with pytest.raises(
+            ledger.ConfidenceLedgerError, match="package initializer namespace effect is unresolved"
+        ):
+            ledger._source_module_import_route_candidate(
+                root,
+                forwarding,
+                export,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+                discovery_only=True,
+            )
+
+
+@pytest.mark.integration
+def test_retained_observability_reexport_binds_actual_consumer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind the executed telemetry facade import through Foundry to its original enum."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    consumer = importlib.import_module("polisyos.foundry.plugins.training_adapter")
+    forwarding = importlib.import_module("polisyos.foundry.runtime.fingerprint")
+    facade = importlib.import_module("polisyos.core.observability")
+    provider = importlib.import_module("polisyos.core.observability.determinism")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    original = provider.DeterminismTier
+    assert (
+        original is facade.DeterminismTier is forwarding.DeterminismTier is consumer.DeterminismTier
+    )
+    assert provider.parse_determinism_tier(" statistical ") is original.STATISTICAL
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (facade, provider, forwarding, consumer)
+    )
+
+    def project(
+        observed_imports: ledger._N5LockedOptionalImports | None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=observed_imports
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    with pytest.raises(
+        ledger.ConfidenceLedgerError, match="package initializer namespace effect is unresolved"
+    ):
+        project(None)
+    first = project(observed)
+    bindings = json.loads(first[0])["bindings"]
+    assert any(
+        row["facade"] == forwarding.__name__
+        and row["export"] == "DeterminismTier"
+        and row["provider"] == provider.__name__
+        and any(importer["module"] == consumer.__name__ for importer in row["importers"])
+        for row in bindings
+    )
+    ((module, export, edges),) = observed.canonical_first_party_direct_rows()
+    assert (module, export) == (forwarding.__name__, "DeterminismTier")
+    assert [(edge[0], *edge[3:]) for edge in edges] == [
+        (forwarding.__name__, facade.__name__, "DeterminismTier", "DeterminismTier"),
+        (facade.__name__, provider.__name__, "DeterminismTier", "DeterminismTier"),
+    ]
+    assert project(observed) == first
+
+    without_edge = ledger._n5_locked_optional_imports(root, analysis)
+    assert without_edge is not None
+    without_edge.events.pop((forwarding.__name__, facade.__name__))
+    with pytest.raises(
+        ledger.ConfidenceLedgerError, match="package initializer namespace effect is unresolved"
+    ) as removed:
+        project(without_edge)
+    assert str(removed.value.__cause__) == "n5_optional_initializer_edge_not_established"
+    assert without_edge.canonical_first_party_direct_rows() == ()
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(forwarding, "DeterminismTier", original.STATISTICAL)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError, match="package initializer namespace effect is unresolved"
+        ):
+            project(observed)
+    assert observed.capture.failure_reason == "retained_export_changed"
 
 
 @pytest.mark.integration
@@ -485,9 +603,13 @@ def observe_package_reexport():
         raise AssertionError("unqualified ordinary package reexport accepted")
 
     assert_refused(None)
+    discovered = ledger._resolve_authority_import_closure(
+        root, consumer.__name__, include_tools=True, _allow_unrecorded_optional_import_candidates=True,
+    )
     analysis = ledger._IntegrityAnalysisContext()
     binding = ledger._N5LockedOptionalImports(root, analysis, capture, lambda _: None)
-    assert set(dict(closure(binding))) == {"tools", *direct}
+    assert closure(binding) == discovered
+    assert set(dict(discovered)) == {"tools", *direct}
     edges = binding.first_party_direct_rows[(forward.__name__, "selected")]
     assert len(edges) == 1
     edge = edges[0]

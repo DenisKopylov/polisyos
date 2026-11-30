@@ -53,9 +53,7 @@ _OWNER_SOURCE_ENTRY_MODULES = (
     "tools.quality.validation.check_layer3_gy_confidence_ledger",
     "tools.quality.validation.layer3_gy_confidence_ledger_contract",
 )
-_N11_SKLEARN_IMPORT_SOURCE_ROOTS = (
-    "polisyos.foundry.methods.catalog.causal.nuisance_backends",
-)
+_N11_SKLEARN_IMPORT_SOURCE_ROOTS = ("polisyos.foundry.methods.catalog.causal.nuisance_backends",)
 
 _OWNER_PROGRESS_CALLBACK: ContextVar[Callable[[str], None] | None] = ContextVar(
     "n11_owner_progress_callback",
@@ -1197,6 +1195,11 @@ def _owner_source_runtime_projection(
             {
                 "source_closure": closure,
                 "locked_optional_import_rows": optional_import_rows,
+                "first_party_direct_import_rows": (
+                    n5_optional_imports.canonical_first_party_direct_rows()
+                    if n5_optional_imports is not None
+                    else ()
+                ),
                 "facade_runtime_projection": json.loads(facade_projection),
                 "loaded_code_manifest": loaded_rows,
                 "python_runtime_manifest": confidence_ledger._python_runtime_manifest(),

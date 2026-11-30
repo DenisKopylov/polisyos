@@ -7599,6 +7599,15 @@ class _N5LockedOptionalImports:
             provider, symbol = target, binding.name
         raise ValueError("n5_optional_first_party_source_not_established")
 
+    def canonical_first_party_direct_rows(
+        self,
+    ) -> tuple[tuple[str, str, tuple[_InitializerImportEdge, ...]], ...]:
+        """Return the selected direct import proof in stable owner order."""
+        return tuple(
+            (module, export, edges)
+            for (module, export), edges in sorted(self.first_party_direct_rows.items())
+        )
+
     def _locked_source(self, module: str) -> tuple[_LockedPythonMember, ast.Module]:
         if module not in self.members:
             member = self.member(module)
@@ -8177,9 +8186,9 @@ def _resolve_authority_import_closure(
     plus source-declared PEP 562 candidates. Literal dynamic targets are source
     inputs, not runtime modules, unless reached through a static edge; owner/tool
     mode additionally sees literal dynamic imports and tools. Both modes exclude
-    typing-only arms. The N11 source-closure opt-in permits a finite first-party
-    optional-import provider as a source candidate; runtime projection still
-    binds the selected branch separately. The private diagnostic collector
+    typing-only arms. The N11 source-closure opt-in permits finite import
+    candidates whose selected branch or direct alias still requires recorded
+    execution evidence. The private diagnostic collector
     permits unqualified local source bindings as candidates and records every
     such binding. Neither mode proves selected provider execution or admissible
     closure.
@@ -22037,8 +22046,9 @@ def _source_module_direct_binding_route(
         skip: bool = False,
         import_site: tuple[ast.ImportFrom, ast.alias] | None = None,
     ) -> tuple[str, str, str | None] | None:
-        if discovery_only:
-            candidate = _source_module_import_route_candidate(
+        recorded = source_index.n5_recorded_optional_imports
+        if not discovery_only and recorded is None:
+            return _source_module_import_route(
                 repo_root,
                 base,
                 symbol,
@@ -22046,51 +22056,8 @@ def _source_module_direct_binding_route(
                 source_index=source_index,
                 visited=visited,
                 skip_direct_binding=skip,
-                discovery_only=True,
             )
-            route = candidate.route
-            if not candidate.package_initializer_effect_unknown:
-                return route
-            detail = f"package initializer namespace effect is unresolved: {base}.{symbol}"
-            recorded = source_index.n5_recorded_optional_imports
-            if (
-                recorded is None
-                or recorded.root != repo_root
-                or import_site is None
-                or base == module_name
-                or route is None
-                or route[0] != "symbol"
-                or route[2] is None
-                or candidate.binding_basis not in {"direct", "source_expression"}
-            ):
-                raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", detail)
-            # The retained import event can establish this alias even when other
-            # effects of the provider initializer remain unresolved.
-            import_statement, import_alias = import_site
-            try:
-                selected = recorded.capture.completed_binding(module_name, export_name)
-                edges = recorded.reconcile_first_party(
-                    module_name,
-                    export_name,
-                    base,
-                    import_statement,
-                    import_alias,
-                    wrapper_relative=relative,
-                    terminal=(route[1], route[2]),
-                    selected=selected,
-                )
-            except (
-                AttributeError,
-                ImportError,
-                OSError,
-                RuntimeError,
-                TypeError,
-                ValueError,
-            ) as exc:
-                raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", detail) from exc
-            recorded.first_party_direct_rows[(module_name, export_name)] = edges
-            return route
-        return _source_module_import_route(
+        candidate = _source_module_import_route_candidate(
             repo_root,
             base,
             symbol,
@@ -22098,7 +22065,54 @@ def _source_module_direct_binding_route(
             source_index=source_index,
             visited=visited,
             skip_direct_binding=skip,
+            discovery_only=discovery_only,
         )
+        route = candidate.route
+        if not candidate.package_initializer_effect_unknown:
+            return route
+        detail = f"package initializer namespace effect is unresolved: {base}.{symbol}"
+        if (
+            import_site is None
+            or base == module_name
+            or route is None
+            or route[0] != "symbol"
+            or route[2] is None
+            or candidate.binding_basis not in {"direct", "source_expression"}
+        ):
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", detail)
+        if recorded is None:
+            if source_index.source_closure_candidate:
+                return route
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", detail)
+        if recorded.root != repo_root:
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", detail)
+
+        # An exact retained import can bind this alias while other effects of
+        # the provider initializer remain unresolved.
+        import_statement, import_alias = import_site
+        try:
+            selected = recorded.capture.completed_binding(module_name, export_name)
+            edges = recorded.reconcile_first_party(
+                module_name,
+                export_name,
+                base,
+                import_statement,
+                import_alias,
+                wrapper_relative=relative,
+                terminal=(route[1], route[2]),
+                selected=selected,
+            )
+        except (
+            AttributeError,
+            ImportError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch", detail) from exc
+        recorded.first_party_direct_rows[(module_name, export_name)] = edges
+        return route
 
     sites = _module_scope_direct_binding_sites(tree, export_name)
     diagnostic_bindings = source_index.diagnostic_unqualified_direct_bindings
@@ -26697,11 +26711,8 @@ def _capture_execution_source_bindings_body(
                 for (module, export), edges in sorted(optional_imports.first_party_rows.items())
             )
         if optional_imports.first_party_direct_rows:
-            evidence["first_party_direct_import_bindings"] = tuple(
-                (module, export, edges)
-                for (module, export), edges in sorted(
-                    optional_imports.first_party_direct_rows.items()
-                )
+            evidence["first_party_direct_import_bindings"] = (
+                optional_imports.canonical_first_party_direct_rows()
             )
     return evidence
 

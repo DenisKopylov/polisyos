@@ -878,22 +878,7 @@ def _parse_date(value: str) -> date:
 
 
 def _report(register: ClaimPostureRegisterV1) -> dict[str, object]:
-    receipt_exclusions = {
-        "may_not_use_for_raw_members",
-        "may_not_use_for_sites",
-    }
-    return {
-        "schema_version": register.schema_version,
-        "source_set_digest": register.source_set_digest,
-        "payload_digest": register.payload_digest,
-        "ast": register.ast_derivation.model_dump(mode="json", exclude=receipt_exclusions),
-        "tokenize": register.token_derivation.model_dump(mode="json", exclude=receipt_exclusions),
-        "issue_codes": sorted(
-            {code for row in register.source_inventory for code in row.issue_codes}
-        ),
-        "declared_outputs": [],
-        "write_set": [],
-    }
+    return _lifecycle_owner.report_projection(register)
 
 
 def _measurement_receipt(
@@ -902,41 +887,16 @@ def _measurement_receipt(
     complete_verdict: bool,
     finding_coverage: str,
 ) -> dict[str, object]:
-    receipt = reads.snapshot(complete_verdict=complete_verdict)
-    receipt["finding_coverage"] = finding_coverage
-    receipt["source_python_read_count"] = len(
-        {
-            item["path"]
-            for item in receipt["inputs"]
-            if item["operation"] == "read_bytes"
-            and item["status"] == "read"
-            and item["path"].startswith("src/")
-            and item["path"].endswith(".py")
-        }
+    return _lifecycle_owner.measurement_receipt(
+        reads,
+        complete_verdict=complete_verdict,
+        finding_coverage=finding_coverage,
+        custody_path=_DEBT_REGISTER_PATH,
+        custody_ids=CUSTODY_APPOINTMENT_DEBT_IDS,
+        identity_path=_IDENTITY_PATH,
+        accessibility_path=_A11Y_PATH,
+        page_receipt_path=_PAGE_RECEIPT_PATH,
     )
-    receipt["selectors"] = {
-        "source": "contained src/**/*.py regular files, excluding __pycache__; case-sensitive authoritative_for/may_not_use_for byte candidates, then AST/tokenize reconciliation",
-        "custody_path": _DEBT_REGISTER_PATH.as_posix(),
-        "custody_ids": list(CUSTODY_APPOINTMENT_DEBT_IDS),
-        "custody_rows": "lines beginning | whose tokenized first cell names an accepted ID; exactly five cells and one ID required",
-        "identity": _IDENTITY_PATH.as_posix(),
-        "accessibility": _A11Y_PATH.as_posix() + " if present with frontmatter",
-        "page_receipt": _PAGE_RECEIPT_PATH.as_posix()
-        + " if directory present; five fixed JSON members",
-        "path_containment": "every checker-owned file-presence, byte-read, and text-read operation resolves its path beneath the admitted owner root before access; an escape is typed FAIL before the read or write",
-    }
-    receipt["unresolved_by_construction"].extend(
-        [
-            "schema_and_evidence_only: this is a declared schema/source and evidence-binding check; runtime execution, external evidence truth, whole-tree capability completeness and current certification remain undecided.",
-            "unselected_authority_documents: documents outside the named identity/accessibility/page-receipt/custody selectors cannot establish or refute this verdict; their authority claims remain undecided.",
-            "unselected_custody_rows: the register is read as bytes, but only appointed IDs are interpreted; other rows and sections do not receive a custody verdict.",
-            "source_discovery: the current filesystem src/**/*.py selector is not a tracked whole-repository denominator; excluded paths, other languages, unsupported/dynamic semantics and inaccessible traversal remain unresolved.",
-            "delegated_reads: the AST owner receives the shared admitted byte-reader, and generated-family parsing receives the already-admitted manifest bytes; guardrails copytree/snapshot internals and the declared generator subprocess remain delegated operations outside this explicit reader receipt, so their internal I/O is unresolved.",
-            "untyped_derivation_failures: source derivation ValueError/SyntaxError without a typed owner predicate remains UNRUN; its semantic classification is not established by this CLI.",
-            "probe_preconditions: unavailable executables, invalid scratch roots, unsupported internal corruption-probe arguments, or unavailable corruption targets prevent the probe from running and remain UNRUN.",
-        ]
-    )
-    return receipt
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, get_type_hints
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.contracts.runtime import (
+from polisyos.core.contracts import (
     CompletedExAnteCandidateSource,
     MethodMetricCandidateScore,
 )

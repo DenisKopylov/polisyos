@@ -39,6 +39,7 @@ from polisyos.runtime.http.services.governed_projections import (
     ChannelRegistryResponse,
     GovernedProjectionPacket,
     GovernedProjectionService,
+    OwnerValidationTimeoutError,
     ProjectionCatalogResponse,
     ProjectionId,
     ReplayPinMismatchError,
@@ -170,6 +171,17 @@ if router is not None:
             )
         except CycleBoardReplayConflictError as exc:
             raise conflict(str(exc), code="cycle_board_replay_conflict") from exc
+        except OwnerValidationTimeoutError as exc:
+            raise RuntimeHTTPError(
+                status_code=503,
+                error="service_unavailable",
+                detail=str(exc),
+                code="cycle_board_owner_validation_timeout",
+                extensions={
+                    "projection_id": exc.projection_id.value,
+                    "timeout_seconds": exc.timeout_seconds,
+                },
+            ) from exc
         except HistoricalProducerAvailabilityError as exc:
             raise RuntimeHTTPError(
                 status_code=503,

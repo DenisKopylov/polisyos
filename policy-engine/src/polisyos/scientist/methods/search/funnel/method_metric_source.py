@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, input_ref_from_artifact_ref
+from polisyos.core.artifacts import ArtifactRef, InputRef, input_ref_from_artifact_ref
 from polisyos.scientist.nodes.builtins.decide.policy_runtime_method_metrics import (
     _COMPLETED_METHOD_METRIC_PROJECTION_SEAL,
     CompletedMethodMetricProjectionReadResult,

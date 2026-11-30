@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-from polisyos.core.artifacts.manifest import ArtifactRef, artifact_ref_identity_key
+from polisyos.core.artifacts import ArtifactRef, artifact_ref_identity_key
 from polisyos.scientist.methods.search.uncertainty import (
     SearchAssessedTargetRelation,
     SearchUncertaintyCurrentRead,

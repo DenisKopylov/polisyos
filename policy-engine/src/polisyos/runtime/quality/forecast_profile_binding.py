@@ -27,7 +27,21 @@ from polisyos.core.artifacts import (
     read_core_manifest_profile,
     validate_core_model_json_artifact,
 )
-from polisyos.core.contracts.fabric import DataSnapshot
+from polisyos.core.contracts import (
+    DataSnapshot,
+    MeasurementAxis,
+    MeasurementBindingProfile,
+    MeasurementBindingProfileRef,
+    ModelInputPort,
+    ModelInputScope,
+    VariableRepresentationRef,
+    VariableSemanticDefinition,
+    VariableSemanticDefinitionRef,
+    compare_measurement_representation_axes,
+    load_model_input_port_declaration,
+    load_variable_representation,
+    verify_model_input_port_semantics,
+)
 from polisyos.core.contracts.forecast_profile_member import (
     FORECAST_PROFILE_MEMBER_CONTRACT_VERSION,
     FORECAST_PROFILE_MEMBER_KIND,
@@ -37,22 +51,6 @@ from polisyos.core.contracts.forecast_profile_member import (
     VALUE_OWNER_PROJECTION_KIND,
     ForecastProfileMemberV1,
     forecast_profile_observed_series_sha256,
-)
-from polisyos.core.contracts.model_input_requirements import (
-    ModelInputPort,
-    load_model_input_port_declaration,
-    verify_model_input_port_semantics,
-)
-from polisyos.core.contracts.variable_binding import (
-    MeasurementAxis,
-    MeasurementBindingProfile,
-    MeasurementBindingProfileRef,
-    ModelInputScope,
-    VariableRepresentationRef,
-    VariableSemanticDefinition,
-    VariableSemanticDefinitionRef,
-    compare_measurement_representation_axes,
-    load_variable_representation,
 )
 from polisyos.data_forge.read_api.catalog import (
     AcquisitionAuthorityEntry,
@@ -415,7 +413,7 @@ def build_forecast_outcome_level_relation(
     from polisyos.core.registry import load_registry_bundle_content
     from polisyos.ir import ModelSpec
     from polisyos.ir.analytics.interventions import QueryTargetKind
-    from polisyos.ir.model_layer.types import TimeFrequency
+    from polisyos.ir.model_layer import TimeFrequency
     from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContextArtifactOwner
     from polisyos.runtime.quality.generation_cycle import gy_content_hash
     from polisyos.runtime.quality.generation_source import N4CandidateScenarioSourceRecordV3

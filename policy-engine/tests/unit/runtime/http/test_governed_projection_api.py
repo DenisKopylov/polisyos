@@ -23,6 +23,7 @@ from polisyos.runtime.http.routes.governed_projections import (
 from polisyos.runtime.http.services.governed_projections import (
     ChannelRegistryEntry,
     GuardedProjectionId,
+    OwnerValidationTimeoutError,
     ProjectionId,
 )
 from tests.unit.runtime.http.test_runtime_api_authz import (
@@ -197,6 +198,44 @@ def test_governed_projection_endpoint_preserves_existing_auth_defaults(
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/json")
     assert response.json()["intended_audience"] == "EXPERT"
+
+
+def test_cycle_board_owner_timeout_is_an_operational_failure_without_a_source_verdict(
+    runtime_api_env, monkeypatch
+) -> None:
+    from tests.unit.runtime.http.test_cycle_board_projection_service import _service
+
+    service, raw, _ = _service()
+    read = raw.get
+    timed_out = ProjectionId.N13A_LIVE_PROBE_JOURNAL
+
+    def read_with_timeout(projection_id, **pins):
+        if projection_id is timed_out:
+            raise OwnerValidationTimeoutError(projection_id, timeout_seconds=184.0)
+        return read(projection_id, **pins)
+
+    monkeypatch.setattr(raw, "get", read_with_timeout)
+    analyst, headers = _cycle_board_secure_client(
+        runtime_api_env,
+        role=PolicyOSRole.ANALYST,
+        suffix="cycle-board-owner-timeout",
+    )
+    analyst.app.dependency_overrides[_get_cycle_board_projection_service] = lambda: service
+
+    response = analyst.get(_CYCLE_BOARD_PATH, headers=headers)
+
+    assert response.status_code == 503, response.text
+    error = response.json()
+    assert error["code"] == "cycle_board_owner_validation_timeout"
+    assert error["extensions"] == {
+        "projection_id": timed_out.value,
+        "timeout_seconds": 184.0,
+    }
+    assert {"availability", "payload", "composition_manifest"}.isdisjoint(error)
+    assert [projection for projection, _ in raw.calls] == [
+        ProjectionId.DEPTH_N_CYCLE_BOARD,
+        ProjectionId.N13A_ACQUISITION_CENSUS,
+    ]
 
 
 def test_cycle_board_static_export_is_review_guarded_and_shadows_raw_dynamic(

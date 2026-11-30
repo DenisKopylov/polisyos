@@ -10,11 +10,11 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from polisyos.scientist.evidence.claims.posture import (
     ClaimPostureRegisterV1,
@@ -26,6 +26,9 @@ from polisyos.scientist.evidence.claims.posture import (
 from tools.quality.validation.trust_claim_posture_contracts import (
     _PostureInspectionError,
 )
+
+if TYPE_CHECKING:
+    from tools.lib.fs import FileReadMeasurement
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +51,74 @@ class LifecycleDependencies:
     generated_reference_path: Path
     identity_path: Path
     output_path: Path
+
+
+def report_projection(register: ClaimPostureRegisterV1) -> dict[str, object]:
+    """Project the canonical posture register into the CLI's stable report shape."""
+    receipt_exclusions = {
+        "may_not_use_for_raw_members",
+        "may_not_use_for_sites",
+    }
+    return {
+        "schema_version": register.schema_version,
+        "source_set_digest": register.source_set_digest,
+        "payload_digest": register.payload_digest,
+        "ast": register.ast_derivation.model_dump(mode="json", exclude=receipt_exclusions),
+        "tokenize": register.token_derivation.model_dump(mode="json", exclude=receipt_exclusions),
+        "issue_codes": sorted(
+            {code for row in register.source_inventory for code in row.issue_codes}
+        ),
+        "declared_outputs": [],
+        "write_set": [],
+    }
+
+
+def measurement_receipt(
+    reads: FileReadMeasurement,
+    *,
+    complete_verdict: bool,
+    finding_coverage: str,
+    custody_path: Path,
+    custody_ids: Sequence[str],
+    identity_path: Path,
+    accessibility_path: Path,
+    page_receipt_path: Path,
+) -> dict[str, object]:
+    """Attach selected-input and unresolved-scope facts to the CLI report."""
+    receipt = reads.snapshot(complete_verdict=complete_verdict)
+    receipt["finding_coverage"] = finding_coverage
+    receipt["source_python_read_count"] = len(
+        {
+            item["path"]
+            for item in receipt["inputs"]
+            if item["operation"] == "read_bytes"
+            and item["status"] == "read"
+            and item["path"].startswith("src/")
+            and item["path"].endswith(".py")
+        }
+    )
+    receipt["selectors"] = {
+        "source": "contained src/**/*.py regular files, excluding __pycache__; case-sensitive authoritative_for/may_not_use_for byte candidates, then AST/tokenize reconciliation",
+        "custody_path": custody_path.as_posix(),
+        "custody_ids": list(custody_ids),
+        "custody_rows": "lines beginning | whose tokenized first cell names an accepted ID; exactly five cells and one ID required",
+        "identity": identity_path.as_posix(),
+        "accessibility": accessibility_path.as_posix() + " if present with frontmatter",
+        "page_receipt": page_receipt_path.as_posix() + " if directory present; five fixed JSON members",
+        "path_containment": "every checker-owned file-presence, byte-read, and text-read operation resolves its path beneath the admitted owner root before access; an escape is typed FAIL before the read or write",
+    }
+    receipt["unresolved_by_construction"].extend(
+        [
+            "schema_and_evidence_only: this is a declared schema/source and evidence-binding check; runtime execution, external evidence truth, whole-tree capability completeness and current certification remain undecided.",
+            "unselected_authority_documents: documents outside the named identity/accessibility/page-receipt/custody selectors cannot establish or refute this verdict; their authority claims remain undecided.",
+            "unselected_custody_rows: the register is read as bytes, but only appointed IDs are interpreted; other rows and sections do not receive a custody verdict.",
+            "source_discovery: the current filesystem src/**/*.py selector is not a tracked whole-repository denominator; excluded paths, other languages, unsupported/dynamic semantics and inaccessible traversal remain unresolved.",
+            "delegated_reads: the AST owner receives the shared admitted byte-reader, and generated-family parsing receives the already-admitted manifest bytes; guardrails copytree/snapshot internals and the declared generator subprocess remain delegated operations outside this explicit reader receipt, so their internal I/O is unresolved.",
+            "untyped_derivation_failures: source derivation ValueError/SyntaxError without a typed owner predicate remains UNRUN; its semantic classification is not established by this CLI.",
+            "probe_preconditions: unavailable executables, invalid scratch roots, unsupported internal corruption-probe arguments, or unavailable corruption targets prevent the probe from running and remain UNRUN.",
+        ]
+    )
+    return receipt
 
 
 def validate_generated_family(

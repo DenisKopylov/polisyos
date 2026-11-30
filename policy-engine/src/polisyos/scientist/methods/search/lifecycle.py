@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from polisyos.core.artifacts.manifest import ArtifactRef
-from polisyos.core.contracts.runtime import (
+from polisyos.core.contracts import (
     CompletedExAnteCandidateSource,
     MethodMetricCandidateScore,
 )

@@ -88,10 +88,10 @@ def annual_gdp_catalog_source(
         AssertionError: If catalog readmission fails to retain the declared row.
     """
     from polisyos.runtime.quality import substrate_registry as registry_owner
+    from tests._helpers import catalog_source_admission
     from tests._helpers.candidate_cycle_source_profile import (
         complete_candidate_cycle_catalog_source,
     )
-    from tests.unit.runtime.quality import test_substrate_registry
 
     requested_root = Path(source_root)
     if requested_root.is_symlink() or not requested_root.is_dir():
@@ -103,7 +103,7 @@ def annual_gdp_catalog_source(
     if measurement_path is None or identification_path is None:
         raise ValueError("annual_gdp_catalog_source_metadata_path_missing")
 
-    original_writer = test_substrate_registry._write_substrate_catalog_fixture
+    original_writer = catalog_source_admission._write_substrate_catalog_fixture
     written_owned_root = False
 
     def write_annual_gdp_fixture_metadata(
@@ -140,7 +140,7 @@ def annual_gdp_catalog_source(
 
     with monkeypatch.context() as scoped:
         scoped.setattr(
-            test_substrate_registry,
+            catalog_source_admission,
             "_write_substrate_catalog_fixture",
             write_annual_gdp_fixture_metadata,
         )

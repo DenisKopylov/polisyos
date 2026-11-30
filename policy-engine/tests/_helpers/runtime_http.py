@@ -2244,11 +2244,11 @@ def build_runtime_api_env_with_fixture_catalog(
             CatalogServingSourceSelection,
             default_substrate_catalog_paths,
         )
+        from tests._helpers.catalog_source_admission import (
+            _write_substrate_catalog_fixture,
+        )
         from tests.unit.runtime.http.test_catalog_profile_http import (
             _build_complete_published_fixture,
-        )
-        from tests.unit.runtime.quality.test_substrate_registry import (
-            _write_substrate_catalog_fixture,
         )
 
         owner_root = tmp_path / "catalog-fixture-owner"

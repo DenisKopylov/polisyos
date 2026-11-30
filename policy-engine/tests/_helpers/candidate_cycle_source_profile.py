@@ -1085,11 +1085,11 @@ def complete_candidate_cycle_catalog_source(
     empirical evidence or policy authority through this composition.
     """
     from polisyos.runtime.quality import substrate_registry as registry_owner
+    from tests._helpers.catalog_source_admission import (
+        _write_substrate_catalog_fixture,
+    )
     from tests.unit.runtime.http._published_catalog_fixture import (
         build_published_catalog_fixture,
-    )
-    from tests.unit.runtime.quality.test_substrate_registry import (
-        _write_substrate_catalog_fixture,
     )
 
     root = Path(source_root).resolve(strict=True)

@@ -904,7 +904,7 @@ def run_lane01_candidate_action_served(
         catalog_root / "catalog.duckdb",
         include_n7_dataset_bundle=True,
     )
-    from tests.unit.runtime.quality.test_substrate_registry import _write_substrate_catalog_fixture
+    from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
 
     catalog_path = catalog_root / "catalog.duckdb"
     catalog_sha256 = hashlib.sha256(catalog_path.read_bytes()).hexdigest()

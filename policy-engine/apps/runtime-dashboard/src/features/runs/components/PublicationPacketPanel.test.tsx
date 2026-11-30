@@ -9,6 +9,11 @@ import {
   epochNonreceipt,
   type EpochSemantics,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import {
+  epochProjection,
+  epochStalenessAbsenceFixture,
+  epochStalenessPositiveFixture,
+} from "@/test/fixtures/epochStaleness";
 import { renderWithProviders } from "@/test/render";
 import type { PolicyDesignCaseProjection } from "@polisyos/runtime-api-client";
 
@@ -16,6 +21,7 @@ import {
   buildPublicDecisionPacket as buildPublicDecisionPacketRaw,
   type PublicDecisionPacketInput,
 } from "../domain/publicationPacket";
+import { epochSemanticsFromProjection } from "./EpochStalenessView";
 import { PublicationPacketPanel } from "./PublicationPacketPanel";
 
 type PacketTestInput = Omit<PublicDecisionPacketInput, "epochSemantics"> & {
@@ -141,6 +147,81 @@ function governanceIssue(): GovernanceIssueView {
 }
 
 describe("PublicationPacketPanel trust framing", () => {
+  it("keeps the packet and issuance when the owner epoch becomes unestablished", () => {
+    const runId = "R_core_api_001";
+    const input = {
+      decisionView: { ...baseDecisionView, runId },
+      evidenceContext: { ...tracedEvidenceContext, runId },
+      runId,
+    };
+    const current = epochProjection(epochStalenessPositiveFixture());
+    const refused = epochProjection(epochStalenessAbsenceFixture());
+    expect(current.run_id).toBe(runId);
+    expect(refused.run_id).toBe(runId);
+    const { rerender } = renderWithProviders(
+      <PublicationPacketPanel
+        packet={buildPublicDecisionPacket({
+          ...input,
+          epochSemantics: epochSemanticsFromProjection(current),
+        })}
+        publicMode
+      />,
+    );
+    const shell = screen.getByTestId("publication-packet-panel");
+    const summary = within(shell).getByTestId("signed-public-summary");
+    const time = within(shell).getByTestId("signed-epoch-semantics");
+    const clock = within(time);
+    const epochRef = "sha256:" + "c".repeat(64);
+    const ownerAsOf = "2026-02-11T12:00:00Z";
+    const packetClocks = {
+      "payload-as-of": "2026-05-19T10:00:00.000Z",
+      "valid-at": "unknown",
+      "tx-at": "unknown",
+    };
+    function expectClockValues(values: Record<string, string>) {
+      for (const [field, value] of Object.entries(values)) {
+        expect(clock.getByTestId(`time-semantics-${field}`)).toHaveTextContent(
+          value,
+        );
+      }
+    }
+
+    expect(summary).toHaveTextContent("Approve with published safeguards.");
+    expectClockValues({
+      ...packetClocks,
+      "epoch-status": "current",
+      epoch: epochRef,
+      "as-of": ownerAsOf,
+      validity: "active",
+    });
+
+    rerender(
+      <PublicationPacketPanel
+        packet={buildPublicDecisionPacket({
+          ...input,
+          epochSemantics: epochSemanticsFromProjection(refused),
+        })}
+        publicMode
+      />,
+    );
+
+    expect(screen.getByTestId("publication-packet-panel")).toBe(shell);
+    expect(within(shell).getByTestId("signed-public-summary")).toBe(summary);
+    expect(summary).toHaveTextContent("Approve with published safeguards.");
+    expect(within(shell).getByTestId("publication-unverified")).toBeVisible();
+    expect(within(shell).getByTestId("signed-epoch-semantics")).toBe(time);
+    expectClockValues({
+      ...packetClocks,
+      "epoch-status": "not established",
+      epoch: "Epoch not established",
+      "as-of": "owner_time_not_established",
+      validity: "not established",
+    });
+    expect(clock.queryByText(epochRef)).not.toBeInTheDocument();
+    expect(clock.queryByText(ownerAsOf)).not.toBeInTheDocument();
+    expect(clock.queryByText("active")).not.toBeInTheDocument();
+  });
+
   it("preserves a novel confidence label without minting a trust scenario", () => {
     const packet = buildPublicDecisionPacket({
       decisionView: {

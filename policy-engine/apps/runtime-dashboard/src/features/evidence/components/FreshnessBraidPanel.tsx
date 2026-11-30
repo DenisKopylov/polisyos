@@ -103,7 +103,7 @@ export function FreshnessBraidPanel({ view }: { view: FreshnessBraidView }) {
                   style={{
                     width: `${Math.max(
                       8,
-                      Math.min(100, 18 + thread.volume * 4),
+                      Math.min(100, 18 + thread.layoutWeight * 4),
                     )}%`,
                   }}
                 />
@@ -113,15 +113,14 @@ export function FreshnessBraidPanel({ view }: { view: FreshnessBraidView }) {
               </span>
             </div>
             <div className="text-right text-xs">
-              <p className="font-semibold">
-                {t("phase32.freshness.volume", {
-                  value: formatNumber(thread.volume),
-                })}
-              </p>
-              <p className="text-muted">
-                {t("phase32.freshness.derivedFacts", {
-                  value: formatNumber(thread.derivedFactCount),
-                })}
+              <p
+                className="font-semibold"
+                data-testid={`freshness-thread-run-items-${thread.connectorId}`}
+              >
+                {t("phase32.freshness.runCandidatesAndPlans")}:{" "}
+                {thread.runAcquisitionItemCount === null
+                  ? t("common.unavailable")
+                  : formatNumber(thread.runAcquisitionItemCount)}
               </p>
             </div>
           </div>

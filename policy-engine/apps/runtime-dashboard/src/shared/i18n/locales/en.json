@@ -3309,11 +3309,12 @@
     "freshness": {
       "eyebrow": "B1 · Fabric",
       "title": "Freshness braid",
-      "body": "Each thread is a source connector; width follows volume and color follows lag versus SLA.",
+      "body": "Each thread is a source connector. Bar width is a visual cue; color shows connector health-check lag against its SLA.",
       "emptyTitle": "No freshness threads",
       "emptyBody": "Atlas needs connector or source-profile metadata before it can braid freshness.",
       "governingLag": "governing lag {lag}",
       "governing": "governing",
+      "runCandidatesAndPlans": "Run candidates and plans",
       "volume": "{value} volume",
       "derivedFacts": "Derived facts: {value}",
       "joinNodes": "Join nodes"

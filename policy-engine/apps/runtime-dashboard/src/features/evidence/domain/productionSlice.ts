@@ -15,14 +15,16 @@ export type FreshnessBraidThread = {
   connectorHealthLagMs: number | null;
   /** Diagnostic connector health only; this does not establish source freshness. */
   connectorHealthState: InteractionState;
-  derivedFactCount: number;
   governing: boolean;
   label: string;
   profileIds: string[];
   /** The current connector/profile APIs do not carry a selected source as-of. */
   sourceAsOf: string | null;
   connectorHealthSlaMs: number;
-  volume: number;
+  /** Count of this connector's candidates and plans in the selected run, if known. */
+  runAcquisitionItemCount: number | null;
+  /** Relative display weight for bar width only; not a measured source volume. */
+  layoutWeight: number;
 };
 
 export type FreshnessBraidView = {
@@ -211,9 +213,10 @@ export function buildFreshnessBraidView(input: {
   );
 
   const threads = connectors.map<FreshnessBraidThread>((connector) => {
-    const derivedFactCount =
-      promotionCountForConnector(connector.connectorId, input.runContext) +
-      planCountForConnector(connector.connectorId, input.runContext);
+    const runAcquisitionItemCount = input.runContext
+      ? promotionCountForConnector(connector.connectorId, input.runContext) +
+        planCountForConnector(connector.connectorId, input.runContext)
+      : null;
     const connectorHealthCheckedAt = connector.lastHealthCheck ?? null;
     const connectorHealthLagMs = timestampLagMs(connectorHealthCheckedAt, now);
     const connectorHealthSlaMs = connector.braidAvailable
@@ -227,13 +230,16 @@ export function buildFreshnessBraidView(input: {
       connectorHealthState: connector.braidAvailable
         ? connectorHealthStateForLag(connectorHealthLagMs, connectorHealthSlaMs)
         : createInteractionState("fail", "diagnostic_display"),
-      derivedFactCount,
       governing: false,
       label: connector.namespace,
       profileIds: connector.profileIds,
       sourceAsOf: null,
       connectorHealthSlaMs,
-      volume: Math.max(1, connector.braidDatasetCount + derivedFactCount),
+      runAcquisitionItemCount,
+      layoutWeight: Math.max(
+        1,
+        connector.braidDatasetCount + (runAcquisitionItemCount ?? 0),
+      ),
     };
   });
 

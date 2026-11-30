@@ -146,10 +146,11 @@ describe("Phase 3.2 production slice adapters", () => {
         label: "ok",
         purpose: "interaction_only",
       }),
-      derivedFactCount: 2,
+      runAcquisitionItemCount: 2,
       governing: false,
       profileIds: ["macro-profile"],
       sourceAsOf: null,
+      layoutWeight: 5,
     });
     expect(
       view.threads.find((thread) => thread.connectorId === "tax-ledger"),
@@ -161,10 +162,45 @@ describe("Phase 3.2 production slice adapters", () => {
         label: "fail",
         purpose: "interaction_only",
       }),
-      derivedFactCount: 1,
+      runAcquisitionItemCount: 1,
       governing: true,
       sourceAsOf: null,
+      layoutWeight: 2,
     });
+  });
+
+  it("distinguishes missing run context from a selected run with zero items", () => {
+    const withoutRunContext = buildFreshnessBraidView({
+      connectors,
+      profiles,
+      now: new Date("2026-03-10T12:00:00Z"),
+    });
+    const emptySelectedRun = buildFreshnessBraidView({
+      connectors,
+      profiles,
+      now: new Date("2026-03-10T12:00:00Z"),
+      runContext: {
+        ...runContext,
+        fetchPlans: [],
+        promotionCandidates: [],
+      },
+    });
+
+    expect(
+      withoutRunContext.threads.map((thread) => thread.runAcquisitionItemCount),
+    ).toEqual([null, null]);
+    expect(
+      withoutRunContext.threads.every((thread) => thread.sourceAsOf === null),
+    ).toBe(true);
+    expect(
+      emptySelectedRun.threads.map((thread) => thread.runAcquisitionItemCount),
+    ).toEqual([0, 0]);
+    expect(
+      emptySelectedRun.threads.map((thread) => thread.layoutWeight),
+    ).toEqual([3, 1]);
+    expect(
+      emptySelectedRun.threads.every((thread) => thread.sourceAsOf === null),
+    ).toBe(true);
   });
 
   it("reports registered inventory and leaves unmeasured connector telemetry unknown", () => {
@@ -266,7 +302,8 @@ describe("Phase 3.2 production slice adapters", () => {
       }),
       profileIds: ["macro-profile"],
       sourceAsOf: null,
-      volume: 4,
+      runAcquisitionItemCount: 0,
+      layoutWeight: 4,
     });
     expect(cards[0]).toMatchObject({
       connectorId: "warehouse",

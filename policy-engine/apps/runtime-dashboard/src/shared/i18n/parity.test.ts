@@ -551,6 +551,7 @@ const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
 // The repair archive adds copy to the two active locale catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
+  "phase32.freshness.runCandidatesAndPlans",
   "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_denominator_state",
   "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_sufficiency_state",
   "pages.cycleBoard.confidenceLedger.readerDetails.fields.authority_posture",

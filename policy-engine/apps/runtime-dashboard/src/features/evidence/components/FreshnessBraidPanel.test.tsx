@@ -23,13 +23,13 @@ describe("FreshnessBraidPanel", () => {
                 "fail",
                 "diagnostic_display",
               ),
-              derivedFactCount: 1,
               governing: true,
               label: "tax-ledger",
               profileIds: [],
               sourceAsOf: null,
               connectorHealthSlaMs: 24 * 60 * 60 * 1000,
-              volume: 1,
+              runAcquisitionItemCount: 1,
+              layoutWeight: 1,
             },
             {
               connectorId: "profile-only",
@@ -39,13 +39,29 @@ describe("FreshnessBraidPanel", () => {
                 "unknown",
                 "diagnostic_display",
               ),
-              derivedFactCount: 0,
               governing: false,
               label: "profile-only",
               profileIds: [],
               sourceAsOf: null,
               connectorHealthSlaMs: 24 * 60 * 60 * 1000,
-              volume: 1,
+              runAcquisitionItemCount: null,
+              layoutWeight: 1,
+            },
+            {
+              connectorId: "selected-zero",
+              connectorHealthCheckedAt: null,
+              connectorHealthLagMs: null,
+              connectorHealthState: createInteractionState(
+                "unknown",
+                "diagnostic_display",
+              ),
+              governing: false,
+              label: "selected-zero",
+              profileIds: [],
+              sourceAsOf: null,
+              connectorHealthSlaMs: 24 * 60 * 60 * 1000,
+              runAcquisitionItemCount: 0,
+              layoutWeight: 1,
             },
           ],
         }}
@@ -63,9 +79,10 @@ describe("FreshnessBraidPanel", () => {
       }),
     ).toBeInTheDocument();
 
-    const [thread, profileOnlyThread] = screen.getAllByRole("listitem");
-    if (!thread || !profileOnlyThread) {
-      throw new Error("expected two connector freshness rows");
+    const [thread, profileOnlyThread, selectedZeroThread] =
+      screen.getAllByRole("listitem");
+    if (!thread || !profileOnlyThread || !selectedZeroThread) {
+      throw new Error("expected three connector freshness rows");
     }
     expect(thread).toHaveAttribute(
       "data-interaction-purpose",
@@ -106,6 +123,20 @@ describe("FreshnessBraidPanel", () => {
         selector: '[data-time-role="source_as_of"]',
       }),
     ).toBeInTheDocument();
+    expect(
+      within(thread).getByTestId("freshness-thread-run-items-tax-ledger"),
+    ).toHaveTextContent(/run candidates and plans:\s*1/iu);
+    expect(
+      within(profileOnlyThread).getByTestId(
+        "freshness-thread-run-items-profile-only",
+      ),
+    ).toHaveTextContent(/run candidates and plans:\s*unavailable/iu);
+    expect(
+      within(selectedZeroThread).getByTestId(
+        "freshness-thread-run-items-selected-zero",
+      ),
+    ).toHaveTextContent(/run candidates and plans:\s*0/iu);
+    expect(panel).not.toHaveTextContent(/derived facts|\bvolume\b/iu);
     expect(screen.getByTestId("freshness-thread-fill-tax-ledger")).toHaveClass(
       "bg-muted",
     );

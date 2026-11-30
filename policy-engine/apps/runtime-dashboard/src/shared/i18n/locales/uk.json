@@ -3312,11 +3312,12 @@
     "freshness": {
       "eyebrow": "B1 · Fabric",
       "title": "Freshness braid",
-      "body": "Кожна нитка — source connector; товщина відповідає volume, колір — lag-vs-SLA.",
+      "body": "Кожна нитка — конектор джерела. Ширина смуги — візуальна підказка; колір показує затримку перевірки стану конектора відносно його SLA.",
       "emptyTitle": "Немає freshness threads",
       "emptyBody": "Atlas потрібні connector або source-profile metadata, щоб зібрати freshness braid.",
       "governingLag": "governing lag {lag}",
       "governing": "governing",
+      "runCandidatesAndPlans": "Кандидати та плани запуску",
       "volume": "{value} volume",
       "derivedFacts": "Похідні факти: {value}",
       "joinNodes": "Join nodes"

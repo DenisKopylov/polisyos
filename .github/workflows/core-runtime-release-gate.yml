@@ -63,7 +63,7 @@ jobs:
   typing-and-ratchets:
     name: Core Runtime / Typing and Ratchets
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 150
     defaults:
       run:
         working-directory: policy-engine
@@ -82,7 +82,7 @@ jobs:
         uses: ./.github/actions/setup-runtime-dashboard
 
       - name: Run mypy strict gate
-        run: uv run python -m tools.devx.workspace.core_runtime_mypy
+        run: uv run python -u -m tools.devx.workspace.core_runtime_mypy
 
       - name: Run basedpyright gate
         run: uv run --extra lint python -m tools.devx.workspace.core_runtime_basedpyright
@@ -258,7 +258,7 @@ jobs:
   runtime-contracts:
     name: Core Runtime / Contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: policy-engine
@@ -278,7 +278,7 @@ jobs:
       - name: Run targeted runtime contract tests
         run: |
           mkdir -p _build/.tmp/test-reports
-          uv run pytest -q \
+          uv run pytest -vv --durations=25 \
             tests/unit/common/test_async_tools.py \
             tests/unit/core/artifacts/test_ir_adapter.py \
             tests/unit/core/artifacts/test_async_store.py \

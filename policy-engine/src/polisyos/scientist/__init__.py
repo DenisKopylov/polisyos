@@ -11,7 +11,14 @@ Foundry/Fabric bridges, or governance registries.
 from __future__ import annotations
 
 import importlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from polisyos.scientist.methods.search.blueprint_profile import (
+        BlueprintHTEProfile,
+        match_blueprint_hte_profile,
+        prepare_blueprint_hte_context,
+    )
 
 __all__ = [
     "create_n4_producer_binding",
@@ -31,6 +38,7 @@ __all__ = [
     "DecisionValidityService",
     "GOVERNANCE_MONITOR_EVENT_KIND",
     "resolve_governance_monitor_event",
+    "BlueprintHTEProfile",
     "BudgetState",
     "CritiqueReport",
     "DraftResult",
@@ -59,6 +67,8 @@ __all__ = [
     "get_metrics",
     "get_tracer",
     "load_governance_passes",
+    "match_blueprint_hte_profile",
+    "prepare_blueprint_hte_context",
     "run_experiment",
     "run_tool_loop",
     "summarize_tool_contracts",
@@ -133,6 +143,18 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "resolve_governance_monitor_event": (
         "polisyos.scientist.governance.continuous.monitors",
         "resolve_governance_monitor_event",
+    ),
+    "BlueprintHTEProfile": (
+        "polisyos.scientist.methods.search.blueprint_profile",
+        "BlueprintHTEProfile",
+    ),
+    "match_blueprint_hte_profile": (
+        "polisyos.scientist.methods.search.blueprint_profile",
+        "match_blueprint_hte_profile",
+    ),
+    "prepare_blueprint_hte_context": (
+        "polisyos.scientist.methods.search.blueprint_profile",
+        "prepare_blueprint_hte_context",
     ),
     "BudgetState": ("polisyos.scientist.orchestration.engine.budget", "BudgetState"),
     "SchedulingDecision": (

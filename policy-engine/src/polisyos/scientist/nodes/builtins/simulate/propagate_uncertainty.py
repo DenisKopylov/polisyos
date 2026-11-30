@@ -71,9 +71,9 @@ from polisyos.foundry.calibration import (
     read_calibration_source,
 )
 from polisyos.foundry.calibration.report import CalibrationReport
+from polisyos.foundry.uncertainty import MonteCarloDrawOutcomeLedger
 from polisyos.foundry.uncertainty.config import PropagationConfig
 from polisyos.foundry.uncertainty.dispatcher import PropagationDispatcher
-from polisyos.foundry.uncertainty.monte_carlo import MonteCarloDrawOutcomeLedger
 from polisyos.foundry.uncertainty.protocol import PropagationResult
 from polisyos.ir import ArtifactRefModel, get_json_artifact
 from polisyos.ir.analytics.calibration import CalibrationConfig

@@ -699,8 +699,8 @@ class LessonRegistry:
 
     def _selected_predictive_basis(self, ref: ArtifactRef) -> _PredictiveLessonBasis:
         """Reconcile the selected report, its observed rows, and its subject evidence."""
-        from polisyos.calibration.forecast_bridge import (
-            EVIDENCE_SCHEMA_VERSION,
+        from polisyos.calibration import (
+            EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION,
             EmpiricalCalibrationEvidenceRef,
             load_empirical_calibration_evidence,
         )
@@ -712,7 +712,7 @@ class LessonRegistry:
         typed = EmpiricalCalibrationEvidenceRef.model_validate(ref.model_dump(mode="python"))
         evidence = load_empirical_calibration_evidence(self._store, typed)
         if (
-            evidence.schema_version != EVIDENCE_SCHEMA_VERSION
+            evidence.schema_version != EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION
             or not evidence.context_bound
             or evidence.failure_codes != ("backtest_source_not_established",)
             or evidence.observation_time is None
@@ -763,7 +763,7 @@ class LessonRegistry:
 
     def _predictive_card_basis(self, ref: ArtifactRef, card: LessonCard) -> _PredictiveLessonBasis:
         """Check a retained lesson against its exact selected assessment and history."""
-        from polisyos.calibration.forecast_bridge import EVIDENCE_KIND
+        from polisyos.calibration import EMPIRICAL_CALIBRATION_EVIDENCE_KIND
         from polisyos.core.artifacts import read_core_manifest_profile
 
         manifest, _ = read_core_manifest_profile(self._store, ref)
@@ -794,7 +794,7 @@ class LessonRegistry:
         basis = self._selected_predictive_basis(
             ArtifactRef(
                 artifact_id=selected.artifact_id,
-                kind=EVIDENCE_KIND,
+                kind=EMPIRICAL_CALIBRATION_EVIDENCE_KIND,
                 media_type="application/json",
                 manifest_profile_sha256=selected.manifest_profile_sha256,
             )

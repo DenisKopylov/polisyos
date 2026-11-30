@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         EvaluationFailureClassification,
         classify_evaluation_failure,
     )
+    from .monte_carlo import MonteCarloDrawOutcomeLedger
 
 try:  # pragma: no cover - optional numeric stack dependency
     from .aggregator import (
@@ -86,6 +87,10 @@ except (ImportError, ModuleNotFoundError, SyntaxError, IndentationError):  # pra
 
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "MonteCarloDrawOutcomeLedger": (
+        "polisyos.foundry.uncertainty.monte_carlo",
+        "MonteCarloDrawOutcomeLedger",
+    ),
     "EmpiricalJointRows": (
         "polisyos.foundry.uncertainty.empirical",
         "EmpiricalJointRows",
@@ -158,7 +163,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
 
 
 def __getattr__(name: str) -> Any:
-    """Resolve covariance and failure exports without eager owner imports."""
+    """Resolve deferred public exports through their canonical owners."""
     if name not in _LAZY_IMPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     module_name, attr_name = _LAZY_IMPORTS[name]
@@ -194,6 +199,7 @@ __all__ = [
     "AdaptiveStoppingConfig",
     "AggregationStrategy",
     "FabricUncertaintyContext",
+    "MonteCarloDrawOutcomeLedger",
     "MonteCarloPropagator",
     "PropagationConfig",
     "PropagationDispatcher",

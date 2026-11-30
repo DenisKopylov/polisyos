@@ -543,7 +543,7 @@ def _verify_state_slot_draws(
     if PropagationDispatcher is None:
         raise ImportError("Foundry uncertainty dispatcher is unavailable")
 
-    from polisyos.foundry.uncertainty.monte_carlo import MonteCarloDrawOutcomeLedger
+    from polisyos.foundry.uncertainty import MonteCarloDrawOutcomeLedger
     from polisyos.scientist.nodes.builtins.simulate.propagate_uncertainty import (
         _DRAW_LEDGER_PRODUCER,
         _DRAW_LEDGER_ROLE,

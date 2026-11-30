@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 56 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 31 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 49 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 52 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -103,7 +103,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.scholar` | `public_experimental` | `lazy_facade` | 30 | `team-polisyos` | `src/polisyos/scholar/README.md` |
 | `polisyos.data_forge` | `public_experimental` | `lazy_facade` | 49 | `team-data-forge` | `src/polisyos/data_forge/README.md` |
 | `polisyos.berl` | `public_experimental` | `eager_exports` | 16 | `team-scientist` | `src/polisyos/berl/README.md` |
-| `polisyos.calibration` | `public_experimental` | `lazy_facade` | 21 | `team-scientist` | `src/polisyos/calibration/README.md` |
+| `polisyos.calibration` | `public_experimental` | `lazy_facade` | 26 | `team-scientist` | `src/polisyos/calibration/README.md` |
 | `polisyos.ddm` | `internal` | `lazy_facade` | 17 | `team-scientist` | `src/polisyos/ddm/README.md` |
 | `polisyos.foundry.agent_sim.world` | `public_experimental` | `eager_exports` | 23 | `team-foundry` | `src/polisyos/foundry/agent_sim/world/README.md` |
 
@@ -5713,7 +5713,7 @@ world
 | `polisyos.foundry.methods.backends` | `src/polisyos/foundry/methods/backends/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.foundry.methods.causal` | `src/polisyos/foundry/methods/causal/__init__.py` | `lazy_facade` | 230 |
 | `polisyos.foundry.methods.selection` | `src/polisyos/foundry/methods/selection/__init__.py` | `lazy_facade` | 42 |
-| `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 38 |
+| `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 39 |
 | `polisyos.foundry.validation` | `src/polisyos/foundry/validation/__init__.py` | `eager_exports` | 20 |
 
 #### `polisyos.foundry`
@@ -6719,7 +6719,7 @@ verify_value_method_selection_receipt
 - Facade: `lazy_facade`
 - Summary: Expose uncertainty propagation helpers used around Foundry simulation outputs.
 
-<details><summary>Entrypoint exports (38)</summary>
+<details><summary>Entrypoint exports (39)</summary>
 
 ```text
 CALIBRATION_COVARIANCE_RECONCILIATION_ATOL_V1
@@ -6736,6 +6736,7 @@ preserve_singular_covariance
 AdaptiveStoppingConfig
 AggregationStrategy
 FabricUncertaintyContext
+MonteCarloDrawOutcomeLedger
 MonteCarloPropagator
 PropagationConfig
 PropagationDispatcher
@@ -6850,7 +6851,7 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 49 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 52 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
@@ -6869,7 +6870,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (49)</summary>
+<details><summary>Entrypoint exports (52)</summary>
 
 ```text
 create_n4_producer_binding
@@ -6889,6 +6890,7 @@ require_canonical_decision_packet_execution
 DecisionValidityService
 GOVERNANCE_MONITOR_EVENT_KIND
 resolve_governance_monitor_event
+BlueprintHTEProfile
 BudgetState
 CritiqueReport
 DraftResult
@@ -6917,6 +6919,8 @@ discover_scientist_nodes
 get_metrics
 get_tracer
 load_governance_passes
+match_blueprint_hte_profile
+prepare_blueprint_hte_context
 run_experiment
 run_tool_loop
 summarize_tool_contracts
@@ -7670,7 +7674,7 @@ trace_to_mutation_hints
 
 </details>
 
-<details><summary>Supported exports (49)</summary>
+<details><summary>Supported exports (52)</summary>
 
 ```text
 create_n4_producer_binding
@@ -7690,6 +7694,7 @@ require_canonical_decision_packet_execution
 DecisionValidityService
 GOVERNANCE_MONITOR_EVENT_KIND
 resolve_governance_monitor_event
+BlueprintHTEProfile
 BudgetState
 CritiqueReport
 DraftResult
@@ -7718,6 +7723,8 @@ discover_scientist_nodes
 get_metrics
 get_tracer
 load_governance_passes
+match_blueprint_hte_profile
+prepare_blueprint_hte_context
 run_experiment
 run_tool_loop
 summarize_tool_contracts
@@ -10880,7 +10887,7 @@ validate_persisted_explanation_bundle_payload
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.calibration` | `src/polisyos/calibration/__init__.py` | `lazy_facade` | 21 |
+| `polisyos.calibration` | `src/polisyos/calibration/__init__.py` | `lazy_facade` | 26 |
 
 #### `polisyos.calibration`
 
@@ -10888,9 +10895,14 @@ validate_persisted_explanation_bundle_payload
 - Facade: `lazy_facade`
 - Summary: Calibration diagnostics public entrypoints.
 
-<details><summary>Entrypoint exports (21)</summary>
+<details><summary>Entrypoint exports (26)</summary>
 
 ```text
+EMPIRICAL_CALIBRATION_EVIDENCE_KIND
+EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION
+EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION
+EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION
+EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS
 PREDICTIVE_ESTIMAND
 REFERENCE_PROFILES
 CalibrationPoint
@@ -10916,9 +10928,14 @@ to_validation_report
 
 </details>
 
-<details><summary>Supported exports (21)</summary>
+<details><summary>Supported exports (26)</summary>
 
 ```text
+EMPIRICAL_CALIBRATION_EVIDENCE_KIND
+EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION
+EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION
+EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION
+EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS
 PREDICTIVE_ESTIMAND
 REFERENCE_PROFILES
 CalibrationPoint

@@ -2205,7 +2205,7 @@ if TYPE_CHECKING:
         RecursiveLeafContextOwner,
     )
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourcePaths
-    from polisyos.scientist import BudgetState
+    from polisyos.scientist import BlueprintHTEProfile, BudgetState
     from polisyos.scientist.compute import MethodMetricSourceReadBudget as _ProjectionReadBudget
     from polisyos.scientist.compute.runner import (
         MethodExecutionAdmission,
@@ -2216,7 +2216,6 @@ if TYPE_CHECKING:
         PublicSignaturePopulationProvider,
         PublishedSignatureCustodyResult,
     )
-    from polisyos.scientist.methods.search.blueprint_profile import BlueprintHTEProfile
     from polisyos.scientist.methods.search.uncertainty import (
         SearchHTESourceProjectionBasis,
         SearchHTESourceProjectionJoin,
@@ -12106,7 +12105,7 @@ class ControlPlaneService(
             return None
 
         from polisyos.core.contracts.control import ObservationalHTERequestV2
-        from polisyos.scientist.methods.search.blueprint_profile import (
+        from polisyos.scientist import (
             BlueprintHTEProfile,
             match_blueprint_hte_profile,
             prepare_blueprint_hte_context,

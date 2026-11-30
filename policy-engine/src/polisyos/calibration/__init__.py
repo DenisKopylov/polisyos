@@ -25,6 +25,11 @@ from polisyos.calibration.recalibration import (
 )
 
 __all__ = [
+    "EMPIRICAL_CALIBRATION_EVIDENCE_KIND",
+    "EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION",
+    "EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION",
+    "EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION",
+    "EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS",
     "PREDICTIVE_ESTIMAND",
     "REFERENCE_PROFILES",
     "CalibrationPoint",
@@ -50,6 +55,26 @@ __all__ = [
 
 
 _EMPIRICAL_EVIDENCE_EXPORTS: dict[str, tuple[str, str]] = {
+    "EMPIRICAL_CALIBRATION_EVIDENCE_KIND": (
+        "polisyos.calibration.forecast_bridge",
+        "EVIDENCE_KIND",
+    ),
+    "EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION": (
+        "polisyos.calibration.forecast_bridge",
+        "EVIDENCE_SCHEMA_VERSION",
+    ),
+    "EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION": (
+        "polisyos.calibration.forecast_bridge",
+        "LEGACY_EVIDENCE_SCHEMA_VERSION",
+    ),
+    "EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION": (
+        "polisyos.calibration.forecast_bridge",
+        "PREVIOUS_EVIDENCE_SCHEMA_VERSION",
+    ),
+    "EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS": (
+        "polisyos.calibration.forecast_bridge",
+        "PROFILED_EVIDENCE_SCHEMA_VERSIONS",
+    ),
     "EmpiricalCalibrationContext": (
         "polisyos.calibration.forecast_bridge",
         "EmpiricalCalibrationContext",
@@ -91,6 +116,15 @@ _EMPIRICAL_EVIDENCE_EXPORTS: dict[str, tuple[str, str]] = {
 
 if TYPE_CHECKING:
     from polisyos.calibration.forecast_bridge import (
+        EVIDENCE_KIND as EMPIRICAL_CALIBRATION_EVIDENCE_KIND,
+    )
+    from polisyos.calibration.forecast_bridge import (
+        EVIDENCE_SCHEMA_VERSION as EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION,
+    )
+    from polisyos.calibration.forecast_bridge import (
+        LEGACY_EVIDENCE_SCHEMA_VERSION as EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION,
+    )
+    from polisyos.calibration.forecast_bridge import (
         PREDICTIVE_ESTIMAND,
         REFERENCE_PROFILES,
         EmpiricalCalibrationContext,
@@ -100,6 +134,12 @@ if TYPE_CHECKING:
         load_empirical_calibration_evidence,
         persist_empirical_calibration_evidence,
         produce_empirical_calibration_evidence,
+    )
+    from polisyos.calibration.forecast_bridge import (
+        PREVIOUS_EVIDENCE_SCHEMA_VERSION as EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION,
+    )
+    from polisyos.calibration.forecast_bridge import (
+        PROFILED_EVIDENCE_SCHEMA_VERSIONS as EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS,
     )
 
 

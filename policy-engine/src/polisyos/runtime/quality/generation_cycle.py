@@ -24538,9 +24538,9 @@ def _s10_empirical_projection(
     evidence: object,
 ) -> tuple[dict[str, object] | None, str | None]:
     """Project only loader-validated neutral evidence into the S10 shape."""
-    from polisyos.calibration.forecast_bridge import (
-        LEGACY_EVIDENCE_SCHEMA_VERSION,
-        PREVIOUS_EVIDENCE_SCHEMA_VERSION,
+    from polisyos.calibration import (
+        EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION,
+        EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION,
     )
 
     if _object_get(evidence, "authority_scope") != "predictive_only":
@@ -24556,8 +24556,8 @@ def _s10_empirical_projection(
             else "empirical_observations_not_available"
         )
     if _object_get(evidence, "schema_version") in (
-        LEGACY_EVIDENCE_SCHEMA_VERSION,
-        PREVIOUS_EVIDENCE_SCHEMA_VERSION,
+        EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION,
+        EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION,
     ):
         return None, "historical_empirical_evidence_not_current"
 
@@ -24684,9 +24684,9 @@ def _load_s10_interval_support(
 ) -> tuple[ForecastIntervalSupport | None, str | None]:
     """Read the current ForecastOwner interval from its selected report and role views."""
 
-    from polisyos.calibration.forecast_bridge import (
+    from polisyos.calibration import (
+        EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS,
         PREDICTIVE_ESTIMAND,
-        PROFILED_EVIDENCE_SCHEMA_VERSIONS,
         EmpiricalCalibrationEvidence,
     )
     from polisyos.core.contracts.forecast_profile_member import ForecastProfileMemberV1
@@ -24703,7 +24703,7 @@ def _load_s10_interval_support(
     if (
         store is None
         or not isinstance(evidence, EmpiricalCalibrationEvidence)
-        or evidence.schema_version not in PROFILED_EVIDENCE_SCHEMA_VERSIONS
+        or evidence.schema_version not in EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS
         or not evidence.context_bound
         or evidence.estimand != PREDICTIVE_ESTIMAND
         or evidence.report_ref.manifest_profile_sha256 is None

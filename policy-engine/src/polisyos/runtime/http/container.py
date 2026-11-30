@@ -82,7 +82,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.substrate_registry import (
         CatalogServingSourceSelection,
     )
-    from polisyos.scientist.methods.search.blueprint_profile import BlueprintHTEProfile
+    from polisyos.scientist import BlueprintHTEProfile
 
 LifecycleStatus = Literal["created", "starting", "ready", "stopping", "stopped", "failed"]
 

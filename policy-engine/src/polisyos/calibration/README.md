@@ -81,6 +81,10 @@ The root facade lazily exposes the neutral empirical evidence contract:
 `EmpiricalCalibrationContext`, `EmpiricalCalibrationEvidence`,
 `EmpiricalCalibrationEvidenceRef`, `EvidenceArtifactRef`, `PREDICTIVE_ESTIMAND`,
 `REFERENCE_PROFILES`, and the load/persist/produce helpers.
+The `EMPIRICAL_CALIBRATION_*` exports expose the persisted artifact kind and
+the bridge's exact schema versions. Runtime uses them to keep historical
+profileless evidence distinct from current interval evidence. Scientist uses
+the current version and artifact kind to reopen the selected lesson evidence.
 This bridge imports IR only when selected. Its evidence remains predictive-only:
 content binding and profile verification establish the selected view, not
 completeness, issuer authority, currentness, causal effects, or S10.

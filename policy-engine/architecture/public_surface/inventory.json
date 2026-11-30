@@ -14370,8 +14370,8 @@
         {
           "module": "polisyos.foundry.uncertainty",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 38,
-          "known_export_count": 38,
+          "export_count": 39,
+          "known_export_count": 39,
           "exports": [
             "CALIBRATION_COVARIANCE_RECONCILIATION_ATOL_V1",
             "CALIBRATION_COVARIANCE_RECONCILIATION_RTOL_V1",
@@ -14387,6 +14387,7 @@
             "AdaptiveStoppingConfig",
             "AggregationStrategy",
             "FabricUncertaintyContext",
+            "MonteCarloDrawOutcomeLedger",
             "MonteCarloPropagator",
             "PropagationConfig",
             "PropagationDispatcher",
@@ -14436,8 +14437,8 @@
                 "path": "src/polisyos/foundry/uncertainty/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 7671,
-                "sha256": "6804ecce17dbf73a2f176ee750f60b3d702f4a3bc99ecad230b5fc4055b8a4fc"
+                "bytes": 7894,
+                "sha256": "89a72234da37d9b846724556645e1d6cc9f6f38124d6a830c6547426866cc888"
               },
               {
                 "path": "src/polisyos/foundry/uncertainty",
@@ -14698,8 +14699,8 @@
         "polisyos.scientist.policy_design"
       ],
       "major_subsystem": true,
-      "export_count": 49,
-      "known_export_count": 49,
+      "export_count": 52,
+      "known_export_count": 52,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -14718,6 +14719,7 @@
         "DecisionValidityService",
         "GOVERNANCE_MONITOR_EVENT_KIND",
         "resolve_governance_monitor_event",
+        "BlueprintHTEProfile",
         "BudgetState",
         "CritiqueReport",
         "DraftResult",
@@ -14746,6 +14748,8 @@
         "get_metrics",
         "get_tracer",
         "load_governance_passes",
+        "match_blueprint_hte_profile",
+        "prepare_blueprint_hte_context",
         "run_experiment",
         "run_tool_loop",
         "summarize_tool_contracts",
@@ -14760,8 +14764,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 49,
-          "known_export_count": 49,
+          "export_count": 52,
+          "known_export_count": 52,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -14780,6 +14784,7 @@
             "DecisionValidityService",
             "GOVERNANCE_MONITOR_EVENT_KIND",
             "resolve_governance_monitor_event",
+            "BlueprintHTEProfile",
             "BudgetState",
             "CritiqueReport",
             "DraftResult",
@@ -14808,6 +14813,8 @@
             "get_metrics",
             "get_tracer",
             "load_governance_passes",
+            "match_blueprint_hte_profile",
+            "prepare_blueprint_hte_context",
             "run_experiment",
             "run_tool_loop",
             "summarize_tool_contracts",
@@ -14837,8 +14844,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 9406,
-                "sha256": "13909ed5cecb30081fdb871e8c8a58357b5615347eb7eadefd098f09a6b96e62"
+                "bytes": 10146,
+                "sha256": "e60720734b98cad9b0cbdba4dded87ef55c377853f431a866e045f68f7735c82"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -22803,9 +22810,14 @@
         "polisyos.calibration"
       ],
       "major_subsystem": false,
-      "export_count": 21,
-      "known_export_count": 21,
+      "export_count": 26,
+      "known_export_count": 26,
       "exports": [
+        "EMPIRICAL_CALIBRATION_EVIDENCE_KIND",
+        "EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION",
+        "EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION",
+        "EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION",
+        "EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS",
         "PREDICTIVE_ESTIMAND",
         "REFERENCE_PROFILES",
         "CalibrationPoint",
@@ -22837,9 +22849,14 @@
         {
           "module": "polisyos.calibration",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 21,
-          "known_export_count": 21,
+          "export_count": 26,
+          "known_export_count": 26,
           "exports": [
+            "EMPIRICAL_CALIBRATION_EVIDENCE_KIND",
+            "EMPIRICAL_CALIBRATION_EVIDENCE_SCHEMA_VERSION",
+            "EMPIRICAL_CALIBRATION_LEGACY_SCHEMA_VERSION",
+            "EMPIRICAL_CALIBRATION_PREVIOUS_SCHEMA_VERSION",
+            "EMPIRICAL_CALIBRATION_PROFILED_SCHEMA_VERSIONS",
             "PREDICTIVE_ESTIMAND",
             "REFERENCE_PROFILES",
             "CalibrationPoint",
@@ -22886,8 +22903,8 @@
                 "path": "src/polisyos/calibration/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3707,
-                "sha256": "d54d0efaf7fccc4b5ec650996e625d4a7e917aa707e685c361377452d13d57a8"
+                "bytes": 5411,
+                "sha256": "a6dfe21c99aff3d18b830ed2c2a2fead36d02a50ce5dbe92f4ccb2616b628f92"
               },
               {
                 "path": "src/polisyos/calibration",

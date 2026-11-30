@@ -328,7 +328,11 @@ def test_generated_runtime_client_replays_scoped_resource_and_post(
     monkeypatch: pytest.MonkeyPatch,
     lane12_generated_runtime_client: Path,
 ) -> None:
-    from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+    from _helpers.runtime_http import (
+        _record_fixture_view_owner,
+        build_runtime_api_env,
+        close_runtime_api_env,
+    )
 
     from polisyos.core.artifacts import artifact_manifest_profile_sha256
     from polisyos.core.artifacts.store import FileSystemCAS
@@ -364,11 +368,30 @@ def test_generated_runtime_client_replays_scoped_resource_and_post(
         packet_id = env["decision_packet_artifact_id"]
         packet_profile = artifact_manifest_profile_sha256(store.get_manifest(packet_id))
         binary_id = env["binary_artifact_id"]
-        binary_profile = artifact_manifest_profile_sha256(store.get_manifest(binary_id))
+        binary_manifest = store.get_manifest(binary_id)
+        binary_profile = artifact_manifest_profile_sha256(binary_manifest)
+        assert binary_manifest.authority is not None
+        envelope_id = binary_manifest.authority.authority_envelope_ref
+        envelope_profile = binary_manifest.authority.authority_envelope_manifest_profile_sha256
+        assert envelope_id and envelope_profile
+        byte_fixture_owner = {
+            "tenant_id": env["tenant_a"],
+            "cell_id": cell.cell_id,
+            "writer": "tests.generated_runtime_client.binary",
+        }
+        store.record_artifact_owner(binary_id, **byte_fixture_owner)
+        _record_fixture_view_owner(store, binary_id, binary_profile, **byte_fixture_owner)
+        store.record_artifact_owner(envelope_id, **byte_fixture_owner)
+        _record_fixture_view_owner(store, envelope_id, envelope_profile, **byte_fixture_owner)
 
         packet = {
             "operation": "getArtifactManifest",
             "params": {"artifact_id": packet_id, "manifest_profile_sha256": packet_profile},
+        }
+        download = {
+            "operation": "downloadArtifactContent",
+            "params": {"artifact_id": binary_id, "manifest_profile_sha256": binary_profile},
+            "headers": {"Accept": "application/octet-stream"},
         }
         with _serve_runtime_api_over_tcp(secure.app, port=unused_tcp_port) as transport:
             reports = _observe_generated_client_calls(
@@ -397,6 +420,15 @@ def test_generated_runtime_client_replays_scoped_resource_and_post(
                         },
                     },
                     "dropped_header": {**packet, "mutation": "drop-authorization"},
+                    "download": download,
+                    "download_missing_authority": {**download, "mutation": "drop-authorization"},
+                    "download_wrong_view": {
+                        **download,
+                        "params": {
+                            "artifact_id": binary_id,
+                            "manifest_profile_sha256": packet_profile,
+                        },
+                    },
                 },
             )
     finally:
@@ -445,6 +477,23 @@ def test_generated_runtime_client_replays_scoped_resource_and_post(
         assert code in row["error"]
         assert "value" not in row
     assert "authorization" not in reports["dropped_header"]["request"]["headers"]
+
+    binary = reports["download"]
+    request_url = urlparse(binary["request"]["url"])
+    assert request_url.path == f"/api/v1/artifacts/{quote(binary_id, safe='')}/download"
+    assert parse_qs(request_url.query) == {"manifest_profile_sha256": [binary_profile]}
+    assert binary["response"]["status"] == 200, binary["response"]["json"]
+    assert binary["response"]["headers"]["content-type"] == "application/octet-stream"
+    assert binary["response"]["headers"]["content-disposition"].startswith("attachment;")
+    assert binary["value"] == {"bytes": 5000, "sha256": hashlib.sha256(b"x" * 5000).hexdigest()}
+    for label, status, code in (
+        ("download_missing_authority", 401, "missing_bearer_token"),
+        ("download_wrong_view", 404, "artifact_manifest_profile_not_found"),
+    ):
+        observed = reports[label]
+        assert observed["response"]["status"] == status
+        assert observed["response"]["json"]["code"] == code
+        assert "value" not in observed
 
 
 def test_every_runtime_client_transport_has_openapi_or_governed_channel_contract() -> None:

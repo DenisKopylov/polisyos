@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -51,6 +52,9 @@ _OWNER_INPUT_SCHEMA_VERSION = "policyos.layer3.gy.n11.consumed_inputs.v1"
 _OWNER_SOURCE_ENTRY_MODULES = (
     "tools.quality.validation.check_layer3_gy_confidence_ledger",
     "tools.quality.validation.layer3_gy_confidence_ledger_contract",
+)
+_N11_SKLEARN_IMPORT_SOURCE_ROOTS = (
+    "polisyos.foundry.methods.catalog.causal.nuisance_backends",
 )
 
 _OWNER_PROGRESS_CALLBACK: ContextVar[Callable[[str], None] | None] = ContextVar(
@@ -1138,6 +1142,11 @@ def _owner_source_runtime_projection(
     try:
         closure = _owner_source_closure(repo_root)
         confidence_ledger._import_authority_closure_modules(closure)
+        closure, optional_import_rows = _reconcile_n11_optional_import_closure(
+            repo_root,
+            analysis,
+            closure,
+        )
         facade_projection, supplemental = confidence_ledger._source_facade_runtime_projection(
             repo_root,
             closure,
@@ -1181,6 +1190,7 @@ def _owner_source_runtime_projection(
         runtime_projection_sha256 = _content_sha256(
             {
                 "source_closure": closure,
+                "locked_optional_import_rows": optional_import_rows,
                 "facade_runtime_projection": json.loads(facade_projection),
                 "loaded_code_manifest": loaded_rows,
                 "python_runtime_manifest": confidence_ledger._python_runtime_manifest(),
@@ -1203,7 +1213,12 @@ def _owner_source_runtime_projection(
         confidence_ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
-def _owner_source_closure(repo_root: Path) -> tuple[tuple[str, str], ...]:
+def _owner_source_closure(
+    repo_root: Path,
+    *,
+    entry_modules: tuple[str, ...] | None = None,
+    n5_optional_imports: Any | None = None,
+) -> tuple[tuple[str, str], ...]:
     """Resolve every static and declared dynamic producer in the owner graph."""
 
     from polisyos.runtime.quality.confidence_ledger import (
@@ -1211,14 +1226,19 @@ def _owner_source_closure(repo_root: Path) -> tuple[tuple[str, str], ...]:
     )
 
     resolved: dict[str, str] = {}
-    entry_modules = (
-        *_OWNER_SOURCE_ENTRY_MODULES,
-        *_declared_dynamic_producer_modules(repo_root),
+    source_entries = (
+        (
+            *_OWNER_SOURCE_ENTRY_MODULES,
+            *_declared_dynamic_producer_modules(repo_root),
+        )
+        if entry_modules is None
+        else entry_modules
     )
     for module_name, relative_path in _resolve_authority_import_closure(
         repo_root,
-        entry_modules,
+        source_entries,
         include_tools=True,
+        _n5_optional_imports=n5_optional_imports,
         _allow_unrecorded_optional_import_candidates=True,
     ):
         previous = resolved.setdefault(module_name, relative_path)
@@ -1228,6 +1248,113 @@ def _owner_source_closure(repo_root: Path) -> tuple[tuple[str, str], ...]:
                 module_name,
             )
     return tuple(sorted(resolved.items()))
+
+
+def _reconcile_n11_optional_import_closure(
+    repo_root: Path,
+    analysis: Any,
+    candidate_closure: tuple[tuple[str, str], ...],
+    *,
+    entry_modules: tuple[str, ...] | None = None,
+    n5_optional_imports: Any | None = None,
+) -> tuple[tuple[tuple[str, str], ...], tuple[dict[str, object], ...]]:
+    """Reopen the source candidate against the same child's retained N5 imports."""
+
+    from polisyos.runtime.quality import confidence_ledger
+
+    host = sys.__dict__.get("_polisyos_loaded_host_v1")
+    authority_worker = type(host) is dict and host.get("n11_worker") is True
+    if n5_optional_imports is None:
+        n5_optional_imports = confidence_ledger._n5_locked_optional_imports(
+            repo_root,
+            analysis,
+        )
+    if n5_optional_imports is None:
+        if authority_worker:
+            raise OwnerProjectionError("owner_n5_optional_import_capture_missing")
+        return candidate_closure, ()
+    if authority_worker and n5_optional_imports.capture is not host.get("capture"):
+        raise OwnerProjectionError("owner_n5_optional_import_capture_mismatch")
+
+    try:
+        selected_closure = _owner_source_closure(
+            repo_root,
+            entry_modules=entry_modules,
+            n5_optional_imports=n5_optional_imports,
+        )
+    except confidence_ledger.ConfidenceLedgerError as exc:
+        raise OwnerProjectionError(
+            "owner_n5_optional_import_not_established",
+            f"{exc.code}: {exc.detail}",
+        ) from exc
+    if selected_closure != candidate_closure:
+        raise OwnerProjectionError("owner_n5_optional_closure_role_mismatch")
+
+    rows = _canonical_n11_optional_import_rows(n5_optional_imports)
+    if authority_worker or entry_modules == _N11_SKLEARN_IMPORT_SOURCE_ROOTS:
+        _require_n11_locked_sklearn_rows(rows)
+    return selected_closure, rows
+
+
+def _canonical_n11_optional_import_rows(
+    n5_optional_imports: Any,
+) -> tuple[dict[str, object], ...]:
+    """Freeze only JSON-safe N5 rows so their exact identities enter the N11 digest."""
+
+    rows: list[dict[str, object]] = []
+    for edge, proof in sorted(n5_optional_imports.rows.items()):
+        if type(edge) is not tuple or len(edge) != 6 or type(proof) is not dict:
+            raise OwnerProjectionError("owner_n5_optional_import_row_invalid")
+        try:
+            normalized = json.loads(json.dumps(proof, ensure_ascii=False, sort_keys=True))
+        except (TypeError, ValueError) as exc:
+            raise OwnerProjectionError("owner_n5_optional_import_row_invalid") from exc
+        if type(normalized) is not dict:
+            raise OwnerProjectionError("owner_n5_optional_import_row_invalid")
+        rows.append({"edge": list(edge), "proof": normalized})
+    return tuple(rows)
+
+
+def _require_n11_locked_sklearn_rows(
+    rows: tuple[dict[str, object], ...],
+) -> None:
+    """Require retained wrapper, availability, and exact selected class rows."""
+
+    importer = _N11_SKLEARN_IMPORT_SOURCE_ROOTS[0]
+    wrapper = "polisyos.foundry.methods.catalog.causal._sklearn_compat"
+    observed: dict[str, dict[str, object]] = {}
+    for row in rows:
+        edge = row.get("edge")
+        proof = row.get("proof")
+        if (
+            type(edge) is list
+            and len(edge) == 6
+            and edge[0] == importer
+            and edge[3] == wrapper
+            and type(edge[4]) is str
+            and type(proof) is dict
+        ):
+            observed[edge[4]] = proof
+    required = {"SKLEARN_AVAILABLE", "LinearRegression", "LogisticRegression"}
+    if not required.issubset(observed):
+        raise OwnerProjectionError("owner_n5_locked_sklearn_rows_incomplete")
+    availability_classes = observed["SKLEARN_AVAILABLE"].get("locked_class_imports")
+    if type(availability_classes) is not list or {
+        item[0]
+        for item in availability_classes
+        if type(item) is list and item and type(item[0]) is str
+    } != {"LinearRegression", "LogisticRegression", "SVC"}:
+        raise OwnerProjectionError("owner_n5_locked_sklearn_class_rows_incomplete")
+    for name in ("LinearRegression", "LogisticRegression"):
+        selected = observed[name].get("locked_class_imports")
+        if (
+            type(selected) is not list
+            or len(selected) != 1
+            or type(selected[0]) is not list
+            or not selected[0]
+            or selected[0][0] != name
+        ):
+            raise OwnerProjectionError("owner_n5_locked_sklearn_class_rows_incomplete", name)
 
 
 def _declared_dynamic_producer_refs() -> tuple[str, ...]:

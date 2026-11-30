@@ -1,13 +1,17 @@
 # Foundry Numeric Guardrails
 
 Owner: `@foundry-owners`
-Source of truth: `src/polisyos/foundry/runtime/numeric.py` and its implementation owner `src/polisyos/foundry/execute/_internal/numeric/__init__.py`.
+Source of truth: `src/polisyos/foundry/runtime/numeric.py` and its implementation owner `src/polisyos/foundry/execute/_internal/numeric.py`.
 Source inspection pin: `c35222b3dcf103338175cf300c5fe9487e6416f3`.
 Evidence level: implementation sources inspected at this pin; the selected tests below were not run for this docs-only review.
 
 This note documents shared numeric helpers and selected caller-specific
 invariants. It does not claim that every caller uses these helpers or that a
 finite numerical result validates a scientific model or policy effect.
+
+The implementation is one module under the existing
+`polisyos.foundry.execute._internal.numeric` name. The public Runtime facade
+reexports the original classes, helpers, and constants from that same owner.
 
 ## Domain epsilon policy
 

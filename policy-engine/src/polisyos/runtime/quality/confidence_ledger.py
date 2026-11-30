@@ -21557,13 +21557,20 @@ def _source_optional_import_binding_route(
         ):
             return None
         available_names.add(target.id)
-    if export_name not in imported_names:
-        return None
     source_candidate_only = (
         discovery_only
         and source_index.source_closure_candidate
-        and source_index.n5_recorded_optional_imports is None
     )
+    if source_candidate_only:
+        locked_arm = _source_locked_optional_arms(tree).get(export_name)
+        if locked_arm is not None and locked_arm.statement is statement:
+            # A locked optional import is only a source candidate here. Its
+            # selected provider is established later by the same child's N5
+            # recorder, which reconciles the real initializer event and exact
+            # installed members. Do not resolve the external symbol here.
+            return "module", module_name, None
+    if export_name not in imported_names:
+        return None
     module = _passive_capture_lookup(sys.modules, module_name)
     if not source_candidate_only and type(module) is not types.ModuleType:
         return None
@@ -21982,6 +21989,17 @@ def _source_module_direct_binding_route(
             f"rebound direct source export: {module_name}.{export_name}",
         )
     binding_kind, statement, alias = sites[0]
+    if (
+        discovery_only
+        and source_index.source_closure_candidate
+        and isinstance(statement, ast.Try)
+    ):
+        locked_arm = _source_locked_optional_arms(tree).get(export_name)
+        if locked_arm is not None and locked_arm.statement is statement:
+            # The source-only pass may name the local optional wrapper, but
+            # only a later N5 reconciliation can bind its selected external
+            # provider from this child's recorded import event.
+            return "module", module_name, None
     if binding_kind == "unsupported" and isinstance(statement, ast.Try):
         selected_import_route = _source_optional_import_binding_route(
             repo_root,

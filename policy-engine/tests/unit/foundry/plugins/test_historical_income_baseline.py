@@ -16,6 +16,7 @@ from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.methods._internal.loss import policy_loss_fn as internal_alias
 from polisyos.foundry.methods.loss import policy_loss_fn as public_alias
 from polisyos.foundry.plugins.economics.baselines import normalized_income_budget_loss
+from polisyos.foundry.runtime import numeric as public_numeric
 from polisyos.foundry.runtime.numeric import finite_loss_or_inf
 
 
@@ -70,10 +71,14 @@ def test_empty_historical_population_is_unavailable_not_measured_zero(compiled):
 
 
 def test_aliases_and_real_public_numeric_guard_keep_their_identity():
-    from polisyos.foundry.execute._internal.numeric import finite_loss_or_inf as actual_guard
+    from polisyos.foundry.execute._internal import numeric as numeric_owner
 
     assert internal_alias is public_alias is normalized_income_budget_loss
-    assert finite_loss_or_inf is actual_guard
+    assert all(
+        getattr(public_numeric, name) is getattr(numeric_owner, name)
+        for name in public_numeric.__all__
+    )
+    assert public_numeric.NumericDomain.__module__ == "polisyos.foundry.execute._internal.numeric"
     np.testing.assert_array_equal(
         jax.jit(finite_loss_or_inf)(jnp.asarray([2.0, jnp.nan], dtype=jnp.float32)),
         [jnp.inf, jnp.inf],

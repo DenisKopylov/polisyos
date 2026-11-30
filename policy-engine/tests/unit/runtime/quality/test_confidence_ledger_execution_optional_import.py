@@ -17,7 +17,9 @@ import pytest
     "profile",
     [
         "locked-provider",
+        "locked-provider-exception",
         "ordinary-fallback",
+        "ordinary-fallback-exception",
         "first-party-alias",
         "first-party-loader",
         "package-reexport",
@@ -34,12 +36,16 @@ def test_n5_capture_requires_actual_initializer_and_locked_members(
         "tools/__init__.py": "",
         "tools/_e02_locked_wrapper.py": (
             "try:\n"
-            "    from e02_locked_provider import Model, SVC\n"
-            "    AVAILABLE = True\n"
-            "except ImportError:\n"
-            "    AVAILABLE = False\n"
-            "    class Model:\n"
-            "        def predict(self): return -17\n"
+            + "    from e02_locked_provider import Model, SVC\n"
+            + "    AVAILABLE = True\n"
+            + (
+                "except Exception:\n"
+                if profile.endswith("-exception")
+                else "except ImportError:\n"
+            )
+            + "    AVAILABLE = False\n"
+            + "    class Model:\n"
+            + "        def predict(self): return -17\n"
         ),
         "tools/_e02_locked_consumer.py": (
             "from tools._e02_locked_wrapper import AVAILABLE, Model as Selected\n"
@@ -253,7 +259,7 @@ from pathlib import Path
 
 product, root, profile = sys.argv[1:]
 product, root = Path(product), Path(root)
-fallback = profile == "ordinary-fallback"
+fallback = profile in {"ordinary-fallback", "ordinary-fallback-exception"}
 venv_site = Path(sys.prefix) / "lib/python3.14/site-packages"
 sys.path[:0] = [str(root), str(product / "src"), str(venv_site)]
 plain_import_profile = sys.meta_path[:]
@@ -432,6 +438,15 @@ if profile == "package-reexport":
 if profile.startswith("first-party-"):
     observe_first_party()
     raise SystemExit(0)
+candidate_closure = ledger._resolve_authority_import_closure(
+    root,
+    consumer,
+    include_tools=True,
+    _allow_unrecorded_optional_import_candidates=True,
+)
+assert set(dict(candidate_closure)) == {"tools", consumer, wrapper}
+assert consumer not in sys.modules
+assert wrapper not in sys.modules
 if not fallback:
     sys.path.insert(0, str(site))
 actual = importlib.import_module(consumer)
@@ -455,19 +470,22 @@ def selected_member(name):
     return (name, *retained, hashlib.sha256(lock).hexdigest())
 
 
-def observe(member):
+def observe(member, *, remove_initializer_event=False):
     analysis = ledger._IntegrityAnalysisContext()
     binding = ledger._N5LockedOptionalImports(root, analysis, capture, member)
+    if remove_initializer_event:
+        binding.events.pop((consumer, wrapper), None)
     closure = ledger._resolve_authority_import_closure(
         root, consumer, include_tools=True, _n5_optional_imports=binding,
     )
     analysis.assert_sources_unchanged()
     assert set(dict(closure)) == {"tools", consumer, wrapper}
+    assert set(dict(closure)) == set(dict(candidate_closure))
     return [row for _, row in sorted(binding.rows.items())]
 
-def assert_refused(member, failure):
+def assert_refused(member, failure, *, remove_initializer_event=False):
     try:
-        observe(member)
+        observe(member, remove_initializer_event=remove_initializer_event)
     except ledger.ConfidenceLedgerError as exc:
         assert exc.code == "canonical_loaded_runtime_mismatch", str(exc)
         assert str(exc.__cause__) == failure, str(exc.__cause__)
@@ -490,6 +508,11 @@ else:
     ]
     assert [row[0] for row in members] == [facade, terminal]
     assert all(row[3] == "sha256:" + hashlib.sha256(wheel).hexdigest() for row in members)
+    assert_refused(
+        selected_member,
+        "n5_optional_initializer_edge_not_established",
+        remove_initializer_event=True,
+    )
     if profile == "unconsumed-alias":
         wrapper_module = importlib.import_module(wrapper)
         provider_module = importlib.import_module(facade)

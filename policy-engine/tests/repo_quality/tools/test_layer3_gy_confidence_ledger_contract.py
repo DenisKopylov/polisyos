@@ -3201,6 +3201,31 @@ def test_n11_authority_worker_captures_and_reuses_locked_provider_across_two_pas
         "provider": "sklearn.linear_model",
         "requested_exports": ["LinearRegression", "LogisticRegression"],
     }
+    closure = dict(tuple(row) for row in first["source_closure"])
+    assert closure["polisyos.foundry.methods.catalog.causal._sklearn_compat"] == (
+        "src/polisyos/foundry/methods/catalog/causal/_sklearn_compat.py"
+    )
+    assert closure["polisyos.foundry.methods.catalog.causal.nuisance_backends"] == (
+        "src/polisyos/foundry/methods/catalog/causal/nuisance_backends.py"
+    )
+    optional_import_rows = first["locked_optional_import_rows"]
+    assert first["locked_optional_import_rows_sha256"] == adapter._content_sha256(
+        tuple(optional_import_rows)
+    )
+    optional_imports_by_name = {
+        row["edge"][4]: row["proof"]
+        for row in optional_import_rows
+        if row["edge"][0] == "polisyos.foundry.methods.catalog.causal.nuisance_backends"
+    }
+    assert set(optional_imports_by_name) >= {
+        "SKLEARN_AVAILABLE",
+        "LinearRegression",
+        "LogisticRegression",
+    }
+    assert {
+        row[0]
+        for row in optional_imports_by_name["SKLEARN_AVAILABLE"]["locked_class_imports"]
+    } == {"LinearRegression", "LogisticRegression", "SVC"}
     assert first["propensity_backend"] == "logistic"
     probabilities = first["propensity_probabilities"]
     assert abs(first["outcome_line_prediction_at_4"] - 14.0) <= 1e-12
@@ -3265,11 +3290,23 @@ def test_n11_authority_worker_refuses_a_missing_selected_wheel_before_target_imp
     not _LOCKED_CAPTURED_HOST_AVAILABLE,
     reason="requires tools/authority with the locked-wheel-providers profile",
 )
-def test_n11_authority_worker_binding_removal_blocks_terminal_and_preserves_output(
+@pytest.mark.parametrize(
+    ("authority_scenario", "expected_detail"),
+    [
+        ("binding_probe_remove_after_first", "n11_worker_provider_endpoint_not_current"),
+        (
+            "binding_probe_remove_optional_event_after_first",
+            "n11_worker_optional_initializer_event_not_established",
+        ),
+    ],
+)
+def test_n11_authority_worker_removal_blocks_terminal_and_preserves_output(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    authority_scenario: str,
+    expected_detail: str,
 ) -> None:
-    """Removing the consumed callback before pass two prevents terminal receipt and write."""
+    """Removing selected evidence before pass two prevents terminal receipt and write."""
 
     contract = checker._read_contract(POLICY_ENGINE_ROOT / checker.OUTPUT_PATH)
     catalog_path = tmp_path / "probe-catalog.bin"
@@ -3299,14 +3336,14 @@ def test_n11_authority_worker_binding_removal_blocks_terminal_and_preserves_outp
         cold=True,
         write_output=True,
         authority_worker=True,
-        authority_scenario="binding_probe_remove_after_first",
+        authority_scenario=authority_scenario,
     )
 
     assert report["status"] == "fail"
     worker_issue = next(
         issue for issue in report["issues"] if issue["code"] == "closeout_worker_error"
     )
-    assert worker_issue["detail"] == "n11_worker_provider_endpoint_not_current"
+    assert worker_issue["detail"] == expected_detail
     assert report["second_pass_started"] is True
     assert report["authority_capture_receipt"] is None
     assert report["process_group_clean"] is True

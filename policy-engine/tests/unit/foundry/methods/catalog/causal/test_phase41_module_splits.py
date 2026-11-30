@@ -74,6 +74,22 @@ def test_id_engine_split_modules_preserve_legacy_runtime_surface() -> None:
         "polisyos.foundry.methods.catalog.causal.id_engine.transport"
     )
     contracts = importlib.import_module("polisyos.foundry.methods.catalog.causal._id_contracts")
+    ledger = importlib.import_module("polisyos.runtime.quality.confidence_ledger")
+
+    for child in (core, transport, counterfactual, api):
+        child_name = child.__name__.rsplit(".", 1)[-1]
+        assert vars(runtime)[child_name] is child
+        candidate = ledger._source_module_import_route_candidate(
+            ledger._loaded_policy_engine_root(),
+            runtime.__name__,
+            child_name,
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+            discovery_only=True,
+        )
+        assert candidate.route == ("module", child.__name__, None)
+        assert candidate.binding_basis == "direct"
+        assert not candidate.package_initializer_effect_unknown
 
     assert runtime.id_algorithm is api.id_algorithm
     assert runtime.IdentificationResult is core.IdentificationResult

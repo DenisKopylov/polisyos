@@ -3926,10 +3926,17 @@ def _closeout_authority_worker_entry(
     scenario = worker_kwargs.pop("authority_scenario", "n11_closeout")
     if scenario == "n11_closeout":
         worker_target = _closeout_worker_main
-    elif scenario in {"binding_probe", "binding_probe_remove_after_first"}:
+    elif scenario in {
+        "binding_probe",
+        "binding_probe_remove_after_first",
+        "binding_probe_remove_optional_event_after_first",
+    }:
         worker_target = _n11_binding_probe_worker
         worker_kwargs["_remove_binding_after_first"] = (
             scenario == "binding_probe_remove_after_first"
+        )
+        worker_kwargs["_remove_optional_event_after_first"] = (
+            scenario == "binding_probe_remove_optional_event_after_first"
         )
     else:
         raise RuntimeError("n11_worker_scenario_unsupported")
@@ -3972,6 +3979,13 @@ def _n11_binding_probe_worker(
     """Run a compact real-provider use twice in the captured worker process."""
 
     remove_after_first = worker_kwargs.pop("_remove_binding_after_first", False)
+    remove_optional_event_after_first = worker_kwargs.pop(
+        "_remove_optional_event_after_first", False
+    )
+    repo_root = Path(str(worker_kwargs.pop("repo_root")))
+    from polisyos.runtime.quality import confidence_ledger
+
+    analysis = confidence_ledger._IntegrityAnalysisContext()
     ordinal = 0
     _send_n11_worker_message(connection, {"kind": "worker_ready", "pid": os.getpid()})
     host = sys.__dict__.get("_polisyos_loaded_host_v1")
@@ -3998,9 +4012,24 @@ def _n11_binding_probe_worker(
                 )
                 continue
             if milestone == "provider_import_resolved":
-                state = _n11_binding_probe_imports(host)
+                analysis_token = confidence_ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+                try:
+                    state = _n11_binding_probe_imports(host, repo_root, analysis)
+                finally:
+                    confidence_ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(analysis_token)
             elif milestone == "source_binding_reopened":
-                state = _n11_binding_probe_members(host, state)
+                analysis_token = confidence_ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+                try:
+                    state = _n11_binding_probe_members(
+                        host,
+                        state,
+                        remove_initializer_event=(
+                            stage == "binding_probe_second"
+                            and remove_optional_event_after_first
+                        ),
+                    )
+                finally:
+                    confidence_ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(analysis_token)
             elif milestone == "backend_fit_completed":
                 result = _n11_binding_probe_fit(state)
             ordinal += 1
@@ -4038,15 +4067,30 @@ def _n11_binding_probe_worker(
         if result_role == "first":
             command = connection.recv()
             _RunSecondPassCommand.model_validate(command, strict=True)
+    analysis.assert_sources_unchanged()
     _send_n11_worker_message(connection, {"kind": "worker_complete", "pid": os.getpid()})
     del profile_path
 
 
-def _n11_binding_probe_imports(host: dict[str, object]) -> dict[str, object]:
+def _n11_binding_probe_imports(
+    host: dict[str, object], repo_root: Path, analysis: Any
+) -> dict[str, object]:
     """Resolve the actual optional provider and wrapper objects in this child."""
 
     compat_name = "polisyos.foundry.methods.catalog.causal._sklearn_compat"
     wrapper_name = "polisyos.foundry.methods.catalog.causal.nuisance_backends"
+    from tools.quality.validation import layer3_gy_confidence_ledger_contract as owner_adapter
+
+    candidate_closure = owner_adapter._owner_source_closure(
+        repo_root,
+        entry_modules=owner_adapter._N11_SKLEARN_IMPORT_SOURCE_ROOTS,
+    )
+    candidate_members = dict(candidate_closure)
+    if any(
+        candidate_members.get(name) is None
+        for name in (compat_name, wrapper_name)
+    ):
+        raise RuntimeError("n11_worker_optional_candidate_closure_incomplete")
     compat = importlib.import_module(compat_name)
     wrapper = importlib.import_module(wrapper_name)
     facade = importlib.import_module("sklearn.linear_model")
@@ -4076,13 +4120,19 @@ def _n11_binding_probe_imports(host: dict[str, object]) -> dict[str, object]:
         "logistic": logistic,
         "compat_name": compat_name,
         "wrapper_name": wrapper_name,
+        "repo_root": repo_root,
+        "analysis": analysis,
+        "candidate_closure": candidate_closure,
     }
 
 
 def _n11_binding_probe_members(
-    host: dict[str, object], state: dict[str, object]
+    host: dict[str, object],
+    state: dict[str, object],
+    *,
+    remove_initializer_event: bool = False,
 ) -> dict[str, object]:
-    """Reopen the held callback at each pass and reconcile exact provider members."""
+    """Reopen N5 source/member evidence at each pass in the same worker."""
 
     reader = host.get("locked_python_member")
     if not callable(reader):
@@ -4125,7 +4175,42 @@ def _n11_binding_probe_members(
         importer_attribute="LogisticRegression",
         provider_export="LogisticRegression",
     )
-    return {**state, "python_members": members, "native_member": native_member, "events": events}
+    from polisyos.runtime.quality import confidence_ledger
+    from tools.quality.validation import layer3_gy_confidence_ledger_contract as owner_adapter
+
+    n5_optional_imports = confidence_ledger._n5_locked_optional_imports(
+        state["repo_root"],
+        state["analysis"],
+    )
+    if n5_optional_imports is None or n5_optional_imports.capture is not capture:
+        raise RuntimeError("n11_worker_optional_source_capture_not_current")
+    if remove_initializer_event:
+        n5_optional_imports.events.pop(
+            (state["wrapper_name"], state["compat_name"]),
+            None,
+        )
+    try:
+        selected_closure, optional_import_rows = owner_adapter._reconcile_n11_optional_import_closure(
+            state["repo_root"],
+            state["analysis"],
+            state["candidate_closure"],
+            entry_modules=owner_adapter._N11_SKLEARN_IMPORT_SOURCE_ROOTS,
+            n5_optional_imports=n5_optional_imports,
+        )
+    except owner_adapter.OwnerProjectionError as exc:
+        if remove_initializer_event:
+            raise RuntimeError("n11_worker_optional_initializer_event_not_established") from exc
+        raise
+    optional_import_rows_sha256 = owner_adapter._content_sha256(optional_import_rows)
+    return {
+        **state,
+        "python_members": members,
+        "native_member": native_member,
+        "events": events,
+        "selected_closure": selected_closure,
+        "optional_import_rows": optional_import_rows,
+        "optional_import_rows_sha256": optional_import_rows_sha256,
+    }
 
 
 def _n11_binding_probe_fit(state: dict[str, object]) -> dict[str, object]:
@@ -4192,6 +4277,9 @@ def _n11_binding_probe_fit(state: dict[str, object]) -> dict[str, object]:
         ],
         "locked_python_members": [list(member) for member in state["python_members"]],
         "locked_native_member": list(state["native_member"]),
+        "source_closure": [list(member) for member in state["selected_closure"]],
+        "locked_optional_import_rows": list(state["optional_import_rows"]),
+        "locked_optional_import_rows_sha256": state["optional_import_rows_sha256"],
     }
 
 
@@ -4776,7 +4864,11 @@ def _read_n11_closed_capture_receipt(
         {row[0] for row in native_members}
     ) != len(native_members):
         raise RuntimeError("n11_worker_closed_provider_member_duplicate")
-    if scenario in {"binding_probe", "binding_probe_remove_after_first"}:
+    if scenario in {
+        "binding_probe",
+        "binding_probe_remove_after_first",
+        "binding_probe_remove_optional_event_after_first",
+    }:
         if {row[0] for row in members} != {
             "sklearn.linear_model",
             "sklearn.linear_model._base",
@@ -4812,6 +4904,7 @@ def _run_closeout_worker(
         "n11_closeout",
         "binding_probe",
         "binding_probe_remove_after_first",
+        "binding_probe_remove_optional_event_after_first",
     }:
         raise ValueError("n11_worker_scenario_unsupported")
     context = multiprocessing.get_context(process_start_method)

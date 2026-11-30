@@ -35,6 +35,7 @@ from polisyos.foundry.methods.base import (
 from polisyos.foundry.methods.catalog._payloads import extract_model_payload
 from polisyos.foundry.methods.catalog.causal.protocols import PanelObservationalData
 from polisyos.ir.analytics.forecasting_uncertainty import (
+    FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
     FanChartSpec,
     ForecastCalibrationMethod,
     ForecastCoverageDiagnostic,
@@ -45,6 +46,7 @@ from polisyos.ir.analytics.forecasting_uncertainty import (
     HorizonPolicyRule,
     HorizonPolicySpec,
     HorizonQuantileSet,
+    evaluate_interval_coverage_tests,
 )
 
 from .protocols import (
@@ -361,57 +363,6 @@ def _persistence_from_params(params: Mapping[str, float]) -> float | None:
     return total if found else None
 
 
-def _chi_square_tail_df1(statistic: float) -> float:
-    return math.erfc(math.sqrt(max(statistic, 0.0) / 2.0))
-
-
-def _christoffersen_pvalues(covered: np.ndarray, alpha: float) -> tuple[float | None, float | None]:
-    hits = np.asarray(covered, dtype=bool).astype(int).reshape(-1)
-    if hits.size < 2:
-        return None, None
-
-    misses = 1 - hits
-    n_obs = int(misses.size)
-    n_miss = int(np.sum(misses))
-    alpha = min(max(float(alpha), 1e-12), 1.0 - 1e-12)
-    p_hat = n_miss / max(n_obs, 1)
-    loglik_null = n_miss * math.log(alpha) + (n_obs - n_miss) * math.log(1.0 - alpha)
-    loglik_alt = n_miss * math.log(max(p_hat, 1e-12)) + (n_obs - n_miss) * math.log(
-        max(1.0 - p_hat, 1e-12)
-    )
-    lr_uc = -2.0 * (loglik_null - loglik_alt)
-    conditional = _chi_square_tail_df1(lr_uc)
-
-    n00 = n01 = n10 = n11 = 0
-    for left, right in zip(misses[:-1], misses[1:], strict=True):
-        if left == 0 and right == 0:
-            n00 += 1
-        elif left == 0 and right == 1:
-            n01 += 1
-        elif left == 1 and right == 0:
-            n10 += 1
-        else:
-            n11 += 1
-    total = n00 + n01 + n10 + n11
-    if total == 0:
-        return conditional, None
-
-    pi = (n01 + n11) / max(total, 1)
-    pi01 = n01 / max(n00 + n01, 1)
-    pi11 = n11 / max(n10 + n11, 1)
-    null_loglik = (n00 + n10) * math.log(max(1.0 - pi, 1e-12)) + (n01 + n11) * math.log(
-        max(pi, 1e-12)
-    )
-    alt_loglik = (
-        n00 * math.log(max(1.0 - pi01, 1e-12))
-        + n01 * math.log(max(pi01, 1e-12))
-        + n10 * math.log(max(1.0 - pi11, 1e-12))
-        + n11 * math.log(max(pi11, 1e-12))
-    )
-    independence = _chi_square_tail_df1(-2.0 * (null_loglik - alt_loglik))
-    return conditional, independence
-
-
 def _weighted_interval_score(
     y_true: np.ndarray,
     lower: np.ndarray,
@@ -551,6 +502,7 @@ def _summarize_interval_diagnostics(
     all_levels: tuple[float, ...],
     nominal_coverage: float,
     calibration_store: ArtifactStore | None = None,
+    sequence_lengths: list[int] | None = None,
 ) -> dict[str, Any]:
     if calibration_store is not None and not isinstance(
         calibration_store, CoreJSONArtifactBoundedMemberReader
@@ -561,9 +513,8 @@ def _summarize_interval_diagnostics(
     lower = np.asarray([item[0] for item in primary_intervals], dtype=float)
     upper = np.asarray([item[1] for item in primary_intervals], dtype=float)
     covered = (y_true >= lower) & (y_true <= upper)
-    conditional_pvalue, independence_pvalue = _christoffersen_pvalues(
-        covered,
-        alpha=1.0 - nominal_coverage,
+    coverage_tests = evaluate_interval_coverage_tests(
+        covered, nominal_coverage, sequence_lengths=sequence_lengths
     )
     calibration_ref = None
     if calibration_store is None:
@@ -594,8 +545,14 @@ def _summarize_interval_diagnostics(
         "upper": upper,
         "covered": covered,
         "empirical_coverage": float(np.mean(covered)) if covered.size else None,
-        "conditional_pvalue": conditional_pvalue,
-        "independence_pvalue": independence_pvalue,
+        "conditional_pvalue": coverage_tests.conditional.pvalue
+        if coverage_tests.conditional
+        else None,
+        "independence_pvalue": coverage_tests.independence.pvalue
+        if coverage_tests.independence
+        else None,
+        "coverage_likelihood_tests": coverage_tests.to_diagnostic(),
+        "coverage_test_observations": coverage_tests.observed_evidence(),
         "report": report,
         "mean_interval_width": float(np.mean(upper - lower)),
         "wis": wis,
@@ -703,6 +660,7 @@ def _evaluate_panel_volatility_scenario(
     ordered_groups = sorted({str(group_map[entity]) for entity in entity_list})
     intervals_by_level = {level: [] for level in all_levels}
     y_values: list[float] = []
+    sequence_lengths: list[int] = []
     evaluation_modes: set[str] = set()
     total_breaks = 0
     total_regimes = 0
@@ -753,7 +711,9 @@ def _evaluate_panel_volatility_scenario(
                     continue
                 if payload is None:
                     continue
-                y_values.extend(payload["eval_series"].tolist())
+                series_values = payload["eval_series"].tolist()
+                y_values.extend(series_values)
+                sequence_lengths.append(len(series_values))
                 for level in all_levels:
                     intervals_by_level[level].extend(payload["intervals"][level])
                 evaluation_modes.add(str(payload["evaluation_mode"]))
@@ -772,6 +732,7 @@ def _evaluate_panel_volatility_scenario(
         intervals_by_level=intervals_by_level,
         all_levels=all_levels,
         nominal_coverage=nominal_coverage,
+        sequence_lengths=sequence_lengths,
     )
     empirical = diagnostics["empirical_coverage"]
     return {
@@ -792,6 +753,7 @@ def _evaluate_panel_volatility_scenario(
         "max_calibration_error": diagnostics["report"].metrics.mce,
         "conditional_coverage_pvalue": diagnostics["conditional_pvalue"],
         "independence_pvalue": diagnostics["independence_pvalue"],
+        "coverage_likelihood_tests": diagnostics["coverage_likelihood_tests"],
         "mean_interval_width": diagnostics["mean_interval_width"],
         "wis": diagnostics["wis"],
     }
@@ -808,7 +770,7 @@ def _volatility_diagnostic_state(
         return HorizonDiagnosticState.RED
     if empirical_coverage < nominal_coverage - 0.10:
         return HorizonDiagnosticState.RED
-    if conditional_pvalue is not None and conditional_pvalue < 0.05:
+    if conditional_pvalue is None or conditional_pvalue < 0.05:
         return HorizonDiagnosticState.RED
     if independence_pvalue is not None and independence_pvalue < 0.05:
         return HorizonDiagnosticState.RED
@@ -832,6 +794,8 @@ def _build_nonstationary_uncertainty_bundle(
     sigma_forecast: float,
     regime_flags: tuple[str, ...],
     sample_size_assumption: str,
+    coverage_likelihood_tests: dict[str, Any],
+    coverage_test_observations: dict[str, Any] | None,
 ) -> ForecastingUncertaintyBundle:
     generated_at = datetime.now(UTC)
     quantile_levels = (0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95)
@@ -857,6 +821,7 @@ def _build_nonstationary_uncertainty_bundle(
     }
     gap = None if empirical_coverage is None else float(empirical_coverage - nominal_coverage)
     return ForecastingUncertaintyBundle(
+        schema_version=FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
         method_fqn=method_fqn,
         target_id=target_id,
         generated_at=generated_at,
@@ -922,7 +887,13 @@ def _build_nonstationary_uncertainty_bundle(
         nominal_coverage=nominal_coverage,
         sample_size_assumption=sample_size_assumption,
         regime_assumption="group-specific finite structural breaks",
-        metadata={"bundle_scope": "policy_risk_nonstationary_garch"},
+        metadata={
+            "bundle_scope": "policy_risk_nonstationary_garch",
+            "coverage_likelihood_tests": coverage_likelihood_tests,
+            "coverage_test_observations_by_horizon": (
+                {"1": coverage_test_observations} if coverage_test_observations else {}
+            ),
+        },
     )
 
 
@@ -1528,6 +1499,7 @@ class NonstationaryGARCHEstimator:
         break_records: list[VolatilityBreak] = []
         warnings: list[str] = []
         global_y: list[float] = []
+        global_sequence_lengths: list[int] = []
         global_intervals: dict[float, list[tuple[float, float]]] = {
             level: [] for level in all_levels
         }
@@ -1584,6 +1556,7 @@ class NonstationaryGARCHEstimator:
                 entity_std_error_rows: list[dict[str, float]] = []
                 segment_conditional_vols: list[np.ndarray] = []
                 segment_eval_y: list[float] = []
+                segment_sequence_lengths: list[int] = []
                 segment_intervals: dict[float, list[tuple[float, float]]] = {
                     level: [] for level in all_levels
                 }
@@ -1622,7 +1595,9 @@ class NonstationaryGARCHEstimator:
                     segment_next_sigmas.append(float(payload["next_sigma"]))
                     segment_next_means.append(float(payload["next_mean"]))
                     loss_diagnostics.append(payload["loss_diag"])
-                    segment_eval_y.extend(payload["eval_series"].tolist())
+                    series_values = payload["eval_series"].tolist()
+                    segment_eval_y.extend(series_values)
+                    segment_sequence_lengths.append(len(series_values))
                     for level in all_levels:
                         segment_intervals[level].extend(payload["intervals"][level])
                     evaluation_modes.add(str(payload["evaluation_mode"]))
@@ -1671,6 +1646,7 @@ class NonstationaryGARCHEstimator:
                     intervals_by_level=segment_intervals,
                     all_levels=all_levels,
                     nominal_coverage=nominal_coverage,
+                    sequence_lengths=segment_sequence_lengths,
                 )
                 segment_y = segment_summary["y_true"]
                 primary_lower = segment_summary["lower"]
@@ -1719,6 +1695,9 @@ class NonstationaryGARCHEstimator:
                             "max_calibration_error": segment_report.metrics.mce,
                             "conditional_coverage_pvalue": conditional_pvalue,
                             "independence_pvalue": independence_pvalue,
+                            "coverage_likelihood_tests": segment_summary[
+                                "coverage_likelihood_tests"
+                            ],
                             "wis": wis,
                             "coverage_semantics": (
                                 "blocked_holdout"
@@ -1736,6 +1715,7 @@ class NonstationaryGARCHEstimator:
                 )
 
                 global_y.extend(segment_y.tolist())
+                global_sequence_lengths.extend(segment_sequence_lengths)
                 for level in all_levels:
                     global_intervals[level].extend(segment_intervals[level])
                 next_sigmas.extend(segment_next_sigmas)
@@ -1750,6 +1730,7 @@ class NonstationaryGARCHEstimator:
             intervals_by_level=global_intervals,
             all_levels=all_levels,
             nominal_coverage=nominal_coverage,
+            sequence_lengths=global_sequence_lengths,
         )
         overall_y = overall_summary["y_true"]
         overall_primary_lower = overall_summary["lower"]
@@ -1792,6 +1773,7 @@ class NonstationaryGARCHEstimator:
                 "max_calibration_error": overall_report.metrics.mce,
                 "conditional_coverage_pvalue": overall_conditional_pvalue,
                 "independence_pvalue": overall_independence_pvalue,
+                "coverage_likelihood_tests": overall_summary["coverage_likelihood_tests"],
                 "mean_interval_width": mean_interval_width,
                 "wis": overall_wis,
             }
@@ -1873,6 +1855,7 @@ class NonstationaryGARCHEstimator:
                 "wis": overall_wis,
                 "coverage_scope": "group_segment_pooled",
                 "coverage_semantics": coverage_semantics,
+                "coverage_likelihood_tests": overall_summary["coverage_likelihood_tests"],
                 "scenario_benchmarks": benchmark_scenarios,
             },
         )
@@ -1914,6 +1897,8 @@ class NonstationaryGARCHEstimator:
             point_forecast=point_forecast,
             sigma_forecast=sigma_forecast,
             regime_flags=tuple(regime_flags),
+            coverage_likelihood_tests=overall_summary["coverage_likelihood_tests"],
+            coverage_test_observations=overall_summary["coverage_test_observations"],
             sample_size_assumption=(
                 "blocked holdout over the tail of each regime when feasible"
                 if coverage_semantics == "blocked_holdout"

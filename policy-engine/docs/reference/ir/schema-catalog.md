@@ -12,7 +12,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1690`.
+- Total IR types: `1691`.
 - Public/root-or-package facade types: `694`.
 - ABI snapshot-backed types: `103`.
 - Export enumeration covers these public packages:
@@ -31,7 +31,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Section | Type count | Public types | Snapshot-backed |
 | ------- | ---------- | ------------ | ---------------- |
-| `analytics` | 1042 | 347 | 45 |
+| `analytics` | 1043 | 347 | 45 |
 | `artifacts` | 30 | 3 | 0 |
 | `governance` | 99 | 27 | 8 |
 | `kernel` | 60 | 54 | 0 |
@@ -49,6 +49,29 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `schemas` | 6 | 6 | 0 |
 
 ## Analytics
+
+### `polisyos.ir.analytics._interval_coverage.IntervalCoverageTests` { #polisyos-ir-analytics-interval-coverage-intervalcoveragetests }
+
+- Kind: `dataclass`
+- Public status: `internal`
+- Current version: `—`
+- Exported from: —
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: —
+- Summary: Separate asymptotic likelihood-ratio tests and their observed sample bases.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `observation_count` | `int` | `yes` | `—` | — |
+| `sequence_count` | `int` | `yes` | `—` | — |
+| `transition_counts` | `dict[str, int] \| None` | `no` | `None` | — |
+| `unconditional` | `_LikelihoodRatio \| None` | `no` | `None` | — |
+| `independence` | `_LikelihoodRatio \| None` | `no` | `None` | — |
+| `conditional` | `_LikelihoodRatio \| None` | `no` | `None` | — |
+| `conditional_on_first` | `_LikelihoodRatio \| None` | `no` | `None` | — |
+| `unavailable_reason` | `str \| None` | `no` | `None` | — |
+| `observations` | `_CoverageObservations \| None` | `no` | `None` | — |
 
 ### `polisyos.ir.analytics._owner_admission.OwnedJSONRepresentation` { #polisyos-ir-analytics-owner-admission-ownedjsonrepresentation }
 

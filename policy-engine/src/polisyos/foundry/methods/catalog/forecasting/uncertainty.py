@@ -12,6 +12,7 @@ import numpy as np
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.foundry.methods.base import SlotSpec, SlotType, Unit
 from polisyos.ir.analytics.forecasting_uncertainty import (
+    FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
     FanChartSpec,
     ForecastCalibrationMethod,
     ForecastCoverageDiagnostic,
@@ -23,9 +24,11 @@ from polisyos.ir.analytics.forecasting_uncertainty import (
     HorizonPolicyRule,
     HorizonPolicySpec,
     HorizonQuantileSet,
+    IntervalCoverageTests,
     ReconciliationCertificate,
     ReconciliationMethod,
     ReconciliationStatus,
+    evaluate_interval_coverage_tests,
 )
 from polisyos.ir.artifacts import ArtifactStore, put_json_artifact
 from polisyos.ir.model_layer.canon import CanonSpec
@@ -312,6 +315,7 @@ def _persist_json_ref(
     kind: str,
     schema_name: str,
     schema_version: str = "1.0",
+    return_selected_profile: bool = False,
 ) -> ArtifactRefModel:
     ref = put_json_artifact(
         _ensure_ir_artifact_store(store),
@@ -320,6 +324,7 @@ def _persist_json_ref(
         schema_name=schema_name,
         schema_version=schema_version,
         canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=return_selected_profile,
     )
     return ArtifactRefModel.model_validate(ref)
 
@@ -338,72 +343,6 @@ def _conformal_radius(abs_errors: np.ndarray, coverage: float) -> np.ndarray:
     if radius.shape == (1,):
         return radius.reshape(())
     return radius
-
-
-def _miss_sequence(covered: np.ndarray) -> np.ndarray:
-    arr = np.asarray(covered, dtype=bool)
-    if arr.ndim == 1:
-        return (~arr).astype(int)
-    return (~np.all(arr, axis=tuple(range(1, arr.ndim)))).astype(int)
-
-
-def _log_prob_bernoulli(count_ones: int, count_total: int, p: float) -> float:
-    if count_total <= 0:
-        return 0.0
-    p = min(max(float(p), _EPS), 1.0 - _EPS)
-    return count_ones * math.log(p) + (count_total - count_ones) * math.log(1.0 - p)
-
-
-def _chi_square_tail_df1(statistic: float) -> float:
-    return math.erfc(math.sqrt(max(statistic, 0.0) / 2.0))
-
-
-def _chi_square_tail_df2(statistic: float) -> float:
-    return math.exp(-max(statistic, 0.0) / 2.0)
-
-
-def _christoffersen_pvalues(
-    miss_sequence: np.ndarray, alpha: float
-) -> tuple[float | None, float | None]:
-    misses = np.asarray(miss_sequence, dtype=int).reshape(-1)
-    if misses.size < 2:
-        return None, None
-
-    n1 = int(np.sum(misses))
-    n = int(misses.size)
-    p_hat = n1 / max(n, 1)
-    lr_uc = -2.0 * (_log_prob_bernoulli(n1, n, alpha) - _log_prob_bernoulli(n1, n, p_hat))
-    conditional_pvalue = _chi_square_tail_df1(lr_uc)
-
-    n00 = n01 = n10 = n11 = 0
-    for left, right in zip(misses[:-1], misses[1:], strict=True):
-        if left == 0 and right == 0:
-            n00 += 1
-        elif left == 0 and right == 1:
-            n01 += 1
-        elif left == 1 and right == 0:
-            n10 += 1
-        else:
-            n11 += 1
-    total = n00 + n01 + n10 + n11
-    if total == 0:
-        return conditional_pvalue, None
-
-    pi = (n01 + n11) / max(total, 1)
-    pi01 = n01 / max(n00 + n01, 1)
-    pi11 = n11 / max(n10 + n11, 1)
-    null_loglik = (n00 + n10) * math.log(max(1.0 - pi, _EPS)) + (n01 + n11) * math.log(
-        max(pi, _EPS)
-    )
-    alt_loglik = (
-        n00 * math.log(max(1.0 - pi01, _EPS))
-        + n01 * math.log(max(pi01, _EPS))
-        + n10 * math.log(max(1.0 - pi11, _EPS))
-        + n11 * math.log(max(pi11, _EPS))
-    )
-    lr_ind = -2.0 * (null_loglik - alt_loglik)
-    independence_pvalue = _chi_square_tail_df1(lr_ind)
-    return conditional_pvalue, independence_pvalue
 
 
 def _weighted_interval_score(errors: np.ndarray, radius: np.ndarray, alpha: float) -> float:
@@ -492,6 +431,8 @@ def build_residual_conformal_bundle(
     mean_interval_width: dict[int, float | None] = {}
     conditional_pvalues: dict[int, float | None] = {}
     independence_pvalues: dict[int, float | None] = {}
+    coverage_tests_by_horizon: dict[str, dict[str, Any]] = {}
+    coverage_observations_by_horizon: dict[str, dict[str, Any]] = {}
     wis_by_horizon: dict[int, float | None] = {}
     sample_count_by_horizon: dict[int, int] = {}
     interval_hit_sequences: dict[int, list[int]] = {}
@@ -515,10 +456,18 @@ def build_residual_conformal_bundle(
             last_radius = radius
             covered = abs_errors <= radius
             empirical = float(np.mean(covered))
-            miss_sequence = _miss_sequence(covered)
-            conditional_pvalue, independence_pvalue = _christoffersen_pvalues(miss_sequence, alpha)
             wis = _weighted_interval_score(error_array, radius, alpha)
             sample_count = int(error_array.shape[0])
+            if covered.size == sample_count:
+                coverage_tests = evaluate_interval_coverage_tests(
+                    covered.reshape(-1), nominal_coverage
+                )
+            else:
+                # The conformal target is marginal for each series. The probability of
+                # an all-series hit at an origin depends on their joint distribution.
+                coverage_tests = IntervalCoverageTests(
+                    sample_count, 1, unavailable_reason="joint_nominal_coverage_not_established"
+                )
         else:
             error_array = np.empty((0,) + tuple(forecast.shape[1:]), dtype=float)
             abs_errors = None
@@ -530,10 +479,18 @@ def build_residual_conformal_bundle(
             )
             radius = np.asarray(base_radius, dtype=float) * scale_multiplier
             empirical = None
-            conditional_pvalue = None
-            independence_pvalue = None
             wis = None
+            coverage_tests = IntervalCoverageTests(0, 0, unavailable_reason="no_observations")
 
+        conditional_pvalue = (
+            coverage_tests.conditional.pvalue if coverage_tests.conditional else None
+        )
+        independence_pvalue = (
+            coverage_tests.independence.pvalue if coverage_tests.independence else None
+        )
+        coverage_tests_by_horizon[str(horizon)] = coverage_tests.to_diagnostic()
+        if (evidence := coverage_tests.observed_evidence()) is not None:
+            coverage_observations_by_horizon[str(horizon)] = evidence
         point = np.asarray(forecast[horizon - 1], dtype=float)
         lower = point - radius
         upper = point + radius
@@ -617,6 +574,7 @@ def build_residual_conformal_bundle(
                 "independence_pvalue_by_horizon": {
                     str(h): value for h, value in independence_pvalues.items()
                 },
+                "coverage_likelihood_tests_by_horizon": coverage_tests_by_horizon,
                 "hit_sequences_by_horizon": {
                     str(h): value for h, value in interval_hit_sequences.items()
                 },
@@ -627,6 +585,8 @@ def build_residual_conformal_bundle(
             },
             kind="ir.forecasting_pit_summary",
             schema_name="ir.forecasting_pit_summary",
+            schema_version=FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
+            return_selected_profile=True,
         )
 
     posterior_predictive_ref: ArtifactRefModel | None = None
@@ -679,6 +639,7 @@ def build_residual_conformal_bundle(
         bundle_gate_eligible = False
 
     return ForecastingUncertaintyBundle(
+        schema_version=FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
         method_fqn=method_fqn,
         source_method=source_method or method_fqn,
         target_id=target_id,
@@ -727,6 +688,8 @@ def build_residual_conformal_bundle(
             "method_note": method_note,
             "history_observations": int(observed.shape[0]),
             **dict(extra_metadata or {}),
+            "coverage_likelihood_tests_by_horizon": coverage_tests_by_horizon,
+            "coverage_test_observations_by_horizon": coverage_observations_by_horizon,
         },
     )
 

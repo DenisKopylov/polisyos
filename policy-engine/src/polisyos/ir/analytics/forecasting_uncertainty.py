@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import itertools
+import json
 import math
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.ir.analytics._interval_coverage import (
+    IntervalCoverageTests,
+    _CoverageObservations,
+    evaluate_interval_coverage_tests,
+)
 from polisyos.ir.analytics._owner_admission import (
     OwnedJSONRepresentation,
     declare_model_owner,
@@ -36,9 +42,10 @@ from polisyos.ir.artifacts.io import (
     _get_owned_json_artifact,
     _put_owned_json_artifact,
     _validate_return_selected_profile_flag,
+    get_json_artifact,
 )
-from polisyos.ir.migrations.base import CompatibilityMode
-from polisyos.ir.model_layer.canon import CanonSpec, CanonViolation
+from polisyos.ir.migrations.base import CompatibilityMode, IRRepresentationKey
+from polisyos.ir.model_layer.canon import CanonSpec, CanonViolation, to_canonical_bytes
 from polisyos.ir.registry.refs import ArtifactRefModel, ForecastingUncertaintyBundleRef
 
 if TYPE_CHECKING:
@@ -49,6 +56,11 @@ else:
 
 type _NormalizedNumericPayload = float | tuple[_NormalizedNumericPayload, ...]
 type _NumericPayloadShape = tuple[int | str | _NumericPayloadShape, ...]
+FORECAST_INTERVAL_HIT_SCHEMA_VERSION = "1.1"
+_COVERAGE_EVIDENCE_KEY = "coverage_test_observations_by_horizon"
+_GARCH_METHOD = "econometrics.panel.nonstationary_garch"
+_PIT_SUMMARY_KIND = "ir.forecasting_pit_summary"
+_LEGACY_ROLLING_COVERAGE_FLAG = "conditional_coverage_unavailable_in_full_generalitiy"
 
 
 def _coerce_python_numeric(value: object) -> object:
@@ -523,6 +535,22 @@ class ForecastingUncertaintyBundle(BaseModel):
     def to_truthfulness_receipt(self) -> TruthfulnessReceipt:
         """Map forecasting uncertainty evidence into the shared runtime truthfulness surface."""
 
+        tests = self._recompute_interval_coverage()
+        joint_gate_held = self._requires_joint_coverage() and (
+            not self.prediction_interval
+            or any(
+                not self._joint_gate_eligible(tests.get(interval.horizon))
+                for interval in self.prediction_interval
+            )
+        )
+        current_gate_eligible = self.horizon_policy.gate_eligible and not joint_gate_held
+        coverage = self.coverage_diagnostic
+        checked_joint_statistics = (
+            self.schema_version == FORECAST_INTERVAL_HIT_SCHEMA_VERSION
+            or self._requires_joint_coverage()
+            or _LEGACY_ROLLING_COVERAGE_FLAG in coverage.regime_flags
+        )
+
         scope = TruthfulnessScope.MARGINAL_COVERAGE
         if (
             self.interval_semantics is ForecastIntervalSemantics.HEURISTIC_RANGE
@@ -549,12 +577,14 @@ class ForecastingUncertaintyBundle(BaseModel):
             if rule.diagnostic_state is HorizonDiagnosticState.AMBER
         )
         degradation_reasons = list(self.coverage_diagnostic.regime_flags)
-        if red_count > 0 or not self.horizon_policy.gate_eligible:
+        if red_count > 0 or not current_gate_eligible:
             runtime_tier = TruthfulnessTier.UNVERIFIED
             degradation_reasons.append("uncalibrated_horizon_detected")
         elif amber_count > 0 and runtime_tier is TruthfulnessTier.ASYMPTOTIC:
             runtime_tier = TruthfulnessTier.APPROXIMATE_CALIBRATED
             degradation_reasons.append("amber_horizon_diagnostic")
+        if joint_gate_held and not self._has_joint_evidence(tests):
+            degradation_reasons.append("forecast_joint_coverage_not_established")
 
         evidence_ref: str | None = None
         if self.posterior_predictive_ref is not None:
@@ -568,27 +598,38 @@ class ForecastingUncertaintyBundle(BaseModel):
             "method_fqn": self.method_fqn,
             "source_method": self.source_method,
             "nominal_coverage": self.nominal_coverage,
-            "bundle_gate_eligible": self.horizon_policy.gate_eligible,
+            "bundle_gate_eligible": current_gate_eligible,
             "red_horizon_count": red_count,
             "amber_horizon_count": amber_count,
             "green_horizon_count": sum(
                 1
                 for rule in self.horizon_policy.rules
-                if rule.diagnostic_state is HorizonDiagnosticState.GREEN
+                if rule.diagnostic_state is HorizonDiagnosticState.GREEN and not joint_gate_held
             ),
             "empirical_coverage_by_horizon": self.coverage_diagnostic.empirical_coverage_by_horizon,
             "coverage_gap_by_horizon": self.coverage_diagnostic.coverage_gap_by_horizon,
             (
                 "mean_interval_width_by_horizon"
             ): self.coverage_diagnostic.mean_interval_width_by_horizon,
-            "conditional_coverage_pvalue_by_horizon": (
-                self.coverage_diagnostic.conditional_coverage_pvalue_by_horizon
-            ),
-            "independence_pvalue_by_horizon": (
-                self.coverage_diagnostic.independence_pvalue_by_horizon
-            ),
+            "conditional_coverage_pvalue_by_horizon": {
+                horizon: value if not checked_joint_statistics or horizon in tests else None
+                for horizon, value in coverage.conditional_coverage_pvalue_by_horizon.items()
+            },
+            "independence_pvalue_by_horizon": {
+                horizon: value if not checked_joint_statistics or horizon in tests else None
+                for horizon, value in coverage.independence_pvalue_by_horizon.items()
+            },
             "wis_by_horizon": self.coverage_diagnostic.wis_by_horizon,
         }
+        if checked_joint_statistics:
+            diagnostics["joint_coverage_status_by_horizon"] = {
+                item.horizon: (
+                    "recomputed"
+                    if item.horizon in tests and tests[item.horizon].conditional is not None
+                    else "not_established"
+                )
+                for item in self.prediction_interval
+            }
         return TruthfulnessReceipt(
             runtime_truthfulness_tier=runtime_tier,
             truthfulness_scope=scope,
@@ -596,6 +637,66 @@ class ForecastingUncertaintyBundle(BaseModel):
             degradation_reasons=tuple(dict.fromkeys(degradation_reasons)),
             evidence_ref=evidence_ref,
         )
+
+    def _requires_joint_coverage(self) -> bool:
+        return (
+            self.calibration_method is ForecastCalibrationMethod.PARAMETRIC
+            and self.method_fqn.partition("@")[0] == _GARCH_METHOD
+        )
+
+    @staticmethod
+    def _joint_gate_eligible(tests: IntervalCoverageTests | None) -> bool:
+        return (
+            tests is not None
+            and tests.conditional is not None
+            and tests.conditional.pvalue >= 0.05
+            and tests.independence is not None
+            and tests.independence.pvalue >= 0.05
+        )
+
+    @staticmethod
+    def _has_joint_evidence(tests: dict[int, IntervalCoverageTests]) -> bool:
+        return any(item.conditional is not None for item in tests.values())
+
+    def _recompute_interval_coverage(self) -> dict[int, IntervalCoverageTests]:
+        """Check the numerical result against the exact ordered hit and sequence basis."""
+        observed = self.metadata.get(_COVERAGE_EVIDENCE_KEY)
+        if (
+            self.schema_version != FORECAST_INTERVAL_HIT_SCHEMA_VERSION
+            or type(observed) is not dict
+        ):
+            return {}
+
+        coverage = self.coverage_diagnostic
+        verified: dict[int, IntervalCoverageTests] = {}
+        for horizon, count in coverage.sample_count_by_horizon.items():
+            evidence = observed.get(str(horizon))
+            if count == 0 or evidence is None:
+                continue
+            try:
+                inputs = _CoverageObservations.model_validate(evidence)
+                hits = inputs.hits(count)
+                tests = evaluate_interval_coverage_tests(
+                    hits, inputs.nominal_coverage, sequence_lengths=inputs.sequence_lengths
+                )
+            except (TypeError, ValueError, OverflowError):
+                continue
+            policy = self.numeric_policy
+            conditional = tests.conditional.pvalue if tests.conditional is not None else None
+            independence = tests.independence.pvalue if tests.independence is not None else None
+            if (
+                policy.canonicalize(inputs.nominal_coverage)
+                == self.nominal_coverage
+                == coverage.nominal_coverage
+                and policy.canonicalize(float(hits.mean()))
+                == coverage.empirical_coverage_by_horizon.get(horizon)
+                and policy.canonicalize(conditional)
+                == coverage.conditional_coverage_pvalue_by_horizon.get(horizon)
+                and policy.canonicalize(independence)
+                == coverage.independence_pvalue_by_horizon.get(horizon)
+            ):
+                verified[horizon] = tests
+        return verified
 
     def to_value_uncertainty(
         self,
@@ -641,6 +742,10 @@ class ForecastingUncertaintyBundle(BaseModel):
             and all(rule.gate_eligible for rule in covered_rules)
             and not heuristic
         )
+        if self._requires_joint_coverage():
+            gate_eligible = gate_eligible and self._joint_gate_eligible(
+                self._recompute_interval_coverage().get(horizon)
+            )
         return UncertaintyEnvelope(
             point_estimate=point[0],
             confidence_interval=(lower[0], upper[0]),
@@ -753,6 +858,10 @@ _FORECASTING_UNCERTAINTY_V1_WIRE_POLICY = (
     "polisyos.ir.analytics.forecasting_uncertainty.ForecastingUncertaintyBundle.wire",
     "1",
 )
+_FORECASTING_UNCERTAINTY_V1_CURRENT_WIRE_POLICY = (
+    _FORECASTING_UNCERTAINTY_V1_WIRE_POLICY[0],
+    "2",
+)
 _FORECASTING_UNCERTAINTY_V1_REPRESENTATIONS = (
     OwnedJSONRepresentation(
         schema_name="ir.forecasting_uncertainty_bundle",
@@ -765,9 +874,24 @@ _FORECASTING_UNCERTAINTY_V1_REPRESENTATIONS = (
         notes=(),
         readable=True,
         writable=True,
+        current=False,
+        default_write=False,
+        readable_from=(),
+    ),
+    OwnedJSONRepresentation(
+        schema_name="ir.forecasting_uncertainty_bundle",
+        schema_version=FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
+        payload_version=FORECAST_INTERVAL_HIT_SCHEMA_VERSION,
+        wire_policy_ref=_FORECASTING_UNCERTAINTY_V1_CURRENT_WIRE_POLICY[0],
+        wire_policy_revision=_FORECASTING_UNCERTAINTY_V1_CURRENT_WIRE_POLICY[1],
+        profile_ref=None,
+        compatibility=CompatibilityMode.BACKWARD,
+        notes=("Ordered hit-evidence replay qualifies the joint coverage projection.",),
+        readable=True,
+        writable=True,
         current=True,
         default_write=True,
-        readable_from=(),
+        readable_from=(IRRepresentationKey("ir.forecasting_uncertainty_bundle", "1.0", "1.0"),),
     ),
 )
 _FORECASTING_UNCERTAINTY_V1_OWNER = declare_model_owner(
@@ -779,8 +903,11 @@ _FORECASTING_UNCERTAINTY_V1_OWNER = declare_model_owner(
     kind="ir.forecasting_uncertainty_bundle",
     media_type="application/json",
     purpose="forecasting_uncertainty_bundle",
-    policy_revision="ir.analytics.forecasting_uncertainty_bundle.v1.owner-admission.r1",
-    accepted_wire_policies=(_FORECASTING_UNCERTAINTY_V1_WIRE_POLICY,),
+    policy_revision="ir.analytics.forecasting_uncertainty_bundle.v1.owner-admission.r2",
+    accepted_wire_policies=(
+        _FORECASTING_UNCERTAINTY_V1_WIRE_POLICY,
+        _FORECASTING_UNCERTAINTY_V1_CURRENT_WIRE_POLICY,
+    ),
     payload_version_field="schema_version",
     validate_profile=owner_profile_for_spec(
         CanonSpec(forbid_floats=False),
@@ -838,6 +965,130 @@ class _DefaultForecastSchemaVersion(str):
 _DEFAULT_FORECAST_SCHEMA_VERSION = _DefaultForecastSchemaVersion("1.0")
 
 
+def _require_current_coverage_evidence(
+    store: ArtifactStore, bundle: ForecastingUncertaintyBundle
+) -> None:
+    """Check any current joint claim and its optional selected PIT artifact."""
+    if bundle.schema_version != FORECAST_INTERVAL_HIT_SCHEMA_VERSION:
+        return
+    tests = bundle._recompute_interval_coverage()
+    diagnostic = bundle.coverage_diagnostic
+    sizes = {
+        item.horizon: len(_flatten_numeric_payload(item.point))
+        for item in bundle.prediction_interval
+    }
+    sample_counts = diagnostic.sample_count_by_horizon
+    scalar_horizons = {
+        horizon for horizon, count in sample_counts.items() if count > 0 and sizes.get(horizon) == 1
+    }
+    asserted_horizons = {
+        horizon
+        for values in (
+            diagnostic.conditional_coverage_pvalue_by_horizon,
+            diagnostic.independence_pvalue_by_horizon,
+        )
+        for horizon, value in values.items()
+        if value is not None
+    }
+    recorded_evidence = bundle.metadata.get(_COVERAGE_EVIDENCE_KEY)
+    if (
+        type(recorded_evidence) is not dict
+        or set(recorded_evidence) != {str(horizon) for horizon in tests}
+        or set(tests) != scalar_horizons
+        or not asserted_horizons.issubset(scalar_horizons)
+        or set(sample_counts) != set(sizes)
+    ):
+        raise CanonViolation("forecast_interval_hit_evidence_does_not_reproduce")
+
+    ref = diagnostic.pit_summary_ref
+    if ref is None:
+        return
+    if ref.kind != _PIT_SUMMARY_KIND or ref.manifest_profile_sha256 is None:
+        raise CanonViolation("forecast_interval_hit_sidecar_not_selected")
+    try:
+        manifest = json.loads(store.get_manifest_bytes(ref))
+        sidecar = get_json_artifact(store, ref)
+    except (OSError, TypeError, ValueError) as exc:
+        raise CanonViolation("forecast_interval_hit_sidecar_unresolved") from exc
+    if (
+        type(manifest) is not dict
+        or manifest.get("schema")
+        != {"name": _PIT_SUMMARY_KIND, "version": FORECAST_INTERVAL_HIT_SCHEMA_VERSION}
+        or type(sidecar) is not dict
+        or sidecar.get("summary_type") != "interval_hit_sequence"
+        or sidecar.get("target_id") != bundle.target_id
+        or sidecar.get("method_fqn") != bundle.method_fqn
+        or sidecar.get("generated_at") != bundle.generated_at.isoformat()
+        or sidecar.get("pit_available") is not False
+        or type(sidecar.get("nominal_coverage")) not in (float, int)
+        or bundle.numeric_policy.canonicalize(sidecar["nominal_coverage"])
+        != bundle.nominal_coverage
+    ):
+        raise CanonViolation("forecast_interval_hit_sidecar_binding_mismatch")
+    canon = CanonSpec(forbid_floats=False)
+    if to_canonical_bytes(sidecar.get("sample_count_by_horizon"), canon) != to_canonical_bytes(
+        {str(horizon): count for horizon, count in diagnostic.sample_count_by_horizon.items()},
+        canon,
+    ):
+        raise CanonViolation("forecast_interval_hit_sidecar_evidence_mismatch")
+    expected_horizons = {str(horizon) for horizon in diagnostic.sample_count_by_horizon}
+    for key, expected in (
+        ("empirical_coverage_by_horizon", diagnostic.empirical_coverage_by_horizon),
+        (
+            "conditional_coverage_pvalue_by_horizon",
+            diagnostic.conditional_coverage_pvalue_by_horizon,
+        ),
+        ("independence_pvalue_by_horizon", diagnostic.independence_pvalue_by_horizon),
+    ):
+        observed = sidecar.get(key)
+        if type(observed) is not dict or any(
+            horizon not in expected_horizons
+            or (value is not None and type(value) not in (float, int))
+            for horizon, value in observed.items()
+        ):
+            raise CanonViolation("forecast_interval_hit_sidecar_evidence_mismatch")
+        if {
+            horizon: bundle.numeric_policy.canonicalize(value)
+            for horizon, value in observed.items()
+            if value is not None
+        } != {str(horizon): value for horizon, value in expected.items() if value is not None}:
+            raise CanonViolation("forecast_interval_hit_sidecar_evidence_mismatch")
+    hits_by_horizon = sidecar.get("hit_sequences_by_horizon")
+    sidecar_results = sidecar.get("coverage_likelihood_tests_by_horizon")
+    if (
+        type(hits_by_horizon) is not dict
+        or set(hits_by_horizon)
+        != {str(horizon) for horizon, count in sample_counts.items() if count}
+        or type(sidecar_results) is not dict
+        or set(sidecar_results) != expected_horizons
+    ):
+        raise CanonViolation("forecast_interval_hit_sidecar_missing_evidence")
+    for horizon, count in sample_counts.items():
+        hit_sequence = hits_by_horizon.get(str(horizon), [])
+        if (
+            type(hit_sequence) is not list
+            or len(hit_sequence) != count * sizes[horizon]
+            or any(type(hit) is not int or hit not in (0, 1) for hit in hit_sequence)
+            or (
+                count > 0
+                and bundle.numeric_policy.canonicalize(sum(hit_sequence) / len(hit_sequence))
+                != diagnostic.empirical_coverage_by_horizon.get(horizon)
+            )
+        ):
+            raise CanonViolation("forecast_interval_hit_sidecar_evidence_mismatch")
+        result = tests.get(horizon)
+        if result is None:
+            reason = "joint_nominal_coverage_not_established" if count else "no_observations"
+            result = IntervalCoverageTests(count, int(count > 0), unavailable_reason=reason)
+        observations = result.observations
+        if (
+            observations is not None and hit_sequence != observations.hits(count).tolist()
+        ) or to_canonical_bytes(sidecar_results.get(str(horizon)), canon) != to_canonical_bytes(
+            result.to_diagnostic(), canon
+        ):
+            raise CanonViolation("forecast_interval_hit_sidecar_evidence_mismatch")
+
+
 def persist_forecasting_uncertainty_bundle(
     store: ArtifactStore,
     bundle: ForecastingUncertaintyBundle,
@@ -864,7 +1115,8 @@ def persist_forecasting_uncertainty_bundle(
     return_selected_profile = _validate_return_selected_profile_flag(return_selected_profile)
 
     if schema_version is _DEFAULT_FORECAST_SCHEMA_VERSION:
-        schema_version = "2.0" if isinstance(bundle, ForecastingUncertaintyBundleV2) else "1.0"
+        schema_version = bundle.schema_version
+    _require_current_coverage_evidence(store, bundle)
 
     selected_owner = (
         _FORECASTING_UNCERTAINTY_V2_OWNER
@@ -893,7 +1145,7 @@ def load_forecasting_uncertainty_bundle(
     """Load a forecasting uncertainty bundle from artifact storage."""
 
     try:
-        return _get_owned_json_artifact(
+        bundle = _get_owned_json_artifact(
             store,
             ref,
             owner=_FORECASTING_UNCERTAINTY_V1_OWNER,
@@ -901,6 +1153,9 @@ def load_forecasting_uncertainty_bundle(
     except CanonViolation as exc:
         if str(exc) != "ir_owned_artifact_representation_unregistered":
             raise
+    else:
+        _require_current_coverage_evidence(store, bundle)
+        return bundle
     return _get_owned_json_artifact(
         store,
         ref,
@@ -909,6 +1164,7 @@ def load_forecasting_uncertainty_bundle(
 
 
 __all__ = [
+    "FORECAST_INTERVAL_HIT_SCHEMA_VERSION",
     "FanChartSpec",
     "ForecastCalibrationMethod",
     "ForecastCoverageDiagnostic",
@@ -920,9 +1176,11 @@ __all__ = [
     "HorizonPolicyRule",
     "HorizonPolicySpec",
     "HorizonQuantileSet",
+    "IntervalCoverageTests",
     "ReconciliationCertificate",
     "ReconciliationMethod",
     "ReconciliationStatus",
+    "evaluate_interval_coverage_tests",
     "load_forecasting_uncertainty_bundle",
     "persist_forecasting_uncertainty_bundle",
 ]

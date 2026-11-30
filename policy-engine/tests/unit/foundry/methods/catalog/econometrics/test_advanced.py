@@ -1,20 +1,32 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from polisyos.calibration import load_continuous_evaluation, to_validation_report
+from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
-from polisyos.foundry.methods.catalog.econometrics.advanced import _summarize_interval_diagnostics
+from polisyos.foundry.methods.catalog.econometrics.advanced import (
+    _build_nonstationary_uncertainty_bundle,
+    _summarize_interval_diagnostics,
+)
 from polisyos.foundry.methods.econometrics import (
     PanelData,
     TimeSeriesData,
     ensure_econometric_methods_registered,
 )
 from polisyos.foundry.methods.registry import MethodRegistry
+from polisyos.ir.analytics.forecasting_uncertainty import (
+    HorizonDiagnosticState,
+    load_forecasting_uncertainty_bundle,
+    persist_forecasting_uncertainty_bundle,
+)
+from polisyos.ir.analytics.uncertainty import NativeValueEstimandBinding
 
 
 @pytest.fixture(autouse=True)
@@ -151,6 +163,243 @@ def test_interval_summary_without_store_preserves_candidate_result() -> None:
     assert "calibration_ref" not in summary
     assert summary["empirical_coverage"] == 1.0
     assert summary["report"].to_truthfulness_receipt().runtime_truthfulness_tier == "unverified"
+
+
+def _coverage_summary(
+    misses: list[int], coverage: float, sequence_lengths: list[int] | None = None
+) -> dict:
+    return _summarize_interval_diagnostics(
+        y_values=[0.0] * len(misses),
+        intervals_by_level={coverage: [(2.0, 3.0) if miss else (-1.0, 1.0) for miss in misses]},
+        all_levels=(coverage,),
+        nominal_coverage=coverage,
+        sequence_lengths=sequence_lengths,
+    )
+
+
+def test_joint_coverage_rejects_when_both_components_do_not_and_fresh_reader_agrees(
+    tmp_path: Path,
+) -> None:
+    misses = [0] * 15 + [
+        state for count in ([2] * 5 + [1] * 25) for state in ([1] * count + [0] * 15)
+    ]
+    n00, n01, n10, n11 = (434, 30, 30, 5)
+    nominal = 0.95
+
+    # Oracle uses likelihood products on the audit's exact independently counted populations.
+    all_p_hat = 35 / 500
+    all_restricted = nominal**465 * (1 - nominal) ** 35
+    all_unrestricted = (1 - all_p_hat) ** 465 * all_p_hat**35
+    transition_p_hat = 35 / 499
+    transition_independent = (1 - transition_p_hat) ** 464 * transition_p_hat**35
+    markov_p01, markov_p11 = 30 / 464, 5 / 35
+    transition_markov = (
+        (1 - markov_p01) ** n00 * markov_p01**n01 * (1 - markov_p11) ** n10 * markov_p11**n11
+    )
+    transition_restricted = nominal**464 * (1 - nominal) ** 35
+    expected_p_uc = math.erfc(math.sqrt(math.log(all_unrestricted / all_restricted)))
+    expected_p_ind = math.erfc(math.sqrt(math.log(transition_markov / transition_independent)))
+    expected_p_cc = (all_restricted / all_unrestricted) * (
+        transition_independent / transition_markov
+    )
+
+    summary = _coverage_summary(misses, nominal)
+    assert summary["conditional_pvalue"] == pytest.approx(expected_p_cc)
+    detail = summary["coverage_likelihood_tests"]
+    assert detail["transition_counts"] == {"00": n00, "01": n01, "10": n10, "11": n11}
+    assert detail["unconditional"]["pvalue"] == pytest.approx(expected_p_uc)
+    assert detail["independence"]["pvalue"] == pytest.approx(expected_p_ind)
+    assert detail["unconditional"]["degrees_of_freedom"] == 1
+    assert detail["independence"]["degrees_of_freedom"] == 1
+    assert detail["conditional"]["degrees_of_freedom"] == 2
+    assert detail["conditional_on_first"]["pvalue"] == pytest.approx(
+        transition_restricted / transition_markov
+    )
+    assert detail["conditional_on_first"]["degrees_of_freedom"] == 2
+    assert expected_p_cc < 0.05 < min(expected_p_uc, expected_p_ind)
+
+    method_fqn = "econometrics.panel.nonstationary_garch@1.0.0"
+    bundle = _build_nonstationary_uncertainty_bundle(
+        method_fqn=method_fqn,
+        target_id="risk",
+        nominal_coverage=nominal,
+        empirical_coverage=summary["empirical_coverage"],
+        conditional_pvalue=summary["conditional_pvalue"],
+        independence_pvalue=summary["independence_pvalue"],
+        mean_interval_width=summary["mean_interval_width"],
+        wis=summary["wis"],
+        sample_count=len(misses),
+        point_forecast=0.0,
+        sigma_forecast=1.0,
+        regime_flags=("blocked_holdout",),
+        coverage_likelihood_tests=detail,
+        coverage_test_observations=summary["coverage_test_observations"],
+        sample_size_assumption="500 ordered synthetic holdout cells",
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    ref = persist_forecasting_uncertainty_bundle(
+        ensure_ir_artifact_store(store), bundle, return_selected_profile=True
+    )
+    fresh = load_forecasting_uncertainty_bundle(
+        ensure_ir_artifact_store(FileSystemCAS(store.root)), ref
+    )
+    assert fresh.schema_version == "1.1"
+    assert fresh.coverage_diagnostic.conditional_coverage_pvalue_by_horizon[1] == pytest.approx(
+        expected_p_cc
+    )
+    assert fresh.horizon_policy.rules[0].diagnostic_state is HorizonDiagnosticState.RED
+    assert fresh.metadata["coverage_likelihood_tests"]["conditional"] == detail["conditional"]
+    receipt = fresh.to_truthfulness_receipt()
+    assert receipt.diagnostics["bundle_gate_eligible"] is False
+    assert receipt.runtime_truthfulness_tier.value == "unverified"
+    assert receipt.diagnostics["joint_coverage_status_by_horizon"] == {1: "recomputed"}
+    assert receipt.diagnostics["conditional_coverage_pvalue_by_horizon"][1] == pytest.approx(
+        expected_p_cc
+    )
+
+    scope = {
+        "query_id": "forecast-risk",
+        "estimand_id": "risk",
+        "outcome": "risk",
+        "population": "ordered synthetic holdout",
+        "time_horizon": "1",
+        "unit": "percent",
+        "scale": "raw",
+        "target_role": "predictive",
+    }
+    estimand = SimpleNamespace(**scope)
+    binding = NativeValueEstimandBinding.from_estimand(
+        estimand=estimand,
+        native_contract_id=fresh.contract_id,
+        producer_method_fqn=method_fqn,
+        projection_input_content_hash=str(ref.artifact_id),
+    )
+    envelope = fresh.to_value_uncertainty(estimand=estimand, projection_binding=binding)
+    assert envelope is not None
+    assert envelope.gate_eligible is False
+    assert binding.production_value_eligible is False
+    wrong_population = SimpleNamespace(**{**scope, "population": "another population"})
+    assert fresh.to_value_uncertainty(estimand=wrong_population, projection_binding=binding) is None
+
+    # An old stored acceptance decision remains readable as history. Its old UC
+    # value is not qualified for current joint-statistic or gate projection.
+    legacy_payload = bundle.model_dump(mode="python", round_trip=True)
+    legacy_payload["schema_version"] = "1.0"
+    legacy_payload["metadata"] = {"bundle_scope": "policy_risk_nonstationary_garch"}
+    legacy_payload["coverage_diagnostic"]["conditional_coverage_pvalue_by_horizon"] = {
+        1: expected_p_uc
+    }
+    legacy_policy = legacy_payload["horizon_policy"]
+    legacy_policy["gate_eligible"] = True
+    legacy_policy["rules"][0]["diagnostic_state"] = HorizonDiagnosticState.GREEN
+    legacy_policy["rules"][0]["gate_eligible"] = True
+    legacy_bundle = type(bundle).model_validate(legacy_payload)
+    legacy_ref = persist_forecasting_uncertainty_bundle(
+        ensure_ir_artifact_store(store), legacy_bundle, return_selected_profile=True
+    )
+    historical = load_forecasting_uncertainty_bundle(
+        ensure_ir_artifact_store(FileSystemCAS(store.root)), legacy_ref
+    )
+    assert historical.horizon_policy.rules[0].diagnostic_state is HorizonDiagnosticState.GREEN
+    assert historical.coverage_diagnostic.conditional_coverage_pvalue_by_horizon[
+        1
+    ] == pytest.approx(expected_p_uc)
+    historical_receipt = historical.to_truthfulness_receipt()
+    assert historical_receipt.diagnostics["joint_coverage_status_by_horizon"] == {
+        1: "not_established"
+    }
+    assert historical_receipt.diagnostics["conditional_coverage_pvalue_by_horizon"] == {1: None}
+    assert historical_receipt.diagnostics["bundle_gate_eligible"] is False
+    assert "forecast_joint_coverage_not_established" in historical_receipt.degradation_reasons
+    legacy_binding = NativeValueEstimandBinding.from_estimand(
+        estimand=estimand,
+        native_contract_id=historical.contract_id,
+        producer_method_fqn=method_fqn,
+        projection_input_content_hash=str(legacy_ref.artifact_id),
+    )
+    historical_envelope = historical.to_value_uncertainty(
+        estimand=estimand, projection_binding=legacy_binding
+    )
+    assert historical_envelope and historical_envelope.gate_eligible is False
+
+    # Relabeling a historic summary or reusing its value with correct raw hits
+    # still cannot establish current conditional coverage.
+    for metadata in (
+        {"coverage_likelihood_tests": detail},
+        bundle.metadata,
+    ):
+        relabeled = historical.model_copy(update={"schema_version": "1.1", "metadata": metadata})
+        relabeled_receipt = relabeled.to_truthfulness_receipt()
+        assert relabeled_receipt.diagnostics["bundle_gate_eligible"] is False
+        assert relabeled_receipt.diagnostics["conditional_coverage_pvalue_by_horizon"] == {1: None}
+        with pytest.raises(ValueError, match="forecast_interval_hit_evidence_does_not_reproduce"):
+            persist_forecasting_uncertainty_bundle(ensure_ir_artifact_store(store), relabeled)
+
+
+def test_equal_miss_rates_keep_unconditional_evidence_and_distinguish_clustering() -> None:
+    # Both have 25 misses in 500 observations. Only the clustered order rejects.
+    even = _coverage_summary(([0] * 19 + [1]) * 25, 0.95)
+    clustered = _coverage_summary([0] * 238 + [1] * 25 + [0] * 237, 0.95)
+    assert even["coverage_likelihood_tests"]["unconditional"]["pvalue"] == pytest.approx(1.0)
+    assert clustered["coverage_likelihood_tests"]["unconditional"]["pvalue"] == pytest.approx(1.0)
+    assert clustered["conditional_pvalue"] < 0.05 < even["conditional_pvalue"]
+    assert clustered["independence_pvalue"] < 0.05 < even["independence_pvalue"]
+    undercoverage = _coverage_summary([0, 1, 0, 0, 1] * 20, 0.95)
+    assert undercoverage["conditional_pvalue"] < 0.05
+
+
+def test_no_transition_is_invented_between_separate_series() -> None:
+    result = _coverage_summary([0] * 10 + [1] * 10, 0.5, sequence_lengths=[10, 10])
+    detail = result["coverage_likelihood_tests"]
+    assert detail["transition_counts"] == {"00": 9, "01": 0, "10": 0, "11": 9}
+    assert detail["sequence_count"] == 2
+    assert detail["unconditional"]["pvalue"] == pytest.approx(1.0)
+    assert result["conditional_pvalue"] < 0.05
+
+
+@pytest.mark.parametrize("miss", [0, 1])
+def test_constant_hit_sequence_only_identifies_unconditional_coverage(miss: int) -> None:
+    result = _coverage_summary([miss] * 20, 0.95)
+    detail = result["coverage_likelihood_tests"]
+    null_probability = 0.05 if miss else 0.95
+    assert detail["unconditional"]["pvalue"] == pytest.approx(
+        math.erfc(math.sqrt(-20 * math.log(null_probability)))
+    )
+    assert result["conditional_pvalue"] is None
+    assert result["independence_pvalue"] is None
+    assert detail["conditional_on_first"] is None
+    assert detail["unavailable_reason"] == "insufficient_transition_variation"
+
+
+def test_fitted_garch_keeps_holdout_transitions_within_each_entity() -> None:
+    pytest.importorskip("arch")
+    ensure_econometric_methods_registered()
+    method = MethodRegistry.get_instance().get("econometrics.panel.nonstationary_garch@1.0.0")
+    result = MethodDispatcher.get_instance().dispatch(
+        method_class=method,
+        signature=method.signature,
+        state=_make_nonstationary_panel_data(),
+        params={
+            "break_detection_method": "none",
+            "holdout_periods": 8,
+            "run_policy_benchmark": False,
+        },
+        seed=17,
+    )
+
+    bundle = result.output["forecasting_uncertainty_bundle"]
+    summary = result.output["result"].nonstationary_volatility
+    assert summary is not None
+    tests = bundle.metadata["coverage_likelihood_tests"]
+    assert tests == summary.coverage.metadata["coverage_likelihood_tests"]
+    assert summary.coverage.metadata["coverage_semantics"] == "blocked_holdout"
+    assert tests["observation_count"] == 48
+    assert tests["sequence_count"] == 6
+    assert sum(tests["transition_counts"].values()) == 42
+    assert tests["conditional"] is not None
+    assert bundle.coverage_diagnostic.conditional_coverage_pvalue_by_horizon[1] == pytest.approx(
+        tests["conditional"]["pvalue"]
+    )
 
 
 @pytest.mark.parametrize(

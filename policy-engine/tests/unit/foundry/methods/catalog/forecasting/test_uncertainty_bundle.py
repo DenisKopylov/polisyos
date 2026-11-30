@@ -5,7 +5,15 @@ import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.ir.artifacts import get_json_artifact
+from polisyos.foundry.methods.catalog.forecasting.uncertainty import build_residual_conformal_bundle
+from polisyos.ir.analytics.forecasting_uncertainty import (
+    HorizonDiagnosticState,
+    load_forecasting_uncertainty_bundle,
+    persist_forecasting_uncertainty_bundle,
+)
+from polisyos.ir.artifacts import get_json_artifact, put_json_artifact
+from polisyos.ir.model_layer.canon import CanonSpec
+from polisyos.ir.registry.refs import ArtifactRefModel, ForecastingUncertaintyBundleRef
 
 
 def _method_or_skip(registry, fqn):
@@ -39,6 +47,120 @@ def test_exponential_smoothing_emits_conformal_bundle(isolated_registry, tmp_pat
     receipt = bundle.to_truthfulness_receipt()
     assert receipt.truthfulness_scope == "marginal_coverage"
     assert receipt.runtime_truthfulness_tier in {"approximate_calibrated", "unverified"}
+
+
+def test_rolling_hit_sidecar_persists_joint_statistic_and_its_exact_hit_sequence(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    history = np.asarray([0.0] * 4 + [0.0] * 238 + [2.0] * 24 + [0.0] * 238)
+    bundle = build_residual_conformal_bundle(
+        method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
+        target_id="coverage",
+        history=history,
+        point_forecast=np.zeros(1),
+        forecast_fn=lambda _train, horizon: np.zeros(horizon),
+        nominal_coverage=0.95,
+        artifact_store=store,
+    )
+    bundle_ref = persist_forecasting_uncertainty_bundle(
+        _ensure_ir_artifact_store(store), bundle, return_selected_profile=True
+    )
+    fresh_store = FileSystemCAS(store.root)
+    fresh_reader = _ensure_ir_artifact_store(fresh_store)
+    fresh_bundle = load_forecasting_uncertainty_bundle(fresh_reader, bundle_ref)
+    pit_ref = fresh_bundle.coverage_diagnostic.pit_summary_ref
+    assert pit_ref is not None
+    pit = get_json_artifact(fresh_reader, pit_ref)
+    manifest = fresh_store.get_manifest(str(pit_ref.artifact_id))
+    assert manifest.artifact_schema.version == "1.1"
+    assert pit["hit_sequences_by_horizon"]["1"] == [1] * 238 + [0] * 24 + [1] * 238
+    tests = pit["coverage_likelihood_tests_by_horizon"]["1"]
+    assert tests["transition_counts"] == {"00": 474, "01": 1, "10": 1, "11": 23}
+    assert tests["unconditional"]["pvalue"] > 0.05
+    assert tests["conditional"]["pvalue"] < 0.05
+    assert tests == fresh_bundle.metadata["coverage_likelihood_tests_by_horizon"]["1"]
+    assert fresh_bundle.coverage_diagnostic.conditional_coverage_pvalue_by_horizon[1] == (
+        pytest.approx(tests["conditional"]["pvalue"], abs=1e-12)
+    )
+    assert fresh_bundle.horizon_policy.rules[0].diagnostic_state is HorizonDiagnosticState.RED
+    assert fresh_bundle.to_truthfulness_receipt().truthfulness_scope.value == "marginal_coverage"
+
+
+def test_rolling_marginal_intervals_do_not_supply_a_multivariate_joint_nominal_rate() -> None:
+    bundle = build_residual_conformal_bundle(
+        method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
+        target_id="coverage",
+        history=np.arange(40.0).reshape(20, 2),
+        point_forecast=np.zeros((1, 2)),
+        forecast_fn=lambda _train, horizon: np.zeros((horizon, 2)),
+        nominal_coverage=0.95,
+    )
+    assert bundle.coverage_diagnostic.empirical_coverage_by_horizon[1] is not None
+    assert bundle.coverage_diagnostic.conditional_coverage_pvalue_by_horizon[1] is None
+    assert bundle.coverage_diagnostic.independence_pvalue_by_horizon[1] is None
+    detail = bundle.metadata["coverage_likelihood_tests_by_horizon"]["1"]
+    assert detail["unavailable_reason"] == "joint_nominal_coverage_not_established"
+    assert detail["unconditional"] is None
+
+
+@pytest.mark.parametrize(
+    "mutation", ["legacy_sidecar", "peer_hits", "peer_uc", "foreign_horizon", "wrong_wire"]
+)
+def test_fresh_forecast_reader_refuses_wrong_hit_basis(tmp_path, mutation: str) -> None:
+    store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
+    history = np.asarray([0.0] * 4 + [0.0] * 238 + [2.0] * 24 + [0.0] * 238)
+    bundle = build_residual_conformal_bundle(
+        method_fqn="forecasting.univariate.exponential_smoothing@1.0.0",
+        target_id="coverage",
+        history=history,
+        point_forecast=np.zeros(1),
+        forecast_fn=lambda _train, horizon: np.zeros(horizon),
+        nominal_coverage=0.95,
+        artifact_store=store,
+    )
+    pit_ref = bundle.coverage_diagnostic.pit_summary_ref
+    assert pit_ref is not None
+    sidecar = get_json_artifact(store, pit_ref)
+    assert isinstance(sidecar, dict)
+    if mutation == "peer_hits":
+        altered = sidecar["hit_sequences_by_horizon"]["1"]
+        altered[238], altered[0] = altered[0], altered[238]
+    if mutation == "peer_uc":
+        uc = sidecar["coverage_likelihood_tests_by_horizon"]["1"]["unconditional"]
+        sidecar["conditional_coverage_pvalue_by_horizon"]["1"] = uc["pvalue"]
+    if mutation == "foreign_horizon":
+        for key in ("hit_sequences_by_horizon", "coverage_likelihood_tests_by_horizon"):
+            sidecar[key]["2"] = sidecar[key]["1"]
+    peer = ArtifactRefModel.from_selected_write(
+        put_json_artifact(
+            store,
+            sidecar,
+            kind="ir.forecasting_pit_summary",
+            schema_name="ir.forecasting_pit_summary",
+            schema_version="1.0" if mutation == "legacy_sidecar" else "1.1",
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    )
+    raw_bundle = bundle.model_dump(mode="json", round_trip=True)
+    raw_bundle["coverage_diagnostic"]["pit_summary_ref"] = peer.model_dump(mode="json")
+    bad = ForecastingUncertaintyBundleRef.from_selected_write(
+        put_json_artifact(
+            store,
+            raw_bundle,
+            kind="ir.forecasting_uncertainty_bundle",
+            schema_name="ir.forecasting_uncertainty_bundle",
+            schema_version="1.0" if mutation == "wrong_wire" else "1.1",
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    )
+    expected = {
+        "wrong_wire": "ir_owned_artifact_representation_unreadable",
+        "foreign_horizon": "forecast_interval_hit_sidecar_missing_evidence",
+    }.get(mutation, "forecast_interval_hit_sidecar_.*_mismatch")
+    fresh_store = _ensure_ir_artifact_store(FileSystemCAS(tmp_path / "cas"))
+    with pytest.raises(ValueError, match=expected):
+        load_forecasting_uncertainty_bundle(fresh_store, bad)
 
 
 def test_exponential_smoothing_rejects_parameters_below_effective_floor(

@@ -275,6 +275,29 @@ def test_forecasting_uncertainty_bundle_emits_truthfulness_receipt() -> None:
     assert receipt.runtime_truthfulness_tier.value == "approximate_calibrated"
     assert receipt.truthfulness_scope.value == "marginal_coverage"
     assert receipt.diagnostics["mean_interval_width_by_horizon"][1] == pytest.approx(2.0)
+    assert receipt.diagnostics["conditional_coverage_pvalue_by_horizon"][1] == pytest.approx(0.31)
+
+
+def test_historic_rolling_conditional_values_do_not_change_marginal_scope() -> None:
+    bundle = _sample_bundle()
+    diagnostic = bundle.coverage_diagnostic.model_copy(
+        update={
+            "regime_flags": (
+                "marginal_coverage_only",
+                "conditional_coverage_unavailable_in_full_generalitiy",
+            )
+        }
+    )
+    historical = bundle.model_copy(update={"coverage_diagnostic": diagnostic})
+    receipt = historical.to_truthfulness_receipt()
+    assert historical.coverage_diagnostic.conditional_coverage_pvalue_by_horizon == {
+        1: 0.31,
+        2: 0.28,
+    }
+    assert receipt.diagnostics["conditional_coverage_pvalue_by_horizon"] == {1: None, 2: None}
+    assert receipt.diagnostics["bundle_gate_eligible"] is True
+    assert receipt.runtime_truthfulness_tier.value == "approximate_calibrated"
+    assert receipt.truthfulness_scope.value == "marginal_coverage"
 
 
 class _CountingPayloadReader:

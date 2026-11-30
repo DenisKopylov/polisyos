@@ -73,10 +73,10 @@ def retained_candidate_runtime(
     from tests._helpers.candidate_cycle_source_profile import (
         install_candidate_cycle_l6_source_root_reader,
     )
-    from tests._helpers.control_worker import stop_embedded_control_worker
-    from tests.integration.core_runtime.test_candidate_experiment_action_served import (
+    from tests._helpers.candidate_experiment_served_execution import (
         _candidate_experiment_policy_owner,
     )
+    from tests._helpers.control_worker import stop_embedded_control_worker
 
     fixture = fixture_root.resolve(strict=True)
     output_root.mkdir(parents=True, exist_ok=False)

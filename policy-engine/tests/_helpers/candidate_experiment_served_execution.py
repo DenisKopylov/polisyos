@@ -785,6 +785,122 @@ def _candidate_experiment_fresh_registry_providers(
     return fresh
 
 
+def _candidate_experiment_issuer_port(
+    *, fixture_root: Path, artifact_store, subsequent_attempt_ids: tuple[str, ...] = ()
+):
+    """Build once, then reopen the same test-owned WDI issuer for retained retries."""
+    from types import SimpleNamespace
+
+    from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
+        DEFAULT_ACQUISITION_AUTHORITY_REGISTRY,
+    )
+    from polisyos.data_forge.read_api import catalog
+    from polisyos.runtime.http.services import acquisition_surface_execution
+    from tests._helpers.lane01_candidate_action_served import (
+        build_candidate_experiment_issuer_port,
+    )
+
+    repo_root = fixture_root / "repo"
+    registry_path = repo_root / DEFAULT_ACQUISITION_AUTHORITY_REGISTRY
+    if not registry_path.is_file():
+        if subsequent_attempt_ids:
+            from tests._helpers.lane01_wdi_profiles import (
+                UNEMPLOYMENT_PROFILE,
+                build_fixture_wdi_authority,
+            )
+
+            authority, entry = build_fixture_wdi_authority(
+                repo_root,
+                UNEMPLOYMENT_PROFILE,
+                subsequent_attempt_ids=tuple(subsequent_attempt_ids),
+            )
+            registry = catalog.AcquisitionAuthorityRegistry.model_validate_json(
+                registry_path.read_bytes()
+            )
+            port = acquisition_surface_execution.WorldBankWDIAcquisitionExecutionPort(
+                authority=authority,
+                registry=registry,
+                provision=authority.provision,
+                provision_content_sha256=authority.provision_content_sha256,
+                runtime_state_root=fixture_root / "runtime",
+                artifact_store=artifact_store,
+            )
+            return SimpleNamespace(authority=authority, entry=entry, registry=registry, port=port)
+        return build_candidate_experiment_issuer_port(
+            tmp_path=fixture_root,
+            artifact_store=artifact_store,
+        )
+    authority = catalog.CanonicalAcquisitionAuthority.from_provision(
+        repo_root=repo_root,
+        baseline_path=repo_root / "catalog" / "catalog.duckdb",
+    )
+    registry = catalog.AcquisitionAuthorityRegistry.model_validate_json(registry_path.read_bytes())
+    if len(registry.entries) != 1:
+        raise AssertionError("candidate experiment fixture authority is not unique")
+    entry = registry.entries[0]
+    port = acquisition_surface_execution.WorldBankWDIAcquisitionExecutionPort(
+        authority=authority,
+        registry=registry,
+        provision=authority.provision,
+        provision_content_sha256=authority.provision_content_sha256,
+        runtime_state_root=fixture_root / "runtime",
+        artifact_store=artifact_store,
+    )
+    return SimpleNamespace(authority=authority, entry=entry, registry=registry, port=port)
+
+
+def _candidate_experiment_policy_owner(
+    *,
+    control,
+    fixture_root: Path,
+    run_id: str,
+    subsequent_attempt_ids: tuple[str, ...] = (),
+):
+    """Compose the shared test-owned WDI issuer and current quota template."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from polisyos.fabric.connectors.profiles import SourceProfileRegistry
+    from polisyos.runtime.quality.acquisition_unpriced_candidate_policy import (
+        CandidateUnpricedExperimentPolicyTemplate,
+    )
+    from tests._helpers import acquisition_served_history as served
+
+    issuer = _candidate_experiment_issuer_port(
+        fixture_root=fixture_root,
+        artifact_store=control._artifact_store,
+        subsequent_attempt_ids=tuple(subsequent_attempt_ids),
+    )
+    quota_profile = control._llm_producer_settlement_store.snapshot_safe().invocation_profiles[
+        run_id
+    ]
+    template_fields: dict[str, object] = {}
+    if subsequent_attempt_ids:
+        template_fields = {
+            "schema_version": "polisyos.runtime.candidate_unpriced_policy_template.v2",
+            "subsequent_attempt_ids": tuple(subsequent_attempt_ids),
+        }
+    template = CandidateUnpricedExperimentPolicyTemplate(
+        tenant_id=served.TENANT,
+        cell_id=served.CELL,
+        authority_entry_id=issuer.entry.entry_id,
+        authority_registry_sha256=issuer.registry.content_sha256,
+        authority_provision_sha256=issuer.authority.provision_content_sha256,
+        attempt_id=issuer.port._provision.live_harness_receipts[0].attempt_id,
+        max_http_response_bytes=65_536,
+        max_http_decompressed_bytes=65_536,
+        max_http_timeout_seconds=15.0,
+        max_standard_n5_invocations=quota_profile.total_units - quota_profile.protected_units,
+        max_metered_reentry_usd=Decimal("1.00"),
+        **template_fields,
+    )
+    return SimpleNamespace(
+        issuer=issuer,
+        template=template,
+        source_profiles=SourceProfileRegistry.get_instance(),
+    )
+
+
 def _candidate_experiment_reopened_policy_owner(
     *, control: ControlPlaneService, policy_owner: object
 ) -> object:

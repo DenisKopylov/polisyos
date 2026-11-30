@@ -1,0 +1,23 @@
+id = "e02-predictive-calibration-root-evidence"
+title = "Expose the predictive evidence type through the calibration package"
+type = "added"
+component = "calibration"
+owner = "team-scientist"
+summary = "The supported calibration package resolves EmpiricalCalibrationEvidence and PREDICTIVE_ESTIMAND lazily through their canonical owner. Runtime uses these existing types through the public root."
+evidence = ["tests/unit/architecture/test_source50_remaining_owner_routes.py", "tests/unit/calibration/test_package_rehome.py", "tests/unit/runtime/http/test_predictive_calibration_profile_boundary.py"]
+compatibility = "Additive Python exports. Existing object identities, persisted schema versions, and predictive-only authority remain intact."
+change_class = "python-public-api"
+surface_classification = "public_experimental: polisyos.calibration.EmpiricalCalibrationEvidence and polisyos.calibration.PREDICTIVE_ESTIMAND"
+migration_docs = ["src/polisyos/calibration/README.md"]
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "empirical-calibration-root-exports"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_experimental: polisyos.calibration.EmpiricalCalibrationEvidence and polisyos.calibration.PREDICTIVE_ESTIMAND"
+owner = "team-scientist"
+version_owner = "team-architecture"
+deprecation_window = "not_applicable"
+release_note = "The calibration facade exposes the existing evidence type and estimand identifier with the same owner identities."
+public_surface_inventory_reviewed = true

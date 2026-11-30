@@ -106,7 +106,7 @@ from polisyos.scientist.methods.backtesting import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.calibration.forecast_bridge import EmpiricalCalibrationEvidence
+    from polisyos.calibration import EmpiricalCalibrationEvidence
     from polisyos.core.artifacts import ArtifactManifest, ArtifactStore
     from polisyos.runtime.http.services.control_plane_store import (
         ControlDiagnosticEventRecord,

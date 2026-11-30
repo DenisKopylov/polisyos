@@ -22677,13 +22677,15 @@
         "polisyos.calibration"
       ],
       "major_subsystem": false,
-      "export_count": 19,
-      "known_export_count": 19,
+      "export_count": 21,
+      "known_export_count": 21,
       "exports": [
+        "PREDICTIVE_ESTIMAND",
         "REFERENCE_PROFILES",
         "CalibrationPoint",
         "CalibrationResult",
         "EmpiricalCalibrationContext",
+        "EmpiricalCalibrationEvidence",
         "EmpiricalCalibrationEvidenceRef",
         "EvidenceArtifactRef",
         "apply_calibrator",
@@ -22709,13 +22711,15 @@
         {
           "module": "polisyos.calibration",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 19,
-          "known_export_count": 19,
+          "export_count": 21,
+          "known_export_count": 21,
           "exports": [
+            "PREDICTIVE_ESTIMAND",
             "REFERENCE_PROFILES",
             "CalibrationPoint",
             "CalibrationResult",
             "EmpiricalCalibrationContext",
+            "EmpiricalCalibrationEvidence",
             "EmpiricalCalibrationEvidenceRef",
             "EvidenceArtifactRef",
             "apply_calibrator",
@@ -22756,8 +22760,8 @@
                 "path": "src/polisyos/calibration/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3329,
-                "sha256": "ddacbe5b3bb11180f4d433a079fbe7e90d46fd33d4326812e2e8badc000016c9"
+                "bytes": 3707,
+                "sha256": "d54d0efaf7fccc4b5ec650996e625d4a7e917aa707e685c361377452d13d57a8"
               },
               {
                 "path": "src/polisyos/calibration",

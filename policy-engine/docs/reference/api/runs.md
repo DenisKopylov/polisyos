@@ -590,6 +590,11 @@ generator pass lands. The route implementation is in
 `src/polisyos/runtime/http/routes/runs.py`; this operation pair is schema
 described, not one of the schema-hidden live streams.
 
+The Runtime producer and result reader share the canonical empirical calibration
+evidence type. Python code can import `EmpiricalCalibrationEvidence` and the
+`PREDICTIVE_ESTIMAND` identifier from `polisyos.calibration`. The selected CAS
+evidence retains its recorded schema and predictive-only scope.
+
 `POST` accepts an explicit `intent_id`, selected refs for the run's candidate
 source and observed snapshot, model, policy, and calibration rule, a contiguous
 train/holdout split, distinct caller-declared temporal roles, a threshold,

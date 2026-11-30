@@ -25,10 +25,12 @@ from polisyos.calibration.recalibration import (
 )
 
 __all__ = [
+    "PREDICTIVE_ESTIMAND",
     "REFERENCE_PROFILES",
     "CalibrationPoint",
     "CalibrationResult",
     "EmpiricalCalibrationContext",
+    "EmpiricalCalibrationEvidence",
     "EmpiricalCalibrationEvidenceRef",
     "EvidenceArtifactRef",
     "apply_calibrator",
@@ -52,6 +54,10 @@ _EMPIRICAL_EVIDENCE_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.calibration.forecast_bridge",
         "EmpiricalCalibrationContext",
     ),
+    "EmpiricalCalibrationEvidence": (
+        "polisyos.calibration.forecast_bridge",
+        "EmpiricalCalibrationEvidence",
+    ),
     "EmpiricalCalibrationEvidenceRef": (
         "polisyos.calibration.forecast_bridge",
         "EmpiricalCalibrationEvidenceRef",
@@ -72,6 +78,10 @@ _EMPIRICAL_EVIDENCE_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.calibration.forecast_bridge",
         "persist_empirical_calibration_evidence",
     ),
+    "PREDICTIVE_ESTIMAND": (
+        "polisyos.calibration.forecast_bridge",
+        "PREDICTIVE_ESTIMAND",
+    ),
     "produce_empirical_calibration_evidence": (
         "polisyos.calibration.forecast_bridge",
         "produce_empirical_calibration_evidence",
@@ -81,8 +91,10 @@ _EMPIRICAL_EVIDENCE_EXPORTS: dict[str, tuple[str, str]] = {
 
 if TYPE_CHECKING:
     from polisyos.calibration.forecast_bridge import (
+        PREDICTIVE_ESTIMAND,
         REFERENCE_PROFILES,
         EmpiricalCalibrationContext,
+        EmpiricalCalibrationEvidence,
         EmpiricalCalibrationEvidenceRef,
         EvidenceArtifactRef,
         load_empirical_calibration_evidence,

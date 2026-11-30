@@ -1,12 +1,17 @@
 """Identity controls for the exact Source50 owner routes."""
 
+import subprocess
+import sys
+
 from polisyos.berl import validate_persisted_explanation_bundle_payload
 from polisyos.berl.contracts.validation_rules import (
     validate_persisted_explanation_bundle_payload as owner_berl_validator,
 )
 from polisyos.calibration import (
+    PREDICTIVE_ESTIMAND,
     REFERENCE_PROFILES,
     EmpiricalCalibrationContext,
+    EmpiricalCalibrationEvidence,
     EmpiricalCalibrationEvidenceRef,
     EvidenceArtifactRef,
     load_empirical_calibration_evidence,
@@ -14,10 +19,16 @@ from polisyos.calibration import (
     produce_empirical_calibration_evidence,
 )
 from polisyos.calibration.forecast_bridge import (
+    PREDICTIVE_ESTIMAND as OWNER_PREDICTIVE_ESTIMAND,
+)
+from polisyos.calibration.forecast_bridge import (
     REFERENCE_PROFILES as OWNER_REFERENCE_PROFILES,
 )
 from polisyos.calibration.forecast_bridge import (
     EmpiricalCalibrationContext as OwnerEmpiricalCalibrationContext,
+)
+from polisyos.calibration.forecast_bridge import (
+    EmpiricalCalibrationEvidence as OwnerEmpiricalCalibrationEvidence,
 )
 from polisyos.calibration.forecast_bridge import (
     EmpiricalCalibrationEvidenceRef as OwnerEmpiricalCalibrationEvidenceRef,
@@ -149,8 +160,10 @@ def test_budget_runtime_exports_preserve_owner_identity() -> None:
 
 def test_predictive_bridge_exports_preserve_owner_identity() -> None:
     assert EmpiricalCalibrationContext is OwnerEmpiricalCalibrationContext
+    assert EmpiricalCalibrationEvidence is OwnerEmpiricalCalibrationEvidence
     assert EmpiricalCalibrationEvidenceRef is OwnerEmpiricalCalibrationEvidenceRef
     assert EvidenceArtifactRef is OwnerEvidenceArtifactRef
+    assert PREDICTIVE_ESTIMAND is OWNER_PREDICTIVE_ESTIMAND
     assert REFERENCE_PROFILES is OWNER_REFERENCE_PROFILES
     assert load_empirical_calibration_evidence is owner_load_evidence
     assert persist_empirical_calibration_evidence is owner_persist_evidence
@@ -164,6 +177,43 @@ def test_predictive_bridge_exports_preserve_owner_identity() -> None:
     assert ForecastTemporalRoles is OwnerForecastTemporalRoles
     assert TrainHoldoutSplit is OwnerTrainHoldoutSplit
     assert run_forecast_owner is owner_run_forecast_owner
+
+
+def test_predictive_bridge_facade_is_cold_until_selected_and_releases_on_removal() -> None:
+    script = r"""
+import importlib
+import sys
+
+calibration = importlib.import_module("polisyos.calibration")
+bridge_module = "polisyos.calibration.forecast_bridge"
+selected_names = ("EmpiricalCalibrationEvidence", "PREDICTIVE_ESTIMAND")
+
+assert bridge_module not in sys.modules
+exports = calibration._EMPIRICAL_EVIDENCE_EXPORTS
+removed = {name: exports.pop(name) for name in selected_names}
+try:
+    for name in selected_names:
+        try:
+            getattr(calibration, name)
+        except AttributeError:
+            pass
+        else:
+            raise AssertionError(f"removed facade export still resolved: {name}")
+    assert bridge_module not in sys.modules
+finally:
+    exports.update(removed)
+
+evidence = calibration.EmpiricalCalibrationEvidence
+estimand = calibration.PREDICTIVE_ESTIMAND
+owner = importlib.import_module(bridge_module)
+assert evidence is owner.EmpiricalCalibrationEvidence
+assert estimand is owner.PREDICTIVE_ESTIMAND
+assert estimand == "predictive_interval_coverage"
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, check=False, text=True
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_candidate_berl_scholar_and_lex_exports_are_same_objects() -> None:

@@ -69,8 +69,9 @@ authority, currentness, issuer, or causal/S10 authority.
 ## Predictive Evidence Bridge
 
 The root facade lazily exposes the neutral empirical evidence contract:
-`EmpiricalCalibrationContext`, `EmpiricalCalibrationEvidenceRef`,
-`EvidenceArtifactRef`, `REFERENCE_PROFILES`, and the load/persist/produce helpers.
+`EmpiricalCalibrationContext`, `EmpiricalCalibrationEvidence`,
+`EmpiricalCalibrationEvidenceRef`, `EvidenceArtifactRef`, `PREDICTIVE_ESTIMAND`,
+`REFERENCE_PROFILES`, and the load/persist/produce helpers.
 This bridge imports IR only when selected. Its evidence remains predictive-only:
 content binding and profile verification establish the selected view, not
 completeness, issuer authority, currentness, causal effects, or S10.

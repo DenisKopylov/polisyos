@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
-from polisyos.core.contracts.forecast_profile_member import FORECAST_PROFILE_MEMBER_KIND
 from polisyos.core.contracts import ModelInputScope  # noqa: TC001
+from polisyos.core.contracts.forecast_profile_member import FORECAST_PROFILE_MEMBER_KIND
 from polisyos.ir import ArtifactRefModel, ForecastingUncertaintyBundleRef, normalize_artifact_ref
 from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
 from polisyos.runtime.quality.design_axes.coupling_composition import (  # noqa: TC001
@@ -19,7 +19,7 @@ from polisyos.runtime.quality.design_axes.coupling_composition import (  # noqa:
 )
 
 if TYPE_CHECKING:
-    from polisyos.calibration.forecast_bridge import EmpiricalCalibrationEvidence
+    from polisyos.calibration import EmpiricalCalibrationEvidence
     from polisyos.runtime.quality.forecast_profile_binding import ForecastOutcomeLevelRelationV1
 
 
@@ -166,7 +166,7 @@ def project_forecast_observed_series_coverage(
     evidence: EmpiricalCalibrationEvidence,
 ) -> ForecastObservedSeriesCoverage | None:
     """Retain qualified row counts without claiming upstream source authority."""
-    from polisyos.calibration.forecast_bridge import PREDICTIVE_ESTIMAND
+    from polisyos.calibration import PREDICTIVE_ESTIMAND
 
     if (
         interval is None

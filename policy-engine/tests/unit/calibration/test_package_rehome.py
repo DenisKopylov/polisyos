@@ -28,10 +28,12 @@ from polisyos.foundry.methods.artifacts import (
 
 def test_root_facade_resolves_to_semantic_packages() -> None:
     assert calibration.__all__ == [
+        "PREDICTIVE_ESTIMAND",
         "REFERENCE_PROFILES",
         "CalibrationPoint",
         "CalibrationResult",
         "EmpiricalCalibrationContext",
+        "EmpiricalCalibrationEvidence",
         "EmpiricalCalibrationEvidenceRef",
         "EvidenceArtifactRef",
         "apply_calibrator",

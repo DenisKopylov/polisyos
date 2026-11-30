@@ -5260,7 +5260,7 @@ class AcquisitionActionService:
                 authorize_effect=authorize_effect,
             )
         try:
-            frontier_cas, event_id = run_catalog_source_call(
+            frontier_cas, event_id, terminal = run_catalog_source_call(
                 control.catalog_serving_source,
                 prepare_candidate_experiment_terminal_custody,
                 control_service=control,
@@ -5280,6 +5280,7 @@ class AcquisitionActionService:
             store.settle_candidate_experiment_terminal_custody(
                 expected_job=job,
                 expected_head=head,
+                terminal=terminal,
                 terminal_ref=request.terminal_ref,
                 terminal_event_id=event_id,
                 frontier_cas=frontier_cas,

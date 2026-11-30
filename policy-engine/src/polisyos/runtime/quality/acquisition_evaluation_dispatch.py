@@ -4458,18 +4458,42 @@ def _candidate_experiment_new_execution_frontier_value(
     )
 
 
+def _candidate_experiment_first_frontier_comparison(
+    history: CandidateExperimentTerminalHistory,
+    decision: CandidateAcquisitionEvaluationDecision,
+) -> bool:
+    """Verify that a first selection has an unestablished comparison and no prior basis."""
+    return (
+        history.frontier_before is None
+        and decision.comparison_result == "not_established"
+        and decision.predicate_provenance == "not_established"
+        and decision.prior_basis_ref is None
+        and decision.prior_evaluation is None
+        and decision.expected_frontier_revision == 0
+        and decision.expected_frontier_ref is None
+        and "candidate_evaluation_prior_basis_not_established" in decision.reason_codes
+        and (
+            not history.origin.candidate_terminal_history_chain
+            or "candidate_experiment_changed_input" in decision.reason_codes
+        )
+    )
+
+
 def prepare_candidate_experiment_terminal_custody(
     *,
     control_service: ControlPlaneService,
     head: AcquisitionActionHeadRecord,
     terminal_ref: ArtifactRef,
-) -> tuple[AcquisitionEvaluationFrontierCAS, str]:
+) -> tuple[
+    AcquisitionEvaluationFrontierCAS, str, AcquisitionCandidateExperimentTerminalReceipt
+]:
     """Reopen a completed execution's orphan terminal and derive its exact CAS.
 
     The comparison with the prior evaluation can remain unknown. The new
     evaluation itself must be recomputed from its selected producer evidence.
     The caller must separately establish current custody and apply the CAS
-    under the real job, head, and frontier fence.
+    under the real job, head, and frontier fence. Carry the verified terminal
+    so the store can bind the frontier key to its content-addressed subject.
     """
     from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
     from polisyos.runtime.http.services.control_plane_store import (
@@ -4524,9 +4548,11 @@ def prepare_candidate_experiment_terminal_custody(
         design_problem_ref=terminal.policy_scope.design_problem_ref,
         candidate_id=terminal.policy_scope.candidate_id,
     )
-    if (
-        frontier is None
-        or frontier.key != key
+    if frontier is None:
+        if not _candidate_experiment_first_frontier_comparison(history, decision):
+            raise ValueError("candidate_experiment_custody_frontier_changed")
+    elif (
+        frontier.key != key
         or frontier.revision < 1
         or (frontier.revision, frontier.frontier_ref)
         != (decision.expected_frontier_revision, decision.expected_frontier_ref)
@@ -4555,11 +4581,12 @@ def prepare_candidate_experiment_terminal_custody(
     return (
         AcquisitionEvaluationFrontierCAS(
             key=key,
-            expected_revision=frontier.revision,
-            expected_frontier_ref=frontier.frontier_ref,
+            expected_revision=decision.expected_frontier_revision,
+            expected_frontier_ref=decision.expected_frontier_ref,
             replacement=replacement,
         ),
         phase.durable_event_id,
+        terminal,
     )
 
 
@@ -4953,20 +4980,8 @@ def candidate_experiment_terminal_frontier_cas(
     decision = history.decision
     if decision is None:
         raise ValueError("candidate_experiment_terminal_decision_not_established")
-    first_generation_unknown = (
-        not retained
-        and (
-            not history.origin.candidate_terminal_history_chain
-            or "candidate_experiment_changed_input" in decision.reason_codes
-        )
-        and history.frontier_before is None
-        and decision.comparison_result == "not_established"
-        and decision.predicate_provenance == "not_established"
-        and decision.prior_basis_ref is None
-        and decision.prior_evaluation is None
-        and decision.expected_frontier_revision == 0
-        and decision.expected_frontier_ref is None
-        and "candidate_evaluation_prior_basis_not_established" in decision.reason_codes
+    first_generation_unknown = not retained and _candidate_experiment_first_frontier_comparison(
+        history, decision
     )
     decision_outcome_valid = (
         decision.comparison_result == "equivalent"

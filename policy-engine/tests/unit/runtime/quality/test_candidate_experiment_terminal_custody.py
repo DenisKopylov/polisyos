@@ -283,6 +283,56 @@ def _prepare(case, *, ref: artifacts.ArtifactRef | None = None):
     )
 
 
+def _with_first_frontier(case):
+    case.frontier = None
+    case.history = replace(
+        case.history,
+        origin=SimpleNamespace(candidate_terminal_history_chain=()),
+        frontier_before=None,
+        decision=case.history.decision.model_copy(
+            update={
+                "prior_basis_ref": None,
+                "prior_evaluation": None,
+                "expected_frontier_revision": 0,
+                "expected_frontier_ref": None,
+                "reason_codes": ("candidate_evaluation_prior_basis_not_established",),
+            }
+        ),
+    )
+
+
+@pytest.mark.parametrize("change", ["none", "unexplained_comparison", "frontier_arrived"])
+def test_custody_derives_first_frontier_from_the_exact_orphan(custody_case, change: str) -> None:
+    case = custody_case
+    previous = case.frontier
+    _with_first_frontier(case)
+    if change == "unexplained_comparison":
+        case.history = replace(
+            case.history,
+            decision=case.history.decision.model_copy(update={"reason_codes": ("other_reason",)}),
+        )
+    elif change == "frontier_arrived":
+        case.frontier = previous
+    if change != "none":
+        with pytest.raises(ValueError, match="candidate_experiment_custody_frontier_changed"):
+            _prepare(case)
+        return
+
+    cas, event_id, terminal = _prepare(case)
+    assert terminal == case.verified.receipt
+    assert cas.key == previous.key
+    assert cas.key.candidate_id == terminal.policy_scope.candidate_id
+    assert cas.key.design_problem_ref == terminal.policy_scope.design_problem_ref
+    assert (cas.expected_revision, cas.expected_frontier_ref) == (0, None)
+    assert cas.replacement is not None
+    assert cas.replacement.basis_ref == str(case.history.terminal.selected_basis_ref.artifact_id)
+    assert cas.replacement.selected_evaluation_witness_ref == str(
+        case.history.terminal.selected_evaluation_witness_ref.artifact_id
+    )
+    assert event_id == case.verified.durable_event_id
+    assert case.service._control_store.read_acquisition_evaluation_frontier(cas.key) is None
+
+
 @pytest.mark.parametrize(
     ("comparison", "provenance"),
     [("not_established", "not_established"), ("different", "recomputed")],
@@ -296,8 +346,9 @@ def test_custody_derives_exact_precommit_cas_and_event(
     )
     case.history = replace(case.history, decision=decision)
 
-    cas, durable = _prepare(case)
+    cas, durable, terminal = _prepare(case)
 
+    assert terminal == case.verified.receipt
     assert durable == case.verified.durable_event_id
     assert cas.key == case.frontier.key
     assert cas.expected_revision == case.frontier.revision
@@ -566,8 +617,11 @@ def test_custody_requires_the_selected_manifest(custody_case) -> None:
         )
 
 
-def test_custody_reopens_actual_terminal_event(custody_case) -> None:
+@pytest.mark.parametrize("first_frontier", [False, True])
+def test_custody_reopens_actual_terminal_event(custody_case, first_frontier: bool) -> None:
     case = custody_case
+    if first_frontier:
+        _with_first_frontier(case)
     # The adapted history still attests an earlier read. The real CAS/event join must fail.
     case.service._control_store._execute(
         "DELETE FROM control_diagnostic_events WHERE event_id=?", (case.verified.durable_event_id,)

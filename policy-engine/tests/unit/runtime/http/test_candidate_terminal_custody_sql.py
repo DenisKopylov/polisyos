@@ -13,14 +13,22 @@ from typing import Any
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactID, ArtifactRef, ArtifactWriteOptions, FileSystemCAS
+from polisyos.core.artifacts import (
+    ArtifactID,
+    ArtifactRef,
+    ArtifactWriteOptions,
+    FileSystemCAS,
+    load_core_json_artifact,
+)
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.runtime.http.services import control_plane_store
 from polisyos.runtime.http.services.control.run_lifecycle import (
     _acquisition_route_receipt_inputs,
 )
 from polisyos.runtime.http.services.control_plane_store import (
+    AcquisitionActionHeadRecord,
     AcquisitionEvaluationFrontierCAS,
+    AcquisitionEvaluationFrontierKey,
     AcquisitionEvaluationFrontierRecord,
     AcquisitionEvaluationFrontierValue,
     ControlJobExecutionAdmissionError,
@@ -41,6 +49,7 @@ from polisyos.runtime.quality.acquisition_evaluation_history import (
 )
 from polisyos.runtime.quality.acquisition_route_loop import (
     AcquisitionCandidateExperimentPhaseReceipt,
+    AcquisitionCandidateExperimentTerminalReceipt,
     AcquisitionRouteLoopReceiptV2,
 )
 from polisyos.runtime.quality.diagnostic_events import DiagnosticEvent
@@ -64,10 +73,50 @@ from tests.unit.runtime.http.test_control_plane_store_evaluation_frontier import
 from tests.unit.runtime.quality.test_candidate_experiment_current_outcome import _requested_phase
 
 
+def _candidate_pending_phase(
+    head: AcquisitionActionHeadRecord,
+    frontier_key: AcquisitionEvaluationFrontierKey,
+    action_ref: ArtifactRef,
+) -> AcquisitionCandidateExperimentPhaseReceipt:
+    requested = _requested_phase()
+    return AcquisitionCandidateExperimentPhaseReceipt.model_validate(
+        requested.model_dump(mode="python")
+        | {
+            "tenant_id": head.tenant_id,
+            "cell_id": head.cell_id,
+            "run_id": head.run_id,
+            "source_job_id": head.source_job_id,
+            "route_id": head.route_id,
+            "action_generation": head.action_generation,
+            "job_id": head.job_id,
+            "policy_scope": requested.policy_scope.model_copy(
+                update={
+                    "tenant_id": head.tenant_id,
+                    "cell_id": head.cell_id,
+                    "run_id": head.run_id,
+                    "source_job_id": head.source_job_id,
+                    "design_problem_ref": frontier_key.design_problem_ref,
+                    "candidate_id": frontier_key.candidate_id,
+                }
+            ),
+            "voi_decision": requested.voi_decision.model_copy(
+                update={"candidate_id": frontier_key.candidate_id}
+            ),
+            "predecessor_receipt_ref": head.predecessor_receipt_ref,
+            "coarse_phase": head.coarse_phase,
+            "receipt_phase": head.receipt_phase,
+            "recovery_state": head.recovery_state,
+            "owner_receipt_refs": (str(action_ref.artifact_id),),
+            "candidate_receipt_ref": action_ref,
+        }
+    )
+
+
 def _custody_case(
     tmp_path: Path,
     *,
     interrupted_reentry: bool = False,
+    first_frontier: bool = False,
 ) -> tuple[ControlPlaneStore, dict[str, Any], AcquisitionEvaluationFrontierRecord]:
     store = _make_store(tmp_path)
     _, frontier, _ = _bootstrap(store, tmp_path, source_job_id="source-job")
@@ -119,28 +168,85 @@ def _custody_case(
             ),
             progress={"state": "failed", "phase": "candidate_experiment", "attempt": attempt},
         )
-    terminal = ArtifactRef(
-        artifact_id=ArtifactID(_sha("orphan terminal")),
-        kind="runtime_quality.acquisition_route_loop_receipt",
-        media_type="application/json",
-        manifest_profile_sha256=_sha("terminal-profile"),
-    )
-    receipt_id = f"{job.job_id}.candidate-experiment.terminal"
-    event_id = (
-        f"evt_acquisition_1_experiment_terminal_{sha256(receipt_id.encode()).hexdigest()[:16]}"
+    frontier_key = (
+        replace(frontier.key, candidate_id="first-evaluated-candidate")
+        if first_frontier
+        else frontier.key
     )
     replacement = _value("C witness", "C selection")
     cas = AcquisitionEvaluationFrontierCAS(
-        key=frontier.key,
-        expected_revision=frontier.revision,
-        expected_frontier_ref=frontier.frontier_ref,
+        key=frontier_key,
+        expected_revision=0 if first_frontier else frontier.revision,
+        expected_frontier_ref=None if first_frontier else frontier.frontier_ref,
         replacement=replacement,
     )
+
+    def selected_ref(kind: str, value: str) -> ArtifactRef:
+        return ArtifactRef(
+            artifact_id=ArtifactID(value),
+            kind=kind,
+            media_type="application/json",
+            manifest_profile_sha256=_sha(value + " profile"),
+        )
+
+    action = selected_ref("runtime_quality.acquisition_candidate_action_receipt", _sha("action"))
+    pending = _candidate_pending_phase(head, frontier_key, action)
+    basis = selected_ref("runtime_quality.acquisition_evaluation_basis", replacement.basis_ref)
+    decision = selected_ref(
+        "runtime_quality.acquisition_evaluation_decision", replacement.decision_ref
+    )
+    execution = selected_ref(
+        "runtime.quality.candidate_simulation_execution",
+        replacement.selected_evaluation_witness_ref,
+    )
+    selected = AcquisitionSelectedEvaluation(
+        candidate_id=frontier_key.candidate_id,
+        candidate_content_hash=pending.policy_scope.candidate_content_hash,
+        design_problem_ref=pending.policy_scope.design_problem_basis_ref,
+        world_model_record_hash=_sha("candidate-world"),
+        evaluation_job_id=head.job_id,
+        evaluation_run_id=head.run_id,
+        generation_run_id="candidate-generation",
+        cycle_index=1,
+        n4_source_ref=selected_ref("runtime.quality.n4_candidate_scenario_source", _sha("n4")),
+        context_job_ref=selected_ref(
+            "runtime.quality.cycle_substrate_context_job", _sha("context")
+        ),
+        n5_input_ref=selected_ref("runtime.quality.candidate_simulation_n5_input", _sha("input")),
+        n5_execution_ref=execution,
+        n5_result_ref=selected_ref("polisyos.runtime.joint_simulation_result", _sha("result")),
+        basis_ref=basis,
+    )
+    terminal = _candidate_experiment_completed_reentry_terminal(
+        pending,
+        pending_phase_ref=head.receipt_ref,
+        action_ref=action,
+        decision_ref=decision,
+        reentry_ref=selected_ref(
+            "runtime_quality.candidate_source_reentry_receipt", _sha("reentry")
+        ),
+        basis_ref=basis,
+        witness=execution,
+        selected_evaluation=selected,
+    )
+    artifact_store = FileSystemCAS(tmp_path / "candidate-custody-cas")
+    terminal_ref = artifact_store.put_json(
+        terminal.model_dump(mode="json"),
+        ArtifactWriteOptions(
+            kind="runtime_quality.acquisition_route_loop_receipt", media_type="application/json"
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+    terminal = AcquisitionCandidateExperimentTerminalReceipt.model_validate(
+        load_core_json_artifact(artifact_store, terminal_ref)
+    )
+    event_id = f"evt_acquisition_1_experiment_terminal_{sha256(terminal.receipt_id.encode()).hexdigest()[:16]}"
     event = DiagnosticEvent(
         event_id=event_id,
         event_source="polisyos.runtime.quality.acquisition_route_loop",
         event_type="polisyos.runtime.acquisition.candidate_experiment_terminal.v1",
-        event_time=datetime.now(UTC),
+        event_time=terminal.generated_at,
         event_subject=f"run/{job.run_id}/job/{job.job_id}/acquisition/terminal",
         schema_name="polisyos.runtime.quality.diagnostic_event",
         schema_version="1.0",
@@ -157,14 +263,9 @@ def _custody_case(
         phase="acquisition_route_loop",
         state_before="candidate_input_reentry_pending",
         state_after="terminal",
-        payload_ref=str(terminal.artifact_id),
-        artifact_refs=(str(terminal.artifact_id),),
-        input_refs=(
-            head.receipt_ref,
-            replacement.basis_ref,
-            replacement.decision_ref,
-            replacement.selected_evaluation_witness_ref,
-        ),
+        payload_ref=str(terminal_ref.artifact_id),
+        artifact_refs=(str(terminal_ref.artifact_id),),
+        input_refs=_acquisition_route_receipt_inputs(terminal),
         blocking_status="non_blocking",
         redaction_policy_ref=None,
         duplicate_of=None,
@@ -179,7 +280,8 @@ def _custody_case(
         {
             "expected_job": store.get_job(job.job_id),
             "expected_head": head,
-            "terminal_ref": terminal,
+            "terminal": terminal,
+            "terminal_ref": terminal_ref,
             "terminal_event_id": event_id,
             "frontier_cas": cas,
             "actor_subject": "tester",
@@ -421,6 +523,20 @@ def _rows(path: Path, job_id: str) -> dict[str, list[tuple[object, ...]]]:
         }
 
 
+def _frontier_rows(path: Path) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
+        return (
+            connection.execute(
+                "SELECT * FROM runtime_acquisition_evaluation_frontier_heads "
+                "ORDER BY design_problem_ref, candidate_id"
+            ).fetchall(),
+            connection.execute(
+                "SELECT * FROM runtime_acquisition_evaluation_frontier_versions "
+                "ORDER BY design_problem_ref, candidate_id, revision"
+            ).fetchall(),
+        )
+
+
 @pytest.mark.parametrize(
     "outcome",
     [
@@ -443,7 +559,6 @@ def test_interrupted_candidate_custody_commits_only_the_blocked_occurrence(
         if outcome == "occupied-frontier"
         else replace(unrelated.key, candidate_id="held-candidate")
     )
-    requested = _requested_phase()
     artifact_store = FileSystemCAS(tmp_path / "custody-artifacts")
 
     def ref(label: str, kind: str) -> ArtifactRef:
@@ -474,37 +589,7 @@ def test_interrupted_candidate_custody_commits_only_the_blocked_occurrence(
     )
     basis_ref = ref("held blocked basis", "runtime_quality.acquisition_evaluation_basis")
     decision_ref = ref("held decision", "runtime_quality.acquisition_evaluation_decision")
-    pending = AcquisitionCandidateExperimentPhaseReceipt.model_validate(
-        requested.model_dump(mode="python")
-        | {
-            "tenant_id": head.tenant_id,
-            "cell_id": head.cell_id,
-            "run_id": head.run_id,
-            "source_job_id": head.source_job_id,
-            "route_id": head.route_id,
-            "action_generation": head.action_generation,
-            "job_id": head.job_id,
-            "policy_scope": requested.policy_scope.model_copy(
-                update={
-                    "tenant_id": head.tenant_id,
-                    "cell_id": head.cell_id,
-                    "run_id": head.run_id,
-                    "source_job_id": head.source_job_id,
-                    "design_problem_ref": frontier_key.design_problem_ref,
-                    "candidate_id": frontier_key.candidate_id,
-                }
-            ),
-            "voi_decision": requested.voi_decision.model_copy(
-                update={"candidate_id": frontier_key.candidate_id}
-            ),
-            "predecessor_receipt_ref": head.predecessor_receipt_ref,
-            "coarse_phase": head.coarse_phase,
-            "receipt_phase": head.receipt_phase,
-            "recovery_state": head.recovery_state,
-            "owner_receipt_refs": (str(action_ref.artifact_id),),
-            "candidate_receipt_ref": action_ref,
-        }
-    )
+    pending = _candidate_pending_phase(head, frontier_key, action_ref)
     terminal = _candidate_experiment_completed_reentry_terminal(
         pending,
         pending_phase_ref=head.receipt_ref,
@@ -748,16 +833,83 @@ def test_candidate_custody_settles_exact_failed_attempt_and_preserves_history(
     assert _rows(path, original.job_id) == after
 
 
+def test_candidate_custody_selects_first_frontier_and_preserves_other_candidate(
+    tmp_path: Path,
+) -> None:
+    store, args, unrelated = _custody_case(tmp_path, first_frontier=True)
+    key = args["frontier_cas"].key
+    terminal = args["terminal"]
+    assert key.candidate_id == terminal.policy_scope.candidate_id
+    assert key.design_problem_ref == terminal.policy_scope.design_problem_ref
+    assert key != unrelated.key
+    failed = args["expected_job"]
+    failure = store.get_job_terminal_source_event_record(failed.job_id)
+    assert store.read_acquisition_evaluation_frontier(key) is None
+
+    head = store.settle_candidate_experiment_terminal_custody(**args)
+
+    frontier = store.read_acquisition_evaluation_frontier(key)
+    assert frontier is not None and frontier.revision == 1
+    assert frontier.selected_evaluation_witness_ref == (
+        args["frontier_cas"].replacement.selected_evaluation_witness_ref
+    )
+    assert head.evaluation_frontier_before_ref is None
+    assert head.evaluation_frontier_ref == frontier.frontier_ref
+    assert head.receipt_ref == str(args["terminal_ref"].artifact_id)
+    assert store.read_acquisition_evaluation_frontier(unrelated.key) == unrelated
+    final = store.get_job(failed.job_id)
+    assert final is not None and (final.state, final.attempt) == ("completed", failed.attempt + 1)
+    custody = store._get_outbox_event_by_key(
+        topic="control.job.candidate_experiment_terminal_custody_settled",
+        event_key=args["step_up_sha256"],
+    )
+    assert custody is not None
+    assert custody.payload["failed_event_id"] == failure.event_id
+    assert custody.payload["frontier_before_ref"] is None
+
+
+@pytest.mark.parametrize("first_frontier", [False, True])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("candidate_id", "another-candidate"), ("design_problem_ref", _sha("another problem"))],
+)
+def test_candidate_custody_refuses_a_frontier_for_another_terminal_subject(
+    tmp_path: Path, first_frontier: bool, field: str, value: str
+) -> None:
+    store, args, unrelated = _custody_case(tmp_path, first_frontier=first_frontier)
+    path = tmp_path / "control-plane.sqlite3"
+    job_id = args["expected_job"].job_id
+    before = _rows(path, job_id)
+    frontier_before = _frontier_rows(path)
+    exact = args["frontier_cas"]
+    # An otherwise valid new frontier could pass the zero-revision SQL check.
+    args["frontier_cas"] = replace(
+        exact,
+        key=replace(exact.key, **{field: value}),
+        expected_revision=0,
+        expected_frontier_ref=None,
+    )
+
+    with pytest.raises(ValueError, match="candidate_terminal_custody_frontier_subject_mismatch"):
+        store.settle_candidate_experiment_terminal_custody(**args)
+
+    assert _rows(path, job_id) == before
+    assert _frontier_rows(path) == frontier_before
+    assert store.read_acquisition_evaluation_frontier(unrelated.key) == unrelated
+
+
 @pytest.mark.parametrize(
     ("case", "error", "reason"),
     [
         ("foreign", ControlJobExecutionAdmissionError, "candidate_terminal_custody_actor_refused"),
         ("expired", ValueError, "candidate_experiment_step_up_expired_before_admission"),
         ("stale-frontier", ValueError, "acquisition_evaluation_frontier_conflict"),
+        ("occupied-first-frontier", ValueError, "acquisition_evaluation_frontier_conflict"),
         ("stale-head", ValueError, "candidate_terminal_custody_head_changed"),
         ("unselected", ValueError, "candidate_terminal_custody_subject_invalid"),
         ("other-event", ValueError, "candidate_terminal_custody_event_mismatch"),
         ("wrong-event-payload", ValueError, "candidate_terminal_custody_event_mismatch"),
+        ("changed-terminal", ValueError, "candidate_terminal_custody_terminal_content_mismatch"),
         ("drifted-progress", ValueError, "candidate_terminal_custody_failed_progress_changed"),
         (
             "unconsumed",
@@ -780,6 +932,11 @@ def test_candidate_custody_refusal_leaves_failed_cut(
         # The freshly read job and its original ownership still match at
         # admission. Only the retained failure's immutable snapshot differs.
         args["expected_job"] = store.get_job(original.job_id)
+    elif case == "wrong-event-payload":
+        store._execute(
+            "UPDATE control_diagnostic_events SET payload_ref = ? WHERE event_id = ?",
+            (_sha("another terminal event payload"), args["terminal_event_id"]),
+        )
     before = _rows(path, original.job_id)
     if case == "foreign":
         args["actor_subject"] = "another-operator"
@@ -787,6 +944,10 @@ def test_candidate_custody_refusal_leaves_failed_cut(
         args["authority_expires_at"] = int(time.time()) - 1
     elif case == "stale-frontier":
         args["frontier_cas"] = replace(args["frontier_cas"], expected_frontier_ref=_sha("stale"))
+    elif case == "occupied-first-frontier":
+        args["frontier_cas"] = replace(
+            args["frontier_cas"], expected_revision=0, expected_frontier_ref=None
+        )
     elif case == "stale-head":
         args["expected_head"] = replace(args["expected_head"], durable_event_id="stale-head")
     elif case == "unselected":
@@ -795,9 +956,10 @@ def test_candidate_custody_refusal_leaves_failed_cut(
         )
     elif case == "unconsumed":
         args["step_up_sha256"] = _sha("never consumed")
-    elif case == "wrong-event-payload":
-        args["terminal_ref"] = args["terminal_ref"].model_copy(
-            update={"artifact_id": ArtifactID(_sha("another terminal"))}
+    elif case == "changed-terminal":
+        terminal = args["terminal"]
+        args["terminal"] = terminal.model_copy(
+            update={"generated_at": terminal.generated_at + timedelta(seconds=1)}
         )
     elif case == "other-event":
         args["terminal_event_id"] = "event-unrelated"
@@ -807,10 +969,11 @@ def test_candidate_custody_refusal_leaves_failed_cut(
     assert store.read_acquisition_evaluation_frontier(frontier.key) == frontier
 
 
+@pytest.mark.parametrize("first_frontier", [False, True])
 def test_candidate_custody_head_insert_abort_rolls_back_lease_frontier_and_audit(
-    tmp_path: Path,
+    tmp_path: Path, first_frontier: bool
 ) -> None:
-    store, args, frontier = _custody_case(tmp_path)
+    store, args, frontier = _custody_case(tmp_path, first_frontier=first_frontier)
     path = tmp_path / "control-plane.sqlite3"
     with sqlite3.connect(path) as connection:
         connection.execute(
@@ -820,9 +983,11 @@ def test_candidate_custody_head_insert_abort_rolls_back_lease_frontier_and_audit
         )
     original = args["expected_job"]
     before = _rows(path, original.job_id)
+    frontier_before = _frontier_rows(path)
     with pytest.raises(sqlite3.IntegrityError, match="custody_sql_abort"):
         store.settle_candidate_experiment_terminal_custody(**args)
     assert _rows(path, original.job_id) == before
+    assert _frontier_rows(path) == frontier_before
     assert store.read_acquisition_evaluation_frontier(frontier.key) == frontier
 
 

@@ -9872,6 +9872,7 @@ class ControlPlaneStore:
         *,
         expected_job: ControlJobRecord,
         expected_head: AcquisitionActionHeadRecord,
+        terminal: AcquisitionCandidateExperimentTerminalReceipt,
         terminal_ref: ArtifactRef,
         terminal_event_id: str,
         frontier_cas: AcquisitionEvaluationFrontierCAS,
@@ -9887,6 +9888,11 @@ class ControlPlaneStore:
         failed attempt, current predecessor and deadline. The private lease
         and the custody, terminal and completion writes commit together.
         """
+        from polisyos.core.canon import CanonSpec, to_canonical_bytes
+        from polisyos.runtime.quality.acquisition_route_loop import (
+            AcquisitionCandidateExperimentTerminalReceipt,
+        )
+
         if self._job_execution_fence.get() is not None:
             raise ControlJobExecutionAdmissionError("candidate_terminal_custody_request_required")
         _validate_acquisition_evaluation_frontier_cas(frontier_cas, require_replacement=True)
@@ -9894,6 +9900,7 @@ class ControlPlaneStore:
         if (
             type(expected_job) is not ControlJobRecord
             or type(expected_head) is not AcquisitionActionHeadRecord
+            or type(terminal) is not AcquisitionCandidateExperimentTerminalReceipt
             or type(terminal_ref) is not ArtifactRef
             or terminal_ref.kind != "runtime_quality.acquisition_route_loop_receipt"
             or terminal_ref.media_type != "application/json"
@@ -9913,10 +9920,49 @@ class ControlPlaneStore:
             or not _is_sha256_ref(step_up_sha256)
             or type(authority_expires_at) is not int
             or authority_expires_at <= 0
-            or frontier_cas.expected_revision < 1
             or replacement is None
         ):
             raise ValueError("candidate_terminal_custody_subject_invalid")
+
+        terminal_digest = hashlib.sha256(
+            to_canonical_bytes(terminal.model_dump(mode="json"), CanonSpec(forbid_floats=False))
+        ).hexdigest()
+        if str(terminal_ref.artifact_id) != f"sha256:{terminal_digest}":
+            raise ValueError("candidate_terminal_custody_terminal_content_mismatch")
+        if (
+            terminal.terminal_outcome != "candidate_reentry_completed"
+            or terminal.predecessor_receipt_ref != expected_head.receipt_ref
+            or any(
+                getattr(terminal, name) != getattr(expected_head, name)
+                for name in (
+                    "tenant_id",
+                    "cell_id",
+                    "run_id",
+                    "source_job_id",
+                    "route_id",
+                    "job_id",
+                    "action_generation",
+                )
+            )
+            or terminal.selected_evaluation is None
+            or terminal.selected_evaluation.evaluation_job_id != expected_job.job_id
+            or terminal.selected_evaluation_witness_ref is None
+            or terminal.selected_basis_ref is None
+            or terminal.evaluation_decision_ref is None
+            or replacement.selected_evaluation_witness_ref
+            != str(terminal.selected_evaluation_witness_ref.artifact_id)
+            or replacement.basis_ref != str(terminal.selected_basis_ref.artifact_id)
+            or replacement.decision_ref != str(terminal.evaluation_decision_ref.artifact_id)
+        ):
+            raise ValueError("candidate_terminal_custody_subject_invalid")
+        if frontier_cas.key != AcquisitionEvaluationFrontierKey(
+            tenant_id=terminal.tenant_id,
+            cell_id=terminal.cell_id,
+            source_job_id=terminal.source_job_id,
+            design_problem_ref=terminal.policy_scope.design_problem_ref,
+            candidate_id=terminal.policy_scope.candidate_id,
+        ):
+            raise ValueError("candidate_terminal_custody_frontier_subject_mismatch")
 
         return self._settle_terminal_custody_transaction(
             expected_job=expected_job,
@@ -9930,7 +9976,7 @@ class ControlPlaneStore:
             step_up_sha256=step_up_sha256,
             mode="candidate_experiment",
             prepared_event=None,
-            terminal=None,
+            terminal=terminal,
             reentry_ref=None,
             selected_n5_execution_ref=None,
         )
@@ -10319,35 +10365,6 @@ class ControlPlaneStore:
                     "candidate_terminal_custody_step_up_unbound"
                 )
 
-            # Preserve stock lock order: job, candidate frontier, then route
-            # source. The check-only frontier CAS takes the shared SQL lock.
-            previous = self._advance_acquisition_evaluation_frontier_in_transaction(
-                replace(frontier_cas, replacement=None)
-            )
-            if reentry_custody:
-                if previous is not None:
-                    raise ValueError("candidate_reentry_custody_frontier_not_absent")
-            elif (
-                previous is None
-                or replacement is None
-                or (
-                    previous.selected_evaluation_witness_ref
-                    == replacement.selected_evaluation_witness_ref
-                )
-            ):
-                raise ValueError("candidate_terminal_custody_new_evaluation_missing")
-            self._lock_acquisition_route_source(expected_head.source_job_id)
-            heads = self.list_acquisition_action_heads(
-                tenant_id=expected_head.tenant_id,
-                cell_id=expected_head.cell_id,
-                run_id=expected_head.run_id,
-                source_job_id=expected_head.source_job_id,
-                route_id=expected_head.route_id,
-            )
-            if not heads or heads[-1] != expected_head:
-                raise ValueError("candidate_terminal_custody_head_changed")
-            basis_event = None
-            basis_id = None
             if mode == "candidate_experiment":
                 if replacement is None:
                     raise ValueError("candidate_terminal_custody_new_evaluation_missing")
@@ -10382,7 +10399,37 @@ class ControlPlaneStore:
                     }.issubset(event.input_refs)
                 ):
                     raise ValueError("candidate_terminal_custody_event_mismatch")
-            elif reentry_custody:
+
+            # Preserve stock lock order: job, candidate frontier, then route
+            # source. The check-only frontier CAS takes the shared SQL lock.
+            previous = self._advance_acquisition_evaluation_frontier_in_transaction(
+                replace(frontier_cas, replacement=None)
+            )
+            if reentry_custody:
+                if previous is not None:
+                    raise ValueError("candidate_reentry_custody_frontier_not_absent")
+            elif previous is None:
+                if mode != "candidate_experiment" or frontier_cas.expected_revision != 0:
+                    raise ValueError("candidate_terminal_custody_new_evaluation_missing")
+            elif (
+                replacement is None
+                or previous.selected_evaluation_witness_ref
+                == replacement.selected_evaluation_witness_ref
+            ):
+                raise ValueError("candidate_terminal_custody_new_evaluation_missing")
+            self._lock_acquisition_route_source(expected_head.source_job_id)
+            heads = self.list_acquisition_action_heads(
+                tenant_id=expected_head.tenant_id,
+                cell_id=expected_head.cell_id,
+                run_id=expected_head.run_id,
+                source_job_id=expected_head.source_job_id,
+                route_id=expected_head.route_id,
+            )
+            if not heads or heads[-1] != expected_head:
+                raise ValueError("candidate_terminal_custody_head_changed")
+            basis_event = None
+            basis_id = None
+            if reentry_custody:
                 from polisyos.runtime.http.services.control.run_lifecycle import (
                     _acquisition_route_receipt_inputs,
                 )
@@ -10445,7 +10492,7 @@ class ControlPlaneStore:
                     or basis_event.state_after != "not_established"
                 ):
                     raise ValueError("candidate_reentry_custody_event_binding_invalid")
-            else:
+            elif not experiment:
                 if (
                     prepared_event is None
                     or terminal is None

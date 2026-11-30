@@ -72,8 +72,9 @@ class LRUCache(Generic[K, V]):
 
     def delete(self, key: K) -> bool:
         """Remove a key and report whether an entry existed."""
+        missing = object()
         with self._lock:
-            return self._values.pop(key, None) is not None
+            return self._values.pop(key, missing) is not missing
 
     def clear(self) -> None:
         """Drop all cached entries while preserving telemetry counters."""

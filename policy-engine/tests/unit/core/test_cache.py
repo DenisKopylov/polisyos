@@ -43,6 +43,21 @@ def test_lru_cache_prune_and_protocol_support() -> None:
     assert cache.keys() == ["c"]
 
 
+def test_lru_cache_delete_reports_present_none_separately_from_a_missing_key() -> None:
+    cache = LRUCache[str, int | None]()
+    cache.set("nullable", None)
+    cache.set("ordinary", 2)
+    initial_stats = cache.stats()
+
+    assert "nullable" in cache
+    assert cache.delete("nullable")
+    assert cache.items() == [("ordinary", 2)]
+    assert not cache.delete("nullable")
+    assert cache.delete("ordinary")
+    assert not cache
+    assert cache.stats() == initial_stats
+
+
 def test_ttl_cache_expires_entries_by_time() -> None:
     clock = _Clock()
     cache = TTLCache[str, int](ttl_seconds=5.0, time_fn=clock.time)

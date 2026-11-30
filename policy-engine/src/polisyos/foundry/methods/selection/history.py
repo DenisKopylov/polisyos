@@ -202,27 +202,32 @@ class SelectionHistoryStore:
         *,
         clear_existing: bool = False,
     ) -> int:
-        """Load records from a JSONL file. Returns the number of imported rows."""
+        """Append fully validated JSONL rows and return the number imported.
+
+        The input is validated in full before any rows become visible in this
+        store. A malformed file therefore leaves existing in-memory history
+        unchanged, including when ``clear_existing`` was requested.
+        """
         target = Path(path) if path is not None else self._require_persist_path()
         if not target.exists():
             return 0
-        if clear_existing:
-            self.clear()
-        imported = 0
+        records: list[MethodExecutionRecord] = []
         try:
             with self._persist_lock, target.open("r", encoding="utf-8") as fh:
                 for line in fh:
                     payload = line.strip()
                     if not payload:
                         continue
-                    record = MethodExecutionRecord.model_validate_json(payload)
-                    with self._lock:
-                        self._by_fqn[record.method_fqn].append(record)
-                    imported += 1
+                    records.append(MethodExecutionRecord.model_validate_json(payload))
         except OSError as exc:
             self._record_persistence_issue("import", target, exc)
             raise
-        return imported
+        with self._lock:
+            if clear_existing:
+                self._by_fqn.clear()
+            for record in records:
+                self._by_fqn[record.method_fqn].append(record)
+        return len(records)
 
     def __len__(self) -> int:
         with self._lock:

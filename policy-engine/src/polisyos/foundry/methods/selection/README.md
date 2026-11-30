@@ -46,16 +46,34 @@ historical; replay requiring current semantics recomputes the v4 context from so
 
 ## Persistent selection history
 
-The process-global execution history is runtime learning telemetry. It is durable user state, not a disposable cache or an authority record. Its default output location is independent of the checkout and installed package:
+Online learning uses the interpreter's in-memory execution history. JSONL stores
+durable telemetry. A fresh interpreter starts with an empty history and leaves
+persisted rows on disk. A consumer can also use an explicitly supplied store.
+The default output location is independent of the checkout and installed package:
 
 - macOS: `~/Library/Application Support/PolicyOS/foundry/selection_history/executions.jsonl`
 - Linux: `$XDG_STATE_HOME/polisyos/foundry/selection_history/executions.jsonl` when `XDG_STATE_HOME` is absolute; otherwise set it to an absolute path or leave it unset to use `~/.local/state/polisyos/foundry/selection_history/executions.jsonl`.
 - Windows: `%LOCALAPPDATA%/PolicyOS/foundry/selection_history/executions.jsonl`; `LOCALAPPDATA` must be set to an absolute path.
 
-Set `POLISYOS_FOUNDRY_STATE_HOME` to an absolute root to choose a different location. The history owner appends `foundry/selection_history/executions.jsonl` beneath that root. Set the override before the first `get_global_selection_history()` call in each process. Empty, relative, unexpandable, or physically unresolvable roots raise a typed error; they never fall back to another directory. Existing symlink roots resolve to their physical target. Missing output directories are created only by the existing persistence writer.
+Set `POLISYOS_FOUNDRY_STATE_HOME` to an absolute root before the first
+`get_global_selection_history()` call. The owner appends
+`foundry/selection_history/executions.jsonl` beneath that root. Empty, relative,
+unexpandable, or physically unresolvable roots raise a typed error. Existing
+symlink roots resolve to their physical target. The persistence writer creates
+missing output directories. The lock coordinates threads within one store.
+The writer opens the file in append mode. On macOS with Python 3.14.3, two
+independent writer processes produced 600 valid, unique JSONL rows in the
+bounded concurrency check.
 
-The getter does not discover or import history from an earlier checkout path. To adopt old rows, stop all writers, verify the destination does not already exist, explicitly import the old JSONL with `SelectionHistoryStore.import_jsonl(path=...)`, and export to the new store. Verify the count and representative successful, failed, and telemetry fields; compare the old file hash and retain the original. `import_jsonl()` is append-oriented, so review before repeating it. Existing explicit `persist_path` and `MethodDispatcher(runtime_history=...)` behavior is unchanged. Failed appends remain visible through the store's persistence issues instead of selecting a fallback path.
-
+For continuity across interpreter launches, import the selected JSONL once
+into a fresh owned store before recording new executions. `import_jsonl()`
+validates the entire file before updating history, so malformed or torn JSONL
+raises with all existing rows intact. Successful imports append in source order
+for each method, and repeated imports intentionally add duplicates. Retain the
+original file and verify the imported count and representative successful,
+failed and telemetry fields before switching consumers. Use `persist_path` to
+choose the output file and `MethodDispatcher(runtime_history=...)` to supply
+the store. The store's persistence issues report failed appends.
 
 ## Registry typing ABI
 

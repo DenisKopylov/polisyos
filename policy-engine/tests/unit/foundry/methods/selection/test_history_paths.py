@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.foundry.methods.selection.history import (
     MethodExecutionRecord,
@@ -260,6 +263,93 @@ def test_custom_persist_path_remains_explicit_store_destination(tmp_path: Path) 
     assert store.persist_path == custom_path
 
 
+def test_jsonl_import_validates_before_appending_or_clearing(tmp_path: Path) -> None:
+    source = tmp_path / "source.jsonl"
+    existing = _record(success=True, fingerprint="existing-live-row")
+    first = _record(success=True, fingerprint="import-first")
+    second = _record(success=False, fingerprint="import-second")
+    source.write_bytes((first.model_dump_json() + "\n" + "{" + "\n").encode("utf-8"))
+    store = SelectionHistoryStore()
+    store.record(existing)
+
+    for clear_existing in (False, True):
+        with pytest.raises(ValidationError):
+            store.import_jsonl(path=source, clear_existing=clear_existing)
+        assert store.all_records() == [existing]
+
+    source.write_text(
+        first.model_dump_json() + "\n" + second.model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+    assert store.import_jsonl(path=source) == 2
+    assert store.all_records() == [existing, first, second]
+    # Explicit imports remain append-oriented, including repeated imports.
+    assert store.import_jsonl(path=source) == 2
+    assert store.all_records() == [existing, first, second, first, second]
+
+    replacement = SelectionHistoryStore()
+    replacement.record(existing)
+    assert replacement.import_jsonl(path=source, clear_existing=True) == 2
+    assert replacement.all_records() == [first, second]
+
+
+def test_jsonl_import_commits_after_rows_concurrently_recorded_during_read(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.jsonl"
+    existing = _record(success=True, fingerprint="existing-before-import")
+    first = _record(success=True, fingerprint="import-before-live")
+    second = _record(success=False, fingerprint="import-after-live")
+    live = _record(success=True, fingerprint="live-during-import")
+    source.write_text(
+        first.model_dump_json() + "\n" + second.model_dump_json() + "\n",
+        encoding="utf-8",
+    )
+    store = SelectionHistoryStore()
+    store.record(existing)
+    first_row_read = threading.Event()
+    resume_read = threading.Event()
+    real_open = Path.open
+
+    class _PausedReader:
+        def __init__(self, wrapped) -> None:
+            self._wrapped = wrapped
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return self._wrapped.__exit__(exc_type, exc_value, traceback)
+
+        def __iter__(self):
+            for index, line in enumerate(self._wrapped):
+                yield line
+                if index == 0:
+                    first_row_read.set()
+                    if not resume_read.wait(timeout=5):
+                        raise TimeoutError("history import reader was not released")
+
+    def paused_open(path: Path, *args, **kwargs):
+        stream = real_open(path, *args, **kwargs)
+        if path == source and args and args[0] == "r":
+            return _PausedReader(stream)
+        return stream
+
+    monkeypatch.setattr(Path, "open", paused_open)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(store.import_jsonl, path=source)
+        try:
+            assert first_row_read.wait(timeout=5)
+            store.record(live)
+        finally:
+            resume_read.set()
+
+        assert future.result(timeout=5) == 2
+
+    assert store.all_records() == [existing, live, first, second]
+
+
 def test_installed_origin_does_not_redirect_global_history_into_package_root(
     history_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,
@@ -286,6 +376,26 @@ def test_installed_origin_does_not_redirect_global_history_into_package_root(
     assert store.persist_path.is_file()
     assert not store.persist_path.is_relative_to(package_root)
     assert not old_default.exists()
+
+
+def test_global_history_getter_does_not_replay_configured_jsonl(
+    history_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    state_home = tmp_path / "user-state"
+    history_path = state_home / "foundry/selection_history/executions.jsonl"
+    history_path.parent.mkdir(parents=True)
+    persisted = _record(success=True, fingerprint="persisted-before-startup")
+    persisted_bytes = (persisted.model_dump_json() + "\n").encode("utf-8")
+    history_path.write_bytes(persisted_bytes)
+    monkeypatch.setenv("POLISYOS_FOUNDRY_STATE_HOME", str(state_home))
+
+    store = history_module.get_global_selection_history()
+
+    assert store.persist_path == history_path.resolve()
+    assert len(store) == 0
+    assert history_path.read_bytes() == persisted_bytes
 
 
 def test_legacy_history_requires_explicit_lossless_adoption(

@@ -10,7 +10,9 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._lazy import lazy_dir, load_lazy_export
+from polisyos.ir.api import lazy_dir, resolve_lazy_export
+
+from ._catalog_exports import CATALOG_EXPORTS as _EXPORTS
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -541,327 +543,10 @@ if TYPE_CHECKING:
         generation_basis_matches_members as generation_basis_matches_members,
     )
 
-_CATALOG_DOMAIN = "polisyos.data_forge.domains.catalog"
-_EXPORTS = {
-    "normalize_country_code": ("polisyos.data_forge.domains.catalog.knowledge.country_codes"),
-    "iso2_to_iso3": "polisyos.data_forge.domains.catalog.knowledge.country_codes",
-    "validate_catalog_run_profile": "polisyos.data_forge.domains.catalog.selection",
-    "parse_profile_input_coverage": "polisyos.data_forge.domains.catalog.batch.config",
-    "profile_input_coverage_currentness": "polisyos.data_forge.domains.catalog.batch.config",
-    "confidence_layer_vintage_for_snapshot_digest": (
-        "polisyos.data_forge.domains.academic.knowledge.skg_versioning"
-    ),
-    "GENERATION_SELECTOR_FILENAME": "polisyos.data_forge.kernel.embeddings",
-    "embedding_generation_manifest": "polisyos.data_forge.kernel.embeddings",
-    "LEGACY_ADMISSION_PASSPORT_SCHEMA_VERSION": (
-        "polisyos.data_forge.domains.catalog.knowledge.overlay"
-    ),
-    "LegacyAdmissionPassport": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "CATALOG_BASE_SCHEMA_CONTRACTS": _CATALOG_DOMAIN,
-    "CATALOG_BASE_SCHEMA_IDS": _CATALOG_DOMAIN,
-    "CATALOG_ASSET_GROUP": _CATALOG_DOMAIN,
-    "CATALOG_INDEX_KEY": _CATALOG_DOMAIN,
-    "CATALOG_NORMALIZED_DATASETS_KEY": _CATALOG_DOMAIN,
-    "CATALOG_OBSERVATIONS_KEY": _CATALOG_DOMAIN,
-    "CATALOG_RAW_SOURCES_KEY": _CATALOG_DOMAIN,
-    "CATALOG_READINESS_KEY": _CATALOG_DOMAIN,
-    "CATALOG_SCHEMA_CONTRACTS": _CATALOG_DOMAIN,
-    "CATALOG_SOURCE_SCHEMA_CONTRACTS": _CATALOG_DOMAIN,
-    "CATALOG_SOURCE_MODULES_KEY": _CATALOG_DOMAIN,
-    "CATALOG_SOURCE_PREFLIGHT_KEY": _CATALOG_DOMAIN,
-    "CORE_CATALOG_SOURCE_MODULES": _CATALOG_DOMAIN,
-    "CatalogBenchmarkReport": _CATALOG_DOMAIN,
-    "CatalogExecutionTier": _CATALOG_DOMAIN,
-    "CatalogHistoryPolicy": _CATALOG_DOMAIN,
-    "CatalogQCReport": _CATALOG_DOMAIN,
-    "CatalogReadinessSummary": _CATALOG_DOMAIN,
-    "CatalogReadinessPackage": _CATALOG_DOMAIN,
-    "CatalogRunLane": _CATALOG_DOMAIN,
-    "CatalogRunProfile": _CATALOG_DOMAIN,
-    "CatalogShadowArtifact": _CATALOG_DOMAIN,
-    "CatalogShadowBundle": _CATALOG_DOMAIN,
-    "CatalogShadowDiff": _CATALOG_DOMAIN,
-    "CatalogSourceAssetKeys": _CATALOG_DOMAIN,
-    "CatalogSourceModulePlan": _CATALOG_DOMAIN,
-    "CatalogSourceModuleSpec": _CATALOG_DOMAIN,
-    "CatalogSourceRegistryEntry": _CATALOG_DOMAIN,
-    "CatalogSourceRegistrySpec": _CATALOG_DOMAIN,
-    "CatalogSourceStage": _CATALOG_DOMAIN,
-    "CatalogSourceStageContract": _CATALOG_DOMAIN,
-    "CatalogSourceSummary": _CATALOG_DOMAIN,
-    "CatalogSelectionCandidateEvaluation": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "CatalogSelectionCandidateEvidence": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "CatalogReadSourceError": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "CatalogSelectionError": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "CatalogSelectionPolicyConfig": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "CatalogSelectionRejectionCode": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "CatalogSelectionRoleConfig": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "CatalogStageManifest": _CATALOG_DOMAIN,
-    "DatasetCatalogGraph": "polisyos.data_forge.domains.catalog.knowledge.search",
-    "EmbeddingGenerationRef": "polisyos.data_forge.kernel.embeddings",
-    "DerivationCatalogSelectionOwner": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "DatasetCatalogStore": "polisyos.data_forge.domains.catalog.knowledge.store",
-    "DEFAULT_ACQUISITION_OVERLAY_PATH": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "DEFAULT_ACQUISITION_AUTHORITY_PROVISION": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "DEFAULT_LOCAL_RIGHTS_TRUST_REGISTRY": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "DatasetRegistry": "polisyos.data_forge.domains.catalog.knowledge.registry",
-    "DatasetSearchResponse": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "DatasetSearchResult": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "CatalogEmbeddingProfile": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "CatalogQueryGenerationContext": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "MetricBindingMatch": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "CatalogContentIdentity": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "CatalogFetchBinding": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "CatalogFetchRequest": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "CatalogFetchResolution": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "AcquisitionDatasetRegistration": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "ActivatedAcquisitionPassport": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "BaselineIdentity": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "BaselineMutationError": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "derive_canonical_observations": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "normalized_acquisition_source_body": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "verify_declared_source_geography": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "CanonicalAcquisitionObservation": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "CatalogAcquisitionOverlay": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "acquisition_overlay_admission_fence": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "acquisition_overlay_admission_lock_path": (
-        "polisyos.data_forge.domains.catalog.knowledge.overlay"
-    ),
-    "CatalogAcquisitionEpochProjection": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "CatalogAcquisitionEventProjection": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "ActivatedAcquisitionObservationProjection": (
-        "polisyos.data_forge.domains.catalog.knowledge.overlay"
-    ),
-    "CatalogAcquisitionPassportProjection": (
-        "polisyos.data_forge.domains.catalog.knowledge.overlay"
-    ),
-    "CatalogAcquisitionStateProjection": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "AcquisitionAuthorityEntry": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "AcquisitionSourceMeasureScope": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "AcquisitionAuthorityProvision": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "AcquisitionAuthorityError": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "AcquisitionAuthorityRegistry": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "AcquisitionSupplierDeclaration": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "AcquisitionSupplierDeclarationRef": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "AuthoritySchemaColumn": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "CanonicalAcquisitionAuthority": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "ModelInputSourceDescriptorCandidate": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "ModelInputSourceQueryEnvelope": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "assess_measurement_to_model_candidate": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "assess_selected_measurement_to_model_candidate": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "assess_entity_vector_to_model_candidate": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "ActivatedMeasurementScopeSelection": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "materialize_activated_measurement_occurrence": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "materialize_registered_sql_measurement_occurrence": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "prepare_registered_entity_vector_input_steps": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "replay_selected_scoped_measurement_facts": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "select_activated_measurement_scope": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "read_scoped_measurement_source_body": (
-        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding"
-    ),
-    "LiveSourceExecutionEvidence": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "SELECTED_LIVE_SOURCE_EXECUTION_EVIDENCE_SCHEMA_VERSION": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "LiveHarnessReceiptProvisionEntry": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "LocalSourceRightsDeclaration": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "LocalSourceRightsReceipt": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "LocalRightsTrustedAuthority": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "LocalRightsTrustRegistry": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "ResolvedAcquisitionAuthority": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "ResolvedL5Trust": ("polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"),
-    "ResolvedLiveHarnessReceipt": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "MetricFieldBinding": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "ObservationProvenanceClass": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "OverlayAdmissionError": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "OverlayAdmissionReceipt": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "PStarZResult": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "ProxyCandidate": "polisyos.data_forge.domains.catalog.knowledge.proxy_resolver",
-    "ProxyChain": "polisyos.data_forge.domains.catalog.knowledge.proxy_resolver",
-    "ResolvedFetchTarget": "polisyos.data_forge.domains.catalog.knowledge.types",
-    "SearchFilters": "polisyos.data_forge.domains.catalog.knowledge.search",
-    "VariableAlignment": "polisyos.data_forge.domains.catalog.knowledge.variable_alignment",
-    "build_catalog_source_asset_group": _CATALOG_DOMAIN,
-    "build_authority_entry": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "build_acquisition_authority_provision": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "build_authority_registry": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "acquisition_supplier_declaration_scope_refusal": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "load_acquisition_supplier_declaration": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "persist_acquisition_supplier_declaration": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "build_live_source_execution_evidence": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "build_local_source_rights_declaration": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "build_local_rights_trust_registry": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "build_metric_field_binding": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "default_acquisition_overlay_path": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "derive_catalog_unit_from_text": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "derive_license_disposition": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "build_catalog_schema_registry": _CATALOG_DOMAIN,
-    "catalog_source_modules_from_registry": _CATALOG_DOMAIN,
-    "catalog_selection_candidate_rank": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "catalog_selection_policies_for_purpose": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "compose_confidence_chain": "polisyos.data_forge.domains.catalog.knowledge.proxy_resolver",
-    "compose_confidence_harmonic": "polisyos.data_forge.domains.catalog.knowledge.proxy_resolver",
-    "compare_catalog_shadow_bundles": _CATALOG_DOMAIN,
-    "default_catalog_source_registry_path": _CATALOG_DOMAIN,
-    "catalog_default_resource_path": "polisyos.data_forge.domains.catalog._resources",
-    "WVSIndicatorRegistryError": ("polisyos.data_forge.domains.catalog.batch.material_inputs"),
-    "default_seed_alignments_path": (
-        "polisyos.data_forge.domains.catalog.knowledge.variable_alignment"
-    ),
-    "embedding_generation_matches_encoder": "polisyos.data_forge.kernel.embeddings",
-    "generation_basis_matches_members": "polisyos.data_forge.kernel.io.generation_basis",
-    "load_catalog_benchmark_report": _CATALOG_DOMAIN,
-    "load_catalog_qc_report": _CATALOG_DOMAIN,
-    "load_catalog_readiness_package": _CATALOG_DOMAIN,
-    "load_catalog_shadow_bundle": _CATALOG_DOMAIN,
-    "load_catalog_source_registry": _CATALOG_DOMAIN,
-    "load_derivation_catalog_selection": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "load_seed_alignments": "polisyos.data_forge.domains.catalog.knowledge.variable_alignment",
-    "normalize_acquisition_unit": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "open_catalog_read_session": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-    "project_catalog_acquisition_state": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "validate_overlay_admission_receipt": ("polisyos.data_forge.domains.catalog.knowledge.overlay"),
-    "plan_catalog_source_stage_contracts": _CATALOG_DOMAIN,
-    "plan_catalog_source_modules": _CATALOG_DOMAIN,
-    "resolve_proxy": "polisyos.data_forge.domains.catalog.knowledge.proxy_resolver",
-    "resolve_embedding_generation": "polisyos.data_forge.kernel.embeddings",
-    "resolve_live_temporal_bounds": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "resolve_source_observation_class": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "read_selected_live_raw_source": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-    "resolve_catalog_selection_policy": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "score_variable_pair": "polisyos.data_forge.domains.catalog.knowledge.variable_alignment",
-    "evaluate_catalog_selection_candidate": (
-        "polisyos.data_forge.domains.catalog.knowledge.derivation_catalog_selection"
-    ),
-    "select_catalog_source_modules": _CATALOG_DOMAIN,
-    "validate_proxy": "polisyos.data_forge.domains.catalog.knowledge.proxy_resolver",
-    "verify_local_source_rights": (
-        "polisyos.data_forge.domains.catalog.knowledge.acquisition_authority"
-    ),
-}
-
 
 def __getattr__(name: str) -> object:
     """Lazily resolve catalog exports without importing domain internals at module import."""
-    return load_lazy_export(name, exports=_EXPORTS, module_name=__name__, namespace=globals())
+    return resolve_lazy_export(name, exports=_EXPORTS, namespace=globals())
 
 
 def __dir__() -> list[str]:
@@ -934,10 +619,9 @@ def build_slice0_fixture_catalog_graph(graph_root: str | Path | None = None) -> 
         DistributionRecord,
     )
 
-    dataset_catalog_graph_cls = load_lazy_export(
+    dataset_catalog_graph_cls = resolve_lazy_export(
         "DatasetCatalogGraph",
         exports=_EXPORTS,
-        module_name=__name__,
         namespace=globals(),
     )
     records = [
@@ -1325,10 +1009,9 @@ def build_production_data_contract_catalog_graph(
 
     from polisyos.data_forge.domains.catalog.batch.graph_builder import build_graph
 
-    dataset_catalog_graph_cls = load_lazy_export(
+    dataset_catalog_graph_cls = resolve_lazy_export(
         "DatasetCatalogGraph",
         exports=_EXPORTS,
-        module_name=__name__,
         namespace=globals(),
     )
     source_root = (

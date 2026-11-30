@@ -6546,6 +6546,12 @@
                 "result": false
               },
               {
+                "path": "src/polisyos/ir/analytics/_interval_coverage.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/ir/analytics/_owner_admission.py",
                 "operation": "is_file",
                 "status": "present",
@@ -21690,6 +21696,12 @@
                 "result": false
               },
               {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",
                 "operation": "is_file",
                 "status": "present",
@@ -22254,8 +22266,101 @@
                 "path": "src/polisyos/data_forge/read_api/catalog.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 70447,
-                "sha256": "be61a86845b6bc8b3b017fe46c4b956cbf501e851aadd93d6d241a5e0ecdee03"
+                "bytes": 53960,
+                "sha256": "e2fd330d46a3fa6b3cada35eb38916741b443fd206696e79f84b0786e8b93e65"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 25628,
+                "sha256": "eb6819a130a0bb35f5d89c02071021aa2f549790f707db1d618ef858ef2c3d9d"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 25628,
+                "sha256": "eb6819a130a0bb35f5d89c02071021aa2f549790f707db1d618ef858ef2c3d9d"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 25628,
+                "sha256": "eb6819a130a0bb35f5d89c02071021aa2f549790f707db1d618ef858ef2c3d9d"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/catalog",

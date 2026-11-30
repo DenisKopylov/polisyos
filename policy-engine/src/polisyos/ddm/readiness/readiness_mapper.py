@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Self
 
@@ -97,27 +98,41 @@ def metric_budget_used(
 ) -> float:
     """Compute clipped metric budget consumption from the confidence bound."""
 
+    direction = MetricDirection(metric_direction)
     low, high = confidence_interval_95
+    required_numbers = (reference_value, current_estimate, low, high)
+    optional_bounds = (minimum_acceptable_value, maximum_acceptable_value)
+    if any(value is None or not math.isfinite(value) for value in required_numbers) or any(
+        value is not None and not math.isfinite(value) for value in optional_bounds
+    ):
+        raise ValueError("metric budget inputs must be finite")
     if high < low:
         raise ValueError("confidence interval upper bound must be >= lower bound")
-    if metric_direction is MetricDirection.HIGHER_IS_BETTER:
+    if direction is MetricDirection.HIGHER_IS_BETTER:
         if minimum_acceptable_value is None:
             raise ValueError("higher-is-better metrics require a minimum acceptable value")
         budget = reference_value - minimum_acceptable_value
         if budget <= 0.0:
             raise ValueError("higher-is-better metric budget must be positive")
-        value_at_risk = low
-        raw_budget_used = (reference_value - value_at_risk) / budget
+        loss = reference_value - low
     else:
         if maximum_acceptable_value is None:
             raise ValueError("lower-is-better metrics require a maximum acceptable value")
         budget = maximum_acceptable_value - reference_value
         if budget <= 0.0:
             raise ValueError("lower-is-better metric budget must be positive")
-        value_at_risk = high
-        raw_budget_used = (value_at_risk - reference_value) / budget
+        loss = high - reference_value
 
-    return _clip(raw_budget_used)
+    if not (math.isfinite(budget) and math.isfinite(loss)):
+        raise ValueError("metric budget span and loss must be finite")
+    return _clip(loss / budget)
+
+
+def _validated_events[EventT: BaseModel](
+    event_type: type[EventT], events: list[EventT] | None
+) -> list[EventT]:
+    """Read each event through its contract before choosing an aggregate input."""
+    return [event_type.model_validate(event) for event in events or []]
 
 
 def map_readiness(
@@ -135,9 +150,14 @@ def map_readiness(
 
     effective_policy = _effective_readiness_policy(policy)
     effective_timestamp = timestamp or datetime.now(UTC)
-    shifts = [event for event in shift_events or [] if not event.diagnostic_only]
-    quality_signals = list(data_quality_signals or [])
-
+    shifts = [
+        event
+        for event in _validated_events(ShiftRiskEvent, shift_events)
+        if not event.diagnostic_only
+    ]
+    quality_signals = _validated_events(DataQualitySignal, data_quality_signals)
+    if degradation_event is not None:
+        degradation_event = PerformanceDegradationEvent.model_validate(degradation_event)
     performance_budget = 0.0 if degradation_event is None else degradation_event.budget_used
     critical_budget = _clip(critical_slice_budget_used or 0.0)
     shift_score = max((event.risk_score for event in shifts), default=0.0)
@@ -252,4 +272,7 @@ def _affected_slices(shift_events: list[ShiftRiskEvent]) -> list[str]:
 
 
 def _clip(value: float) -> float:
-    return min(1.0, max(0.0, float(value)))
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("readiness risk must be finite")
+    return min(1.0, max(0.0, number))

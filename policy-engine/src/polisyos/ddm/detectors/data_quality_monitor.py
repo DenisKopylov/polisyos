@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -13,7 +14,7 @@ from polisyos.ddm.integration.events import DataQualitySignal
 class FeatureContract(BaseModel):
     """Per-feature serving contract."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     feature: str = Field(min_length=1)
     dtype: Literal["number", "string", "boolean"]
@@ -58,7 +59,8 @@ def evaluate_data_quality(
     affected_features: set[str] = set()
     hard_failure = False
 
-    for contract in contracts:
+    for candidate in contracts:
+        contract = FeatureContract.model_validate(candidate)
         feature_violations, feature_hard_failure = _evaluate_feature(records, contract)
         if feature_violations:
             violations.extend(feature_violations)
@@ -95,6 +97,7 @@ def _evaluate_feature(
     hard_failure = False
     missing_or_null = 0
     type_errors = 0
+    nonfinite_values = 0
     range_errors = 0
     allowed_value_errors = 0
 
@@ -106,8 +109,13 @@ def _evaluate_feature(
         if not _matches_dtype(value, contract.dtype):
             type_errors += 1
             continue
-        if contract.dtype == "number" and _outside_range(_numeric_value(value), contract):
-            range_errors += 1
+        if contract.dtype == "number":
+            numeric = _numeric_value(value)
+            if isinstance(numeric, float) and not math.isfinite(numeric):
+                nonfinite_values += 1
+                continue
+            if _outside_range(numeric, contract):
+                range_errors += 1
         if contract.allowed_values is not None and str(value) not in contract.allowed_values:
             allowed_value_errors += 1
 
@@ -119,6 +127,9 @@ def _evaluate_feature(
         hard_failure = True
     if type_errors:
         violations.append(f"{contract.feature}: {type_errors} type errors")
+        hard_failure = True
+    if nonfinite_values:
+        violations.append(f"{contract.feature}: {nonfinite_values} non-finite numeric values")
         hard_failure = True
     if range_errors:
         violations.append(f"{contract.feature}: {range_errors} range errors")
@@ -137,13 +148,13 @@ def _matches_dtype(value: object, dtype: Literal["number", "string", "boolean"])
     return isinstance(value, bool)
 
 
-def _numeric_value(value: object) -> float:
+def _numeric_value(value: object) -> int | float:
     if isinstance(value, int | float) and not isinstance(value, bool):
-        return float(value)
+        return value
     raise ValueError("value is not numeric")
 
 
-def _outside_range(value: float, contract: FeatureContract) -> bool:
+def _outside_range(value: int | float, contract: FeatureContract) -> bool:
     below = contract.min_value is not None and value < contract.min_value
     above = contract.max_value is not None and value > contract.max_value
     return below or above

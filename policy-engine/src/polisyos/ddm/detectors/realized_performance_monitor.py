@@ -4,21 +4,19 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from polisyos.ddm.detectors.performance_estimator import _mean_interval, _quantile
 from polisyos.ddm.integration.events import MetricDirection, PerformanceDegradationEvent
 from polisyos.ddm.readiness.readiness_mapper import MetricBudgetPolicy, metric_budget_used
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 
 class LabeledBinaryPrediction(BaseModel):
     """Prediction joined with a delayed binary label."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     request_id: str = Field(min_length=1)
     prediction_timestamp: datetime
@@ -34,7 +32,7 @@ class LabeledBinaryPrediction(BaseModel):
 class LabeledRegressionPrediction(BaseModel):
     """Regression prediction joined with a delayed target."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     request_id: str = Field(min_length=1)
     prediction_timestamp: datetime
@@ -57,7 +55,7 @@ def monitor_realized_binary_performance(
 ) -> PerformanceDegradationEvent:
     """Measure classifier performance once labels arrive."""
 
-    _require_records(records)
+    budget, records = budget._read_observations(records, LabeledBinaryPrediction, kind="labeled")
     if budget.metric != metric:
         raise ValueError("metric must match the supplied metric budget")
 
@@ -104,7 +102,9 @@ def monitor_realized_regression_performance(
 ) -> PerformanceDegradationEvent:
     """Measure regression loss once labels arrive."""
 
-    _require_records(records)
+    budget, records = budget._read_observations(
+        records, LabeledRegressionPrediction, kind="labeled"
+    )
     if budget.metric != metric:
         raise ValueError("metric must match the supplied metric budget")
     if budget.metric_direction is not MetricDirection.LOWER_IS_BETTER:
@@ -190,7 +190,12 @@ def _regression_losses(
     absolute_errors = [abs(record.prediction - record.label) for record in records]
     if metric == "mae":
         return absolute_errors
-    mse = sum(error**2 for error in absolute_errors) / len(absolute_errors)
+    try:
+        mse = sum(error**2 for error in absolute_errors) / len(absolute_errors)
+    except OverflowError as exc:
+        raise ValueError("regression mean squared error is not finite") from exc
+    if not math.isfinite(mse):
+        raise ValueError("regression mean squared error is not finite")
     return [math.sqrt(mse)]
 
 
@@ -221,27 +226,6 @@ def _roc_auc(labels: list[int], scores: list[float]) -> float:
     )
 
 
-def _mean_interval(
-    values: list[float],
-    *,
-    bounded: bool = False,
-) -> tuple[float, tuple[float, float]]:
-    if not values:
-        raise ValueError("at least one value is required")
-    n = len(values)
-    mean = sum(values) / n
-    if n == 1:
-        return mean, (mean, mean)
-    variance = sum((value - mean) ** 2 for value in values) / (n - 1)
-    half_width = 1.96 * math.sqrt(variance / n)
-    low = mean - half_width
-    high = mean + half_width
-    if bounded:
-        low = max(0.0, low)
-        high = min(1.0, high)
-    return mean, (low, high)
-
-
 def _bounded_interval(value: float, n: int) -> tuple[float, float]:
     if n <= 1:
         return value, value
@@ -256,21 +240,3 @@ def _label_delays(
         (record.label_timestamp - record.prediction_timestamp).total_seconds() / 86400.0
         for record in records
     ]
-
-
-def _quantile(values: list[float], q: float) -> float:
-    ordered = sorted(float(value) for value in values)
-    if not ordered:
-        raise ValueError("at least one value is required")
-    position = q * (len(ordered) - 1)
-    lower_index = math.floor(position)
-    upper_index = math.ceil(position)
-    if lower_index == upper_index:
-        return ordered[lower_index]
-    fraction = position - lower_index
-    return ordered[lower_index] * (1.0 - fraction) + ordered[upper_index] * fraction
-
-
-def _require_records(records: Sequence[object]) -> None:
-    if not records:
-        raise ValueError("at least one labeled record is required")

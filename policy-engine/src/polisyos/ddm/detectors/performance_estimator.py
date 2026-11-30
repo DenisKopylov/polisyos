@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,14 +14,11 @@ from polisyos.ddm.integration.events import (
 )
 from polisyos.ddm.readiness.readiness_mapper import MetricBudgetPolicy, metric_budget_used
 
-if TYPE_CHECKING:
-    from collections.abc import Sequence
-
 
 class BinaryPredictionRecord(BaseModel):
     """Prediction-time record for calibrated binary classifiers."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     request_id: str = Field(min_length=1)
     timestamp: datetime
@@ -35,7 +32,7 @@ class BinaryPredictionRecord(BaseModel):
 class RegressionLossEstimate(BaseModel):
     """Prediction-time DLE-style loss estimate for regression models."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     request_id: str = Field(min_length=1)
     timestamp: datetime
@@ -66,7 +63,9 @@ def estimate_binary_classification_degradation(
 
     if not probabilities_calibrated:
         raise ValueError("CBPE-style estimation requires calibrated probabilities")
-    _require_records(predictions)
+    budget, predictions = budget._read_observations(
+        predictions, BinaryPredictionRecord, kind="prediction"
+    )
     if budget.metric != metric:
         raise ValueError("metric must match the supplied metric budget")
 
@@ -114,7 +113,7 @@ def estimate_regression_loss_degradation(
 ) -> PerformanceDegradationEvent:
     """Estimate lower-is-better regression loss before targets arrive."""
 
-    _require_records(losses)
+    budget, losses = budget._read_observations(losses, RegressionLossEstimate, kind="prediction")
     if budget.metric_direction is not MetricDirection.LOWER_IS_BETTER:
         raise ValueError("DLE-style regression loss budgets must be lower-is-better")
 
@@ -164,16 +163,31 @@ def _binary_metric_contribution(
     return record.probability * (1.0 - record.probability)
 
 
-def _mean_interval(values: list[float]) -> tuple[float, tuple[float, float]]:
+def _mean_interval(
+    values: list[float], *, bounded: bool = False
+) -> tuple[float, tuple[float, float]]:
+    """Compute a finite sample mean and normal interval for a performance window."""
     if not values:
         raise ValueError("at least one value is required")
+    if not all(map(math.isfinite, values)):
+        raise ValueError("performance observations must be finite")
     n = len(values)
     mean = sum(values) / n
+    if not math.isfinite(mean):
+        raise ValueError("performance mean is not finite")
     if n == 1:
         return mean, (mean, mean)
-    variance = sum((value - mean) ** 2 for value in values) / (n - 1)
+    try:
+        variance = sum((value - mean) ** 2 for value in values) / (n - 1)
+    except OverflowError as exc:
+        raise ValueError("performance variance is not finite") from exc
     half_width = 1.96 * math.sqrt(variance / n)
-    return mean, (mean - half_width, mean + half_width)
+    low, high = mean - half_width, mean + half_width
+    if not (math.isfinite(low) and math.isfinite(high)):
+        raise ValueError("performance confidence interval is not finite")
+    if bounded:
+        return mean, (max(0.0, low), min(1.0, high))
+    return mean, (low, high)
 
 
 def _quantile_or_none(values: list[float] | None, q: float) -> float | None:
@@ -186,6 +200,8 @@ def _quantile(values: list[float], q: float) -> float:
     ordered = sorted(float(value) for value in values)
     if not ordered:
         raise ValueError("at least one value is required")
+    if not all(map(math.isfinite, ordered)):
+        raise ValueError("label delays must be finite")
     position = q * (len(ordered) - 1)
     lower_index = math.floor(position)
     upper_index = math.ceil(position)
@@ -193,8 +209,3 @@ def _quantile(values: list[float], q: float) -> float:
         return ordered[lower_index]
     fraction = position - lower_index
     return ordered[lower_index] * (1.0 - fraction) + ordered[upper_index] * fraction
-
-
-def _require_records(records: Sequence[object]) -> None:
-    if not records:
-        raise ValueError("at least one prediction record is required")

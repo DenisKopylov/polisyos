@@ -113,7 +113,7 @@ class ShiftDetectedEvent(BaseModel):
 class ShiftRiskEvent(BaseModel):
     """Track 2.2 shift evidence normalized into readiness risk units."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     event_type: Literal["ml.problem_15_7.shift_risk.v1"] = "ml.problem_15_7.shift_risk.v1"
     event_id: str = Field(min_length=1)
@@ -136,7 +136,7 @@ class ShiftRiskEvent(BaseModel):
 class PerformanceDegradationEvent(BaseModel):
     """Estimated or realized model-performance degradation event."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     event_type: Literal["ml.problem_15_7.degradation.v1"] = "ml.problem_15_7.degradation.v1"
     event_id: str = Field(min_length=1)
@@ -181,7 +181,7 @@ class PerformanceDegradationEvent(BaseModel):
 class DataQualitySignal(BaseModel):
     """Deterministic contract-check signal used by readiness mapping."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, revalidate_instances="always")
 
     signal_id: str = Field(min_length=1)
     timestamp: AwareDatetime

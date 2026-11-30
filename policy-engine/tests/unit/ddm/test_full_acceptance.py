@@ -25,6 +25,10 @@ from polisyos.ddm.calibration.observations import (
     CalibrationObservationWindow,
     FiniteCalibrationObservationSource,
 )
+from polisyos.ddm.detectors import (
+    BinaryPredictionRecord,
+    estimate_binary_classification_degradation,
+)
 from polisyos.ddm.detectors.track_2_2_shift_adapter import adapt_shift_event
 from polisyos.ddm.integration import (
     AffectedFeature,
@@ -438,22 +442,6 @@ def test_monitor_emits_all_runtime_outputs_and_registry_gate_blocks_r1() -> None
         ],
         affected_slices=[AffectedSlice(slice="region=west", score=0.44)],
     )
-    degradation = PerformanceDegradationEvent(
-        event_id="degrade-1",
-        timestamp=datetime(2026, 4, 26, tzinfo=UTC),
-        model_id="model",
-        model_version="v1",
-        metric="accuracy",
-        metric_direction=MetricDirection.HIGHER_IS_BETTER,
-        source="estimated_performance",
-        estimator="cbpe",
-        reference_value=0.90,
-        minimum_acceptable_value=0.80,
-        current_estimate=0.84,
-        confidence_interval_95=(0.82, 0.86),
-        budget_used=0.80,
-        calibration_id="calib-1",
-    )
     metric_budget = MetricBudgetPolicy(
         model_id="model",
         model_version="v1",
@@ -462,6 +450,25 @@ def test_monitor_emits_all_runtime_outputs_and_registry_gate_blocks_r1() -> None
         reference_value=0.90,
         minimum_acceptable_value=0.80,
     )
+    event_time = datetime(2026, 4, 26, tzinfo=UTC)
+    produced = estimate_binary_classification_degradation(
+        predictions=[
+            BinaryPredictionRecord(
+                request_id=f"prediction-{index}",
+                timestamp=event_time,
+                model_id="model",
+                model_version="v1",
+                probability=0.82,
+            )
+            for index in range(2)
+        ],
+        budget=metric_budget,
+        calibration_id="calib-1",
+        timestamp=event_time,
+    )
+    degradation = PerformanceDegradationEvent.model_validate_json(produced.model_dump_json())
+    assert degradation.current_estimate == 0.82
+    assert degradation.budget_used == pytest.approx(0.80)
 
     result = _FixtureMonitor().evaluate_window(
         model_id="model",

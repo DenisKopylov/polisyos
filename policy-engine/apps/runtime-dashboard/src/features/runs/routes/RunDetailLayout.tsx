@@ -999,7 +999,11 @@ function RunInspectorContent() {
                   ) : null}
                   <PublicSectorReadinessPanel runId={runId} />
                   <PublicationReadinessPanel packet={signedPacket} />
-                  <OperatorCraftPanel packet={signedPacket} runId={runId} />
+                  <OperatorCraftPanel
+                    canReview={canReviewRuns}
+                    packet={signedPacket}
+                    runId={runId}
+                  />
                 </Card>
                 <AuthorshipTimeline />
               </div>

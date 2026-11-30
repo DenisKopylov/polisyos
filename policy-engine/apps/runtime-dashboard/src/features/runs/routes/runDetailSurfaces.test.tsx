@@ -5,7 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { RuntimeApiRequestError } from "@/api/http";
-import { readReadingOnboardingState } from "@/features/runs/domain/operatorCraft";
+import {
+  readReadingOnboardingState,
+  readReviewerThresholdProfile,
+} from "@/features/runs/domain/operatorCraft";
 import { policyDiffFixture } from "@/features/runs/compare/fixtures";
 import { parseDecisionCardPayload } from "@/shared/lib/domain/decision";
 import {
@@ -1770,6 +1773,92 @@ describe("run detail surfaces", () => {
       }),
     ).toBeDisabled();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the same reviewer's current permission when reopening a saved checklist", async () => {
+    const path = "/runs/run-1/overview?surface=reading-onboarding";
+    const scope = { tenantId: "tenant-a", userId: "reviewer-a" };
+    const reviewerDecision = {
+      can: (permission: string) =>
+        ["runs.view", "runs.review"].includes(permission),
+      isWorkspaceAllowed: () => true,
+      kind: "verified",
+    };
+    useAuthzDecisionMock.mockReturnValue(reviewerDecision);
+    const user = userEvent.setup();
+    const reviewer = renderNestedRunDetail(path);
+    const initialChecklist = await screen.findByTestId(
+      "reading-onboarding-panel",
+    );
+    await user.click(
+      within(initialChecklist).getAllByRole("button", {
+        name: "phase36.onboarding.complete",
+      })[0]!,
+    );
+    reviewer.unmount();
+    const saved = readReadingOnboardingState("run-1", scope);
+    expect(saved.completedStepIds).toEqual(["read_decision"]);
+
+    const canViewRun = (permission: string) => permission === "runs.view";
+    useAuthzDecisionMock.mockReturnValue({
+      can: canViewRun,
+      isWorkspaceAllowed: () => true,
+      kind: "verified",
+    });
+    const viewer = renderNestedRunDetail(path);
+    const threshold = await screen.findByTestId("operator-threshold-dial");
+    expect(screen.getByTestId("run-tab-link-overview")).toBeVisible();
+    expect(screen.queryByText("phase36.title")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("reading-onboarding-panel"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("annotation-surface-panel"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("evidence-wallet-panel"),
+    ).not.toBeInTheDocument();
+    const slider = within(threshold).getByRole("slider");
+    const previousThreshold = readReviewerThresholdProfile(scope).threshold;
+    slider.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(readReviewerThresholdProfile(scope).threshold).toBeGreaterThan(
+      previousThreshold,
+    );
+    expect(readReadingOnboardingState("run-1", scope)).toEqual(saved);
+    viewer.unmount();
+
+    useAuthzDecisionMock.mockReturnValue(reviewerDecision);
+    renderNestedRunDetail(path);
+    const checklist = within(
+      await screen.findByTestId("reading-onboarding-panel"),
+    );
+    expect(checklist.getAllByText("phase36.onboarding.done")).toHaveLength(1);
+    const completion = within(
+      checklist.getByTestId("reading-onboarding-completion-step"),
+    ).getByRole("button");
+    expect(completion).toBeDisabled();
+    expect(readReadingOnboardingState("run-1", scope)).toEqual(saved);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const remainingSteps = checklist
+        .getAllByRole("button", { name: "phase36.onboarding.complete" })
+        .filter((button) => button !== completion);
+      for (const step of remainingSteps) {
+        await user.click(step);
+      }
+      expect(completion).toBeEnabled();
+      await user.click(completion);
+
+      const finished = readReadingOnboardingState("run-1", scope);
+      expect(finished.completedAt).not.toBeNull();
+      expect(finished.completedStepIds).toHaveLength(8);
+      expect(finished.completedStepIds).toContain("checklist_complete");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("renders OverviewTab with decision, governance, evidence, and timeline sections", () => {

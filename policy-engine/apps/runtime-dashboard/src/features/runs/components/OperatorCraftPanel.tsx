@@ -69,9 +69,11 @@ function StepBadge({ completed }: { completed: boolean }) {
 }
 
 export function OperatorCraftPanel({
+  canReview,
   packet,
   runId,
 }: {
+  canReview: boolean;
   packet: PublicDecisionPacket;
   runId: string;
 }) {
@@ -87,6 +89,7 @@ export function OperatorCraftPanel({
         : null,
     [authz?.status, authz?.user?.tenant_id, authz?.user?.user_id],
   );
+  const reviewScope = canReview ? scope : null;
   const [operatorCraftVersion, refreshOperatorCraft] =
     useOperatorCraftVersion();
   const [annotationBody, setAnnotationBody] = useState("");
@@ -94,14 +97,14 @@ export function OperatorCraftPanel({
   const snapshot = useMemo(
     () =>
       buildOperatorCraftSnapshot({
-        annotations: readReviewerAnnotations(runId, scope),
-        onboardingState: readReadingOnboardingState(runId, scope),
+        annotations: readReviewerAnnotations(runId, reviewScope),
+        onboardingState: readReadingOnboardingState(runId, reviewScope),
         packet,
         runId,
         thresholdProfile: readReviewerThresholdProfile(scope),
-        walletItems: readEvidenceWallet(scope),
+        walletItems: readEvidenceWallet(reviewScope),
       }),
-    [operatorCraftVersion, packet, runId, scope],
+    [operatorCraftVersion, packet, reviewScope, runId, scope],
   );
 
   const firstTargetRef = snapshot.annotationTargets[0]?.ref ?? "";
@@ -136,35 +139,37 @@ export function OperatorCraftPanel({
       sequence: snapshot.thresholdProfile.auditEvent ? 1 : 0,
       scope,
     });
-    completeReadingOnboardingStep({
-      packet,
-      reviewerId: scope?.userId,
-      runId,
-      scope,
-      stepId: "set_threshold",
-    });
+    if (reviewScope) {
+      completeReadingOnboardingStep({
+        packet,
+        reviewerId: reviewScope.userId,
+        runId,
+        scope: reviewScope,
+        stepId: "set_threshold",
+      });
+    }
     refreshOperatorCraft();
   }
 
   function handleAnnotationSubmit(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedTarget || !annotationBody.trim()) {
+    if (!reviewScope || !selectedTarget || !annotationBody.trim()) {
       return;
     }
     const annotation = createReviewerAnnotation({
       body: annotationBody,
       existingCount: snapshot.annotations.length,
       packet,
-      reviewerId: scope?.userId,
+      reviewerId: reviewScope.userId,
       runId,
       target: selectedTarget,
     });
-    saveReviewerAnnotation(annotation, scope);
+    saveReviewerAnnotation(annotation, reviewScope);
     completeReadingOnboardingStep({
       packet,
-      reviewerId: scope?.userId,
+      reviewerId: reviewScope.userId,
       runId,
-      scope,
+      scope: reviewScope,
       stepId: "annotate_snapshot",
     });
     setAnnotationBody("");
@@ -173,44 +178,47 @@ export function OperatorCraftPanel({
 
   function handleSaveEvidence(index: number) {
     const candidate = snapshot.walletCandidates[index];
-    if (!candidate) {
+    if (!reviewScope || !candidate) {
       return;
     }
     const item = createEvidenceWalletItem({
       candidate,
       existingCount: snapshot.walletItems.length,
       packet,
-      reviewerId: scope?.userId,
+      reviewerId: reviewScope.userId,
       runId,
     });
-    saveEvidenceWalletItem(item, scope);
+    saveEvidenceWalletItem(item, reviewScope);
     completeReadingOnboardingStep({
       packet,
-      reviewerId: scope?.userId,
+      reviewerId: reviewScope.userId,
       runId,
-      scope,
+      scope: reviewScope,
       stepId: "save_evidence",
     });
     refreshOperatorCraft();
   }
 
   function handleOnboardingStep(stepId: ReadingOnboardingStepId) {
+    if (!reviewScope) {
+      return;
+    }
     if (stepId === "checklist_complete") {
       if (!snapshot.onboarding.canComplete) {
         return;
       }
       completeReadingOnboardingRun({
         packet,
-        reviewerId: scope?.userId,
+        reviewerId: reviewScope.userId,
         runId,
-        scope,
+        scope: reviewScope,
       });
     } else {
       completeReadingOnboardingStep({
         packet,
-        reviewerId: scope?.userId,
+        reviewerId: reviewScope.userId,
         runId,
-        scope,
+        scope: reviewScope,
         stepId,
       });
     }
@@ -224,21 +232,23 @@ export function OperatorCraftPanel({
       data-authored-exempt="true"
       data-authored-exempt-reason="Operator craft panels are reviewer workflow chrome; persisted annotation bodies are user-authored audit notes."
     >
-      <div className="panel-header">
-        <div>
-          <p className="eyebrow">{t("phase36.eyebrow")}</p>
-          <h3>{t("phase36.title")}</h3>
-          <p className="text-muted mt-2 max-w-3xl text-sm">
-            {t("phase36.body")}
-          </p>
+      {reviewScope ? (
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">{t("phase36.eyebrow")}</p>
+            <h3>{t("phase36.title")}</h3>
+            <p className="text-muted mt-2 max-w-3xl text-sm">
+              {t("phase36.body")}
+            </p>
+          </div>
+          <Badge data-presentation="interaction-neutral" kind="neutral">
+            {t("phase36.onboarding.progress", {
+              completed: formatNumber(snapshot.onboarding.completedCount),
+              total: formatNumber(snapshot.onboarding.totalCount),
+            })}
+          </Badge>
         </div>
-        <Badge data-presentation="interaction-neutral" kind="neutral">
-          {t("phase36.onboarding.progress", {
-            completed: formatNumber(snapshot.onboarding.completedCount),
-            total: formatNumber(snapshot.onboarding.totalCount),
-          })}
-        </Badge>
-      </div>
+      ) : null}
 
       <div className="grid gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
         <section
@@ -336,262 +346,268 @@ export function OperatorCraftPanel({
           </div>
         </section>
 
-        <section
-          className="border-line bg-surface/80 rounded-2xl border p-4"
-          data-testid="annotation-surface-panel"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="eyebrow">{t("phase36.annotations.eyebrow")}</p>
-              <h4>{t("phase36.annotations.title")}</h4>
-            </div>
-            <span className="bg-accent/15 text-accent rounded-full p-2">
-              <MessageSquarePlus className="size-4" />
-            </span>
-          </div>
-          <form className="mt-4 space-y-3" onSubmit={handleAnnotationSubmit}>
-            <label className="grid gap-2 text-sm">
-              <span className="text-muted">
-                {t("phase36.annotations.target")}
+        {reviewScope ? (
+          <section
+            className="border-line bg-surface/80 rounded-2xl border p-4"
+            data-testid="annotation-surface-panel"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="eyebrow">{t("phase36.annotations.eyebrow")}</p>
+                <h4>{t("phase36.annotations.title")}</h4>
+              </div>
+              <span className="bg-accent/15 text-accent rounded-full p-2">
+                <MessageSquarePlus className="size-4" />
               </span>
-              <select
-                className="atlas-input"
-                value={selectedTarget?.ref ?? ""}
-                onChange={(event) => setSelectedTargetRef(event.target.value)}
-              >
-                {snapshot.annotationTargets.map((target) => (
-                  <option key={target.ref} value={target.ref}>
-                    {target.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <Textarea
-              className="min-h-24"
-              placeholder={t("phase36.annotations.placeholder")}
-              value={annotationBody}
-              onChange={(event) => setAnnotationBody(event.target.value)}
-            />
-            <Button
-              type="submit"
-              leading={<MessageSquarePlus className="size-4" />}
-              size="sm"
-              variant="primary"
-              disabled={!selectedTarget || !annotationBody.trim()}
-            >
-              {t("phase36.annotations.add")}
-            </Button>
-          </form>
-          <div className="mt-4 space-y-2">
-            {snapshot.annotations.length > 0 ? (
-              snapshot.annotations.map((annotation) => (
-                <article
-                  key={annotation.id}
-                  className="border-line bg-background/55 rounded-xl border p-3 text-sm"
+            </div>
+            <form className="mt-4 space-y-3" onSubmit={handleAnnotationSubmit}>
+              <label className="grid gap-2 text-sm">
+                <span className="text-muted">
+                  {t("phase36.annotations.target")}
+                </span>
+                <select
+                  className="atlas-input"
+                  value={selectedTarget?.ref ?? ""}
+                  onChange={(event) => setSelectedTargetRef(event.target.value)}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <strong>{annotation.target.label}</strong>
-                    <Badge kind="neutral">
-                      {t("phase36.annotations.snapshot", {
-                        hash: annotation.snapshot.packetHash,
-                      })}
-                    </Badge>
-                  </div>
-                  <p className="mt-2 leading-6">{annotation.body}</p>
-                </article>
-              ))
-            ) : (
-              <p className="text-muted text-sm">
-                {t("phase36.annotations.empty")}
-              </p>
-            )}
-          </div>
-        </section>
+                  {snapshot.annotationTargets.map((target) => (
+                    <option key={target.ref} value={target.ref}>
+                      {target.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <Textarea
+                className="min-h-24"
+                placeholder={t("phase36.annotations.placeholder")}
+                value={annotationBody}
+                onChange={(event) => setAnnotationBody(event.target.value)}
+              />
+              <Button
+                type="submit"
+                leading={<MessageSquarePlus className="size-4" />}
+                size="sm"
+                variant="primary"
+                disabled={!selectedTarget || !annotationBody.trim()}
+              >
+                {t("phase36.annotations.add")}
+              </Button>
+            </form>
+            <div className="mt-4 space-y-2">
+              {snapshot.annotations.length > 0 ? (
+                snapshot.annotations.map((annotation) => (
+                  <article
+                    key={annotation.id}
+                    className="border-line bg-background/55 rounded-xl border p-3 text-sm"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong>{annotation.target.label}</strong>
+                      <Badge kind="neutral">
+                        {t("phase36.annotations.snapshot", {
+                          hash: annotation.snapshot.packetHash,
+                        })}
+                      </Badge>
+                    </div>
+                    <p className="mt-2 leading-6">{annotation.body}</p>
+                  </article>
+                ))
+              ) : (
+                <p className="text-muted text-sm">
+                  {t("phase36.annotations.empty")}
+                </p>
+              )}
+            </div>
+          </section>
+        ) : null}
       </div>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-        <section
-          className="border-line bg-surface/80 rounded-2xl border p-4"
-          data-testid="evidence-wallet-panel"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="eyebrow">{t("phase36.wallet.eyebrow")}</p>
-              <h4>{t("phase36.wallet.title")}</h4>
-            </div>
-            <span className="bg-accent/15 text-accent rounded-full p-2">
-              <WalletCards className="size-4" />
-            </span>
-          </div>
-          <div className="mt-4 grid gap-3">
-            {snapshot.walletCandidates.slice(0, 5).map((candidate, index) => {
-              const saved = savedWalletRefs.has(candidate.ref);
-              return (
-                <article
-                  key={candidate.ref}
-                  className="border-line bg-background/55 rounded-xl border p-3"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <strong className="text-sm">{candidate.label}</strong>
-                      <p className="text-muted mt-1 text-xs leading-5">
-                        {candidate.summary}
-                      </p>
-                    </div>
-                    <Button
-                      type="button"
-                      leading={
-                        saved ? (
-                          <CheckCircle2 className="size-4" />
-                        ) : (
-                          <BookmarkPlus className="size-4" />
-                        )
-                      }
-                      size="sm"
-                      variant={saved ? "ghost" : "primary"}
-                      disabled={saved}
-                      onClick={() => handleSaveEvidence(index)}
-                    >
-                      {saved
-                        ? t("phase36.wallet.saved")
-                        : t("phase36.wallet.save")}
-                    </Button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-          <div className="mt-4 space-y-2">
-            <p className="text-muted text-xs font-semibold tracking-wide uppercase">
-              {t("phase36.wallet.savedTitle")}
-            </p>
-            {snapshot.walletItems.length > 0 ? (
-              snapshot.walletItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="border-line bg-background/55 flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm"
-                >
-                  <span className="min-w-0 truncate">{item.label}</span>
-                  <span className="text-muted font-mono">{item.ref}</span>
-                </div>
-              ))
-            ) : (
-              <p className="text-muted text-sm">{t("phase36.wallet.empty")}</p>
-            )}
-          </div>
-        </section>
-
-        <section
-          className="border-line bg-surface/80 rounded-2xl border p-4"
-          data-testid="reading-onboarding-panel"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="eyebrow">{t("phase36.onboarding.eyebrow")}</p>
-              <h4>{t("phase36.onboarding.title")}</h4>
-            </div>
-            <span className="bg-accent/15 text-accent rounded-full p-2">
-              <BookOpenCheck className="size-4" />
-            </span>
-          </div>
-          <div className="mt-4 space-y-3">
-            <div
-              aria-hidden="true"
-              className="bg-line h-2 overflow-hidden rounded-full"
-            >
-              <div
-                className="bg-accent h-full rounded-full"
-                style={{
-                  width: formatPercent(snapshot.onboarding.progress, {
-                    maximumFractionDigits: 0,
-                  }),
-                }}
-              />
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span
-                className="text-muted text-sm"
-                data-presentation="interaction-neutral"
-                data-testid="reading-onboarding-progress"
-              >
-                {t("phase36.onboarding.progress", {
-                  completed: formatNumber(snapshot.onboarding.completedCount),
-                  total: formatNumber(snapshot.onboarding.totalCount),
-                })}
+      {reviewScope ? (
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <section
+            className="border-line bg-surface/80 rounded-2xl border p-4"
+            data-testid="evidence-wallet-panel"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="eyebrow">{t("phase36.wallet.eyebrow")}</p>
+                <h4>{t("phase36.wallet.title")}</h4>
+              </div>
+              <span className="bg-accent/15 text-accent rounded-full p-2">
+                <WalletCards className="size-4" />
               </span>
-              <Button
-                type="button"
-                leading={<BookOpenCheck className="size-4" />}
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  startReadingOnboarding({ runId, scope });
-                  refreshOperatorCraft();
-                }}
-              >
-                {t("phase36.onboarding.start")}
-              </Button>
             </div>
-            <div className="space-y-2">
-              {snapshot.onboarding.steps.map((step) => (
-                <div
-                  key={step.id}
-                  data-testid={
-                    step.id === "checklist_complete"
-                      ? "reading-onboarding-completion-step"
-                      : undefined
-                  }
-                  data-presentation={
-                    step.id === "checklist_complete"
-                      ? "interaction-neutral"
-                      : undefined
-                  }
-                  className={cn(
-                    "border-line bg-background/55 flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm",
-                    step.completed && "border-accent/20 bg-accent/5",
-                  )}
-                >
-                  <div className="min-w-0">
-                    <strong className="block truncate">
-                      {step.id === "checklist_complete"
-                        ? t("phase36.onboarding.complete")
-                        : t(`phase36.onboarding.step.${step.id}`)}
-                    </strong>
-                    <span className="text-muted block truncate font-mono text-xs">
-                      {step.evidenceRef}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <StepBadge completed={step.completed} />
-                    {!step.completed ? (
+            <div className="mt-4 grid gap-3">
+              {snapshot.walletCandidates.slice(0, 5).map((candidate, index) => {
+                const saved = savedWalletRefs.has(candidate.ref);
+                return (
+                  <article
+                    key={candidate.ref}
+                    className="border-line bg-background/55 rounded-xl border p-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <strong className="text-sm">{candidate.label}</strong>
+                        <p className="text-muted mt-1 text-xs leading-5">
+                          {candidate.summary}
+                        </p>
+                      </div>
                       <Button
                         type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={
-                          step.id === "checklist_complete" &&
-                          !snapshot.onboarding.canComplete
+                        leading={
+                          saved ? (
+                            <CheckCircle2 className="size-4" />
+                          ) : (
+                            <BookmarkPlus className="size-4" />
+                          )
                         }
-                        onClick={() => handleOnboardingStep(step.id)}
+                        size="sm"
+                        variant={saved ? "ghost" : "primary"}
+                        disabled={saved}
+                        onClick={() => handleSaveEvidence(index)}
                       >
-                        {t("phase36.onboarding.complete")}
+                        {saved
+                          ? t("phase36.wallet.saved")
+                          : t("phase36.wallet.save")}
                       </Button>
-                    ) : null}
-                  </div>
-                </div>
-              ))}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
-            {snapshot.onboarding.timeToCompletionSeconds !== null ? (
-              <p className="text-muted text-sm">
-                {CHECKLIST_COMPLETION_LABEL}:{" "}
-                {formatDurationSeconds(
-                  snapshot.onboarding.timeToCompletionSeconds,
-                )}
+            <div className="mt-4 space-y-2">
+              <p className="text-muted text-xs font-semibold tracking-wide uppercase">
+                {t("phase36.wallet.savedTitle")}
               </p>
-            ) : null}
-          </div>
-        </section>
-      </div>
+              {snapshot.walletItems.length > 0 ? (
+                snapshot.walletItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="border-line bg-background/55 flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm"
+                  >
+                    <span className="min-w-0 truncate">{item.label}</span>
+                    <span className="text-muted font-mono">{item.ref}</span>
+                  </div>
+                ))
+              ) : (
+                <p className="text-muted text-sm">
+                  {t("phase36.wallet.empty")}
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section
+            className="border-line bg-surface/80 rounded-2xl border p-4"
+            data-testid="reading-onboarding-panel"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="eyebrow">{t("phase36.onboarding.eyebrow")}</p>
+                <h4>{t("phase36.onboarding.title")}</h4>
+              </div>
+              <span className="bg-accent/15 text-accent rounded-full p-2">
+                <BookOpenCheck className="size-4" />
+              </span>
+            </div>
+            <div className="mt-4 space-y-3">
+              <div
+                aria-hidden="true"
+                className="bg-line h-2 overflow-hidden rounded-full"
+              >
+                <div
+                  className="bg-accent h-full rounded-full"
+                  style={{
+                    width: formatPercent(snapshot.onboarding.progress, {
+                      maximumFractionDigits: 0,
+                    }),
+                  }}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <span
+                  className="text-muted text-sm"
+                  data-presentation="interaction-neutral"
+                  data-testid="reading-onboarding-progress"
+                >
+                  {t("phase36.onboarding.progress", {
+                    completed: formatNumber(snapshot.onboarding.completedCount),
+                    total: formatNumber(snapshot.onboarding.totalCount),
+                  })}
+                </span>
+                <Button
+                  type="button"
+                  leading={<BookOpenCheck className="size-4" />}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    startReadingOnboarding({ runId, scope: reviewScope });
+                    refreshOperatorCraft();
+                  }}
+                >
+                  {t("phase36.onboarding.start")}
+                </Button>
+              </div>
+              <div className="space-y-2">
+                {snapshot.onboarding.steps.map((step) => (
+                  <div
+                    key={step.id}
+                    data-testid={
+                      step.id === "checklist_complete"
+                        ? "reading-onboarding-completion-step"
+                        : undefined
+                    }
+                    data-presentation={
+                      step.id === "checklist_complete"
+                        ? "interaction-neutral"
+                        : undefined
+                    }
+                    className={cn(
+                      "border-line bg-background/55 flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-sm",
+                      step.completed && "border-accent/20 bg-accent/5",
+                    )}
+                  >
+                    <div className="min-w-0">
+                      <strong className="block truncate">
+                        {step.id === "checklist_complete"
+                          ? t("phase36.onboarding.complete")
+                          : t(`phase36.onboarding.step.${step.id}`)}
+                      </strong>
+                      <span className="text-muted block truncate font-mono text-xs">
+                        {step.evidenceRef}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <StepBadge completed={step.completed} />
+                      {!step.completed ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={
+                            step.id === "checklist_complete" &&
+                            !snapshot.onboarding.canComplete
+                          }
+                          onClick={() => handleOnboardingStep(step.id)}
+                        >
+                          {t("phase36.onboarding.complete")}
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {snapshot.onboarding.timeToCompletionSeconds !== null ? (
+                <p className="text-muted text-sm">
+                  {CHECKLIST_COMPLETION_LABEL}:{" "}
+                  {formatDurationSeconds(
+                    snapshot.onboarding.timeToCompletionSeconds,
+                  )}
+                </p>
+              ) : null}
+            </div>
+          </section>
+        </div>
+      ) : null}
     </section>
   );
 }

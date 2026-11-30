@@ -34,7 +34,12 @@ Registered markers live in [`pytest.ini`](../pytest.ini).
 - Primary class markers are auto-applied during collection: `unit`, `contract`, `property`, `integration`, `performance`, `repo_quality`.
 - `benchmark` remains available as the plugin-specific marker used by `pytest-benchmark`; it also implies `performance`.
 - `--strict-markers` is enabled. New markers must be registered before use.
-- Quarantined pytest tests are declared in [`tests/quarantine.toml`](quarantine.toml) and are skipped by default. Use `pytest --run-quarantine ...` to include them.
+- Active pytest quarantine entries in [`tests/quarantine.toml`](quarantine.toml) apply to
+  exact node IDs through their expiry date on the pytest host. After that date a
+  normal invocation fails during configuration and identifies the expired entries,
+  including an entry outside the selected tests. Resolve the registry entry before
+  rerunning the normal lane. For diagnosis, run `pytest --run-quarantine <node-id>`
+  with a marker selection that includes the quarantined case.
 
 ### Frontend tags
 

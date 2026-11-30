@@ -173,7 +173,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--run-quarantine",
         action="store_true",
         default=False,
-        help="include tests listed in tests/quarantine.toml instead of skipping them",
+        help="run selected quarantined tests, including expired cases for diagnosis",
     )
     parser.addoption(
         "--self-test",
@@ -192,6 +192,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def pytest_configure(config: pytest.Config) -> None:
     quarantine_entries, expired_entries = _load_quarantine_entries()
+    expired_pytest = [entry for entry in expired_entries if entry.runner == "pytest"]
+    if expired_pytest and not config.getoption("--run-quarantine"):
+        details = "\n".join(
+            f"  {entry.selector} (owner={entry.owner}, expires={entry.expires_on})"
+            for entry in expired_pytest
+        )
+        raise pytest.UsageError(
+            "Expired pytest quarantine entries in tests/quarantine.toml.\n"
+            f"{details}\n"
+            "Resolve the expired entries before running the normal lane. "
+            "Use --run-quarantine to diagnose a selected case."
+        )
     config._polisyos_quarantine_entries = quarantine_entries  # type: ignore[attr-defined]
     config._polisyos_expired_quarantines = expired_entries  # type: ignore[attr-defined]
     _configure_hypothesis_cache()
@@ -240,7 +252,9 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
         "_polisyos_expired_quarantines",
         [],
     )
-    lines = [f"test taxonomy enabled; active pytest quarantines={len(quarantine_entries)}"]
+    expired_pytest = {entry.selector for entry in expired_entries if entry.runner == "pytest"}
+    active_count = len(quarantine_entries.keys() - expired_pytest)
+    lines = [f"test taxonomy enabled; active pytest quarantines={active_count}"]
     if expired_entries:
         lines.append(
             "expired quarantines: "

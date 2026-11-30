@@ -308,7 +308,7 @@ class OPAClient:
         latency_ms = (time.monotonic() - started) * 1000.0
         self._metrics.record_authz_latency(self._policy_path, latency_ms / 1000.0)
 
-        decision = AuthzDecision.ALLOW if bool(payload.get("allow", False)) else AuthzDecision.DENY
+        decision = AuthzDecision.ALLOW if payload.get("allow") is True else AuthzDecision.DENY
         audit_entry = payload.get("audit_entry", {})
         if not isinstance(audit_entry, dict):
             audit_entry = {}

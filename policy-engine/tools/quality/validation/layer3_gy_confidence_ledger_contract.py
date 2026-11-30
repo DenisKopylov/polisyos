@@ -1142,14 +1142,20 @@ def _owner_source_runtime_projection(
     try:
         closure = _owner_source_closure(repo_root)
         confidence_ledger._import_authority_closure_modules(closure)
+        n5_optional_imports = confidence_ledger._n5_locked_optional_imports(
+            repo_root,
+            analysis,
+        )
         closure, optional_import_rows = _reconcile_n11_optional_import_closure(
             repo_root,
             analysis,
             closure,
+            n5_optional_imports=n5_optional_imports,
         )
         facade_projection, supplemental = confidence_ledger._source_facade_runtime_projection(
             repo_root,
             closure,
+            n5_recorded_optional_imports=n5_optional_imports,
         )
         closure_by_name = dict(closure)
         for module_name, relative_path in supplemental:

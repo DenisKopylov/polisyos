@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import subprocess
 import sys
 import types
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
+
+from polisyos.runtime.quality import confidence_ledger as ledger
 
 
 @pytest.mark.parametrize(
@@ -144,6 +148,35 @@ def test_observability_optional_candidate_keeps_live_selected_binding(
     assert result.returncode == 0, result.stderr
 
 
+def test_n11_callable_facades_have_only_finite_cold_candidates() -> None:
+    """The N11 source view keeps actual initialization and child routes unqualified."""
+    root = ledger._loaded_policy_engine_root()
+    execute = "polisyos.foundry.execute"
+    compile_facade = "polisyos.foundry.compile"
+    before = frozenset(sys.modules)
+    index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+    for module, export, expected in (
+        (execute, "apply_state_delta", f"{execute}._internal.patching"),
+        (execute, "load_state_snapshot", f"{execute}._internal.snapshots"),
+        (compile_facade, "compile", f"{compile_facade}.api"),
+    ):
+        candidate = ledger._source_module_import_route_candidate(
+            root, module, export, directory_entries={}, source_index=index, discovery_only=True
+        )
+        assert candidate.route == ("symbol", expected, export)
+        assert candidate.package_initializer_effect_unknown
+        with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported source facade map"):
+            # A source candidate is not a runtime-qualified import route.
+            ledger._source_module_import_route(
+                root, module, export, directory_entries={}, source_index=index
+            )
+    with pytest.raises(ledger.ConfidenceLedgerError, match="missing repository re-export binding"):
+        ledger._source_module_import_route_candidate(
+            root, execute, "api", directory_entries={}, source_index=index, discovery_only=True
+        )
+    assert not any(name.startswith("polisyos.foundry") for name in sys.modules.keys() - before)
+
+
 @pytest.mark.integration
 def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bind the real compile/execute maps, cache objects, and callable package classes."""
@@ -151,19 +184,8 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
     if host is None:
         pytest.skip("requires the selected early authority launcher")
 
-    from polisyos.runtime.quality import confidence_ledger as ledger
-
     execute = importlib.import_module("polisyos.foundry.execute")
     compile_package = importlib.import_module("polisyos.foundry.compile")
-    routes = (
-        (execute, "apply_state_delta", "polisyos.foundry.execute._internal.patching"),
-        (execute, "admit_execution_source", "polisyos.foundry.execute.api"),
-        (compile_package, "compile", "polisyos.foundry.compile.api"),
-    )
-    for facade, export, provider in routes:
-        assert callable(facade)
-        assert getattr(facade, export) is vars(importlib.import_module(provider))[export]
-
     host.handoff_if_ready()
     root = ledger._loaded_policy_engine_root()
     analysis = ledger._IntegrityAnalysisContext()
@@ -172,6 +194,52 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
     source_index = ledger._AuthorityImportClosureSourceIndex(
         {}, {}, n5_recorded_optional_imports=observed
     )
+    facade_closure = (
+        (compile_package.__name__, "src/polisyos/foundry/compile/__init__.py"),
+        (execute.__name__, "src/polisyos/foundry/execute/__init__.py"),
+    )
+
+    def project() -> dict[str, Any]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            payload, _supplemental = ledger._source_facade_runtime_projection(
+                root, facade_closure, n5_recorded_optional_imports=observed
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+        return json.loads(payload)
+
+    first = project()
+    assert {
+        row["module"]: len(row["maps"]["_LAZY_IMPORTS"]["$dict"])
+        for row in first["facades"]
+        if row.get("callable_installation_sha256")
+    } == {compile_package.__name__: 7, execute.__name__: 52}
+    assert project() == first
+    with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported source facade map"):
+        ledger._source_facade_runtime_projection(root, facade_closure)
+    with monkeypatch.context() as mutation:
+        mutation.setitem(
+            vars(execute)["_LAZY_IMPORTS"],
+            "apply_state_delta",
+            ("polisyos.foundry.execute.executor", "apply_state_delta"),
+        )
+        with pytest.raises(ledger.ConfidenceLedgerError, match="map differs from source"):
+            project()
+    assert project() == first
+
+    routes = (
+        (execute, "apply_state_delta", "polisyos.foundry.execute._internal.patching"),
+        (execute, "admit_execution_source", "polisyos.foundry.execute.api"),
+        (compile_package, "compile", "polisyos.foundry.compile.api"),
+    )
+    for facade, export, provider in routes:
+        assert callable(facade)
+        assert getattr(facade, export) is vars(importlib.import_module(provider))[export]
+    selected_projection = project()
+    assert {
+        (row["facade"], row["export"], row["provider"]) for row in selected_projection["bindings"]
+    } >= {(facade.__name__, export, provider) for facade, export, provider in routes}
 
     def resolve(facade: types.ModuleType, export: str) -> tuple[str, str, str | None] | None:
         candidate = ledger._source_module_import_route_candidate(
@@ -229,6 +297,10 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
             with pytest.raises(
                 ledger.ConfidenceLedgerError, match="callable facade cache is unqualified"
             ):
+                project()
+            with pytest.raises(
+                ledger.ConfidenceLedgerError, match="callable facade cache is unqualified"
+            ):
                 resolve(facade, export)
         assert resolve(facade, export) == ("symbol", provider, export)
 
@@ -243,6 +315,8 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
 
     with monkeypatch.context() as mutation:
         mutation.setattr(compile_package, "__class__", types.ModuleType)
+        with pytest.raises(ledger.ConfidenceLedgerError, match="callable facade class or source"):
+            project()
         with pytest.raises(ledger.ConfidenceLedgerError, match="callable facade class or source"):
             resolve(compile_package, "compile")
     assert observed.capture.failure_reason == "retained_module_changed"

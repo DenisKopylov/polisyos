@@ -6381,6 +6381,15 @@ class _AuthorityImportClosureSourceIndex:
 
 
 @dataclass(frozen=True, slots=True)
+class _CallableFacadeEffectView:
+    """Exact declaration view paired with a same-worker installation proof."""
+
+    tree: ast.Module
+    namespace: Mapping[str, object]
+    installation_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
 class _DiagnosticAuthoritySourceCandidates:
     """Source-only candidates and bindings which remain unqualified."""
 
@@ -7334,7 +7343,7 @@ class _N5LockedOptionalImports:
 
     def callable_facade_effect_view(
         self, module_name: str, relative: Path, tree: ast.Module
-    ) -> tuple[ast.Module, Mapping[str, object]] | None:
+    ) -> _CallableFacadeEffectView | None:
         """Separate an observed call-only module class from its literal map."""
 
         install = _source_callable_facade_installation(tree)
@@ -7346,14 +7355,11 @@ class _N5LockedOptionalImports:
             if not self.retains_repository_source(module, module_name, relative):
                 raise ValueError("callable_facade_source_not_retained")
             namespace = self.capture.retained_module_namespace(module_name)
+            execution = self.capture.completed(module_name)
             cls = type(module)
             if (
                 type(cls) is not type
                 or cls.__bases__ != (types.ModuleType,)
-                or _passive_capture_lookup(namespace, sys_name) is not sys
-                or _passive_capture_lookup(namespace, types_name) is not types
-                or _passive_capture_lookup(namespace, class_name) is not cls
-                or type(_passive_capture_lookup(vars(cls), "__call__")) is not types.FunctionType
                 or set(vars(cls))
                 - {
                     "__call__",
@@ -7367,18 +7373,63 @@ class _N5LockedOptionalImports:
                 }
             ):
                 raise ValueError("callable_facade_class_changed")
+            call = _passive_capture_lookup(vars(cls), "__call__")
+            getter = self.capture.completed_binding(module_name, "__getattr__")
+            module_globals = vars(module)
+            if (
+                _passive_capture_lookup(namespace, sys_name) is not sys
+                or _passive_capture_lookup(namespace, types_name) is not types
+                or self.capture.completed_binding(module_name, class_name) is not cls
+                or type(call) is not types.FunctionType
+                or type(getter) is not types.FunctionType
+                or call.__globals__ is not module_globals
+                or getter.__globals__ is not module_globals
+                or not self.capture._code_belongs_to(execution.code, call.__code__)
+                or not self.capture._code_belongs_to(execution.code, getter.__code__)
+            ):
+                raise ValueError("callable_facade_binding_changed")
         except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
             raise ConfidenceLedgerError(
                 "canonical_loaded_runtime_mismatch",
                 f"callable facade class or source is unqualified: {module_name}",
             ) from exc
-        # The original tree still classifies the package namespace as unknown.
-        # Only this map projection separates the held call-only class store.
-        effect_tree = ast.Module(
-            body=[node for node in tree.body if node is not statement],
-            type_ignores=tree.type_ignores,
+        return _CallableFacadeEffectView(
+            tree=_source_callable_facade_effect_tree(tree, statement),
+            namespace=namespace,
+            installation_sha256=_content_hash(
+                (
+                    module_name,
+                    execution.source_sha256,
+                    class_name,
+                    _normalize_code_object(call.__code__),
+                    _normalize_code_object(getter.__code__),
+                )
+            ),
         )
-        return effect_tree, namespace
+
+    def reconcile_callable_facade_map(
+        self,
+        module_name: str,
+        name: str,
+        expected: dict[str, object],
+        facade: _CallableFacadeEffectView,
+    ) -> None:
+        """Check the retained initializer map and its exact declared values."""
+
+        try:
+            if self.capture.completed_binding(module_name, name) is _passive_capture_lookup(
+                facade.namespace, name
+            ) and _live_facade_map_matches(facade.tree, name, expected, facade.namespace):
+                return
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise ConfidenceLedgerError(
+                "canonical_loaded_runtime_mismatch",
+                f"loaded callable facade map differs from source: {module_name}.{name}",
+            ) from exc
+        raise ConfidenceLedgerError(
+            "canonical_loaded_runtime_mismatch",
+            f"loaded callable facade map differs from source: {module_name}.{name}",
+        )
 
     def reconcile_callable_facade_cache(self, cached: object, provider: str, symbol: str) -> None:
         """A populated facade cache must still point to the held leaf export."""
@@ -8394,7 +8445,8 @@ def _literal_module_getattr_provider(
     *,
     directory_entries: dict[Path, frozenset[str]],
     source_index: _AuthorityImportClosureSourceIndex | None = None,
-    callable_facade: tuple[ast.Module, Mapping[str, object]] | None = None,
+    callable_facade: _CallableFacadeEffectView | None = None,
+    source_candidate_tree: ast.Module | None = None,
 ) -> str | None:
     """Resolve one literal PEP 562 re-export provider without importing it."""
 
@@ -8407,7 +8459,11 @@ def _literal_module_getattr_provider(
         return None
     if source_index is None:
         source_index = _AuthorityImportClosureSourceIndex({}, {})
-    if callable_facade is None:
+    if callable_facade is not None:
+        tree = callable_facade.tree
+    elif source_candidate_tree is not None:
+        tree = source_candidate_tree
+    else:
         try:
             source_bytes = (repo_root / relative).read_bytes()
             tree = source_index.parse(source_bytes, filename=relative.as_posix())
@@ -8416,8 +8472,6 @@ def _literal_module_getattr_provider(
                 "canonical_loaded_runtime_mismatch",
                 relative.as_posix(),
             ) from exc
-    else:
-        tree, _namespace = callable_facade
     provider_index = _source_module_provider_index(
         repo_root,
         module_name,
@@ -8453,12 +8507,15 @@ def _literal_module_getattr_provider(
                 f"unsupported source facade map: {module_name}",
             )
         if callable_facade is not None:
+            recorded = source_index.n5_recorded_optional_imports
+            if recorded is None:
+                raise ConfidenceLedgerError(
+                    "canonical_loaded_runtime_mismatch", "callable facade recorder is missing"
+                )
             for name, source_map in source_maps.items():
-                if not _live_facade_map_matches(tree, name, source_map, callable_facade[1]):
-                    raise ConfidenceLedgerError(
-                        "canonical_loaded_runtime_mismatch",
-                        f"loaded callable facade map differs from source: {module_name}.{name}",
-                    )
+                recorded.reconcile_callable_facade_map(
+                    module_name, name, source_map, callable_facade
+                )
         module_exports = provider_index.module_providers_by_export or {}
         for source_map in source_maps.values():
             raw_target = source_map.get(export_name, _STATIC_FACADE_UNKNOWN)
@@ -9968,6 +10025,15 @@ def _source_callable_facade_installation(
         ):
             return None
     return statement, sys_name, types_name, class_name
+
+
+def _source_callable_facade_effect_tree(tree: ast.Module, installation: ast.Assign) -> ast.Module:
+    """Separate one recognized installation from a map declaration view."""
+
+    return ast.Module(
+        body=[node for node in tree.body if node is not installation],
+        type_ignores=tree.type_ignores,
+    )
 
 
 def _source_literal_proxy_facade_declarations(
@@ -11927,6 +11993,7 @@ def _source_facade_runtime_projection(
     closure: tuple[tuple[str, str], ...],
     *,
     runtime_binding_references: list[_FacadeRuntimeBindingReference] | None = None,
+    n5_recorded_optional_imports: _N5LockedOptionalImports | None = None,
 ) -> tuple[str, tuple[tuple[str, str], ...]]:
     """Reconcile loaded lazy facade maps and selected exports to source owners.
 
@@ -11942,9 +12009,23 @@ def _source_facade_runtime_projection(
         analysis = _IntegrityAnalysisContext()
         token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     try:
+        if n5_recorded_optional_imports is not None:
+            retained_host = _retained_n5_host_capture()
+            if (
+                retained_host is None
+                or retained_host[0].capture is not n5_recorded_optional_imports.capture
+                or retained_host[0].locked_python_member is not n5_recorded_optional_imports.member
+                or n5_recorded_optional_imports.root != repo_root
+                or n5_recorded_optional_imports.analysis is not analysis
+            ):
+                raise ConfidenceLedgerError(
+                    "canonical_loaded_runtime_mismatch", "callable facade recorder is not current"
+                )
         closure_by_name = dict(closure)
         directory_entries: dict[Path, frozenset[str]] = {}
-        source_index = _AuthorityImportClosureSourceIndex({}, {})
+        source_index = _AuthorityImportClosureSourceIndex(
+            {}, {}, n5_recorded_optional_imports=n5_recorded_optional_imports
+        )
         source_rows: dict[
             str, tuple[ast.Module, _LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]]
         ] = {}
@@ -11959,6 +12040,7 @@ def _source_facade_runtime_projection(
         facade_rows: list[dict[str, object]] = []
         live_map_objects: dict[tuple[str, str], object] = {}
         supplemental_modules: dict[str, str] = {}
+        callable_facades: dict[str, _CallableFacadeEffectView] = {}
 
         def resolve_source_target(
             facade_name: str,
@@ -12074,6 +12156,17 @@ def _source_facade_runtime_projection(
                     "canonical_loaded_runtime_mismatch",
                     relative_path,
                 ) from exc
+            callable_facade = None
+            if (
+                n5_recorded_optional_imports is not None
+                and Path(relative_path).name == "__init__.py"
+            ):
+                callable_facade = n5_recorded_optional_imports.callable_facade_effect_view(
+                    module_name, Path(relative_path), tree
+                )
+                if callable_facade is not None:
+                    callable_facades[module_name] = callable_facade
+                    tree = callable_facade.tree
             provider_index = _source_module_provider_index(
                 repo_root,
                 module_name,
@@ -12238,6 +12331,10 @@ def _source_facade_runtime_projection(
                 proxy_maps = _source_literal_proxy_facade_declarations(tree, mapping_names)
                 for mapping_name, expected_map in maps.items():
                     observed_map = _passive_capture_lookup(namespace, mapping_name)
+                    if n5_recorded_optional_imports is not None and callable_facade is not None:
+                        n5_recorded_optional_imports.reconcile_callable_facade_map(
+                            module_name, mapping_name, expected_map, callable_facade
+                        )
                     if not _live_facade_map_matches(tree, mapping_name, expected_map, namespace):
                         raise ConfidenceLedgerError(
                             "canonical_loaded_runtime_mismatch",
@@ -12286,18 +12383,19 @@ def _source_facade_runtime_projection(
                     live_maps[mapping_name] = (
                         {"$mappingproxy": projection} if mapping_name in proxy_maps else projection
                     )
-                facade_rows.append(
-                    {
-                        "module": module_name,
-                        "relative_path": relative_path,
-                        "maps": live_maps,
-                        "map_owners": map_owners,
-                        "map_transfer_status": {
-                            name: ("recomputed" if name not in invalid_maps else "not_established")
-                            for name in sorted(maps)
-                        },
-                    }
-                )
+                facade_row: dict[str, object] = {
+                    "module": module_name,
+                    "relative_path": relative_path,
+                    "maps": live_maps,
+                    "map_owners": map_owners,
+                    "map_transfer_status": {
+                        name: ("recomputed" if name not in invalid_maps else "not_established")
+                        for name in sorted(maps)
+                    },
+                }
+                if callable_facade is not None:
+                    facade_row["callable_installation_sha256"] = callable_facade.installation_sha256
+                facade_rows.append(facade_row)
             source_rows[module_name] = (tree, provider_index, maps)
             runtime_scopes[module_name] = _runtime_import_scope_index(
                 tree,
@@ -12962,6 +13060,21 @@ def _source_facade_runtime_projection(
                 )
             provider_namespace = vars(provider_module)
             facade_namespace = vars(facade_module)
+            if (
+                n5_recorded_optional_imports is not None
+                and facade_name in callable_facades
+                and export in facade_namespace
+                and not module_binding
+            ):
+                try:
+                    n5_recorded_optional_imports.reconcile_callable_facade_cache(
+                        facade_namespace[export], provider_name, attribute
+                    )
+                except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    raise ConfidenceLedgerError(
+                        "canonical_loaded_runtime_mismatch",
+                        f"callable facade cache is unqualified: {facade_name}.{export}",
+                    ) from exc
             provider_value = (
                 provider_module
                 if module_binding
@@ -13308,13 +13421,28 @@ def _source_facade_runtime_projection(
                 )
 
         for row in facade_rows:
-            module = sys.modules.get(str(row["module"]))
+            module_name = str(row["module"])
+            module = sys.modules.get(module_name)
             if module is None:
                 raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-            tree, _index, maps = source_rows[str(row["module"])]
+            tree, _index, maps = source_rows[module_name]
+            callable_facade = callable_facades.get(module_name)
+            if n5_recorded_optional_imports is not None and callable_facade is not None:
+                relative = Path(closure_by_name[module_name])
+                current = n5_recorded_optional_imports.callable_facade_effect_view(
+                    module_name, relative, analysis.source_tree(repo_root / relative)
+                )
+                if (
+                    current is None
+                    or current.installation_sha256 != callable_facade.installation_sha256
+                ):
+                    raise ConfidenceLedgerError(
+                        "canonical_loaded_runtime_mismatch",
+                        f"callable facade changed during reconciliation: {module_name}",
+                    )
             for mapping_name, expected_map in maps.items():
                 if _passive_capture_lookup(vars(module), mapping_name) is not live_map_objects[
-                    (str(row["module"]), mapping_name)
+                    (module_name, mapping_name)
                 ] or not _live_facade_map_matches(tree, mapping_name, expected_map, vars(module)):
                     raise ConfidenceLedgerError(
                         "canonical_loaded_runtime_mismatch",
@@ -14704,16 +14832,20 @@ def _source_module_import_route_candidate_body(
 
     recorded = source_index.n5_recorded_optional_imports
     callable_facade = None
-    if (
-        discovery_only
-        and recorded is not None
-        and recorded.root == repo_root
-        and initializer_tree is not None
-        and module_source is not None
-    ):
-        callable_facade = recorded.callable_facade_effect_view(
-            module_name, module_source, initializer_tree
-        )
+    source_candidate_tree = None
+    if initializer_tree is not None and module_source is not None:
+        if recorded is not None and recorded.root == repo_root:
+            callable_facade = recorded.callable_facade_effect_view(
+                module_name, module_source, initializer_tree
+            )
+        elif discovery_only and source_index.source_closure_candidate and recorded is None:
+            installation = _source_callable_facade_installation(initializer_tree)
+            if installation is not None:
+                # Only name the finite declaration. The original initializer
+                # remains unknown until the recorded worker checks the installation.
+                source_candidate_tree = _source_callable_facade_effect_tree(
+                    initializer_tree, installation[0]
+                )
     provider = _literal_module_getattr_provider(
         repo_root,
         module_name,
@@ -14721,6 +14853,7 @@ def _source_module_import_route_candidate_body(
         directory_entries=directory_entries,
         source_index=source_index,
         callable_facade=callable_facade,
+        source_candidate_tree=source_candidate_tree,
     )
     if provider is not None:
         relative = _repository_module_source(
@@ -14731,7 +14864,9 @@ def _source_module_import_route_candidate_body(
         if relative is None:
             raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
         if callable_facade is not None:
-            tree, _namespace = callable_facade
+            tree = callable_facade.tree
+        elif source_candidate_tree is not None:
+            tree = source_candidate_tree
         else:
             try:
                 analysis = _active_integrity_analysis()
@@ -14835,7 +14970,7 @@ def _source_module_import_route_candidate_body(
                     "canonical_loaded_runtime_mismatch",
                     f"callable facade owner is unqualified: {module_name}.{export_name}",
                 )
-            cached = _passive_capture_lookup(callable_facade[1], export_name)
+            cached = _passive_capture_lookup(callable_facade.namespace, export_name)
             if cached is not _NO_EXECUTION_BINDING:
                 try:
                     recorded.reconcile_callable_facade_cache(cached, provider, route[2])

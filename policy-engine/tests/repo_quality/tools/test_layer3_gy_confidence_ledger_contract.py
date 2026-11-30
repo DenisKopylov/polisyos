@@ -2712,7 +2712,10 @@ def test_n11_owner_projection_retains_nested_runtime_failure_detail(
     def fail_projection(
         _repo_root: Path,
         _closure: tuple[tuple[str, str], ...],
+        *,
+        n5_recorded_optional_imports: object,
     ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        assert n5_recorded_optional_imports is None
         raise confidence_ledger.ConfidenceLedgerError(
             "source_oracle_divergence",
             "selected provider identity did not match the live consumer",

@@ -13,8 +13,8 @@ from pathlib import Path
 # Reviewed additions refuse unverified cache source intents, writer profiles, and
 # execution sessions. Adaptive feedback failures stay local after a provider
 # result. Stream window reads require a verified selected basis.
-EXPECTED_MATCH_COUNT = 211
-EXPECTED_OUTPUT_SHA256 = "8c5465ef9a64036323b7830df510d0e2cb2eab8a2e05bf5763161ad1aa26571e"
+EXPECTED_MATCH_COUNT = 210
+EXPECTED_OUTPUT_SHA256 = "98efadd26f1ab6e101279f77ac0927a13d0abb6132a6ecfd3549b996890fc940"
 MEASUREMENT_SCOPE = (
     "Partial coverage: normalized literal 'except Exception' text in rg-visible files "
     "under src/polisyos/fabric (all file types; rg ignore rules apply). Unmeasured: "

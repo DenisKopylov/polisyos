@@ -60,10 +60,7 @@ from polisyos.runtime.http.services.human_decisions import (
 )
 from polisyos.runtime.http.services.review_effectiveness import ReviewEffectivenessService
 from polisyos.runtime.http.step_up import StepUpClass, require_step_up
-from polisyos.runtime.quality.design_axes.mandate_bounded_delegation import (
-    DecisionAction,
-    HumanDecisionRecord,
-)
+from polisyos.runtime.quality import DecisionAction, HumanDecisionRecord
 
 if TYPE_CHECKING:
     from collections.abc import Callable

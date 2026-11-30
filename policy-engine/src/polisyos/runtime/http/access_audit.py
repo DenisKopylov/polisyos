@@ -38,7 +38,7 @@ from polisyos.runtime.http.services.human_decision_contracts import (
     HUMAN_DECISION_EXPOSURE_EVENT_MANIFEST_VERSION,
     HumanDecisionExposureAuditEvent,
 )
-from polisyos.runtime.quality.authority import GovernanceMetadata
+from polisyos.runtime.quality import GovernanceMetadata
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

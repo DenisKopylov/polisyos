@@ -73,11 +73,8 @@ from polisyos.runtime.http.services.human_decision_contracts import (
     ReviewerSeparationCredential,
     select_human_decision_gate_status,
 )
+from polisyos.runtime.quality import AuthorityReconciliationError, GovernanceMetadata
 from polisyos.runtime.quality.approval import ProductionApprovalPacket
-from polisyos.runtime.quality.authority import GovernanceMetadata
-from polisyos.runtime.quality.authority_reconciliation import (
-    AuthorityReconciliationError,
-)
 from polisyos.runtime.quality.design_axes.mandate_bounded_delegation import (
     HUMAN_DECISION_RECORD_V2,
     DelegatedActionEnvelope,

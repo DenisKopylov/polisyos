@@ -18,16 +18,14 @@ from polisyos.runtime.http.services.human_decision_contracts import (
 from polisyos.runtime.http.services.human_decisions import (
     HumanDecisionOperationalResolutionError,
 )
-from polisyos.runtime.quality.human_review import build_human_review_calibration_report
+from polisyos.runtime.quality import build_human_review_calibration_report
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from polisyos.runtime.http.access_audit import RuntimeDataAccessAuditTrail
     from polisyos.runtime.http.services.human_decisions import HumanDecisionService
-    from polisyos.runtime.quality.design_axes.mandate_bounded_delegation import (
-        HumanDecisionRecord,
-    )
+    from polisyos.runtime.quality import HumanDecisionRecord
 
 _AUTHORIZATION_EVENT_TYPE = "runtime.authorization.decision"
 _CREATE_PERMISSION = "runs.human_decisions.create"

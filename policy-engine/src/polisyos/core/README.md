@@ -55,6 +55,11 @@ depends on `polisyos.ir`, but not the other way around.
   This experimental module API does not establish a Runtime N7 production bridge.
 - Worker staging and receipt admission belong to `polisyos.core.run.worker_lifecycle`.
 - Active run owner checks and selected terminal reads belong to `polisyos.core.run.custody`.
+- Selected durable finalization recovery is exposed as
+  `polisyos.core.recover_pending_run_finalize`. A Core owner provides its scoped
+  store and run directory. Runtime readers also supply the exact authorized run
+  ID and current `polisyos.core.security.AccessScope` as a pair. Recovery returns
+  the selected manifest reference, or `None` when no recovery is pending.
 - Lazy facade exports from `src/polisyos/core/__init__.py`: `artifacts`,
   `backends`, `cache`, `canon`, `components`, `contracts`, `discovery`,
   `evaluation`, `errors`, `llm`, `observability`, `pipeline`, `registry`,
@@ -66,9 +71,9 @@ depends on `polisyos.ir`, but not the other way around.
   [Public Surface](../../../docs/reference/public-surface.md).
 
 `run` is a lazy attribute of `polisyos.core`. The supported run entrypoints
-are the two explicit leaves above. The `polisyos.core.run` package root and
-concrete `RunContext` are internal. The supported public `WarningRecord`
-model belongs to `polisyos.core.artifacts`.
+are the two explicit leaves above and the narrow recovery operation on the Core root. The
+`polisyos.core.run` package root and concrete `RunContext` are internal. The
+supported public `WarningRecord` model belongs to `polisyos.core.artifacts`.
 
 Worker dispatch staging and parent receipt admission belong to
 `polisyos.core.run.worker_lifecycle.WorkerLifecycleCapability`. It accepts only

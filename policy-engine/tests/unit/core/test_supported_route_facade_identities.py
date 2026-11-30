@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from importlib import import_module
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +36,43 @@ def test_core_registry_and_contract_facades_preserve_owner_identity() -> None:
     assert contracts.RetrievalSummary is fabric.RetrievalSummary
     assert generic.GenericRegistry is generic.GenericRegistry
     assert import_module("polisyos.core.registry").GenericRegistry is generic.GenericRegistry
+
+
+def test_core_run_recovery_and_security_facades_preserve_owner_identity() -> None:
+    core = import_module("polisyos.core")
+    run_context = import_module("polisyos.core.run.context")
+    security = import_module("polisyos.core.security")
+    access_scope = import_module("polisyos.core.security.access_scope")
+
+    assert "recover_pending_run_finalize" in core.__all__
+    assert core.recover_pending_run_finalize is run_context.recover_pending_run_finalize
+    assert security.AccessScope is access_scope.AccessScope
+
+
+def test_importing_core_does_not_eagerly_load_run_recovery_or_runtime() -> None:
+    product_root = Path(__file__).parents[3]
+    source_root = product_root / "src"
+    python_path = os.pathsep.join(
+        item for item in (str(source_root), os.environ.get("PYTHONPATH", "")) if item
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys; import polisyos.core; "
+            "assert 'polisyos.core.run.context' not in sys.modules; "
+            "assert not any(name == 'polisyos.runtime' or "
+            "name.startswith('polisyos.runtime.') for name in sys.modules)",
+        ],
+        cwd=product_root,
+        env={**os.environ, "PYTHONPATH": python_path},
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_core_contract_facade_exposes_supported_fabric_helpers_and_modules(

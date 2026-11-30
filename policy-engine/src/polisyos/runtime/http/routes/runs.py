@@ -228,7 +228,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore, CoreJSONArtifactStore
     from polisyos.core.artifacts.manifest import ArtifactManifest
     from polisyos.core.artifacts.manifest import InputRef as CoreInputRef
-    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.core.security import AccessScope
     from polisyos.ir import InputRef as IRInputRef
     from polisyos.runtime.http.services.acquisition_action_service import AcquisitionActionService
     from polisyos.runtime.http.services.control_plane_store import (
@@ -8560,7 +8560,7 @@ def _recover_authorized_run_details(
     ):
         return run
 
-    from polisyos.core.run.context import recover_pending_run_finalize
+    from polisyos.core import recover_pending_run_finalize
     from polisyos.runtime.http.services.adapters.core_run import derive_core_run_dir
 
     try:

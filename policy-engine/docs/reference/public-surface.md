@@ -87,7 +87,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | Package | Classification | Facade | Exports | Owner | README |
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
-| `polisyos.core` | `public_stable` | `lazy_facade` | 135 | `team-polisyos` | `src/polisyos/core/README.md` |
+| `polisyos.core` | `public_stable` | `lazy_facade` | 136 | `team-polisyos` | `src/polisyos/core/README.md` |
 | `polisyos.ir` | `public_stable` | `lazy_facade` | 546 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
@@ -375,7 +375,7 @@ timestamps
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 135 |
+| `polisyos.core` | `src/polisyos/core/__init__.py` | `lazy_facade` | 136 |
 | `polisyos.core.artifacts` | `src/polisyos/core/artifacts/__init__.py` | `lazy_facade` | 146 |
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
@@ -399,7 +399,7 @@ timestamps
 - Facade: `lazy_facade`
 - Summary: Expose the stable Core platform surface with lazy package imports.
 
-<details><summary>Entrypoint exports (135)</summary>
+<details><summary>Entrypoint exports (136)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -532,6 +532,7 @@ evaluation
 llm
 observability
 pipeline
+recover_pending_run_finalize
 registry
 resilience
 run
@@ -2262,7 +2263,7 @@ WorkerRunView
 
 </details>
 
-<details><summary>Supported exports (135)</summary>
+<details><summary>Supported exports (136)</summary>
 
 ```text
 FULL_PREFIX_EVALUATION_TABLE
@@ -2395,6 +2396,7 @@ evaluation
 llm
 observability
 pipeline
+recover_pending_run_finalize
 registry
 resilience
 run

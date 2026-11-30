@@ -979,8 +979,8 @@
         "polisyos.core.run.worker_lifecycle"
       ],
       "major_subsystem": true,
-      "export_count": 135,
-      "known_export_count": 135,
+      "export_count": 136,
+      "known_export_count": 136,
       "exports": [
         "FULL_PREFIX_EVALUATION_TABLE",
         "FULL_PREFIX_FAILURE_DESCRIPTORS",
@@ -1112,6 +1112,7 @@
         "llm",
         "observability",
         "pipeline",
+        "recover_pending_run_finalize",
         "registry",
         "resilience",
         "run",
@@ -1127,8 +1128,8 @@
         {
           "module": "polisyos.core",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 135,
-          "known_export_count": 135,
+          "export_count": 136,
+          "known_export_count": 136,
           "exports": [
             "FULL_PREFIX_EVALUATION_TABLE",
             "FULL_PREFIX_FAILURE_DESCRIPTORS",
@@ -1260,6 +1261,7 @@
             "llm",
             "observability",
             "pipeline",
+            "recover_pending_run_finalize",
             "registry",
             "resilience",
             "run",
@@ -1290,8 +1292,8 @@
                 "path": "src/polisyos/core/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 11734,
-                "sha256": "a3835d58d1ca27525e906d0577adae4fdf2baada56b220f80413210be6b911d3"
+                "bytes": 11979,
+                "sha256": "cd1646f80d03c684e47a04aa31b741a50045265fee0b185aa1d220895b95f3c2"
               },
               {
                 "path": "src/polisyos/core",

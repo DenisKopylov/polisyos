@@ -168,11 +168,16 @@ _LAZY_EXPORTS.update(
             "polisyos.core.security.full_prefix",
             "build_full_prefix_bundle",
         ),
+        "recover_pending_run_finalize": (
+            "polisyos.core.run.context",
+            "recover_pending_run_finalize",
+        ),
     }
 )
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.signed_evidence import FileSystemSignedArtifactEvidenceRepository
+    from polisyos.core.run.context import recover_pending_run_finalize
     from polisyos.core.security.full_prefix import (
         FullPrefixVerifier,
         build_full_prefix_bundle,
@@ -309,6 +314,7 @@ __all__ = [
     "llm",
     "observability",
     "pipeline",
+    "recover_pending_run_finalize",
     "registry",
     "resilience",
     "run",

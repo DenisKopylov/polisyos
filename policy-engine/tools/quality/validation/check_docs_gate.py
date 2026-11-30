@@ -12,17 +12,20 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import os
 import re
 import shlex
 import subprocess
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tools.lib.imports import repo_root_from
+from tools.quality.validation import docs_review_git
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
 REPO_ROOT = repo_root_from(__file__)
 IMPACT_NOTE = "docs/reference/documentation-inventory.md"
@@ -288,26 +291,62 @@ def _try_git(repo_root: Path, args: Sequence[str]) -> str | None:
         return None
 
 
-def _resolve_diff_base(repo_root: Path, *, base_ref: str | None, head_ref: str) -> str | None:
-    if not base_ref:
-        return None
-    merge_base = _try_git(repo_root, ("merge-base", head_ref, base_ref))
-    if merge_base:
-        return merge_base
-    return base_ref
+def _git_environment() -> dict[str, str]:
+    return {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
 
 
-def _untracked_paths(repo_root: Path) -> set[str]:
-    result = subprocess.run(
-        ["git", "ls-files", "--others", "--exclude-standard", "--", "."],  # noqa: S607
-        cwd=repo_root,
-        check=False,
-        capture_output=True,
-        text=True,
+def _load_git_window(
+    repo_root: Path, *, base_ref: str | None, head_ref: str
+) -> docs_review_git.GitWindow:
+    if base_ref in ("0" * 40, "0" * 64):
+        raise docs_review_git.ReviewError(
+            "An all-zero before-SHA identifies a new ref without a comparison base. "
+            "Supply an existing base or an explicit --changed-path selection."
+        )
+    if base_ref is None and head_ref != "HEAD":
+        raise docs_review_git.ReviewError("An explicit --head-ref requires --base-ref.")
+
+    git_bytes = partial(docs_review_git._git_bytes, environment=_git_environment())
+    return docs_review_git._resolve_git_window(
+        repo_root,
+        base_ref=base_ref,
+        head_ref=head_ref if base_ref is not None else None,
+        dependencies=docs_review_git.GitReviewDependencies(
+            resolve_commit=partial(docs_review_git._resolve_commit, git_bytes=git_bytes),
+            select_changed_paths=partial(
+                docs_review_git._select_changed_paths,
+                git_bytes=git_bytes,
+                nul_paths=docs_review_git._nul_paths,
+            ),
+            porcelain_status=partial(
+                docs_review_git._porcelain_status, git_environment=_git_environment
+            ),
+            git_environment=_git_environment,
+            error_type=docs_review_git.ReviewError,
+        ),
     )
-    if result.returncode != 0:
-        return set()
-    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+
+def _head_readme_paths(repo_root: Path, head_commit: str) -> frozenset[str]:
+    raw = docs_review_git._git_bytes(
+        repo_root,
+        "ls-tree",
+        "-r",
+        "-z",
+        head_commit,
+        "--",
+        "src/polisyos",
+        IMPACT_NOTE,
+        environment=_git_environment(),
+    )
+    paths = set()
+    for entry in docs_review_git._nul_paths(raw, command="ls-tree"):
+        metadata, _, raw_path = entry.partition(b"\t")
+        if metadata.startswith((b"100644 blob ", b"100755 blob ")):
+            path = os.fsdecode(raw_path)
+            if path.endswith("/README.md") or path == IMPACT_NOTE:
+                paths.add(path)
+    return frozenset(paths)
 
 
 def _repo_prefix_from_git_root(repo_root: Path) -> str:
@@ -343,18 +382,12 @@ def normalize_changed_paths(repo_root: Path, paths: Iterable[str]) -> tuple[str,
 
 
 def load_changed_paths(repo_root: Path, *, base_ref: str | None, head_ref: str) -> tuple[str, ...]:
-    """Return repo-relative changed paths for the requested diff window."""
+    """Return product-relative paths from an established Git comparison.
 
-    baseline = _resolve_diff_base(repo_root, base_ref=base_ref, head_ref=head_ref)
-    if baseline is None:
-        diff_args = ("diff", "--name-only", "--diff-filter=ACMRD", "HEAD", "--", ".")
-    else:
-        diff_args = ("diff", "--name-only", "--diff-filter=ACMRD", baseline, head_ref, "--", ".")
-    diff_output = _try_git(repo_root, diff_args) or ""
-    changed = {line.strip() for line in diff_output.splitlines() if line.strip()}
-    if head_ref == "HEAD":
-        changed.update(_untracked_paths(repo_root))
-    return normalize_changed_paths(repo_root, changed)
+    Raises:
+        docs_review_git.ReviewError: If Git cannot establish the requested change window.
+    """
+    return _load_git_window(repo_root, base_ref=base_ref, head_ref=head_ref).paths
 
 
 def _matches(path: str, patterns: Iterable[str]) -> bool:
@@ -388,15 +421,24 @@ def _format_patterns(patterns: Sequence[str]) -> str:
     return ", ".join(f"`{pattern}`" for pattern in patterns)
 
 
-def _facade_readmes(paths: Sequence[str]) -> tuple[str, ...]:
+def _facade_readmes(
+    paths: Sequence[str], *, readme_exists: Callable[[str], bool]
+) -> tuple[str, ...]:
     readmes: set[str] = set()
+    source_root = Path("src/polisyos")
     for path in paths:
         candidate = Path(path)
-        if candidate.name != "__init__.py":
+        if candidate.name != "__init__.py" or not candidate.is_relative_to(source_root):
             continue
-        if candidate.parts[:2] != ("src", "polisyos"):
-            continue
-        readmes.add((candidate.parent / "README.md").as_posix())
+        readme = candidate.with_name("README.md")
+        for parent in candidate.parents:
+            if not parent.is_relative_to(source_root):
+                break
+            parent_readme = parent / "README.md"
+            if readme_exists(parent_readme.as_posix()):
+                readme = parent_readme
+                break
+        readmes.add(readme.as_posix())
     return tuple(sorted(readmes))
 
 
@@ -467,8 +509,13 @@ def _is_security_sensitive(path: str) -> bool:
     return SECURITY_PATH_TOKEN_PATTERN.search(normalized) is not None
 
 
-def build_gate_plan(changed_paths: Sequence[str]) -> GatePlan:
-    """Return the D6 docs-gate plan for the given repo-relative paths."""
+def build_gate_plan(
+    changed_paths: Sequence[str],
+    *,
+    repo_root: Path = REPO_ROOT,
+    head_readme_paths: frozenset[str] | None = None,
+) -> GatePlan:
+    """Build the D6 plan using README evidence from the selected tree or worktree."""
 
     command_keys: list[str] = []
     dynamic_commands: dict[str, GateCommand] = {}
@@ -480,6 +527,11 @@ def build_gate_plan(changed_paths: Sequence[str]) -> GatePlan:
             if key == "semantic_docstrings":
                 dynamic_commands[key] = _build_semantic_docstrings_command(semantic_docstring_paths)
             command_keys.append(key)
+
+    def readme_exists(path: str) -> bool:
+        if head_readme_paths is not None:
+            return path in head_readme_paths
+        return (repo_root / path).is_file()
 
     if _has_changed(changed_paths, TOOLS_REFERENCE_PATTERNS):
         add_command("tools_reference")
@@ -608,16 +660,21 @@ def build_gate_plan(changed_paths: Sequence[str]) -> GatePlan:
                 )
             )
 
-    if facade_changed:
-        expected_readmes = _facade_readmes(changed_paths)
-        if expected_readmes and not _has_changed(changed_paths, (*expected_readmes, IMPACT_NOTE)):
+    impact_note_changed = IMPACT_NOTE in changed_paths and readme_exists(IMPACT_NOTE)
+    if facade_changed and not impact_note_changed:
+        missing_readmes = tuple(
+            path
+            for path in _facade_readmes(changed_paths, readme_exists=readme_exists)
+            if path not in changed_paths or not readme_exists(path)
+        )
+        if missing_readmes:
             findings.append(
                 GateFinding(
                     rule_id="readme_freshness",
                     message=(
-                        "Public package-facade changes require the matching package README to "
-                        "stay fresh or an impact note to be recorded. "
-                        f"Expected one of: {_format_patterns((*expected_readmes, IMPACT_NOTE))}."
+                        "Each changed public package facade needs its matching package README "
+                        f"updated or an impact note in `{IMPACT_NOTE}`. "
+                        f"Missing: {_format_patterns(missing_readmes)}."
                     ),
                 )
             )
@@ -646,14 +703,31 @@ def _run_gate_commands(repo_root: Path, commands: Sequence[GateCommand]) -> list
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     repo_root = args.repo_root.resolve()
-    changed_paths = (
-        normalize_changed_paths(repo_root, args.changed_path)
-        if args.changed_path
-        else load_changed_paths(repo_root, base_ref=args.base_ref, head_ref=args.head_ref)
-    )
-    plan = build_gate_plan(changed_paths)
+    print(f"Docs drift gate for {repo_root}")
+    head_readme_paths = None
+    if args.changed_path:
+        changed_paths = normalize_changed_paths(repo_root, args.changed_path)
+        print("- selector: explicit --changed-path entries")
+    else:
+        try:
+            window = _load_git_window(repo_root, base_ref=args.base_ref, head_ref=args.head_ref)
+            if window.head_commit and _has_changed(window.paths, FACADE_PATTERNS):
+                head_readme_paths = _head_readme_paths(repo_root, window.head_commit)
+        except (docs_review_git.ReviewError, UnicodeError) as exc:
+            print("Docs drift gate UNRUN")
+            print(f"- requested Git base {args.base_ref!r} and head {args.head_ref!r}")
+            print(f"- [git_diff_unavailable] {exc}")
+            return 1
+        changed_paths = window.paths
+        print(f"- selector: {window.selection}")
+        if window.comparison_base is None:
+            print(f"- comparison: worktree against {window.checkout_commit}")
+        else:
+            print(f"- comparison: {window.comparison_base}..{window.head_commit}")
+            if head_readme_paths is not None:
+                print(f"- README evidence: {len(head_readme_paths)} files in the selected head")
+    plan = build_gate_plan(changed_paths, repo_root=repo_root, head_readme_paths=head_readme_paths)
 
-    print("Docs drift gate")
     print(f"- changed files: {len(changed_paths)}")
     if changed_paths:
         print(f"- change window: {_format_paths(changed_paths)}")

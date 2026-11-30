@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tools.cli import main as cli_main
-from tools.quality.validation import check_docs_accuracy
+from tools.quality.validation import check_docs_accuracy, check_docs_gate
 from tools.quality.validation.check_docs_gate import build_gate_plan, normalize_changed_paths
 from tools.quality.validation.check_docstring_quality import (
     DocstringSubject,
@@ -97,6 +97,178 @@ def test_changed_paths_normalize_nested_product_root(tmp_path: Path) -> None:
         "docs/reference/api/index.md",
         "src/polisyos/runtime/http/app.py",
     )
+
+
+def _git_checkout(repo: Path, *args: str) -> str:
+    return subprocess.check_output(
+        [
+            "git",
+            "-c",
+            "user.name=Docs Gate",
+            "-c",
+            "user.email=docs@example.test",
+            "-c",
+            "commit.gpgSign=false",
+            *args,
+        ],  # noqa: S607
+        cwd=repo,
+        text=True,
+    ).strip()
+
+
+@pytest.fixture
+def docs_gate_change_window(tmp_path: Path) -> tuple[Path, str]:
+    repo_root = tmp_path / "policy-engine"
+    repo_root.mkdir()
+    _git_checkout(tmp_path, "init", "-q")
+    for layer in ("core", "fabric"):
+        package = repo_root / "src" / "polisyos" / layer
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("PUBLIC = 1\n", encoding="utf-8")
+        (package / "README.md").write_text("Public contract version 1.\n", encoding="utf-8")
+    impact_note = repo_root / check_docs_gate.IMPACT_NOTE
+    impact_note.parent.mkdir(parents=True)
+    impact_note.write_text("# Existing impact notes\n", encoding="utf-8")
+    _git_checkout(tmp_path, "add", "--", "policy-engine")
+    _git_checkout(tmp_path, "commit", "-qm", "Establish both package contracts")
+    base = _git_checkout(tmp_path, "rev-parse", "HEAD")
+    for layer in ("core", "fabric"):
+        package = repo_root / "src" / "polisyos" / layer
+        (package / "__init__.py").write_text("PUBLIC = 2\n", encoding="utf-8")
+    core_readme = repo_root / "src/polisyos/core/README.md"
+    core_readme.write_text("Public contract version 2.\n", encoding="utf-8")
+    _git_checkout(tmp_path, "add", "--", "policy-engine")
+    _git_checkout(tmp_path, "commit", "-qm", "Update two facades and one contract")
+    return repo_root, base
+
+
+@pytest.mark.parametrize(
+    ("ref_args", "diagnostic"),
+    [
+        (("--base-ref", "absent-branch"), "absent-branch"),
+        (("--base-ref", ""), "base"),
+        (("--base-ref", "0" * 40), "new ref"),
+        (("--head-ref", "absent-head", "--base-ref", "HEAD"), "absent-head"),
+    ],
+)
+def test_registered_docs_gate_refuses_unestablished_git_window(
+    docs_gate_change_window: tuple[Path, str],
+    ref_args: tuple[str, ...],
+    diagnostic: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo_root, _ = docs_gate_change_window
+
+    exit_code = cli_main(
+        ["validation", "check-docs-gate", "--repo-root", str(repo_root), *ref_args]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "git_diff_unavailable" in captured.out
+    assert diagnostic in captured.out
+    assert "no docs-sensitive D6 rules" not in captured.out
+
+
+def test_registered_docs_gate_keeps_explicit_paths_and_a_valid_empty_git_window(
+    docs_gate_change_window: tuple[Path, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo_root, _ = docs_gate_change_window
+    command = ["validation", "check-docs-gate", "--repo-root", str(repo_root)]
+
+    assert cli_main([*command, "--base-ref", "HEAD"]) == 0
+    assert "- changed files: 0" in capsys.readouterr().out
+
+    assert (
+        cli_main([*command, "--base-ref", "absent-branch", "--changed-path", "pyproject.toml"]) == 0
+    )
+    assert "- changed files: 1" in capsys.readouterr().out
+
+
+def test_git_window_uses_only_the_selected_product_changes(
+    docs_gate_change_window: tuple[Path, str],
+) -> None:
+    repo_root, base = docs_gate_change_window
+    product_file = "docs/untracked.md"
+    (repo_root / product_file).write_text("# Untracked\n", encoding="utf-8")
+    (repo_root.parent / "outside.md").write_text("# Outside\n", encoding="utf-8")
+
+    assert check_docs_gate.load_changed_paths(repo_root, base_ref=None, head_ref="HEAD") == (
+        product_file,
+    )
+    assert check_docs_gate.load_changed_paths(repo_root, base_ref=base, head_ref="HEAD") == (
+        "src/polisyos/core/README.md",
+        "src/polisyos/core/__init__.py",
+        "src/polisyos/fabric/__init__.py",
+    )
+
+
+def test_registered_docs_gate_requires_readme_for_each_changed_facade(
+    docs_gate_change_window: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo_root, base = docs_gate_change_window
+    monkeypatch.setattr(check_docs_gate, "_run_gate_commands", lambda *_: [])
+    command = ["validation", "check-docs-gate", "--repo-root", str(repo_root)]
+
+    assert cli_main([*command, "--base-ref", base]) == 1
+    report = capsys.readouterr().out
+    assert "[readme_freshness]" in report
+    assert "Missing: `src/polisyos/fabric/README.md`" in report
+
+    changed = (
+        "src/polisyos/core/__init__.py",
+        "src/polisyos/fabric/__init__.py",
+        "src/polisyos/core/README.md",
+        check_docs_gate.IMPACT_NOTE,
+    )
+    arguments = [value for path in changed for value in ("--changed-path", path)]
+    assert cli_main([*command, *arguments]) == 0
+    assert "Docs drift gate passed." in capsys.readouterr().out
+
+    (repo_root / check_docs_gate.IMPACT_NOTE).unlink()
+    _git_checkout(repo_root, "add", "-u", "--", check_docs_gate.IMPACT_NOTE)
+    _git_checkout(repo_root, "commit", "-qm", "Remove the old impact notes")
+    assert cli_main([*command, "--base-ref", base]) == 1
+    assert "Missing: `src/polisyos/fabric/README.md`" in capsys.readouterr().out
+    assert cli_main([*command, *arguments]) == 1
+    assert "Missing: `src/polisyos/fabric/README.md`" in capsys.readouterr().out
+    (repo_root / check_docs_gate.IMPACT_NOTE).write_text("# Untracked note\n", encoding="utf-8")
+    assert cli_main([*command, "--base-ref", base]) == 1
+    assert "Missing: `src/polisyos/fabric/README.md`" in capsys.readouterr().out
+
+    fabric_readme = "src/polisyos/fabric/README.md"
+    (repo_root / fabric_readme).write_text("Public contract version 2.\n", encoding="utf-8")
+    _git_checkout(repo_root, "add", "--", fabric_readme)
+    _git_checkout(repo_root, "commit", "-qm", "Update the second package contract")
+    assert cli_main([*command, "--base-ref", base]) == 0
+    assert "Docs drift gate passed." in capsys.readouterr().out
+
+    (repo_root / fabric_readme).unlink()
+    _git_checkout(repo_root, "add", "-u", "--", fabric_readme)
+    _git_checkout(repo_root, "commit", "-qm", "Remove the second package contract")
+    assert cli_main([*command, "--base-ref", base]) == 1
+    assert "Missing: `src/polisyos/fabric/README.md`" in capsys.readouterr().out
+    (repo_root / fabric_readme).write_text("# Untracked README\n", encoding="utf-8")
+    assert cli_main([*command, "--base-ref", base]) == 1
+    assert "Missing: `src/polisyos/fabric/README.md`" in capsys.readouterr().out
+
+
+def test_facade_docs_use_nearest_readme_in_the_requested_checkout(
+    docs_gate_change_window: tuple[Path, str],
+) -> None:
+    repo_root, _ = docs_gate_change_window
+    nested_readme = "src/polisyos/core/nested/README.md"
+    (repo_root / nested_readme).parent.mkdir()
+    changed = ("src/polisyos/core/nested/__init__.py", "src/polisyos/core/README.md")
+
+    assert build_gate_plan(changed, repo_root=repo_root).findings == ()
+
+    (repo_root / nested_readme).write_text("Nested package contract.\n", encoding="utf-8")
+    (finding,) = build_gate_plan(changed, repo_root=repo_root).findings
+    assert finding.rule_id == "readme_freshness"
+    assert f"Missing: `{nested_readme}`" in finding.message
 
 
 def test_runtime_http_openapi_snapshot_counts_as_runtime_evidence() -> None:

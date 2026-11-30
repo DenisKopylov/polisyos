@@ -537,7 +537,12 @@ def test_d6_early_failure_blocks_later_children_and_preserves_full_logs(
         ),
         findings=(),
     )
-    monkeypatch.setattr(review.check_docs_gate, "build_gate_plan", lambda _paths: plan)
+
+    def build_plan(_paths: tuple[str, ...], *, repo_root: Path):
+        assert repo_root == git_repo.resolve()
+        return plan
+
+    monkeypatch.setattr(review.check_docs_gate, "build_gate_plan", build_plan)
     receipt_path = _receipt(git_repo)
 
     code = review.main(["--repo-root", str(git_repo), "--receipt", str(receipt_path)])

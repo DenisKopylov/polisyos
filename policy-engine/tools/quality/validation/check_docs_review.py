@@ -872,7 +872,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_ref=args.base_ref,
             head_ref=args.head_ref,
         )
-        plan = check_docs_gate.build_gate_plan(window.paths)
+        plan = check_docs_gate.build_gate_plan(window.paths, repo_root=repo_root)
     except (ReviewError, OSError, UnicodeError) as exc:
         print(json.dumps({"verdict": "UNRUN", "reason": str(exc)}, sort_keys=True))
         return 2

@@ -29525,12 +29525,11 @@ def _value_owner_source_candidate_local_method_preflight(
     """
     import numpy as np
 
-    from polisyos.foundry.methods.backends import NumpyRunner
-    from polisyos.foundry.methods.catalog.causal import AIPWEstimator
-    from polisyos.foundry.methods.catalog.causal.treatment_effects import (
-        _is_supported_aipw_confidence_level,
+    from polisyos.foundry.methods.causal import (
+        AIPWEstimator,
+        HTEObservationalData,
+        validate_aipw_candidate_call_parameters,
     )
-    from polisyos.foundry.methods.causal import HTEObservationalData
 
     if (
         selected_method_class is not AIPWEstimator
@@ -29547,17 +29546,9 @@ def _value_owner_source_candidate_local_method_preflight(
         method_parameters_json,
         "value_owner_source_candidate_local_method_parameters_not_qualified",
     )
-    runner = NumpyRunner()
-    runner_state = {
-        "outcome": panel.outcome,
-        "treatment": panel.treatment,
-        "X": panel.covariates,
-    }
     try:
-        prepared = runner.prepare_call(
-            method_class=AIPWEstimator,
-            signature=AIPWEstimator.signature,
-            state=runner_state,
+        validate_aipw_candidate_call_parameters(
+            panel=panel,
             params=method_parameters,
             seed=seed,
         )
@@ -29565,10 +29556,6 @@ def _value_owner_source_candidate_local_method_preflight(
         raise ValueError(
             "value_owner_source_candidate_local_method_parameters_not_qualified"
         ) from exc
-    if not _is_supported_aipw_confidence_level(
-        prepared.resolved_params.get("confidence_level")
-    ):
-        raise ValueError("value_owner_source_candidate_local_method_parameters_not_qualified")
 
 
 def _value_source_bounds_bundle(

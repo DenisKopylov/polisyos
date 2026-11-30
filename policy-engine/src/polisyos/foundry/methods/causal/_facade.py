@@ -224,6 +224,9 @@ from polisyos.foundry.methods.catalog.causal import (
     update_query_preservation_artifact_refs,
     update_query_preservation_cache,
 )
+from polisyos.foundry.methods.catalog.causal._aipw_candidate_call import (
+    validate_aipw_candidate_call_parameters,
+)
 from polisyos.foundry.methods.catalog.causal._id_contracts import (
     IdentificationResult,
     IdentificationStatus,

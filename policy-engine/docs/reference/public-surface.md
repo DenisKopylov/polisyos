@@ -5716,7 +5716,7 @@ world
 | `polisyos.foundry.methods` | `src/polisyos/foundry/methods/__init__.py` | `lazy_facade` | 237 |
 | `polisyos.foundry.methods.artifacts` | `src/polisyos/foundry/methods/artifacts/__init__.py` | `eager_exports` | 15 |
 | `polisyos.foundry.methods.backends` | `src/polisyos/foundry/methods/backends/__init__.py` | `lazy_facade` | 25 |
-| `polisyos.foundry.methods.causal` | `src/polisyos/foundry/methods/causal/__init__.py` | `lazy_facade` | 230 |
+| `polisyos.foundry.methods.causal` | `src/polisyos/foundry/methods/causal/__init__.py` | `lazy_facade` | 231 |
 | `polisyos.foundry.methods.selection` | `src/polisyos/foundry/methods/selection/__init__.py` | `lazy_facade` | 42 |
 | `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 40 |
 | `polisyos.foundry.validation` | `src/polisyos/foundry/validation/__init__.py` | `eager_exports` | 20 |
@@ -6427,7 +6427,7 @@ validated_bound_to_envelopes
 - Facade: `lazy_facade`
 - Summary: Lazy facade for causal catalog methods.
 
-<details><summary>Entrypoint exports (230)</summary>
+<details><summary>Entrypoint exports (231)</summary>
 
 ```text
 NCMEngineMethod
@@ -6658,6 +6658,7 @@ transport_bounds
 tv_decomposition
 update_query_preservation_artifact_refs
 update_query_preservation_cache
+validate_aipw_candidate_call_parameters
 Y0_SURROGATE_DATA_PROFILE_ABSENT
 compute_scalar_distributional_effect
 ```

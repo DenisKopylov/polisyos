@@ -19,3 +19,8 @@ bounds, and identification results. Each name resolves to its existing
 `catalog/causal/` owner object. `BootstrapExecutionWork` remains on the stable
 `polisyos.foundry.methods` API. These routes add no authority or evidence
 semantics.
+
+`validate_aipw_candidate_call_parameters` uses the NumPy runner to resolve
+parameters for the canonical AIPW signature and checks the native 95% interval.
+It prepares the call only. The caller owns the selected input rows, method
+identity, and eligibility to run the candidate.

@@ -234,6 +234,7 @@ __all__ = (
     "tv_decomposition",
     "update_query_preservation_artifact_refs",
     "update_query_preservation_cache",
+    "validate_aipw_candidate_call_parameters",
     "Y0_SURROGATE_DATA_PROFILE_ABSENT",
     "compute_scalar_distributional_effect",
 )

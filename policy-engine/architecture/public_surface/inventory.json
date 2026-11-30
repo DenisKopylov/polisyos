@@ -13859,8 +13859,8 @@
         {
           "module": "polisyos.foundry.methods.causal",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 230,
-          "known_export_count": 230,
+          "export_count": 231,
+          "known_export_count": 231,
           "exports": [
             "NCMEngineMethod",
             "AIPWEstimator",
@@ -14090,6 +14090,7 @@
             "tv_decomposition",
             "update_query_preservation_artifact_refs",
             "update_query_preservation_cache",
+            "validate_aipw_candidate_call_parameters",
             "Y0_SURROGATE_DATA_PROFILE_ABSENT",
             "compute_scalar_distributional_effect"
           ],
@@ -14117,8 +14118,8 @@
                 "path": "src/polisyos/foundry/methods/causal/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 7704,
-                "sha256": "0d230305dee143e36d5ef67f3368ab41e78399c3d7ff46ace2f4a5837e4fc3b0"
+                "bytes": 7751,
+                "sha256": "42f881043650768ce3270485aee4921dda0faa9d8ae1ca4608e4c7419adf25ff"
               },
               {
                 "path": "src/polisyos/foundry/methods/causal/_facade.py",
@@ -14136,8 +14137,8 @@
                 "path": "src/polisyos/foundry/methods/causal/_facade.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 7351,
-                "sha256": "f3e0d8d8cd05105e27661465c241cfb8098e7bd81e67775c2ffd8af45ef3dde3"
+                "bytes": 7473,
+                "sha256": "a2258ee0a4cdc9a8fa5270ae022d8f50f1279a9318e0c03018829ef208f650c9"
               },
               {
                 "path": "src/polisyos/foundry/methods/causal/_exports.py",
@@ -14174,8 +14175,8 @@
                 "path": "src/polisyos/foundry/methods/causal/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 7704,
-                "sha256": "0d230305dee143e36d5ef67f3368ab41e78399c3d7ff46ace2f4a5837e4fc3b0"
+                "bytes": 7751,
+                "sha256": "42f881043650768ce3270485aee4921dda0faa9d8ae1ca4608e4c7419adf25ff"
               },
               {
                 "path": "src/polisyos/foundry/methods/causal",

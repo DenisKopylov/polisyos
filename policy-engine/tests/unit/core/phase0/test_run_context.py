@@ -1063,6 +1063,8 @@ def _terminal_records(run_dir: Path) -> list[TraceRecord]:
 def _leave_current_terminal_journal(
     ctx: RunContext,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    workflow_finalization_ref: ArtifactRef | None = None,
 ) -> TraceRecord:
     original_clear = run_context._clear_finalize_journal
 
@@ -1071,11 +1073,118 @@ def _leave_current_terminal_journal(
 
     monkeypatch.setattr(run_context, "_clear_finalize_journal", _crash_after_terminal_append)
     with pytest.raises(OSError, match="after terminal append"):
-        ctx.finalize(status="ok")
+        ctx.finalize(status="ok", workflow_finalization_ref=workflow_finalization_ref)
     monkeypatch.setattr(run_context, "_clear_finalize_journal", original_clear)
     records = _terminal_records(ctx.trace_path.parent)
     assert len(records) == 1
     return records[0]
+
+
+def _register_workflow_transition(ctx: RunContext) -> ArtifactRef:
+    ref = ctx.store.put_json(
+        {"run_id": ctx.run_manifest.run_id},
+        PutOptions(
+            kind="scientist.workflow_state_finalization",
+            media_type="application/json",
+        ),
+        return_selected_profile=True,
+    )
+    ctx.add_output(ref)
+    return ref
+
+
+@pytest.mark.parametrize(
+    ("cut", "refusal"),
+    [
+        ("legacy", None),
+        ("legacy_with_terminal", None),
+        ("omitted_selection", "run_finalize_journal_not_established"),
+        ("substituted_profile", "run_finalize_workflow_transition_not_owner_linked"),
+        ("missing_receipt", "run_finalize_workflow_transition_proof_unavailable"),
+        ("conflicting_terminal", "run_finalize_workflow_finalization_not_established"),
+        ("extra_terminal_output", "run_finalize_trace_manifest_ref_invalid"),
+    ],
+)
+def test_finalize_journal_preserves_exact_workflow_selection_boundary(
+    store: FileSystemCAS,
+    tmp_path: Path,
+    producer,
+    env_info,
+    monkeypatch: pytest.MonkeyPatch,
+    cut: str,
+    refusal: str | None,
+) -> None:
+    ctx = _run_context_with_output(
+        store, tmp_path, run_id=f"R_workflow_selection_{cut}", producer=producer, env_info=env_info
+    )
+    ref = _register_workflow_transition(ctx)
+    trace = ctx.trace_path
+    assert trace is not None
+    run_dir = trace.parent
+    journal_path = run_dir / ".finalize-journal.json"
+    wrong_ref = ref.model_copy(update={"manifest_profile_sha256": "sha256:" + "f" * 64})
+
+    if cut in {"legacy_with_terminal", "conflicting_terminal", "extra_terminal_output"}:
+        terminal = _leave_current_terminal_journal(ctx, monkeypatch, workflow_finalization_ref=ref)
+        if cut != "legacy_with_terminal":
+            lines = trace.read_text(encoding="utf-8").splitlines()
+            refs = (
+                terminal.refs.model_copy(update={"inputs": [wrong_ref]})
+                if cut == "conflicting_terminal"
+                else terminal.refs.model_copy(update={"outputs": [*terminal.refs.outputs, ref]})
+            )
+            lines[-1] = terminal.model_copy(update={"refs": refs}).model_dump_json()
+            trace.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    else:
+        emit = ctx._emit_record
+
+        def crash_before_terminal(phase, event, **kwargs):
+            if phase == "core" and event == "RUN_FINALIZED":
+                raise OSError("before terminal append")
+            return emit(phase, event, **kwargs)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(ctx, "_emit_record", crash_before_terminal)
+            with pytest.raises(OSError, match="before terminal append"):
+                ctx.finalize(status="ok", workflow_finalization_ref=ref)
+        assert _terminal_records(run_dir) == []
+
+    journal = json.loads(journal_path.read_bytes())
+    assert journal["schema_version"] == "2.0"
+    assert journal["workflow_finalization_ref"] == ref.model_dump(mode="json")
+    assert ref.model_dump(mode="json") in journal["run_manifest"]["outputs"]
+    if cut in {"legacy", "legacy_with_terminal"}:
+        journal["schema_version"] = "1.0"
+        del journal["workflow_finalization_ref"]
+    elif cut == "omitted_selection":
+        del journal["workflow_finalization_ref"]
+    elif cut == "substituted_profile":
+        journal["workflow_finalization_ref"] = wrong_ref.model_dump(mode="json")
+    elif cut == "missing_receipt":
+        digest = str(ref.artifact_id).removeprefix("sha256:")
+        blob = store.root / "artifacts" / "sha256" / digest[:2] / digest[2:4] / f"{digest}.blob"
+        blob.rename(blob.with_suffix(".held"))
+    journal_path.write_text(json.dumps(journal), encoding="utf-8")
+    before_journal = journal_path.read_bytes()
+    before_trace = trace.read_bytes()
+    writes = _count_run_manifest_writes(store, monkeypatch)
+
+    if refusal is not None:
+        with pytest.raises(run_context._FinalizeRecoveryError, match=refusal):
+            run_context.recover_pending_run_finalize(store, run_dir)
+        assert writes == []
+        assert trace.read_bytes() == before_trace
+        assert journal_path.read_bytes() == before_journal
+    else:
+        # Old journals carry no selection. The prior terminal fact may already carry it.
+        recovered = run_context.recover_pending_run_finalize(store, run_dir)
+        (terminal,) = _terminal_records(run_dir)
+        assert terminal.refs.inputs == ([ref] if cut == "legacy_with_terminal" else [])
+        assert terminal.refs.outputs == [recovered]
+        assert not journal_path.exists()
+        if cut == "legacy_with_terminal":
+            assert writes == []
+            assert trace.read_bytes() == before_trace
 
 
 def _leave_legacy_profileless_terminal_journal(

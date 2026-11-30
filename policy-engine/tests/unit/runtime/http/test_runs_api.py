@@ -1510,6 +1510,190 @@ def test_finalize_keeps_journal_when_required_local_trace_write_fails(
         run._audit_sink.close()
 
 
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_native_finalize_crash_recovery_preserves_report_for_fresh_signed_reader(
+    tmp_path, monkeypatch, mode: str
+) -> None:
+    """A fresh Core recovery and a secured Runtime read see the producer's exact selection."""
+    import logging
+    from pathlib import Path
+
+    from _helpers.process_run_lifecycle import CachedCounterNode
+
+    from polisyos.core.artifacts import read_core_json_artifact
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.security.cell import CellSpec, CellTier
+    from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+    from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.finalization import (
+        FINAL_WORKFLOW_REPORT_STATE_PATH,
+        WorkflowStateFinalization,
+    )
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+
+    cas_root = tmp_path / "cas"
+    runs = cas_root / "runs"
+    tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    foreign_tenant = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=10)
+    store = FileSystemCAS(cas_root).for_tenant(tenant, cell.cell_id)
+    fresh = FileSystemCAS(cas_root).for_tenant(tenant, cell.cell_id)
+    monkeypatch.setenv("POLISYOS_RUNNER_BACKEND", "local")
+    monkeypatch.setattr(CachedCounterNode, "calls", 0)
+    node = CachedCounterNode()
+    registry = NodeRegistry()
+    registry.register(node)
+    workflow = WorkflowSpec(
+        workflow_id=f"state01_native_{mode}",
+        nodes=[NodeInvocation(alias="cached", node_id=node.spec.metadata.component_id)],
+    )
+    cuts = ("normal", "before_manifest", "after_manifest", "before_terminal", "after_terminal")
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+        bundle = build_default_registry_bundle(store, return_selected_profile=True)
+
+        def produce_at_cut(cut: str) -> tuple[str, ArtifactRef]:
+            run_id = f"R_state01_{mode}_{cut}"
+            run_dir = runs / run_id
+            journal_path = run_dir / ".finalize-journal.json"
+            run = RunContext.start(
+                store=store,
+                registry_bundle=bundle.bundle_ref,
+                run_id=run_id,
+                tenant_id=tenant,
+                cell_id=cell.cell_id,
+            )
+            context = ExecutionContext(store=store, run=run, logger=logging.getLogger(__name__))
+            state = ExperimentState(
+                run_id=run_id, inputs={"registry_bundle_ref": bundle.bundle_ref}, params={"seed": 3}
+            )
+            supplied: list[ArtifactRef] = []
+            manifests: list[ArtifactRef] = []
+            finalize, put_json, emit = run.finalize, store.put_json, run._emit_record
+
+            def capture_finalize(*args, **kwargs):
+                supplied.append(kwargs["workflow_finalization_ref"])
+                return finalize(*args, **kwargs)
+
+            def persist_manifest(obj, opts=None, canon_spec=None, *, return_selected_profile=False):
+                is_terminal_manifest = getattr(opts, "kind", None) == "core.run_manifest"
+                if is_terminal_manifest and cut == "before_manifest":
+                    raise OSError(cut)
+                ref = put_json(
+                    obj,
+                    opts,
+                    canon_spec=canon_spec,
+                    return_selected_profile=return_selected_profile,
+                )
+                if is_terminal_manifest:
+                    manifests.append(ref)
+                    if cut == "after_manifest":
+                        raise OSError(cut)
+                return ref
+
+            def emit_terminal(phase, event, **kwargs):
+                if phase == "core" and event == "RUN_FINALIZED" and cut == "before_terminal":
+                    raise OSError(cut)
+                return emit(phase, event, **kwargs)
+
+            def crash_at_clear(_run_dir):
+                raise OSError(cut)
+
+            def execute():
+                if mode == "async":
+                    return asyncio.run(
+                        AsyncWorkflowExecutor(context, registry).execute(workflow, state)
+                    )
+                return WorkflowExecutor(context, registry).execute(workflow, state)
+
+            with monkeypatch.context() as fault:
+                fault.setattr(run, "finalize", capture_finalize)
+                fault.setattr(store, "put_json", persist_manifest)
+                fault.setattr(run, "_emit_record", emit_terminal)
+                if cut == "after_terminal":
+                    fault.setattr(run_context_module, "_clear_finalize_journal", crash_at_clear)
+                if cut == "normal":
+                    assert execute().run_ref is not None
+                else:
+                    with pytest.raises(OSError, match=cut):
+                        execute()
+
+            (expected,) = supplied
+            expected_bytes = fresh.get_bytes(expected)
+            before_recovery = (run_dir / "trace.jsonl").read_bytes()
+            if cut != "normal":
+                assert journal_path.exists()
+                journal = json.loads(journal_path.read_bytes())
+                assert journal["workflow_finalization_ref"] == expected.model_dump(mode="json")
+                assert (b'"event":"RUN_FINALIZED"' in before_recovery) == (cut == "after_terminal")
+                recovered = run_context_module.recover_pending_run_finalize(fresh, run_dir)
+                assert recovered is not None
+                if manifests:
+                    assert recovered == manifests[0]
+                if cut == "after_terminal":
+                    assert (run_dir / "trace.jsonl").read_bytes() == before_recovery
+            assert not journal_path.exists()
+            terminal = load_terminal_core_run_source(
+                store=fresh, core_runs_root=runs, run_id=run_id
+            )
+            assert terminal.workflow_finalization_ref == expected
+            assert terminal.manifest.outputs.count(expected) == 1
+            assert fresh.get_bytes(expected) == expected_bytes
+            settled_trace = terminal.trace_path.read_bytes()
+            assert run_context_module.recover_pending_run_finalize(fresh, run_dir) is None
+            assert terminal.trace_path.read_bytes() == settled_trace
+            assert settled_trace.count(b'"event":"RUN_FINALIZED"') == 1
+            receipt = WorkflowStateFinalization.model_validate(
+                read_core_json_artifact(fresh, expected).value
+            )
+            final_state = ExperimentState.model_validate(
+                read_core_json_artifact(fresh, receipt.final_state_ref).value
+            )
+            assert final_state.params["cached_counter"] == CachedCounterNode.calls
+            report = next(
+                binding.artifact_ref
+                for binding in receipt.output_bindings
+                if binding.state_path == FINAL_WORKFLOW_REPORT_STATE_PATH
+            )
+            return run_id, report
+
+        reports = dict(produce_at_cut(cut) for cut in cuts)
+
+    assert CachedCounterNode.calls == len(cuts)
+    client, _, provider = _build_secure_client(
+        {"cas_root": cas_root, "tenant_a": tenant, "tenant_b": foreign_tenant},
+        opa_client=_AllowOPA(),
+        claims_by_token={},
+        cell_spec=cell,
+        repo_root=Path.cwd(),
+    )
+    bearer = _fixture_bearer(f"state01-{mode}")
+    provider.put_claim(
+        bearer,
+        _claims(
+            tenant_id=tenant,
+            cell_id=cell.cell_id,
+            jti=f"jwt-state01-{mode}",
+            roles=frozenset({PolicyOSRole.ANALYST}),
+        ),
+    )
+    headers = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant}
+    with client:
+        for run_id, report in reports.items():
+            response = client.get(f"/api/v1/runs/{run_id}", headers=headers)
+            assert response.status_code == 200, response.text
+            view = response.json()["run"]
+            assert view["status"] == "ok"
+            assert view["has_workflow_report"] is True
+            assert view["workflow_report_ref"] == report.model_dump(mode="json")
+            assert "core_run_workflow_finalization_unavailable" not in view["warnings"]
+    assert CachedCounterNode.calls == len(cuts)
+
+
 def test_finalize_isolates_optional_audit_emit_and_close_failures(runtime_api_env) -> None:
     class _FailingOptionalAuditSink:
         def emit(self, _record: TraceRecord) -> None:

@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from polisyos.common.logger import get_logger
 from polisyos.common.serialization import fast_json_dumps
 
-from ..artifacts import ArtifactID, ManifestLifecycle
+from ..artifacts import ArtifactID, ManifestLifecycle, read_core_json_artifact
 from ..artifacts._atomic_write import AtomicFileWriter
 from ..artifacts.manifest import (
     ArtifactManifest,
@@ -58,7 +58,8 @@ if TYPE_CHECKING:
     from ..artifacts.protocol import ArtifactStore
 
 logger = get_logger(__name__)
-_FINALIZE_JOURNAL_SCHEMA_VERSION = "1.0"
+_FINALIZE_JOURNAL_SCHEMA_VERSION = "2.0"
+_FINALIZE_JOURNAL_LEGACY_SCHEMA_VERSION = "1.0"
 _FINALIZE_JOURNAL_NAME = ".finalize-journal.json"
 _FINALIZE_LOCK_NAME = ".finalize.lock"
 _RUN_FINALIZE_THREAD_LOCKS = tuple(threading.RLock() for _ in range(64))
@@ -1175,10 +1176,27 @@ def _finalize_journal_path(run_dir: Path) -> Path:
     return run_dir / _FINALIZE_JOURNAL_NAME
 
 
-def _write_finalize_journal(run_dir: Path, run_manifest: RunManifest) -> None:
+@dataclass(frozen=True)
+class _FinalizeJournal:
+    run_manifest: RunManifest
+    workflow_finalization_ref: ArtifactRef | None
+    records_workflow_selection: bool
+
+
+def _write_finalize_journal(
+    run_dir: Path,
+    run_manifest: RunManifest,
+    *,
+    workflow_finalization_ref: ArtifactRef | None = None,
+) -> None:
     payload = {
         "schema_version": _FINALIZE_JOURNAL_SCHEMA_VERSION,
         "run_manifest": run_manifest.model_dump(mode="json"),
+        "workflow_finalization_ref": (
+            workflow_finalization_ref.model_dump(mode="json")
+            if workflow_finalization_ref is not None
+            else None
+        ),
     }
     AtomicFileWriter.write_atomic(
         _finalize_journal_path(run_dir),
@@ -1190,7 +1208,7 @@ def _clear_finalize_journal(run_dir: Path) -> None:
     _finalize_journal_path(run_dir).unlink(missing_ok=True)
 
 
-def _load_finalize_journal(run_dir: Path) -> RunManifest | None:
+def _load_finalize_journal(run_dir: Path) -> _FinalizeJournal | None:
     journal_path = _finalize_journal_path(run_dir)
     if not journal_path.exists():
         return None
@@ -1202,15 +1220,31 @@ def _load_finalize_journal(run_dir: Path) -> RunManifest | None:
     if not isinstance(payload, dict):
         logger.warning("Ignoring non-object finalize journal for %s", run_dir)
         return None
-    if payload.get("schema_version") != _FINALIZE_JOURNAL_SCHEMA_VERSION:
+    version = payload.get("schema_version")
+    if version not in (_FINALIZE_JOURNAL_SCHEMA_VERSION, _FINALIZE_JOURNAL_LEGACY_SCHEMA_VERSION):
         logger.warning("Ignoring unsupported finalize journal version for %s", run_dir)
+        return None
+    records_selection = version == _FINALIZE_JOURNAL_SCHEMA_VERSION
+    if records_selection and set(payload) != {
+        "schema_version",
+        "run_manifest",
+        "workflow_finalization_ref",
+    }:
+        logger.warning("Ignoring incomplete finalize journal selection for %s", run_dir)
         return None
     run_manifest_payload = payload.get("run_manifest")
     if not isinstance(run_manifest_payload, dict):
         logger.warning("Ignoring malformed finalize journal for %s", run_dir)
         return None
     try:
-        return RunManifest.model_validate(run_manifest_payload)
+        raw_selection = payload.get("workflow_finalization_ref") if records_selection else None
+        return _FinalizeJournal(
+            run_manifest=RunManifest.model_validate(run_manifest_payload),
+            workflow_finalization_ref=(
+                ArtifactRef.model_validate(raw_selection) if raw_selection is not None else None
+            ),
+            records_workflow_selection=records_selection,
+        )
     except (TypeError, ValueError) as exc:
         logger.warning("Ignoring invalid finalize journal for %s: %s", run_dir, exc)
         return None
@@ -1220,9 +1254,9 @@ def _trace_terminal_run_finalized_ref(
     trace_path: Path,
     *,
     owner: _RunOwnerIdentity,
-    expected_workflow_finalization_ref: ArtifactRef | None = None,
+    expected_workflow_inputs: tuple[ArtifactRef, ...] | None = None,
 ) -> ArtifactRef | None:
-    """Read one terminal fact and, when supplied, its exact workflow transition input."""
+    """Read one terminal fact with its exact workflow inputs when specified."""
     try:
         lines = trace_path.read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeError) as exc:
@@ -1239,7 +1273,7 @@ def _trace_terminal_run_finalized_ref(
     return _terminal_run_finalized_ref_from_records(
         records,
         owner=owner,
-        expected_workflow_finalization_ref=expected_workflow_finalization_ref,
+        expected_workflow_inputs=expected_workflow_inputs,
     )
 
 
@@ -1247,7 +1281,7 @@ def _terminal_run_finalized_ref_from_records(
     records: list[TraceRecord],
     *,
     owner: _RunOwnerIdentity,
-    expected_workflow_finalization_ref: ArtifactRef | None = None,
+    expected_workflow_inputs: tuple[ArtifactRef, ...] | None = None,
 ) -> ArtifactRef | None:
     if not records:
         raise _FinalizeRecoveryError("run_finalize_trace_empty")
@@ -1285,14 +1319,19 @@ def _terminal_run_finalized_ref_from_records(
     terminal = finalized[0]
     if terminal.run_terminality is not RunTerminality.TERMINAL:
         raise _FinalizeRecoveryError("run_finalize_trace_terminality_not_established")
-    if expected_workflow_finalization_ref is not None and terminal.refs.inputs != [
-        expected_workflow_finalization_ref
-    ]:
+    if (
+        expected_workflow_inputs is not None
+        and tuple(terminal.refs.inputs) != expected_workflow_inputs
+    ):
         raise _FinalizeRecoveryError("run_finalize_workflow_finalization_not_established")
     manifest_outputs = [
         output for output in terminal.refs.outputs if output.kind == "core.run_manifest"
     ]
-    if len(manifest_outputs) != 1 or manifest_outputs[0].media_type != "application/json":
+    if (
+        len(manifest_outputs) != 1
+        or manifest_outputs[0].media_type != "application/json"
+        or (expected_workflow_inputs is not None and len(terminal.refs.outputs) != 1)
+    ):
         raise _FinalizeRecoveryError("run_finalize_trace_manifest_ref_invalid")
     return manifest_outputs[0]
 
@@ -1410,11 +1449,42 @@ def _finalize_request_matches(
     return len(errors) <= len(run_manifest.errors) and run_manifest.errors[-len(errors) :] == errors
 
 
+def _validate_finalize_workflow_selection(
+    store: ArtifactStore,
+    run_manifest: RunManifest,
+    ref: ArtifactRef | None,
+) -> None:
+    if ref is None:
+        return
+    if (
+        type(ref) is not ArtifactRef
+        or ref.kind != "scientist.workflow_state_finalization"
+        or ref.media_type != "application/json"
+        or ref.manifest_profile_sha256 is None
+        or run_manifest.outputs.count(ref) != 1
+    ):
+        raise _FinalizeRecoveryError("run_finalize_workflow_transition_not_owner_linked")
+    try:
+        selected = read_core_json_artifact(store, ref)
+        scope = store.get_manifest(ref).tenant_context
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise _FinalizeRecoveryError("run_finalize_workflow_transition_proof_unavailable") from exc
+    owner = (run_manifest.tenant_id, run_manifest.cell_id) if run_manifest.tenant_id else None
+    selected_owner = (scope.tenant_id, scope.cell_id) if scope is not None else None
+    if (
+        not isinstance(selected.value, dict)
+        or selected.value.get("run_id") != run_manifest.run_id
+        or selected_owner != owner
+    ):
+        raise _FinalizeRecoveryError("run_finalize_workflow_transition_owner_mismatch")
+
+
 def _append_run_finalized_event(
     *,
     trace_path: Path,
     run_manifest: RunManifest,
     run_ref: ArtifactRef,
+    workflow_finalization_ref: ArtifactRef | None,
 ) -> None:
     JsonlTraceSink(trace_path).emit(
         TraceRecord(
@@ -1424,7 +1494,10 @@ def _append_run_finalized_event(
             run_terminality=RunTerminality.TERMINAL,
             tenant_id=run_manifest.tenant_id,
             cell_id=run_manifest.cell_id,
-            refs=TraceRefs(outputs=[run_ref]),
+            refs=TraceRefs(
+                inputs=[workflow_finalization_ref] if workflow_finalization_ref is not None else [],
+                outputs=[run_ref],
+            ),
             metrics={"status_ok": 1 if run_manifest.status == "ok" else 0},
         )
     )
@@ -1433,14 +1506,17 @@ def _append_run_finalized_event(
 def _recover_pending_run_finalize_locked(
     store: ArtifactStore,
     run_dir: Path,
+    *,
+    expected_workflow_finalization_ref: ArtifactRef | None = None,
 ) -> ArtifactRef | None:
     """Resume a journal while the caller holds this run's exclusive lease."""
     journal_path = _finalize_journal_path(run_dir)
     if not journal_path.exists():
         return None
-    run_manifest = _load_finalize_journal(run_dir)
-    if run_manifest is None:
+    journal = _load_finalize_journal(run_dir)
+    if journal is None:
         raise _FinalizeRecoveryError("run_finalize_journal_not_established")
+    run_manifest = journal.run_manifest
 
     trace_path = run_dir / "trace.jsonl"
     try:
@@ -1456,11 +1532,20 @@ def _recover_pending_run_finalize_locked(
     )
     if journal_owner != trace_owner:
         raise _FinalizeRecoveryError("run_finalize_journal_owner_scope_mismatch")
+    selection = journal.workflow_finalization_ref
+    expected_inputs: tuple[ArtifactRef, ...] | None = None
+    if journal.records_workflow_selection:
+        expected_inputs = (selection,) if selection is not None else ()
+    elif expected_workflow_finalization_ref is not None:
+        expected_inputs = (expected_workflow_finalization_ref,)
+    _validate_finalize_workflow_selection(store, run_manifest, selection)
 
     # Inspect the append-only terminal fact before any CAS write. It owns the
     # reference already emitted by the old or current writer; never replace it
     # with a same-ID ref selected by a later write.
-    existing_ref = _trace_terminal_run_finalized_ref(trace_path, owner=trace_owner)
+    existing_ref = _trace_terminal_run_finalized_ref(
+        trace_path, owner=trace_owner, expected_workflow_inputs=expected_inputs
+    )
     if existing_ref is not None:
         _validate_terminal_run_manifest_ref(
             store,
@@ -1476,6 +1561,8 @@ def _recover_pending_run_finalize_locked(
             )
         _clear_finalize_journal(run_dir)
         return existing_ref
+    if not journal.records_workflow_selection and expected_workflow_finalization_ref is not None:
+        raise _FinalizeRecoveryError("run_finalize_workflow_finalization_not_established")
 
     run_ref = store.put_json(
         run_manifest,
@@ -1497,6 +1584,7 @@ def _recover_pending_run_finalize_locked(
         trace_path=trace_path,
         run_manifest=run_manifest,
         run_ref=run_ref,
+        workflow_finalization_ref=selection,
     )
     _clear_finalize_journal(run_dir)
     return run_ref
@@ -1654,7 +1742,7 @@ def _read_run_owner_records(
         run_ref = _terminal_run_finalized_ref_from_records(
             records,
             owner=_RunOwnerIdentity(started.run_id, started.tenant_id, started.cell_id),
-            expected_workflow_finalization_ref=finalization_ref,
+            expected_workflow_inputs=(finalization_ref,),
         )
         if run_ref is None or run_ref != manifest_ref:
             raise _FinalizeRecoveryError("run_terminal_manifest_ref_binding_mismatch")
@@ -3235,37 +3323,26 @@ class RunContext:
         workflow_finalization_ref: ArtifactRef | None = None,
     ) -> ArtifactRef:
         """Perform finalization while holding the run's exclusive lease."""
-        if workflow_finalization_ref is not None and (
-            type(workflow_finalization_ref) is not ArtifactRef
-            or workflow_finalization_ref.manifest_profile_sha256 is None
-            or workflow_finalization_ref not in self.run_manifest.outputs
-        ):
-            raise _FinalizeRecoveryError("run_finalize_workflow_transition_not_owner_linked")
+        _validate_finalize_workflow_selection(
+            self.store, self.run_manifest, workflow_finalization_ref
+        )
         if run_dir is not None:
             journal_path = _finalize_journal_path(run_dir)
-            pending_manifest = _load_finalize_journal(run_dir) if journal_path.exists() else None
-            if pending_manifest is not None and not _finalize_request_matches(
-                pending_manifest,
-                status=status,
-                errors=errors,
+            pending = _load_finalize_journal(run_dir) if journal_path.exists() else None
+            if pending is not None and (
+                not _finalize_request_matches(pending.run_manifest, status=status, errors=errors)
+                or (
+                    pending.records_workflow_selection
+                    and pending.workflow_finalization_ref != workflow_finalization_ref
+                )
             ):
                 raise _FinalizeRecoveryError("run_finalize_pending_request_conflict")
-            recovered_ref = _recover_pending_run_finalize_locked(self.store, run_dir)
+            recovered_ref = _recover_pending_run_finalize_locked(
+                self.store,
+                run_dir,
+                expected_workflow_finalization_ref=workflow_finalization_ref,
+            )
             if recovered_ref is not None:
-                if workflow_finalization_ref is not None:
-                    recovered_finalized_ref = _trace_terminal_run_finalized_ref(
-                        self._trace_path,
-                        owner=_RunOwnerIdentity(
-                            run_id=self.run_manifest.run_id,
-                            tenant_id=self.run_manifest.tenant_id,
-                            cell_id=self.run_manifest.cell_id,
-                        ),
-                        expected_workflow_finalization_ref=workflow_finalization_ref,
-                    )
-                    if recovered_finalized_ref != recovered_ref:
-                        raise _FinalizeRecoveryError(
-                            "run_finalize_workflow_transition_recovery_not_established"
-                        )
                 return recovered_ref
 
             if self._trace_path is not None and self._trace_path.exists():
@@ -3280,7 +3357,11 @@ class RunContext:
                 existing_ref = _trace_terminal_run_finalized_ref(
                     self._trace_path,
                     owner=trace_owner,
-                    expected_workflow_finalization_ref=workflow_finalization_ref,
+                    expected_workflow_inputs=(
+                        (workflow_finalization_ref,)
+                        if workflow_finalization_ref is not None
+                        else None
+                    ),
                 )
                 if existing_ref is not None:
                     _validate_terminal_run_manifest_ref(
@@ -3315,7 +3396,11 @@ class RunContext:
             self.run_manifest.trace_ref = trace_ref
 
         if run_dir is not None:
-            _write_finalize_journal(run_dir, self.run_manifest)
+            _write_finalize_journal(
+                run_dir,
+                self.run_manifest,
+                workflow_finalization_ref=workflow_finalization_ref,
+            )
         run_ref = self.store.put_json(
             self.run_manifest,
             _run_manifest_write_options(self.run_manifest),

@@ -64,7 +64,19 @@ def test_legal_shadow_diff_covers_phase4_output_classes() -> None:
     } <= set(diff.changed_artifacts)
     assert diff.added_artifacts == ("claim_exports/normative_claim_sets_summary.json",)
     assert diff.changed_cache_resume_markers == ("cache/spo_cache.json",)
-    assert diff.readiness_changes["release_ready"] == (True, False)
+    for root, bundle, offered_readiness in (
+        (BASELINE_ROOT, baseline, True),
+        (CANDIDATE_ROOT, candidate, False),
+    ):
+        report = json.loads((root / "publish" / "consumer_readiness.json").read_text("utf-8"))
+        assert report["release_readiness"]["release_ready"] is offered_readiness
+        assert bundle.consumer_readiness["release_readiness"] == report["release_readiness"]
+        assert bundle.release_ready is False
+        assert bundle.release_readiness["legal_relation_refusal"] == {
+            "code": "legal_source_relation_verification_not_established",
+            "status": "verification_missing",
+        }
+    assert "release_ready" not in diff.readiness_changes
     assert diff.metric_deltas["quality.metrics.normative_ready_share_pct"] == -25.0
 
 

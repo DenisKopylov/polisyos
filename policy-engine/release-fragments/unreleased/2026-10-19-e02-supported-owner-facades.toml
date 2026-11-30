@@ -18,7 +18,7 @@ evidence = [
   "tests/unit/fabric/test_supported_route_facade_identities.py",
   "tests/unit/data_forge/read_api/test_supported_route_facade_identities.py",
   "tests/unit/foundry/methods/test_supported_route_facade_identities.py",
-  "tests/unit/scientist/test_supported_route_facade_identities.py",
+  "tests/unit/scientist/policy_design/test_supported_route_facade_identities.py",
 ]
 compatibility = "Additive Python import routes only. Existing owner modules, serialized artifacts, DTOs, and status/authority semantics retain their behavior. The Fabric root __all__ remains stable; the product evidence-path bridge stays at its existing module route and keeps the 2026-11-30 sunset. Profile and generation-basis producers compute identity from supplied bytes or inputs; the new aliases do not assert issuer authority, external custody, or persisted currentness."
 change_class = "python-public-api"

@@ -8,6 +8,7 @@ import types
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from polisyos.foundry.execute._internal.labor_income import replay_selected_labor_income
     from polisyos.foundry.execute.executor import load_model, load_payload
 
 __all__ = [
@@ -54,10 +55,15 @@ __all__ = [
     "state_snapshot_value_projection",
     "read_numeric_npz_bounded",
     "read_state_snapshot_inputs_bounded",
+    "replay_selected_labor_income",
     "resolve_execution_posture",
 ]
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "replay_selected_labor_income": (
+        "polisyos.foundry.execute._internal.labor_income",
+        "replay_selected_labor_income",
+    ),
     "ProgramGraphActuationResolution": (
         "polisyos.foundry.execute.actuation",
         "ProgramGraphActuationResolution",

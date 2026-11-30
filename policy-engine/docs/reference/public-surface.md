@@ -5712,7 +5712,7 @@ world
 | `polisyos.foundry.analysis` | `src/polisyos/foundry/analysis/__init__.py` | `eager_exports` | 19 |
 | `polisyos.foundry.calibration` | `src/polisyos/foundry/calibration/__init__.py` | `eager_exports` | 115 |
 | `polisyos.foundry.data_plane` | `src/polisyos/foundry/data_plane/__init__.py` | `eager_exports` | 34 |
-| `polisyos.foundry.execute` | `src/polisyos/foundry/execute/__init__.py` | `lazy_facade` | 51 |
+| `polisyos.foundry.execute` | `src/polisyos/foundry/execute/__init__.py` | `lazy_facade` | 52 |
 | `polisyos.foundry.methods` | `src/polisyos/foundry/methods/__init__.py` | `lazy_facade` | 237 |
 | `polisyos.foundry.methods.artifacts` | `src/polisyos/foundry/methods/artifacts/__init__.py` | `eager_exports` | 15 |
 | `polisyos.foundry.methods.backends` | `src/polisyos/foundry/methods/backends/__init__.py` | `lazy_facade` | 25 |
@@ -6047,7 +6047,7 @@ selected_tensor_value_sha256
 - Facade: `lazy_facade`
 - Summary: Stable execute facade for compiled Foundry plans.
 
-<details><summary>Entrypoint exports (51)</summary>
+<details><summary>Entrypoint exports (52)</summary>
 
 ```text
 BoundedNumericNPZError
@@ -6093,6 +6093,7 @@ StateSnapshotValueLeaf
 state_snapshot_value_projection
 read_numeric_npz_bounded
 read_state_snapshot_inputs_bounded
+replay_selected_labor_income
 resolve_execution_posture
 load_stored_selected_method_input_occurrences
 ProgramGraphMethodExecutionObserver

@@ -14,6 +14,7 @@ facade; `_internal/` contains the shared graph, patch and snapshot owners.
 | `create_program_graph_actuation_selection()` / `resolve_program_graph_actuation()` | Persist or replay a candidate-only whole-binding selection against the exact compiled graph, plan and lowered rows. |
 | `prepare_program_graph_method_calls()` | Prepare supported, held NumPy method calls without running their numerical kernels; actual execution uses the same preparation owner. |
 | `prepare_program_graph_mechanism_calls()` | Prepare supported mechanism calls through their actual factory and override path. |
+| `replay_selected_labor_income()` | Reopen the selected single-step execution and reproduce its one-agent labor income under the compiled half-threshold law. |
 | `load_stored_selected_method_input_occurrences()` | Read stored method-input occurrences against their original graph and execution records. |
 
 Start with [api.py](api.py) for request and result modes,
@@ -23,6 +24,12 @@ Start with [api.py](api.py) for request and result modes,
 State and delta persistence live in `_internal/snapshots/` and
 `_internal/patching/`; the method ABI and backend dispatch remain under
 [methods](../methods/README.md).
+
+The selected labor-income replay returns the opening snapshot, realized value,
+and upper support for one active agent and one active firm. It requires the
+same compiled program, treasury profile, target scope, and canonical mechanism.
+The calculation replays the local kernel. Scientist owns the forecast-cell
+binding, interval artifact, and candidate-only readout.
 
 ## Selected method inputs
 

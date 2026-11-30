@@ -12701,8 +12701,8 @@
         {
           "module": "polisyos.foundry.execute",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 51,
-          "known_export_count": 51,
+          "export_count": 52,
+          "known_export_count": 52,
           "exports": [
             "BoundedNumericNPZError",
             "BoundedStateSnapshotInputs",
@@ -12747,6 +12747,7 @@
             "state_snapshot_value_projection",
             "read_numeric_npz_bounded",
             "read_state_snapshot_inputs_bounded",
+            "replay_selected_labor_income",
             "resolve_execution_posture",
             "load_stored_selected_method_input_occurrences",
             "ProgramGraphMethodExecutionObserver",
@@ -12780,8 +12781,8 @@
                 "path": "src/polisyos/foundry/execute/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10545,
-                "sha256": "1081c4040ce6bfc5d3edaf0455117b99191fd28de0431e0c2c7fe02b4b09f88a"
+                "bytes": 10818,
+                "sha256": "96a4b5088fd908ed1fe911b22cbe0cb79097736f18a18c5480ea5f371209681b"
               },
               {
                 "path": "src/polisyos/foundry/execute",

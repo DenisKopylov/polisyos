@@ -225,8 +225,7 @@ def test_retained_observability_reexport_binds_actual_consumer(
     if host is None:
         pytest.skip("requires the selected early authority launcher")
 
-    consumer = importlib.import_module("polisyos.foundry.plugins.training_adapter")
-    forwarding = importlib.import_module("polisyos.foundry.runtime.fingerprint")
+    consumer = importlib.import_module("polisyos.foundry.runtime.fingerprint")
     facade = importlib.import_module("polisyos.core.observability")
     provider = importlib.import_module("polisyos.core.observability.determinism")
     host.handoff_if_ready()
@@ -235,13 +234,11 @@ def test_retained_observability_reexport_binds_actual_consumer(
     observed = ledger._n5_locked_optional_imports(root, analysis)
     assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
     original = provider.DeterminismTier
-    assert (
-        original is facade.DeterminismTier is forwarding.DeterminismTier is consumer.DeterminismTier
-    )
+    assert original is facade.DeterminismTier is consumer.DeterminismTier
     assert provider.parse_determinism_tier(" statistical ") is original.STATISTICAL
     closure = tuple(
         (module.__name__, Path(module.__file__).relative_to(root).as_posix())
-        for module in (facade, provider, forwarding, consumer)
+        for module in (facade, provider, consumer)
     )
 
     def project(
@@ -249,6 +246,17 @@ def test_retained_observability_reexport_binds_actual_consumer(
     ) -> tuple[str, tuple[tuple[str, str], ...]]:
         token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
         try:
+            source_index = ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=observed_imports
+            )
+            route = ledger._source_module_import_route(
+                root,
+                consumer.__name__,
+                "DeterminismTier",
+                directory_entries={},
+                source_index=source_index,
+            )
+            assert route == ("symbol", provider.__name__, "DeterminismTier")
             return ledger._source_facade_runtime_projection(
                 root, closure, n5_recorded_optional_imports=observed_imports
             )
@@ -262,23 +270,23 @@ def test_retained_observability_reexport_binds_actual_consumer(
     first = project(observed)
     bindings = json.loads(first[0])["bindings"]
     assert any(
-        row["facade"] == forwarding.__name__
+        row["facade"] == facade.__name__
         and row["export"] == "DeterminismTier"
         and row["provider"] == provider.__name__
         and any(importer["module"] == consumer.__name__ for importer in row["importers"])
         for row in bindings
     )
     ((module, export, edges),) = observed.canonical_first_party_direct_rows()
-    assert (module, export) == (forwarding.__name__, "DeterminismTier")
+    assert (module, export) == (consumer.__name__, "DeterminismTier")
     assert [(edge[0], *edge[3:]) for edge in edges] == [
-        (forwarding.__name__, facade.__name__, "DeterminismTier", "DeterminismTier"),
+        (consumer.__name__, facade.__name__, "DeterminismTier", "DeterminismTier"),
         (facade.__name__, provider.__name__, "DeterminismTier", "DeterminismTier"),
     ]
     assert project(observed) == first
 
     without_edge = ledger._n5_locked_optional_imports(root, analysis)
     assert without_edge is not None
-    without_edge.events.pop((forwarding.__name__, facade.__name__))
+    without_edge.events.pop((consumer.__name__, facade.__name__))
     with pytest.raises(
         ledger.ConfidenceLedgerError, match="package initializer namespace effect is unresolved"
     ) as removed:
@@ -287,7 +295,7 @@ def test_retained_observability_reexport_binds_actual_consumer(
     assert without_edge.canonical_first_party_direct_rows() == ()
 
     with monkeypatch.context() as mutation:
-        mutation.setattr(forwarding, "DeterminismTier", original.STATISTICAL)
+        mutation.setattr(consumer, "DeterminismTier", original.STATISTICAL)
         with pytest.raises(
             ledger.ConfidenceLedgerError, match="package initializer namespace effect is unresolved"
         ):

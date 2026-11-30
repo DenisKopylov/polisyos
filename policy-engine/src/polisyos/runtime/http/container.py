@@ -16,6 +16,7 @@ from polisyos.runtime.http.dependencies import (
     RuntimeApiContext,
     build_runtime_api_context,
 )
+from polisyos.runtime.http.errors import RuntimeDependencyTimeoutError
 from polisyos.runtime.http.mutation_policy import build_runtime_mutation_services
 from polisyos.runtime.http.resilience import build_runtime_opa_async_guard
 from polisyos.runtime.http.services.acquisition_action_service import (
@@ -973,26 +974,26 @@ class RuntimeServiceContainer:
     async def shutdown(self, app: Any) -> None:
         """Close owned resources in dependency order."""
         self.lifecycle.mark("stopping")
-        error: str | None = None
         try:
+            if self.control_service is not None and hasattr(self.control_service, "close"):
+                self.control_service.close()
             await _close_maybe_async(self.review_collaboration_hub)
             runtime_store = getattr(self.runtime_api_context, "store", None)
             if runtime_store is not None and hasattr(runtime_store, "close"):
                 runtime_store.close()
-            if self.control_service is not None and hasattr(self.control_service, "close"):
-                self.control_service.close()
             if self.llm_prompt_cache is not None:
                 clear_cache = getattr(self.llm_prompt_cache, "clear", None)
                 if callable(clear_cache):
                     clear_cache()
+        except RuntimeDependencyTimeoutError as exc:
+            self.lifecycle.mark("stopping", error=exc.detail)
+            raise
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
-            error = str(exc)
-            self.lifecycle.mark("failed", error=error)
+            self.lifecycle.mark("failed", error=str(exc))
             raise
         finally:
             self._bind_legacy_state(app)
-            if error is None:
-                self.lifecycle.mark("stopped")
+        self.lifecycle.mark("stopped")
 
     def health_payload(self) -> dict[str, Any]:
         """Return a serializable lifecycle/dependency snapshot for health endpoints."""

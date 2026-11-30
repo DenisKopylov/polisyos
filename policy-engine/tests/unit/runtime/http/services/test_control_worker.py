@@ -54,13 +54,18 @@ def test_stop_during_maintenance_cannot_dispatch_a_pending_job(tmp_path, monkeyp
     try:
         worker.start()
         assert maintenance_entered.wait(5)
-        worker.stop(timeout=0)
+        assert worker.stop(timeout=0) is False
         thread = worker._thread
         assert thread is not None and thread.is_alive()
+        [draining] = store.list_worker_leases(active_only=False)
+        assert (draining.state, draining.active_job_id) == ("idle", None)
+        worker.start()
+        assert worker._thread is thread
 
         release_maintenance.set()
         thread.join(timeout=5)
         assert not thread.is_alive()
+        assert worker.stop(timeout=0) is True
         assert dispatched_jobs == []
         assert worker.dispatch_once() is False
         assert dispatched_jobs == []

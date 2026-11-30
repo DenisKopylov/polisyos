@@ -1,16 +1,27 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+import asyncio
+from contextlib import AsyncExitStack, contextmanager
+from pathlib import Path
+from threading import Event
 
+import httpx
 import pytest
 from opentelemetry.trace import INVALID_SPAN
 from polisyos_tests_runtime_http_conftest import build_runtime_api_env
 
 import polisyos.runtime.http.routes.runs as runs_routes
+from polisyos.common.job_execution_interrupt import require_current_job_execution_owner
 from polisyos.core.security.cell import CellSpec, CellTier, TenantSpec
 from polisyos.core.security.registry import CellRegistry
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.runtime.http.container import RuntimeContainerOverrides
+from polisyos.runtime.http.errors import (
+    RuntimeDependencyTimeoutError,
+    RuntimeDependencyUnavailableError,
+)
+from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
+from polisyos.runtime.http.services.control_plane_store import ControlJobRecord
 
 try:
     from fastapi.testclient import TestClient
@@ -236,6 +247,115 @@ def test_runtime_lifecycle_health_tracks_startup_and_shutdown(tmp_path) -> None:
         assert app.state.runtime_container.lifecycle.status == "ready"
 
     assert app.state.runtime_container.lifecycle.status == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
+    tmp_path, monkeypatch, pytestconfig
+) -> None:
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "embedded")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    monkeypatch.setenv("POLISYOS_CONTROL_SQLITE_PATH", str(tmp_path / "control.sqlite3"))
+    monkeypatch.delenv("POLISYOS_CONTROL_SQLITE_LEASE_RENEWAL_MAX_SECONDS", raising=False)
+    handler_entered = Event()
+    release_handler = Event()
+    job_id = "job-active-during-shutdown"
+    absent_artifact = "sha256:" + "0" * 64
+
+    def complete_after_release(service: ControlPlaneService, job: ControlJobRecord) -> None:
+        handler_entered.set()
+        if not release_handler.wait(20):
+            raise AssertionError("the test did not release the worker handler")
+        require_current_job_execution_owner(job.job_id)
+        service._control_store.complete_job(job_id=job.job_id)
+
+    monkeypatch.setattr(ControlPlaneService, "_process_control_job", complete_after_release)
+    app = create_runtime_api_app(
+        cas_root=tmp_path / "cas",
+        core_runs_root=tmp_path / "runs",
+        repo_root=Path(pytestconfig.rootpath),
+        allow_fixture_identity=True,
+    )
+    container = app.state.runtime_container
+    worker = None
+    lifespan = AsyncExitStack()
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://runtime.test"
+        ) as client:
+            await lifespan.enter_async_context(app.router.lifespan_context(app))
+            ready = await client.get("/api/v1/health")
+            assert ready.json()["lifecycle"]["status"] == "ready"
+            service = container.control_service
+            assert service is not None and service._owns_control_store
+            assert service._artifact_store is container.runtime_api_context.store
+            worker = service._worker
+            assert worker is not None
+            store = service._control_store
+            store.create_job(
+                job_id=job_id,
+                kind="workflow_run",
+                run_id="run-active-during-shutdown",
+                pipeline_id=None,
+                requested_execution_profile=None,
+                effective_execution_profile="dev",
+                policy_flags={},
+                capability_manifest_ref=None,
+                payload_ref=None,
+                submitted_by="fixture",
+            )
+            worker.wake()
+            assert await asyncio.to_thread(handler_entered.wait, 5)
+            with pytest.raises(RuntimeDependencyTimeoutError) as pending:
+                await lifespan.aclose()
+
+            assert pending.value.code == "embedded_control_worker_timeout"
+            waiting = await client.get("/ready")
+            assert waiting.status_code == 200
+            assert waiting.json()["status"] == "degraded"
+            assert waiting.json()["lifecycle"]["status"] == "stopping"
+            assert waiting.json()["lifecycle"]["stopped_at"] is None
+            thread = worker._thread
+            assert thread is not None and thread.is_alive()
+            leased = store.get_job(job_id)
+            assert leased is not None
+            assert (leased.state, leased.attempt, leased.lease_owner) == (
+                "running",
+                1,
+                worker.worker_id,
+            )
+            [worker_row] = store.list_worker_leases(active_only=False)
+            assert (worker_row.state, worker_row.active_job_id) == ("running", job_id)
+            assert service._artifact_store.has(absent_artifact) is False
+            assert worker.dispatch_once() is False
+
+            release_handler.set()
+            await asyncio.to_thread(thread.join, 5)
+            assert not thread.is_alive()
+            completed = store.get_job(job_id)
+            assert (
+                completed is not None and completed.state == "completed" and completed.attempt == 1
+            )
+            [worker_row] = store.list_worker_leases(active_only=False)
+            assert (worker_row.state, worker_row.active_job_id) == ("stopped", None)
+            assert container.lifecycle.status == "stopping"
+
+            await container.shutdown(app)
+            stopped = await client.get("/api/v1/health")
+            assert stopped.json()["lifecycle"]["status"] == "stopped"
+            assert stopped.json()["lifecycle"]["stopped_at"] is not None
+            with pytest.raises(RuntimeDependencyUnavailableError):
+                store.get_job(job_id)
+            with pytest.raises(RuntimeDependencyUnavailableError):
+                service._artifact_store.has(absent_artifact)
+    finally:
+        release_handler.set()
+        if worker is not None:
+            await asyncio.to_thread(worker.stop, timeout=5)
+        await lifespan.aclose()
+        if container.lifecycle.status == "stopping":
+            await container.shutdown(app)
 
 
 def test_api_version_headers_surface_deprecation_policy(monkeypatch, tmp_path) -> None:

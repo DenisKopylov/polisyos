@@ -122,6 +122,7 @@ from polisyos.core.contracts.runtime import CompletedMethodHTESource
 from polisyos.core.observability import get_metrics, get_tracer
 from polisyos.core.security import AccessScope, clear_tenant_context
 from polisyos.runtime.http.errors import (
+    RuntimeDependencyTimeoutError,
     RuntimeHTTPError,
     conflict,
     forbidden,
@@ -11366,9 +11367,12 @@ class ControlPlaneService(
         self._capability_discovery_service = service
 
     def close(self) -> None:
-        """Stop embedded workers and release durable control-plane resources."""
-        if self._worker is not None:
-            self._worker.stop()
+        """Release control-plane resources once the embedded worker has drained."""
+        if self._worker is not None and not self._worker.stop():
+            raise RuntimeDependencyTimeoutError(
+                "embedded_control_worker",
+                detail="Embedded control worker is still draining",
+            )
         retrieval_catalog_close = cast(
             "Callable[[], None] | None", getattr(self._retrieval_catalog, "close", None)
         )

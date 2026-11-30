@@ -141,19 +141,34 @@ class ControlWorker:
         )
         self._thread.start()
 
-    def stop(self, *, timeout: float = 2.0) -> None:
-        """Stop the worker loop, join the thread, and release the lease row."""
+    def stop(self, *, timeout: float = 2.0) -> bool:
+        """Request stop and report whether the worker has finished draining."""
         self._stop.set()
         self._wake.set()
         with self._sqlite_lease_pulse_lock:
             if self._active_sqlite_lease_pulse is not None:
                 self._active_sqlite_lease_pulse.cancel()
-        if self._thread is not None:
-            self._thread.join(timeout=timeout)
+        thread = self._thread
+        if thread is not None:
+            if thread is threading.current_thread():
+                return False
+            thread.join(timeout=timeout)
+            return not thread.is_alive() and self._active_sqlite_lease_pulse is None
+        if not self._dispatch_lock.acquire(blocking=False):
+            return False
+        try:
+            return self._release_worker_lease()
+        finally:
+            self._dispatch_lock.release()
+
+    def _release_worker_lease(self) -> bool:
+        if self._active_sqlite_lease_pulse is not None:
+            return False
         try:
             self._store.release_worker(worker_id=self._worker_id)
         except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError) as exc:
             logger.debug("Control worker lease release skipped during shutdown: %s", exc)
+        return True
 
     def wake(self) -> None:
         """Wake the polling loop so newly queued jobs are leased immediately."""
@@ -161,23 +176,24 @@ class ControlWorker:
 
     def dispatch_once(self) -> bool:
         """Lease and process one job unless the worker is stopped."""
-        if self._stop.is_set():
-            return False
-        if self._sqlite_lease_pulse_config is None:
-            return self._dispatch_once()
-        if not self._dispatch_lock.acquire(blocking=False):
+        if self._stop.is_set() or not self._dispatch_lock.acquire(blocking=False):
             return False
         try:
             if self._stop.is_set():
                 return False
-            if (
-                self._store.sqlite_lease_renewal_path() != self._sqlite_lease_pulse_config.path
-                or not self._sqlite_lease_pulse_config.matches_database()
+            pulse_config = self._sqlite_lease_pulse_config
+            if pulse_config is not None and (
+                self._store.sqlite_lease_renewal_path() != pulse_config.path
+                or not pulse_config.matches_database()
             ):
                 raise ControlJobLeaseLostError("independent SQLite pulse database changed")
             return self._dispatch_once()
         finally:
-            self._dispatch_lock.release()
+            try:
+                if self._thread is None and self._stop.is_set():
+                    self._release_worker_lease()
+            finally:
+                self._dispatch_lock.release()
 
     def _dispatch_once(self) -> bool:
         self._heartbeat(state="idle")
@@ -209,19 +225,23 @@ class ControlWorker:
         return True
 
     def _run_loop(self) -> None:
-        while not self._stop.is_set():
-            ran = False
-            try:
-                self.run_maintenance_once()
-                ran = self.dispatch_once()
-            except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError) as exc:
-                logger.warning("Control worker dependency unavailable: %s", exc)
-            except Exception as exc:  # pragma: no cover - defensive loop guard
-                logger.exception("Control worker loop failed: %s", exc)
-            if ran:
-                continue
-            self._wake.wait(timeout=self._poll_interval_s)
-            self._wake.clear()
+        try:
+            while not self._stop.is_set():
+                ran = False
+                try:
+                    self.run_maintenance_once()
+                    ran = self.dispatch_once()
+                except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError) as exc:
+                    logger.warning("Control worker dependency unavailable: %s", exc)
+                except Exception as exc:  # pragma: no cover - defensive loop guard
+                    logger.exception("Control worker loop failed: %s", exc)
+                if ran:
+                    continue
+                self._wake.wait(timeout=self._poll_interval_s)
+                self._wake.clear()
+        finally:
+            with self._dispatch_lock:
+                self._release_worker_lease()
 
     def _run_with_lease_heartbeat(self, job: ControlJobRecord) -> None:
         stop_heartbeat = threading.Event()
@@ -403,7 +423,7 @@ class ControlWorker:
             with suppress(RuntimeError):
                 heartbeat_thread.join(timeout=max(self._heartbeat_interval_s * 2.0, 0.2))
             try:
-                if self._sqlite_lease_pulse_config is None or not self._stop.is_set():
+                if not self._stop.is_set():
                     self._heartbeat(state="idle", metadata={"last_job_id": job.job_id})
             except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError):
                 if not self._stop.is_set():

@@ -1,20 +1,32 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import type { ReactElement } from "react";
 
 import actualModelInputUseCurrentC from "@/api/__fixtures__/model-input-use-current-c.json";
 import actualModelInputUseRetainedB from "@/api/__fixtures__/model-input-use-retained-b.json";
 import { useRunModelInputUseN5Result } from "@/api/hooks/useRunModelInputUseN5Result";
+import { queryKeys } from "@/api/queryKeys";
 import {
   runModelInputUseN5SuccessorResponseSchema,
   type RunModelInputUseActionsProjection,
 } from "@/api/validators";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import {
   EpochSemanticsProvider,
   type EpochSemantics,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 import { ModelInputUseN5ResultHistory } from "./ModelInputUseN5ResultHistory";
 
-const apiState = vi.hoisted(() => ({ get: vi.fn() }));
+const apiState = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 
 const unrelatedCurrentEpoch: EpochSemantics = {
   asOf: "2026-11-14T08:48:08.820936Z",
@@ -31,8 +43,19 @@ const unrelatedCurrentEpoch: EpochSemantics = {
 vi.mock("@/api/client", () => ({
   runtimeApiClient: {
     GET: (...args: unknown[]) => apiState.get(...args),
+    POST: (...args: unknown[]) => apiState.post(...args),
   },
 }));
+
+function renderInRunOverview(
+  view: ReactElement,
+  runId = "control-run-owner-id",
+) {
+  return renderWithProviders(
+    <WorkspaceBoundary workspaceKey="runsDecisions">{view}</WorkspaceBoundary>,
+    { initialEntries: [`/runs/${encodeURIComponent(runId)}/overview`] },
+  );
+}
 
 function actionInventory(count = 128): RunModelInputUseActionsProjection {
   return {
@@ -127,6 +150,7 @@ function buttonForAction(actionJobId: string) {
 describe("ModelInputUseN5ResultHistory", () => {
   beforeEach(() => {
     apiState.get.mockReset();
+    apiState.post.mockReset();
     apiState.get.mockImplementation(async () => ({
       data: undefined,
       error: {},
@@ -135,10 +159,11 @@ describe("ModelInputUseN5ResultHistory", () => {
   });
 
   it("makes no detail requests for a 128-row inventory until one row is opened", async () => {
-    renderWithProviders(
+    renderInRunOverview(
       <ModelInputUseN5ResultHistory inventory={actionInventory()} />,
     );
 
+    await screen.findByTestId("model-input-use-action-list");
     expect(
       screen.getAllByTestId("model-input-use-action-selector"),
     ).toHaveLength(128);
@@ -162,10 +187,10 @@ describe("ModelInputUseN5ResultHistory", () => {
     ).toBeInTheDocument();
   });
 
-  it("does not query a job ID outside the discovered action list", () => {
-    renderWithProviders(<ForeignActionQueryProbe />);
+  it("does not query a job ID outside the discovered action list", async () => {
+    renderInRunOverview(<ForeignActionQueryProbe />);
 
-    expect(screen.getByText("idle")).toBeInTheDocument();
+    expect(await screen.findByText("idle")).toBeInTheDocument();
     expect(apiState.get).not.toHaveBeenCalled();
   });
 
@@ -190,11 +215,36 @@ describe("ModelInputUseN5ResultHistory", () => {
           };
     });
 
-    renderWithProviders(
+    const authRequested = vi.fn();
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await currentAuth;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+
+    const { queryClient } = renderInRunOverview(
       <EpochSemanticsProvider value={unrelatedCurrentEpoch}>
         <ModelInputUseN5ResultHistory inventory={inventory} />
       </EpochSemanticsProvider>,
+      inventory.run_id,
     );
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(
+        screen.queryByTestId("model-input-use-history"),
+      ).not.toBeInTheDocument();
+      expect(apiState.get).not.toHaveBeenCalled();
+      expect(apiState.post).not.toHaveBeenCalled();
+    } finally {
+      finishAuthRead();
+    }
+    await screen.findByTestId("model-input-use-action-list");
     expect(apiState.get).not.toHaveBeenCalled();
 
     fireEvent.click(buttonForAction(current.action_job_id));
@@ -314,6 +364,33 @@ describe("ModelInputUseN5ResultHistory", () => {
     );
     expect(retainedBody).not.toHaveTextContent(/\bUSD\b/);
     expect(apiState.get).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      await queryClient.refetchQueries({
+        exact: true,
+        queryKey: queryKeys.runModelInputUseN5Result(
+          retained.run_id,
+          retained.action_job_id,
+        ),
+      });
+    });
+    expect(screen.getByTestId("model-input-use-result-row")).toHaveAttribute(
+      "data-frontier-selection",
+      "superseded",
+    );
+    expect(screen.getByTestId("model-input-use-result-body")).toHaveTextContent(
+      "602.5",
+    );
+    expect(apiState.get.mock.calls).toEqual(
+      [current, retained, retained].map(({ run_id, action_job_id }) => [
+        "/api/v1/runs/{run_id}/model-input-use/{job_id}/n5-result",
+        {
+          params: { path: { run_id, job_id: action_job_id } },
+          signal: expect.any(AbortSignal),
+        },
+      ]),
+    );
+    expect(apiState.post).not.toHaveBeenCalled();
   });
 
   it("aborts the prior request when the opened action changes", async () => {
@@ -331,10 +408,12 @@ describe("ModelInputUseN5ResultHistory", () => {
       },
     );
 
-    renderWithProviders(
+    renderInRunOverview(
       <ModelInputUseN5ResultHistory inventory={actionInventory(2)} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /action-job-000/i }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /action-job-000/i }),
+    );
     await waitFor(() => expect(apiState.get).toHaveBeenCalledTimes(1));
     fireEvent.click(screen.getByRole("button", { name: /action-job-001/i }));
 
@@ -342,8 +421,8 @@ describe("ModelInputUseN5ResultHistory", () => {
     await waitFor(() => expect(signals[0]?.aborted).toBe(true));
   });
 
-  it("shows bounded inventory limits without inventing an action result", () => {
-    renderWithProviders(
+  it("shows bounded inventory limits without inventing an action result", async () => {
+    renderInRunOverview(
       <ModelInputUseN5ResultHistory
         inventory={{
           run_id: "control-run-owner-id",
@@ -358,7 +437,7 @@ describe("ModelInputUseN5ResultHistory", () => {
     );
 
     expect(
-      screen.getByTestId("model-input-use-inventory-limited"),
+      await screen.findByTestId("model-input-use-inventory-limited"),
     ).toHaveTextContent("action_inventory_truncated");
     expect(
       screen.getByTestId("model-input-use-history-empty"),

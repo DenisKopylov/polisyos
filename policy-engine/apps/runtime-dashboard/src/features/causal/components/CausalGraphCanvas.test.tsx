@@ -1,8 +1,12 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { useState } from "react";
 
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 
 import { EdgeDetailPanel } from "../panels/EdgeDetailPanel";
@@ -78,15 +82,43 @@ function MountedCausalGraph() {
   );
 }
 
+function renderCausalGraph() {
+  renderWithProviders(
+    <WorkspaceBoundary workspaceKey="runsDecisions">
+      <MountedCausalGraph />
+    </WorkspaceBoundary>,
+  );
+}
+
 describe("CausalGraphCanvas edge access", () => {
   beforeEach(() => window.localStorage.setItem(LOCALE_STORAGE_KEY, "en"));
   afterEach(() => window.localStorage.removeItem(LOCALE_STORAGE_KEY));
 
   it("opens the same concrete edge detail by pointer and keyboard using visible names and source status", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<MountedCausalGraph />);
+    const authRequested = vi.fn();
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await currentAuth;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
 
-    const edgeShape = screen.getByRole("treeitem", {
+    renderCausalGraph();
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(
+        screen.queryByTestId("causal-edge-controls"),
+      ).not.toBeInTheDocument();
+    } finally {
+      finishAuthRead();
+    }
+    const edgeShape = await screen.findByRole("treeitem", {
       name: "Edge from policy to employment, identified, effect 0.250",
     });
     fireEvent.click(edgeShape);
@@ -126,9 +158,10 @@ describe("CausalGraphCanvas edge access", () => {
     expect(screen.queryByText("+0.2500")).not.toBeInTheDocument();
   });
 
-  it("does not offer a keyboard control for an edge missing a visible endpoint", () => {
-    renderWithProviders(<MountedCausalGraph />);
+  it("does not offer a keyboard control for an edge missing a visible endpoint", async () => {
+    renderCausalGraph();
 
+    await screen.findByTestId("causal-edge-controls");
     expect(screen.getAllByTestId("causal-edge-controls")).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: /orphan-edge/ }),

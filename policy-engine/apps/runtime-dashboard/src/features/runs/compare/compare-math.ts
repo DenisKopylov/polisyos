@@ -5,12 +5,7 @@ import type {
 } from "./compare-types";
 
 type SalienceInput = Pick<CompareRunsDelta, "decision_salience">;
-type DistributionInput = {
-  delta_distribution?: Pick<
-    NonNullable<CompareRunsDelta["delta_distribution"]>,
-    "mean_shift" | "median_shift" | "quantiles"
-  >;
-};
+type DistributionInput = Pick<CompareRunsDelta, "delta_distribution">;
 
 export function formatSignedNumber(value: number | null | undefined) {
   if (typeof value !== "number" || Number.isNaN(value)) {
@@ -50,9 +45,10 @@ export function topDeltas<T extends SalienceInput>(
 
 export function hasDistribution(delta: DistributionInput) {
   const distribution = delta.delta_distribution;
-  return Boolean(
-    distribution?.mean_shift !== null ||
-    distribution?.median_shift !== null ||
-    Object.keys(distribution?.quantiles ?? {}).length > 0,
+  return (
+    Number.isFinite(distribution?.mean_shift) ||
+    Number.isFinite(distribution?.median_shift) ||
+    typeof distribution?.ci_overlap === "boolean" ||
+    Object.values(distribution?.quantiles ?? {}).some(Number.isFinite)
   );
 }

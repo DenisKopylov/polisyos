@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -182,6 +182,52 @@ describe("PolicyDiffView", () => {
         }),
       ),
     );
+  });
+
+  it("keeps point changes on their outcome cards when distributions are unavailable", async () => {
+    mockRuntimeGetSuccess({
+      ...policyDiffFixture,
+      deltas: policyDiffFixture.deltas?.map((delta) => ({
+        ...delta,
+        delta_distribution: undefined,
+        significance: "uncertain",
+        dominance: "unknown",
+      })),
+    });
+    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+
+    const distribution = within(
+      await screen.findByRole("region", { name: "Distribution delta" }),
+    );
+    expect(distribution.getByText("Unavailable")).toBeVisible();
+    expect(distribution.queryByText("Employment rate")).not.toBeInTheDocument();
+    expect(distribution.queryByText(/Mean shift/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("article", { name: /Employment rate/i }),
+    ).toHaveTextContent("+0.050");
+  });
+
+  it("shows an observed CI separation and a zero quantile shift", async () => {
+    const [ciDelta, quantileDelta] = policyDiffFixture.deltas ?? [];
+    if (!ciDelta || !quantileDelta) {
+      throw new Error("Comparison fixture must provide two deltas");
+    }
+    mockRuntimeGetSuccess({
+      ...policyDiffFixture,
+      deltas: [
+        { ...ciDelta, delta_distribution: { ci_overlap: false } },
+        { ...quantileDelta, delta_distribution: { quantiles: { p90: 0 } } },
+      ],
+    });
+    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+
+    const distribution = within(
+      await screen.findByRole("region", { name: "Distribution delta" }),
+    );
+    expect(distribution.getByText("CI separates")).toBeVisible();
+    expect(distribution.getByText("p90")).toBeVisible();
+    expect(distribution.getByRole("definition")).toHaveTextContent("0");
+    expect(distribution.queryByText("Unavailable")).not.toBeInTheDocument();
   });
 
   it("reproduces selected metric from URL and updates the deep link on selection", async () => {

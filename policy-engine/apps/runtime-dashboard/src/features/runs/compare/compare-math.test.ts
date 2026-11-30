@@ -1,6 +1,7 @@
 import {
   comparabilityLabel,
   formatSignedNumber,
+  hasDistribution,
   saliencePercent,
   significanceLabel,
   topDeltas,
@@ -21,6 +22,36 @@ describe("compare-math", () => {
     expect(deltas).toHaveLength(1);
     expect(deltas[0].metric_id).toBe("employment_rate_delta");
     expect(saliencePercent(deltas[0])).toBe(82);
+  });
+
+  it("requires an observed statistic to identify a distribution", () => {
+    expect(hasDistribution({})).toBe(false);
+    expect(hasDistribution({ delta_distribution: {} })).toBe(false);
+    expect(
+      hasDistribution({
+        delta_distribution: {
+          mean_shift: null,
+          median_shift: Number.NaN,
+          quantiles: { p90: Number.POSITIVE_INFINITY },
+          ci_overlap: null,
+        },
+      }),
+    ).toBe(false);
+    expect(hasDistribution({ delta_distribution: { mean_shift: 0 } })).toBe(
+      true,
+    );
+    expect(hasDistribution({ delta_distribution: { median_shift: 0 } })).toBe(
+      true,
+    );
+    expect(
+      hasDistribution({ delta_distribution: { quantiles: { p90: 0 } } }),
+    ).toBe(true);
+    expect(hasDistribution({ delta_distribution: { ci_overlap: true } })).toBe(
+      true,
+    );
+    expect(hasDistribution({ delta_distribution: { ci_overlap: false } })).toBe(
+      true,
+    );
   });
 
   it("does not reclassify producer comparability or significance into badge tones", () => {

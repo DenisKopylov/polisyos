@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -398,11 +398,15 @@ describe("layout surfaces", () => {
       <AppShell>
         <div>Mobile workspace</div>
       </AppShell>,
+      "/runs/compare?base=run-1&target=run-2",
     );
 
-    expect(
+    const mobileNav = within(
       screen.getByRole("navigation", { name: "mobile.nav.ariaLabel" }),
-    ).toBeInTheDocument();
+    );
+    expect(mobileNav.getAllByRole("link", { current: "page" })).toEqual([
+      mobileNav.getByRole("link", { name: "mobile.nav.runs" }),
+    ]);
     expect(screen.getByTestId("mobile-nav-brand-point")).toBeInTheDocument();
   });
 

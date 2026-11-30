@@ -1,8 +1,10 @@
 import { lazy, type ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 
 import en from "@/shared/i18n/locales/en.json";
+import type { FeatureFlagKey } from "@/shared/lib/featureFlags";
 
 const workspaceAccessMessages: Record<string, string> = {
   "shell.header.workspaceAccessChecking":
@@ -33,6 +35,7 @@ const {
 }));
 
 vi.mock("@/app/authz/AuthzProvider", () => ({
+  useAuthzDecision: () => useMaybeAuthzMock()?.decision ?? { kind: "unknown" },
   useMaybeAuthz: () => useMaybeAuthzMock(),
 }));
 
@@ -51,7 +54,16 @@ vi.mock("@/api/hooks/useCapabilities", () => ({
 }));
 
 vi.mock("@/app/providers/FeatureFlagProvider", () => ({
+  useFeatureFlag: (key: FeatureFlagKey) => useFeatureFlagsMock().flags[key],
   useFeatureFlags: () => useFeatureFlagsMock(),
+}));
+
+vi.mock("@/features/clerk/routes.public", () => ({
+  ClerkChatPage: () => <div>Clerk home fixture</div>,
+}));
+
+vi.mock("@/features/dashboard/routes.public", () => ({
+  DashboardPage: () => <div>Analyst home fixture</div>,
 }));
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
@@ -86,10 +98,59 @@ vi.mock("@polisyos/atlas-ui", async (importOriginal) => {
   };
 });
 
+import {
+  InterfaceModeProvider,
+  useInterfaceMode,
+} from "@/app/providers/InterfaceModeProvider";
+import { ModeAwareHome } from "@/app/routes/ModeAwareHome";
 import { RouteErrorElement } from "@/app/routes/RouteErrorElement";
 import { TabBoundary } from "@/app/routes/TabBoundary";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { HeroSection } from "@/features/landing/components/HeroSection";
 import { buildFeatureFlags } from "@/test/featureFlags";
+
+const interfaceModeStorageKey = "polisyos.runtime.interface-mode";
+
+function HomeModeProbe() {
+  const { pathname, search, hash } = useLocation();
+  const { setMode } = useInterfaceMode();
+
+  return (
+    <>
+      <output data-testid="home-entry-url">
+        {pathname}
+        {search}
+        {hash}
+      </output>
+      <button type="button" onClick={() => setMode("analyst")}>
+        Choose Analyst
+      </button>
+    </>
+  );
+}
+
+function HomeEntryRoutes({ entry }: { entry: string }) {
+  return (
+    <InterfaceModeProvider>
+      <MemoryRouter initialEntries={[entry]}>
+        <Routes>
+          <Route path="/welcome" element={<HeroSection />} />
+          <Route
+            path="/"
+            element={
+              <>
+                <HomeModeProbe />
+                <WorkspaceBoundary workspaceKey="commandCenter">
+                  <ModeAwareHome />
+                </WorkspaceBoundary>
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>
+    </InterfaceModeProvider>
+  );
+}
 
 describe("route boundaries", () => {
   beforeEach(() => {
@@ -115,6 +176,7 @@ describe("route boundaries", () => {
     useFeatureFlagsMock.mockReset();
     useFeatureFlagsMock.mockReturnValue({
       flags: buildFeatureFlags(),
+      status: { label: "ready" },
     });
     useRouteErrorMock.mockReset();
     useRouteErrorMock.mockReturnValue(new Error("boom"));
@@ -327,5 +389,172 @@ describe("route boundaries", () => {
     );
 
     expect(screen.getByTestId("panel-skeleton")).toBeInTheDocument();
+  });
+
+  describe("Clerk quick entry", () => {
+    let previousMode: string | null;
+
+    beforeEach(() => {
+      previousMode = window.localStorage.getItem(interfaceModeStorageKey);
+      window.localStorage.setItem(interfaceModeStorageKey, "analyst");
+      useMaybeAuthzMock.mockReturnValue({
+        decision: {
+          can: (permission: string) => permission === "mode.analyst",
+          isWorkspaceAllowed: (workspace: string) =>
+            workspace === "commandCenter",
+          kind: "verified",
+        },
+        errorKind: null,
+        status: "ready",
+      });
+    });
+
+    afterEach(() => {
+      if (previousMode === null) {
+        window.localStorage.removeItem(interfaceModeStorageKey);
+      } else {
+        window.localStorage.setItem(interfaceModeStorageKey, previousMode);
+      }
+    });
+
+    it("opens Clerk from the landing link when activated by keyboard", async () => {
+      const user = userEvent.setup();
+      render(<HomeEntryRoutes entry="/welcome" />);
+
+      const quickEntry = screen.getByRole("link", {
+        name: "landing.heroExploreCta",
+      });
+      expect(quickEntry).toHaveAttribute("href", "/?mode=clerk");
+      await user.tab();
+      await user.tab();
+      expect(quickEntry).toHaveFocus();
+      await user.keyboard("{Enter}");
+
+      expect(await screen.findByText("Clerk home fixture")).toBeInTheDocument();
+      expect(screen.getByTestId("home-entry-url")).toHaveTextContent(/^\/$/);
+      expect(window.localStorage.getItem(interfaceModeStorageKey)).toBe(
+        "clerk",
+      );
+    });
+
+    it("waits for the Clerk flag, preserves other URL parts, and consumes the requested mode once", async () => {
+      const user = userEvent.setup();
+      const entry = "/?mode=clerk&view=brief#packet";
+      useFeatureFlagsMock.mockReturnValue({
+        flags: buildFeatureFlags(),
+        status: { label: "loading" },
+      });
+      const view = render(<HomeEntryRoutes entry={entry} />);
+
+      expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
+      expect(screen.getByTestId("home-entry-url")).toHaveTextContent(entry);
+      expect(window.localStorage.getItem(interfaceModeStorageKey)).toBe(
+        "analyst",
+      );
+
+      useFeatureFlagsMock.mockReturnValue({
+        flags: buildFeatureFlags(),
+        status: { label: "ready" },
+      });
+      view.rerender(<HomeEntryRoutes entry={entry} />);
+
+      expect(await screen.findByText("Clerk home fixture")).toBeInTheDocument();
+      expect(screen.getByTestId("home-entry-url")).toHaveTextContent(
+        "/?view=brief#packet",
+      );
+      await user.click(screen.getByRole("button", { name: "Choose Analyst" }));
+      expect(
+        await screen.findByText("Analyst home fixture"),
+      ).toBeInTheDocument();
+      expect(window.localStorage.getItem(interfaceModeStorageKey)).toBe(
+        "analyst",
+      );
+    });
+
+    it("explains when Clerk is disabled and leaves the current mode intact", async () => {
+      useFeatureFlagsMock.mockReturnValue({
+        flags: buildFeatureFlags({ enableClerkMode: false }),
+        status: { label: "ready" },
+      });
+      render(<HomeEntryRoutes entry="/?mode=clerk" />);
+
+      expect(
+        await screen.findByText("Analyst home fixture"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("mode.clerk · common.unavailable"),
+      ).toHaveAttribute("role", "status");
+      expect(screen.queryByText("Clerk home fixture")).not.toBeInTheDocument();
+      expect(screen.getByTestId("home-entry-url")).toHaveTextContent(
+        "/?mode=clerk",
+      );
+      expect(window.localStorage.getItem(interfaceModeStorageKey)).toBe(
+        "analyst",
+      );
+    });
+
+    it.each([
+      {
+        mode: "analyst",
+        visibleHome: "Analyst home fixture",
+        unavailableMessages: 1,
+      },
+      {
+        mode: "clerk",
+        visibleHome: "Clerk home fixture",
+        unavailableMessages: 0,
+      },
+    ])(
+      "keeps the existing $mode mode and link on a failed flag read with an enabled fallback",
+      async ({ mode, visibleHome, unavailableMessages }) => {
+        const entry = "/?mode=clerk";
+        window.localStorage.setItem(interfaceModeStorageKey, mode);
+        useFeatureFlagsMock.mockReturnValue({
+          flags: buildFeatureFlags({ enableClerkMode: true }),
+          status: { label: "error" },
+        });
+        render(<HomeEntryRoutes entry={entry} />);
+
+        expect(await screen.findByText(visibleHome)).toBeInTheDocument();
+        expect(screen.getByTestId("home-entry-url")).toHaveTextContent(entry);
+        expect(window.localStorage.getItem(interfaceModeStorageKey)).toBe(mode);
+        expect(
+          screen.queryAllByText("mode.clerk · common.unavailable"),
+        ).toHaveLength(unavailableMessages);
+      },
+    );
+
+    it("ignores an ambiguous mode request", async () => {
+      const entry = "/?mode=clerk&mode=analyst";
+      render(<HomeEntryRoutes entry={entry} />);
+
+      expect(
+        await screen.findByText("Analyst home fixture"),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("home-entry-url")).toHaveTextContent(entry);
+      expect(window.localStorage.getItem(interfaceModeStorageKey)).toBe(
+        "analyst",
+      );
+    });
+
+    it("keeps unverified users at the workspace boundary", () => {
+      useMaybeAuthzMock.mockReturnValue({
+        decision: { kind: "unknown" },
+        errorKind: "auth",
+        status: "error",
+      });
+      render(<HomeEntryRoutes entry="/?mode=clerk" />);
+
+      expect(screen.getByTestId("empty-state")).toHaveTextContent(
+        en.shell.header.workspaceSessionRequired,
+      );
+      expect(screen.queryByText("Clerk home fixture")).not.toBeInTheDocument();
+      expect(screen.getByTestId("home-entry-url")).toHaveTextContent(
+        "/?mode=clerk",
+      );
+      expect(window.localStorage.getItem(interfaceModeStorageKey)).toBe(
+        "analyst",
+      );
+    });
   });
 });

@@ -67,7 +67,7 @@ class CompareService:
             run_a=run_a.run_id,
             run_b=run_b.run_id,
             metric_set=common_metric_ids,
-            population=_population_label(run_a, run_b),
+            population=None,
             unit_policy="canonical",
             temporal_scope=temporal_scope,
             scenario_scope=_scenario_scope(temporal_scope),
@@ -170,7 +170,15 @@ def _comparability_report(
     by_metric_a: dict[str, QuantityValue],
     by_metric_b: dict[str, QuantityValue],
 ) -> ComparabilityReport:
-    warnings: list[str] = []
+    # These inputs do not carry a value-bound cohort, measurement interval, outcome
+    # method, or desired direction. A shared request cursor and matching unit do not
+    # establish those properties, so keep the arithmetic descriptive.
+    warnings: list[str] = [
+        "population_not_established",
+        "measurement_period_not_established",
+        "measurement_method_not_established",
+        "desired_direction_not_established",
+    ]
     blocked_reasons: list[str] = []
     if run_a.run_id == run_b.run_id:
         blocked_reasons.append("same_run")
@@ -192,7 +200,7 @@ def _comparability_report(
         and run_b.details.cell_id
         and run_a.details.cell_id != run_b.details.cell_id
     ):
-        warnings.append("different_cell_population")
+        warnings.append("different_cell_scope")
     if (
         run_a.details.execution_profile
         and run_b.details.execution_profile
@@ -255,11 +263,9 @@ def _delta_for_metric(
         if relative_point is not None
         else None
     )
-    distribution = _delta_distribution(a, b, delta_point)
+    distribution = _delta_distribution(a, b)
     significance = _significance(
-        metric_id=metric_id,
         delta_point=delta_point,
-        distribution=distribution,
     )
     return DeltaQuantity(
         metric_id=metric_id,
@@ -420,7 +426,6 @@ def _combined_identifiability(a: QuantityValue, b: QuantityValue) -> str:
 def _delta_distribution(
     a: QuantityValue,
     b: QuantityValue,
-    delta_point: float | None,
 ) -> DeltaDistribution:
     a_quantiles = a.uncertainty.quantiles if a.uncertainty else {}
     b_quantiles = b.uncertainty.quantiles if b.uncertainty else {}
@@ -432,8 +437,12 @@ def _delta_distribution(
     b_ci = b.uncertainty.ci_95 if b.uncertainty else None
     return DeltaDistribution(
         quantiles=quantiles,
-        mean_shift=delta_point,
-        median_shift=quantiles.get("0.5") or quantiles.get("p50"),
+        mean_shift=None,
+        median_shift=(
+            quantiles.get("0.5")
+            if quantiles.get("0.5") is not None
+            else quantiles.get("p50")
+        ),
         ci_overlap=_ci_overlap(a_ci, b_ci),
     )
 
@@ -449,35 +458,13 @@ def _ci_overlap(
 
 def _significance(
     *,
-    metric_id: str,
     delta_point: float | None,
-    distribution: DeltaDistribution,
 ) -> str:
     if delta_point is None:
         return "not_comparable"
-    if abs(delta_point) < 1e-9:
-        return "uncertain"
-    if distribution.ci_overlap is True:
-        return "uncertain"
-    direction = _metric_direction(metric_id)
-    if direction == "unknown":
-        return "mixed"
-    improved = delta_point > 0 if direction == "higher_is_better" else delta_point < 0
-    return "improved" if improved else "worsened"
-
-
-def _metric_direction(metric_id: str) -> str:
-    lowered = metric_id.lower()
-    if any(
-        token in lowered for token in ("cost", "budget", "risk", "blocker", "latency", "duration")
-    ):
-        return "lower_is_better"
-    if any(
-        token in lowered
-        for token in ("score", "rate", "trust", "coverage", "completeness", "benefit", "effect")
-    ):
-        return "higher_is_better"
-    return "unknown"
+    # No direction-bearing objective is bound to this observed value. A numeric
+    # change, including a non-overlapping interval, cannot establish improvement.
+    return "uncertain"
 
 
 def _dominance(significance: str) -> str:
@@ -547,14 +534,6 @@ def _assumption_set(run_a: IndexedRunRecord, run_b: IndexedRunRecord) -> list[st
     return assumptions
 
 
-def _population_label(run_a: IndexedRunRecord, run_b: IndexedRunRecord) -> str | None:
-    if run_a.details.cell_id and run_a.details.cell_id == run_b.details.cell_id:
-        return run_a.details.cell_id
-    if run_a.details.tenant_id and run_a.details.tenant_id == run_b.details.tenant_id:
-        return run_a.details.tenant_id
-    return None
-
-
 def _candidate_label(
     candidate: IndexedRunRecord,
     *,
@@ -562,7 +541,7 @@ def _candidate_label(
     delta_count: int,
 ) -> str:
     started_at = _format_date(candidate.details.started_at)
-    metric_text = f"{delta_count} comparable metrics" if delta_count else "no comparable metrics"
+    metric_text = f"{delta_count} metric deltas" if delta_count else "no metric deltas"
     return f"{candidate.run_id} · {candidate.details.status} · {metric_text} · {started_at}"
 
 

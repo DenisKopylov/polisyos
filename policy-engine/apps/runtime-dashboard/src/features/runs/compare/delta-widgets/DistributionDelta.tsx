@@ -1,6 +1,6 @@
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 
-import { hasDistribution, saliencePercent } from "../compare-math";
+import { hasDistribution } from "../compare-math";
 import type { DeltaQuantity } from "../compare-types";
 
 type DistributionDeltaProps = {
@@ -9,48 +9,67 @@ type DistributionDeltaProps = {
 
 export function DistributionDelta({ deltas }: DistributionDeltaProps) {
   const { t } = useI18n();
-  const visible = deltas.filter(hasDistribution).slice(0, 6);
-  const rows = visible.length ? visible : deltas.slice(0, 6);
+  const rows = deltas.filter(hasDistribution).slice(0, 6);
+  const title = t("pages.runs.policyDiff.distributionTitle");
+  const unmeasured = t("pages.runs.policyDiff.notAvailable");
   return (
-    <section className="panel space-y-3 rounded-[var(--radius-panel)] p-4">
+    <section
+      aria-label={title}
+      className="panel space-y-3 rounded-[var(--radius-panel)] p-4"
+    >
       <div>
-        <p className="eyebrow">
-          {t("pages.runs.policyDiff.distributionTitle")}
-        </p>
+        <p className="eyebrow">{title}</p>
         <h3 className="text-lg font-semibold">
           {t("pages.runs.policyDiff.distributionSubtitle")}
         </h3>
       </div>
-      <div className="space-y-3">
-        {rows.map((delta) => (
-          <div key={delta.metric_id} className="space-y-1">
-            <div className="flex items-center justify-between gap-3 text-sm">
-              <span className="font-medium">{delta.label}</span>
-              <span className="text-muted text-xs">
-                {delta.delta_distribution?.ci_overlap === true
-                  ? t("pages.runs.policyDiff.ciOverlaps")
-                  : delta.delta_distribution?.ci_overlap === false
-                    ? t("pages.runs.policyDiff.ciSeparates")
-                    : t("pages.runs.policyDiff.ciUnknown")}
-              </span>
-            </div>
-            <div className="bg-muted/25 h-2 rounded-full">
-              <div
-                className="h-2 rounded-full bg-[var(--color-transport-live)]"
-                style={{ width: `${Math.max(saliencePercent(delta), 4)}%` }}
-              />
-            </div>
-            <p className="text-muted text-xs">
-              {t("pages.runs.policyDiff.meanShift")}{" "}
-              {delta.delta_distribution?.mean_shift ??
-                t("pages.runs.policyDiff.notAvailable")}{" "}
-              · {t("pages.runs.policyDiff.medianShift")}{" "}
-              {delta.delta_distribution?.median_shift ??
-                t("pages.runs.policyDiff.notAvailable")}
-            </p>
-          </div>
-        ))}
-      </div>
+      {rows.length === 0 ? (
+        <p className="text-muted text-sm">{t("common.unavailable")}</p>
+      ) : (
+        <div className="space-y-3">
+          {rows.map((delta) => {
+            const {
+              ci_overlap: ciOverlap,
+              mean_shift: meanShift,
+              median_shift: medianShift,
+              quantiles,
+            } = delta.delta_distribution ?? {};
+            const quantileShifts = Object.entries(quantiles ?? {}).filter(
+              ([, shift]) => Number.isFinite(shift),
+            );
+            return (
+              <div key={delta.metric_id} className="space-y-1">
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span className="font-medium">{delta.label}</span>
+                  <span className="text-muted text-xs">
+                    {ciOverlap === true
+                      ? t("pages.runs.policyDiff.ciOverlaps")
+                      : ciOverlap === false
+                        ? t("pages.runs.policyDiff.ciSeparates")
+                        : t("pages.runs.policyDiff.ciUnknown")}
+                  </span>
+                </div>
+                <p className="text-muted text-xs">
+                  {t("pages.runs.policyDiff.meanShift")}{" "}
+                  {Number.isFinite(meanShift) ? meanShift : unmeasured} ·{" "}
+                  {t("pages.runs.policyDiff.medianShift")}{" "}
+                  {Number.isFinite(medianShift) ? medianShift : unmeasured}
+                </p>
+                {quantileShifts.length > 0 ? (
+                  <dl className="text-muted flex flex-wrap gap-3 text-xs">
+                    {quantileShifts.map(([quantile, shift]) => (
+                      <div key={quantile} className="flex gap-1">
+                        <dt>{quantile}</dt>
+                        <dd>{shift}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

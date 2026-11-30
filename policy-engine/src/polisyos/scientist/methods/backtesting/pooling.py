@@ -22,7 +22,7 @@ from polisyos.core.contracts import (
 )
 from polisyos.fabric.connectors import FixedUnitFactorError, resolve_fixed_unit_factor
 from polisyos.ir import InputRef
-from polisyos.ir.analytics.backtest_pooling import (
+from polisyos.ir.analytics import (
     BacktestFixedUnitTransform,
     BacktestPoolingMeasure,
     BacktestPoolingMember,
@@ -42,8 +42,7 @@ if TYPE_CHECKING:
     from polisyos.core.run.context import RunContext
     from polisyos.core.security import AccessScope
     from polisyos.ir import ArtifactStore
-    from polisyos.ir.analytics.backtest import BacktestReport
-    from polisyos.ir.analytics.backtest_pooling import BacktestPoolingPolicyRef
+    from polisyos.ir.analytics import BacktestPoolingPolicyRef, BacktestReport
     from polisyos.scientist.methods.backtesting.plan import HistoricalValidationPlan
 
 _AXES = (
@@ -271,7 +270,7 @@ def load_pooled_backtest_report(
     selected_run: SelectedBacktestPoolingRun | None = None,
 ) -> BacktestReport:
     """Verify a saved comparison against selected measurements, factors and holdout rows."""
-    from polisyos.ir.analytics.backtest import load_backtest_report_candidate
+    from polisyos.ir.analytics import load_backtest_report_candidate
 
     ir_store = ensure_ir_artifact_store(store)
     report = load_backtest_report_candidate(ir_store, ref)

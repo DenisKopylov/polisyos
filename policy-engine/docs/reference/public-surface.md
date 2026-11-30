@@ -2393,7 +2393,7 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 545 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 321 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 334 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 106 |
@@ -2970,7 +2970,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (321)</summary>
+<details><summary>Entrypoint exports (334)</summary>
 
 ```text
 ABMBifurcationReport
@@ -2987,6 +2987,12 @@ AdministrativeMissingnessScenarioFamily
 AdministrativeMissingnessUnitScope
 AdmittedClaimAdjudicationBatch
 AlignmentReport
+BacktestFixedUnitTransform
+BacktestPoolingMeasure
+BacktestPoolingMember
+BacktestPoolingPolicy
+BacktestPoolingPolicyRef
+BacktestPoolingProjection
 BacktestReport
 BacktestScenario
 BiasDirection
@@ -3206,6 +3212,7 @@ RepresentationModelFamily
 RiskOfBias
 ScalarEstimandEstimate
 SearchUncertaintyTaskBindingRef
+SelectedDefinitionRef
 SensitivityAnalysisBundle
 SensitivityAnalysisBundleRef
 SensitivityAnalysisIndex
@@ -3272,6 +3279,8 @@ WinnersLosersTable
 adapt_legacy_claim_occurrence_as_v2_absence
 extract_truthfulness_receipt
 load_ate_inference_basis
+load_backtest_pooling_policy
+load_backtest_report_candidate
 load_dependent_sensitivity_result
 load_hte_outcome
 load_hte_point_result
@@ -3286,6 +3295,9 @@ persist_hte_outcome
 persist_hte_point_result
 persist_hte_refusal_diagnostic
 persist_hte_result_v2
+pooling_policy_edge
+project_backtest_pooling
+read_selected_inputs
 reconcile_truthfulness_tiers
 to_causalnex_graph_bridge
 to_dowhy_graph_bridge
@@ -3294,6 +3306,7 @@ to_pgmpy_graph_bridge
 to_tigramite_pcmci_bridge
 truthfulness_depth
 validate_truthfulness_receipt
+verify_pooling_policy_edge
 ```
 
 </details>

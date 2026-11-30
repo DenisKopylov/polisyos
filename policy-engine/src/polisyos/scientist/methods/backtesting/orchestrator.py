@@ -141,15 +141,12 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactTenantContextInfo
     from polisyos.core.artifacts.protocol import ArtifactStore as CoreArtifactStore
     from polisyos.core.run.context import RunContext
+    from polisyos.ir.analytics import BacktestPoolingPolicyRef, BacktestPoolingProjection
+    from polisyos.ir.artifacts import ArtifactStore as IRArtifactStore
     from polisyos.scientist.methods.backtesting.replica_budget import (
         BacktestFoundryInvocationBudget,
         BacktestFoundryInvocationScopeV1,
     )
-    from polisyos.ir.analytics.backtest_pooling import (
-        BacktestPoolingPolicyRef,
-        BacktestPoolingProjection,
-    )
-    from polisyos.ir.artifacts import ArtifactStore as IRArtifactStore
 
     type BacktestStore = IRArtifactStore | CoreArtifactStore
 else:
@@ -744,7 +741,7 @@ class BacktestOrchestrator:
         policy = None
         measures = ()
         if pooling_policy_ref is not None and pooling_run_context is not None:
-            from polisyos.ir.analytics.backtest_pooling import (
+            from polisyos.ir.analytics import (
                 load_backtest_pooling_policy,
                 pooling_policy_edge,
                 project_backtest_pooling,

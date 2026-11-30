@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from importlib import import_module
+from pathlib import Path
 
 import pytest
 
@@ -65,6 +69,46 @@ def test_model_and_existing_ir_facades_preserve_owner_identity() -> None:
     assert model_layer.SelectorOperator is SelectorOperator
     assert trinity.load_trinity_bundle_artifact is load_trinity_bundle_artifact
     assert set(model_layer.__all__) == set(MODEL_LAYER_FACADE_EXPORTS)
+
+
+@pytest.mark.parametrize("order", ["facade-first", "owner-first"])
+def test_backtest_facade_resolves_exact_owners_in_a_cold_process(order: str) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    probe = """
+from importlib import import_module
+import sys
+
+name = "polisyos.ir.analytics"
+pooling_path = f"{name}.backtest_pooling"
+report_path = f"{name}.backtest"
+if sys.argv[1] == "facade-first":
+    facade = import_module(name)
+    assert pooling_path not in sys.modules
+    assert report_path not in sys.modules
+    policy = facade.BacktestPoolingPolicy
+    assert report_path not in sys.modules
+    assert policy is import_module(pooling_path).BacktestPoolingPolicy
+else:
+    import_module(report_path)
+    facade = import_module(name)
+
+pooling = import_module(pooling_path)
+report = import_module(report_path)
+assert {"backtest", "backtest_pooling"}.isdisjoint(facade.__all__)
+assert facade.BacktestPoolingProjection is pooling.BacktestPoolingProjection
+assert facade.project_backtest_pooling is pooling.project_backtest_pooling
+assert facade.load_backtest_report_candidate is report.load_backtest_report_candidate
+"""
+    env = {**os.environ, "PYTHONPATH": str(repo_root / "src")}
+    result = subprocess.run(
+        [sys.executable, "-c", probe, order],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_trinity_facade_lazily_caches_exact_loader_exports(

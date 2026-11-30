@@ -433,13 +433,23 @@ strict DTO type. References carried inside reports and certificates are
 preserved as typed payload data; the owner does not enumerate resource IDs or
 claim those resources exist.
 
-## Native backtest reads
+## Backtest pooling and guarded reads
 
-`load_backtest_report` refuses selected native trajectory reports because IR
-cannot verify their Foundry execution. `load_backtest_report_candidate` admits
-the typed report bytes for a higher-layer verifier; it is not an authority or
-prediction-verification result. Scientist's guarded report reader performs the
-native trajectory and workflow checks before its consumers use the report.
+The Analytics facade exposes the selected pooling policy, member, measure,
+projection and reference types. It also exposes operations to load the exact
+policy, read and verify selected input edges, and calculate the pooled
+projection from resolved measurements and scenarios. The defining module
+owns the pooling policy schema and serialized references. [Pooling contracts](./backtest_pooling.py)
+
+`polisyos.ir.analytics.load_backtest_report_candidate` admits the selected
+report bytes and reconciles report-level arithmetic for a higher-layer
+verifier. The report remains a candidate until source verification.
+`load_backtest_report` refuses pooled and native trajectory reports that
+require this verification. Use
+`polisyos.scientist.methods.backtesting.load_backtest_report_for_consumption`
+for guarded reads. Scientist verifies the separately selected terminal run,
+source measurements and holdout rows for pooled reports. For native trajectory
+reports it verifies Foundry execution and workflow evidence. [Report contracts](./backtest.py)
 
 ## Learned dynamic decision profiles
 

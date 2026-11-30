@@ -197,6 +197,40 @@ ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
     "MetricBiasDiagnostic": ("polisyos.ir.analytics.backtest", "MetricBiasDiagnostic"),
     "BacktestScenario": ("polisyos.ir.analytics.backtest", "BacktestScenario"),
     "BiasDirection": ("polisyos.ir.analytics.backtest", "BiasDirection"),
+    "load_backtest_report_candidate": (
+        "polisyos.ir.analytics.backtest",
+        "load_backtest_report_candidate",
+    ),
+    "BacktestFixedUnitTransform": (
+        "polisyos.ir.analytics.backtest_pooling",
+        "BacktestFixedUnitTransform",
+    ),
+    "BacktestPoolingMeasure": ("polisyos.ir.analytics.backtest_pooling", "BacktestPoolingMeasure"),
+    "BacktestPoolingMember": ("polisyos.ir.analytics.backtest_pooling", "BacktestPoolingMember"),
+    "BacktestPoolingPolicy": ("polisyos.ir.analytics.backtest_pooling", "BacktestPoolingPolicy"),
+    "BacktestPoolingPolicyRef": (
+        "polisyos.ir.analytics.backtest_pooling",
+        "BacktestPoolingPolicyRef",
+    ),
+    "BacktestPoolingProjection": (
+        "polisyos.ir.analytics.backtest_pooling",
+        "BacktestPoolingProjection",
+    ),
+    "SelectedDefinitionRef": ("polisyos.ir.analytics.backtest_pooling", "SelectedDefinitionRef"),
+    "load_backtest_pooling_policy": (
+        "polisyos.ir.analytics.backtest_pooling",
+        "load_backtest_pooling_policy",
+    ),
+    "pooling_policy_edge": ("polisyos.ir.analytics.backtest_pooling", "pooling_policy_edge"),
+    "project_backtest_pooling": (
+        "polisyos.ir.analytics.backtest_pooling",
+        "project_backtest_pooling",
+    ),
+    "read_selected_inputs": ("polisyos.ir.analytics.backtest_pooling", "read_selected_inputs"),
+    "verify_pooling_policy_edge": (
+        "polisyos.ir.analytics.backtest_pooling",
+        "verify_pooling_policy_edge",
+    ),
     "AdministrativeMissingnessClass": (
         "polisyos.ir.analytics.administrative_missingness",
         "AdministrativeMissingnessClass",

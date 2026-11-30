@@ -13,14 +13,14 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ## Summary
 
 - Total IR types: `1691`.
-- Public/root-or-package facade types: `694`.
+- Public/root-or-package facade types: `702`.
 - ABI snapshot-backed types: `103`.
 - Export enumeration covers these public packages:
 
 | Package | Export count |
 | ------- | ------------ |
-| `polisyos.ir` | 547 |
-| `polisyos.ir.analytics` | 321 |
+| `polisyos.ir` | 548 |
+| `polisyos.ir.analytics` | 334 |
 | `polisyos.ir.kernel` | 81 |
 | `polisyos.ir.loading` | 12 |
 | `polisyos.ir.model_layer` | 6 |
@@ -31,7 +31,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Section | Type count | Public types | Snapshot-backed |
 | ------- | ---------- | ------------ | ---------------- |
-| `analytics` | 1043 | 347 | 45 |
+| `analytics` | 1043 | 355 | 45 |
 | `artifacts` | 30 | 3 | 0 |
 | `governance` | 99 | 27 | 8 |
 | `kernel` | 60 | 54 | 0 |
@@ -1616,9 +1616,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.backtest_pooling.BacktestFixedUnitTransform` { #polisyos-ir-analytics-backtest-pooling-backtestfixedunittransform }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:BacktestFixedUnitTransform`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —
@@ -1659,9 +1659,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.backtest_pooling.BacktestPoolingMeasure` { #polisyos-ir-analytics-backtest-pooling-backtestpoolingmeasure }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:BacktestPoolingMeasure`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.backtest_pooling.BacktestFixedUnitTransform`, `polisyos.ir.analytics.backtest_pooling.SelectedDefinitionRef`
@@ -1677,9 +1677,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.backtest_pooling.BacktestPoolingMember` { #polisyos-ir-analytics-backtest-pooling-backtestpoolingmember }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:BacktestPoolingMember`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.backtest_pooling.SelectedHistoricalRowsRef`, `polisyos.ir.analytics.backtest_pooling.SelectedRepresentationRef`
@@ -1700,9 +1700,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.backtest_pooling.BacktestPoolingPolicy` { #polisyos-ir-analytics-backtest-pooling-backtestpoolingpolicy }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `1.0`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:BacktestPoolingPolicy`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.backtest_pooling.BacktestPoolingMember`
@@ -1716,9 +1716,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.backtest_pooling.BacktestPoolingPolicyRef` { #polisyos-ir-analytics-backtest-pooling-backtestpoolingpolicyref }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:BacktestPoolingPolicyRef`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.artifacts.contracts.ArtifactID`
@@ -1734,9 +1734,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.backtest_pooling.BacktestPoolingProjection` { #polisyos-ir-analytics-backtest-pooling-backtestpoolingprojection }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:BacktestPoolingProjection`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.backtest_pooling.BacktestPooledStratum`, `polisyos.ir.analytics.backtest_pooling.BacktestPoolingMeasure`, `polisyos.ir.analytics.backtest_pooling.BacktestPoolingPolicyRef`
@@ -1752,9 +1752,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.backtest_pooling.SelectedDefinitionRef` { #polisyos-ir-analytics-backtest-pooling-selecteddefinitionref }
 
 - Kind: `pydantic_model`
-- Public status: `internal`
+- Public status: `package_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:SelectedDefinitionRef`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: `polisyos.ir.artifacts.contracts.ArtifactID`
@@ -11504,9 +11504,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.interventions.QueryTargetKind` { #polisyos-ir-analytics-interventions-querytargetkind }
 
 - Kind: `enum`
-- Public status: `internal`
+- Public status: `root_facade`
 - Current version: `—`
-- Exported from: —
+- Exported from: `polisyos.ir:QueryTargetKind`
 - ABI snapshot: `—` / `—`
 - Compatibility mode: `—`
 - References: —

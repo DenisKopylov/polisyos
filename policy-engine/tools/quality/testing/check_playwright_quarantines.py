@@ -159,7 +159,13 @@ def _validate_registry(
             )
 
     known_titles = set(by_title)
+    today = date.today()
     for entry in entries:
+        if entry.expires_on < today:
+            errors.append(
+                "Expired Playwright quarantine entry "
+                f"`{entry.selector}` (owner={entry.owner}, expires={entry.expires_on})."
+            )
         if entry.selector not in known_titles:
             errors.append(
                 "Playwright quarantine selector "

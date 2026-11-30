@@ -152,4 +152,4 @@ Historical duration data should come from the economics report tool instead of i
 
 - Active PR CI emits JUnit XML for the Python `runtime-http`, `integration`, and `performance` lanes.
 - [`tools/quality/testing/report_test_economics.py`](../tools/quality/testing/report_test_economics.py) renders the top slowest suites/tests plus active quarantine inventory into the GitHub Actions step summary.
-- [`tools/quality/testing/check_playwright_quarantines.py`](../tools/quality/testing/check_playwright_quarantines.py) fails CI if a Playwright `@flaky` or `@quarantine` title has no matching registry entry, if selectors are duplicated, or if a registry entry points at a non-tagged test.
+- [`tools/quality/testing/check_playwright_quarantines.py`](../tools/quality/testing/check_playwright_quarantines.py) fails CI for missing or duplicate Playwright selectors, entries targeting untagged tests, and expired entries. A registry entry remains active through its `expires_on` date.

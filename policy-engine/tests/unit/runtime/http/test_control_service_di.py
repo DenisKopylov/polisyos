@@ -6306,6 +6306,8 @@ async def _exercise_predictive_calibration_run_surface(
             bundle = load_forecasting_uncertainty_bundle(ir_store, interval.bundle_ref)
             assert bundle.method_fqn == interval.method_fqn == calibration_service._METHOD_FQN
             assert bundle.target_id == interval.target_metric
+            if "target_metric" in report.metadata:
+                assert report.metadata["target_metric"] == bundle.target_id
             assert {
                 comparison.metric_name
                 for scenario in report.scenarios
@@ -6330,7 +6332,7 @@ async def _exercise_predictive_calibration_run_surface(
                 "reason_code": "n4_outcome_target_binding_not_established",
                 "n4_target_variable": "government.balance",
                 "n4_metric_id": fixture.problem.outcome_of_interest.metric_id,
-                "observed_target_metric": report.metadata["target_metric"],
+                "observed_target_metric": bundle.target_id,
             }
 
             role_refs = (
@@ -7522,27 +7524,50 @@ async def _exercise_predictive_calibration_run_surface(
         foreign_projection = RunCandidateSimulationProjection.model_validate(
             run["candidate_simulation"]
         ).model_copy(update={"run_id": f"{core_run_id}-foreign"})
+        run_index = fresh_app.state.runtime_api_ctx.run_index
+        get_indexed_run = run_index.get_run
+
+        def without_selected_candidate_root(requested_run_id: str):
+            indexed = get_indexed_run(requested_run_id)
+            roots = indexed.details.root_artifacts
+            assert candidate_ref in roots
+            return replace(
+                indexed,
+                details=indexed.details.model_copy(
+                    update={"root_artifacts": [ref for ref in roots if ref != candidate_ref]}
+                ),
+            )
+
+        url = f"/api/v1/runs/{core_run_id}/predictive-calibration"
         with monkeypatch.context() as wrong_run_patch:
             wrong_run_patch.setattr(
                 runs_routes,
                 "_candidate_simulation_for_indexed_run",
                 lambda *_args, **_kwargs: foreign_projection,
             )
-            wrong_run_response = client.get(f"/api/v1/runs/{core_run_id}/predictive-calibration")
+            root_backed = client.get(url)
+            assert root_backed.status_code == 200, root_backed.text
+            assert root_backed.json()["association_ref"] == association_ref
+            assert root_backed.json()["association"] == association
+            assert len(s10_owner_supports) == 2
+
+            wrong_run_patch.setattr(run_index, "get_run", without_selected_candidate_root)
+            wrong_run_response = client.get(url)
         assert wrong_run_response.status_code == 409, wrong_run_response.text
         assert (
             wrong_run_response.json()["code"]
             == "predictive_calibration_candidate_source_not_run_root"
         )
-        reopened = client.get(f"/api/v1/runs/{core_run_id}/predictive-calibration")
+        assert len(s10_owner_supports) == 2
+        reopened = client.get(url)
         assert reopened.status_code == 200, reopened.text
         assert_route_source_bound(fresh_app, "read")
         reopened_result = reopened.json()
         assert reopened_result["association_ref"] == association_ref
         assert reopened_result["association"] == association
         assert reopened_result["association"]["run_manifest_ref"] == run["manifest_ref"]
-        assert len(s10_owner_supports) == 2
-        reopened_s10_support = s10_owner_supports[1]
+        assert len(s10_owner_supports) == 3
+        reopened_s10_support = s10_owner_supports[2]
         assert reopened_s10_support.interval_support == actual_s10_support.interval_support
         assert reopened_result["association"]["s10"]["authority_boundary"] == (
             reopened_s10_support.authority_boundary.model_dump(mode="json")

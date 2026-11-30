@@ -65,6 +65,7 @@ from polisyos.runtime.http.services.run_operation_idempotency import (
     RuntimeOperationIntentKey,
     RuntimeOperationIntentStore,
 )
+from polisyos.runtime.quality import DiagnosticEventPayloadPolicy
 from polisyos.runtime.quality.design_axes.outcome_prediction import (
     ForecastIntervalSupport,
     ForecastObservedOutcomeLevelSupport,
@@ -73,7 +74,6 @@ from polisyos.runtime.quality.design_axes.outcome_prediction import (
     project_forecast_observed_series_coverage,
 )
 from polisyos.runtime.quality.diagnostic_events import DiagnosticEvent
-from polisyos.runtime.quality.event_log import DiagnosticEventPayloadPolicy
 from polisyos.runtime.quality.forecast_profile_binding import (
     FORECAST_OUTCOME_LEVEL_RELATION_KIND,
     FORECAST_OUTCOME_LEVEL_RELATION_SCHEMA,
@@ -112,8 +112,8 @@ if TYPE_CHECKING:
         ControlDiagnosticEventRecord,
     )
     from polisyos.runtime.http.services.run_index import IndexedRunRecord
+    from polisyos.runtime.quality import WorldModelRecord
     from polisyos.runtime.quality.generation_source import N4CandidateScenarioSourceRecordV3
-    from polisyos.runtime.quality.world_model_record import WorldModelRecord
 
 _ASSOCIATION_KIND = "runtime.predictive_calibration_association"
 _LEGACY_ASSOCIATION_SCHEMA = "polisyos.runtime.predictive_calibration_association.v2"

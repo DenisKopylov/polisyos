@@ -3483,16 +3483,29 @@ def test_bound_native_owner_contract_gap_is_not_erased(monkeypatch: pytest.Monke
     from polisyos.foundry.extensions.registry import bootstrap_foundry_method_registry
     from polisyos.foundry.methods.selection.registry import registry_scope
 
-    monkeypatch.setattr(
-        discovery,
-        "BUILTIN_LOADER",
-        DeclaredBuiltinLoader(
-            target="tests._helpers.value_selection_fixture:one_valid_one_broken_value_components",
-            group=discovery.ENTRY_POINT_GROUP,
-        ),
+    fixture_module = "tests._helpers.value_selection_fixture"
+    before_discovery = sys.modules.get(fixture_module)
+    loader = DeclaredBuiltinLoader(
+        target=f"{fixture_module}:one_valid_one_broken_value_components",
+        group=discovery.ENTRY_POINT_GROUP,
     )
+    monkeypatch.setattr(discovery, "BUILTIN_LOADER", loader)
+    assert sys.modules.get(fixture_module) is before_discovery
+
+    with monkeypatch.context() as unavailable:
+        unavailable.setitem(sys.modules, fixture_module, None)
+        failed_discovery = discovery.discover_foundry_method_components(
+            include_entry_points=False,
+            include_dev_scan=False,
+        )
+        assert not failed_discovery.components
+        assert [(error.item, error.error_type) for error in failed_discovery.errors] == [
+            (loader.target, "ModuleNotFoundError")
+        ]
+
     broken = "test.value_selection.broken_owner@1.0.0"
     with registry_scope() as registry:
+        assert registry.get_entry(broken) is None
         report = bootstrap_foundry_method_registry(
             registry,
             include_builtins=True,
@@ -3502,6 +3515,10 @@ def test_bound_native_owner_contract_gap_is_not_erased(monkeypatch: pytest.Monke
         )
         assert report.success and report.discovery_manifest is not None
         assert report.discovery_manifest.is_bound
+        assert sys.modules.get(fixture_module) is not None
+        from tests._helpers.value_selection_fixture import BrokenValueOwner
+
+        assert registry.get(broken) is BrokenValueOwner
         selected = select_value_method_for_problem(
             candidate={},
             problem={},

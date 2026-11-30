@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import cast
 
 from pydantic import Field
 
@@ -13,6 +12,7 @@ from polisyos.data_forge.domains.legal.source_relation import (
 )
 from polisyos.data_forge.kernel._base import DataForgeModel
 from polisyos.data_forge.kernel.io import sha256_file
+from polisyos.data_forge.kernel.testing.differential import compare_nested_metric_deltas
 
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
 CACHE_RESUME_MARKER_GLOBS = (
@@ -85,7 +85,7 @@ class LegalShadowDiff(DataForgeModel):
     removed_cache_resume_markers: tuple[str, ...] = Field(default_factory=tuple)
     changed_cache_resume_markers: tuple[str, ...] = Field(default_factory=tuple)
     readiness_changes: dict[str, tuple[object, object]] = Field(default_factory=dict)
-    metric_deltas: dict[str, float] = Field(default_factory=dict)
+    metric_deltas: dict[str, int | float] = Field(default_factory=dict)
 
     @property
     def has_changes(self) -> bool:
@@ -236,7 +236,9 @@ def compare_lex_shadow_bundles(
         removed_cache_resume_markers=tuple(sorted(baseline_marker_paths - candidate_marker_paths)),
         changed_cache_resume_markers=tuple(changed_markers),
         readiness_changes=readiness_changes,
-        metric_deltas=_metric_deltas(baseline, candidate),
+        metric_deltas=compare_nested_metric_deltas(
+            _bundle_metric_inputs(baseline), _bundle_metric_inputs(candidate)
+        ),
     )
 
 
@@ -401,40 +403,12 @@ def _best_hash(artifact: LegalShadowArtifact) -> str | None:
     return artifact.observed_sha256 or artifact.declared_sha256
 
 
-def _metric_deltas(
-    baseline: LegalShadowBundle,
-    candidate: LegalShadowBundle,
-) -> dict[str, float]:
-    baseline_metrics = _bundle_numeric_metrics(baseline)
-    candidate_metrics = _bundle_numeric_metrics(candidate)
-    deltas: dict[str, float] = {}
-    for key in sorted(set(baseline_metrics) | set(candidate_metrics)):
-        old_value = baseline_metrics.get(key, 0.0)
-        new_value = candidate_metrics.get(key, 0.0)
-        if old_value != new_value:
-            deltas[key] = new_value - old_value
-    return deltas
-
-
-def _bundle_numeric_metrics(bundle: LegalShadowBundle) -> dict[str, float]:
-    metrics: dict[str, float] = {}
-    metrics.update(_flatten_numbers("table_counts", bundle.table_counts))
-    metrics.update(_flatten_numbers("quality", bundle.quality_summary))
-    metrics.update(_flatten_numbers("benchmark", bundle.benchmark_summary))
-    return metrics
-
-
-def _flatten_numbers(prefix: str, value: object) -> dict[str, float]:
-    if isinstance(value, bool):
-        return {}
-    if isinstance(value, int | float):
-        return {prefix: float(value)}
-    if isinstance(value, dict):
-        result: dict[str, float] = {}
-        for key, item in cast("dict[object, object]", value).items():
-            result.update(_flatten_numbers(f"{prefix}.{key}", item))
-        return result
-    return {}
+def _bundle_metric_inputs(bundle: LegalShadowBundle) -> dict[str, object]:
+    return {
+        "table_counts": bundle.table_counts,
+        "quality": bundle.quality_summary,
+        "benchmark": bundle.benchmark_summary,
+    }
 
 
 __all__ = [

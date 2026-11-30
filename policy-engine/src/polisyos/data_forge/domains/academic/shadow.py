@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import cast
 
 import duckdb
 from pydantic import Field
@@ -16,6 +15,7 @@ from polisyos.data_forge.domains.academic.knowledge.skg_store import (
 from polisyos.data_forge.kernel._base import DataForgeModel
 from polisyos.data_forge.kernel.io import sha256_file
 from polisyos.data_forge.kernel.io.generation_basis import compare_generation_basis
+from polisyos.data_forge.kernel.testing.differential import compare_nested_metric_deltas
 
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
 
@@ -83,7 +83,7 @@ class AcademicShadowDiff(DataForgeModel):
     removed_artifacts: tuple[str, ...] = Field(default_factory=tuple)
     changed_artifacts: tuple[str, ...] = Field(default_factory=tuple)
     readiness_changes: dict[str, tuple[object, object]] = Field(default_factory=dict)
-    metric_deltas: dict[str, float] = Field(default_factory=dict)
+    metric_deltas: dict[str, int | float] = Field(default_factory=dict)
 
     @property
     def has_changes(self) -> bool:
@@ -211,7 +211,9 @@ def compare_academic_shadow_bundles(
         removed_artifacts=tuple(sorted(baseline_paths - candidate_paths)),
         changed_artifacts=tuple(changed),
         readiness_changes=_readiness_changes(baseline, candidate),
-        metric_deltas=_metric_deltas(baseline, candidate),
+        metric_deltas=compare_nested_metric_deltas(
+            _bundle_metric_inputs(baseline), _bundle_metric_inputs(candidate)
+        ),
     )
 
 
@@ -361,39 +363,11 @@ def _readiness_changes(
     return changes
 
 
-def _metric_deltas(
-    baseline: AcademicShadowBundle,
-    candidate: AcademicShadowBundle,
-) -> dict[str, float]:
-    baseline_metrics = _bundle_numeric_metrics(baseline)
-    candidate_metrics = _bundle_numeric_metrics(candidate)
-    deltas: dict[str, float] = {}
-    for key in sorted(set(baseline_metrics) | set(candidate_metrics)):
-        old_value = baseline_metrics.get(key, 0.0)
-        new_value = candidate_metrics.get(key, 0.0)
-        if old_value != new_value:
-            deltas[key] = new_value - old_value
-    return deltas
-
-
-def _bundle_numeric_metrics(bundle: AcademicShadowBundle) -> dict[str, float]:
-    metrics: dict[str, float] = {}
-    metrics.update(_flatten_numbers("benchmark", bundle.readiness_summary.benchmark_metrics))
-    metrics.update(_flatten_numbers("qc", bundle.readiness_summary.qc_metrics))
-    return metrics
-
-
-def _flatten_numbers(prefix: str, value: object) -> dict[str, float]:
-    if isinstance(value, bool):
-        return {}
-    if isinstance(value, int | float):
-        return {prefix: float(value)}
-    if isinstance(value, dict):
-        result: dict[str, float] = {}
-        for key, item in cast("dict[object, object]", value).items():
-            result.update(_flatten_numbers(f"{prefix}.{key}", item))
-        return result
-    return {}
+def _bundle_metric_inputs(bundle: AcademicShadowBundle) -> dict[str, object]:
+    return {
+        "benchmark": bundle.readiness_summary.benchmark_metrics,
+        "qc": bundle.readiness_summary.qc_metrics,
+    }
 
 
 __all__ = [

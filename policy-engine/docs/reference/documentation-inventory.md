@@ -100,6 +100,34 @@ otherwise successful base read; denial of the base run-view authorization still
 blocks the read. This note documents the changed contract and operator
 response, not a runbook rehearsal or a fresh security acceptance result.
 
+## E02 audit execution impact (2026-11-30)
+
+The [continued-execution plan](https://github.com/DenisKopylov/polisyos/blob/main/E02-REMAINING-WORK-PLAN.md)
+records the selected checks and independent verdicts for the November audit.
+The pinned census below retains its original revision and scope.
+
+- Runtime registered dependencies execute against the captured attempt and
+  timeout snapshot. Construction and registration share the selected factory
+  identity. The DS15 acquisition projection checks the actually declared
+  lifecycle output set through its owner and refuses a missing generated output.
+- Scientist continuous monitors resolve the existing Core perturbation class
+  alias after the models are defined. Event schemas and the recorded claim
+  authority boundaries retain their previous definitions.
+- Foundry forecast diagnostics store ordered observation and sequence evidence
+  for a genuine joint conditional-coverage result. A historical GARCH report
+  stays readable, with current joint coverage and gate eligibility withheld
+  when that test cannot be reproduced.
+- Dashboard auth and Clerk handlers bind async results to the current session
+  and conversation. An authority denial discards the affected history cache.
+  The reference shell keeps independent request selections for each surface.
+  The generated binary SDK is verified against the guarded local download route.
+- Data Forge's Catalog facade uses a separate declared export mapping and
+  preserves cold import and exact owner identity. The verified public-surface
+  inventory includes the mapping as a selected source input.
+- DDM validates the batch subject and numerical evidence before projecting
+  readiness. Current bootstrap sampling writes its own rule version. Historic
+  index plans still replay under their original rule.
+
 ## Pinned baseline census (2026-10-14)
 
 The counts in this section describe the source baseline, not the later

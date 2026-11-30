@@ -30,6 +30,9 @@ telemetry, cost estimation, response parsing, and retry logic so domain packages
 - `LLMClientProtocol`
 - `TracedLLMClient`
 - `LLMProducerIntent`, `LLMProducerAdmissionGuard`
+- `LLMManagedProducerOutcomeError` carries the existing typed producer outcome.
+- `has_managed_prepared_producer_request` checks the existing managed request
+  scope used by the Scientist clients.
 - `LLMResponseData`
 - `extract_llm_response_data`
 - `polisyos.core.llm.cache_settlement` exact leaf: `CacheSettlementSession`, opaque handles, and
@@ -41,7 +44,7 @@ telemetry, cost estimation, response parsing, and retry logic so domain packages
 
 ## Current State
 
-- Last updated: 2026-10-09
+- Last updated: 2026-11-30
 - The package centers around `protocols.py`, `traced_client.py`, `response.py`, `settlement.py`, `cost.py`, and `retry.py`.
 - Token pricing is used only when usage is valid and cost is absent; invalid/missing usage or
   invalid reported cost remains unknown.

@@ -183,6 +183,9 @@ describe("PublicDecisionViewerPage", () => {
     expect(
       await screen.findByText(/client_token_not_server_issued/),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("public-decision-time-semantics"),
+    ).not.toBeInTheDocument();
     const request = new URL(String(fetchVerification.mock.calls[0]?.[0]));
     expect(request.pathname).toBe("/api/v1/public-decisions/verification");
     expect(request.searchParams.get("record_id")).toBe(
@@ -263,6 +266,22 @@ describe("PublicDecisionViewerPage", () => {
         screen.getByTestId(`verification-dimension-${dimension}`),
       ).toHaveTextContent("Not established");
     }
+    const timeSemantics = screen.getByTestId("public-decision-time-semantics");
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-as-of"),
+    ).toHaveTextContent("epoch_projection_not_established");
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-epoch"),
+    ).toHaveTextContent("Epoch not established");
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-validity"),
+    ).toHaveTextContent("not established");
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-revalidation"),
+    ).toHaveTextContent("not established");
+    expect(timeSemantics).not.toHaveTextContent(
+      authenticatedRecord().issued_at,
+    );
     expect(
       screen.queryByText("Decision verified", { exact: true }),
     ).not.toBeInTheDocument();
@@ -307,6 +326,9 @@ describe("PublicDecisionViewerPage", () => {
       ).toBeInTheDocument();
       expect(
         screen.queryByText("Authenticated candidate preview"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId("public-decision-time-semantics"),
       ).not.toBeInTheDocument();
       expect(
         screen.queryByText("Verification record authenticated"),

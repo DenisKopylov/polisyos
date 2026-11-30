@@ -445,7 +445,7 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
       );
       expect(
         label.getByTestId("time-semantics-revalidation"),
-      ).toHaveTextContent("not required");
+      ).toHaveTextContent("not established");
     }
   });
 

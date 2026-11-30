@@ -98,7 +98,7 @@ describe("ConditionalDeltaFigure", () => {
     ).toHaveTextContent("epochChrome.status.not_established");
     expect(
       temporalOwner.getByTestId("time-semantics-revalidation"),
-    ).toHaveTextContent("epochChrome.notRequired");
+    ).toHaveTextContent("epochChrome.status.not_established");
   });
 
   it("renders exact rational accounting through one two-rider disclosure chip", () => {

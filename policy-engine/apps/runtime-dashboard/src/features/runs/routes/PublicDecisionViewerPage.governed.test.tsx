@@ -227,9 +227,30 @@ describe("governed public record viewer", () => {
       expect(screen.getByTestId("governed-record-issuer")).toHaveTextContent(
         record.issuer_id,
       );
-      expect(screen.getByTestId("governed-record-issued-at")).toHaveTextContent(
-        record.issued_at,
+      expect(
+        within(screen.getByTestId("governed-record-issued-at")).getByText(
+          record.issued_at,
+        ),
+      ).toHaveAttribute("datetime", record.issued_at);
+      const timeSemantics = screen.getByTestId(
+        "public-decision-time-semantics",
       );
+      expect(
+        within(timeSemantics).getByTestId("time-semantics-as-of"),
+      ).toHaveTextContent("epoch_projection_not_established");
+      expect(
+        within(timeSemantics).getByTestId("time-semantics-epoch"),
+      ).toHaveTextContent("Epoch not established");
+      expect(
+        within(timeSemantics).getByTestId("time-semantics-epoch-status"),
+      ).toHaveTextContent("not established");
+      expect(
+        within(timeSemantics).getByTestId("time-semantics-validity"),
+      ).toHaveTextContent("not established");
+      expect(
+        within(timeSemantics).getByTestId("time-semantics-revalidation"),
+      ).toHaveTextContent("not established");
+      expect(timeSemantics).not.toHaveTextContent(record.issued_at);
       expect(
         screen.getByTestId("governed-record-key-status"),
       ).toHaveTextContent(
@@ -586,6 +607,9 @@ describe("governed public record viewer", () => {
         screen.queryByTestId("governed-public-document"),
       ).not.toBeInTheDocument();
       expect(
+        screen.queryByTestId("public-decision-time-semantics"),
+      ).not.toBeInTheDocument();
+      expect(
         screen.queryByText(/The retained observation applies/),
       ).not.toBeInTheDocument();
     },
@@ -600,6 +624,9 @@ describe("governed public record viewer", () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByTestId("governed-public-document"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("public-decision-time-semantics"),
     ).not.toBeInTheDocument();
   });
 

@@ -3,6 +3,10 @@ import { Link, useParams } from "react-router-dom";
 
 import { RouteIconProvider } from "@/app/providers/RouteIconProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { Badge, Button } from "@polisyos/atlas-ui";
 
 import {
@@ -238,6 +242,17 @@ export default function PublicDecisionViewerPage() {
       </header>
 
       <main className="mx-auto max-w-7xl px-4 py-6">
+        {(authenticatedGoverned || authenticated) && (
+          <section
+            className="border-line bg-panel mb-4 rounded-2xl border p-4"
+            data-testid="public-decision-time-semantics"
+          >
+            <h2 className="mb-2 text-sm font-semibold">
+              {t("epochChrome.eyebrow")}
+            </h2>
+            <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
+          </section>
+        )}
         {!current ? (
           <p role="status">{t("common.loading")}</p>
         ) : authenticatedGoverned ? (

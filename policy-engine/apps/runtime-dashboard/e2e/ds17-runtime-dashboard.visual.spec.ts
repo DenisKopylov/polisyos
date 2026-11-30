@@ -70,7 +70,7 @@ async function expectThreeTemporalOwners(
     );
     await expect(
       owner.getByTestId("time-semantics-revalidation"),
-    ).toContainText("not required");
+    ).toContainText("not established");
   }
 }
 

@@ -136,9 +136,11 @@ export function TimeSemanticsLabel({
         label={t("epochChrome.revalidation")}
         testId="revalidation"
         value={t(
-          epoch.revalidationRequired
-            ? "epochChrome.required"
-            : "epochChrome.notRequired",
+          epoch.kind === "nonreceipt"
+            ? "epochChrome.status.not_established"
+            : epoch.revalidationRequired
+              ? "epochChrome.required"
+              : "epochChrome.notRequired",
         )}
       />
       {children}

@@ -94,7 +94,7 @@ const projectionTime = {
     source_as_of: "2026-08-29T11:58:00Z",
     state: "observed",
   },
-  payloadAsOf: "2026-08-29T12:00:00Z",
+  payloadAsOf: "2026-08-29T12:01:00Z",
 } as const;
 
 function route(): AcquisitionRouteProjection {
@@ -277,21 +277,25 @@ function tree(epochValue: EpochSemantics, child: ReactElement) {
   );
 }
 
-function caseTree(epochValue: EpochSemantics) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+function caseTree(queryClient: QueryClient, epochValue?: EpochSemantics) {
+  const workspace = (
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={["/runs/run-1/case"]}>
+        <Routes>
+          <Route element={<CaseWorkspacePage />} path="/runs/:runId/case" />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
   return (
     <LocaleProvider>
-      <EpochSemanticsProvider value={epochValue}>
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={["/runs/run-1/case"]}>
-            <Routes>
-              <Route element={<CaseWorkspacePage />} path="/runs/:runId/case" />
-            </Routes>
-          </MemoryRouter>
-        </QueryClientProvider>
-      </EpochSemanticsProvider>
+      {epochValue ? (
+        <EpochSemanticsProvider value={epochValue}>
+          {workspace}
+        </EpochSemanticsProvider>
+      ) : (
+        workspace
+      )}
     </LocaleProvider>
   );
 }
@@ -394,44 +398,92 @@ describe("acquisition decision-root time semantics", () => {
         within(semantics).getByTestId("time-semantics-payload-as-of"),
       ).toHaveTextContent(projectionTime.payloadAsOf);
       expect(
+        within(semantics).getByTestId("time-semantics-as-of"),
+      ).toHaveTextContent("2026-08-29T12:00:00Z");
+      expect(
+        within(semantics).getByTestId("time-semantics-observed-at"),
+      ).toHaveTextContent(projectionTime.freshness.observed_at);
+      expect(
+        within(semantics).getByTestId("time-semantics-source-as-of"),
+      ).toHaveTextContent(projectionTime.freshness.source_as_of);
+      expect(
         within(semantics).getByTestId("time-semantics-source-state"),
       ).toHaveTextContent("observed");
     },
   );
 
-  it("keeps both case-workspace decision branches under admitted epoch semantics", () => {
-    useAcquisitionRoutesMock.mockReturnValue({
-      data: { packet: { routes: [route()], run_id: "run-1" } },
-      isLoading: false,
-    });
-    const acquisition = render(caseTree(epoch("current")));
-    const caseRoot = screen.getByTestId("case-workspace-page");
-    expect(
-      within(
-        within(caseRoot).getByTestId("case-workspace-boundary-time-semantics"),
-      ).getByTestId("time-semantics-epoch-status"),
-    ).toHaveTextContent("current");
-    expect(
-      within(
-        within(caseRoot).getByTestId("acquisition-approval-time-semantics"),
-      ).getByTestId("time-semantics-epoch-status"),
-    ).toHaveTextContent("current");
-    acquisition.unmount();
+  it.each([
+    {
+      branch: "acquisition",
+      routes: [route()],
+      branchRoot: "acquisition-approval-flow",
+      branchSemantics: "acquisition-approval-time-semantics",
+    },
+    {
+      branch: "human decision",
+      routes: [],
+      branchRoot: "human-decision-workspace",
+      branchSemantics: "case-workspace-time-semantics",
+    },
+  ])(
+    "keeps the case boundary and $branch branch under the same scoped epoch evidence",
+    ({ routes, branchRoot, branchSemantics }) => {
+      useAcquisitionRoutesMock.mockReturnValue({
+        data: { packet: { routes, run_id: "run-1" } },
+        isLoading: false,
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { rerender } = render(caseTree(queryClient, epoch("current")));
+      const caseRoot = screen.getByTestId("case-workspace-page");
+      const selectedBranch = within(caseRoot).getByTestId(branchRoot);
 
-    useAcquisitionRoutesMock.mockReturnValue({
-      data: { packet: { routes: [], run_id: "run-1" } },
-      isLoading: false,
-    });
-    const human = render(caseTree(epoch("current")));
-    const humanRoot = screen.getByTestId("human-decision-workspace");
-    expect(
-      within(humanRoot).getByTestId("case-workspace-time-semantics"),
-    ).toHaveTextContent("current");
-    human.rerender(caseTree(epoch("revalidation_required")));
-    expect(
-      within(screen.getByTestId("human-decision-workspace")).getByTestId(
-        "case-workspace-time-semantics",
-      ),
-    ).toHaveTextContent("revalidation required");
-  });
+      function expectCaseTimes(fields: Readonly<Record<string, string>>) {
+        const workspace = within(screen.getByTestId("case-workspace-page"));
+        const boundary = workspace.getByTestId(
+          "case-workspace-boundary-time-semantics",
+        );
+        const branch = within(workspace.getByTestId(branchRoot)).getByTestId(
+          branchSemantics,
+        );
+        for (const ownershipSurface of [boundary, branch]) {
+          for (const [field, expected] of Object.entries(fields)) {
+            const entry = within(ownershipSurface).getByTestId(
+              `time-semantics-${field}`,
+            );
+            expect(within(entry).getByText(expected)).toBeInTheDocument();
+          }
+        }
+      }
+
+      expectCaseTimes({
+        "as-of": "2026-08-29T12:00:00Z",
+        epoch: digest("a"),
+        "epoch-status": "current",
+        validity: "active",
+        revalidation: "not required",
+      });
+
+      rerender(caseTree(queryClient, epoch("revalidation_required")));
+      expect(screen.getByTestId("case-workspace-page")).toBe(caseRoot);
+      expect(within(caseRoot).getByTestId(branchRoot)).toBe(selectedBranch);
+      expectCaseTimes({
+        "as-of": "2026-08-29T13:00:00Z",
+        epoch: digest("b"),
+        "epoch-status": "revalidation required",
+        validity: "review_required",
+        revalidation: "required",
+      });
+
+      rerender(caseTree(queryClient));
+      expectCaseTimes({
+        "as-of": "epoch_projection_not_established",
+        epoch: "Epoch not established",
+        "epoch-status": "not established",
+        validity: "not established",
+        revalidation: "not established",
+      });
+    },
+  );
 });

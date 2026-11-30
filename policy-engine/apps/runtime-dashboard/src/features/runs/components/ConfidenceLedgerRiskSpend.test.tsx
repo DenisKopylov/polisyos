@@ -139,7 +139,7 @@ describe("ConfidenceLedgerRiskSpend", () => {
     ).toHaveTextContent("epochChrome.status.not_established");
     expect(
       temporalOwner.getByTestId("time-semantics-revalidation"),
-    ).toHaveTextContent("epochChrome.notRequired");
+    ).toHaveTextContent("epochChrome.status.not_established");
 
     const sections = [
       ...document.querySelectorAll<HTMLElement>("[data-confidence-section]"),

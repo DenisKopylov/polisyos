@@ -1,4 +1,4 @@
-import { lazy, type ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -78,6 +78,8 @@ vi.mock("@/features/dashboard/routes.public", () => ({
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
   useI18n: () => ({
+    locale: "en",
+    setLocale: vi.fn(),
     t: (path: string) => workspaceAccessMessages[path] ?? path,
   }),
 }));
@@ -117,8 +119,8 @@ import { RouteErrorElement } from "@/app/routes/RouteErrorElement";
 import { TabBoundary } from "@/app/routes/TabBoundary";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { RuntimeApiRequestError } from "@/api/http";
-import { evidenceRoute } from "@/features/evidence/route";
-import { HeroSection } from "@/features/landing/components/HeroSection";
+import { evidenceRoute } from "@/features/evidence/routes.public";
+import { landingRoute } from "@/features/landing";
 import { buildFeatureFlags } from "@/test/featureFlags";
 
 const interfaceModeStorageKey = "polisyos.runtime.interface-mode";
@@ -146,7 +148,12 @@ function HomeEntryRoutes({ entry }: { entry: string }) {
     <InterfaceModeProvider>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
-          <Route path="/welcome" element={<HeroSection />} />
+          <Route
+            path={landingRoute.path}
+            element={
+              <Suspense fallback={null}>{landingRoute.element}</Suspense>
+            }
+          />
           <Route
             path="/"
             element={
@@ -497,12 +504,14 @@ describe("route boundaries", () => {
       const user = userEvent.setup();
       render(<HomeEntryRoutes entry="/welcome" />);
 
-      const quickEntry = screen.getByRole("link", {
+      const quickEntry = await screen.findByRole("link", {
         name: "landing.heroExploreCta",
       });
       expect(quickEntry).toHaveAttribute("href", "/?mode=clerk");
-      await user.tab();
-      await user.tab();
+      // The trust link, two language buttons, and sign-in link precede the quick entry.
+      for (let tab = 0; tab < 5; tab += 1) {
+        await user.tab();
+      }
       expect(quickEntry).toHaveFocus();
       await user.keyboard("{Enter}");
 

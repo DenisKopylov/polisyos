@@ -389,6 +389,9 @@ describe("AcquisitionApprovalFlow", () => {
       within(semantics).getByTestId("time-semantics-as-of"),
     ).toHaveTextContent("2026-08-29T12:00:00Z");
     expect(
+      within(semantics).getByTestId("time-semantics-epoch"),
+    ).toHaveTextContent(digest("a"));
+    expect(
       within(semantics).getByTestId("time-semantics-epoch-status"),
     ).toHaveTextContent("current");
     expect(
@@ -401,6 +404,9 @@ describe("AcquisitionApprovalFlow", () => {
     );
     expect(moved.getByTestId("time-semantics-as-of")).toHaveTextContent(
       "2026-08-29T13:00:00Z",
+    );
+    expect(moved.getByTestId("time-semantics-epoch")).toHaveTextContent(
+      digest("b"),
     );
     expect(moved.getByTestId("time-semantics-epoch-status")).toHaveTextContent(
       "revalidation required",

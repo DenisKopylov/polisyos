@@ -1,8 +1,36 @@
 import { render, screen } from "@testing-library/react";
 
-import { TimeSemanticsLabel } from "./TimeSemanticsLabel";
+import { epochNonreceipt, TimeSemanticsLabel } from "./TimeSemanticsLabel";
 
 describe("TimeSemanticsLabel", () => {
+  it("does not present missing epoch evidence as a revalidation exemption", () => {
+    const { rerender } = render(
+      <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />,
+    );
+    expect(screen.getByTestId("time-semantics-revalidation")).toHaveTextContent(
+      /Revalidation:\s*not established/u,
+    );
+
+    rerender(
+      <TimeSemanticsLabel
+        epochSemantics={{
+          asOf: "2026-07-20T12:00:00Z",
+          asOfReason: null,
+          currentEpochRef: `sha256:${"a".repeat(64)}`,
+          epochRefs: [`sha256:${"a".repeat(64)}`],
+          kind: "admitted",
+          projectionSemanticHash: `sha256:${"b".repeat(64)}`,
+          revalidationRequired: false,
+          status: "current",
+          validityStatus: "active",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("time-semantics-revalidation")).toHaveTextContent(
+      /Revalidation:\s*not required/u,
+    );
+  });
+
   it("never maps source observation state to cache-age staleness", () => {
     render(
       <TimeSemanticsLabel

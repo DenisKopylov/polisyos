@@ -17,6 +17,7 @@ import {
 } from "@/app/auth/authSession";
 import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { API_BASE_URL } from "@/shared/lib/constants";
+import { coreArtifactRefSchema } from "@/shared/lib/domain/evidence";
 
 export type AuthorityValue = RunAuthorityProjection["values"][number];
 export type { AuthoritySurface };
@@ -138,15 +139,19 @@ export function useRunAuthorityValues(
     .filter((value) => value.surface === surface)
     .map(toMember);
 
-  const stress = query.data?.stress_scenarios;
-  const evidence = stress?.scenario_evidence;
-  const stressScenarios =
+  const scientificProjection =
     surface === "scientific" &&
     scope?.cellId &&
     query.isSuccess &&
     !query.isFetching &&
     !query.isPaused &&
-    query.data.run_id === runId &&
+    query.data.run_id === runId
+      ? query.data
+      : undefined;
+
+  const stress = scientificProjection?.stress_scenarios;
+  const evidence = stress?.scenario_evidence;
+  const stressScenarios =
     stress?.schema_version ===
       "polisyos.runtime.workflow_stress_refutation_projection.v1" &&
     stress.predicate_status === "recomputed" &&
@@ -165,5 +170,23 @@ export function useRunAuthorityValues(
         ]
       : [];
 
-  return { values, stressScenarios };
+  const diagnostic = scientificProjection?.sensitivity_diagnostic;
+  const sensitivityDiagnostics =
+    diagnostic?.schema_version ===
+      "polisyos.runtime.run_sensitivity_diagnostic_projection.v1" &&
+    diagnostic.authority_purpose === "diagnostic_candidate_only" &&
+    diagnostic.predicate_status === "recomputed" &&
+    diagnostic.method_fqn === "causal.treatment_effects.tmle@1.0.0" &&
+    diagnostic.effect_scale === "risk_ratio" &&
+    diagnostic.profile === "selected_binary_tmle_risk_ratio.v1" &&
+    Number.isFinite(diagnostic.e_value) &&
+    diagnostic.e_value >= 1 &&
+    Number.isFinite(diagnostic.risk_ratio) &&
+    diagnostic.risk_ratio > 0 &&
+    diagnostic.result_ref?.manifest_profile_sha256 &&
+    coreArtifactRefSchema.safeParse(diagnostic.result_ref).success
+      ? [diagnostic]
+      : [];
+
+  return { values, stressScenarios, sensitivityDiagnostics };
 }

@@ -3,10 +3,8 @@ import { useI18n } from "@/shared/i18n/LocaleProvider";
 
 export function ScientificDepthPanel({ runId }: { runId: string }) {
   const { t } = useI18n();
-  const { values, stressScenarios } = useRunAuthorityValues(
-    runId,
-    "scientific",
-  );
+  const { values, stressScenarios, sensitivityDiagnostics } =
+    useRunAuthorityValues(runId, "scientific");
 
   return (
     <section data-testid="scientific-depth-panel">
@@ -27,6 +25,43 @@ export function ScientificDepthPanel({ runId }: { runId: string }) {
           ))}
         </ul>
       </div>
+
+      {sensitivityDiagnostics.map((diagnostic) => (
+        <section
+          aria-label={t("runSensitivity.title")}
+          className="border-line mt-4 space-y-4 rounded-lg border p-4"
+          data-authority-purpose={diagnostic.authority_purpose}
+          data-testid="run-sensitivity-diagnostic"
+          key={diagnostic.result_ref.artifact_id}
+        >
+          <h3 className="font-semibold">{t("runSensitivity.title")}</h3>
+          <p className="text-muted text-sm">
+            {t("runSensitivity.candidateOnly")}
+          </p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            <dt>{t("runSensitivity.eValue")}</dt>
+            <dd data-testid="run-sensitivity-e-value">{diagnostic.e_value}</dd>
+            <dt>{t("runSensitivity.riskRatio")}</dt>
+            <dd data-testid="run-sensitivity-risk-ratio">
+              {diagnostic.risk_ratio}
+            </dd>
+            <dt>{t("runSensitivity.method")}</dt>
+            <dd>
+              <code className="break-all">{diagnostic.method_fqn}</code>
+            </dd>
+          </dl>
+          <details className="text-sm">
+            <summary>{t("runSensitivity.source")}</summary>
+            <dl className="mt-2 space-y-1">
+              <dt>{t("runSensitivity.result")}</dt>
+              <dd className="grid gap-1 break-all">
+                <code>{diagnostic.result_ref.artifact_id}</code>
+                <code>{diagnostic.result_ref.manifest_profile_sha256}</code>
+              </dd>
+            </dl>
+          </details>
+        </section>
+      ))}
 
       {stressScenarios.map((stress) => (
         <section

@@ -4346,6 +4346,15 @@
     "sourceCurrentness": "Source currentness",
     "unknown": "Unknown"
   },
+  "runSensitivity": {
+    "title": "Sensitivity to unmeasured confounding",
+    "candidateOnly": "Diagnostic candidate only",
+    "eValue": "E-value",
+    "riskRatio": "Risk ratio",
+    "method": "Method",
+    "source": "Source details",
+    "result": "Diagnostic artifact and profile"
+  },
   "runStress": {
     "authorityValues": "Scientific authority values",
     "title": "Stress scenario diagnostics",

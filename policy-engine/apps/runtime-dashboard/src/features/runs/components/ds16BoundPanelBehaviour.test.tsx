@@ -148,6 +148,211 @@ const R6_STRESS_SCENARIOS = {
   total_scenarios_evaluated: 2,
 } satisfies StressScenarios;
 
+// Retained secured R1 response read by the separate R4 Runtime process.
+// SHA-256 d7a2de4e72c69870fd84e209c584d440cdb236da68adb30b49ac2eb1301ad239.
+const R1_AUTHORITY_VALUES = {
+  run_id: "run-eval-safety",
+  inventory_version: "ds16-c05.1",
+  retirement_commit: "bc1d01001",
+  values: [
+    {
+      value_id: "readiness.composite_verdict",
+      surface: "readiness",
+      state: "refused",
+      refusal_code: "no_runtime_composition_rule",
+      reason:
+        "No governed artifact defines how a readiness verdict is composed. The retired surface derived one from local thresholds, regexes, dwell state and disputes; the inputs are served by their own owners, the composition rule does not exist.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "readiness.lens_projection",
+      surface: "readiness",
+      state: "refused",
+      refusal_code: "owned_by_another_surface",
+      reason:
+        "Stakeholder-lens projection is audience mapping, owned by the DS0/DS3 audience grammar. DS16 references that grammar and may not re-derive it.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts",
+      owner_surface: "atlas audience mapping (DS0/DS3)",
+    },
+    {
+      value_id: "readiness.fairness_audit",
+      surface: "readiness",
+      state: "refused",
+      refusal_code: "analysis_not_runtime_resident",
+      reason:
+        "Fairness analysis is resident in the offline scientist and foundry packages and has no presence in the HTTP runtime. Serving it would establish an analysis capability, which this slice explicitly does not claim.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "readiness.harm_assessment",
+      surface: "readiness",
+      state: "refused",
+      refusal_code: "analysis_not_runtime_resident",
+      reason:
+        "Harm assessment is resident in the offline scientist and foundry packages and has no presence in the HTTP runtime. Serving it would establish an analysis capability, which this slice explicitly does not claim.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "readiness.embargo_overlay",
+      surface: "readiness",
+      state: "refused",
+      refusal_code: "no_runtime_producer",
+      reason:
+        "No embargo concept exists anywhere in the source tree under any name; the retired overlay was constructed entirely on the surface.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "readiness.slow_review",
+      surface: "readiness",
+      state: "refused",
+      refusal_code: "no_runtime_producer",
+      reason:
+        "Slow-review requirements were derived from browser dwell state held in local storage. Dwell time is interaction state and never became a runtime value.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "readiness.revocation_ledger",
+      surface: "readiness",
+      state: "refused",
+      refusal_code: "no_runtime_producer",
+      reason:
+        "No revocation ledger exists. The one 'revocation' token in the served schema is a step-up authentication class on a reissue endpoint, an unrelated concept.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/publicSectorReadiness.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "scientific.identifiability_remedy",
+      surface: "scientific",
+      state: "refused",
+      refusal_code: "no_runtime_estimator",
+      reason:
+        "Identifiability state is served on QuantityUncertainty and was bound correctly by the retired surface. The REMEDY — which dataset, RCT or instrument would repair it, and its acquisition ref — requires an acquisition planner that does not exist in the source tree.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/scientificDepth.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "scientific.sensitivity_e_value",
+      surface: "scientific",
+      state: "refused",
+      refusal_code: "no_runtime_estimator",
+      reason:
+        "The selected E-value serves sensitivity diagnostics. Governed decisions require independently admitted effect evidence.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/scientificDepth.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "scientific.cohort_timeline",
+      surface: "scientific",
+      state: "refused",
+      refusal_code: "analysis_not_runtime_resident",
+      reason:
+        "Cohort transition analysis is resident offline and is not served per run; the retired timeline interpolated shares that no runtime computation produced.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/scientificDepth.ts",
+      owner_surface: null,
+    },
+    {
+      value_id: "scientific.stress_ranking",
+      surface: "scientific",
+      state: "refused",
+      refusal_code: "no_runtime_producer",
+      reason:
+        "This projection has no selected stress ranking for the run. Scientist stress tests can produce reports for configured scenarios.",
+      retired_from:
+        "apps/runtime-dashboard/src/features/runs/domain/scientificDepth.ts",
+      owner_surface: null,
+    },
+  ],
+  sensitivity_diagnostic: {
+    schema_version: "polisyos.runtime.run_sensitivity_diagnostic_projection.v1",
+    authority_purpose: "diagnostic_candidate_only",
+    predicate_status: "recomputed",
+    method_fqn: "causal.treatment_effects.tmle@1.0.0",
+    effect_scale: "risk_ratio",
+    profile: "selected_binary_tmle_risk_ratio.v1",
+    risk_ratio: 1.9111978724097343,
+    e_value: 3.2308491275122937,
+    result_ref: {
+      artifact_id:
+        "sha256:99c65bc2bdd16e38315a266066e5b7e6588f708fc8c7365209b115e5c0f085fe",
+      kind: "ir.sensitivity_result",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:c8d325c7adafa2019be596f4bd22e4ad4948c6f84f25e7d064f8caaf672061e8",
+    },
+    observation_ref: {
+      artifact_id:
+        "sha256:f7cb5fa8b58228178f0264a2f63990b1dac22ee3fe2ab11f9f1cca15280be853",
+      kind: "ir.observational_data",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:7ae8ed5040e5f40c8907d4d047468eb7e465038799d365654540405e2e5138e2",
+    },
+    estimand_ref: {
+      artifact_id:
+        "sha256:36a621bb2d16b7a5094342d6f4c12cb99c2c5269f691a7a47055726bb8f14690",
+      kind: "ir.estimand_ast",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:67a85f2623a7f3e1dfcf2498c25acaff37eaf9a898c046de29cf61e2dd27f0a1",
+    },
+    method_result_ref: {
+      artifact_id:
+        "sha256:771d5a41fb66314bfdd9211ee4417967afd15a88ffd10791226f099f08a19a71",
+      kind: "scientist.method_result.causal.treatment_effects",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:5463550113a4addf1684f4d34ead99fa0686bd26dbd7cf4b2f698cab019ac06b",
+    },
+    method_evidence_ref: {
+      artifact_id:
+        "sha256:1674c5097d5f1d9b89bc29cdc17ed2ba9dc0745b443f38fcdda2af7faf480ece",
+      kind: "scientist.method_evidence",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:d35182a9743294e351980825fa3b94a2d0e618f8a5b3d6b7a356430f8f2c37e9",
+    },
+    base_sensitivity_ref: {
+      artifact_id:
+        "sha256:4e0e85949c858857dde345b2d2a2e43900643282b8110af822142b4066f045b7",
+      kind: "ir.sensitivity_result",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:195891b0479e632e8addcd2b934d3063c8261a22b7f2ce29fc00373f48c71d32",
+    },
+    causal_completion_ref: {
+      artifact_id:
+        "sha256:ca9989001635332b1cafd29aa847cf2f55df6f61d6da47e13cf0943545dccb57",
+      kind: "core.run_invocation_attempt",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:ea7b7e6cb5cdb8e44405d05940e24b44bd1288020db73cf9e2c12216e579db24",
+    },
+    diagnostic_completion_ref: {
+      artifact_id:
+        "sha256:eb26097c010267787710739641e9ff9f164a34bcc62d0b7d43ebfb06935a01e2",
+      kind: "core.run_invocation_attempt",
+      media_type: "application/json",
+      manifest_profile_sha256:
+        "sha256:9bf22a06b70083aea39ee45c71a7b82aa036086d0303213a99e92cd97d5c2a00",
+    },
+  },
+} satisfies RunAuthorityProjection;
+
 type Refusal = {
   owner_surface: string | null;
   reason: string;
@@ -189,18 +394,28 @@ function serve(
     stressScenarios?: StressScenarios;
   } = {},
 ) {
+  return serveProjection(
+    {
+      inventory_version: "ds16-c05.1",
+      retirement_commit: "bc1d01001",
+      run_id: responseRunId,
+      stress_scenarios: stressScenarios,
+      values,
+    },
+    beforeResponse,
+  );
+}
+
+function serveProjection(
+  projection: Record<string, unknown>,
+  beforeResponse?: Promise<void>,
+) {
   const requestedRuns: string[] = [];
   server.use(
     http.get(ENDPOINT, async ({ params }) => {
       requestedRuns.push(String(params.runId));
       await beforeResponse;
-      return HttpResponse.json({
-        inventory_version: "ds16-c05.1",
-        retirement_commit: "bc1d01001",
-        run_id: responseRunId,
-        stress_scenarios: stressScenarios,
-        values,
-      });
+      return HttpResponse.json(projection);
     }),
   );
   return requestedRuns;
@@ -351,7 +566,136 @@ describe("DS16-C05 bound panel behaviour", () => {
     expect(
       screen.queryByTestId("stress-scenario-diagnostics"),
     ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("run-sensitivity-diagnostic"),
+    ).not.toBeInTheDocument();
     expect(requestedRuns).toEqual([RUN_ID]);
+  });
+
+  it("renders the secured R1 candidate and withdraws it until the exact source returns", async () => {
+    const requestedRuns = serveProjection(R1_AUTHORITY_VALUES);
+    const runId = R1_AUTHORITY_VALUES.run_id;
+    const { queryClient } = renderWithProviders(
+      <>
+        <PublicSectorReadinessPanel runId={runId} />
+        <ScientificDepthPanel runId={runId} />
+      </>,
+    );
+
+    const diagnostic = await screen.findByRole("region", {
+      name: "Sensitivity to unmeasured confounding",
+    });
+    const panel = within(diagnostic);
+    expect(diagnostic).toHaveAttribute(
+      "data-authority-purpose",
+      "diagnostic_candidate_only",
+    );
+    expect(panel.getByText("Diagnostic candidate only")).toBeVisible();
+    expect(panel.getByTestId("run-sensitivity-e-value")).toHaveTextContent(
+      /^3\.2308491275122937$/u,
+    );
+    expect(panel.getByTestId("run-sensitivity-risk-ratio")).toHaveTextContent(
+      /^1\.9111978724097343$/u,
+    );
+    expect(
+      panel.getByText(R1_AUTHORITY_VALUES.sensitivity_diagnostic.method_fqn),
+    ).toBeVisible();
+    expect(
+      panel.getByText(
+        R1_AUTHORITY_VALUES.sensitivity_diagnostic.result_ref.artifact_id,
+      ),
+    ).toBeInTheDocument();
+    expect(requestedRuns).toEqual([runId]);
+    expect(screen.getAllByTestId("authority-refusal")).toHaveLength(11);
+    expect(rowFor("scientific.stress_ranking")).toHaveAttribute(
+      "data-refusal-code",
+      "no_runtime_producer",
+    );
+    expect(
+      screen.queryByTestId("stress-scenario-diagnostics"),
+    ).not.toBeInTheDocument();
+
+    let finishWithdrawal!: () => void;
+    const withdrawal = new Promise<void>((resolve) => {
+      finishWithdrawal = resolve;
+    });
+    const withdrawnRequests = serveProjection(
+      { ...R1_AUTHORITY_VALUES, sensitivity_diagnostic: undefined },
+      withdrawal,
+    );
+    const key = ["runs", runId, "authority-values"];
+    const revalidation = queryClient.refetchQueries({ queryKey: key });
+    try {
+      await waitFor(() => expect(withdrawnRequests).toEqual([runId]));
+      await waitFor(() => expect(diagnostic).not.toBeInTheDocument());
+    } finally {
+      finishWithdrawal();
+      await act(() => revalidation);
+    }
+    expect(
+      screen.queryByTestId("run-sensitivity-diagnostic"),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("authority-refusal")).toHaveLength(11);
+
+    const restoredRequests = serveProjection(R1_AUTHORITY_VALUES);
+    await act(() => queryClient.refetchQueries({ queryKey: key }));
+    expect(
+      await screen.findByTestId("run-sensitivity-e-value"),
+    ).toHaveTextContent(/^3\.2308491275122937$/u);
+    expect(restoredRequests).toEqual([runId]);
+  });
+
+  it.each([
+    ["a different run", "another-run", {}],
+    [
+      "an additive effect",
+      R1_AUTHORITY_VALUES.run_id,
+      { effect_scale: "risk_difference" },
+    ],
+    [
+      "a supplied predicate",
+      R1_AUTHORITY_VALUES.run_id,
+      { predicate_status: "consumer_asserted" },
+    ],
+    [
+      "an authority promotion",
+      R1_AUTHORITY_VALUES.run_id,
+      { authority_purpose: "publication" },
+    ],
+    [
+      "a nonnumeric diagnostic",
+      R1_AUTHORITY_VALUES.run_id,
+      { e_value: "3.23" },
+    ],
+    ["an invalid risk ratio", R1_AUTHORITY_VALUES.run_id, { risk_ratio: 0 }],
+    [
+      "missing selected artifact profile",
+      R1_AUTHORITY_VALUES.run_id,
+      {
+        result_ref: {
+          ...R1_AUTHORITY_VALUES.sensitivity_diagnostic.result_ref,
+          manifest_profile_sha256: null,
+        },
+      },
+    ],
+  ])("withholds the sensitivity values for %s", async (_, runId, fields) => {
+    const selectedRun = R1_AUTHORITY_VALUES.run_id;
+    const requestedRuns = serveProjection({
+      ...R1_AUTHORITY_VALUES,
+      run_id: runId,
+      sensitivity_diagnostic: {
+        ...R1_AUTHORITY_VALUES.sensitivity_diagnostic,
+        ...fields,
+      },
+    });
+    renderWithProviders(<ScientificDepthPanel runId={selectedRun} />);
+    await waitFor(() =>
+      expect(rowFor("scientific.stress_ranking")).toBeDefined(),
+    );
+    expect(
+      screen.queryByTestId("run-sensitivity-diagnostic"),
+    ).not.toBeInTheDocument();
+    expect(requestedRuns).toEqual([selectedRun]);
   });
 
   it("renders the ordered R6 scenarios while stress ranking remains refused", async () => {

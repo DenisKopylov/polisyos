@@ -188,3 +188,9 @@ When the Runtime returns finite stress evidence, the scientific-depth panel
 shows the selected scenarios, objective threshold, and recomputed Level 5
 fraction. The authority panel still displays the status the server returned
 for each authority value, including a refusal to rank when applicable.
+
+The scientific-depth panel shows a selected binary TMLE sensitivity result
+when the run response includes its supported risk-ratio profile. The section
+identifies the method and scale, shows the reported risk ratio and E-value,
+and labels the result as a diagnostic candidate. It uses the shared request
+above and clears the values while the selected evidence is being refreshed.

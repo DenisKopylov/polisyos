@@ -89,6 +89,14 @@ describe("DS16-C02 successor containment gate", watchdog, () => {
       expect(mintedValueFindings(source, name), `${name} clean`).toEqual([]);
     }
 
+    const derivedEValue = scientificSource.replace(
+      "{diagnostic.e_value}",
+      "{diagnostic.risk_ratio * diagnostic.risk_ratio}",
+    );
+    expect(
+      mintedValueFindings(derivedEValue, "ScientificDepthPanel"),
+    ).toContain("local-arithmetic");
+
     // Each violating shape is built from the REAL readiness source, so the gate
     // is exercised against the file it guards rather than against a fixture.
     const violations: Array<[string, string, readonly string[]]> = [
@@ -196,6 +204,13 @@ export function PublicSectorReadinessPanel() {
         "common.no",
         "common.output",
         SANCTIONED_REFUSAL_KEY,
+        "runSensitivity.candidateOnly",
+        "runSensitivity.eValue",
+        "runSensitivity.method",
+        "runSensitivity.result",
+        "runSensitivity.riskRatio",
+        "runSensitivity.source",
+        "runSensitivity.title",
         "runStress.authorityValues",
         "runStress.direction",
         "runStress.evaluatedCount",

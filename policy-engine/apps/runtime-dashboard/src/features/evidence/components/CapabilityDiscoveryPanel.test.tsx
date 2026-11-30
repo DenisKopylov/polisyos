@@ -14,87 +14,145 @@ vi.mock("@/api/hooks/useCapabilitySearch", async () => {
 
 import { LocaleProvider, useI18n } from "@/shared/i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
-import { createCapabilitySearchRequest } from "@/api/hooks/useCapabilitySearch";
+import {
+  createCapabilitySearchRequest,
+  fetchCapabilitySearch,
+  type CapturedCapabilitySearch,
+} from "@/api/hooks/useCapabilitySearch";
+import { decodeCapabilityDiscoveryDom } from "@/features/evidence/export/capabilityDiscoveryTwin";
 
 import { CapabilityDiscoveryPanel } from "./CapabilityDiscoveryPanel";
 
 describe("CapabilityDiscoveryPanel", () => {
   it.each(["REVIEWER", "EXPERT"] as const)(
     "renders typed negative reasons for the %s audience",
-    (audience) => {
-      useCapabilitySearchMock.mockReturnValue({
-        data: {
-          rawBytes: new Uint8Array(),
-          response: {
-            frontier: {
-              candidates: [],
-              completeness_status: "complete",
-              evaluated_count: 1,
-              index_version_refs: [],
-              indexes_used: [],
-              incompleteness_reasons: [],
-              no_hit_frontier: [],
-              rejected_candidates: [],
-              requested_count: 1,
-              returned_count: 1,
-            },
-            request: {
-              audience,
-              resource_kinds: ["agent"],
-              search: { allowed_modes: ["lexical"], query_text: "candidate" },
-            },
-            results: [
-              {
-                authority_result: {
-                  producer_ref: "authority-owner",
-                  provenance_refs: ["authority-receipt"],
-                  reason_codes: ["not_established"],
-                  state: "bridge_missing",
-                  time: {
-                    freshness: "current",
-                    observed_at: "2026-08-26T00:00:00Z",
-                  },
-                },
-                capability_ref: "test-capability",
-                description: "A generic candidate",
-                discovery_result: {
-                  producer_ref: "index-owner",
-                  provenance_refs: ["index-receipt"],
-                  reason_codes: ["index_stale"],
-                  state: "index_stale",
-                  time: {
-                    freshness: "stale",
-                    observed_at: "2026-08-26T00:00:00Z",
-                  },
-                },
-                execution_result: {
-                  producer_ref: "execution-owner",
-                  provenance_refs: ["execution-receipt"],
-                  reason_codes: ["operation_missing"],
-                  state: "operation_missing",
-                  time: {
-                    freshness: "current",
-                    observed_at: "2026-08-26T00:00:00Z",
-                  },
-                },
-                label: "Candidate",
-                resource_kind: "agent",
-              },
-            ],
-          },
+    async (audience) => {
+      const request = {
+        ...createCapabilitySearchRequest("candidate", "panel-test"),
+        audience,
+      };
+      const itemTime = {
+        freshness: "current",
+        observed_at: "2026-08-26T01:00:00Z",
+        valid_from: "2026-08-26T00:00:00Z",
+        valid_until: "2026-08-27T00:00:00Z",
+      } as const;
+      const discoveryTime = {
+        freshness: "stale",
+        observed_at: "2026-08-24T04:00:00Z",
+        valid_from: "2026-08-24T03:00:00Z",
+        valid_until: "2026-08-25T03:00:00Z",
+      } as const;
+      const executionTime = {
+        freshness: "current",
+        observed_at: "2026-08-26T07:00:00Z",
+        valid_from: "2026-08-26T06:00:00Z",
+        valid_until: "2026-08-27T06:00:00Z",
+      } as const;
+      const authorityTime = {
+        freshness: "unknown",
+        observed_at: "2026-08-26T10:00:00Z",
+        valid_from: "2026-08-26T09:00:00Z",
+        valid_until: null,
+      } as const;
+      const digest = "sha256:" + "a".repeat(64);
+      const response = {
+        audience,
+        authority_purpose: request.search.authority_purpose,
+        frontier: {
+          candidates: [],
+          completeness_status: "complete",
+          corpus_kind: "fixture",
+          corpus_path: "fixture://capabilities",
+          corpus_ref: "fixture-capabilities",
+          corpus_snapshot_hash: digest,
+          evaluated_count: 1,
+          index_version_refs: [],
+          indexes_used: [],
+          incompleteness_reasons: [],
+          no_hit_frontier: [],
+          query_expansion_traces: [],
+          rejected_candidates: [],
+          replay_command: "replay capability panel test",
+          replay_expected_output_hash: digest,
+          replay_key: "panel-test-replay",
+          request_ref: "panel-test",
+          requested_count: 1,
+          returned_count: 1,
+          schema_version: "policyos.core.contracts.search.v1",
         },
+        meta: {
+          generated_at: "2026-08-26T18:00:00Z",
+          request_id: request.search.request_id,
+          source_kinds: ["core_run"],
+        },
+        provenance_refs: ["index-receipt"],
+        request,
+        request_digest: digest,
+        results: [
+          {
+            authoritative_for: [],
+            authority_purpose: request.search.authority_purpose,
+            authority_result: {
+              authority_purpose: request.search.authority_purpose,
+              producer_ref: "authority-owner",
+              provenance_refs: ["authority-receipt"],
+              reason_codes: ["not_established"],
+              state: "bridge_missing",
+              time: authorityTime,
+            },
+            capability_ref: "test-capability",
+            content_digest: digest,
+            description: "A generic candidate",
+            discovery_result: {
+              producer_ref: "index-owner",
+              provenance_refs: ["index-receipt"],
+              reason_codes: ["index_stale"],
+              state: "index_stale",
+              time: discoveryTime,
+            },
+            execution_result: {
+              producer_ref: "execution-owner",
+              provenance_refs: ["execution-receipt"],
+              reason_codes: ["operation_missing"],
+              state: "operation_missing",
+              time: executionTime,
+            },
+            label: "Candidate",
+            may_not_use_for: ["authority"],
+            provenance_refs: ["index-receipt", "execution-receipt"],
+            resource_kind: "agent",
+            rule_version: request.search.rule_version,
+            schema_version: "policyos.capability_discovery.v1",
+            time: itemTime,
+          },
+        ],
+        rule_version: request.search.rule_version,
+        schema_version: "policyos.capability_discovery.v1",
+        time: {
+          ...itemTime,
+          observed_at: "2026-08-26T15:00:00Z",
+          valid_from: "2026-08-26T14:00:00Z",
+          valid_until: "2026-08-27T14:00:00Z",
+        },
+      } satisfies CapturedCapabilitySearch["response"];
+      const data = await fetchCapabilitySearch(
+        request,
+        async () =>
+          new Response(JSON.stringify(response), {
+            headers: { "Content-Type": "application/json" },
+          }),
+        "http://runtime.test",
+      );
+      useCapabilitySearchMock.mockReturnValue({
+        data,
         isError: false,
         isLoading: false,
       });
 
       render(
         <LocaleProvider>
-          <CapabilityDiscoveryPanel
-            request={{
-              ...createCapabilitySearchRequest("candidate", "panel-test"),
-              audience,
-            }}
-          />
+          <CapabilityDiscoveryPanel request={request} />
         </LocaleProvider>,
       );
 
@@ -117,6 +175,29 @@ describe("CapabilityDiscoveryPanel", () => {
       expect(reasons).toHaveTextContent("authority: bridge_missing");
       expect(reasons).toHaveTextContent("reasons: not_established");
       expect(screen.getByText("Candidate · bridge_missing")).toBeVisible();
+
+      const panel = screen.getByTestId("capability-discovery-panel");
+      const scopedTimes = [
+        ["item", itemTime],
+        ["discovery", discoveryTime],
+        ["execution", executionTime],
+        ["authority", authorityTime],
+      ] as const;
+      for (const [scope, time] of scopedTimes) {
+        const displayed = within(panel).getByText(
+          "Observed at: " + time.observed_at,
+          { exact: false, selector: '[data-capability-time="' + scope + '"]' },
+        );
+        expect(displayed).toHaveTextContent("Valid from: " + time.valid_from);
+        expect(displayed).toHaveTextContent(
+          "Valid until: " + (time.valid_until ?? "Unavailable"),
+        );
+      }
+      expect(screen.getByText("Epoch not established")).toHaveAttribute(
+        "data-epoch-presentation",
+        "nonreceipt",
+      );
+      expect(decodeCapabilityDiscoveryDom(panel)).toEqual(data.response);
 
       fireEvent.change(screen.getByLabelText("Search capabilities"), {
         target: { value: "new owner term" },

@@ -193,8 +193,10 @@ function RunInspectorContent() {
   const preflightReadyToRun = summary.pipeline?.preflight?.ready_to_run;
   const preflightDiagnostics = summary.pipeline?.preflight?.diagnostics;
   const temporalCursor = useMaybeTemporalCursor();
+  const coreRunId = summary.coreRunId;
   const epochQuery = useEpochStaleness({
-    runId: runId ?? "__unresolved_run__",
+    enabled: Boolean(coreRunId),
+    runId: coreRunId ?? "",
     temporalScope: temporalCursor?.effectiveScope,
   });
   const epochSemantics = useMemo(

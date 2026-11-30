@@ -8,6 +8,7 @@ import {
 } from "@/api/hooks/useCapabilitySearch";
 import { downloadCapabilityDiscoveryMachine } from "@/features/evidence/export/capabilityDiscoveryTwin";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { epochNonreceipt } from "@/shared/lib/domain/epochSemantics";
 import { Badge, Button, Card } from "@polisyos/atlas-ui";
 
 type CapabilityDiscoveryPanelProps = Readonly<{
@@ -18,6 +19,8 @@ type CapabilityDiscoveryPanelProps = Readonly<{
 
 type SearchCompleteness =
   CapturedCapabilitySearch["response"]["frontier"]["completeness_status"];
+
+const capabilityEpoch = epochNonreceipt();
 
 const completenessMessages = {
   complete: "capabilityDiscovery.complete",
@@ -201,6 +204,16 @@ function CapabilityDiscoveryContent({
   const { t } = useI18n();
   const { frontier, results } = captured.response;
   const { candidates, rejected_candidates: rejectedCandidates } = frontier;
+
+  function describeTime(time?: CapturedCapabilitySearch["response"]["time"]) {
+    const unavailable = t("common.unavailable");
+    return [
+      `${t("epochChrome.observedAt")}: ${time?.observed_at ?? unavailable}`,
+      `${t("pages.runs.report.humanDecision.gate.validFrom")}: ${time?.valid_from ?? unavailable}`,
+      `${t("pages.runs.report.humanDecision.gate.validUntil")}: ${time?.valid_until ?? unavailable}`,
+    ].join(" · ");
+  }
+
   return (
     <div className="mt-4 space-y-3">
       <section aria-label={t("capabilityDiscovery.requestSection")}>
@@ -230,6 +243,15 @@ function CapabilityDiscoveryContent({
           ))}
         </p>
       </section>
+      {results.length > 0 ? (
+        <p
+          className="text-muted text-xs"
+          data-epoch-presentation={capabilityEpoch.kind}
+          data-epoch-status={capabilityEpoch.status}
+        >
+          {t("epochChrome.notEstablished")}
+        </p>
+      ) : null}
       <ul className="space-y-2">
         {results.map((item) => (
           <li
@@ -255,6 +277,9 @@ function CapabilityDiscoveryContent({
               {t("capabilityDiscovery.referenceLabel")}{" "}
               <span data-capability-result-ref>{item.capability_ref}</span>
             </p>
+            <p className="text-muted text-xs" data-capability-time="item">
+              {describeTime(item.time)}
+            </p>
             <span
               className="[&>span]:text-foreground inline-flex rounded-[var(--radius-pill)] bg-[var(--paper)]"
               data-capability-candidate-backdrop="true"
@@ -268,12 +293,13 @@ function CapabilityDiscoveryContent({
               aria-label={t("capabilityDiscovery.postureProofs")}
               className="mt-2"
             >
-              {[
-                ["discovery", item.discovery_result],
-                ["execution", item.execution_result],
-                ["authority", item.authority_result],
-              ].map(([name, posture]) => {
-                const proof = posture as typeof item.discovery_result;
+              {(
+                [
+                  ["discovery", item.discovery_result],
+                  ["execution", item.execution_result],
+                  ["authority", item.authority_result],
+                ] as const
+              ).map(([name, proof]) => {
                 const refs = Object.entries(proof)
                   .filter(
                     ([key, value]) => key.endsWith("_ref") && Boolean(value),
@@ -281,11 +307,11 @@ function CapabilityDiscoveryContent({
                   .map(([key, value]) => `${key}=${String(value)}`);
                 return (
                   <li
-                    key={name as string}
+                    key={name}
                     className="mt-1 text-xs"
-                    data-capability-posture={name as string}
+                    data-capability-posture={name}
                   >
-                    <strong>{name as string}</strong>:{" "}
+                    <strong>{name}</strong>:{" "}
                     <span data-capability-posture-state>{proof.state}</span> ·
                     {t("capabilityDiscovery.producerLabel")}{" "}
                     <span data-capability-posture-producer>
@@ -325,6 +351,9 @@ function CapabilityDiscoveryContent({
                           </span>
                         ))
                       : t("capabilityDiscovery.none")}
+                    <p className="text-muted" data-capability-time={name}>
+                      {describeTime(proof.time)}
+                    </p>
                   </li>
                 );
               })}

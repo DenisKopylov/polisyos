@@ -971,6 +971,11 @@ describe("run detail surfaces", () => {
     const detail = renderNestedRunDetail("/runs/control-run-alias/overview");
     expect(screen.getByTestId("run-detail-page")).toBeInTheDocument();
     expect(screen.getByText("common.pending")).toBeInTheDocument();
+    expect(useEpochStalenessMock).toHaveBeenLastCalledWith({
+      enabled: false,
+      runId: "",
+      temporalScope: undefined,
+    });
     expect(
       screen.queryByText("pages.runs.unavailableRun"),
     ).not.toBeInTheDocument();
@@ -995,6 +1000,43 @@ describe("run detail surfaces", () => {
     });
     expect(useRunTimelineMock).toHaveBeenLastCalledWith(undefined, false);
     expect(useRunErrorsMock).toHaveBeenLastCalledWith(undefined, false);
+  });
+
+  it("binds failed epoch admission to the resolved Core run for an alias", () => {
+    useRunInspectorMock.mockReturnValue(
+      createSummary({
+        coreRunId: "core-attempt-1",
+        run: {
+          duration_ms: 1200,
+          root_artifacts: [],
+          run_id: "core-attempt-1",
+          source_kind: "core_run",
+          started_at: "2026-03-09T10:00:00Z",
+          status: "completed",
+        },
+      }),
+    );
+    useEpochStalenessMock.mockReturnValue({
+      data: undefined,
+      error: new Error("selected Core run epoch scope unavailable"),
+      isError: true,
+      isLoading: false,
+    });
+
+    renderNestedRunDetail("/runs/control-run-alias/overview");
+
+    expect(useEpochStalenessMock).toHaveBeenLastCalledWith({
+      enabled: true,
+      runId: "core-attempt-1",
+      temporalScope: undefined,
+    });
+    const nonreceipt = screen.getByTestId("epoch-staleness-nonreceipt");
+    expect(
+      within(nonreceipt).getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent("epochChrome.status.not_established");
+    expect(
+      within(nonreceipt).getByText("epochChrome.admissionUnavailable"),
+    ).toBeInTheDocument();
   });
 
   it("shows a terminal run-detail error instead of a pending deck", () => {

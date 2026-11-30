@@ -32,7 +32,7 @@ from polisyos.scientist.governance.continuous.monitors import (
     GOVERNANCE_MONITOR_EVENT_SCHEMA_NAME,
     GOVERNANCE_MONITOR_EVENT_SCHEMA_VERSION,
 )
-from tests._helpers.runtime_http import _runtime_api_tenant_scope
+from tests._helpers.runtime_http import _record_fixture_owner, _runtime_api_tenant_scope
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _build_secure_client,
@@ -233,6 +233,76 @@ def test_fabric_decision_data_route_wraps_decision_values_and_echoes_temporal_sc
         assert item["lineage"]["full_graph_ref"].endswith("?view=full")
         assert item["lineage"]["raw_evidence_refs"]
         assert set(item["lineage"]["export_links"]) == {"openlineage", "prov"}
+
+
+def test_fabric_decision_data_route_preserves_missing_run_time(
+    runtime_api_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read the same selected packet after removing its indexed run timestamps."""
+    client, bearer, cell = _review_client(
+        runtime_api_env,
+        bearer_suffix="fabric-decision-data-unscoped-time",
+        raise_server_exceptions=True,
+    )
+    run_id = runtime_api_env["core_run_id"]
+    endpoint = f"/api/v1/runs/{run_id}/fabric-decision-data"
+    headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    fixture_context = runtime_api_env["app"].state.runtime_container.runtime_api_context
+    fixture_run = fixture_context.run_index.get_run(run_id)
+    with _runtime_api_tenant_scope(runtime_api_env):
+        selected = fixture_context.lineage.selected_decision_packet_ref_for_run(fixture_run)
+        assert selected is not None
+    selected_ref, _provenance = selected
+    _record_fixture_owner(
+        fixture_context.store,
+        selected_ref,
+        tenant_id=runtime_api_env["tenant_a"],
+        cell_id=cell.cell_id,
+        runtime_api_env=runtime_api_env,
+    )
+
+    with client:
+        original = client.get(endpoint, headers=headers)
+        assert original.status_code == 200, original.text
+        context = client.app.state.runtime_container.runtime_api_context
+        get_run = context.run_index.get_run
+        indexed = get_run(run_id)
+        assert indexed.decision_packet_ref is not None
+        assert indexed.details.started_at is not None
+        assert indexed.details.finished_at is not None
+        without_run_time = replace(
+            indexed,
+            details=indexed.details.model_copy(update={"started_at": None, "finished_at": None}),
+        )
+        monkeypatch.setattr(
+            context.run_index,
+            "get_run",
+            lambda selected_id: without_run_time if selected_id == run_id else get_run(selected_id),
+        )
+        missing = client.get(endpoint, headers=headers)
+
+    assert missing.status_code == 200, missing.text
+    original_payload = original.json()
+    missing_payload = missing.json()
+    assert original_payload["temporal_scope"] is None
+    assert missing_payload["temporal_scope"] is None
+    assert missing_payload["meta"]["generated_at"]
+    assert missing_payload["decision_data"]
+    for before, after in zip(
+        original_payload["decision_data"], missing_payload["decision_data"], strict=True
+    ):
+        assert before["lineage"]["artifact_ref"] == selected_ref.model_dump(mode="json")
+        assert before["time"]["valid_at"]
+        assert before["time"]["tx_at"]
+        assert after["time"]["valid_at"] is None
+        assert after["time"]["tx_at"] is None
+        assert {key: value for key, value in after.items() if key != "time"} == {
+            key: value for key, value in before.items() if key != "time"
+        }
 
 
 def test_runtime_batches_quality_and_trust_refs_without_n_plus_one(runtime_api_env) -> None:

@@ -9,6 +9,10 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from polisyos.core.contracts.runtime import LineageRef as RuntimeLineageRef
+from polisyos.core.contracts.runtime import QuantityValue
+from polisyos.core.contracts.runtime import TemporalRef as RuntimeTemporalRef
+from polisyos.core.contracts.runtime import UnitRef as RuntimeUnitRef
 from polisyos.fabric.connectors.contracts import SourceFieldAccessPolicy
 from polisyos.fabric.evidence.decision_data import (
     AccessRef,
@@ -25,6 +29,7 @@ from polisyos.fabric.evidence.decision_data import (
     fabric_claim_to_authored_text,
     fabric_event_to_authored_text,
     fabric_fact_to_quantity_value,
+    from_runtime_quantity,
     to_runtime_quantity_value,
 )
 
@@ -76,6 +81,46 @@ def test_fabric_decision_data_envelope_serializes_and_converts_to_runtime_quanti
     assert runtime_quantity.lineage.status == "verified"
     assert runtime_quantity.time is not None
     assert runtime_quantity.time.branch == "main"
+
+
+@pytest.mark.parametrize(
+    "source_time",
+    [
+        None,
+        RuntimeTemporalRef(
+            valid_at=datetime(2026, 4, 15, 12, tzinfo=UTC),
+            tx_at=datetime(2026, 4, 16, 9, 20, tzinfo=UTC),
+            branch="main",
+        ),
+    ],
+    ids=["missing", "recorded"],
+)
+def test_unscoped_decision_quantity_preserves_bound_source_time(
+    source_time: RuntimeTemporalRef | None,
+) -> None:
+    quantity = QuantityValue(
+        point=120,
+        metric_id="cost",
+        unit=RuntimeUnitRef(code="[USD]"),
+        lineage=RuntimeLineageRef(id="selected-cost", status="pending"),
+        time=source_time,
+    )
+
+    result = from_runtime_quantity(
+        quantity,
+        index=0,
+        source_contract=SourceContractRef(id="local.selected", version="1.0.0"),
+        temporal_scope=None,
+    )
+
+    expected_time = (
+        source_time.model_dump() if source_time is not None else TemporalRef().model_dump()
+    )
+    assert result.time.model_dump() == expected_time
+    assert result.lineage.id == quantity.lineage.id
+    assert result.lineage.status == quantity.lineage.status
+    assert result.lineage.artifact_ref is None
+    assert result.lineage.artifact_ref_provenance is None
 
 
 def test_schema_snapshot_is_current_and_parseable() -> None:

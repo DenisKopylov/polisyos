@@ -433,12 +433,11 @@ def from_runtime_quantity(
     owner: str = "@fabric-owners",
 ) -> FabricDecisionData:
     """Build a Fabric trust envelope from a Runtime `QuantityValue` instance."""
-    time = TemporalRef.from_runtime_scope(temporal_scope) or TemporalRef.from_runtime_scope(
-        quantity.time
+    time = (
+        TemporalRef.from_runtime_scope(temporal_scope)
+        or TemporalRef.from_runtime_scope(quantity.time)
+        or TemporalRef()
     )
-    if time is None:
-        now = datetime.now(UTC).replace(microsecond=0)
-        time = TemporalRef(valid_at=now, tx_at=now)
 
     lineage = _lineage_from_runtime(quantity.lineage, owner=owner)
     quality, quality_gaps = _quality_for_runtime_quantity(quantity, lineage=lineage)

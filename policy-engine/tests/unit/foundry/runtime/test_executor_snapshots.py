@@ -287,11 +287,6 @@ def _without_legacy_global_state_layout_validation(function):
     return namespace[function.__name__]
 
 
-def _load_state_snapshot_without_legacy_layout_guard():
-    """Return an in-memory loader mutant with only the layout call removed."""
-    return _without_legacy_global_state_layout_validation(snapshots_module.load_state_snapshot)
-
-
 def _import_seed_state_without_legacy_layout_guard():
     """Return an in-memory seed importer mutant with only the layout call removed."""
     return _without_legacy_global_state_layout_validation(snapshots_module.import_seed_state_npz)
@@ -776,12 +771,16 @@ def test_legacy_global_state_snapshot_rejects_unknown_fields_before_jax_fallback
 def test_legacy_layout_guard_removal_probe_accepts_unknown_fields(
     tmp_path,
     unknown_path: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Removing only the call leaves its helper but makes the bad payload loadable."""
     store, snapshot_ref = _put_legacy_snapshot_with_unknown_field(tmp_path, unknown_path)
-    mutant_loader = _load_state_snapshot_without_legacy_layout_guard()
+    mutant_payload_loader = _without_legacy_global_state_layout_validation(
+        snapshots_module._load_global_state_payload
+    )
+    monkeypatch.setattr(snapshots_module, "_load_global_state_payload", mutant_payload_loader)
 
-    restored = mutant_loader(store, snapshot_ref=snapshot_ref)
+    restored = load_state_snapshot(store, snapshot_ref=snapshot_ref)
 
     assert isinstance(restored, GlobalState)
 
@@ -1187,7 +1186,7 @@ def test_state_snapshot_2_1_readback_requires_lineage_payload(tmp_path) -> None:
         load_state_snapshot(store, snapshot_ref=incomplete_ref)
 
 
-@pytest.mark.parametrize("schema_version", ["2.4", "9.9"])
+@pytest.mark.parametrize("schema_version", ["2.5", "9.9"])
 def test_unknown_state_snapshot_schema_fails_closed_before_lineage_bypass(
     tmp_path, schema_version: str
 ) -> None:

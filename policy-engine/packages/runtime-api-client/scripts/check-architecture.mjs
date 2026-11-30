@@ -186,11 +186,19 @@ async function readImports(relativePath) {
         ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined,
         node,
       );
-    } else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword
-    ) {
-      record(node.arguments[0], node);
+    } else if (ts.isCallExpression(node)) {
+      const isDynamicImport =
+        node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const isCommonJsRequire =
+        ts.isIdentifier(node.expression) && node.expression.text === "require";
+      if (isDynamicImport || isCommonJsRequire) {
+        record(
+          isCommonJsRequire && node.arguments.length !== 1
+            ? undefined
+            : node.arguments[0],
+          node,
+        );
+      }
     }
     ts.forEachChild(node, visit);
   };

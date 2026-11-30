@@ -380,8 +380,13 @@ test("architecture checks module syntax and the exact package surface", () => {
         'const x = `test ${import("outside-interpolation")}`;',
         /outside-interpolation/,
       ],
+      ['const x = require("outside-require");', /outside-require/],
       [
         "const x = import(variable);",
+        /unsupported nonliteral module specifier/,
+      ],
+      [
+        "const x = require(variable);",
         /unsupported nonliteral module specifier/,
       ],
     ];

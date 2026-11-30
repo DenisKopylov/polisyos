@@ -251,6 +251,47 @@ def test_samples_and_seeded_bootstrap_reproduce_without_promoting_source(tmp_pat
     assert report.to_truthfulness_receipt().runtime_truthfulness_tier == "unverified"
 
 
+def test_undefined_ence_reopens_and_refuses_an_invented_zero(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    ref = persist_continuous_evaluation(
+        store, y_true=[2.0] * 20, predictive_samples=[[0.0] * 20] * 20
+    )
+    assert store.get_manifest(ref).artifact_schema.version == "1.1"
+    fresh_store = FileSystemCAS(store.root)
+    report = load_continuous_evaluation(fresh_store, ref)
+    assert report.metrics.ence is None
+    assert report.to_truthfulness_receipt().runtime_truthfulness_tier == "unverified"
+    assert any(issue.code == "CALIB_ENCE_UNAVAILABLE" for issue in report.issues)
+
+    payload = _payload(store, ref)
+    payload["report"]["metrics"]["ence"] = 0.0
+    forged = _repack(store, ref, payload)
+    assert store.verify(forged).ok
+    with pytest.raises(ValueError, match="does not reproduce"):
+        load_continuous_evaluation(fresh_store, forged)
+
+
+def test_legacy_ence_rule_reopens_the_historical_report(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    ref = persist_continuous_evaluation(
+        store, y_true=[2.0] * 20, predictive_samples=[[0.0] * 20] * 20
+    )
+    payload = _payload(store, ref)
+    # This is the exact old report for constant draws and nonzero residuals.
+    payload["report"]["issues"] = [
+        issue for issue in payload["report"]["issues"] if issue["code"] != "CALIB_ENCE_UNAVAILABLE"
+    ]
+    payload["report"]["metrics"]["ence"] = 0.0
+    payload["schema_version"] = "1.0"
+    payload["replay_semantics"] = "current_evaluator_numeric_recomputation"
+    legacy = _repack(store, ref, payload, version="1.0")
+    report = load_continuous_evaluation(FileSystemCAS(store.root), legacy)
+    assert report.metrics.ence == 0.0
+    assert any(issue.code == "CALIB_ENCE_LEGACY_REPLAY" for issue in report.issues)
+    assert report.to_truthfulness_receipt().runtime_truthfulness_tier == "unverified"
+    assert to_validation_report(diagnostics=report).verdict in {"blocked", "fail"}
+
+
 @pytest.mark.parametrize("entrypoint", ["producer", "fresh_reader"])
 @pytest.mark.parametrize("repetitions", [10_001, 1_000_000_000])
 def test_expanded_replay_work_is_admitted_before_bootstrap(

@@ -32,9 +32,12 @@ from polisyos.ir.analytics.calibration_diagnostics import (
 )
 from polisyos.ir.analytics.query_validation_report import ValidationSeverity
 
-_EPSILON = 1e-12
 _DEFAULT_LEVELS = (0.5, 0.8, 0.9)
 _INPUT_ROLE = "continuous_evaluation_inputs"
+_LEGACY_REPLAY = "current_evaluator_numeric_recomputation"
+_CURRENT_REPLAY = "scale_invariant_ence_numeric_recomputation_v2"
+_ZERO_EXPONENT = -32768  # Below the sum of any two binary64 exponents.
+_ENCEUnavailable = Literal["zero_predictive_spread", "non_finite_value"]
 _CONTINUOUS_READ_LIMITS = CoreJsonReadLimits(
     max_bytes=16 * 1024 * 1024,
     max_depth=64,
@@ -57,7 +60,29 @@ def evaluate_continuous(
     strict: bool = True,
 ) -> CalibrationDiagnosticsReport:
     """Evaluate interval coverage and PIT-style diagnostics for continuous outcomes."""
+    return _evaluate_continuous(
+        y_true=y_true,
+        intervals=intervals,
+        predictive_samples=predictive_samples,
+        levels=levels,
+        uncertainty=uncertainty,
+        strict=strict,
+        legacy_ence=False,
+    )
 
+
+def _evaluate_continuous(
+    *,
+    y_true: Sequence[float],
+    intervals: Mapping[float, Sequence[tuple[float, float]]]
+    | Sequence[Sequence[tuple[float, float]]]
+    | None,
+    predictive_samples: Sequence[Sequence[float]] | None,
+    levels: Sequence[float] | None,
+    uncertainty: Mapping[str, Any] | None,
+    strict: bool,
+    legacy_ence: bool,
+) -> CalibrationDiagnosticsReport:
     y_arr = np.asarray(y_true, dtype=float).reshape(-1)
     if y_arr.size == 0:
         raise ValueError("y_true must not be empty for continuous diagnostics")
@@ -146,7 +171,20 @@ def evaluate_continuous(
                 np.max(np.abs(np.asarray(metadata["pit_histogram"]["density"]) - 0.1))
             ),
         }
-        ence = _continuous_ence(y_true=y_arr, predictive_samples=sample_arr)
+        if legacy_ence:
+            ence = _legacy_continuous_ence(y_true=y_arr, predictive_samples=sample_arr)
+        else:
+            ence, unavailable = _continuous_ence(y_true=y_arr, predictive_samples=sample_arr)
+            if unavailable is not None:
+                issues.append(
+                    CalibrationDiagnosticIssue(
+                        code="CALIB_ENCE_UNAVAILABLE",
+                        message="Expected normalized calibration error is unavailable.",
+                        severity=ValidationSeverity.WARNING,
+                        path="calibration.metrics.ence",
+                        context={"reason": unavailable},
+                    )
+                )
         if sample_arr.shape[1] < 20:
             warnings.append("Predictive sample count is small for stable PIT diagnostics.")
             issues.append(
@@ -387,7 +425,70 @@ def _continuous_ence(
     y_true: np.ndarray,
     predictive_samples: np.ndarray,
     n_bins: int = 10,
+) -> tuple[float | None, _ENCEUnavailable | None]:
+    """Normalize by powers of two without losing rows from another magnitude."""
+    sample_scale = np.maximum(
+        np.max(predictive_samples, axis=1), -np.min(predictive_samples, axis=1)
+    )
+    _, sample_exponent = np.frexp(sample_scale)
+    offsets = np.ldexp(predictive_samples, -sample_exponent[:, None])
+    # Center on a draw first so constant rows have exactly zero spread and
+    # residuals can retain a mean displacement smaller than one ULP of the anchor.
+    anchor = offsets[:, 0].copy()
+    offsets -= anchor[:, None]
+    mean_offset = np.mean(offsets, axis=1)
+    offsets -= mean_offset[:, None]
+    spread = np.hypot.reduce(offsets, axis=1) / math.sqrt(offsets.shape[1])
+    spread_mantissa, spread_exponent = _ence_magnitude(spread, sample_exponent)
+
+    _, outcome_exponent = np.frexp(y_true)
+    residual_scale = np.where(np.abs(y_true) > sample_scale, outcome_exponent, sample_exponent)
+    shift = sample_exponent - residual_scale
+    residual = (np.ldexp(y_true, -residual_scale) - np.ldexp(anchor, shift)) - np.ldexp(
+        mean_offset, shift
+    )
+    residual_mantissa, residual_exponent = _ence_magnitude(residual, residual_scale)
+
+    # Sort the true spreads before independently rescaling each bin's moments.
+    order = np.lexsort((spread_mantissa, spread_exponent))
+    count = min(n_bins, order.size)
+    errors: list[float] = []
+    for indices in np.array_split(order, n_bins):
+        if not indices.size:
+            continue
+        spread_powers = spread_exponent[indices]
+        spread_scale = int(np.max(spread_powers))
+        if spread_scale == _ZERO_EXPONENT:
+            return None, "zero_predictive_spread"
+        mean_std = float(np.mean(np.ldexp(spread_mantissa[indices], spread_powers - spread_scale)))
+        residual_powers = residual_exponent[indices]
+        error_scale = int(np.max(residual_powers))
+        errors_normalized = np.ldexp(residual_mantissa[indices], residual_powers - error_scale)
+        rmse = float(np.hypot.reduce(errors_normalized)) / math.sqrt(indices.size)
+        try:
+            normalized_rmse = math.ldexp((rmse / mean_std) / count, error_scale - spread_scale)
+        except OverflowError:
+            return None, "non_finite_value"
+        errors.append(abs(1.0 / count - normalized_rmse))
+
+    try:
+        return math.fsum(errors), None
+    except OverflowError:
+        return None, "non_finite_value"
+
+
+def _ence_magnitude(normalized: np.ndarray, scale: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    mantissa, exponent = np.frexp(np.abs(normalized))
+    return mantissa, np.where(mantissa == 0.0, _ZERO_EXPONENT, exponent + scale)
+
+
+def _legacy_continuous_ence(
+    *,
+    y_true: np.ndarray,
+    predictive_samples: np.ndarray,
+    n_bins: int = 10,
 ) -> float:
+    """Recompute an old artifact under the original absolute-cutoff rule."""
     predictive_std = np.std(predictive_samples, axis=1, ddof=0)
     predictive_mean = np.mean(predictive_samples, axis=1)
     residual = y_true - predictive_mean
@@ -404,7 +505,7 @@ def _continuous_ence(
             continue
         mean_std = float(np.mean(std_chunk))
         rmse = float(math.sqrt(np.mean(residual_chunk**2)))
-        if mean_std <= _EPSILON:
+        if mean_std <= 1e-12:
             continue
         errors.append(abs(mean_std - rmse) / mean_std)
     return 0.0 if not errors else float(np.mean(np.asarray(errors, dtype=float)))
@@ -466,27 +567,38 @@ class _ContinuousEvaluationInputs(BaseModel):
         return self
 
 
-class _ContinuousEvaluationArtifact(BaseModel):
+class _ContinuousEvaluationArtifactPayload(BaseModel):
     """Descriptive report bound to the exact inputs which must reproduce it."""
 
     ARTIFACT_KIND: ClassVar[str] = "calibration.continuous_evaluation"
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
     ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.calibration.continuous_evaluation"
-    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1.0"] = "1.0"
     inputs_ref: ArtifactRef
     report: CalibrationDiagnosticsReport
-    replay_semantics: Literal["current_evaluator_numeric_recomputation"] = (
-        "current_evaluator_numeric_recomputation"
-    )
     measurement_source_assurance: Literal["not_established"] = "not_established"
     authority_purpose: Literal["descriptive_predictive_calibration"] = (
         "descriptive_predictive_calibration"
     )
     gate_eligible: Literal[False] = False
+
+
+class _ContinuousEvaluationArtifact(_ContinuousEvaluationArtifactPayload):
+    """Historical and interval-only evaluations."""
+
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
+    schema_version: Literal["1.0"] = "1.0"
+    replay_semantics: Literal["current_evaluator_numeric_recomputation"] = _LEGACY_REPLAY
+
+
+class _ContinuousEvaluationArtifactV2(_ContinuousEvaluationArtifactPayload):
+    """Predictive evaluation using the scale-invariant ENCE rule."""
+
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.1"
+    schema_version: Literal["1.1"] = "1.1"
+    replay_semantics: Literal["scale_invariant_ence_numeric_recomputation_v2"] = _CURRENT_REPLAY
 
 
 def _continuous_input_snapshot(
@@ -529,9 +641,11 @@ def _continuous_input_snapshot(
     )
 
 
-def _reproduce_continuous(inputs: _ContinuousEvaluationInputs) -> CalibrationDiagnosticsReport:
+def _reproduce_continuous(
+    inputs: _ContinuousEvaluationInputs, *, legacy_ence: bool = False
+) -> CalibrationDiagnosticsReport:
     """Run the canonical numerical producer on the retained ordered values."""
-    return evaluate_continuous(
+    return _evaluate_continuous(
         y_true=inputs.y_true,
         intervals=inputs.interval_sets,
         predictive_samples=inputs.predictive_samples,
@@ -540,6 +654,7 @@ def _reproduce_continuous(inputs: _ContinuousEvaluationInputs) -> CalibrationDia
             None if inputs.uncertainty is None else inputs.uncertainty.model_dump(mode="python")
         ),
         strict=inputs.strict,
+        legacy_ence=legacy_ence,
     )
 
 
@@ -598,7 +713,12 @@ def persist_continuous_evaluation(
     )
     if not inputs_ref.manifest_profile_sha256:
         raise ValueError("continuous evaluation writer did not return a selected input profile")
-    artifact = _ContinuousEvaluationArtifact(inputs_ref=inputs_ref, report=report)
+    artifact_type = (
+        _ContinuousEvaluationArtifact
+        if inputs.predictive_samples is None
+        else _ContinuousEvaluationArtifactV2
+    )
+    artifact = artifact_type(inputs_ref=inputs_ref, report=report)
     ref = store.put_json(
         artifact.model_dump(mode="python"),
         ArtifactWriteOptions(
@@ -647,7 +767,12 @@ def load_continuous_evaluation(
         ValueError: Kind/schema, selected input edge, expected source or report differs.
     """
     report_read = read_core_json_artifact_bounded(store, ref, limits=limits)
-    artifact = validate_core_model_bounded_read(_ContinuousEvaluationArtifact, report_read)
+    artifact_type = (
+        _ContinuousEvaluationArtifactV2
+        if report_read.manifest.artifact_schema.version == "1.1"
+        else _ContinuousEvaluationArtifact
+    )
+    artifact = validate_core_model_bounded_read(artifact_type, report_read)
     if not artifact.inputs_ref.manifest_profile_sha256:
         raise ValueError("continuous evaluation requires a selected input profile")
     expected_edge = input_ref_from_artifact_ref(artifact.inputs_ref, role=_INPUT_ROLE)
@@ -659,8 +784,18 @@ def load_continuous_evaluation(
         raise ValueError("continuous evaluation expected input profile mismatch")
     inputs_read = read_core_json_artifact_bounded(store, artifact.inputs_ref, limits=limits)
     inputs = validate_core_model_bounded_read(_ContinuousEvaluationInputs, inputs_read)
-    reproduced = _reproduce_continuous(inputs)
+    legacy_ence = isinstance(artifact, _ContinuousEvaluationArtifact)
+    reproduced = _reproduce_continuous(inputs, legacy_ence=legacy_ence)
     _require_reproduced_continuous_report(artifact.report, reproduced)
+    if legacy_ence and inputs.predictive_samples is not None:
+        historical_issue = CalibrationDiagnosticIssue(
+            code="CALIB_ENCE_LEGACY_REPLAY",
+            message="This historical ENCE uses an absolute cutoff for low-spread bins.",
+            severity=ValidationSeverity.WARNING,
+            path="calibration.metrics.ence",
+            context={"replay_semantics": _LEGACY_REPLAY},
+        )
+        return reproduced.model_copy(update={"issues": (*reproduced.issues, historical_issue)})
     return reproduced
 
 

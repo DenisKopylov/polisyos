@@ -32,8 +32,10 @@ separate `scientist/calibration` package root.
 immutable snapshot of the effective ordered outcomes, interval sets, levels,
 predictive samples and replay options. It stores that snapshot as
 `calibration.continuous_inputs` and the resulting report as
-`calibration.continuous_evaluation`, both schema `1.0`. The latter carries one
-exact selected-profile manifest edge to its inputs. Seeded bootstrap replay
+`calibration.continuous_evaluation`. The inputs and interval-only reports use
+schema `1.0`. New predictive reports use schema `1.1` and declare the
+scale-invariant ENCE rule. Evaluation reports carry one exact selected-profile
+manifest edge to their inputs. Seeded bootstrap replay
 requires an explicit nonnegative integer seed. Both writes and fresh reads
 admit at most 1,000,000 expanded bootstrap pair evaluations (repetitions ×
 outcomes × interval levels), separately from the bounded payload reads.
@@ -49,6 +51,13 @@ law or causal adequacy. The continuous report's truthfulness remains
 validation adapter remains blocked/fail. Foundry's interval summary accepts an
 explicit calibration store for this persisted path; callers without a store
 retain the existing candidate-only behavior.
+
+ENCE uses the mean predictive standard deviation and root mean squared error
+in each nonempty bin. A zero-spread bin makes ENCE unavailable even for
+zero residuals. Interval coverage and PIT remain available independently.
+Historical predictive reports use the original cutoff rule for exact
+verification. After matching their stored bytes, the reader adds
+`CALIB_ENCE_LEGACY_REPLAY` so consumers can identify the historical metric.
 
 ## Selected report and context profiles
 

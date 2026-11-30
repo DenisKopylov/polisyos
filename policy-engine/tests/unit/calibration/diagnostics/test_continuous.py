@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +55,60 @@ def test_evaluate_continuous_with_predictive_samples_emits_pit_and_ence() -> Non
     assert report.metrics.ence is not None
     assert report.metadata["pit_histogram"]["counts"]
     assert report.primary_curve == "interval_coverage"
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-14, 1e-200, 1e200])
+@pytest.mark.parametrize(("outcome", "expected"), [(1.0, 0.0), (2.0, 1.0)])
+def test_ence_is_dimensionless_under_unit_rescaling(
+    scale: float, outcome: float, expected: float
+) -> None:
+    report = evaluate_continuous(
+        y_true=[outcome * scale] * 20,
+        predictive_samples=[[-scale, scale] * 10] * 20,
+    )
+
+    assert report.metrics.ence == pytest.approx(expected)
+
+
+def test_ence_with_mixed_scales_and_adjacent_binary64_draws() -> None:
+    scales = [math.ulp(0.0)] + [1e-200] * 9 + [1e200] * 10
+    metrics = evaluate_continuous(
+        y_true=[2 * scale for scale in scales],
+        predictive_samples=[[-scale, scale] * 10 for scale in scales],
+    ).metrics
+    # Bins each have two rows and may include different scales. In the first
+    # bin the second row dominates both moments, so RMSE / mean STD tends to
+    # 2*sqrt(2) there and stays 2 in the other nine bins.
+    assert metrics.ence == pytest.approx((2 * math.sqrt(2) - 1 + 9) / 10)
+
+    low = math.nextafter(1.0, -math.inf)
+    outcome = math.nextafter(1.0, math.inf)
+    report = evaluate_continuous(
+        y_true=[outcome, 1.5],
+        predictive_samples=[[low, 1.0] * 10, [-1.5, 1.5] * 10],
+        intervals={0.95: [(0.0, 2.0), (0.0, 2.0)]},
+    )
+    # Relative RMSE is exactly 5 in the first bin and 1 in the second.
+    assert report.metrics.ence == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("zero_spread_rows", [2, 20])
+@pytest.mark.parametrize("outcome", [0.0, 2.0])
+def test_ence_with_an_undefined_bin_preserves_other_diagnostics(
+    zero_spread_rows: int, outcome: float
+) -> None:
+    report = evaluate_continuous(
+        y_true=[outcome] * 20,
+        predictive_samples=[[0.0] * 20] * zero_spread_rows
+        + [[-1.0, 1.0] * 10] * (20 - zero_spread_rows),
+    )
+
+    assert report.metrics.ence is None
+    issue = next(issue for issue in report.issues if issue.code == "CALIB_ENCE_UNAVAILABLE")
+    assert issue.context["reason"] == "zero_predictive_spread"
+    assert report.metrics.ece is not None
+    assert sum(report.metadata["pit_histogram"]["counts"]) == 20
+    assert report.to_truthfulness_receipt().runtime_truthfulness_tier == "unverified"
 
 
 @pytest.mark.parametrize(

@@ -73,14 +73,17 @@ from polisyos.scientist.orchestration.engine.executor import (
     WorkflowExecutionResult,
     WorkflowExecutionStatus,
     WorkflowReport,
+    _admit_workflow_research_dag,
     _attach_prepared_read_success,
     _bind_retained_workflow_input,
+    _bind_workflow_finalization_outputs,
     _ensure_memory_authority_for_serious_output,
     _is_duckdb_error,
     _log_node_events,
     _merge_cached_outcome_state,
     _outcome_skip_reason,
     _persist_prepared_read_receipt,
+    _persist_workflow_research_dag,
     _prepare_prepared_read_success,
     _prepared_read_selector_version,
     _reconcile_prepared_read_cache_hit,
@@ -94,10 +97,10 @@ from polisyos.scientist.orchestration.engine.executor import (
     _validate_cached_node_hit,
     _validate_dependencies,
     _validate_required_binds,
+    _workflow_selects_research_dag,
     bind_node_params,
 )
 from polisyos.scientist.orchestration.engine.finalization import (
-    FINAL_WORKFLOW_REPORT_STATE_PATH,
     FINALIZATION_KIND,
     FINALIZATION_SCHEMA_NAME,
     FINALIZATION_SCHEMA_VERSION,
@@ -1103,11 +1106,28 @@ class AsyncWorkflowExecutor:
             nodes=records,
         )
         report_ref = await self._persist_report(report)
-        final_state = branch_state(
-            state,
-            write_paths=(FINAL_WORKFLOW_REPORT_STATE_PATH,),
-        ).state
-        final_state.reports_index["workflow_report"] = report_ref
+        research_dag_ref = None
+        if _workflow_selects_research_dag(workflow, state):
+            research_dag_ref = await _run_checkpoint_blocking(
+                partial(_persist_workflow_research_dag, publication_budget=checkpoint_budget),
+                self._ctx,
+                workflow,
+                state,
+                records,
+                publication_budget=checkpoint_budget,
+                operation="workflow_research_dag",
+            )
+            if research_dag_ref is not None:
+                checkpoint_budget.require_active("workflow_research_dag_output")
+                research_dag_ref = _admit_workflow_research_dag(
+                    self._ctx, workflow, research_dag_ref
+                )
+                checkpoint_budget.require_active(
+                    "workflow_research_dag_output", execution_state="unknown"
+                )
+        final_state, output_refs = _bind_workflow_finalization_outputs(
+            state, report_ref, research_dag_ref
+        )
         final_state_ref = await self._persist_state(final_state, return_selected_profile=True)
 
         self._ctx.run.add_output(final_state_ref)
@@ -1118,7 +1138,7 @@ class AsyncWorkflowExecutor:
             workflow_spec_ref=workflow_ref,
             prior_state_ref=prior_state_ref,
             final_state_ref=final_state_ref,
-            output_refs={FINAL_WORKFLOW_REPORT_STATE_PATH: report_ref},
+            output_refs=output_refs,
         )
         finalization_tenant_context = await self._artifact_tenant_context(
             operation="workflow_finalization_tenant_context"

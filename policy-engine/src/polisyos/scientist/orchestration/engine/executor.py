@@ -1202,6 +1202,78 @@ def _ensure_memory_authority_for_serious_output(
     return next_state
 
 
+def _workflow_selects_research_dag(workflow: WorkflowSpec, state: ExperimentState) -> bool:
+    return workflow.workflow_id in SELECTED_RESEARCH_DAG_WORKFLOWS and is_research_dag_enabled(
+        state.params
+    )
+
+
+def _persist_workflow_research_dag(
+    ctx: ExecutionContext,
+    workflow: WorkflowSpec,
+    state: ExperimentState,
+    records: list[NodeRunRecord],
+    *,
+    publication_budget: CheckpointPublicationBudget | None = None,
+) -> ArtifactRef | None:
+    try:
+        research_dag = project_workflow_execution_to_research_dag(
+            run_id=state.run_id,
+            workflow_id=workflow.workflow_id,
+            records=records,
+            workflow_spec=workflow,
+            state=state,
+            claim_ledger_ref=state.artifacts_index.get(ARTIFACT_CLAIMS_REF),
+        )
+        if publication_budget is not None:
+            publication_budget.require_active("workflow_research_dag")
+        reference = persist_research_dag(ctx.store, research_dag)
+        if reference.manifest_profile_sha256 is None:
+            raise ValueError("research_dag_selected_profile_not_established")
+        if publication_budget is not None:
+            publication_budget.require_active("workflow_research_dag", execution_state="unknown")
+    except _EXECUTOR_DEGRADED_ERRORS as exc:
+        _executor_degraded(
+            operation="persist_research_dag",
+            reason="research_dag_sidecar_failed",
+            exc=exc,
+            details={"workflow_id": workflow.workflow_id},
+        )
+        return None
+    return reference
+
+
+def _admit_workflow_research_dag(
+    ctx: ExecutionContext, workflow: WorkflowSpec, reference: ArtifactRef
+) -> ArtifactRef | None:
+    try:
+        ctx.run.add_output(reference)
+    except _EXECUTOR_DEGRADED_ERRORS as exc:
+        _executor_degraded(
+            operation="admit_research_dag",
+            reason="research_dag_sidecar_failed",
+            exc=exc,
+            details={"workflow_id": workflow.workflow_id},
+        )
+        return None
+    return reference
+
+
+def _bind_workflow_finalization_outputs(
+    state: ExperimentState,
+    report_ref: ArtifactRef,
+    research_dag_ref: ArtifactRef | None,
+) -> tuple[ExperimentState, dict[str, ArtifactRef]]:
+    output_refs = {FINAL_WORKFLOW_REPORT_STATE_PATH: report_ref}
+    if research_dag_ref is not None:
+        output_refs[FINAL_RESEARCH_DAG_STATE_PATH] = research_dag_ref
+    final_state = branch_state(state, write_paths=tuple(output_refs)).state
+    final_state.reports_index["workflow_report"] = report_ref
+    if research_dag_ref is not None:
+        final_state.artifacts_index[ARTIFACT_RESEARCH_DAG_REF] = research_dag_ref
+    return final_state, output_refs
+
+
 class WorkflowExecutor:
     """Sequential workflow executor (v0)."""
 
@@ -2562,40 +2634,16 @@ class WorkflowExecutor:
         )
 
         report_ref = self._persist_report(report)
-        research_dag_ref: ArtifactRef | None = None
-        if workflow.workflow_id in SELECTED_RESEARCH_DAG_WORKFLOWS and is_research_dag_enabled(
-            state.params
-        ):
-            try:
-                research_dag = project_workflow_execution_to_research_dag(
-                    run_id=state.run_id,
-                    workflow_id=workflow.workflow_id,
-                    records=records,
-                    workflow_spec=workflow,
-                    state=state,
-                    claim_ledger_ref=state.artifacts_index.get(ARTIFACT_CLAIMS_REF),
-                )
-                research_dag_ref = persist_research_dag(self._ctx.store, research_dag)
-                self._ctx.run.add_output(research_dag_ref)
-            except _EXECUTOR_DEGRADED_ERRORS as exc:
-                _executor_degraded(
-                    operation="persist_research_dag",
-                    reason="research_dag_sidecar_failed",
-                    exc=exc,
-                    details={"workflow_id": workflow.workflow_id},
-                )
-                research_dag_ref = None
-
-        final_write_paths = [FINAL_WORKFLOW_REPORT_STATE_PATH]
+        research_dag_ref = (
+            _persist_workflow_research_dag(self._ctx, workflow, state, records)
+            if _workflow_selects_research_dag(workflow, state)
+            else None
+        )
         if research_dag_ref is not None:
-            final_write_paths.append(FINAL_RESEARCH_DAG_STATE_PATH)
-        final_state = branch_state(
-            state,
-            write_paths=tuple(final_write_paths),
-        ).state
-        final_state.reports_index["workflow_report"] = report_ref
-        if research_dag_ref is not None:
-            final_state.artifacts_index[ARTIFACT_RESEARCH_DAG_REF] = research_dag_ref
+            research_dag_ref = _admit_workflow_research_dag(self._ctx, workflow, research_dag_ref)
+        final_state, output_refs = _bind_workflow_finalization_outputs(
+            state, report_ref, research_dag_ref
+        )
         final_state_ref = self._persist_state(final_state, return_selected_profile=True)
 
         self._ctx.run.add_output(final_state_ref)
@@ -2606,14 +2654,7 @@ class WorkflowExecutor:
             workflow_spec_ref=workflow_ref,
             prior_state_ref=prior_state_ref,
             final_state_ref=final_state_ref,
-            output_refs={
-                FINAL_WORKFLOW_REPORT_STATE_PATH: report_ref,
-                **(
-                    {FINAL_RESEARCH_DAG_STATE_PATH: research_dag_ref}
-                    if research_dag_ref is not None
-                    else {}
-                ),
-            },
+            output_refs=output_refs,
         )
         finalization_ref = self._ctx.store.put_json(
             finalization.model_dump(mode="json"),

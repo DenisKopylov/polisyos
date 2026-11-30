@@ -26,6 +26,7 @@ from typing import (
     Literal,
     Protocol,
     Union,
+    cast,
     get_args,
     get_origin,
     runtime_checkable,
@@ -1162,9 +1163,17 @@ def _extract_dependency_values(
                 following.append(resolved)
         current = following
     if value_kind == "artifact_id":
-        if any(not isinstance(item, artifacts.ArtifactID) for item in current):
-            raise ValueError("claim_dependency_artifact_id_type_mismatch")
-    elif any(not isinstance(item, str) for item in current):
+        artifact_id_type = artifacts.ArtifactID
+        artifact_ids: set[str] = set()
+        for item in current:
+            if not type.__subclasscheck__(artifact_id_type, type(item)):
+                raise ValueError("claim_dependency_artifact_id_type_mismatch")
+            artifact_id, _, _ = artifacts.artifact_reference_parts(
+                cast("artifacts.ArtifactID", item)
+            )
+            artifact_ids.add(artifact_id.root)
+        return tuple(sorted(artifact_ids))
+    if any(not isinstance(item, str) for item in current):
         raise ValueError("claim_dependency_string_type_mismatch")
     return tuple(sorted({str(item) for item in current}))
 

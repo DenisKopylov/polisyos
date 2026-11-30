@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from pydantic import ValidationError
 
+from polisyos.core.artifacts.async_store import AsyncFileSystemArtifactStore
 from polisyos.core.artifacts.backends.caching_store import CachingArtifactStore
 from polisyos.core.artifacts.backends.config import (
     ArtifactStoreConfig,
@@ -234,3 +235,29 @@ class TestBuildArtifactStore:
 
         assert isinstance(async_store, AsyncArtifactStore)
         assert infer_async_artifact_store_config(async_store) == cfg
+
+    def test_build_async_artifact_store_checks_the_native_filesystem_peer_type(
+        self, tmp_path: Path
+    ) -> None:
+        class FilesystemPeer(FileSystemCAS):
+            pass
+
+        cfg = ArtifactStoreConfig(backend="filesystem", root=str(tmp_path / "fallback"))
+        peer = FilesystemPeer(tmp_path / "peer")
+        reused = build_async_artifact_store(cfg, sync_store=peer)
+        assert isinstance(reused, AsyncFileSystemArtifactStore)
+        assert reused.store is peer
+
+        observed: list[str] = []
+
+        class ForeignPeer:
+            @property
+            def __class__(self) -> type[FileSystemCAS]:
+                observed.append("class")
+                return FileSystemCAS
+
+        supplied = cast("ArtifactStore", ForeignPeer())
+        fallback = build_async_artifact_store(cfg, sync_store=supplied)
+        assert isinstance(fallback, AsyncFileSystemArtifactStore)
+        assert infer_async_artifact_store_config(fallback) == cfg
+        assert observed == []

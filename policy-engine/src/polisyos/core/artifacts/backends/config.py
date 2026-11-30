@@ -163,8 +163,10 @@ def build_async_artifact_store(
     from ..store import FileSystemCAS
 
     if config.backend == "filesystem":
-        if isinstance(sync_store, FileSystemCAS):
-            return AsyncFileSystemArtifactStore(sync_store, timeout_seconds=timeout_seconds)
+        if type.__subclasscheck__(FileSystemCAS, type(sync_store)):
+            return AsyncFileSystemArtifactStore(
+                cast("FileSystemCAS", sync_store), timeout_seconds=timeout_seconds
+            )
         root = Path(config.root) if config.root else Path.cwd() / ".polisyos" / "cas"
         return AsyncFileSystemArtifactStore(
             FileSystemCAS(root, metrics=metrics, tracer=tracer),

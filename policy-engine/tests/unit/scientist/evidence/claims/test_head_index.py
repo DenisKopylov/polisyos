@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from pydantic import Field, create_model
+from pydantic import Field, ValidationError, create_model
 from pydantic_core import PydanticSerializationError
 
 from polisyos.core.artifacts import (
@@ -1262,6 +1262,30 @@ def _claim_without_dependency_path(claim: ClaimRecord, field_path: str) -> Claim
     direct_field = field_path.split(".", maxsplit=1)[0].removesuffix("[]")
     current = getattr(claim, direct_field)
     return claim.model_copy(update={direct_field: [] if isinstance(current, list) else None})
+
+
+def test_dependency_denominator_uses_the_stored_artifact_id() -> None:
+    claim, declared = _all_dependency_paths_claim()
+    field_path = "evidence_refs[].artifact_id"
+    wire = declared[field_path]
+    observed: list[str] = []
+
+    class DisplayId(ArtifactID):
+        def __str__(self) -> str:
+            observed.append("display")
+            return "sha256:" + "f" * 64
+
+    def dependencies(artifact_id: ArtifactID) -> tuple[str, ...]:
+        ref = claim.evidence_refs[0].model_copy(update={"artifact_id": artifact_id})
+        selected = claim.model_copy(update={"evidence_refs": [ref]})
+        return head_index_module._extract_dependency_values(
+            selected, field_path, value_kind="artifact_id"
+        )
+
+    assert dependencies(DisplayId.model_construct(wire)) == (wire,)
+    with pytest.raises(ValidationError):
+        dependencies(DisplayId.model_construct("invalid id"))
+    assert observed == []
 
 
 def test_every_registered_claim_dependency_path_participates_in_denominator(

@@ -23,6 +23,11 @@ models, and provenance payloads that let `fabric`, `foundry`, `scientist`, `lex`
 - **Owned HTE attempt anchors** - `owned_attempt_anchor.py` defines the profiled pre-output capture and ephemeral completed-owner association. The stable facade exports the ref and associated DTOs because Runtime, Scientist Search, and audit consumers share this typed boundary; an association reconciles one exact owner event but grants no scientific or publication authority.
 - **Physical HTE materialization binding** - `OwnedAttemptPhysicalSourceBindingRef` carries one selected Foundry physical source-to-array binding into the Runtime anchor and its completed/projection associations. It establishes only physical materialization; variable identity, units, population, and causal alignment remain separately `not_established`.
 - **Search HTE delivery** - `runtime.py` defines the strict `RuntimeSearchHTECompletionDeliveryV1` retry envelope. It binds a Search delivery to the immutable completed-event id and digest; the Search owner CAS remains the assessment source of truth.
+- **Registered candidate request DTOs** - The stable facade exposes
+  `RegisteredSQLGraphInputSelection` for Runtime’s selection of one captured SQL
+  cell and compiled model port, and `ObservationalHTERequestV2` for the exact
+  Runtime and Scientist candidate HTE request. Both keep the validation and
+  selected-source rules in [`control.py`](control.py).
 - **Catalog-run profile** - `control.py` defines `CatalogRunProfile`, the typed selector for catalog execution profiles; the stable `polisyos.core.contracts` facade re-exports the same type.
 - **Policy Design Case projections** - typed non-authoritative PDC views carry closeout truth,
   projection gaps, contested records, recourse pointers, deficits, and invariant summaries to API

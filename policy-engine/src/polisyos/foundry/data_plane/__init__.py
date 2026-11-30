@@ -1,4 +1,4 @@
-"""Expose input-binding helpers that bridge external data into Foundry state snapshots."""
+"""Expose selected input bindings and method-output readers for Foundry."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ from .bindings import (
     resolve_bound_state_snapshot_ref,
     verify_registered_derived_graph_input,
 )
+from .method_output_values import read_selected_method_output_value
 
 __all__ = [
     "HTE_PHYSICAL_SOURCE_BINDING_KIND",
@@ -65,6 +66,7 @@ __all__ = [
     "prepare_input_bindings",
     "prepare_json_input_binding_values",
     "prepare_registered_derivation_graph_inputs",
+    "read_selected_method_output_value",
     "reconcile_semantic_input_bindings",
     "reconcile_selected_method_input_bindings",
     "replay_selected_method_input_facts",

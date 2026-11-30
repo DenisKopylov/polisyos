@@ -10,8 +10,7 @@ from typing import Any, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core.artifacts import ArtifactRef, CoreJsonReadLimits, artifact_ref_identity_key
-from polisyos.core.contracts import ObservationalRunInput
-from polisyos.core.contracts.control import ObservationalHTERequestV2
+from polisyos.core.contracts import ObservationalHTERequestV2, ObservationalRunInput
 from polisyos.scientist.methods.search.uncertainty import (
     SearchHTESourceProjectionVerifier,
     SearchInputDependency,

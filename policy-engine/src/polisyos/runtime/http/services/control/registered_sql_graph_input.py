@@ -39,8 +39,8 @@ if TYPE_CHECKING:
         CompileResult,
         DataSnapshotRef,
         ExecuteRequest,
+        RegisteredSQLGraphInputSelection,
     )
-    from polisyos.core.contracts.control import RegisteredSQLGraphInputSelection
 
 _SQL_MEASUREMENT_READ_LIMITS = CoreJsonReadLimits(
     max_bytes=4 * 1024 * 1024,

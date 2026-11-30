@@ -2223,8 +2223,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 990,
-          "known_export_count": 990,
+          "export_count": 992,
+          "known_export_count": 992,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -2254,6 +2254,7 @@
             "ScopedCorrespondenceBasisRef",
             "ScopedCorrespondenceEvaluation",
             "REGISTERED_SQL_MEASUREMENT_LIMITATIONS",
+            "RegisteredSQLGraphInputSelection",
             "RegisteredSQLMeasurementSourceSelection",
             "RegisteredSQLMeasurementOccurrence",
             "load_scoped_measurement_occurrence",
@@ -2762,6 +2763,7 @@
             "MethodCatalogSnapshot",
             "MethodCatalogSnapshotRef",
             "MethodDagEdge",
+            "ObservationalHTERequestV2",
             "ObservationalRunInput",
             "ObservationalRunMethodSelection",
             "ContentAdmittedObservationalRunIntent",
@@ -3209,13 +3211,13 @@
             "resolve_model_input_step_subjects",
             "PromotionDigest",
             "PromotionIdentifier",
-            "ProtectedPromotionPurpose",
-            "ProtectedPromotionScope",
-            "ProtectedPromotionRequest",
             "ProtectedPromotionEffectReceipt",
-            "ProtectedPromotionResult",
             "ProtectedPromotionPort",
-            "ProtectedPromotionRunPort"
+            "ProtectedPromotionPurpose",
+            "ProtectedPromotionRequest",
+            "ProtectedPromotionResult",
+            "ProtectedPromotionRunPort",
+            "ProtectedPromotionScope"
           ],
           "has___getattr__": true,
           "has___dir__": true,
@@ -3241,8 +3243,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 107803,
-                "sha256": "b8222939a81cffc0390651c35168d39d14bbc6eee056cd1ced7bcbab3c152e5a"
+                "bytes": 108034,
+                "sha256": "e9cc74bd26117efebcda42e5bd409bb6529e81e6da05813f79a7376a6e4e6b9f"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -12565,8 +12567,8 @@
         {
           "module": "polisyos.foundry.data_plane",
           "facade_mode_observed": "eager_exports",
-          "export_count": 33,
-          "known_export_count": 33,
+          "export_count": 34,
+          "known_export_count": 34,
           "exports": [
             "HTE_PHYSICAL_SOURCE_BINDING_KIND",
             "HTE_PHYSICAL_SOURCE_BINDING_SCHEMA",
@@ -12595,6 +12597,7 @@
             "prepare_input_bindings",
             "prepare_json_input_binding_values",
             "prepare_registered_derivation_graph_inputs",
+            "read_selected_method_output_value",
             "reconcile_semantic_input_bindings",
             "reconcile_selected_method_input_bindings",
             "replay_selected_method_input_facts",
@@ -12605,7 +12608,7 @@
           "has___getattr__": false,
           "has___dir__": false,
           "source_file": "src/polisyos/foundry/data_plane/__init__.py",
-          "summary": "Expose input-binding helpers that bridge external data into Foundry state snapshots.",
+          "summary": "Expose selected input bindings and method-output readers for Foundry.",
           "export_resolution": {
             "complete_verdict": true,
             "finding_coverage": "explicit file-reader operations only",
@@ -12626,8 +12629,8 @@
                 "path": "src/polisyos/foundry/data_plane/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2609,
-                "sha256": "39cf667e1c4710764a2203346eec7f55d41142937b53d51bd6988613c656aa0c"
+                "bytes": 2703,
+                "sha256": "df762956f584a7bcd001657079adbac0c17ec186ed05e78ab2f8b85f76bcfc2e"
               },
               {
                 "path": "src/polisyos/foundry/data_plane",

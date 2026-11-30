@@ -30,6 +30,13 @@ that output occurrence to the actual consumer input hash. The reader reconciles
 those refs and bytes rather than treating a matching value or execution order as
 proof. Older payloads remain readable under their own profiles.
 
+Runtime's registered SQL debug view uses the public
+`polisyos.foundry.data_plane.read_selected_method_output_value` reader to
+reopen the exact selected 1.1 output with explicit `CoreJsonReadLimits`.
+The reader verifies the selected manifest and value digests and returns an
+immutable scalar in its recorded dtype. It refuses absent or mismatched
+profiles. Version 1.0 metric payloads use the historical reader profile.
+
 No implicit unit, dtype, shape or broadcast conversion is supplied. Cross-step,
 array, patch-emitting, feedback and overlapping metric-transfer profiles remain
 outside this bounded route; N5 retention and authority need their own admission.

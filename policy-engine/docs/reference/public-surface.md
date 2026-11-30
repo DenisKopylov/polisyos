@@ -380,7 +380,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 990 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 992 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
@@ -823,7 +823,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (990)</summary>
+<details><summary>Entrypoint exports (992)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -854,6 +854,7 @@ ScopedCorrespondenceBasis
 ScopedCorrespondenceBasisRef
 ScopedCorrespondenceEvaluation
 REGISTERED_SQL_MEASUREMENT_LIMITATIONS
+RegisteredSQLGraphInputSelection
 RegisteredSQLMeasurementSourceSelection
 RegisteredSQLMeasurementOccurrence
 load_scoped_measurement_occurrence
@@ -1362,6 +1363,7 @@ MethodCatalogEntry
 MethodCatalogSnapshot
 MethodCatalogSnapshotRef
 MethodDagEdge
+ObservationalHTERequestV2
 ObservationalRunInput
 ObservationalRunMethodSelection
 ContentAdmittedObservationalRunIntent
@@ -1809,13 +1811,13 @@ resolve_model_input_step_selections
 resolve_model_input_step_subjects
 PromotionDigest
 PromotionIdentifier
-ProtectedPromotionPurpose
-ProtectedPromotionScope
-ProtectedPromotionRequest
 ProtectedPromotionEffectReceipt
-ProtectedPromotionResult
 ProtectedPromotionPort
+ProtectedPromotionPurpose
+ProtectedPromotionRequest
+ProtectedPromotionResult
 ProtectedPromotionRunPort
+ProtectedPromotionScope
 ```
 
 </details>
@@ -5706,7 +5708,7 @@ world
 | `polisyos.foundry.coupling` | `src/polisyos/foundry/coupling/__init__.py` | `lazy_facade` | 20 |
 | `polisyos.foundry.analysis` | `src/polisyos/foundry/analysis/__init__.py` | `eager_exports` | 19 |
 | `polisyos.foundry.calibration` | `src/polisyos/foundry/calibration/__init__.py` | `eager_exports` | 115 |
-| `polisyos.foundry.data_plane` | `src/polisyos/foundry/data_plane/__init__.py` | `eager_exports` | 33 |
+| `polisyos.foundry.data_plane` | `src/polisyos/foundry/data_plane/__init__.py` | `eager_exports` | 34 |
 | `polisyos.foundry.execute` | `src/polisyos/foundry/execute/__init__.py` | `lazy_facade` | 51 |
 | `polisyos.foundry.methods` | `src/polisyos/foundry/methods/__init__.py` | `lazy_facade` | 237 |
 | `polisyos.foundry.methods.artifacts` | `src/polisyos/foundry/methods/artifacts/__init__.py` | `eager_exports` | 15 |
@@ -5993,9 +5995,9 @@ StaticBundle
 
 - Source: `src/polisyos/foundry/data_plane/__init__.py`
 - Facade: `eager_exports`
-- Summary: Expose input-binding helpers that bridge external data into Foundry state snapshots.
+- Summary: Expose selected input bindings and method-output readers for Foundry.
 
-<details><summary>Entrypoint exports (33)</summary>
+<details><summary>Entrypoint exports (34)</summary>
 
 ```text
 HTE_PHYSICAL_SOURCE_BINDING_KIND
@@ -6025,6 +6027,7 @@ prepare_hte_observational_input
 prepare_input_bindings
 prepare_json_input_binding_values
 prepare_registered_derivation_graph_inputs
+read_selected_method_output_value
 reconcile_semantic_input_bindings
 reconcile_selected_method_input_bindings
 replay_selected_method_input_facts

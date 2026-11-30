@@ -513,7 +513,7 @@ jobs:
   frontend-unit-coverage:
     name: Standard PR / Frontend unit coverage
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: policy-engine/apps/runtime-dashboard

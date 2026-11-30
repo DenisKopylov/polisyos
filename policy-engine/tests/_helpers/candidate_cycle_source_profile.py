@@ -1088,7 +1088,7 @@ def complete_candidate_cycle_catalog_source(
     from tests._helpers.catalog_source_admission import (
         _write_substrate_catalog_fixture,
     )
-    from tests.unit.runtime.http._published_catalog_fixture import (
+    from tests._helpers.published_catalog_fixture import (
         build_published_catalog_fixture,
     )
 

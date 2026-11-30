@@ -724,7 +724,7 @@ def _published_catalog_fixture_module():
     import importlib.util
     import sys
 
-    fixture_path = Path(__file__).parents[1] / "runtime" / "http" / "_published_catalog_fixture.py"
+    fixture_path = Path(__file__).parents[2] / "_helpers" / "published_catalog_fixture.py"
     module_name = "_e02_dfk_02_published_catalog_fixture"
     spec = importlib.util.spec_from_file_location(module_name, fixture_path)
     if spec is None or spec.loader is None:

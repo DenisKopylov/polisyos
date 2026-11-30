@@ -287,7 +287,7 @@ def test_published_catalog_receipt_accepts_symlinked_snapshot_identity_and_rejec
         current_catalog_report_basis,
     )
     from polisyos.data_forge.kernel.pipeline.manifests import write_stage_manifest
-    from tests.unit.runtime.http._published_catalog_fixture import (
+    from tests._helpers.published_catalog_fixture import (
         build_published_catalog_fixture,
     )
 

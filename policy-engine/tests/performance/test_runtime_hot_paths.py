@@ -99,7 +99,7 @@ def performance_runtime_env(
     performance_catalog_source,
 ) -> Iterator[dict[str, object]]:
     """Build a fresh Runtime app on the selected fixture catalog and an empty curated root."""
-    from tests.unit.runtime.http._published_catalog_fixture import _install_fixture_profiles
+    from tests._helpers.published_catalog_fixture import _install_fixture_profiles
 
     selection, expected_sha256 = performance_catalog_source
     monkeypatch.setenv("POLISYOS_PRODUCTION_DATA_ROOT", str(tmp_path / "no-production"))

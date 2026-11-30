@@ -1134,3 +1134,28 @@ def build_published_catalog_fixture(
                 server.shutdown()
                 server.server_close()
                 server_thread.join(timeout=2)
+
+
+def _build_complete_published_fixture(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    *,
+    excluded_profile_input: bool = False,
+) -> object:
+    """Load the complete publisher under the legacy isolated module name."""
+    import importlib.util
+    import sys
+
+    fixture_path = Path(__file__)
+    module_name = "_e02_complete_published_catalog_fixture"
+    spec = importlib.util.spec_from_file_location(module_name, fixture_path)
+    if spec is None:
+        raise AssertionError("fixture helper module spec was not created")
+    if spec.loader is None:
+        raise AssertionError("fixture helper module has no loader")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module.build_published_catalog_fixture(
+        tmp_path, monkeypatch, excluded_profile_input=excluded_profile_input
+    )

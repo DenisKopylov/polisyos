@@ -753,7 +753,7 @@ def test_n13a_worker_rechecks_published_catalog_before_owner(
 ) -> None:
     fixture_spec = importlib.util.spec_from_file_location(
         "_governed_published_catalog_fixture",
-        Path(__file__).with_name("_published_catalog_fixture.py"),
+        Path(__file__).parents[3] / "_helpers" / "published_catalog_fixture.py",
     )
     assert fixture_spec is not None and fixture_spec.loader is not None
     module = importlib.util.module_from_spec(fixture_spec)

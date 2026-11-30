@@ -7,30 +7,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-
-def _build_complete_published_fixture(
-    tmp_path: Path,
-    monkeypatch: MonkeyPatch,
-    *,
-    excluded_profile_input: bool = False,
-) -> object:
-    """Load the fixture helper beside this RAW-only test overlay."""
-    import importlib.util
-    import sys
-
-    fixture_path = Path(__file__).with_name("_published_catalog_fixture.py")
-    module_name = "_e02_complete_published_catalog_fixture"
-    spec = importlib.util.spec_from_file_location(module_name, fixture_path)
-    if spec is None:
-        raise AssertionError("fixture helper module spec was not created")
-    if spec.loader is None:
-        raise AssertionError("fixture helper module has no loader")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    spec.loader.exec_module(module)
-    return module.build_published_catalog_fixture(
-        tmp_path, monkeypatch, excluded_profile_input=excluded_profile_input
-    )
+from tests._helpers.published_catalog_fixture import (
+    _build_complete_published_fixture as _build_complete_published_fixture,
+)
 
 
 def test_fixture_source_preflight_refuses_new_required_blocker(tmp_path: Path) -> None:
@@ -42,7 +21,7 @@ def test_fixture_source_preflight_refuses_new_required_blocker(tmp_path: Path) -
 
     from polisyos.data_forge.domains.catalog.registry import default_catalog_source_registry_path
 
-    helper_path = Path(__file__).with_name("_published_catalog_fixture.py")
+    helper_path = Path(__file__).parents[3] / "_helpers" / "published_catalog_fixture.py"
     spec = importlib.util.spec_from_file_location("_e02_catalog_coverage_fixture", helper_path)
     if spec is None:
         raise AssertionError("fixture helper module spec was not created")

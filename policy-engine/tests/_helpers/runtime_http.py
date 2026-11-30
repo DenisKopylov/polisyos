@@ -2247,7 +2247,7 @@ def build_runtime_api_env_with_fixture_catalog(
         from tests._helpers.catalog_source_admission import (
             _write_substrate_catalog_fixture,
         )
-        from tests.unit.runtime.http.test_catalog_profile_http import (
+        from tests._helpers.published_catalog_fixture import (
             _build_complete_published_fixture,
         )
 

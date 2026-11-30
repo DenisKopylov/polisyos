@@ -88,7 +88,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | --- | --- | --- | ---: | --- | --- |
 | `polisyos.common` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/common/README.md` |
 | `polisyos.core` | `public_stable` | `lazy_facade` | 135 | `team-polisyos` | `src/polisyos/core/README.md` |
-| `polisyos.ir` | `public_stable` | `lazy_facade` | 544 | `team-polisyos` | `src/polisyos/ir/README.md` |
+| `polisyos.ir` | `public_stable` | `lazy_facade` | 545 | `team-polisyos` | `src/polisyos/ir/README.md` |
 | `polisyos.obligation_rules` | `internal` | `eager_exports` | 22 | `team-policyos-runtime` | `src/polisyos/obligation_rules/README.md` |
 | `polisyos.obligation_graph` | `internal` | `eager_exports` | 20 | `team-policyos-runtime` | `src/polisyos/obligation_graph/README.md` |
 | `polisyos.method_requirement` | `internal` | `eager_exports` | 14 | `team-policyos-runtime` | `src/polisyos/method_requirement/README.md` |
@@ -384,7 +384,7 @@ timestamps
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
-| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 28 |
+| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 32 |
 | `polisyos.core.llm.cache_settlement` | `src/polisyos/core/llm/cache_settlement.py` | `eager_exports` | 8 |
 | `polisyos.core.observability` | `src/polisyos/core/observability/__init__.py` | `eager_exports` | 25 |
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
@@ -1950,11 +1950,12 @@ SafetyPass
 - Facade: `eager_exports`
 - Summary: Exports LLM pricing, retry, tracing, and response-normalization helpers.
 
-<details><summary>Entrypoint exports (28)</summary>
+<details><summary>Entrypoint exports (32)</summary>
 
 ```text
 SECRET_AND_PII_SCAN_SCOPES
 SECRET_PII_DETECTOR_VERSION
+LLMAccountingError
 LLMClientProtocol
 LLMResponseData
 LLMUsageQuantity
@@ -1978,6 +1979,9 @@ LLMManagedProducerOutcomeError
 LLMProducerAdmissionGuard
 LLMProducerEvent
 LLMProducerIntent
+LLMProducerSettlement
+LLMSettledResponse
+LLMSettlementIntegrityError
 LLMSettlementOwnershipError
 has_managed_prepared_producer_request
 normalize_llm_cost_evidence
@@ -2388,7 +2392,7 @@ security
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 544 |
+| `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 545 |
 | `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 321 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
@@ -2408,7 +2412,7 @@ security
 - Facade: `lazy_facade`
 - Summary: Expose the stable IR contract surface through a lazy package facade.
 
-<details><summary>Entrypoint exports (544)</summary>
+<details><summary>Entrypoint exports (545)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
@@ -2739,6 +2743,7 @@ ProxyMap
 QualityTier
 QuantileShiftEntry
 QuantileShiftSummary
+QueryTargetKind
 QueryType
 ReadinessImpact
 ReconciliationCertificate
@@ -4075,7 +4080,7 @@ world_event_id_from_payload
 
 </details>
 
-<details><summary>Supported exports (544)</summary>
+<details><summary>Supported exports (545)</summary>
 
 ```text
 GATE_REQUEST_SCHEMA_VERSION
@@ -4406,6 +4411,7 @@ ProxyMap
 QualityTier
 QuantileShiftEntry
 QuantileShiftSummary
+QueryTargetKind
 QueryType
 ReadinessImpact
 ReconciliationCertificate

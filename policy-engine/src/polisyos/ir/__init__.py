@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         InterventionContext as InterventionContext,
     )
     from polisyos.ir.analytics.interventions import NodeIntervention as NodeIntervention
+    from polisyos.ir.analytics.interventions import QueryTargetKind as QueryTargetKind
     from polisyos.ir.analytics.uncertainty import (
         OutputContractDeclaration as OutputContractDeclaration,
     )
@@ -364,6 +365,7 @@ __all__ = [
     "QualityTier",
     "QuantileShiftEntry",
     "QuantileShiftSummary",
+    "QueryTargetKind",
     "QueryType",
     "ReadinessImpact",
     "ReconciliationCertificate",
@@ -1571,6 +1573,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "InterventionExpr": ("polisyos.ir.analytics.interventions", "InterventionExpr"),
     "InterventionQuery": ("polisyos.ir.analytics.interventions", "InterventionQuery"),
     "NodeIntervention": ("polisyos.ir.analytics.interventions", "NodeIntervention"),
+    "QueryTargetKind": ("polisyos.ir.analytics.interventions", "QueryTargetKind"),
     "KernelEstimatorSpecRef": ("polisyos.ir.registry.refs", "KernelEstimatorSpecRef"),
     "LatentDiscoveryBundle": (
         "polisyos.ir.analytics.causal_discovery",

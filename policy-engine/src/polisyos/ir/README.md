@@ -21,6 +21,10 @@ canonical class/function identity and perform no wrapping or alternate graph
 admission. Structural projection remains conditional on the admitted graph;
 it does not establish empirical causal validity.
 
+Runtime's forecast outcome binder also imports `QueryTargetKind` here. The
+facade returns the exact intervention enum so a selected expectation keeps
+the same identity when the persisted query is reopened.
+
 ## Where to Start
 
 - [`__init__.py`](./__init__.py) — stable lazy facade and supported root import surface.

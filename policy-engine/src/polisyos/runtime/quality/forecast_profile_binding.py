@@ -411,8 +411,7 @@ def build_forecast_outcome_level_relation(
     matching sample grants no upstream source or causal authority.
     """
     from polisyos.core.registry import load_registry_bundle_content
-    from polisyos.ir import ModelSpec
-    from polisyos.ir.analytics.interventions import QueryTargetKind
+    from polisyos.ir import ModelSpec, QueryTargetKind
     from polisyos.ir.model_layer import TimeFrequency
     from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContextArtifactOwner
     from polisyos.runtime.quality.generation_cycle import gy_content_hash

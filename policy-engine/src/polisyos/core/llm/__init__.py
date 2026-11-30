@@ -18,11 +18,12 @@ from .sanitization import (
     SecretPIIScanResult,
     scan_secret_and_pii,
 )
-from .traced_client import PreparedLLMInput, TracedLLMClient
+from .traced_client import LLMAccountingError, PreparedLLMInput, TracedLLMClient
 
 __all__ = [
     "SECRET_AND_PII_SCAN_SCOPES",
     "SECRET_PII_DETECTOR_VERSION",
+    "LLMAccountingError",
     "LLMClientProtocol",
     "LLMResponseData",
     "LLMUsageQuantity",
@@ -61,6 +62,15 @@ from polisyos.core.llm.settlement import (
     LLMProducerIntent as LLMProducerIntent,
 )
 from polisyos.core.llm.settlement import (
+    LLMProducerSettlement as LLMProducerSettlement,
+)
+from polisyos.core.llm.settlement import (
+    LLMSettledResponse as LLMSettledResponse,
+)
+from polisyos.core.llm.settlement import (
+    LLMSettlementIntegrityError as LLMSettlementIntegrityError,
+)
+from polisyos.core.llm.settlement import (
     LLMSettlementOwnershipError as LLMSettlementOwnershipError,
 )
 from polisyos.core.llm.traced_client import (
@@ -73,6 +83,9 @@ __all__.extend(
         "LLMProducerAdmissionGuard",
         "LLMProducerEvent",
         "LLMProducerIntent",
+        "LLMProducerSettlement",
+        "LLMSettledResponse",
+        "LLMSettlementIntegrityError",
         "LLMSettlementOwnershipError",
         "has_managed_prepared_producer_request",
         "normalize_llm_cost_evidence",

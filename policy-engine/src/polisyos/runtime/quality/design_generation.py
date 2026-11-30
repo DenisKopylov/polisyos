@@ -124,7 +124,7 @@ from polisyos.scientist.orchestration.engine.convergence import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.core.llm.traced_client import PreparedLLMInput, TracedLLMClient
+    from polisyos.core.llm import PreparedLLMInput, TracedLLMClient
     from polisyos.core.registry import RegistryBundleContent
     from polisyos.data_forge.read_api.academic import (
         ConfidenceLayerVintage,
@@ -1279,11 +1279,11 @@ class RecordingLLMClient:
 
     @staticmethod
     def _managed_failure_reason(exc: BaseException) -> str:
-        from polisyos.core.llm.settlement import (
+        from polisyos.core.llm import (
+            LLMAccountingError,
             LLMSettlementIntegrityError,
             LLMSettlementOwnershipError,
         )
-        from polisyos.core.llm.traced_client import LLMAccountingError
 
         if isinstance(exc, (LLMSettlementIntegrityError, LLMSettlementOwnershipError)):
             return "managed_admission_failed"
@@ -1293,7 +1293,7 @@ class RecordingLLMClient:
 
     @staticmethod
     def _require_managed_settlement(response: object) -> None:
-        from polisyos.core.llm.settlement import (
+        from polisyos.core.llm import (
             LLMManagedProducerOutcomeError,
             LLMProducerSettlement,
             LLMSettledResponse,
@@ -1446,7 +1446,7 @@ class RecordingLLMClient:
                 and isinstance(exc, Exception)
                 and not isinstance(exc, asyncio.CancelledError)
             ):
-                from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError
+                from polisyos.core.llm import LLMManagedProducerOutcomeError
 
                 if isinstance(exc, LLMManagedProducerOutcomeError):
                     raise
@@ -2651,7 +2651,7 @@ async def _generate_design_candidate_bundle_under_a(
         )
 
     draft_call_start = len(recording_client.calls)
-    from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError
+    from polisyos.core.llm import LLMManagedProducerOutcomeError
     from polisyos.scientist.agent import (
         ManagedN4InvocationError,
         ManagedN4ResponseInvalidError,

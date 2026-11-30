@@ -2064,6 +2064,7 @@ if TYPE_CHECKING:
         CoreJSONArtifactBoundedManifestReceiptReader,
         RootedArtifactStore,
     )
+    from polisyos.core.contracts import ProtectedPromotionPurpose
     from polisyos.core.contracts.foundry import (
         CompileRequest,
         CompileResult,
@@ -2082,7 +2083,6 @@ if TYPE_CHECKING:
     from polisyos.core.contracts.owned_attempt_anchor import (
         OwnedHTERequestContextV1 as _OwnedHTERequestContextV1,
     )
-    from polisyos.core.contracts import ProtectedPromotionPurpose
     from polisyos.core.contracts.runtime import (
         CompletedExAnteCandidateRanking,
         CompletedExAnteComparisonRequest,
@@ -2109,8 +2109,7 @@ if TYPE_CHECKING:
     from polisyos.core.contracts.runtime import (
         ObservationalRunIntent as _ObservationalRunIntent,
     )
-    from polisyos.core.llm import LLMProducerIntent
-    from polisyos.core.llm.settlement import LLMProducerSettlement, LLMSettledResponse
+    from polisyos.core.llm import LLMProducerIntent, LLMProducerSettlement, LLMSettledResponse
     from polisyos.core.observability import MetricsRegistry, PolicyOSTracer
     from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
     from polisyos.fabric.connectors.registry import ConnectorRegistry

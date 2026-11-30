@@ -3860,11 +3860,12 @@
         {
           "module": "polisyos.core.llm",
           "facade_mode_observed": "eager_exports",
-          "export_count": 28,
-          "known_export_count": 28,
+          "export_count": 32,
+          "known_export_count": 32,
           "exports": [
             "SECRET_AND_PII_SCAN_SCOPES",
             "SECRET_PII_DETECTOR_VERSION",
+            "LLMAccountingError",
             "LLMClientProtocol",
             "LLMResponseData",
             "LLMUsageQuantity",
@@ -3888,6 +3889,9 @@
             "LLMProducerAdmissionGuard",
             "LLMProducerEvent",
             "LLMProducerIntent",
+            "LLMProducerSettlement",
+            "LLMSettledResponse",
+            "LLMSettlementIntegrityError",
             "LLMSettlementOwnershipError",
             "has_managed_prepared_producer_request",
             "normalize_llm_cost_evidence"
@@ -3916,8 +3920,8 @@
                 "path": "src/polisyos/core/llm/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2638,
-                "sha256": "43fa1043ed553c083df8117db50cc78ecd6b5ff134c49d3598025a0040fa7965"
+                "bytes": 3083,
+                "sha256": "b83b838ef76a54d430f8161efeb6ab4baba3652caaa1a354f58f5201ef8b00d0"
               },
               {
                 "path": "src/polisyos/core/llm",
@@ -4806,8 +4810,8 @@
         "polisyos.ir.world"
       ],
       "major_subsystem": true,
-      "export_count": 544,
-      "known_export_count": 544,
+      "export_count": 545,
+      "known_export_count": 545,
       "exports": [
         "GATE_REQUEST_SCHEMA_VERSION",
         "SLOT_ID_PATTERN",
@@ -5137,6 +5141,7 @@
         "QualityTier",
         "QuantileShiftEntry",
         "QuantileShiftSummary",
+        "QueryTargetKind",
         "QueryType",
         "ReadinessImpact",
         "ReconciliationCertificate",
@@ -5363,8 +5368,8 @@
         {
           "module": "polisyos.ir",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 544,
-          "known_export_count": 544,
+          "export_count": 545,
+          "known_export_count": 545,
           "exports": [
             "GATE_REQUEST_SCHEMA_VERSION",
             "SLOT_ID_PATTERN",
@@ -5694,6 +5699,7 @@
             "QualityTier",
             "QuantileShiftEntry",
             "QuantileShiftSummary",
+            "QueryTargetKind",
             "QueryType",
             "ReadinessImpact",
             "ReconciliationCertificate",
@@ -5935,8 +5941,8 @@
                 "path": "src/polisyos/ir/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 76861,
-                "sha256": "0bad4b4e2ecdc3265966c3f9e47603cb33c9354458d15183b9b2a4489180aa7c"
+                "bytes": 77054,
+                "sha256": "a04f718b8b2c300465931a1cb76adeef82e25b0d8418c9a42d535d708bc227dd"
               },
               {
                 "path": "src/polisyos/ir",

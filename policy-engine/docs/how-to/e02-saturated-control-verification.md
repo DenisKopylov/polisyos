@@ -32,14 +32,14 @@ normal pytest.ini/plugins through this supported file entrypoint. Do not rely on
 `python -m pytest`, incidental PYTHONPATH or an installed `tests` package to bootstrap C96:
 
 ```text
-.venv/bin/python -B tests/_helpers/e02_c96_control_harness.py --observe-pytest -o cache_dir=<phase>/pytest-cache --benchmark-storage=file://<phase>/benchmarks --basetemp <phase>/pytest-temp --junitxml=<phase>/pytest.xml --tb=short --color=no --maxfail=0 <one exact node above>
+.venv/bin/python -B tests/unit/runtime/http/e02_c96_control_harness.py --observe-pytest -o cache_dir=<phase>/pytest-cache --benchmark-storage=file://<phase>/benchmarks --basetemp <phase>/pytest-temp --junitxml=<phase>/pytest.xml --tb=short --color=no --maxfail=0 <one exact node above>
 ```
 
 The helper derives product/src/tests roots from its own file before pytest import. It
 explicitly binds the checkout's namespace `tests` directory, because a root sys.path entry
 alone can lose to an installed regular `tests` package. An already-loaded foreign tests
 module is a setup refusal, never silently replaced. The fresh spawn reconstructs this same
-file as __mp_main__ before unpickling its canonical tests._helpers target, so it repeats the
+file as __mp_main__ before unpickling its Runtime HTTP test target, so it repeats the
 same bootstrap independently. Parent and child record those exact roots, namespace paths
 and entry-module names. No environment or pytest/plugin/profile override performs this fix.
 

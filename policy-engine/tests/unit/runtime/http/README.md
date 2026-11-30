@@ -27,3 +27,22 @@ Execution state is tracked by the parent-controlled raw receipts; this overview 
 pass/fail result. Separate store tests include a SQLite process race, event/result transaction
 rollback, and an abandoned-pending no-takeover case. PostgreSQL concurrency is unverified. Owner,
 bridge, and S10 tests remain supporting checks, not substitutes for the composed route.
+
+## Saturated control cancellation witnesses
+
+`e02_c96_control_harness.py` supplies the isolated cases in
+`test_e02_saturated_control_cancellation.py`. The creator
+fixture uses one actor for the job row's `submitted_by`, the unique creation event
+and outbox, and `execution_scope.actor_subject`. Before worker start or any HTTP
+request, a distinct raw `ControlPlaneStore` on the same SQLite file reads the
+persisted row and complete creation event/outbox, then invokes the existing
+`_reconcile_control_job_creation_envelope` owner. The child observation retains
+this `fixture_admission_preflight`; an inconsistency stops the fixture before
+saturation. The authenticated `runtime-canary` canceller and its permissions
+remain separate from the creator identity.
+
+Baseline, same-compute-pool removal, and restored runs use the same persisted
+cancellation oracle for pending and cancelled-pending queue variants. Compute is
+held by events on the actual canonical shared executor. The helper proves this
+configured test software path, not production identity authority, physical task
+stop, a long native numerical workload, or acceptance at another source/profile.

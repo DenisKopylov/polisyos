@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._helpers.e02_c96_control_harness import run_capacity_case
+from tests.unit.runtime.http.e02_c96_control_harness import run_capacity_case
 
 
 def _assert_persisted_cancellation(observed: dict) -> None:

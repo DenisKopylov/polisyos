@@ -21,6 +21,8 @@ from importlib.util import module_from_spec
 from pathlib import Path
 from typing import Any
 
+_PRODUCT_ROOT = Path(__file__).resolve().parents[4]
+
 
 def _bootstrap_checkout_imports() -> dict[str, Any]:
     """Bind this checkout before pytest import and spawn target resolution.
@@ -30,7 +32,7 @@ def _bootstrap_checkout_imports() -> dict[str, Any]:
     win. Bind one explicit local namespace, without executing another package
     or replacing any already-loaded foreign test module.
     """
-    product = Path(__file__).resolve().parents[2]
+    product = _PRODUCT_ROOT
     owned_tests = product / "tests"
     roots = (product, product / "src", owned_tests)
     if not (
@@ -81,7 +83,7 @@ def _bootstrap_checkout_imports() -> dict[str, Any]:
 
 
 # A spawned process reconstructs the file entrypoint as __mp_main__ before
-# unpickling the canonical tests._helpers target; this same bootstrap runs there.
+# unpickling the Runtime HTTP test target; this same bootstrap runs there.
 _IMPORT_BOOTSTRAP = _bootstrap_checkout_imports()
 
 
@@ -109,7 +111,7 @@ def _owner_identity(call: Any) -> dict[str, Any]:
 
 
 def _prelude(root: Path) -> dict[str, Any]:
-    product = Path(__file__).resolve().parents[2]
+    product = _PRODUCT_ROOT
     checkout = product.parent
     source = subprocess.check_output(
         ["git", "rev-parse", "HEAD", "HEAD^{tree}"], cwd=checkout, text=True
@@ -169,7 +171,7 @@ def _prelude(root: Path) -> dict[str, Any]:
 def _readset(
     observed: dict[str, Any], evidence: Path, *, filename: str = "child-readset.json.gz"
 ) -> None:
-    product = Path(observed.get("product_root", Path(__file__).resolve().parents[2]))
+    product = Path(observed.get("product_root", _PRODUCT_ROOT))
     selected = set()
     foreign = []
     for module_name, module in tuple(sys.modules.items()):

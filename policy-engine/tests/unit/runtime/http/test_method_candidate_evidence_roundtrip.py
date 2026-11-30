@@ -20,10 +20,10 @@ from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.runtime.http.services.control.run_lifecycle import (
     _validate_direct_method_execution_selection_artifacts,
 )
-from tests._helpers.observational_source_runtime import (
+from tests.unit.runtime.http import test_observational_method_runtime as fixture
+from tests.unit.runtime.http.observational_source_runtime import (
     selected_source_runtime_api_env as selected_source_runtime_api_env,
 )
-from tests.unit.runtime.http import test_observational_method_runtime as fixture
 
 
 def _candidate() -> MethodExecutionCandidateOutcome:

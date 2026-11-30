@@ -34,7 +34,7 @@ from polisyos.runtime.http.services.control.run_lifecycle import (
     _validate_direct_method_execution_selection_artifacts,
 )
 from polisyos.scientist.compute.runner import MethodExecutionWork
-from tests._helpers.observational_source_runtime import (
+from tests.unit.runtime.http.observational_source_runtime import (
     scoped_source_runtime as scoped_source_runtime,
 )
 from tests.unit.runtime.http.test_observational_method_runtime import (

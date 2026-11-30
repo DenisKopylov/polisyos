@@ -75,10 +75,10 @@ from polisyos.runtime.http.services.control.workspace_loop_transition import (
     _LegacyScientistWorkflowError,
     _WorkflowExecutionNonAuthorityError,
 )
-from tests._helpers.observational_source_runtime import (
+from tests.unit.runtime.http.observational_source_runtime import (
     scoped_source_runtime as scoped_source_runtime,
 )
-from tests._helpers.observational_source_runtime import (
+from tests.unit.runtime.http.observational_source_runtime import (
     selected_source_runtime_api_env as selected_source_runtime_api_env,
 )
 
@@ -1565,7 +1565,7 @@ def test_post_worker_fenced_cas_and_fresh_run_get_preserve_candidate_limits(
     runtime_api_env = request.getfixturevalue("selected_source_runtime_api_env")
     from _helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 
-    from tests._helpers.observational_source_runtime import (
+    from tests.unit.runtime.http.observational_source_runtime import (
         reopen_selected_source_runtime_api_env,
     )
 

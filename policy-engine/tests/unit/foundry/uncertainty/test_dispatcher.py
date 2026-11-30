@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
 from polisyos.foundry.uncertainty.config import PropagationConfig
 from polisyos.foundry.uncertainty.dispatcher import PropagationDispatcher
 from polisyos.ir.analytics.uncertainty import (
@@ -12,6 +18,59 @@ from polisyos.ir.analytics.uncertainty import (
     UncertaintyEnvelope,
     UncertaintySource,
 )
+
+
+@pytest.mark.parametrize("missing", ["", "aggregator", "sensitivity", "dispatcher"])
+def test_public_dispatcher_cold_owner_availability(missing: str) -> None:
+    source_root = Path(__file__).resolve().parents[4] / "src"
+    program = """
+import importlib.abc
+import sys
+
+sys.path.insert(0, sys.argv[1])
+missing = sys.argv[2]
+package = "polisyos.foundry.uncertainty"
+attempts = []
+
+
+class MissingOwner(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if missing and fullname == f"{package}.{missing}":
+            attempts.append(fullname)
+            raise ModuleNotFoundError(f"{fullname} is unavailable", name=fullname)
+        return None
+
+
+assert package not in sys.modules
+sys.meta_path.insert(0, MissingOwner())
+from polisyos.foundry import uncertainty
+from polisyos.foundry.uncertainty import PropagationDispatcher
+
+assert "PropagationDispatcher" in uncertainty.__all__
+if missing:
+    assert attempts == [f"{package}.{missing}"], attempts
+    assert attempts[0] not in sys.modules
+if missing == "dispatcher":
+    assert PropagationDispatcher is None
+else:
+    from polisyos.foundry.uncertainty.dispatcher import PropagationDispatcher as owner
+    assert PropagationDispatcher is owner, (missing, PropagationDispatcher)
+if missing == "aggregator":
+    assert uncertainty.aggregate_envelopes is None
+if missing == "sensitivity":
+    assert uncertainty.compute_first_order_indices is None
+if not missing:
+    assert uncertainty.aggregate_envelopes is not None
+    assert uncertainty.compute_first_order_indices is not None
+"""
+    receipt = subprocess.run(  # noqa: S603 - fixed local interpreter and source probe
+        [sys.executable, "-I", "-B", "-c", program, str(source_root), missing],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=20,
+    )
+    assert receipt.returncode == 0, receipt.stderr
 
 
 def _normal_env(point: float, std: float, level: float = 0.95) -> UncertaintyEnvelope:

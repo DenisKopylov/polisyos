@@ -538,7 +538,11 @@ def _verify_state_slot_draws(
 ) -> tuple[ArtifactRef, tuple[str, ...]] | None:
     """Reopen the exact source and replay local draws without physical executions."""
     from polisyos.foundry.calibration.identifiability import load_execute_response_basis_candidate
-    from polisyos.foundry.uncertainty.dispatcher import PropagationDispatcher
+    from polisyos.foundry.uncertainty import PropagationDispatcher
+
+    if PropagationDispatcher is None:
+        raise ImportError("Foundry uncertainty dispatcher is unavailable")
+
     from polisyos.foundry.uncertainty.monte_carlo import MonteCarloDrawOutcomeLedger
     from polisyos.scientist.nodes.builtins.simulate.propagate_uncertainty import (
         _DRAW_LEDGER_PRODUCER,

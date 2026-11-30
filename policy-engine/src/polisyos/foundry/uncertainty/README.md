@@ -19,6 +19,10 @@ output metric uncertainty in Foundry simulations.
 - **Aggregation** - envelope merging for multi-strategy or multi-run outputs.
 - **Config-driven fallback** - strategy choice is explicit and inspectable.
 
+The package exposes `PropagationDispatcher` independently of the optional
+aggregation and sensitivity exports. If the dispatcher itself cannot load, the
+export is `None`. Consumers that require it treat that state as an import failure.
+
 ### Empirical sampling and adaptive stopping
 
 Empirical weights are normalized once in finite binary64. Each positive source

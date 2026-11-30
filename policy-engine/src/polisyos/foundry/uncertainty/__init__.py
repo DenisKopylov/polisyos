@@ -47,7 +47,6 @@ try:  # pragma: no cover - optional numeric stack dependency
         load_aggregated_envelope_fresh,
         persist_aggregated_envelope,
     )
-    from .dispatcher import PropagationDispatcher
     from .monte_carlo import (
         MonteCarloPropagator,
         PosteriorJointInputMatrix,
@@ -69,7 +68,6 @@ except (
     aggregate_persisted_envelope_views = None  # type: ignore[assignment]
     load_aggregated_envelope_fresh = None  # type: ignore[assignment]
     persist_aggregated_envelope = None  # type: ignore[assignment]
-    PropagationDispatcher = None  # type: ignore[assignment]
     MonteCarloPropagator = None  # type: ignore[assignment]
     PosteriorJointInputMatrix = None  # type: ignore[assignment]
     PosteriorPushforwardFailure = None  # type: ignore[assignment]
@@ -78,6 +76,13 @@ except (
     PosteriorPushforwardResult = None  # type: ignore[assignment]
     QuasiMCSampler = None  # type: ignore[assignment]
     compute_first_order_indices = None  # type: ignore[assignment]
+
+
+# The dispatcher has a separate optional import boundary from sibling exports.
+try:  # pragma: no cover - optional numeric stack dependency
+    from .dispatcher import PropagationDispatcher
+except (ImportError, ModuleNotFoundError, SyntaxError, IndentationError):  # pragma: no cover
+    PropagationDispatcher = None  # type: ignore[assignment]
 
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {

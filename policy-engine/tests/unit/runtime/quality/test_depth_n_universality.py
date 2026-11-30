@@ -58,6 +58,7 @@ from polisyos.runtime.quality.generation_cycle import (
     PendingN8ValuePort,
     PromotionPortObservation,
     SimulationPortObservation,
+    ValuePortObservation,
 )  # noqa: E402
 from polisyos.runtime.quality.grounding_relation import (  # noqa: E402
     GroundingCandidateAtom,
@@ -5299,6 +5300,100 @@ def test_education_terminal_precedence_uses_deep_advisor_refusal() -> None:
             expectation=validator.UNIVERSALITY_TERMINAL_EXPECTATION,
         )
         == []
+    )
+
+
+def test_domain_value_owner_observations_replay_retained_and_current_wire_profiles() -> None:
+    validator, payload = _complete_universality_payload()
+    domain_runs = payload["domain_runs"]
+    expectation = validator.UNIVERSALITY_TERMINAL_EXPECTATION
+
+    retained_issues = validator._domain_terminal_honesty_issues(
+        domain_runs, expectation=expectation
+    )
+    assert all(
+        issue["code"] != "domain_evidence_witness_mismatch"
+        and issue.get("error") != "domain_value_observation_hash_mismatch"
+        for issue in retained_issues
+    )
+
+    for row in domain_runs.values():
+        stage = row["stage_trace"]["value"]
+        recorded = stage["owner_observation"]
+        current = ValuePortObservation.model_validate(recorded).model_dump(
+            mode="json", exclude={"wall_time_ms"}
+        )
+        assert "n5_interaction_schema_version" not in recorded
+        assert current["n5_interaction_schema_version"] is None
+        stage["owner_observation"] = current
+        current_hash = gy_content_hash(current)
+        stage["owner_observation_content_hash"] = current_hash
+        witness = row["evidence_witness"]
+        witness["value_owner_content_hash"] = current_hash
+        witness["content_hash"] = gy_content_hash(
+            {key: value for key, value in witness.items() if key != "content_hash"}
+        )
+
+    assert (
+        validator._domain_terminal_honesty_issues(domain_runs, expectation=expectation)
+        == retained_issues
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("missing", "domain_value_observation_missing"),
+        ("partial_interaction_group", "domain_value_observation_interaction_fields_incomplete"),
+        ("different_interaction", "domain_value_observation_hash_mismatch"),
+        ("legacy_shape", "domain_value_observation_legacy_shape_invalid"),
+    ],
+)
+def test_domain_value_owner_observation_rejects_removed_or_changed_evidence(
+    change: str, error: str
+) -> None:
+    validator, payload = _complete_universality_payload()
+    domain_runs = payload["domain_runs"]
+    stage = domain_runs["education"]["stage_trace"]["value"]
+    recorded = stage["owner_observation"]
+    if change == "missing":
+        del stage["owner_observation"]
+    elif change == "legacy_shape":
+        del recorded["calibration_receipt"]
+    else:
+        current = ValuePortObservation.model_validate(recorded).model_dump(
+            mode="json", exclude={"wall_time_ms"}
+        )
+        stage["owner_observation"] = current
+        stage["owner_observation_content_hash"] = gy_content_hash(current)
+        if change == "partial_interaction_group":
+            del current["numeric_interaction_basis"]
+        else:
+            current["numeric_interaction"] = "none"
+
+    assert {
+        "code": "domain_owner_observation_invalid",
+        "role": "education",
+        "error": error,
+    } in validator._domain_terminal_honesty_issues(
+        domain_runs, expectation=validator.UNIVERSALITY_TERMINAL_EXPECTATION
+    )
+
+
+def test_domain_value_witness_cannot_substitute_hash_for_recorded_observation() -> None:
+    validator, payload = _complete_universality_payload()
+    domain_runs = payload["domain_runs"]
+    witness = domain_runs["first_vertical"]["evidence_witness"]
+    witness["value_owner_content_hash"] = "sha256:" + "0" * 64
+    witness["content_hash"] = gy_content_hash(
+        {key: value for key, value in witness.items() if key != "content_hash"}
+    )
+
+    assert {
+        "code": "domain_evidence_witness_mismatch",
+        "role": "first_vertical",
+    } in validator._domain_terminal_honesty_issues(
+        domain_runs, expectation=validator.UNIVERSALITY_TERMINAL_EXPECTATION
     )
 
 

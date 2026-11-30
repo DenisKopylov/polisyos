@@ -104,6 +104,7 @@ from polisyos.runtime.quality.promotion_sequence import (  # noqa: E402
 
 if TYPE_CHECKING:
     from polisyos.runtime.quality.confidence_ledger import ConfidenceLedgerSession
+    from polisyos.runtime.quality.generation_cycle import ValuePortObservation
     from tools.quality.validation.substrate_source_context import CandidateSubstrateSourceContext
 
 SCHEMA_VERSION = "policyos.policy_design_case.gy_n10.depth_n_universality.v1"
@@ -5699,10 +5700,7 @@ def _project_domain_run(
     selection_receipt = value.method_selection_receipt
     acquisition_report = cycle.acquisition_routing_report
     grounding_observation = cycle.grounding.model_dump(mode="json")
-    value_observation = value.model_dump(
-        mode="json",
-        exclude={"wall_time_ms"},
-    )
+    value_observation = _domain_value_observation_projection(value)
     promotion_payload = cycle_run.promotion_port.model_dump(mode="json")
     promotion_receipts = _mappings(promotion_payload.get("receipts"))
     promotion_authority_provenance = sorted(
@@ -5949,6 +5947,28 @@ def _canonical_acquisition_route_witness(
     }
 
 
+def _domain_value_observation_projection(
+    observation: ValuePortObservation, *, recorded: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Project typed N8 evidence onto its observed historical or current wire shape."""
+
+    interaction_fields = {
+        "n5_interaction_schema_version",
+        "numeric_interaction",
+        "numeric_interaction_basis",
+        "interaction_sampling_status",
+    }
+    if recorded is None or interaction_fields.issubset(recorded):
+        return observation.model_dump(mode="json", exclude={"wall_time_ms"})
+    if not interaction_fields.isdisjoint(recorded):
+        raise UniversalityContractError("domain_value_observation_interaction_fields_incomplete")
+    # The frozen pre-interaction owner projection omitted only this nullable group.
+    historical = observation.model_dump(mode="json", exclude={"wall_time_ms", *interaction_fields})
+    if historical.keys() != recorded.keys() - {"wall_time_ms"}:
+        raise UniversalityContractError("domain_value_observation_legacy_shape_invalid")
+    return historical
+
+
 def _domain_evidence_witness(
     *,
     selected_candidate_ref: str,
@@ -5981,9 +6001,8 @@ def _domain_evidence_witness(
         raise UniversalityContractError("domain_design_problem_binding_missing")
     blocking_obligations = tuple(getattr(terminal, "blocking_obligations", ()) or ())
     grounding_payload = grounding_observation.model_dump(mode="json")
-    value_payload = value_observation.model_dump(
-        mode="json",
-        exclude={"wall_time_ms"},
+    value_payload = _domain_value_observation_projection(
+        value_observation, recorded=value if isinstance(value, Mapping) else None
     )
     common = {
         "schema_version": "policyos.layer3.gy.n10.degradation_witness.v1",
@@ -7182,9 +7201,14 @@ def _domain_terminal_honesty_issues(
             grounding_observation = CandidateGroundingObservation.model_validate(
                 grounding_stage.get("owner_observation")
             )
-            value_observation = ValuePortObservation.model_validate(value.get("owner_observation"))
+            recorded_value = value.get("owner_observation")
+            if not isinstance(recorded_value, Mapping):
+                raise UniversalityContractError("domain_value_observation_missing")
+            value_observation = ValuePortObservation.model_validate(recorded_value)
             grounding_payload = grounding_observation.model_dump(mode="json")
-            value_payload = value_observation.model_dump(mode="json", exclude={"wall_time_ms"})
+            value_payload = _domain_value_observation_projection(
+                value_observation, recorded=recorded_value
+            )
             selected_candidate_ref = str(grounding_stage.get("selected_candidate_ref") or "")
             selection_receipt = value_observation.method_selection_receipt
             if (
@@ -7226,7 +7250,7 @@ def _domain_terminal_honesty_issues(
                 selected_candidate_ref=selected_candidate_ref,
                 design_problem_ref=str(run.get("design_problem_ref") or ""),
                 grounding=grounding_observation,
-                value=value_observation,
+                value=recorded_value,
                 terminal=terminal_state,
                 planner_report=planner_report,
             )

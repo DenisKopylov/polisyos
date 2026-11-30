@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, cast
 import pytest
 
 if TYPE_CHECKING:
+    from polisyos.runtime.http.access_audit import RuntimeAuthorizationAuditEvent
     from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 
 
@@ -4638,21 +4639,22 @@ def test_method_selection_policy_denial_withholds_only_the_owned_projection(
             jti="jwt-method-selection-policy-denied",
         ),
     )
-    owner = client.app.state._control_service
 
     def unexpected_owner_lookup(**kwargs: Any) -> Any:
         raise AssertionError(f"denied method selection reached owner lookup: {kwargs}")
 
-    monkeypatch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
     request_id = "method-selection-policy-denied-audit"
-    response = client.get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}",
-        headers={
-            "Authorization": f"Bearer {bearer}",
-            "X-Tenant-ID": runtime_api_env["tenant_a"],
-            "X-Request-ID": request_id,
-        },
-    )
+    with client, monkeypatch.context() as patch:
+        owner = client.app.state._control_service
+        patch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
+        response = client.get(
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}",
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "X-Tenant-ID": runtime_api_env["tenant_a"],
+                "X-Request-ID": request_id,
+            },
+        )
 
     assert response.status_code == 200, response.text
     run = response.json()["run"]
@@ -4661,6 +4663,7 @@ def test_method_selection_policy_denial_withholds_only_the_owned_projection(
         "status": "withheld",
         "request": None,
         "selection": None,
+        "input_refusal": None,
         "time_roles": None,
         "refusal_code": None,
         "limitations": ["selected_view_permission_required"],
@@ -4680,7 +4683,12 @@ def test_method_selection_policy_denial_withholds_only_the_owned_projection(
     audit_path = runtime_api_env["cas_root"] / "runtime" / "audit" / "access.jsonl"
     scan = RuntimeDataAccessAuditTrail(path=audit_path).scan_read_only()
     assert scan.audit_read_error_count == 0
-    events = [entry for entry in scan.entries if entry.get("request_id") == request_id]
+    events = [
+        entry
+        for entry in scan.entries
+        if entry.get("request_id") == request_id
+        and entry.get("event_type") == "runtime.authorization.decision"
+    ]
     assert len(events) == 1
     event = events[0]
     assert event["permission"] == RuntimePermission.RUNS_REVIEW.value
@@ -4713,19 +4721,20 @@ def test_viewer_keeps_run_details_but_gets_uniform_withheld_selection(
             roles=frozenset({PolicyOSRole.VIEWER}),
         ),
     )
-    owner = client.app.state._control_service
 
     def unexpected_owner_lookup(**kwargs: Any) -> Any:
         raise AssertionError(f"viewer reached protected selection lookup: {kwargs}")
 
-    monkeypatch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
-    response = client.get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}",
-        headers={
-            "Authorization": f"Bearer {bearer}",
-            "X-Tenant-ID": runtime_api_env["tenant_a"],
-        },
-    )
+    with client, monkeypatch.context() as patch:
+        owner = client.app.state._control_service
+        patch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
+        response = client.get(
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}",
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "X-Tenant-ID": runtime_api_env["tenant_a"],
+            },
+        )
 
     assert response.status_code == 200, response.text
     run = response.json()["run"]
@@ -4734,6 +4743,7 @@ def test_viewer_keeps_run_details_but_gets_uniform_withheld_selection(
         "status": "withheld",
         "request": None,
         "selection": None,
+        "input_refusal": None,
         "time_roles": None,
         "refusal_code": None,
         "limitations": ["selected_view_permission_required"],
@@ -4765,27 +4775,37 @@ def test_method_selection_audit_failure_fails_closed_before_owner_lookup(
             jti="jwt-method-selection-audit-unavailable",
         ),
     )
-    owner = client.app.state._control_service
 
     def unexpected_owner_lookup(**kwargs: Any) -> Any:
         raise AssertionError(f"audit failure reached selection lookup: {kwargs}")
 
-    def reject_audit_append(entry: dict[str, Any]) -> None:
-        raise OSError(f"audit unavailable for {entry.get('request_id', '')}")
+    attempted_audits: list[RuntimeAuthorizationAuditEvent] = []
 
-    monkeypatch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
-    client.app.state.runtime_container.runtime_access_audit.append = reject_audit_append
-    client.app.state.runtime_access_audit.append = reject_audit_append
-    response = client.get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}",
-        headers={
-            "Authorization": f"Bearer {bearer}",
-            "X-Tenant-ID": runtime_api_env["tenant_a"],
-        },
-    )
+    def reject_audit_append(event: RuntimeAuthorizationAuditEvent, *, seal: object) -> None:
+        del seal
+        attempted_audits.append(event)
+        raise OSError("authorization audit unavailable")
+
+    with client, monkeypatch.context() as patch:
+        owner = client.app.state._control_service
+        patch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
+        patch.setattr(
+            client.app.state.runtime_container.runtime_access_audit,
+            "_append_authorization_decision",
+            reject_audit_append,
+        )
+        response = client.get(
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}",
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "X-Tenant-ID": runtime_api_env["tenant_a"],
+            },
+        )
 
     assert response.status_code == 503
     assert response.json()["code"] == "authorization_audit_unavailable"
+    (attempted_decision,) = attempted_audits
+    assert attempted_decision.permission == RuntimePermission.RUNS_REVIEW.value
     bound_inputs = [
         item
         for item in opa.inputs
@@ -4815,19 +4835,20 @@ def test_method_selection_opa_failure_fails_closed_before_owner_lookup(
             jti="jwt-method-selection-opa-unavailable",
         ),
     )
-    owner = client.app.state._control_service
 
     def unexpected_owner_lookup(**kwargs: Any) -> Any:
         raise AssertionError(f"OPA failure reached owner lookup: {kwargs}")
 
-    monkeypatch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
-    response = client.get(
-        f"/api/v1/runs/{runtime_api_env['core_run_id']}",
-        headers={
-            "Authorization": f"Bearer {bearer}",
-            "X-Tenant-ID": runtime_api_env["tenant_a"],
-        },
-    )
+    with client, monkeypatch.context() as patch:
+        owner = client.app.state._control_service
+        patch.setattr(owner, "get_observational_method_run_projection", unexpected_owner_lookup)
+        response = client.get(
+            f"/api/v1/runs/{runtime_api_env['core_run_id']}",
+            headers={
+                "Authorization": f"Bearer {bearer}",
+                "X-Tenant-ID": runtime_api_env["tenant_a"],
+            },
+        )
 
     assert response.status_code == 503
     assert response.json()["code"] == "authz_dependency_unavailable"

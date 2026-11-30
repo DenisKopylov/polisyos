@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from collections import deque
 from collections.abc import Iterable, Sized
 from copy import copy
@@ -71,6 +72,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Iterator
 
     from polisyos.core.artifacts.protocol import ArtifactStore, AsyncArtifactStore
+    from polisyos.core.observability import MetricsRegistry
     from polisyos.fabric.connectors.base import ConnectionHandle, SourceConnectorValue
     from polisyos.fabric.connectors.contracts import ConnectorSchemaContract, DataSchema
     from polisyos.fabric.connectors.registry import ConnectorRegistry
@@ -536,6 +538,8 @@ class StreamingSourceSession:
         self._subscribe_task: asyncio.Task[Any] | None = None
         self._last_chunk: DataChunk[Any] | None = None
         self._prefetched_chunk: DataChunk[Any] | None = None
+        self._last_poll_duration_seconds: float | None = None
+        self._prefetched_poll_duration_seconds: float | None = None
         owner_lease = (
             registry.claim_stream_owner(
                 connector_id,
@@ -741,6 +745,7 @@ class StreamingSourceSession:
 
     async def poll(self) -> DataChunk[Any] | None:
         """Read the next stream chunk."""
+        self._last_poll_duration_seconds = None
         if self._closed:
             return None
         while self._paused:
@@ -748,19 +753,25 @@ class StreamingSourceSession:
         if self._prefetched_chunk is not None:
             chunk = self._prefetched_chunk
             self._prefetched_chunk = None
+            self._last_poll_duration_seconds = self._prefetched_poll_duration_seconds
+            self._prefetched_poll_duration_seconds = None
             self._last_chunk = chunk
             return chunk
         if self.connector is None or self.handle is None:
             raise RuntimeError("stream session is not subscribed")
-        if isinstance(self.connector, _StreamPoller):
-            chunk = await self.connector.poll_stream(self.handle, self._subscription)
-        else:
-            if self._generator is None:
-                raise RuntimeError("connector with subscribe_stream must provide poll_stream")
-            try:
-                chunk = await anext(self._generator)
-            except StopAsyncIteration:
-                return None
+        poll_started = time.perf_counter()
+        try:
+            if isinstance(self.connector, _StreamPoller):
+                chunk = await self.connector.poll_stream(self.handle, self._subscription)
+            else:
+                if self._generator is None:
+                    raise RuntimeError("connector with subscribe_stream must provide poll_stream")
+                try:
+                    chunk = await anext(self._generator)
+                except StopAsyncIteration:
+                    return None
+        finally:
+            self._last_poll_duration_seconds = max(time.perf_counter() - poll_started, 0.0)
         self._last_chunk = chunk
         return chunk
 
@@ -823,6 +834,7 @@ class StreamingSourceSession:
                 break
             if int(chunk.chunk_index) > resume_offset:
                 self._prefetched_chunk = chunk
+                self._prefetched_poll_duration_seconds = self._last_poll_duration_seconds
                 self._last_chunk = None
                 break
 
@@ -924,6 +936,7 @@ class StreamingSourceSession:
         self._generator = None
         self._subscription = None
         self._prefetched_chunk = None
+        self._prefetched_poll_duration_seconds = None
         self._stream_close_complete = False
         await self.subscribe()
 
@@ -2339,11 +2352,15 @@ def _admit_restored_operator_state(
             )
 
 
-def _admit_stream_input(payload: object, options: StreamRuntimeOptions) -> None:
+def _admit_stream_input(payload: object, options: StreamRuntimeOptions) -> tuple[int, int]:
     """Bound the returned source payload before runtime batch materialization.
 
     Source allocation before returning the payload is outside this boundary.
     Counts come from the actual payload, never DataChunk's declared counters.
+
+    Returns:
+        The actual row count and the normalized per-row JSON byte estimate used
+        by the same input-capacity check.
     """
     max_rows = options.max_input_rows or options.max_buffered_rows
     max_bytes = options.max_input_bytes or options.max_buffered_bytes
@@ -2374,7 +2391,9 @@ def _admit_stream_input(payload: object, options: StreamRuntimeOptions) -> None:
     else:
         source_rows = iter((payload,))
     bytes_size = 0
+    row_count = 0
     for ordinal, row in enumerate(source_rows, 1):
+        row_count = ordinal
         bytes_size += _estimate_row_bytes(row)
         _admit_stream_capacity(
             stage="input",
@@ -2384,6 +2403,45 @@ def _admit_stream_input(payload: object, options: StreamRuntimeOptions) -> None:
             max_bytes=max_bytes,
             strategy="bounded_input",
         )
+    return row_count, bytes_size
+
+
+def _record_stream_pull_metrics(
+    metrics: MetricsRegistry | None,
+    *,
+    connector_id: str,
+    status: str,
+    duration_seconds: float,
+    row_count: int | None = None,
+    payload_bytes: int | None = None,
+) -> None:
+    """Best-effort metrics for processing-loop pulls after stream restoration.
+
+    The denominator is pulls made by the processing loop after restoration.
+    Admitted chunks record measured rows and normalized bytes; EOF, poll or
+    processing errors, and capacity rejections record latency only. Polls used
+    by rewind/replay/expiry outside this loop are excluded. A selected
+    prefetched chunk is recorded once with its original poll duration. Payload
+    bytes mean normalized per-row JSON estimates, not transport bytes.
+    """
+    from polisyos.core.observability import _record_metric_best_effort
+
+    values: dict[str, object] = {
+        "connector_id": connector_id,
+        "status": status,
+        "duration_seconds": duration_seconds,
+        "operation": "stream_processing_pull",
+    }
+    if row_count is not None:
+        values["row_count"] = row_count
+    if payload_bytes is not None:
+        values["payload_bytes"] = payload_bytes
+    _record_metric_best_effort(
+        metrics,
+        "record_fabric_connector_fetch",
+        context="fabric.stream_processing_pull",
+        **values,
+    )
 
 
 def _admit_output_ref(
@@ -2417,6 +2475,7 @@ async def process_stream_dataset(
     schema_binding: StreamSchemaBinding | None = None,
     source_progress_readers: tuple[FiniteSourceProgressReader, ...] = (),
     tenant_id: str | None = None,
+    metrics: MetricsRegistry | None = None,
 ) -> StreamDatasetRunResult:
     """Process one streamed dataset with checkpoint recovery and bounded buffering."""
     options = runtime_options or StreamRuntimeOptions()
@@ -2687,36 +2746,84 @@ async def process_stream_dataset(
                 max_bytes=processing_contract.backpressure.max_buffered_bytes,
                 strategy=str(processing_contract.backpressure.strategy),
             )
-            chunk = await session.poll()
+            poll_started = time.perf_counter()
+            poll_outcome = "error"
+            chunk: DataChunk[Any] | None = None
+            try:
+                chunk = await session.poll()
+                poll_outcome = "eof" if chunk is None else "success"
+            finally:
+                poll_duration_seconds = (
+                    session._last_poll_duration_seconds
+                    if session._last_poll_duration_seconds is not None
+                    else max(time.perf_counter() - poll_started, 0.0)
+                )
+                if poll_outcome != "success":
+                    _record_stream_pull_metrics(
+                        metrics,
+                        connector_id=connector_id,
+                        status=poll_outcome,
+                        duration_seconds=poll_duration_seconds,
+                    )
             if chunk is None:
                 break
-            if buffered_rows >= processing_contract.backpressure.max_buffered_rows or (
-                buffered_bytes >= processing_contract.backpressure.max_buffered_bytes
-            ):
-                result.backpressure_events += 1
-                max_backpressure_events = processing_contract.backpressure.max_backpressure_events
-                if (
-                    max_backpressure_events is not None
-                    and result.backpressure_events > max_backpressure_events
+            input_rows: int | None = None
+            normalized_payload_bytes: int | None = None
+            input_admitted = False
+            try:
+                if buffered_rows >= processing_contract.backpressure.max_buffered_rows or (
+                    buffered_bytes >= processing_contract.backpressure.max_buffered_bytes
                 ):
-                    raise RuntimeError("stream backpressure event budget exceeded")
-                # A full window may release its old rows on this input. Refuse
-                # only if the actual post-transition retention exceeds its cap.
-                # No strategy authorizes exceeding it or asserts a spill reader.
-                if processing_contract.backpressure.strategy in (
-                    BackpressureStrategy.PAUSE,
-                    BackpressureStrategy.THROTTLE,
-                ):
-                    await session.pause(
-                        reason=(
-                            "window buffer at threshold "
-                            f"rows={buffered_rows} bytes={buffered_bytes}"
-                        )
+                    result.backpressure_events += 1
+                    max_backpressure_events = (
+                        processing_contract.backpressure.max_backpressure_events
                     )
-                    await asyncio.sleep(processing_contract.backpressure.pause_seconds)
-                    await session.resume()
+                    if (
+                        max_backpressure_events is not None
+                        and result.backpressure_events > max_backpressure_events
+                    ):
+                        raise RuntimeError("stream backpressure event budget exceeded")
+                    # A full window may release its old rows on this input. Refuse
+                    # only if the actual post-transition retention exceeds its cap.
+                    # No strategy authorizes exceeding it or asserts a spill reader.
+                    if processing_contract.backpressure.strategy in (
+                        BackpressureStrategy.PAUSE,
+                        BackpressureStrategy.THROTTLE,
+                    ):
+                        await session.pause(
+                            reason=(
+                                "window buffer at threshold "
+                                f"rows={buffered_rows} bytes={buffered_bytes}"
+                            )
+                        )
+                        await asyncio.sleep(processing_contract.backpressure.pause_seconds)
+                        await session.resume()
 
-            _admit_stream_input(chunk.data, options)
+                input_rows, normalized_payload_bytes = _admit_stream_input(chunk.data, options)
+                input_admitted = True
+            finally:
+                if input_admitted:
+                    _record_stream_pull_metrics(
+                        metrics,
+                        connector_id=connector_id,
+                        status="success",
+                        duration_seconds=poll_duration_seconds,
+                        row_count=input_rows,
+                        payload_bytes=normalized_payload_bytes,
+                    )
+                else:
+                    source_error = sys.exc_info()[1]
+                    status = (
+                        "capacity_rejected"
+                        if isinstance(source_error, StreamCapacityError)
+                        else "processing_error"
+                    )
+                    _record_stream_pull_metrics(
+                        metrics,
+                        connector_id=connector_id,
+                        status=status,
+                        duration_seconds=poll_duration_seconds,
+                    )
 
             result.chunks_processed += 1
             clean_rows: list[dict[str, Any]] = []

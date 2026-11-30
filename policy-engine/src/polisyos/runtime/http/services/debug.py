@@ -599,8 +599,8 @@ class DebugService:
                 "The manifest schema version is not bound to the SimulationResult payload",
             )
 
+        from polisyos.core.contracts import REGISTERED_SQL_MEASUREMENT_LIMITATIONS
         from polisyos.core.contracts.runtime import ExAnteSourceUseDebugView
-        from polisyos.core.contracts.variable_binding import REGISTERED_SQL_MEASUREMENT_LIMITATIONS
         from polisyos.runtime.http.services.debug_registered_sql import (
             read_registered_sql_graph_source_use,
             read_registered_sql_source_use,

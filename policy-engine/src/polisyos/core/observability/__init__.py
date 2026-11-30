@@ -4,10 +4,37 @@ PolicyOS Observability Module — Production-grade telemetry.
 
 from __future__ import annotations
 
+import logging
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from .config import OTelConfig, get_default_config, is_hpc_observability_enabled
 from .determinism import DeterminismTier, get_determinism_tier, parse_determinism_tier
+
+_observability_logger = logging.getLogger(__name__)
+
+
+def _record_metric_best_effort(
+    metrics: object | None,
+    method_name: str,
+    *,
+    context: str,
+    **values: object,
+) -> None:
+    """Keep telemetry failures from changing the result of product work."""
+    try:
+        recorder = getattr(metrics, method_name, None)
+        if callable(recorder):
+            recorder(**values)
+    except Exception as exc:
+        # A broken logging handler must not defeat best-effort telemetry.
+        with suppress(Exception):
+            _observability_logger.warning(
+                "Best-effort metrics recording failed for %s (%s)",
+                context,
+                type(exc).__name__,
+            )
+
 
 if TYPE_CHECKING:
     from .decorators import traced, traced_method
@@ -344,8 +371,9 @@ else:
                 duration_seconds: float,
                 row_count: int | None = None,
                 payload_bytes: int | None = None,
+                operation: str | None = None,
             ) -> None:
-                del connector_id, status, duration_seconds, row_count, payload_bytes
+                del connector_id, status, duration_seconds, row_count, payload_bytes, operation
                 return None
 
             def record_fabric_query(

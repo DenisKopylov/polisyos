@@ -10,6 +10,7 @@ Provides:
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -1533,6 +1534,7 @@ async def _run_streaming_windowed_async(
                 schema_binding=schema_binding,
                 source_progress_readers=ingestion_dependencies.source_progress_readers,
                 tenant_id=invocation_scope.tenant_id,
+                metrics=ingestion_dependencies.metrics,
             )
         else:
             from polisyos.fabric.data_plane.streaming import StreamDedupeUnsupported
@@ -1562,7 +1564,29 @@ async def _run_streaming_windowed_async(
         for window_ref in dataset_result.window_refs:
             # The same fresh reader fences immediate publication and later
             # consumption; a valid sibling contributor cannot mask withdrawal.
-            await run_blocking_async(read_stream_window, store, window_ref)
+            # This query sink has no byte field; record verified output rows only.
+            from polisyos.core.observability import _record_metric_best_effort
+
+            read_started = time.perf_counter()
+            read_outcome = "error"
+            window_payload: dict[str, object] | None = None
+            try:
+                window_payload = await run_blocking_async(read_stream_window, store, window_ref)
+                read_outcome = "success"
+            finally:
+                read_metrics: dict[str, object] = {
+                    "operation": "stream_window.read",
+                    "duration_seconds": max(time.perf_counter() - read_started, 0.0),
+                    "status": read_outcome,
+                }
+                if read_outcome == "success" and window_payload is not None:
+                    read_metrics["row_count"] = len(cast("list[object]", window_payload["data"]))
+                _record_metric_best_effort(
+                    ingestion_dependencies.metrics,
+                    "record_fabric_query",
+                    context="fabric.stream_window.read",
+                    **read_metrics,
+                )
         source_refs.extend(dataset_result.window_refs)
         source_refs.extend(dataset_result.cdc_event_refs)
         total_chunks += dataset_result.chunks_processed

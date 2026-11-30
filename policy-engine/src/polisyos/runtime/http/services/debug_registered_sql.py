@@ -615,8 +615,8 @@ def _read_registered_graph_occurrences(
     """Join the bound SQL scalar and verified method transfers to actual dispatch."""
     import numpy as np
 
-    from polisyos.core.contracts.semantic_input_binding import ResolvedInputBindingManifest
-    from polisyos.core.registry.loader import load_registry_bundle_content
+    from polisyos.core.contracts import ResolvedInputBindingManifest
+    from polisyos.core.registry import load_registry_bundle_content
     from polisyos.foundry.data_plane.method_output_values import read_selected_method_output_value
     from polisyos.foundry.data_plane.selected_tensors import selected_tensor_value_sha256
     from polisyos.foundry.execute import get_state_path, load_state_snapshot

@@ -470,10 +470,17 @@ class MetricsRegistry(MetricsRegistryBase):
         duration_seconds: float,
         row_count: int | None = None,
         payload_bytes: int | None = None,
+        operation: str | None = None,
     ) -> None:
-        """Record Fabric connector fetch latency plus optional row/byte volume."""
+        """Record connector latency and optional normalized row/byte volume.
+
+        ``operation`` scopes nonstandard fetch paths such as stream pulls while
+        preserving the existing connector/status dimensions for ordinary fetches.
+        """
         self._ensure_initialized()
         attrs = {"connector_id": connector_id, "status": status}
+        if operation is not None:
+            attrs["operation"] = operation
         if self.fabric_connector_fetch_duration_seconds is not None:
             self.fabric_connector_fetch_duration_seconds.record(
                 max(0.0, float(duration_seconds)),

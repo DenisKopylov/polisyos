@@ -10,18 +10,17 @@ from polisyos.core.artifacts import (
     artifact_ref_identity_key,
     validate_core_model_json_artifact,
 )
-from polisyos.core.contracts.foundry import ProgramGraph, ProgramGraphRef
-from polisyos.core.contracts.method_input import MethodOutputInputPortSource
-from polisyos.core.contracts.model_input_requirements import (
+from polisyos.core.contracts import (
+    MethodOutputInputPortSource,
     ModelInputContext,
-    load_model_input_obligation,
-)
-from polisyos.core.contracts.semantic_input_binding import (
+    ProgramGraph,
+    ProgramGraphRef,
     ResolvedInputBindingManifest,
     ResolvedMeasurementInput,
+    SelectedVariableBindingRef,
+    load_model_input_obligation,
     persist_resolved_input_binding_manifest,
 )
-from polisyos.core.contracts.variable_binding import SelectedVariableBindingRef
 from polisyos.data_forge import read_api
 from polisyos.foundry.data_plane.bindings import build_input_bindings, load_input_bindings
 from polisyos.ir.trinity import TrinityBundle
@@ -34,11 +33,14 @@ from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from polisyos.core.artifacts import ArtifactTenantContextInfo
-    from polisyos.core.artifacts.protocol import CoreJSONArtifactStore
+    from polisyos.core.artifacts import ArtifactTenantContextInfo, CoreJSONArtifactStore
+    from polisyos.core.contracts import (
+        CompileRequest,
+        CompileResult,
+        DataSnapshotRef,
+        ExecuteRequest,
+    )
     from polisyos.core.contracts.control import RegisteredSQLGraphInputSelection
-    from polisyos.core.contracts.fabric import DataSnapshotRef
-    from polisyos.core.contracts.foundry import CompileRequest, CompileResult, ExecuteRequest
 
 _SQL_MEASUREMENT_READ_LIMITS = CoreJsonReadLimits(
     max_bytes=4 * 1024 * 1024,

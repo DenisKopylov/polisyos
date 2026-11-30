@@ -8,8 +8,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from polisyos.core.artifacts import ArtifactWriteOptions, load_core_json_artifact
-from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts import ArtifactWriteOptions, SchemaInfo, load_core_json_artifact
 from polisyos.core.canon import CanonSpec
 
 if TYPE_CHECKING:

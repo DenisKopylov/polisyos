@@ -42,6 +42,36 @@ def test_unbound_policy_refused_before_payload_walk(
     assert cas_content(tmp_path / "cas") == before
 
 
+def test_writer_refuses_malformed_stored_input_artifact_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("POLISYOS_HPC_OBSERVABILITY_ENABLED", "false")
+    store = local_store(tmp_path / "cas")
+    capture, occurrence = capture_fixture(store)
+    program_graph = capture.program_graph_ref
+    malformed_id = program_graph.artifact_id.model_copy(update={"root": "sha256:" + "g" * 64})
+    malformed_ref = program_graph.model_copy(update={"artifact_id": malformed_id})
+    before = cas_content(tmp_path / "cas")
+
+    with pytest.raises(CanonicalProfileRefusalError) as error:
+        put_core_json_artifact_bounded(
+            store,
+            {
+                "schema_version": "1.0",
+                "occurrence_id": occurrence.occurrence_id,
+                "invocation_id": occurrence.invocation_id,
+                "node_id": occurrence.node_id,
+                "artifact_key": "sidecar",
+                "payload": {},
+            },
+            policy=_method_artifact_output_writer_policy(),
+            inputs=(malformed_ref, capture.exec_plan_ref, capture.method_metric_binding_set_ref),
+        )
+
+    assert error.value.code == "core_json_writer_input_owner_mismatch"
+    assert cas_content(tmp_path / "cas") == before
+
+
 @pytest.mark.parametrize(("size", "expected"), [(4096, "captured"), (4097, "unavailable")])
 def test_actual_manifest_cap_precedes_durable_publication(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int, expected: str

@@ -745,7 +745,7 @@ def _snapshot_writer_input(
         or re.fullmatch(r"sha256:[0-9a-f]{64}", profile) is None
     ):
         _writer_refuse("core_json_writer_input_owner_mismatch")
-    aid_storage = BaseModel.__dict__["__dict__"].__get__(aid, ArtifactID)
+    aid_storage = BaseModel.__dict__["__dict__"].__get__(aid)
     root = aid_storage.get("root") if type(aid_storage) is dict else None
     if type(root) is not str or re.fullmatch(r"sha256:[0-9a-f]{64}", root) is None:
         _writer_refuse("core_json_writer_input_owner_mismatch")

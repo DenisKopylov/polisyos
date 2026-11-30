@@ -2273,6 +2273,18 @@ sources = {
     provider_name: b"""from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Generic as Base, TypeVar as Parameter
+
+P = Parameter("P")
+Q = Parameter("Q", int, str)
+R = Parameter("R")
+globals()["R"] = Parameter("R", default=int)
+opaque_calls = []
+
+class Opaque:
+    def __class_getitem__(cls, parameter):
+        opaque_calls.append(parameter)
+        return object
 
 def stamp() -> str:
     raise AssertionError((UTC, datetime))
@@ -2291,6 +2303,28 @@ class Inline:
 @dataclass
 class NonzeroArity:
     instant: str = field(default_factory=needs_argument)
+
+@dataclass
+class LocalGeneric(Base[P]):
+    instant: str = field(default_factory=stamp)
+    def identity(self, value: P) -> P:
+        return value
+
+@dataclass
+class Constrained(Base[Q]):
+    instant: str = "old"
+
+@dataclass
+class DefaultRebound(Base[R]):
+    instant: str = "old"
+
+@dataclass
+class ExtraBase(Base[P], object):
+    instant: str = "old"
+
+@dataclass
+class OpaqueGeneric(Opaque[P]):
+    instant: str = "old"
 """,
     consumer_name: b"""from __future__ import annotations
 from dataclasses import dataclass, field
@@ -2308,7 +2342,12 @@ for name, data in sources.items():
     (root / path).write_bytes(data)
     roster[name] = recorder.ExpectedSource(path.as_posix(), hashlib.sha256(data).hexdigest())
 assert "tools" not in sys.modules
-capture = recorder.SourceExecutionCapture(root, roster, exports={provider_name: {"stamp"}})
+capture = recorder.SourceExecutionCapture(
+    root,
+    roster,
+    exports={provider_name: {"stamp", "P", "Q", "R", "LocalGeneric", "Constrained",
+                             "DefaultRebound", "ExtraBase", "OpaqueGeneric"}},
+)
 capture.install()
 provider, consumer = (importlib.import_module(name) for name in (provider_name, consumer_name))
 assert fields(provider.Local)[0].default_factory is provider.stamp
@@ -2341,11 +2380,43 @@ def refuse(module, name, recorded):
 
 observed = retained()
 refuse(provider_name, "Local", None)
+refuse(provider_name, "LocalGeneric", None)
 refuse(provider_name, "Inline", observed)
 refuse(provider_name, "NonzeroArity", observed)
 assert route(provider_name, "Local", observed) == ("symbol", provider_name, "Local")
 assert route(consumer_name, "Imported", observed) == ("symbol", consumer_name, "Imported")
 assert provider.Local(instant="old").instant == consumer.Imported(instant="old").instant == "old"
+generic_route = ("symbol", provider_name, "LocalGeneric")
+assert route(provider_name, "LocalGeneric", observed) == generic_route
+assert provider.LocalGeneric[int](instant="old").identity(7) == 7
+assert fields(provider.LocalGeneric)[0].default_factory is provider.stamp
+for unsupported in ("Constrained", "DefaultRebound", "ExtraBase", "OpaqueGeneric"):
+    refuse(provider_name, unsupported, observed)
+assert provider.opaque_calls == [provider.P]
+
+without_typing = retained()
+without_typing.events.pop((provider_name, "typing"))
+refuse(provider_name, "LocalGeneric", without_typing)
+
+generic = provider.LocalGeneric
+original_bases = generic.__orig_bases__
+foreign = provider.Parameter("P")
+generic.__orig_bases__ = (provider.Base[foreign],)
+generic.__parameters__ = (foreign,)
+refuse(provider_name, "LocalGeneric", observed)
+generic.__orig_bases__ = original_bases
+generic.__parameters__ = (provider.P,)
+provider.P.__typing_prepare_subst__ = object()
+try:
+    refuse(provider_name, "LocalGeneric", observed)
+finally:
+    del provider.P.__typing_prepare_subst__
+original_hook = vars(provider.Base)["__init_subclass__"]
+provider.Base.__init_subclass__ = classmethod(lambda cls: provider.opaque_calls.append(cls))
+refuse(provider_name, "LocalGeneric", observed)
+provider.Base.__init_subclass__ = original_hook
+assert provider.opaque_calls == [provider.P]
+assert route(provider_name, "LocalGeneric", observed) == generic_route
 
 without_clock = retained()
 without_clock.events.pop((provider_name, "datetime"))
@@ -2377,6 +2448,100 @@ assert capture.failure_reason == "retained_export_changed"
         timeout=25,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.integration
+def test_retained_agent_policy_artifact_generic_base(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Check the installed generic class, original parameter and actual schema-1.0 read."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+
+    artifacts = importlib.import_module("polisyos.foundry.agent_sim.artifact")
+    fingerprint = importlib.import_module("polisyos.foundry.runtime.fingerprint")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+
+    def route(
+        recorded: ledger._N5LockedOptionalImports | None,
+    ) -> tuple[str, str, str | None] | None:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_module_import_route(
+                root,
+                artifacts.__name__,
+                "AgentPolicyArtifact",
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded
+                ),
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+        route(None)
+    expected = ("symbol", artifacts.__name__, "AgentPolicyArtifact")
+    assert route(observed) == expected
+    artifact = observed.capture.completed_binding(artifacts.__name__, "AgentPolicyArtifact")
+    parameter = observed.capture.completed_binding(artifacts.__name__, "P")
+    assert artifact is artifacts.AgentPolicyArtifact
+    assert parameter is artifacts.P
+    assert artifact.__bases__ == (typing.Generic,)
+    assert artifact.__parameters__ == (parameter,)
+    assert typing.get_origin(artifact[int]) is artifact
+    assert typing.get_args(artifact[int]) == (int,)
+    assert next(item for item in fields(artifact) if item.name == "created_at").default_factory is (
+        fingerprint._utc_now_iso
+    )
+
+    without_typing = ledger._n5_locked_optional_imports(root, analysis)
+    assert without_typing is not None
+    without_typing.events.pop((artifacts.__name__, "typing"))
+    with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+        route(without_typing)
+    foreign = typing.TypeVar("P")
+    with monkeypatch.context() as mutation:
+        mutation.setattr(artifact, "__orig_bases__", (typing.Generic[foreign],))
+        mutation.setattr(artifact, "__parameters__", (foreign,))
+        with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+            route(observed)
+    parameter.__typing_prepare_subst__ = object()
+    try:
+        with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+            route(observed)
+    finally:
+        del parameter.__typing_prepare_subst__
+    assert route(observed) == expected
+
+    store = FileSystemCAS(tmp_path)
+    weights = b"schema-1.0 stored weights"
+    store.put_bytes(
+        weights, PutOptions(kind="foundry.agent_policy", media_type="application/octet-stream")
+    )
+    created = "2021-02-03T04:05:06.123400+00:00"
+    captured = "2021-02-01T04:05:06.123400+00:00"
+    manifest_ref = store.put_json(
+        {
+            "schema_version": "1.0",
+            "weights_hash": artifacts.content_hash(weights),
+            "created_at": created,
+            "fingerprint": {"captured_at": captured},
+        },
+        PutOptions(kind="foundry.agent_policy_manifest", media_type="application/json"),
+    )
+    loaded = artifacts._load_artifact_from_cas(store, manifest_ref)
+    assert type(loaded) is artifact
+    assert loaded.weights_bytes == weights and loaded.training_profile is None
+    assert loaded.metrics == artifacts.TrainingMetrics("unknown", 0, 0.0)
+    assert loaded.created_at == created and loaded.fingerprint.captured_at == captured
+    assert loaded.to_manifest_dict()["created_at"] == created
 
 
 @pytest.mark.integration

@@ -93,6 +93,37 @@ def test_source_candidates_hold_unique_top_level_external_module_aliases() -> No
     assert candidates["jax.numpy"] == {"asarray"}
 
 
+def test_source_candidates_hold_only_the_finite_local_generic_parameter() -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    module = "polisyos.example.generic"
+    candidates = _source_export_candidates(
+        module,
+        "src/polisyos/example/generic.py",
+        b"""
+from typing import Generic as Base, TypeVar as Parameter
+P = Parameter("P")
+Q = Parameter("Q", int, str)
+R = Parameter("R")
+R = object()
+S = Parameter("S")
+Unselected = Parameter("Unselected")
+class Exact(Base[P]): pass
+class Constrained(Base[Q]): pass
+class Ambiguous(Base[R]): pass
+class Multiple(Base[S], Other): pass
+""",
+    )
+    assert candidates[module] == {"P"}
+    assert candidates["typing"] == {"Generic", "TypeVar"}
+
+    artifact = "polisyos.foundry.agent_sim.artifact"
+    relative = "src/polisyos/foundry/agent_sim/artifact.py"
+    assert _source_export_candidates(artifact, relative, (_PRODUCT / relative).read_bytes())[
+        artifact
+    ] == {"P"}
+
+
 def test_source_candidates_retain_literal_lazy_package_provider_symbols() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

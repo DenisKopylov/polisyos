@@ -238,6 +238,73 @@ def _source_callable_facade_class_candidate(tree: ast.Module) -> str | None:
     )
 
 
+def _source_generic_typevar_candidates(
+    tree: ast.Module, direct_import_names: Counter[str]
+) -> set[str]:
+    """Nominate local TypeVars used by the finite Generic[Name] source profile."""
+    typing_names = {
+        alias.asname or alias.name: (alias.name, statement.lineno)
+        for statement in tree.body
+        if isinstance(statement, ast.ImportFrom)
+        and statement.level == 0
+        and statement.module == "typing"
+        for alias in statement.names
+        if alias.name in {"Generic", "TypeVar"}
+        and direct_import_names[alias.asname or alias.name] == 1
+    }
+    if {name for name, _line in typing_names.values()} != {"Generic", "TypeVar"}:
+        return set()
+    assignments: dict[str, list[ast.Assign | ast.AnnAssign | ast.AugAssign]] = {}
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
+            targets = [statement.target]
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                assignments.setdefault(target.id, []).append(statement)
+    result: set[str] = set()
+    for statement in tree.body:
+        match statement:
+            case ast.ClassDef(
+                bases=[ast.Subscript(value=ast.Name(id=origin), slice=ast.Name(id=parameter))],
+                keywords=[],
+                type_params=[],
+            ):
+                pass
+            case _:
+                continue
+        generic_name = typing_names.get(origin)
+        if (
+            generic_name is None
+            or generic_name[0] != "Generic"
+            or generic_name[1] >= statement.lineno
+        ):
+            continue
+        match assignments.get(parameter):
+            case [
+                ast.Assign(
+                    targets=[ast.Name()],
+                    value=ast.Call(
+                        func=ast.Name(id=constructor),
+                        args=[ast.Constant(value=str(literal))],
+                        keywords=[],
+                    ),
+                ) as assignment
+            ] if literal == parameter and assignment.lineno < statement.lineno:
+                typevar_name = typing_names.get(constructor)
+                if (
+                    typevar_name is not None
+                    and typevar_name[0] == "TypeVar"
+                    and typevar_name[1] < assignment.lineno
+                    and direct_import_names[parameter] == 0
+                ):
+                    result.add(parameter)
+    return result
+
+
 def _source_export_candidates(
     module_name: str, relative: str, content: bytes
 ) -> dict[str, set[str]]:
@@ -262,6 +329,9 @@ def _source_export_candidates(
         if isinstance(statement, (ast.Import, ast.ImportFrom))
         for alias in statement.names
     )
+    generic_parameters = _source_generic_typevar_candidates(tree, direct_import_names)
+    if generic_parameters:
+        exports.setdefault(module_name, set()).update(generic_parameters)
     for statement in tree.body:
         if isinstance(statement, ast.Import):
             for alias in statement.names:

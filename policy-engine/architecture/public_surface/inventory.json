@@ -20567,12 +20567,6 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/runtime/quality/native_program_graph_research.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
                 "path": "src/polisyos/runtime/quality/native_settled_draft.py",
                 "operation": "is_file",
                 "status": "present",

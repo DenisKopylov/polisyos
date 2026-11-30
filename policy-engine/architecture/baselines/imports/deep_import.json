@@ -4464,42 +4464,42 @@
     {
       "source_module": "polisyos.foundry.execute._internal.snapshots",
       "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/execute/_internal/snapshots/__init__.py",
+      "source_file": "src/polisyos/foundry/execute/_internal/snapshots.py",
       "target_module": "polisyos.core.artifacts.ids",
       "target_root": "core"
     },
     {
       "source_module": "polisyos.foundry.execute._internal.snapshots",
       "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/execute/_internal/snapshots/__init__.py",
+      "source_file": "src/polisyos/foundry/execute/_internal/snapshots.py",
       "target_module": "polisyos.core.artifacts.manifest",
       "target_root": "core"
     },
     {
       "source_module": "polisyos.foundry.execute._internal.snapshots",
       "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/execute/_internal/snapshots/__init__.py",
+      "source_file": "src/polisyos/foundry/execute/_internal/snapshots.py",
       "target_module": "polisyos.core.artifacts.protocol",
       "target_root": "core"
     },
     {
       "source_module": "polisyos.foundry.execute._internal.snapshots",
       "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/execute/_internal/snapshots/__init__.py",
+      "source_file": "src/polisyos/foundry/execute/_internal/snapshots.py",
       "target_module": "polisyos.core.artifacts.store",
       "target_root": "core"
     },
     {
       "source_module": "polisyos.foundry.execute._internal.snapshots",
       "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/execute/_internal/snapshots/__init__.py",
+      "source_file": "src/polisyos/foundry/execute/_internal/snapshots.py",
       "target_module": "polisyos.core.contracts.foundry",
       "target_root": "core"
     },
     {
       "source_module": "polisyos.foundry.execute._internal.snapshots",
       "source_root": "foundry",
-      "source_file": "src/polisyos/foundry/execute/_internal/snapshots/__init__.py",
+      "source_file": "src/polisyos/foundry/execute/_internal/snapshots.py",
       "target_module": "polisyos.core.contracts.value_outer_set",
       "target_root": "core"
     },

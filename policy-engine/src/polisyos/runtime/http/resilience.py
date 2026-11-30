@@ -245,176 +245,7 @@ class BlockingDependencyGuard:
         *args: Any,
         **kwargs: Any,
     ) -> T:
-        # Timeout and dependencies belong to this attempt. The source owner
-        # supplies the immutable snapshot captured by the Runtime factory.
-        def unavailable(exc: BaseException) -> bool:
-            return bool(
-                (
-                    snapshot.unavailable_exception_types
-                    and isinstance(exc, snapshot.unavailable_exception_types)
-                )
-                or (
-                    snapshot.unavailable_exception_predicate is not None
-                    and snapshot.unavailable_exception_predicate(exc)
-                )
-            )
-
-        def release_cancelled(lease: CircuitAttemptLease | None) -> None:
-            if lease is None:
-                return
-            release = getattr(snapshot.breaker, "_release_cancelled_lease", None)
-            if callable(release):
-                release(lease)
-
-        if self._closed:
-            raise RuntimeDependencyUnavailableError(
-                snapshot.dependency_name,
-                detail=f"{snapshot.dependency_name} dependency guard is closed",
-            )
-        active = getattr(snapshot.execution, "attempt", None)
-        if active is not None:
-            # The outer attempt owns the deadline and breaker lease. Keep nested
-            # transaction operations on its worker; copied contexts on another
-            # worker must not inherit this thread-affine permission.
-            try:
-                return func(*args, **kwargs)
-            except Exception as exc:
-                if unavailable(exc):
-                    active.unavailable = True
-                    raise RuntimeDependencyUnavailableError(
-                        snapshot.dependency_name,
-                        detail=str(exc) or f"{snapshot.dependency_name} is temporarily unavailable",
-                    ) from exc
-                raise
-        lease = snapshot.breaker.acquire_attempt()
-        if lease is None:
-            raise RuntimeDependencyUnavailableError(
-                snapshot.dependency_name,
-                detail=f"{snapshot.dependency_name} circuit breaker is open",
-            )
-        try:
-            context = contextvars.copy_context()
-            attempt = _BlockingAttempt()
-
-            def _invoke() -> T:
-                with attempt.lock:
-                    attempt.started_at = time.monotonic()
-                snapshot.execution.attempt = attempt
-                try:
-                    value = func(*args, **kwargs)
-                except BaseException as error:
-                    with attempt.lock:
-                        attempt.completion = _BlockingCompletion(
-                            completed_at=time.monotonic(), error=error
-                        )
-                    raise
-                else:
-                    with attempt.lock:
-                        attempt.completion = _BlockingCompletion(
-                            completed_at=time.monotonic(), value=value
-                        )
-                    return value
-                finally:
-                    snapshot.execution.attempt = None
-
-            submitted_at = time.monotonic()
-            future = snapshot.executor.submit(context.run, _invoke)
-        except RuntimeError as exc:
-            release_cancelled(lease)
-            raise RuntimeDependencyUnavailableError(
-                snapshot.dependency_name,
-                detail=f"{snapshot.dependency_name} executor is unavailable",
-            ) from exc
-        wait_started_at = time.monotonic()
-        deadline = wait_started_at + snapshot.timeout_seconds
-        operation_error: BaseException | None = None
-        wait_timeout: FutureTimeoutError | None = None
-        try:
-            result = future.result(timeout=snapshot.timeout_seconds)
-        except (FutureCancelledError, asyncio.CancelledError):
-            release_cancelled(lease)
-            raise
-        except FutureTimeoutError as exc:
-            wait_timeout = exc
-        except Exception as exc:
-            operation_error = exc
-
-        # Future.result uses the same TimeoutError class as an operation, and
-        # the worker may finish before its Future publishes that outcome. Use
-        # the operation's own timestamp, including when a late worker finishes
-        # before the waiting thread gets scheduled again.
-        with attempt.lock:
-            completion = attempt.completion
-        expired = (
-            completion.completed_at > deadline
-            if completion is not None
-            else wait_timeout is not None
-        )
-        if expired:
-            cancelled = future.cancel()
-            if not cancelled and snapshot.on_timeout is not None:
-                snapshot.on_timeout(future)
-            observed_at = time.monotonic()
-            with attempt.lock:
-                started_at = attempt.started_at
-                observed_completion = attempt.completion
-            if cancelled:
-                disposition = "cancelled_before_start"
-            elif observed_completion is not None:
-                disposition = "finished_after_deadline"
-            elif started_at is not None:
-                disposition = "running_at_observation"
-            else:
-                disposition = "start_not_observed"
-            diagnostic: dict[str, object] = {
-                "timeout_seconds": snapshot.timeout_seconds,
-                "wait_elapsed_seconds": max(0.0, observed_at - wait_started_at),
-                "queue_wait_seconds": (
-                    max(0.0, started_at - submitted_at) if started_at is not None else None
-                ),
-                "operation_elapsed_seconds": (
-                    max(
-                        0.0,
-                        (observed_completion.completed_at if observed_completion else observed_at)
-                        - started_at,
-                    )
-                    if started_at is not None
-                    else None
-                ),
-                "wait_disposition": disposition,
-                "operation": _safe_operation_identity(func),
-                "caller": _safe_guard_caller(),
-            }
-            snapshot.breaker.record_failure(lease)
-            raise _BlockingDependencyWaitTimeoutError(
-                snapshot.dependency_name, diagnostic=diagnostic
-            ) from wait_timeout
-        if wait_timeout is not None and completion is not None:
-            result = cast("T", completion.value)
-            operation_error = completion.error
-        if operation_error is not None:
-            if isinstance(operation_error, FutureCancelledError | asyncio.CancelledError):
-                release_cancelled(lease)
-                raise operation_error
-            if not isinstance(operation_error, Exception):
-                raise operation_error
-            if attempt.unavailable:
-                snapshot.breaker.record_failure(lease)
-                raise operation_error
-            if unavailable(operation_error):
-                snapshot.breaker.record_failure(lease)
-                raise RuntimeDependencyUnavailableError(
-                    snapshot.dependency_name,
-                    detail=str(operation_error)
-                    or f"{snapshot.dependency_name} is temporarily unavailable",
-                ) from operation_error
-            snapshot.breaker.record_success(lease)
-            raise operation_error
-        if attempt.unavailable:
-            snapshot.breaker.record_failure(lease)
-        else:
-            snapshot.breaker.record_success(lease)
-        return result
+        return _run_blocking_snapshot(self, snapshot, func, *args, **kwargs)
 
     def _release_cancelled_lease(self, lease: CircuitAttemptLease | None) -> None:
         if lease is None:
@@ -437,6 +268,184 @@ class BlockingDependencyGuard:
         if self._unavailable_exception_predicate is not None:
             return self._unavailable_exception_predicate(exc)
         return False
+
+
+def _run_blocking_snapshot[T](
+    guard: BlockingDependencyGuard,
+    snapshot: _BlockingGuardSnapshot,
+    func: Callable[..., T],
+    /,
+    *args: Any,
+    **kwargs: Any,
+) -> T:
+    """Execute one attempt with its bound timeout and dependencies."""
+
+    def unavailable(exc: BaseException) -> bool:
+        return bool(
+            (
+                snapshot.unavailable_exception_types
+                and isinstance(exc, snapshot.unavailable_exception_types)
+            )
+            or (
+                snapshot.unavailable_exception_predicate is not None
+                and snapshot.unavailable_exception_predicate(exc)
+            )
+        )
+
+    def release_cancelled(lease: CircuitAttemptLease | None) -> None:
+        if lease is None:
+            return
+        release = getattr(snapshot.breaker, "_release_cancelled_lease", None)
+        if callable(release):
+            release(lease)
+
+    if guard._closed:
+        raise RuntimeDependencyUnavailableError(
+            snapshot.dependency_name,
+            detail=f"{snapshot.dependency_name} dependency guard is closed",
+        )
+    active = getattr(snapshot.execution, "attempt", None)
+    if active is not None:
+        # The outer attempt owns the deadline and breaker lease. Keep nested
+        # transaction operations on its worker; copied contexts on another
+        # worker must not inherit this thread-affine permission.
+        try:
+            return func(*args, **kwargs)
+        except Exception as exc:
+            if unavailable(exc):
+                active.unavailable = True
+                raise RuntimeDependencyUnavailableError(
+                    snapshot.dependency_name,
+                    detail=str(exc) or f"{snapshot.dependency_name} is temporarily unavailable",
+                ) from exc
+            raise
+    lease = snapshot.breaker.acquire_attempt()
+    if lease is None:
+        raise RuntimeDependencyUnavailableError(
+            snapshot.dependency_name,
+            detail=f"{snapshot.dependency_name} circuit breaker is open",
+        )
+    try:
+        context = contextvars.copy_context()
+        attempt = _BlockingAttempt()
+
+        def _invoke() -> T:
+            with attempt.lock:
+                attempt.started_at = time.monotonic()
+            snapshot.execution.attempt = attempt
+            try:
+                value = func(*args, **kwargs)
+            except BaseException as error:
+                with attempt.lock:
+                    attempt.completion = _BlockingCompletion(
+                        completed_at=time.monotonic(), error=error
+                    )
+                raise
+            else:
+                with attempt.lock:
+                    attempt.completion = _BlockingCompletion(
+                        completed_at=time.monotonic(), value=value
+                    )
+                return value
+            finally:
+                snapshot.execution.attempt = None
+
+        submitted_at = time.monotonic()
+        future = snapshot.executor.submit(context.run, _invoke)
+    except RuntimeError as exc:
+        release_cancelled(lease)
+        raise RuntimeDependencyUnavailableError(
+            snapshot.dependency_name,
+            detail=f"{snapshot.dependency_name} executor is unavailable",
+        ) from exc
+    wait_started_at = time.monotonic()
+    deadline = wait_started_at + snapshot.timeout_seconds
+    operation_error: BaseException | None = None
+    wait_timeout: FutureTimeoutError | None = None
+    try:
+        result = future.result(timeout=snapshot.timeout_seconds)
+    except (FutureCancelledError, asyncio.CancelledError):
+        release_cancelled(lease)
+        raise
+    except FutureTimeoutError as exc:
+        wait_timeout = exc
+    except Exception as exc:
+        operation_error = exc
+
+    # Future.result uses the same TimeoutError class as an operation, and
+    # the worker may finish before its Future publishes that outcome. Use
+    # the operation's own timestamp, including when a late worker finishes
+    # before the waiting thread gets scheduled again.
+    with attempt.lock:
+        completion = attempt.completion
+    expired = (
+        completion.completed_at > deadline if completion is not None else wait_timeout is not None
+    )
+    if expired:
+        cancelled = future.cancel()
+        if not cancelled and snapshot.on_timeout is not None:
+            snapshot.on_timeout(future)
+        observed_at = time.monotonic()
+        with attempt.lock:
+            started_at = attempt.started_at
+            observed_completion = attempt.completion
+        if cancelled:
+            disposition = "cancelled_before_start"
+        elif observed_completion is not None:
+            disposition = "finished_after_deadline"
+        elif started_at is not None:
+            disposition = "running_at_observation"
+        else:
+            disposition = "start_not_observed"
+        diagnostic: dict[str, object] = {
+            "timeout_seconds": snapshot.timeout_seconds,
+            "wait_elapsed_seconds": max(0.0, observed_at - wait_started_at),
+            "queue_wait_seconds": (
+                max(0.0, started_at - submitted_at) if started_at is not None else None
+            ),
+            "operation_elapsed_seconds": (
+                max(
+                    0.0,
+                    (observed_completion.completed_at if observed_completion else observed_at)
+                    - started_at,
+                )
+                if started_at is not None
+                else None
+            ),
+            "wait_disposition": disposition,
+            "operation": _safe_operation_identity(func),
+            "caller": _safe_guard_caller(),
+        }
+        snapshot.breaker.record_failure(lease)
+        raise _BlockingDependencyWaitTimeoutError(
+            snapshot.dependency_name, diagnostic=diagnostic
+        ) from wait_timeout
+    if wait_timeout is not None and completion is not None:
+        result = cast("T", completion.value)
+        operation_error = completion.error
+    if operation_error is not None:
+        if isinstance(operation_error, FutureCancelledError | asyncio.CancelledError):
+            release_cancelled(lease)
+            raise operation_error
+        if not isinstance(operation_error, Exception):
+            raise operation_error
+        if attempt.unavailable:
+            snapshot.breaker.record_failure(lease)
+            raise operation_error
+        if unavailable(operation_error):
+            snapshot.breaker.record_failure(lease)
+            raise RuntimeDependencyUnavailableError(
+                snapshot.dependency_name,
+                detail=str(operation_error)
+                or f"{snapshot.dependency_name} is temporarily unavailable",
+            ) from operation_error
+        snapshot.breaker.record_success(lease)
+        raise operation_error
+    if attempt.unavailable:
+        snapshot.breaker.record_failure(lease)
+    else:
+        snapshot.breaker.record_success(lease)
+    return result
 
 
 class AsyncDependencyGuard:
@@ -732,6 +741,10 @@ def _build_breaker(*, circuit_id: str, env_prefix: str) -> CircuitBreaker:
 
 
 def build_runtime_cas_guard() -> BlockingDependencyGuard:
+    return _build_runtime_cas_guard()
+
+
+def _build_runtime_cas_guard() -> BlockingDependencyGuard:
     return BlockingDependencyGuard(
         dependency_name="content_addressed_storage",
         timeout_seconds=_env_float("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", 1.5),
@@ -792,10 +805,8 @@ class _RuntimeFilesystemGuardBinding:
     unavailable_exception_predicate: object
 
 
-# Capture the actual Runtime implementation, not an instance-supplied runner.
+# A substitute public factory may produce an ordinary guard.
 _RUNTIME_CAS_GUARD_FACTORY = build_runtime_cas_guard
-_RUNTIME_CAS_GUARD_FACTORY_CODE = build_runtime_cas_guard.__code__
-_RUNTIME_BLOCKING_GUARD_CODE = BlockingDependencyGuard._run_snapshot.__code__
 _ACTIVE_REGISTERED_ACQUISITION_GUARD: contextvars.ContextVar[
     tuple[BlockingDependencyGuard, _BlockingGuardSnapshot, Callable[[Future[Any]], None]] | None
 ] = contextvars.ContextVar("registered_acquisition_guard", default=None)
@@ -808,8 +819,7 @@ def _run_guarded_dependency[T](
     if active is None or active[0] is not guard:
         return guard.run(func, *args, **kwargs)
     snapshot = replace(active[1], on_timeout=active[2])
-    run = FunctionType(_RUNTIME_BLOCKING_GUARD_CODE, globals())
-    return cast("T", run(guard, snapshot, func, *args, **kwargs))
+    return _run_blocking_snapshot(guard, snapshot, func, *args, **kwargs)
 
 
 _RUNTIME_FILESYSTEM_GUARDS: WeakKeyDictionary[
@@ -954,18 +964,16 @@ class _GuardedRegisteredSourceOwner:
                     return invoke()
                 finally:
                     _ACTIVE_REGISTERED_ACQUISITION_GUARD.reset(token)
-            # A function object is mutable through __code__. Execute the
-            # factory-captured immutable code with this attempt's factory
-            # snapshot, not a later mutable method lookup or guard fields.
+            # Use the owned implementation and this attempt's factory snapshot.
+            # The ordinary guard method remains a compatibility entry point.
             from polisyos.scientist.validation.source_admission_owner import (
                 _retain_source_acquisition_until_complete,
             )
 
-            run = FunctionType(_RUNTIME_BLOCKING_GUARD_CODE, globals())
             snapshot = replace(
                 binding.snapshot, on_timeout=_retain_source_acquisition_until_complete
             )
-            return run(binding.guard, snapshot, invoke)
+            return _run_blocking_snapshot(binding.guard, snapshot, invoke)
 
         return execute
 
@@ -1020,17 +1028,15 @@ def _bind_registered_source_owner(*, owner: object, guarded_store: object) -> No
 def guard_runtime_cas(target: Any) -> GuardedDependencyProxy:
     from polisyos.core.artifacts.store import FileSystemCAS
 
-    if build_runtime_cas_guard is _RUNTIME_CAS_GUARD_FACTORY:
-        # Retain legacy replacement of the factory object, but an in-place
-        # __code__ replacement cannot become the attested factory execution.
-        factory = FunctionType(_RUNTIME_CAS_GUARD_FACTORY_CODE, globals())
-        guard = factory()
-    else:
-        guard = build_runtime_cas_guard()
+    factory = build_runtime_cas_guard
+    uses_owned_factory = factory is _RUNTIME_CAS_GUARD_FACTORY
+    # Carry the producer selection through registration even if the public alias
+    # changes while the selected factory is running.
+    guard = _build_runtime_cas_guard() if uses_owned_factory else factory()
     proxy = GuardedDependencyProxy(target=target, guard=guard)
     if (
         type(target) is FileSystemCAS
-        and build_runtime_cas_guard is _RUNTIME_CAS_GUARD_FACTORY
+        and uses_owned_factory
         and type(guard) is BlockingDependencyGuard
         and type(guard._breaker) is CircuitBreaker
     ):

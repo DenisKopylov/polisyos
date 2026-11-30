@@ -543,6 +543,20 @@ def test_nested_guard_preserves_on_time_backend_timeout() -> None:
         guard.close()
 
 
+def test_blocking_guard_forwards_dependency_keyword_named_guard() -> None:
+    owner = build_runtime_control_store_guard()
+
+    def read(*, guard: str) -> tuple[str, int]:
+        return guard, threading.get_ident()
+
+    try:
+        value, worker = owner.run(read, guard="dependency value")
+        assert value == "dependency value"
+        assert worker != threading.get_ident()
+    finally:
+        owner.close()
+
+
 def test_blocking_guard_cancelled_future_releases_half_open_before_late_callback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

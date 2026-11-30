@@ -168,6 +168,26 @@ def test_mutated_guard_factory_code_cannot_register_a_lookalike(tmp_path, monkey
     _bind_registered_source_owner(owner=owner, guarded_store=guarded)
 
 
+def test_replacing_factory_alias_during_creation_cannot_authorize_a_guard(tmp_path, monkeypatch):
+    """Registration follows the factory that produced the guard."""
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.runtime.http import resilience
+    from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
+
+    original_factory = resilience.build_runtime_cas_guard
+
+    def legacy_factory():
+        monkeypatch.setattr(resilience, "build_runtime_cas_guard", original_factory)
+        return original_factory()
+
+    monkeypatch.setattr(resilience, "build_runtime_cas_guard", legacy_factory)
+    backend = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    guarded = resilience.guard_runtime_cas(backend)
+    owner = ControlPlaneService.build_decision_validity_owner(guarded)
+    with pytest.raises(ValueError, match="registered_sql_guard_binding_not_established"):
+        resilience._bind_registered_source_owner(owner=owner, guarded_store=guarded)
+
+
 def test_source_guard_uses_the_captured_timeout_during_aba(tmp_path, monkeypatch):
     """The actual wait uses its factory timeout even when the live guard changes."""
     import threading

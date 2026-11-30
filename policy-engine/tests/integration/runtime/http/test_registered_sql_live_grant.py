@@ -814,7 +814,7 @@ def test_live_grant_timed_out_cas_write_keeps_source_stripe(source_grant_env, mo
             nonlocal action_entries
             action_entries += 1
             return store.put_json(
-                {"row": 12.5},
+                {"row": 12},
                 ArtifactWriteOptions(
                     kind="test.timed_source_payload",
                     media_type="application/json",

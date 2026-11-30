@@ -16,7 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from threading import RLock
-from typing import Any, NoReturn
+from typing import Any, NoReturn, SupportsIndex
 
 _KEY = "polisyos_producer_request"
 _SCHEMA = "policyos.internal.producer_request.v1"
@@ -92,7 +92,7 @@ class _PreparedEmission:
     def __deepcopy__(self, memo: dict[int, object]) -> NoReturn:
         raise TypeError("prepared emissions cannot be copied")
 
-    def __reduce_ex__(self, protocol: int) -> NoReturn:
+    def __reduce_ex__(self, protocol: SupportsIndex) -> NoReturn:
         raise TypeError("prepared emissions cannot be serialized")
 
 
@@ -221,11 +221,11 @@ def _issue_args(
         if metadata is None
         else "object",
     }
-    context["context_id"] = _digest(context)
+    context_id = _digest(context)
+    context["context_id"] = context_id
     context = _parse_context(context, sealed=False)
     with binding._lock:
-        key = context["context_id"]
-        binding._issued[key] = binding._issued.get(key, 0) + 1
+        binding._issued[context_id] = binding._issued.get(context_id, 0) + 1
     return {**prepared, "metadata": {**dict(metadata or {}), _KEY: context}}
 
 
@@ -424,7 +424,8 @@ def _owned_request_context(request: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("producer_request_active_owner_missing")
     if _bytes(request) != active.call_bytes:
         raise ValueError("producer_request_active_call_substituted")
-    context = json.loads(active.context_bytes)
+    # The binding scope stores the validated context as JSON bytes.
+    context: dict[str, Any] = json.loads(active.context_bytes)
     if _digest(_without_context(request, context)) != context["prepared_input_sha256"]:
         raise ValueError("producer_request_active_prepared_input_mismatch")
     return context

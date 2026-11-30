@@ -1420,7 +1420,7 @@ class _FullPrefixResultModel(_ChronologyModel):
             raise ValueError("evaluation state is not a row in the closed table")
         if result.terminal_check != terminals[key.result_kind]:
             raise ValueError("terminal check does not match result kind")
-        codes = getattr(self, "failure_codes", ())
+        codes: tuple[StrEnum, ...] = getattr(self, "failure_codes", ())
         if len(codes) != len(set(codes)):
             raise ValueError("failure codes must be unique")
         if tuple(codes) != tuple(sorted(codes, key=lambda code: list(type(code)).index(code))):

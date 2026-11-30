@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-BOUNDED_LIVENESS_CONFIG_SCHEMA_VERSION = "policyos.core.contracts.bounded_liveness_config.v1"
+BOUNDED_LIVENESS_CONFIG_SCHEMA_VERSION: Final = "policyos.core.contracts.bounded_liveness_config.v1"
 
 
 class BoundedLivenessResolution(BaseModel):
@@ -39,7 +39,7 @@ class BoundedLivenessConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal[BOUNDED_LIVENESS_CONFIG_SCHEMA_VERSION] = (
+    schema_version: Literal["policyos.core.contracts.bounded_liveness_config.v1"] = (
         BOUNDED_LIVENESS_CONFIG_SCHEMA_VERSION
     )
     config_id: str = Field(default="policyos.bounded_liveness.default.v1", min_length=1)

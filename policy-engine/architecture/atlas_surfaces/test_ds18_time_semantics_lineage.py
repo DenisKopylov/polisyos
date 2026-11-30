@@ -8,6 +8,7 @@ import io
 import json
 import subprocess
 import tarfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -403,20 +404,20 @@ def test_source_checkpoint_binds_current_scanner_and_manifest_bytes() -> None:
     )
 
 
-@pytest.fixture
-def current_checkpoint(
+@contextmanager
+def _checkpoint_with_panel(
     task_d_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[tuple[Path, dict[str, object]]]:
-    """Create one real source-only commit with the same obligation selectors."""
+    panel_bytes: bytes,
+) -> Iterator[Path]:
+    """Bind an actual source-only commit while preserving archive fixture bytes."""
     monkeypatch.setattr(checker, "REPO_ROOT", task_d_workspace)
     adjustment = task_d_workspace / checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
     original = adjustment.read_bytes()
     repo = task_d_workspace.parent
     _, archived_source = checker.DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS[0]
     try:
-        # Move the real render roots without changing their subtrees or ownership.
-        adjustment.write_bytes(b"\n" + original)
+        adjustment.write_bytes(panel_bytes)
         _git(repo, "add", "--", str(adjustment.relative_to(repo)))
         tree = _git(repo, "write-tree").decode().strip()
         current = (
@@ -437,14 +438,28 @@ def current_checkpoint(
             .strip()
         )
         monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_CHECKPOINT", current)
+        yield adjustment
+    finally:
+        adjustment.write_bytes(original)
+        _git(repo, "read-tree", archived_source)
+
+
+@pytest.fixture
+def current_checkpoint(
+    task_d_workspace: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[Path, dict[str, object]]]:
+    """Create one real source-only commit with the same obligation selectors."""
+    panel = task_d_workspace / checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
+    # Move the real render roots without changing their subtrees or ownership.
+    with _checkpoint_with_panel(
+        task_d_workspace, monkeypatch, b"\n" + panel.read_bytes()
+    ) as source:
         with_current = _register()
         coverage = _fresh_coverage()
         coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
         with_current["ds18_time_semantics_coverage"] = coverage
-        yield adjustment, with_current
-    finally:
-        adjustment.write_bytes(original)
-        _git(repo, "read-tree", archived_source)
+        yield source, with_current
 
 
 def test_current_checkpoint_preserves_task_d_and_matches_live_scanner(
@@ -538,3 +553,84 @@ def test_current_source_checkpoint_requires_a_commit_object(
         "ds18_time_semantics_source_checkpoint_configuration_invalid:"
         "DS18 current source checkpoint must resolve to its exact Git commit"
     ]
+
+
+def test_current_checkpoint_relocates_only_the_exact_bound_roots(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
+    panel = task_d_workspace / path
+    # One destination is another move's origin. Both logical roots remain.
+    source = panel.read_bytes().replace(b"DetailRow", b"MemberDetailRow")
+    source = source.replace(b"function ActualRow(", b"function DetailRow(")
+    source = source.replace(b"<ActualRow ", b"<DetailRow ")
+    actual = (path, "ActualRow", 0)
+    detail = (path, "DetailRow", 0)
+    member = (path, "MemberDetailRow", 0)
+    data = _register()
+    historical = data["ds18_time_semantics_coverage"]
+    archived_roots = checker._ds18_coverage_root_index(historical)
+    with _checkpoint_with_panel(task_d_workspace, monkeypatch, source):
+        coverage = _fresh_coverage()
+        live_roots = checker._ds18_coverage_root_index(coverage)
+        with pytest.raises(ValueError, match="membership requires a new slice"):
+            checker._build_ds18_time_semantics_lineage(coverage)
+
+        relocation = checker._DS18RootRelocation
+        moves = (
+            relocation(
+                actual,
+                detail,
+                archived_roots[actual]["root_source_sha256"],
+                live_roots[detail]["root_source_sha256"],
+            ),
+            relocation(
+                detail,
+                member,
+                archived_roots[detail]["root_source_sha256"],
+                live_roots[member]["root_source_sha256"],
+            ),
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RELOCATIONS", moves)
+        coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
+        data["ds18_time_semantics_coverage"] = coverage
+        assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
+        errors: list[str] = []
+        summary = checker._validate_ds18_time_semantics_coverage(data, errors)
+        assert errors == []
+        assert summary["current_obligated_root_count"] == 126
+
+        steps = coverage["historical_lineage"]["source_reconciliations"]
+        assert steps[0] == historical["historical_lineage"]["source_reconciliations"][0]
+        current = steps[-1]
+        assert current["entered_root_count"] == current["exited_root_count"] == 0
+        moved_rows = [row for row in current["rebindings"] if "after_selector" in row]
+        assert [
+            (row["component_identity"], row["after_selector"]["component_identity"])
+            for row in moved_rows
+        ] == [("ActualRow", "DetailRow"), ("DetailRow", "MemberDetailRow")]
+
+        # A forged pair remains invalid even if an operator can recompute the receipt hash.
+        moved_rows[0]["after_selector"], moved_rows[1]["after_selector"] = (
+            moved_rows[1]["after_selector"],
+            moved_rows[0]["after_selector"],
+        )
+        current["rebound_manifest_sha256"] = checker._ds18_rebinding_manifest_sha256(
+            current["rebindings"]
+        )
+        checker._validate_ds18_time_semantics_lineage(coverage, errors)
+        assert sum("source_rebinding_destination_drift" in error for error in errors) == 2
+
+        with monkeypatch.context() as invalid_configuration:
+            invalid_configuration.setattr(
+                checker, "DS18_CURRENT_SOURCE_ROOT_RELOCATIONS", (moves[0], moves[0])
+            )
+            with pytest.raises(ValueError, match="selectors must be unique"):
+                checker._build_ds18_time_semantics_lineage(coverage)
+            invalid_configuration.setattr(
+                checker,
+                "DS18_CURRENT_SOURCE_ROOT_RELOCATIONS",
+                (moves[0]._replace(after_sha256=moves[1].after_sha256), moves[1]),
+            )
+            with pytest.raises(ValueError, match="root relocation disagrees"):
+                checker._build_ds18_time_semantics_lineage(coverage)

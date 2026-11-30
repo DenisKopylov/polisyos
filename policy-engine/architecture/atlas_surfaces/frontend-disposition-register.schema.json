@@ -2538,7 +2538,17 @@
         "component_identity": { "$ref": "#/$defs/nonEmptyString" },
         "occurrence": { "type": "integer", "minimum": 0 },
         "before": { "$ref": "#/$defs/ds18LineageBinding" },
-        "after": { "$ref": "#/$defs/ds18LineageBinding" }
+        "after": { "$ref": "#/$defs/ds18LineageBinding" },
+        "after_selector": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "component_identity", "occurrence"],
+          "properties": {
+            "path": { "$ref": "#/$defs/pathRef" },
+            "component_identity": { "$ref": "#/$defs/nonEmptyString" },
+            "occurrence": { "type": "integer", "minimum": 0 }
+          }
+        }
       }
     },
     "ds18SourceReconciliation": {

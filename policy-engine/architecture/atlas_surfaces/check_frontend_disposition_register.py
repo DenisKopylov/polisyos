@@ -32,7 +32,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 
 def _resolve_executable(command: str) -> str:
@@ -115,6 +115,18 @@ DS18_TASK_D_REGISTER_SHA256 = (
 DS18_CURRENT_SOURCE_RECONCILIATION_ID = "E02-dashboard-current"
 # Bind an actual published source commit after the current roots are reconciled.
 DS18_CURRENT_SOURCE_CHECKPOINT: str | None = None
+
+
+class _DS18RootRelocation(NamedTuple):
+    before: tuple[str, str, int]
+    after: tuple[str, str, int]
+    before_sha256: str
+    after_sha256: str
+
+
+# Explicit current-source relocations require reviewed old and new render roots.
+DS18_CURRENT_SOURCE_ROOT_RELOCATIONS: tuple[_DS18RootRelocation, ...] = ()
+
 DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF = (
     "policy-engine/architecture/generated_artifacts.toml"
 )
@@ -17905,6 +17917,40 @@ def _ds18_obligation_binding(root: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _ds18_root_relocations(
+    previous: Mapping[tuple[str, str, int], Mapping[str, Any]],
+    current: Mapping[tuple[str, str, int], Mapping[str, Any]],
+) -> dict[tuple[str, str, int], tuple[str, str, int]]:
+    """Resolve the configured one-to-one relocation without changing the obligation set."""
+    declarations = DS18_CURRENT_SOURCE_ROOT_RELOCATIONS
+    relocations = {move.before: move.after for move in declarations}
+    destinations = set(relocations.values())
+    if len(relocations) != len(declarations) or len(destinations) != len(declarations):
+        raise ValueError("DS18 source root relocation selectors must be unique")
+    if destinations & (set(previous) - set(relocations)):
+        raise ValueError("DS18 source root relocation overwrites a retained obligation")
+    for move in declarations:
+        before = previous.get(move.before)
+        after = current.get(move.after)
+        if (
+            move.before == move.after
+            or before is None
+            or after is None
+            or before["root_source_sha256"] != move.before_sha256
+            or after["root_source_sha256"] != move.after_sha256
+            or before["classification"] != after["classification"]
+        ):
+            raise ValueError(
+                f"DS18 source root relocation disagrees: {_ds18_selector_label(move.before)}"
+            )
+    return relocations
+
+
+def _ds18_rebinding_destination(selector: tuple[str, str, int]) -> dict[str, str | int]:
+    """Serialize one relocated selector using the lineage identity fields."""
+    return {"path": selector[0], "component_identity": selector[1], "occurrence": selector[2]}
+
+
 def _ds18_rebinding_manifest_sha256(
     entries: Sequence[Mapping[str, Any]],
 ) -> str:
@@ -17919,21 +17965,28 @@ def _ds18_rebinding_manifest_sha256(
         after = entry.get("after")
         if not isinstance(before, Mapping) or not isinstance(after, Mapping):
             raise ValueError("DS18 source-rebinding entry is invalid")
-        manifest_rows.append(
-            "\t".join(
-                (
-                    selector[0],
-                    selector[1],
-                    str(selector[2]),
-                    str(before.get("root_id", "")),
-                    str(before.get("root_source_sha256", "")),
-                    str(before.get("classification", "")),
-                    str(after.get("root_id", "")),
-                    str(after.get("root_source_sha256", "")),
-                    str(after.get("classification", "")),
-                )
+        row = "\t".join(
+            (
+                selector[0],
+                selector[1],
+                str(selector[2]),
+                str(before.get("root_id", "")),
+                str(before.get("root_source_sha256", "")),
+                str(before.get("classification", "")),
+                str(after.get("root_id", "")),
+                str(after.get("root_source_sha256", "")),
+                str(after.get("classification", "")),
             )
         )
+        if "after_selector" in entry:
+            destination = entry["after_selector"]
+            if not isinstance(destination, Mapping):
+                raise ValueError("DS18 source-rebinding destination is invalid")
+            after_selector = _ds18_lineage_entry_selector(destination)
+            row += "\tmoves_to\t" + "\t".join(
+                (after_selector[0], after_selector[1], str(after_selector[2]))
+            )
+        manifest_rows.append(row)
     return "sha256:" + hashlib.sha256("\n".join(manifest_rows).encode("utf-8")).hexdigest()
 
 
@@ -18392,31 +18445,35 @@ def _build_ds18_time_semantics_lineage(
         historical = landing_id != DS18_CURRENT_SOURCE_RECONCILIATION_ID
         stage_coverage = task_d_coverage if historical else current_coverage
         stage_roots = _ds18_obligated_roots(_ds18_coverage_root_index(stage_coverage))
-        entered = set(stage_roots) - set(previous_obligated)
-        exited = set(previous_obligated) - set(stage_roots)
+        relocations = {} if historical else _ds18_root_relocations(previous_obligated, stage_roots)
+        previous_selectors = {
+            relocations.get(selector, selector) for selector in previous_obligated
+        }
+        entered = set(stage_roots) - previous_selectors
+        exited = previous_selectors - set(stage_roots)
         if entered or exited:
             raise ValueError(
                 "DS18 current obligation membership requires a new slice landing:"
                 f"entered={sorted(entered)}:exited={sorted(exited)}"
             )
-        if not historical and any(
-            stage_roots[selector]["classification"]
-            != previous_obligated[selector]["classification"]
-            for selector in stage_roots
-        ):
-            raise ValueError("DS18 current source checkpoint changes an obligation classification")
-        rebindings = [
-            {
-                "path": selector[0],
-                "component_identity": selector[1],
-                "occurrence": selector[2],
-                "before": _ds18_obligation_binding(previous_obligated[selector]),
-                "after": _ds18_obligation_binding(stage_roots[selector]),
-            }
-            for selector in sorted(stage_roots)
-            if _ds18_obligation_binding(previous_obligated[selector])
-            != _ds18_obligation_binding(stage_roots[selector])
-        ]
+        rebindings: list[dict[str, Any]] = []
+        for selector in sorted(previous_obligated):
+            destination = relocations.get(selector, selector)
+            before = _ds18_obligation_binding(previous_obligated[selector])
+            after = _ds18_obligation_binding(stage_roots[destination])
+            if not historical and before["classification"] != after["classification"]:
+                raise ValueError(
+                    "DS18 current source checkpoint changes an obligation classification"
+                )
+            if before != after or destination != selector:
+                entry: dict[str, Any] = {
+                    **_ds18_rebinding_destination(selector),
+                    "before": before,
+                    "after": after,
+                }
+                if destination != selector:
+                    entry["after_selector"] = _ds18_rebinding_destination(destination)
+                rebindings.append(entry)
         generated_manifest = _ds18_git_blob(
             source_checkpoint_commit,
             DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF,
@@ -18505,6 +18562,7 @@ def _validate_ds18_time_semantics_lineage(
         errors.append("ds18_time_semantics_lineage_freeze_coordinate_drift")
     _freeze_coverage, previous_roots, previous_obligated = resolved_freeze
     freeze_obligated = dict(previous_obligated)
+    freeze_selectors = set(freeze_obligated)
     composed_obligated = dict(previous_obligated)
 
     landings = lineage.get("landings")
@@ -18720,20 +18778,32 @@ def _validate_ds18_time_semantics_lineage(
         errors.extend(
             _ds18_source_checkpoint_errors(reconciliation, stage_coverage, historical=True)
         )
-        entered_selectors = set(stage_obligated) - set(composed_obligated)
-        exited_selectors = set(composed_obligated) - set(stage_obligated)
-        if entered_selectors or exited_selectors:
+        try:
+            relocations = (
+                {} if historical else _ds18_root_relocations(composed_obligated, stage_obligated)
+            )
+        except ValueError as exc:
+            errors.append(f"ds18_time_semantics_source_relocation_invalid:{landing_id}:{exc}")
+            continue
+        inverse = {after: before for before, after in relocations.items()}
+        stage_by_origin = {
+            inverse.get(selector, selector): root for selector, root in stage_obligated.items()
+        }
+        entered_selectors = set(stage_by_origin) - set(composed_obligated)
+        exited_selectors = set(composed_obligated) - set(stage_by_origin)
+        if entered_selectors or exited_selectors or len(stage_by_origin) != len(stage_obligated):
             errors.append(f"ds18_time_semantics_source_membership_drift:{landing_id}")
         rebound_selectors = {
             selector
-            for selector in set(composed_obligated) & set(stage_obligated)
-            if _ds18_obligation_binding(composed_obligated[selector])
-            != _ds18_obligation_binding(stage_obligated[selector])
+            for selector in set(composed_obligated) & set(stage_by_origin)
+            if selector in relocations
+            or _ds18_obligation_binding(composed_obligated[selector])
+            != _ds18_obligation_binding(stage_by_origin[selector])
         }
         if not historical:
             for selector in sorted(rebound_selectors):
                 if (
-                    stage_obligated[selector]["classification"]
+                    stage_by_origin[selector]["classification"]
                     != composed_obligated[selector]["classification"]
                 ):
                     errors.append(
@@ -18792,9 +18862,20 @@ def _validate_ds18_time_semantics_lineage(
                     "ds18_time_semantics_source_rebinding_before_drift:"
                     f"{landing_id}:{_ds18_selector_label(selector)}"
                 )
-            if entry.get("after") != _ds18_obligation_binding(stage_obligated[selector]):
+            if entry.get("after") != _ds18_obligation_binding(stage_by_origin[selector]):
                 errors.append(
                     "ds18_time_semantics_source_rebinding_after_drift:"
+                    f"{landing_id}:{_ds18_selector_label(selector)}"
+                )
+            if selector in relocations:
+                destination_matches = entry.get("after_selector") == _ds18_rebinding_destination(
+                    relocations[selector]
+                )
+            else:
+                destination_matches = "after_selector" not in entry
+            if not destination_matches:
+                errors.append(
+                    "ds18_time_semantics_source_rebinding_destination_drift:"
                     f"{landing_id}:{_ds18_selector_label(selector)}"
                 )
         try:
@@ -18804,14 +18885,22 @@ def _validate_ds18_time_semantics_lineage(
         if reconciliation.get("rebound_manifest_sha256") != rebound_sha256:
             errors.append(f"ds18_time_semantics_source_rebinding_manifest_drift:{landing_id}")
         composed_obligated.update(
-            {selector: stage_obligated[selector] for selector in rebound_selectors}
+            {selector: stage_by_origin[selector] for selector in rebound_selectors}
         )
+        if relocations:
+            composed_obligated = {
+                relocations.get(selector, selector): root
+                for selector, root in composed_obligated.items()
+            }
+            freeze_selectors = {
+                relocations.get(selector, selector) for selector in freeze_selectors
+            }
         source_counts[landing_id] = {
             "entered": len(entered_selectors),
             "exited": len(exited_selectors),
             "rebound": len(rebound_selectors),
         }
-    for selector in sorted(set(freeze_obligated) - set(current_obligated)):
+    for selector in sorted(freeze_selectors - set(current_obligated)):
         errors.append(
             f"ds18_time_semantics_frozen_obligation_missing:{_ds18_selector_label(selector)}"
         )

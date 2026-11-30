@@ -113,9 +113,10 @@ from polisyos.scientist.orchestration.engine.telemetry import (
 )
 from polisyos.scientist.orchestration.engine.workflow_spec import ErrorPolicy
 from polisyos.scientist.orchestration.memory.authority import (
-    MemoryAuthorityRecord,
+    _load_memory_authority_artifact,
+    _persist_memory_authority_record,
+    _revalidate_memory_authority_record,
     assert_memory_authority_for_serious_output,
-    build_memory_use_authority_record,
     build_no_memory_abstention_record,
 )
 
@@ -123,7 +124,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
     from polisyos.data_forge.read_api.academic import PreparedSKGRead
-    from polisyos.scientist.orchestration.engine.checkpoint import CheckpointHook
+    from polisyos.scientist.orchestration.engine.checkpoint import (
+        CheckpointHook,
+        CheckpointPublicationBudget,
+    )
     from polisyos.scientist.orchestration.engine.context import ExecutionContext
     from polisyos.scientist.orchestration.engine.registry import NodeRegistry
     from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -180,6 +184,9 @@ _NODE_BIND_ERRORS = _EXECUTOR_DEGRADED_ERRORS
 _NODE_EXECUTION_ERRORS = _EXECUTOR_DEGRADED_ERRORS
 _SERIOUS_EXECUTION_PROFILES = frozenset({"research", "governed", "production"})
 _MEMORY_AUTHORITY_RECORD_PARAM = "memory_authority_record"
+_MEMORY_AUTHORITY_REF_PARAM = "memory_authority_record_ref"
+_MEMORY_AUTHORITY_PHASE = "scientist.memory.authority"
+_MEMORY_AUTHORITY_EVENT = "MEMORY_AUTHORITY_RECORDED"
 
 
 class _WorkflowResumeFrontierUnreconciledError(ValueError):
@@ -983,34 +990,8 @@ def _execution_profile_for_memory_authority(state: ExperimentState) -> str:
     return (profile or "dev").strip().lower()
 
 
-def _memory_replay_surface_empty(state: ExperimentState) -> bool:
-    return not any(
-        _string_list_param(
-            state,
-            "selected_memory_refs",
-            "memory_selected_refs",
-            "memory_refs",
-            "retrieval_event_refs",
-            "memory_retrieval_event_refs",
-            "retrieved_memory_refs",
-        )
-    )
-
-
-def _tenant_id_for_memory_authority(
-    ctx: ExecutionContext,
-    state: ExperimentState,
-) -> str:
-    value = state.params.get("tenant_id") or getattr(ctx.run, "tenant_id", None)
-    return str(value or "tenant-default")
-
-
-def _cell_id_for_memory_authority(
-    ctx: ExecutionContext,
-    state: ExperimentState,
-) -> str:
-    value = state.params.get("cell_id") or getattr(ctx.run, "cell_id", None)
-    return str(value or "cell-default")
+def _requires_workflow_memory_authority(state: ExperimentState) -> bool:
+    return _execution_profile_for_memory_authority(state) in _SERIOUS_EXECUTION_PROFILES
 
 
 def _prompt_authority_refs_for_memory(state: ExperimentState) -> dict[str, str]:
@@ -1036,7 +1017,9 @@ def _tool_authority_refs_for_memory() -> dict[str, str]:
     }
 
 
-def _contamination_checks_for_memory(state: ExperimentState) -> list[dict[str, Any]]:
+def _contamination_checks_for_memory(
+    state: ExperimentState, *, tenant_id: str, cell_id: str
+) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     raw_checks = state.params.get("memory_contamination_checks")
     if isinstance(raw_checks, list):
@@ -1065,19 +1048,11 @@ def _contamination_checks_for_memory(state: ExperimentState) -> list[dict[str, A
             "contamination_detected": False,
             "evidence_ref": "runtime://memory/contamination/no-contamination-observed",
             "observed_scope": {
-                "tenant_id": _tenant_id_for_memory_authority_contextless(state),
-                "cell_id": _cell_id_for_memory_authority_contextless(state),
+                "tenant_id": tenant_id,
+                "cell_id": cell_id,
             },
         }
     ]
-
-
-def _tenant_id_for_memory_authority_contextless(state: ExperimentState) -> str:
-    return str(state.params.get("tenant_id") or "tenant-default")
-
-
-def _cell_id_for_memory_authority_contextless(state: ExperimentState) -> str:
-    return str(state.params.get("cell_id") or "cell-default")
 
 
 def _string_mapping_param(state: ExperimentState, key: str) -> dict[str, str]:
@@ -1091,15 +1066,140 @@ def _string_mapping_param(state: ExperimentState, key: str) -> dict[str, str]:
     }
 
 
-def _string_list_param(state: ExperimentState, *keys: str) -> list[str]:
-    values: list[str] = []
-    for key in keys:
-        raw = state.params.get(key)
-        if isinstance(raw, list):
-            values.extend(str(item) for item in raw if item not in (None, ""))
-        elif isinstance(raw, str) and raw.strip():
-            values.append(raw)
-    return values
+def _ensure_memory_authority_for_serious_output(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    *,
+    publication_budget: CheckpointPublicationBudget | None = None,
+) -> ExperimentState:
+    owner = ctx.run.artifact_tenant_context()
+    if state.run_id != ctx.run.run_manifest.run_id:
+        raise ValueError("memory_authority_scope_mismatch")
+    owned_tenant_id = owner.tenant_id if owner is not None else None
+    owned_cell_id = owner.cell_id if owner is not None else None
+    declared_tenant_id = state.params.get("tenant_id")
+    declared_cell_id = state.params.get("cell_id")
+    if any(
+        scoped_id is not None and declared_id not in (None, "", scoped_id)
+        for scoped_id, declared_id in (
+            (owned_tenant_id, declared_tenant_id),
+            (owned_cell_id, declared_cell_id),
+        )
+    ):
+        raise ValueError("memory_authority_scope_mismatch")
+    tenant_id = owned_tenant_id or "not_established"
+    cell_id = owned_cell_id or "not_established"
+    if any(
+        state.params.get(key)
+        for key in (
+            "selected_memory_refs",
+            "memory_selected_refs",
+            "memory_refs",
+            "retrieval_event_refs",
+            "memory_retrieval_event_refs",
+            "retrieved_memory_refs",
+        )
+    ):
+        if owned_tenant_id is None or owned_cell_id is None:
+            raise ValueError("memory_authority_scope_not_established")
+        raise ValueError("memory_authority_selection_not_established")
+
+    trace = ctx.run._read_active_runtime_owner_trace()
+    first_node = next(
+        (index for index, event in enumerate(trace) if event.event == "NODE_STARTED"),
+        len(trace),
+    )
+    prior_memory_events = [
+        event
+        for event in trace[:first_node]
+        if event.phase == _MEMORY_AUTHORITY_PHASE and event.event == _MEMORY_AUTHORITY_EVENT
+    ]
+    producer_ref = None
+    if len(prior_memory_events) == 1:
+        (memory_event,) = prior_memory_events
+        if (
+            len(memory_event.refs.outputs) == 1
+            and memory_event.worker_invocation_id is None
+            and (memory_event.tenant_id, memory_event.cell_id) == (owned_tenant_id, owned_cell_id)
+        ):
+            (producer_ref,) = memory_event.refs.outputs
+    supplied_record = None
+    if _MEMORY_AUTHORITY_RECORD_PARAM in state.params:
+        supplied_record = _revalidate_memory_authority_record(
+            state.params[_MEMORY_AUTHORITY_RECORD_PARAM],
+            run_id=state.run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        try:
+            selector = ArtifactRef.model_validate(state.params.get(_MEMORY_AUTHORITY_REF_PARAM))
+        except ValueError as error:
+            raise ValueError("memory_authority_producer_not_established") from error
+        if selector != producer_ref:
+            raise ValueError("memory_authority_producer_not_established")
+    elif _MEMORY_AUTHORITY_REF_PARAM in state.params:
+        raise ValueError("memory_authority_history_not_established")
+    if producer_ref is not None:
+        record_ref = producer_ref
+        record = _load_memory_authority_artifact(
+            ctx.store,
+            record_ref,
+            run_id=state.run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            tenant_context=owner,
+        )
+        if supplied_record is not None and supplied_record != record:
+            raise ValueError("memory_authority_evidence_mismatch")
+        authorized = assert_memory_authority_for_serious_output(record, replay_surface_empty=True)
+    else:
+        if first_node != len(trace) or prior_memory_events:
+            raise ValueError("memory_authority_history_not_established")
+        record = build_no_memory_abstention_record(
+            run_id=state.run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            replay_surface_empty=True,
+            prompt_authority_refs=_prompt_authority_refs_for_memory(state),
+            tool_authority_refs=_tool_authority_refs_for_memory(),
+            contamination_checks=_contamination_checks_for_memory(
+                state, tenant_id=tenant_id, cell_id=cell_id
+            ),
+            emission_order=0,
+            serious_output_influence_order=1,
+        )
+        authorized = assert_memory_authority_for_serious_output(record, replay_surface_empty=True)
+        if publication_budget is not None:
+            publication_budget.require_active("workflow_memory_authority")
+        record_ref = _persist_memory_authority_record(ctx.store, authorized, tenant_context=owner)
+        if record_ref.manifest_profile_sha256 is None:
+            raise ValueError("memory_authority_producer_not_established")
+        if publication_budget is not None:
+            publication_budget.require_active(
+                "workflow_memory_authority", execution_state="unknown"
+            )
+        ctx.run.emit(
+            _MEMORY_AUTHORITY_PHASE,
+            _MEMORY_AUTHORITY_EVENT,
+            outputs=[record_ref],
+            metrics={
+                "authority_recorded": 1,
+                "memory_used": int(authorized.memory_used),
+                "runtime_owned": int(authorized.runtime_owned),
+                "emission_order": authorized.emission_order,
+                "serious_output_influence_order": authorized.serious_output_influence_order,
+            },
+        )
+    next_state = branch_state(
+        state,
+        write_paths=(
+            f"params.{_MEMORY_AUTHORITY_RECORD_PARAM}",
+            f"params.{_MEMORY_AUTHORITY_REF_PARAM}",
+        ),
+    ).state
+    next_state.params[_MEMORY_AUTHORITY_RECORD_PARAM] = authorized.to_trace_dict()
+    next_state.params[_MEMORY_AUTHORITY_REF_PARAM] = record_ref.model_dump(mode="json")
+    return next_state
 
 
 class WorkflowExecutor:
@@ -1125,85 +1225,6 @@ class WorkflowExecutor:
         self._child_input_hook = _child_input_hook
         self._workflow_execution_admission_ref = workflow_execution_admission_ref
         self._node_outputs: dict[str, list[ArtifactRef]] = {}
-
-    def _ensure_memory_authority_for_serious_output(
-        self,
-        state: ExperimentState,
-    ) -> ExperimentState:
-        profile = _execution_profile_for_memory_authority(state)
-        if profile not in _SERIOUS_EXECUTION_PROFILES:
-            return state
-
-        replay_surface_empty = _memory_replay_surface_empty(state)
-        existing_record = state.params.get(_MEMORY_AUTHORITY_RECORD_PARAM)
-        if isinstance(existing_record, dict):
-            record = MemoryAuthorityRecord.model_validate(existing_record)
-        elif replay_surface_empty:
-            record = build_no_memory_abstention_record(
-                run_id=state.run_id,
-                tenant_id=_tenant_id_for_memory_authority(self._ctx, state),
-                cell_id=_cell_id_for_memory_authority(self._ctx, state),
-                replay_surface_empty=True,
-                prompt_authority_refs=_prompt_authority_refs_for_memory(state),
-                tool_authority_refs=_tool_authority_refs_for_memory(),
-                contamination_checks=_contamination_checks_for_memory(state),
-                emission_order=0,
-                serious_output_influence_order=1,
-            )
-        else:
-            selected_refs = _string_list_param(
-                state,
-                "selected_memory_refs",
-                "memory_selected_refs",
-                "memory_refs",
-            )
-            retrieval_refs = _string_list_param(
-                state,
-                "retrieval_event_refs",
-                "memory_retrieval_event_refs",
-                "retrieved_memory_refs",
-            )
-            applicability_refs = _string_list_param(
-                state,
-                "applicability_refs",
-                "memory_applicability_refs",
-            )
-            record = build_memory_use_authority_record(
-                run_id=state.run_id,
-                tenant_id=_tenant_id_for_memory_authority(self._ctx, state),
-                cell_id=_cell_id_for_memory_authority(self._ctx, state),
-                selected_memory_refs=selected_refs or retrieval_refs,
-                retrieval_event_refs=retrieval_refs or selected_refs,
-                applicability_refs=applicability_refs
-                or ["runtime://memory/applicability/serious-output"],
-                prompt_authority_refs=_prompt_authority_refs_for_memory(state),
-                tool_authority_refs=_tool_authority_refs_for_memory(),
-                contamination_checks=_contamination_checks_for_memory(state),
-                emission_order=0,
-                serious_output_influence_order=1,
-            )
-
-        authorized = assert_memory_authority_for_serious_output(
-            record,
-            replay_surface_empty=replay_surface_empty,
-        )
-        next_state = branch_state(
-            state,
-            write_paths=(f"params.{_MEMORY_AUTHORITY_RECORD_PARAM}",),
-        ).state
-        next_state.params[_MEMORY_AUTHORITY_RECORD_PARAM] = authorized.to_trace_dict()
-        self._ctx.run.emit(
-            "scientist.memory.authority",
-            "MEMORY_AUTHORITY_RECORDED",
-            metrics={
-                "authority_recorded": 1,
-                "memory_used": 1 if authorized.memory_used else 0,
-                "runtime_owned": 1 if authorized.runtime_owned else 0,
-                "emission_order": authorized.emission_order,
-                "serious_output_influence_order": authorized.serious_output_influence_order,
-            },
-        )
-        return next_state
 
     def execute(self, workflow: WorkflowSpec, state: ExperimentState) -> WorkflowExecutionResult:
         from polisyos.core import run as core_run
@@ -1253,7 +1274,8 @@ class WorkflowExecutor:
         state = _bind_retained_workflow_input(self._ctx, state)
         _validate_required_binds(workflow.required_binds, state)
         replay_source_ref = state.inputs.get(SNAPSHOT_INPUT_KEY)
-        state = self._ensure_memory_authority_for_serious_output(state)
+        if _requires_workflow_memory_authority(state):
+            state = _ensure_memory_authority_for_serious_output(self._ctx, state)
 
         initial_state = snapshot_state(state)
         workflow_ref = self._persist_workflow_spec(workflow, return_selected_profile=True)

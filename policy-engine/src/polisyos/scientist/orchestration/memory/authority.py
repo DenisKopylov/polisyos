@@ -8,10 +8,20 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.artifacts import ArtifactWriteOptions, load_core_json_artifact
+from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.canon import CanonSpec
+
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from polisyos.core.artifacts import ArtifactRef, ArtifactStore, ArtifactTenantContextInfo
+
 MemoryAuthorityKind = Literal["no_memory_abstention", "memory_use_authority"]
+_MEMORY_AUTHORITY_KIND = "scientist.memory_authority_record"
+_MEMORY_AUTHORITY_SCHEMA = SchemaInfo(
+    name="polisyos.scientist.orchestration.memory.MemoryAuthorityRecord", version="1.0"
+)
 
 
 class MemoryAuthorityContaminationCheck(BaseModel):
@@ -101,6 +111,83 @@ class MemoryAuthorityRecord(BaseModel):
             self.emission_order < self.serious_output_influence_order
         )
         return payload
+
+
+def _revalidate_memory_authority_record(
+    payload: object, *, run_id: str, tenant_id: str, cell_id: str
+) -> MemoryAuthorityRecord:
+    """Read a saved state record and match it to the current run ownership."""
+    if not isinstance(payload, dict):
+        raise ValueError("memory_authority_record_malformed")
+    provenance = {"schema_version", "record_id", "emitted_at", "runtime_owned"}
+    if (
+        not provenance.issubset(payload)
+        or not isinstance(payload["record_id"], str)
+        or not payload["record_id"].strip()
+        or type(payload["runtime_owned"]) is not bool
+    ):
+        raise ValueError("memory_authority_record_provenance_missing")
+
+    trace_fields = {"tenant_scope", "emitted_before_serious_output_influence"}
+    supplied_trace_fields = trace_fields.intersection(payload)
+    record = MemoryAuthorityRecord.model_validate(
+        {key: value for key, value in payload.items() if key not in trace_fields}
+    )
+    if (record.run_id, record.tenant_id, record.cell_id) != (run_id, tenant_id, cell_id):
+        raise ValueError("memory_authority_scope_mismatch")
+    if supplied_trace_fields and (
+        supplied_trace_fields != trace_fields
+        or payload["tenant_scope"] != record.tenant_scope()
+        or payload["emitted_before_serious_output_influence"]
+        is not (record.emission_order < record.serious_output_influence_order)
+    ):
+        raise ValueError("memory_authority_trace_projection_mismatch")
+    return record
+
+
+def _persist_memory_authority_record(
+    store: ArtifactStore,
+    record: MemoryAuthorityRecord,
+    *,
+    tenant_context: ArtifactTenantContextInfo | None,
+) -> ArtifactRef:
+    return store.put_json(
+        record.model_dump(mode="json"),
+        ArtifactWriteOptions(
+            kind=_MEMORY_AUTHORITY_KIND,
+            media_type="application/json",
+            schema=_MEMORY_AUTHORITY_SCHEMA,
+            tenant_context=tenant_context,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+
+def _load_memory_authority_artifact(
+    store: ArtifactStore,
+    reference: ArtifactRef,
+    *,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+    tenant_context: ArtifactTenantContextInfo | None,
+) -> MemoryAuthorityRecord:
+    if reference.kind != _MEMORY_AUTHORITY_KIND or reference.manifest_profile_sha256 is None:
+        raise ValueError("memory_authority_producer_not_established")
+    try:
+        manifest = store.get_manifest(reference)
+        payload = load_core_json_artifact(store, reference)
+    except (KeyError, OSError, ValueError) as error:
+        raise ValueError("memory_authority_producer_evidence_unavailable") from error
+    if (
+        manifest.artifact_schema != _MEMORY_AUTHORITY_SCHEMA
+        or manifest.tenant_context != tenant_context
+    ):
+        raise ValueError("memory_authority_producer_scope_mismatch")
+    return _revalidate_memory_authority_record(
+        payload, run_id=run_id, tenant_id=tenant_id, cell_id=cell_id
+    )
 
 
 def build_no_memory_abstention_record(
@@ -198,7 +285,9 @@ def assert_memory_authority_for_serious_output(
     ]
     if blocked:
         raise ValueError(f"memory contamination checks block authority: {', '.join(blocked)}")
-    if record.authority_kind == "no_memory_abstention" and not record.replay_surface_empty:
+    if record.authority_kind == "no_memory_abstention" and (
+        not record.replay_surface_empty or not replay_surface_empty
+    ):
         raise ValueError("no_memory_abstention requires an empty replay memory surface")
     if record.authority_kind == "memory_use_authority" and replay_surface_empty:
         raise ValueError("memory_use_authority requires a non-empty replay memory surface")

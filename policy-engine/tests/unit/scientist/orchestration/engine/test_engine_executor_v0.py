@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from threading import Event
 
 import pytest
 
@@ -12,10 +14,14 @@ from polisyos.core.contracts.skip_blockers import SKIP_BLOCKER_REQUIRED_FIELDS
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run import context as run_context
 from polisyos.core.run.context import RunContext
+from polisyos.core.security.access_scope import AccessScope
+from polisyos.core.security.tenant_context import clear_tenant_context, tenant_scope
+from polisyos.core.trace import TraceRecord
 from polisyos.scientist.orchestration.engine.builtins import builtin_nodes
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.errors import CycleDetectedError, UnknownNodeError
 from polisyos.scientist.orchestration.engine.executor import (
+    WorkflowExecutionResult,
     WorkflowExecutor,
 )
 from polisyos.scientist.orchestration.engine.idempotency import (
@@ -29,9 +35,15 @@ from polisyos.scientist.orchestration.engine.protocol import (
     NodeSpec,
 )
 from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+from polisyos.scientist.orchestration.engine.runner.local_runner import LocalWorkflowRunner
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+from polisyos.scientist.orchestration.memory.authority import (
+    MemoryAuthorityRecord,
+    _persist_memory_authority_record,
+    build_no_memory_abstention_record,
+)
 
 
 class AlwaysFailNode:
@@ -339,7 +351,24 @@ def test_executor_runs_dag_and_emits_trace(tmp_path):
         assert persisted_input.run_id == state.run_id
 
 
-def test_executor_emits_memory_authority_before_serious_run_nodes(tmp_path):
+def _execute_memory_workflow(
+    backend: str,
+    context: ExecutionContext,
+    registry: NodeRegistry,
+    workflow: WorkflowSpec,
+    state: ExperimentState,
+) -> WorkflowExecutionResult:
+    if backend == "async":
+        return asyncio.run(
+            LocalWorkflowRunner(max_parallelism=1).execute_workflow(
+                workflow, state, context, registry
+            )
+        )
+    return WorkflowExecutor(context, registry).execute(workflow, state)
+
+
+@pytest.mark.parametrize("backend", ["sync", "async"])
+def test_executor_emits_memory_authority_before_serious_run_nodes(tmp_path, backend):
     store, bundle, ctx, registry = _ctx_and_registry(tmp_path)
     workflow = WorkflowSpec(
         workflow_id="serious_memory_authority",
@@ -365,18 +394,21 @@ def test_executor_emits_memory_authority_before_serious_run_nodes(tmp_path):
         },
     )
 
-    result = WorkflowExecutor(ctx, registry).execute(workflow, state)
+    result = _execute_memory_workflow(backend, ctx, registry, workflow, state)
 
-    record = result.state.params.get("memory_authority_record")
-    assert isinstance(record, dict)
+    record = result.state.params["memory_authority_record"]
+    memory_ref = ArtifactRef.model_validate(result.state.params["memory_authority_record_ref"])
+    assert memory_ref.manifest_profile_sha256 is not None
+    stored = MemoryAuthorityRecord.model_validate_json(store.get_bytes(memory_ref))
+    assert stored.to_trace_dict() == record
     assert record["authority_kind"] == "no_memory_abstention"
     assert record["runtime_owned"] is True
     assert record["memory_used"] is False
     assert record["replay_surface_empty"] is True
     assert record["emitted_before_serious_output_influence"] is True
     assert record["tenant_scope"] == {
-        "tenant_id": "tenant-wave35g",
-        "cell_id": "cell-wave35g",
+        "tenant_id": "not_established",
+        "cell_id": "not_established",
     }
     assert (
         record["prompt_authority_refs"]["serious_run_prompt"]
@@ -387,16 +419,286 @@ def test_executor_emits_memory_authority_before_serious_run_nodes(tmp_path):
     trace_ref = ctx.run.run_manifest.trace_ref
     assert trace_ref is not None
     trace_data = store.get_bytes(trace_ref.artifact_id).decode("utf-8")
-    events = [json.loads(line) for line in trace_data.splitlines() if line.strip()]
+    events = [TraceRecord.model_validate_json(line) for line in trace_data.splitlines()]
     memory_event_index = next(
-        index
-        for index, event in enumerate(events)
-        if event.get("event") == "MEMORY_AUTHORITY_RECORDED"
+        index for index, event in enumerate(events) if event.event == "MEMORY_AUTHORITY_RECORDED"
     )
     first_node_start_index = next(
-        index for index, event in enumerate(events) if event.get("event") == "NODE_STARTED"
+        index for index, event in enumerate(events) if event.event == "NODE_STARTED"
     )
     assert memory_event_index < first_node_start_index
+    memory_event = events[memory_event_index]
+    assert memory_event.refs.outputs == [memory_ref]
+    assert (memory_event.tenant_id, memory_event.cell_id) == (None, None)
+
+
+@pytest.fixture
+def scoped_memory_workflow(tmp_path):
+    tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    cell = "cell-memory"
+    run_id = "R_serious_memory"
+    store = FileSystemCAS(tmp_path / "cas").for_tenant(tenant, cell)
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell):
+        bundle = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+        access = AccessScope.for_service(
+            tenant_id=tenant, cell_id=cell, spiffe_id="spiffe://policyos/test-memory-owner"
+        )
+        run = RunContext.start(
+            store=store,
+            registry_bundle=bundle,
+            run_id=run_id,
+            tenant_id=tenant,
+            cell_id=cell,
+            access_scope=access,
+        )
+        context = ExecutionContext(store=store, run=run, logger=logging.getLogger("memory"))
+        registry = NodeRegistry()
+        noop_id = ComponentId.parse("scientist.node_noop@1.0.0")
+        registry.register(
+            next(node for node in builtin_nodes() if node.spec.metadata.component_id == noop_id)
+        )
+        workflow = WorkflowSpec(
+            workflow_id="retained_memory_authority",
+            required_binds=["run_id"],
+            nodes=[NodeInvocation(alias="noop", node_id=noop_id)],
+        )
+        initial = ExperimentState(
+            run_id=run_id,
+            execution_profile="production",
+            inputs={"registry_bundle_ref": bundle},
+        )
+        yield context, registry, workflow, initial
+
+
+def _memory_trace(run: RunContext) -> list[TraceRecord]:
+    assert run.trace_path is not None
+    return [
+        TraceRecord.model_validate_json(line) for line in run.trace_path.read_text().splitlines()
+    ]
+
+
+def _resume_after_memory_producer(monkeypatch, tmp_path, ctx, registry, workflow, initial):
+    original_emit = ctx.run.emit
+
+    def stop_after_memory_event(phase, event, **kwargs):
+        original_emit(phase, event, **kwargs)
+        if event == "MEMORY_AUTHORITY_RECORDED":
+            raise OSError("parked_after_memory_producer")
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(ctx.run, "emit", stop_after_memory_event)
+        with pytest.raises(OSError, match="parked_after_memory_producer"):
+            _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+
+    events = _memory_trace(ctx.run)
+    assert not any(event.event == "NODE_STARTED" for event in events)
+    (memory_event,) = [event for event in events if event.event == "MEMORY_AUTHORITY_RECORDED"]
+    (ref,) = memory_event.refs.outputs
+    assert memory_event.tenant_id and memory_event.cell_id
+    assert ref.manifest_profile_sha256
+    fresh_store = FileSystemCAS(tmp_path / "cas").for_tenant(
+        memory_event.tenant_id, memory_event.cell_id
+    )
+    record = MemoryAuthorityRecord.model_validate_json(fresh_store.get_bytes(ref))
+    assert (record.run_id, record.tenant_id, record.cell_id) == (
+        initial.run_id,
+        memory_event.tenant_id,
+        memory_event.cell_id,
+    )
+    assert record.authority_kind == "no_memory_abstention"
+    assert ctx.run.trace_path is not None
+    resumed = RunContext.resume(
+        fresh_store,
+        run_id=initial.run_id,
+        run_dir=ctx.run.trace_path.parent,
+        registry_bundle=initial.inputs["registry_bundle_ref"],
+        producer=None,
+        env=None,
+        access_scope=ctx.run.access_scope,
+    )
+    return ExecutionContext(store=fresh_store, run=resumed, logger=ctx.logger), record, ref
+
+
+@pytest.mark.parametrize("backend", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("case", "refusal"),
+    [
+        ("own_trace", None),
+        ("owned_event_only", None),
+        ("scope_restamp", "memory_authority_scope_mismatch"),
+        ("missing_trace_scope", "memory_authority_trace_projection_mismatch"),
+        ("missing_selector", "memory_authority_producer_not_established"),
+        ("changed_record", "memory_authority_evidence_mismatch"),
+        ("missing_blob", "memory_authority_producer_evidence_unavailable"),
+        ("same_scope_forged", "memory_authority_producer_not_established"),
+        ("legacy_unbound_trace", "memory_authority_history_not_established"),
+        ("candidate", None),
+    ],
+)
+def test_executor_revalidates_retained_memory_authority_before_admission(
+    tmp_path, monkeypatch, scoped_memory_workflow, backend: str, case: str, refusal: str | None
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    memory_ref = None
+    if case == "candidate":
+        initial.execution_profile = "dev"
+        payload = {"unverified_candidate": True}
+        initial.params["memory_authority_record"] = payload
+    elif case == "legacy_unbound_trace":
+        payload = None
+        ctx.run.emit("scientist.memory.authority", "MEMORY_AUTHORITY_RECORDED")
+    else:
+        if case == "same_scope_forged":
+            owner = ctx.run.artifact_tenant_context()
+            assert owner is not None and owner.cell_id is not None
+            record = build_no_memory_abstention_record(
+                run_id=initial.run_id,
+                tenant_id=owner.tenant_id,
+                cell_id=owner.cell_id,
+                replay_surface_empty=True,
+                prompt_authority_refs={"prompt": "runtime://prompt/memory-scope"},
+                tool_authority_refs={"memory": "runtime://tool/memory-scope"},
+                contamination_checks=[
+                    {
+                        "check_id": "bound_scope",
+                        "status": "pass",
+                        "contamination_detected": False,
+                        "evidence_ref": "runtime://memory/none",
+                    }
+                ],
+                emission_order=0,
+                serious_output_influence_order=1,
+            )
+            memory_ref = _persist_memory_authority_record(ctx.store, record, tenant_context=owner)
+        else:
+            ctx, record, memory_ref = _resume_after_memory_producer(
+                monkeypatch, tmp_path, ctx, registry, workflow, initial
+            )
+        if case == "scope_restamp":
+            record = record.model_copy(update={"tenant_id": "foreign-tenant"})
+        if case == "changed_record":
+            record = record.model_copy(update={"reviewer_note": "client asserted"})
+        payload = record.to_trace_dict()
+        if case == "missing_trace_scope":
+            del payload["tenant_scope"]
+        if case != "owned_event_only":
+            initial.params["memory_authority_record"] = payload
+            if case != "missing_selector":
+                initial.params["memory_authority_record_ref"] = memory_ref.model_dump(mode="json")
+
+    before = [event.event for event in _memory_trace(ctx.run)]
+    removed_blob = None
+    if case == "missing_blob":
+        assert memory_ref is not None
+        original_blob, _ = ctx.store._paths(memory_ref.artifact_id)
+        removed_blob = original_blob.rename(tmp_path / "saved-memory-record.blob")
+    try:
+        if refusal is not None:
+            with pytest.raises(ValueError, match=refusal):
+                _execute_memory_workflow(backend, ctx, registry, workflow, initial)
+        else:
+            result = _execute_memory_workflow(backend, ctx, registry, workflow, initial)
+            assert result.run_ref is not None and result.report.status == "ok"
+            assert result.state.params["memory_authority_record"] == payload
+            if memory_ref is not None:
+                assert (
+                    ArtifactRef.model_validate(result.state.params["memory_authority_record_ref"])
+                    == memory_ref
+                )
+    finally:
+        if removed_blob is not None:
+            removed_blob.rename(original_blob)
+
+    events = [event.event for event in _memory_trace(ctx.run)]
+    assert events.count("MEMORY_AUTHORITY_RECORDED") == before.count("MEMORY_AUTHORITY_RECORDED")
+    if refusal is not None:
+        assert not {"NODE_STARTED", "RUN_FINALIZED"}.intersection(events)
+    else:
+        assert events.count("NODE_STARTED") == 1 and events.count("RUN_FINALIZED") == 1
+        if memory_ref is not None:
+            assert events.index("MEMORY_AUTHORITY_RECORDED") < events.index("NODE_STARTED")
+
+
+@pytest.mark.parametrize("backend", ["sync", "async"])
+def test_executor_refuses_unverified_selected_memory(tmp_path, scoped_memory_workflow, backend):
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    initial.params["selected_memory_refs"] = ["memory://lessons/claimed"]
+    with pytest.raises(ValueError, match="memory_authority_selection_not_established"):
+        _execute_memory_workflow(backend, ctx, registry, workflow, initial)
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+
+    with clear_tenant_context():
+        _, bundle, unscoped, registry = _ctx_and_registry(tmp_path / "unscoped")
+        unscoped_state = ExperimentState(
+            run_id="R_test",
+            execution_profile="production",
+            inputs={"registry_bundle_ref": bundle.bundle_ref},
+            params={
+                **initial.params,
+                "tenant_id": "client-claimed",
+                "cell_id": "client-claimed",
+            },
+        )
+        with pytest.raises(ValueError, match="memory_authority_scope_not_established"):
+            _execute_memory_workflow(backend, unscoped, registry, workflow, unscoped_state)
+        assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+            event.event for event in _memory_trace(unscoped.run)
+        )
+
+
+def test_async_executor_cancellation_during_memory_event_admits_no_node(
+    monkeypatch, scoped_memory_workflow
+):
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    entered = Event()
+    release = Event()
+    physically_finished = Event()
+    original_emit = ctx.run.trace.emit
+
+    def hold_physical_memory_event(record):
+        if record.event == "MEMORY_AUTHORITY_RECORDED":
+            entered.set()
+            assert release.wait(timeout=5)
+            original_emit(record)
+            physically_finished.set()
+        else:
+            original_emit(record)
+
+    monkeypatch.setattr(ctx.run.trace, "emit", hold_physical_memory_event)
+
+    async def cancel_while_event_is_entered() -> None:
+        task = asyncio.create_task(
+            LocalWorkflowRunner(max_parallelism=1).execute_workflow(
+                workflow, initial, ctx, registry
+            )
+        )
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            assert not physically_finished.is_set()
+            task.cancel()
+            release.set()
+            with pytest.raises(
+                asyncio.CancelledError,
+                match="execution_state=unknown; publication_operation=workflow_memory_authority",
+            ):
+                await task
+        finally:
+            release.set()
+            if not task.done():
+                await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(cancel_while_event_is_entered())
+    assert physically_finished.is_set()
+    events = _memory_trace(ctx.run)
+    assert not {"NODE_STARTED", "RUN_FINALIZED"}.intersection(event.event for event in events)
+    (memory_event,) = [event for event in events if event.event == "MEMORY_AUTHORITY_RECORDED"]
+    (ref,) = memory_event.refs.outputs
+    assert ref.manifest_profile_sha256
+    record = MemoryAuthorityRecord.model_validate_json(ctx.store.get_bytes(ref))
+    assert record.authority_kind == "no_memory_abstention"
+    assert "memory_authority_record" not in initial.params
 
 
 def test_executor_unknown_node(tmp_path):

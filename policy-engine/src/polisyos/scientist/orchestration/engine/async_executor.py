@@ -75,6 +75,7 @@ from polisyos.scientist.orchestration.engine.executor import (
     WorkflowReport,
     _attach_prepared_read_success,
     _bind_retained_workflow_input,
+    _ensure_memory_authority_for_serious_output,
     _is_duckdb_error,
     _log_node_events,
     _merge_cached_outcome_state,
@@ -83,6 +84,7 @@ from polisyos.scientist.orchestration.engine.executor import (
     _prepare_prepared_read_success,
     _prepared_read_selector_version,
     _reconcile_prepared_read_cache_hit,
+    _requires_workflow_memory_authority,
     _retained_snapshot_directory,
     _selected_successful_node_output_refs,
     _should_cache,
@@ -454,6 +456,17 @@ class AsyncWorkflowExecutor:
             )
 
         _validate_required_binds(workflow.required_binds, state)
+        if _requires_workflow_memory_authority(state):
+            state = await _run_checkpoint_blocking(
+                partial(
+                    _ensure_memory_authority_for_serious_output,
+                    publication_budget=checkpoint_budget,
+                ),
+                self._ctx,
+                state,
+                publication_budget=checkpoint_budget,
+                operation="workflow_memory_authority",
+            )
 
         if self._ctx.metrics is not None:
             self._ctx.metrics.record_workflow_state(

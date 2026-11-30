@@ -40,6 +40,8 @@ from .manifest import (
     SchemaInfo,
     WarningRecord,
     _canon_info_for_spec,
+    _native_model_fields,
+    _revalidate_artifact_id,
 )
 from .manifest import (
     ArtifactRef as CoreArtifactRef,
@@ -264,23 +266,28 @@ def _coerce_write_options(
 
 def _coerce_core_artifact_selector(value: Any) -> ArtifactID | CoreArtifactRef:
     """Preserve an exact typed view while adapting an IR artifact selector."""
-    if isinstance(value, ArtifactID):
-        return value
-    if isinstance(value, CoreArtifactRef):
+    if type.__subclasscheck__(ArtifactID, type(value)):
+        return cast("ArtifactID", value)
+    if type.__subclasscheck__(CoreArtifactRef, type(value)):
         # A declared Core ref subtype can carry domain payload fields in
         # addition to the selector. Project only the actual base selector
         # schema so the IR boundary retains its strict foreign-object refusal
         # while preserving the selected profile, kind, and media type.
-        raw_fields = object.__getattribute__(value, "__dict__")
-        selector_payload = {
-            name: raw_fields[name] for name in CoreArtifactRef.model_fields if name in raw_fields
-        }
         try:
+            raw_fields = _native_model_fields(value)
+            selector_payload = {
+                name: raw_fields[name]
+                for name in CoreArtifactRef.model_fields
+                if name in raw_fields
+            }
+            selector_payload["artifact_id"] = _revalidate_artifact_id(
+                selector_payload.get("artifact_id")
+            )
             return CoreArtifactRef.model_validate(selector_payload)
         except (TypeError, ValueError) as exc:
             raise TypeError("Invalid Core artifact selector") from exc
-    if isinstance(value, str):
-        return ArtifactID.model_validate(value)
+    if type.__subclasscheck__(str, type(value)):
+        return _revalidate_artifact_id(value)
 
     root_model = _is_string_root_model(value)
     if root_model and isinstance(value, BaseModel):

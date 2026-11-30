@@ -45,6 +45,8 @@ from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     CanonInfo,
     InputRef,
+    _native_model_fields,
+    _revalidate_artifact_id,
 )
 from polisyos.core.artifacts.protocol import (
     CoreJSONArtifactBoundedInputManifestReceiptReader,
@@ -874,18 +876,16 @@ def _read_core_manifest_profile_bounded(
 
 def _revalidate_core_input_ref(input_ref: InputRef) -> InputRef:
     """Revalidate the caller's raw input edge without inferring omitted fields."""
-    from polisyos.core.artifacts.ids import ArtifactID
-
     if type(input_ref) is not InputRef:
         raise CanonicalProfileRefusalError("canon_profile_bounded_input_selection_required")
-    fields = dict(input_ref.__dict__)
+    try:
+        fields = _native_model_fields(input_ref)
+    except TypeError as exc:
+        raise CanonicalProfileRefusalError("canon_profile_bounded_input_invalid") from exc
     if set(fields) != {"artifact_id", "role", "manifest_profile_sha256"}:
         raise CanonicalProfileRefusalError("canon_profile_bounded_input_invalid")
-    raw_artifact_id = fields.get("artifact_id")
-    if isinstance(raw_artifact_id, ArtifactID):
-        raw_artifact_id = raw_artifact_id.root
     try:
-        artifact_id = ArtifactID.model_validate(raw_artifact_id)
+        artifact_id = _revalidate_artifact_id(fields["artifact_id"])
     except (TypeError, ValueError, ValidationError) as exc:
         raise CanonicalProfileRefusalError("canon_profile_bounded_input_invalid") from exc
     role = fields.get("role")
@@ -1080,20 +1080,18 @@ def _read_core_input_manifest_profile_bounded(
 
 def _revalidate_core_artifact_ref(selected_ref: ArtifactRef) -> ArtifactRef:
     """Revalidate a full typed ref from raw fields without losing kind/media."""
-    from polisyos.core.artifacts.ids import ArtifactID
-
     if type(selected_ref) is not ArtifactRef:
         raise CanonicalProfileRefusalError("canon_profile_bounded_selection_required")
-    fields = dict(selected_ref.__dict__)
+    try:
+        fields = _native_model_fields(selected_ref)
+    except TypeError as exc:
+        raise CanonicalProfileRefusalError("canon_profile_bounded_selection_invalid") from exc
     if set(fields) != {"artifact_id", "kind", "media_type", "manifest_profile_sha256"}:
         raise CanonicalProfileRefusalError("canon_profile_bounded_selection_invalid")
     if type(fields.get("kind")) is not str or type(fields.get("media_type")) is not str:
         raise CanonicalProfileRefusalError("canon_profile_bounded_selection_invalid")
-    raw_artifact_id = fields.get("artifact_id")
-    if isinstance(raw_artifact_id, ArtifactID):
-        raw_artifact_id = raw_artifact_id.root
     try:
-        fields["artifact_id"] = ArtifactID.model_validate(raw_artifact_id)
+        fields["artifact_id"] = _revalidate_artifact_id(fields["artifact_id"])
         selected = ArtifactRef.model_validate(fields)
     except (TypeError, ValueError, ValidationError) as exc:
         raise CanonicalProfileRefusalError("canon_profile_bounded_selection_invalid") from exc

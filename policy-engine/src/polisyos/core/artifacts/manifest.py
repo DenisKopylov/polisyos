@@ -8,7 +8,7 @@ runtime APIs, registry bundles, and governance reports.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import (
     BaseModel,
@@ -376,10 +376,21 @@ def _is_manifest_profile_sha256(value: str) -> bool:
     )
 
 
+def _native_model_fields(value: object) -> dict[str, Any]:
+    """Snapshot stored selector fields without consulting callback-bearing storage."""
+    storage = BaseModel.__dict__["__dict__"].__get__(value)
+    entries = tuple(storage.items()) if type(storage) is dict else None
+    if entries is None or any(type(name) is not str for name, _ in entries):
+        raise TypeError("artifact selector requires native model fields with string keys")
+    return dict(entries)
+
+
 def _revalidate_artifact_id(value: object) -> ArtifactID:
     """Validate an artifact ID from its raw root, including existing instances."""
-    raw_value = value.root if isinstance(value, ArtifactID) else value
-    if not isinstance(raw_value, str):
+    raw_value = value
+    if type.__subclasscheck__(ArtifactID, type(value)):
+        raw_value = _native_model_fields(value).get("root")
+    if not type.__subclasscheck__(str, type(raw_value)):
         raw_value = None
     return ArtifactID.model_validate(raw_value)
 
@@ -388,16 +399,16 @@ def artifact_reference_parts(
     value: ArtifactID | ArtifactRef | str,
 ) -> tuple[ArtifactID, str | None, ArtifactRef | None]:
     """Normalize a CAS identity while retaining any exact manifest selector."""
-    if isinstance(value, ArtifactRef):
+    if type.__subclasscheck__(ArtifactRef, type(value)):
         # model_dump invokes the ID serializer before it can revalidate a
         # model_copy-mutated nested ID. Validate its raw root and build the ref
         # from raw model fields so malformed state never reaches CAS I/O.
-        fields = dict(value.__dict__)
+        fields = _native_model_fields(value)
         fields["artifact_id"] = _revalidate_artifact_id(fields.get("artifact_id"))
-        ref = type(value).model_validate(fields)
+        ref = cast("type[ArtifactRef]", type(value)).model_validate(fields)
         return ref.artifact_id, ref.manifest_profile_sha256, ref
-    if isinstance(value, ArtifactID):
+    if type.__subclasscheck__(ArtifactID, type(value)):
         return _revalidate_artifact_id(value), None, None
-    if isinstance(value, str):
+    if type.__subclasscheck__(str, type(value)):
         return _revalidate_artifact_id(value), None, None
-    return value, None, None
+    return cast("ArtifactID", value), None, None

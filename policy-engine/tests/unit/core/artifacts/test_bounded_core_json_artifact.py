@@ -709,6 +709,46 @@ def test_bounded_input_ref_requires_explicit_valid_profile_without_fallback(tmp_
             )
 
 
+@pytest.mark.parametrize("input_edge", [False, True])
+def test_bounded_selector_refuses_opaque_id_before_read(
+    tmp_path, monkeypatch, input_edge: bool
+) -> None:
+    calls: list[str] = []
+
+    class InvalidId:
+        @property
+        def __class__(self) -> type[object]:
+            calls.append("class")
+            return object
+
+        def __str__(self) -> str:
+            calls.append("string")
+            return "invalid id"
+
+    store, ref, _raw = _profiled_store(tmp_path, {"value": 7})
+
+    def reject_backend_read(*_args, **_kwargs):
+        pytest.fail("an invalid selector must refuse before storage")
+
+    monkeypatch.setattr(store, "read_raw_manifest_bytes_bounded", reject_backend_read)
+    monkeypatch.setattr(store, "read_raw_manifest_bytes_bounded_for_input", reject_backend_read)
+    if input_edge:
+        edge = InputRef(
+            artifact_id=ref.artifact_id,
+            role="input",
+            manifest_profile_sha256=ref.manifest_profile_sha256,
+        ).model_copy(update={"artifact_id": InvalidId()})
+        with pytest.raises(CanonicalProfileRefusalError) as refused:
+            read_core_input_manifest_profile_bounded(store, edge, max_manifest_bytes=4096)
+        assert refused.value.code == "canon_profile_bounded_input_invalid"
+    else:
+        invalid = ref.model_copy(update={"artifact_id": InvalidId()})
+        with pytest.raises(CanonicalProfileRefusalError) as refused:
+            read_core_manifest_profile_bounded(store, invalid, max_manifest_bytes=4096)
+        assert refused.value.code == "canon_profile_bounded_selection_invalid"
+    assert calls == []
+
+
 def test_bounded_input_ref_rejects_wrong_id_profile_manifest_hash_and_truncation(
     tmp_path,
 ):

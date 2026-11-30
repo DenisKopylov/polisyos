@@ -10080,6 +10080,135 @@ signature_path.stat().st_mode & 0o777
     assert scanner.scan(ast.parse(source)) == []
 
 
+@pytest.mark.parametrize("preceding_owners", [False, True], ids=["manifest", "profile-and-adapter"])
+def test_dynamic_import_preserves_artifact_id_across_manifest_type_checks(
+    preceding_owners: bool,
+) -> None:
+    scanned = ("core/artifacts/manifest.py",)
+    if preceding_owners:
+        scanned = ("core/artifacts/canonical_profile.py", "core/artifacts/ir_adapter.py", *scanned)
+    paths = tuple(
+        REPO_ROOT / "src/polisyos" / path
+        for path in (*scanned, "core/artifacts/ids.py", "core/components/ids.py")
+    )
+    context = preflight._dynamic_read_source_context(paths)
+    bindings = preflight._DynamicImportSourceBindings(paths, source_context=context)
+    entries = []
+    for member in context.members[: len(scanned)]:
+        scanner = preflight._DynamicImportSourceScanner(
+            member.path,
+            relative_path=member.relative_path,
+            source_bindings=bindings,
+            source_context=context,
+        )
+        entries.extend(scanner.scan(context.tree_for(member)))
+
+    expected = (
+        [("src/polisyos/core/artifacts/canonical_profile.py", "name")] if preceding_owners else []
+    )
+    assert [(entry["source_file"], entry["pattern"]) for entry in entries] == expected  # noqa: S101
+    artifact_id = "polisyos.core.artifacts.ids.ArtifactID"
+    assert artifact_id not in bindings.invalidated_source_classes  # noqa: S101
+    assert bindings._source_pydantic_root_model_string(artifact_id) is not None  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected_check"),
+    [
+        ("native-nominal", "plain"),
+        ("unchecked-candidate", "plain"),
+        ("shadowed-type", "plain"),
+        ("opaque-instance", "instance"),
+        ("custom-metaclass", "metaclass"),
+        ("instance-effect", "instance"),
+    ],
+)
+def test_dynamic_import_root_model_type_check_tracks_effectful_operands(
+    scenario: str,
+    expected_check: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_declaration = "class Token(RootModel[str]):\n    pass\n"
+    if scenario == "custom-metaclass":
+        model_declaration = """class CheckingMeta(type(RootModel)):
+    def __instancecheck__(cls, value):
+        checks.append("metaclass")
+        return False
+
+class Token(RootModel[str], metaclass=CheckingMeta):
+    pass
+"""
+    subject = "class Subject:\n    pass\n"
+    observing_subject = """class Subject:
+    @property
+    def __class__(self):
+        checks.append("instance")
+        Token.checked_subject = True
+        return object
+"""
+    if scenario == "instance-effect":
+        subject = observing_subject
+    predicate = {
+        "native-nominal": "type.__subclasscheck__(Token, type(subject))",
+        "unchecked-candidate": "type.__subclasscheck__(Token, subject)",
+        "shadowed-type": "native_check(Token, type(subject))",
+    }.get(scenario, "isinstance(subject, (str, Token))")
+    if scenario == "shadowed-type":
+        subject += """
+native_check = type.__subclasscheck__
+
+def type(value):
+    return object
+"""
+    consumer = (
+        "from .models import Token, checks\n"
+        + subject
+        + f"""
+def normalize(subject):
+    {predicate}
+    return Token.model_validate("ordinary")
+"""
+    )
+    _dynamic_import_internal_modules_fixture(
+        tmp_path,
+        monkeypatch,
+        {
+            "polisyos.__init__": "",
+            "polisyos.models": "from pydantic import RootModel\nchecks = []\n" + model_declaration,
+            "polisyos.consumer": consumer,
+        },
+    )
+    live_script = "from polisyos.consumer import Subject, Token, normalize, checks\n"
+    if scenario in {"native-nominal", "opaque-instance"}:
+        # This instance type exists only in the runtime caller outside the selected sources.
+        live_script += observing_subject
+    argument = "Subject" if scenario == "unchecked-candidate" else "Subject()"
+    live_script += f"print(normalize({argument}).root, checks[-1] if checks else 'plain')"
+    runtime = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            live_script,
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert runtime.stdout.splitlines() == [f"ordinary {expected_check}"]  # noqa: S101
+
+    if scenario == "native-nominal":
+        assert preflight.collect_dynamic_imports() == []  # noqa: S101
+    else:
+        with pytest.raises(
+            preflight.DynamicImportCollectionError,
+            match="guarded importer value escapes through a function return",
+        ):
+            preflight.collect_dynamic_imports()
+
+
 def test_dynamic_import_annotated_root_model_requires_schema_only_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

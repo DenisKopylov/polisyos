@@ -1742,6 +1742,12 @@ def _dynamic_attribute_binding(
     binding: _DynamicImportBinding,
     attribute: str,
 ) -> _DynamicImportBinding:
+    if (
+        binding.kind == "type"
+        and binding.name == "builtins.type"
+        and attribute == "__subclasscheck__"
+    ):
+        return _DynamicImportBinding("callable", "builtins.type.__subclasscheck__")
     if binding.kind in {
         "source_function",
         "source_method",
@@ -8026,6 +8032,45 @@ class _DynamicImportSourceScanner:
         if origins:
             self.source_bindings.invalidate_source_classes(origins)
 
+    def _native_subclasscheck_call(
+        self,
+        node: ast.Call,
+        arguments: Sequence[_DynamicImportBinding],
+        environment: Mapping[str, _DynamicImportBinding],
+    ) -> bool:
+        """Prove the native check receives the actual type of a value."""
+        if (
+            len(node.args) != 2
+            or node.keywords
+            or not isinstance(node.args[0], ast.Name)
+            or not isinstance(actual_type := node.args[1], ast.Call)
+            or not isinstance(actual_type.func, ast.Name)
+            or len(actual_type.args) != 1
+            or actual_type.keywords
+            or not isinstance(actual_type.args[0], ast.Name)
+            or self._lookup(actual_type.func.id, environment) != _dynamic_builtin_binding("type")
+        ):
+            return False
+        classinfo = arguments[0]
+        if classinfo.guarded:
+            return False
+        if classinfo.kind == "type" and classinfo.name is not None:
+            return classinfo.name.startswith("builtins.")
+        if (
+            classinfo.kind != "other"
+            or classinfo.origin_name is None
+            or self.source_bindings is None
+            or self.module_name is None
+        ):
+            return False
+        definition = self.source_bindings._source_class_identity_definition(
+            classinfo.origin_name,
+            current_module=self.module_name,
+            current_environment=environment,
+            stack=(),
+        )
+        return definition is not None and not definition[1].decorator_list
+
     def _module_registry_lookup_result(
         self,
         mapping: _DynamicImportBinding,
@@ -9003,6 +9048,14 @@ class _DynamicImportSourceScanner:
                 )
                 for keyword in node.keywords
             )
+            if (
+                callee.kind == "callable"
+                and callee.name == "builtins.type.__subclasscheck__"
+                and self._native_subclasscheck_call(node, argument_bindings, environment)
+            ):
+                # Both operands are actual types. The native descriptor does
+                # not dispatch through a candidate or target metaclass override.
+                return _DynamicImportBinding("boolean")
             if (
                 id(node) in self._module_literal_export_list_extensions
                 and self.source_bindings is not None

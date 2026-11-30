@@ -170,6 +170,37 @@ def test_ensure_ir_artifact_store_preserves_existing_adapter(tmp_path) -> None:
     assert ensure_ir_artifact_store(adapter) is adapter
 
 
+def test_ir_adapter_refuses_opaque_id_in_native_core_ref(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+
+    class InvalidId:
+        @property
+        def __class__(self) -> type[object]:
+            calls.append("class")
+            return object
+
+        def __str__(self) -> str:
+            calls.append("string")
+            return "invalid id"
+
+    store = FileSystemCAS(tmp_path / "native-ref")
+    ref = store.put_bytes(
+        b"selected",
+        ArtifactWriteOptions(kind="test.native-ref", media_type="application/octet-stream"),
+        return_selected_profile=True,
+    )
+    invalid = ref.model_copy(update={"artifact_id": InvalidId()})
+
+    def reject_backend_read(*_args, **_kwargs):
+        pytest.fail("an invalid selector must refuse before storage")
+
+    monkeypatch.setattr(store, "get_bytes", reject_backend_read)
+    adapter = CoreToIRArtifactStoreAdapter(store)
+    with pytest.raises(TypeError, match="Invalid Core artifact selector"):
+        adapter.get_bytes(invalid)
+    assert calls == []
+
+
 def test_ir_adapter_refuses_selector_objects_with_unrecognized_fields(tmp_path) -> None:
     """Unknown fields on structural refs must not disappear at the Core boundary."""
     store = FileSystemCAS(tmp_path / "strict-selector")

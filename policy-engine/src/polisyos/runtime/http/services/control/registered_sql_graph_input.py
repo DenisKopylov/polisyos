@@ -22,13 +22,13 @@ from polisyos.core.contracts import (
     persist_resolved_input_binding_manifest,
 )
 from polisyos.data_forge import read_api
-from polisyos.foundry.data_plane.bindings import build_input_bindings, load_input_bindings
+from polisyos.foundry.data_plane import build_input_bindings, load_input_bindings
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.runtime.quality.model_input_requirements import (
     derive_program_graph_input_interface,
     preflight_program_graph_inputs,
 )
-from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+from polisyos.scientist.policy_design import PolicyCandidateSchema
 
 if TYPE_CHECKING:
     from collections.abc import Callable

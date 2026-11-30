@@ -1411,7 +1411,7 @@ def _native_generic_blocked_acquisition_history_entry(
     compiled_ref: ArtifactRef,
 ) -> RunNativeGenericBlockedAcquisitionHistoryEntryV1:
     """Reopen the selected pre-N5 deferral and its historical Native activation."""
-    from polisyos.core.contracts.epoch import (
+    from polisyos.core.contracts import (
         ActivatedOverlayAdmissionStatement,
         load_verified_epoch_statement,
     )

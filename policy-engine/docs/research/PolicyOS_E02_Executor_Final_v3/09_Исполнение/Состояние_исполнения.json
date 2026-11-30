@@ -21697,9 +21697,9 @@
       "transition_evidence": [],
       "corrective_windows": [],
       "current_execution": {
-        "status": "All 18 of 18 LANE-12 canonical requirements qualify on named local profiles. I12-A and I12-B qualify. The supported app, client, source/sdist/rebuilt package roles and finite benchmark migration preserve their declared boundaries. DA-06 and DA-08 and separate final acceptance are still in progress.",
+        "status": "All 18 of 18 LANE-12 canonical requirements qualify on named local profiles. I12-A and I12-B qualify. The supported app, client, source/sdist/rebuilt package roles and finite benchmark migration preserve their declared boundaries. DA-06 qualifies on its named technical installed profile. DA-08 remains partial, and independent G has not run.",
         "baseline_commit": "c0b36e23abdb1fa2f7b8fec0c05cc2e08f595297",
-        "next": "Complete the final CYC technical installed scope, X03/X04 and other invalidated cross-lane consumers, actionable archive and error-register cases, and recover or document missing real owner facts. Gate B and independent G retain separate acceptance.",
+        "next": "Bind authentic same-actor authorization and its compatible verifier to the original retained X03 holdout. Apply the recorded DA-08 triggers to any newly selected or changed consumer. Resolve the three open canonical requirements and remaining archive and error-register cases at their named source, owner or capacity boundaries. Gate B and independent G retain separate acceptance.",
         "entry_profile": "Canonical attached main, Python 3.14.3, Node 22.22.2, 16 GiB RAM, eight CPUs and 8.9 GiB disk. Retain existing dirty Native paths."
       }
     }

@@ -2551,6 +2551,37 @@
         }
       }
     },
+    "ds18SourceRetirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "component_identity",
+        "occurrence",
+        "before",
+        "after_selector",
+        "after",
+        "reason"
+      ],
+      "properties": {
+        "path": { "$ref": "#/$defs/pathRef" },
+        "component_identity": { "$ref": "#/$defs/nonEmptyString" },
+        "occurrence": { "type": "integer", "minimum": 0 },
+        "before": { "$ref": "#/$defs/ds18LineageBinding" },
+        "after_selector": { "$ref": "#/$defs/ds18SourceRebinding/properties/after_selector" },
+        "after": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["root_id", "root_source_sha256", "classification"],
+          "properties": {
+            "root_id": { "$ref": "#/$defs/nonEmptyString" },
+            "root_source_sha256": { "$ref": "#/$defs/sha256" },
+            "classification": { "const": "non_decision_bearing" }
+          }
+        },
+        "reason": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    },
     "ds18SourceReconciliation": {
       "type": "object",
       "additionalProperties": false,
@@ -2588,7 +2619,7 @@
         "obligation_manifest_sha256": { "$ref": "#/$defs/sha256" },
         "obligation_count_summary": { "type": "integer", "minimum": 1 },
         "entered_root_count": { "type": "integer", "minimum": 0 },
-        "exited_root_count": { "const": 0 },
+        "exited_root_count": { "type": "integer", "minimum": 0 },
         "rebound_root_count": { "type": "integer", "minimum": 0 },
         "rebound_manifest_sha256": { "$ref": "#/$defs/sha256" },
         "entrants": {
@@ -2597,12 +2628,21 @@
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/ds18LineageEntrant" }
         },
+        "retirements": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/ds18SourceRetirement" }
+        },
         "rebindings": {
           "type": "array",
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/ds18SourceRebinding" }
         }
-      }
+      },
+      "if": { "properties": { "exited_root_count": { "minimum": 1 } } },
+      "then": { "required": ["retirements"] },
+      "else": { "not": { "required": ["retirements"] } }
     },
     "ds18TimeSemanticsLineage": {
       "type": "object",
@@ -2644,6 +2684,7 @@
                   "const": "03c5783609271c27d6f3d212b76dda7eddef2074"
                 },
                 "entered_root_count": { "const": 0 },
+                "exited_root_count": { "const": 0 },
                 "rebound_root_count": { "minimum": 1 },
                 "rebindings": { "minItems": 1 }
               },
@@ -2663,21 +2704,38 @@
         "properties": {
           "source_reconciliations": {
             "minItems": 2,
-            "prefixItems": [{}, { "required": ["entrants"] }]
+            "prefixItems": [{}, { "required": ["retirements"] }]
           }
         }
       },
       "then": {
         "properties": {
           "composition_rule": {
-            "const": "current obligations equal the immutable freeze mapping disjoint-unioned with each exact landing delta, then transformed by exact source reconciliation rebindings and disjoint-unioned with admitted current source entrants; counts are derived summaries"
+            "const": "current obligations equal the immutable freeze mapping disjoint-unioned with each exact landing delta, then reconciled by exact source rebindings, admitted current source retirements and admitted current source entrants; counts are derived summaries"
           }
         }
       },
       "else": {
-        "properties": {
-          "composition_rule": {
-            "const": "current obligations equal the immutable freeze mapping disjoint-unioned with each exact landing delta, then transformed only by exact source reconciliation rebindings; counts are derived summaries"
+        "if": {
+          "properties": {
+            "source_reconciliations": {
+              "minItems": 2,
+              "prefixItems": [{}, { "required": ["entrants"] }]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "composition_rule": {
+              "const": "current obligations equal the immutable freeze mapping disjoint-unioned with each exact landing delta, then transformed by exact source reconciliation rebindings and disjoint-unioned with admitted current source entrants; counts are derived summaries"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "composition_rule": {
+              "const": "current obligations equal the immutable freeze mapping disjoint-unioned with each exact landing delta, then transformed only by exact source reconciliation rebindings; counts are derived summaries"
+            }
           }
         }
       }

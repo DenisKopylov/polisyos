@@ -142,6 +142,16 @@ def _rel(path: Path, root: Path) -> str:
         return path.as_posix()
 
 
+def _asset_rel(path: Path, root: Path, resolved_root: Path, *, file_entry: bool) -> str:
+    """Return an asset path without resolving ordinary walk entries."""
+    if file_entry and path.is_symlink():
+        try:
+            return path.resolve().relative_to(resolved_root).as_posix()
+        except ValueError:
+            return path.as_posix()
+    return path.relative_to(root).as_posix()
+
+
 def _git_root(path: Path) -> Path:
     try:
         completed = subprocess.run(
@@ -798,6 +808,7 @@ def _is_asset_path(path: Path) -> bool:
 
 
 def _collect_assets(repo_root: Path) -> dict[str, Any]:
+    resolved_root = repo_root.resolve()
     product_assets: list[str] = []
     test_fixtures: list[str] = []
     golden_snapshots: list[str] = []
@@ -815,7 +826,7 @@ def _collect_assets(repo_root: Path) -> dict[str, Any]:
         directory = Path(current)
         for filename in filenames:
             path = directory / filename
-            rel = _rel(path, repo_root)
+            rel = _asset_rel(path, repo_root, resolved_root, file_entry=True)
             is_residue = (
                 path.name == ".DS_Store"
                 or "__pycache__" in path.parts
@@ -856,7 +867,7 @@ def _collect_assets(repo_root: Path) -> dict[str, Any]:
             ):
                 benchmark_reports.append(rel)
 
-        rel = _rel(directory, repo_root)
+        rel = _asset_rel(directory, repo_root, resolved_root, file_entry=False)
         if directory.name == "__pycache__":
             pycache_dirs.append(rel)
         if directory.name.endswith(".egg-info"):

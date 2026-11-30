@@ -170,31 +170,72 @@ def test_asset_inventory_streams_pruned_tree_and_preserves_categories(
     }.items():
         write(relative, content)
 
+    for index in range(1_000):
+        write(f"raw/path-budget/file-{index:04d}.dat", "payload\n")
+
     (repo_root / "empty-directory").mkdir(parents=True)
     (repo_root / "nested-empty" / "empty-leaf").mkdir(parents=True)
+    write("real-golden-assets/ancestor-snapshot.json", "{}\n")
     outside_target = tmp_path / "outside-golden-target.json"
     outside_target.write_text("{}\n", encoding="utf-8")
     (repo_root / "tests/_golden/external-golden-snapshot.json").symlink_to(outside_target)
     (repo_root / "tests/_golden/internal-link.json").symlink_to(
         repo_root / "tests/_data/input.json"
     )
+    missing_internal_target = repo_root / "tests/_golden/missing-internal-target.json"
+    (repo_root / "tests/_golden/dangling-internal-link.json").symlink_to(missing_internal_target)
+    missing_external_target = tmp_path / "missing-outside-golden-target.json"
+    (repo_root / "tests/_golden/dangling-external-link.json").symlink_to(missing_external_target)
+    linked_target_dir = repo_root / "tests/_golden/linked-target-dir"
+    linked_target_dir.symlink_to(repo_root / "real-golden-assets", target_is_directory=True)
+    (repo_root / "tests/_golden/through-ancestor-link.json").symlink_to(
+        linked_target_dir / "ancestor-snapshot.json"
+    )
     (repo_root / "examples/linked-raw").symlink_to(
         repo_root / "raw/golden", target_is_directory=True
     )
 
+    def legacy_asset_rel(
+        path: Path,
+        root: Path,
+        _resolved_root: Path,
+        *,
+        file_entry: bool,
+    ) -> str:
+        del file_entry
+        try:
+            return path.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+    with patch.object(phase0_7, "_asset_rel", legacy_asset_rel):
+        legacy_assets = phase0_7._collect_assets(repo_root)
+
     original_walk = phase0_7.os.walk
+    original_resolve = Path.resolve
     walk_calls = 0
+    resolve_calls = 0
 
     def count_walks(top: Path) -> Iterator[tuple[str, list[str], list[str]]]:
         nonlocal walk_calls
         walk_calls += 1
         yield from original_walk(top)
 
-    with patch.object(phase0_7.os, "walk", count_walks):
+    def count_resolves(path: Path) -> Path:
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return original_resolve(path)
+
+    with (
+        patch.object(phase0_7.os, "walk", count_walks),
+        patch.object(Path, "resolve", count_resolves),
+    ):
         assets = phase0_7._collect_assets(repo_root)
 
     categories = assets["categories"]
     assert walk_calls == 1
+    assert resolve_calls == 6  # Root once plus the five file symlinks.
+    assert assets == legacy_assets
     assert categories["product_seed_assets"] == ["src/polisyos/assets/seeds/seed_fixture.json"]
     assert categories["test_fixtures"] == [
         "tests/_data/input.json",
@@ -203,8 +244,11 @@ def test_asset_inventory_streams_pruned_tree_and_preserves_categories(
     golden = categories["golden_records_snapshots"]
     assert "raw/golden/snapshot.json" in golden
     assert "tests/_golden/golden.json" in golden
-    assert any(path.endswith("tests/_golden/external-golden-snapshot.json") for path in golden)
+    assert f"{repo_root}/tests/_golden/external-golden-snapshot.json" in golden
     assert "tests/_golden/internal-link.json" not in golden
+    assert "tests/_golden/missing-internal-target.json" in golden
+    assert f"{repo_root}/tests/_golden/dangling-external-link.json" in golden
+    assert "real-golden-assets/ancestor-snapshot.json" in golden
     assert categories["empty_directories"] == [
         "empty-directory",
         "nested-empty/empty-leaf",
@@ -219,3 +263,16 @@ def test_asset_inventory_streams_pruned_tree_and_preserves_categories(
         for paths in categories.values()
         for path in paths
     )
+    assert not any(
+        path.startswith("examples/linked-raw/") for paths in categories.values() for path in paths
+    )
+
+    repo_alias = tmp_path / "repo-alias"
+    repo_alias.symlink_to(repo_root, target_is_directory=True)
+    with patch.object(phase0_7, "_asset_rel", legacy_asset_rel):
+        legacy_alias_assets = phase0_7._collect_assets(repo_alias)
+    alias_assets = phase0_7._collect_assets(repo_alias)
+    assert alias_assets == legacy_alias_assets
+    alias_golden = alias_assets["categories"]["golden_records_snapshots"]
+    assert f"{repo_alias}/tests/_golden/external-golden-snapshot.json" in alias_golden
+    assert f"{repo_alias}/tests/_golden/dangling-external-link.json" in alias_golden

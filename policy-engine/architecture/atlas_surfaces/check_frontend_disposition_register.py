@@ -91,6 +91,12 @@ DS18_TIME_SEMANTICS_CURRENT_ENTRANTS_COMPOSITION_RULE = (
     "rebindings and disjoint-unioned with admitted current source entrants; "
     "counts are derived summaries"
 )
+DS18_TIME_SEMANTICS_CURRENT_RETIREMENTS_COMPOSITION_RULE = (
+    "current obligations equal the immutable freeze mapping disjoint-unioned "
+    "with each exact landing delta, then reconciled by exact source rebindings, "
+    "admitted current source retirements and admitted current source entrants; "
+    "counts are derived summaries"
+)
 DS18_TIME_SEMANTICS_GIT_REGISTER_REF = (
     "policy-engine/architecture/atlas_surfaces/frontend-disposition-register.json"
 )
@@ -144,10 +150,19 @@ class _DS18RootReclassification(NamedTuple):
     after_classification: str
 
 
+class _DS18RootRetirement(NamedTuple):
+    before: tuple[str, str, int]
+    after: tuple[str, str, int]
+    before_sha256: str
+    after_sha256: str
+    reason: str
+
+
 # Explicit current-source relocations require reviewed old and new render roots.
 DS18_CURRENT_SOURCE_ROOT_RELOCATIONS: tuple[_DS18RootRelocation, ...] = ()
 DS18_CURRENT_SOURCE_ROOT_ADMISSIONS: tuple[_DS18RootAdmission, ...] = ()
 DS18_CURRENT_SOURCE_ROOT_RECLASSIFICATIONS: tuple[_DS18RootReclassification, ...] = ()
+DS18_CURRENT_SOURCE_ROOT_RETIREMENTS: tuple[_DS18RootRetirement, ...] = ()
 
 DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF = (
     "policy-engine/architecture/generated_artifacts.toml"
@@ -18041,6 +18056,63 @@ def _ds18_current_source_entrants(
     return entrants
 
 
+def _ds18_current_source_retirements(
+    exited: set[tuple[str, str, int]],
+    previous: Mapping[tuple[str, str, int], Mapping[str, Any]],
+    current: Mapping[tuple[str, str, int], Mapping[str, Any]],
+    relocations: Mapping[tuple[str, str, int], tuple[str, str, int]],
+) -> list[dict[str, Any]]:
+    """Bind each retired obligation to a present, reviewed nondecision root."""
+    declarations = DS18_CURRENT_SOURCE_ROOT_RETIREMENTS
+    reviewed = {row.before: row for row in declarations}
+    destinations = {row.after for row in declarations}
+    if len(reviewed) != len(declarations) or len(destinations) != len(declarations):
+        raise ValueError("DS18 source root retirement selectors must be unique")
+    if reviewed.keys() != exited:
+        raise ValueError(
+            "DS18 current obligation membership requires a new slice landing "
+            "or reviewed retirement:"
+            f"unreviewed={sorted(exited - reviewed.keys())}:"
+            f"extra={sorted(reviewed.keys() - exited)}"
+        )
+    if destinations & ((previous.keys() - exited) | set(relocations.values())):
+        raise ValueError("DS18 source root retirement collides with a preserved obligation")
+    retirements: list[dict[str, Any]] = []
+    for selector in sorted(exited):
+        row = reviewed[selector]
+        before = previous[selector]
+        after = current.get(row.after)
+        if (
+            before["root_source_sha256"] != row.before_sha256
+            or after is None
+            or after["root_source_sha256"] != row.after_sha256
+            or after["classification"] != "non_decision_bearing"
+            or not isinstance(row.reason, str)
+            or not row.reason.strip()
+        ):
+            raise ValueError(
+                f"DS18 source root retirement disagrees: {_ds18_selector_label(selector)}"
+            )
+        retirements.append(
+            {
+                **_ds18_rebinding_destination(selector),
+                "before": _ds18_obligation_binding(before),
+                "after_selector": _ds18_rebinding_destination(row.after),
+                "after": _ds18_obligation_binding(after),
+                "reason": row.reason,
+            }
+        )
+    return retirements
+
+
+def _ds18_source_composition_rule(entered: int, exited: int) -> str:
+    if exited:
+        return DS18_TIME_SEMANTICS_CURRENT_RETIREMENTS_COMPOSITION_RULE
+    if entered:
+        return DS18_TIME_SEMANTICS_CURRENT_ENTRANTS_COMPOSITION_RULE
+    return DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE
+
+
 def _ds18_rebinding_manifest_sha256(
     entries: Sequence[Mapping[str, Any]],
 ) -> str:
@@ -18534,18 +18606,26 @@ def _build_ds18_time_semantics_lineage(
     for landing_id, source_checkpoint_commit in _ds18_source_coordinates():
         historical = landing_id != DS18_CURRENT_SOURCE_RECONCILIATION_ID
         stage_coverage = task_d_coverage if historical else current_coverage
-        stage_roots = _ds18_obligated_roots(_ds18_coverage_root_index(stage_coverage))
+        stage_index = _ds18_coverage_root_index(stage_coverage)
+        stage_roots = _ds18_obligated_roots(stage_index)
         relocations = {} if historical else _ds18_root_relocations(previous_obligated, stage_roots)
         previous_selectors = {
             relocations.get(selector, selector) for selector in previous_obligated
         }
         entered = set(stage_roots) - previous_selectors
         exited = previous_selectors - set(stage_roots)
-        if exited or (historical and entered):
+        if historical and (entered or exited):
             raise ValueError(
                 "DS18 current obligation membership requires a new slice landing:"
                 f"entered={sorted(entered)}:exited={sorted(exited)}"
             )
+        retirements = (
+            []
+            if historical
+            else _ds18_current_source_retirements(
+                exited, previous_obligated, stage_index, relocations
+            )
+        )
         entrants = (
             []
             if historical
@@ -18554,7 +18634,7 @@ def _build_ds18_time_semantics_lineage(
         if not historical:
             _ds18_verify_root_reclassifications(previous_obligated, stage_roots, relocations)
         rebindings: list[dict[str, Any]] = []
-        for selector in sorted(previous_obligated):
+        for selector in sorted(previous_obligated.keys() - exited):
             destination = relocations.get(selector, selector)
             before = _ds18_obligation_binding(previous_obligated[selector])
             after = _ds18_obligation_binding(stage_roots[destination])
@@ -18590,13 +18670,15 @@ def _build_ds18_time_semantics_lineage(
             "obligation_manifest_sha256": (_ds18_obligation_manifest_sha256(stage_roots)),
             "obligation_count_summary": len(stage_roots),
             "entered_root_count": len(entrants),
-            "exited_root_count": 0,
+            "exited_root_count": len(retirements),
             "rebound_root_count": len(rebindings),
             "rebound_manifest_sha256": (_ds18_rebinding_manifest_sha256(rebindings)),
             "rebindings": rebindings,
         }
         if entrants:
             reconciliation["entrants"] = entrants
+        if retirements:
+            reconciliation["retirements"] = retirements
         checkpoint_errors = _ds18_source_checkpoint_errors(
             reconciliation,
             stage_coverage,
@@ -18608,10 +18690,9 @@ def _build_ds18_time_semantics_lineage(
             raise ValueError("DS18 Task-D source receipt disagrees with the archived receipt")
         source_reconciliations.append(reconciliation)
         previous_obligated = stage_roots
-    composition_rule = (
-        DS18_TIME_SEMANTICS_CURRENT_ENTRANTS_COMPOSITION_RULE
-        if any("entrants" in receipt for receipt in source_reconciliations)
-        else DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE
+    latest = source_reconciliations[-1]
+    composition_rule = _ds18_source_composition_rule(
+        latest["entered_root_count"], latest["exited_root_count"]
     )
     return {
         "schema_id": DS18_TIME_SEMANTICS_LINEAGE_SCHEMA_ID,
@@ -18888,10 +18969,8 @@ def _validate_ds18_time_semantics_lineage(
         }
         entered_selectors = set(stage_by_origin) - set(composed_obligated)
         exited_selectors = set(composed_obligated) - set(stage_by_origin)
-        if (
-            exited_selectors
-            or (historical and entered_selectors)
-            or len(stage_by_origin) != len(stage_obligated)
+        if (historical and (exited_selectors or entered_selectors)) or len(stage_by_origin) != len(
+            stage_obligated
         ):
             errors.append(f"ds18_time_semantics_source_membership_drift:{landing_id}")
         try:
@@ -18909,6 +18988,21 @@ def _validate_ds18_time_semantics_lineage(
             not entrants and "entrants" in reconciliation
         ):
             errors.append(f"ds18_time_semantics_source_admission_receipt_drift:{landing_id}")
+        try:
+            retirements = (
+                []
+                if historical
+                else _ds18_current_source_retirements(
+                    exited_selectors, composed_obligated, current_roots, relocations
+                )
+            )
+        except ValueError as exc:
+            errors.append(f"ds18_time_semantics_source_retirements_invalid:{landing_id}:{exc}")
+            continue
+        if (retirements and reconciliation.get("retirements") != retirements) or (
+            not retirements and "retirements" in reconciliation
+        ):
+            errors.append(f"ds18_time_semantics_source_retirement_receipt_drift:{landing_id}")
         if not historical:
             try:
                 _ds18_verify_root_reclassifications(
@@ -19003,6 +19097,10 @@ def _validate_ds18_time_semantics_lineage(
         composed_obligated.update(
             {selector: stage_by_origin[selector] for selector in rebound_selectors}
         )
+        if retirements:
+            for selector in exited_selectors:
+                del composed_obligated[selector]
+            freeze_selectors.difference_update(exited_selectors)
         if relocations:
             composed_obligated = {
                 relocations.get(selector, selector): root
@@ -19020,11 +19118,9 @@ def _validate_ds18_time_semantics_lineage(
             "exited": len(exited_selectors),
             "rebound": len(rebound_selectors),
         }
-    current_source_counts = source_counts.get(DS18_CURRENT_SOURCE_RECONCILIATION_ID)
-    expected_composition_rule = (
-        DS18_TIME_SEMANTICS_CURRENT_ENTRANTS_COMPOSITION_RULE
-        if current_source_counts and current_source_counts["entered"]
-        else DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE
+    current_source_counts = source_counts.get(DS18_CURRENT_SOURCE_RECONCILIATION_ID, {})
+    expected_composition_rule = _ds18_source_composition_rule(
+        current_source_counts.get("entered", 0), current_source_counts.get("exited", 0)
     )
     if lineage.get("composition_rule") != expected_composition_rule:
         errors.append("ds18_time_semantics_lineage_composition_rule_drift")

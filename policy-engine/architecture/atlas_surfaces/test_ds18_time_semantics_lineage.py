@@ -816,3 +816,95 @@ def test_current_checkpoint_only_reclassifies_a_reviewed_bound_root(
             checker._build_ds18_time_semantics_lineage(coverage)
         checker._validate_ds18_time_semantics_lineage(coverage, errors)
         assert any("source_reclassification_invalid" in error for error in errors)
+
+
+def test_current_checkpoint_only_retires_a_present_reviewed_nondecision_root(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx"
+    before = (path, "PublicDecisionViewerPage", 0)
+    after = (path, "CurrentViewerFailure", 0)
+    source = (
+        b"export default function CurrentViewerFailure() {"
+        b' return <main role="status">Read unavailable</main>; }\n'
+    )
+    data = _register()
+    historical = data["ds18_time_semantics_coverage"]
+    old_root = checker._ds18_coverage_root_index(historical)[before]
+    assert old_root["classification"] == "inherits_admitted_dom"
+    monkeypatch.delitem(checker.DS18_TIME_SEMANTICS_CROSS_FILE_INHERITANCE, path)
+    with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
+        coverage = _fresh_coverage()
+        live_roots = checker._ds18_coverage_root_index(coverage)
+        live = live_roots[after]
+        assert live["classification"] == "non_decision_bearing"
+        with pytest.raises(ValueError, match="membership requires a new slice"):
+            checker._build_ds18_time_semantics_lineage(coverage)
+
+        retirement = checker._DS18RootRetirement(
+            before=before,
+            after=after,
+            before_sha256=old_root["root_source_sha256"],
+            after_sha256=live["root_source_sha256"],
+            reason="The failure view renders only an operational status.",
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RETIREMENTS", (retirement,))
+        coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
+        data["ds18_time_semantics_coverage"] = coverage
+        assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
+        errors: list[str] = []
+        summary = checker._validate_ds18_time_semantics_coverage(data, errors)
+        assert errors == []
+        assert summary["freeze_obligated_root_count"] == 77
+        assert summary["current_obligated_root_count"] == 125
+        lineage = coverage["historical_lineage"]
+        assert lineage["composition_rule"] == (
+            checker.DS18_TIME_SEMANTICS_CURRENT_RETIREMENTS_COMPOSITION_RULE
+        )
+        reconciliation = lineage["source_reconciliations"]
+        assert reconciliation[0] == historical["historical_lineage"]["source_reconciliations"][0]
+        current = reconciliation[-1]
+        assert current["entered_root_count"] == 0
+        assert current["exited_root_count"] == 1
+        assert current["retirements"] == [
+            {
+                **checker._ds18_rebinding_destination(before),
+                "before": checker._ds18_obligation_binding(old_root),
+                "after_selector": checker._ds18_rebinding_destination(after),
+                "after": checker._ds18_obligation_binding(live),
+                "reason": retirement.reason,
+            }
+        ]
+
+        receipt = current.pop("retirements")
+        assert checker._schema_errors(data, checker.SCHEMA_PATH)
+        checker._validate_ds18_time_semantics_lineage(coverage, errors)
+        assert "ds18_time_semantics_source_retirement_receipt_drift:E02-dashboard-current" in errors
+        current["retirements"] = receipt
+
+        reconciliation[0]["retirements"] = receipt
+        reconciliation[0]["exited_root_count"] = 1
+        assert checker._schema_errors(data, checker.SCHEMA_PATH)
+        errors.clear()
+        checker._validate_ds18_time_semantics_lineage(coverage, errors)
+        assert "ds18_time_semantics_archived_source_receipt_drift:Task-D-dashboard-freeze" in errors
+        reconciliation[0] = historical["historical_lineage"]["source_reconciliations"][0]
+
+        retained = next(iter(checker._ds18_obligated_roots(live_roots)))
+        with monkeypatch.context() as invalid:
+            for changed, failure in (
+                (retirement._replace(after=before), "retirement disagrees"),
+                (retirement._replace(after=retained), "collides with a preserved obligation"),
+                (retirement._replace(reason=" "), "retirement disagrees"),
+            ):
+                invalid.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RETIREMENTS", (changed,))
+                with pytest.raises(ValueError, match=failure):
+                    checker._build_ds18_time_semantics_lineage(coverage)
+
+        invalid_digest = retirement._replace(after_sha256=old_root["root_source_sha256"])
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RETIREMENTS", (invalid_digest,))
+        with pytest.raises(ValueError, match="retirement disagrees"):
+            checker._build_ds18_time_semantics_lineage(coverage)
+        errors.clear()
+        checker._validate_ds18_time_semantics_lineage(coverage, errors)
+        assert any("source_retirements_invalid" in error for error in errors)

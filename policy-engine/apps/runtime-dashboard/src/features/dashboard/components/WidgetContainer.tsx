@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import type {
+  DraggableAttributes,
+  DraggableSyntheticListeners,
+} from "@dnd-kit/core";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
@@ -11,7 +15,9 @@ type WidgetContainerProps = {
   size: WidgetSize;
   isEditing?: boolean;
   isDragging?: boolean;
-  dragHandleProps?: Record<string, unknown>;
+  dragHandleAttributes?: DraggableAttributes;
+  dragHandleListeners?: DraggableSyntheticListeners;
+  setDragHandleNodeRef?: (element: HTMLElement | null) => void;
   onRemove?: () => void;
   children: ReactNode;
   className?: string;
@@ -29,7 +35,9 @@ export function WidgetContainer({
   size,
   isEditing = false,
   isDragging = false,
-  dragHandleProps,
+  dragHandleAttributes,
+  dragHandleListeners,
+  setDragHandleNodeRef,
   onRemove,
   children,
   className,
@@ -49,13 +57,16 @@ export function WidgetContainer({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {isEditing && (
-            <span
-              {...dragHandleProps}
+            <button
+              type="button"
+              ref={setDragHandleNodeRef}
+              {...dragHandleAttributes}
+              {...dragHandleListeners}
               className="text-muted cursor-grab active:cursor-grabbing"
               aria-label={t("features.dashboard.widgets.dragToReorder")}
             >
               {"\u2630"}
-            </span>
+            </button>
           )}
           <h4 className="text-sm font-semibold">{title}</h4>
         </div>

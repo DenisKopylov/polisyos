@@ -46,6 +46,7 @@ function SortableWidget({
     attributes,
     listeners,
     setNodeRef,
+    setActivatorNodeRef,
     transform,
     transition,
     isDragging,
@@ -57,13 +58,15 @@ function SortableWidget({
   };
 
   return (
-    <div ref={setNodeRef} style={style} {...attributes}>
+    <div ref={setNodeRef} style={style}>
       <WidgetContainer
         title={config.title}
         size={config.size}
         isEditing={isEditing}
         isDragging={isDragging}
-        dragHandleProps={listeners}
+        dragHandleAttributes={attributes}
+        dragHandleListeners={listeners}
+        setDragHandleNodeRef={setActivatorNodeRef}
         onRemove={onRemove}
       >
         {children}

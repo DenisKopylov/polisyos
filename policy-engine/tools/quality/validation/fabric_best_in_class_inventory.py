@@ -1341,7 +1341,6 @@ def _paths(repo_root: Path) -> dict[str, Path]:
         "column_mask": repo_root / "src" / "polisyos" / "fabric" / "security" / "column_mask.py",
         "pii_stage": repo_root / "src" / "polisyos" / "fabric" / "pii" / "stage.py",
         "fabric_facade": repo_root / "src" / "polisyos" / "fabric" / "__init__.py",
-        "ir_connectors": repo_root / "src" / "polisyos" / "ir" / "connectors" / "__init__.py",
     }
 
 
@@ -1771,6 +1770,9 @@ def _build_surfaces(
     discovery_eval_case_count = (
         len(discovery_eval_cases) if isinstance(discovery_eval_cases, list) else 0
     )
+
+    ir_connectors_path, ir_connectors_error = _module_file(repo_root, "polisyos.ir.connectors")
+    ir_connectors = ir_connectors_path if ir_connectors_error is None else None
 
     surfaces = [
         _surface(
@@ -2803,7 +2805,7 @@ def _build_surfaces(
             plane="trust",
             status=_status_if(
                 _path_exists(paths["connector_governance_metadata"])
-                and _path_exists(paths["ir_connectors"])
+                and ir_connectors is not None
                 and bool(phase4_tests)
             ),
             priority="P1",
@@ -2812,10 +2814,8 @@ def _build_surfaces(
                 "Production connectors expose schema, quality, SLA, access classification, "
                 "and owner metadata with a validator-backed inventory check."
             ),
-            source_files=[
-                _rel(paths["connector_governance_metadata"], repo_root),
-                _rel(paths["ir_connectors"], repo_root),
-            ],
+            source_files=[_rel(paths["connector_governance_metadata"], repo_root)]
+            + ([_rel(ir_connectors, repo_root)] if ir_connectors is not None else []),
             tests=phase4_tests
             + _existing_paths(
                 repo_root,
@@ -2830,9 +2830,11 @@ def _build_surfaces(
                     paths["connector_governance_metadata"],
                     "validate_connector_governance_metadata",
                 ),
-                "schema_governance": _has_token(paths["ir_connectors"], "schema_governance"),
-                "quality_governance": _has_token(paths["ir_connectors"], "quality_governance"),
-                "sla": _has_token(paths["ir_connectors"], "ConnectorSLASpec"),
+                "schema_governance": ir_connectors is not None
+                and _has_token(ir_connectors, "schema_governance"),
+                "quality_governance": ir_connectors is not None
+                and _has_token(ir_connectors, "quality_governance"),
+                "sla": ir_connectors is not None and _has_token(ir_connectors, "ConnectorSLASpec"),
             },
         ),
         _surface(

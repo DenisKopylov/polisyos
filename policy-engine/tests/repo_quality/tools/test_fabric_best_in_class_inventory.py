@@ -364,6 +364,46 @@ def _connector_export_evidence(root: Path) -> dict[str, object]:
     return _surface_by_id(manifest)["source.connector_public_exports"]["evidence"]
 
 
+def test_connector_governance_inventory_requires_the_resolved_ir_source(tmp_path: Path) -> None:
+    metadata = tmp_path / "src/polisyos/fabric/connectors/governance_metadata.py"
+    ir_source = tmp_path / "src/polisyos/ir/connectors.py"
+    phase4_test = tmp_path / "tests/unit/fabric/test_observability_governance_quality_phase4.py"
+    for file in (metadata, ir_source, phase4_test):
+        file.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text("def validate_connector_governance_metadata(): pass\n", encoding="utf-8")
+    ir_source.write_text(
+        "class ConnectorSLASpec: pass\nschema_governance = True\nquality_governance = True\n",
+        encoding="utf-8",
+    )
+    phase4_test.touch()
+
+    surface_id = "trust.connector_governance_metadata"
+    available = _surface_by_id(inventory.build_manifest(tmp_path))[surface_id]
+    assert available["status"] == "implemented"
+    assert available["source_files"] == [
+        "src/polisyos/fabric/connectors/governance_metadata.py",
+        "src/polisyos/ir/connectors.py",
+    ]
+    assert available["evidence"] == {
+        "metadata_validator": True,
+        "schema_governance": True,
+        "quality_governance": True,
+        "sla": True,
+    }
+
+    ir_source.unlink()
+    ir_source.mkdir()
+    missing = _surface_by_id(inventory.build_manifest(tmp_path))[surface_id]
+    assert missing["status"] == "missing"
+    assert missing["source_files"] == ["src/polisyos/fabric/connectors/governance_metadata.py"]
+    assert missing["evidence"] == {
+        "metadata_validator": True,
+        "schema_governance": False,
+        "quality_governance": False,
+        "sla": False,
+    }
+
+
 def test_concrete_exports_resolve_declared_connector_classes_only(tmp_path: Path) -> None:
     _write_connector_fixture(tmp_path)
 

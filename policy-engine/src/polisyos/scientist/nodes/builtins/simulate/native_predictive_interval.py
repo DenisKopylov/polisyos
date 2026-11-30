@@ -42,12 +42,12 @@ from polisyos.foundry.execute.executor import (
 )
 from polisyos.foundry.execute.mechanisms import LaborMarketMechanism
 from polisyos.foundry.methods.catalog.mechanism.runtime_registry import get_mechanism_descriptor
-from polisyos.ir.analytics.forecasting_uncertainty import (
+from polisyos.ir.analytics import (
     ForecastCalibrationMethod,
     HorizonInterval,
 )
-from polisyos.ir.governance.selector_expr import SelectorExpr
-from polisyos.ir.kernel.slots import SlotScope
+from polisyos.ir.governance import SelectorExpr
+from polisyos.ir.kernel import SlotScope
 from polisyos.scientist.nodes.builtins.simulate.uncertainty_source_projection import (
     PropagationReportV11,
     _load_validated_uncertainty_source_read,

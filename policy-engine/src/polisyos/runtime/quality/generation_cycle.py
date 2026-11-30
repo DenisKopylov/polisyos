@@ -24697,7 +24697,7 @@ def _load_s10_interval_support(
         load_backtest_report,
         load_forecasting_uncertainty_bundle,
     )
-    from polisyos.ir.analytics.forecasting_uncertainty import ForecastIntervalSemantics
+    from polisyos.ir.analytics import ForecastIntervalSemantics
     from polisyos.runtime.quality.design_axes.outcome_prediction import ForecastIntervalSupport
 
     if (

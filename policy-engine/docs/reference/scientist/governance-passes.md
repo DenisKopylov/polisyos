@@ -80,6 +80,10 @@ The builtin registry map contains the following entries at the evidence pin:
 | `sutva_check`               | `SutvaCheckPass`               | 20                | Yes             |
 | `transportability_required` | `TransportabilityRequiredPass` | 20                | Yes             |
 
+The `legal` and `safety` entries use the shared Core implementations. The
+Scientist compatibility exports resolve the same classes from the public Core
+governance package when requested.
+
 ## Runtime-Allowed Subset
 
 `runtime_profile()` preserves the following complete ID literal from

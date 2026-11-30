@@ -1,7 +1,7 @@
 # Governance Passes (`polisyos.scientist.governance.passes`)
 
 Owner: `team-scientist`
-Last updated: 2026-10-12
+Last updated: 2026-11-30
 
 ## Purpose
 
@@ -15,11 +15,15 @@ Public extension ABI is `polisyos.scientist_governance_passes` in
 `architecture/extension_points.toml`. Builtin pass implementations remain
 package-private unless exported by the pass registry.
 
+The Scientist compatibility facade resolves `LegalPass` and `SafetyPass`
+through `polisyos.core.governance` when those names are requested. Both classes
+keep their defining Core qualified names.
+
 ## Internal Layout
 
 | Path | Role |
 | --- | --- |
-| `base.py` | Shared pass protocol and context helpers. |
+| `polisyos.core.governance.passes.base` | Shared pass protocol and context helpers. |
 | `*_pass.py` | Builtin pass implementations. |
 | `_artifact_resolution.py` | Private artifact lookup helper. |
 

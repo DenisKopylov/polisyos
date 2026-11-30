@@ -44,18 +44,28 @@ from polisyos.runtime.quality.model_input_routing import (
     materialize_derived_model_input,
 )
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
-from tests._helpers.program_graph_tax_subsidy_input import ProgramGraphTaxSubsidyInputCase
+from tests._helpers.artifacts import (
+    make_variable_representation as _representation,
+)
+from tests._helpers.artifacts import (
+    make_variable_semantic_definition as _definition,
+)
+from tests._helpers.artifacts import (
+    put_selected_variable_contract as _put_contract,
+)
+from tests._helpers.artifacts import (
+    selected_variable_binding_ref as _selected,
+)
+from tests._helpers.program_graph_tax_subsidy_input import (
+    ProgramGraphTaxSubsidyInputCase,
+)
+from tests._helpers.program_graph_tax_subsidy_input import (
+    derive_selected_program_graph_input_interface as _interface,
+)
+from tests._helpers.program_graph_tax_subsidy_input import (
+    preflight_selected_program_graph_inputs as _preflight,
+)
 from tests._helpers.semantic_epoch_native import make_native_multivariable_active_projections
-from tests.unit.core.contracts.test_semantic_derived_binding import (
-    _definition,
-    _put_contract,
-    _representation,
-    _selected,
-)
-from tests.unit.runtime.quality.test_model_input_requirements import (
-    _interface,
-    _preflight,
-)
 
 
 def _replayed_occurrence(store, projection):

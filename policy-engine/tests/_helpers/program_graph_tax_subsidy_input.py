@@ -18,8 +18,13 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
     from polisyos.core.artifacts import ArtifactRef, CoreJSONArtifactStore, FileSystemCAS
-    from polisyos.core.contracts.model_input_requirements import ProgramGraphInputInvocation
+    from polisyos.core.contracts.foundry import ParameterOverrideBundleRef
+    from polisyos.core.contracts.model_input_requirements import (
+        ModelInputContext,
+        ProgramGraphInputInvocation,
+    )
     from polisyos.runtime.quality.data_state_substrate import AcquiredObservationDataSnapshotResult
+    from polisyos.runtime.quality.model_input_requirements import ProgramGraphInputPreflight
 
 
 INCOME_VALUES = (100, 200)
@@ -58,6 +63,75 @@ class ProgramGraphTaxSubsidyExecution:
     """Selected and persisted public Foundry execution result."""
 
     simulation_result_ref: Any
+
+
+def selected_program_graph_input_context(
+    case: ProgramGraphTaxSubsidyInputCase,
+) -> ModelInputContext:
+    """Build candidate context from the case's persisted selected policy."""
+    from polisyos.core.artifacts import load_core_json_artifact
+    from polisyos.core.contracts.model_input_requirements import ModelInputContext
+
+    candidate = load_core_json_artifact(case.store, case.policy_candidate_ref)
+    candidate_id = candidate.get("candidate_id") if isinstance(candidate, dict) else None
+    if not isinstance(candidate_id, str) or not candidate_id:
+        raise AssertionError("selected_candidate_id_missing_from_persisted_candidate")
+    return ModelInputContext(
+        run_id="model-input-preflight-test",
+        candidate_id=candidate_id,
+        candidate_content_hash=str(case.policy_candidate_ref.artifact_id),
+        design_problem_ref=str(case.trinity_ref.artifact_id),
+        candidate_source_ref=case.policy_candidate_ref,
+    )
+
+
+def derive_selected_program_graph_input_interface(
+    case: ProgramGraphTaxSubsidyInputCase,
+) -> ArtifactRef:
+    """Derive the selected model-input interface from the persisted case graph."""
+    from polisyos.core.contracts.foundry import ExecPlanRef, ProgramGraphRef
+    from polisyos.runtime.quality.model_input_requirements import (
+        derive_program_graph_input_interface,
+    )
+
+    ref = derive_program_graph_input_interface(
+        case.store,
+        program_graph_ref=ProgramGraphRef.model_validate(case.program_graph_ref.model_dump()),
+        exec_plan_ref=ExecPlanRef.model_validate(case.exec_plan_ref.model_dump()),
+        registry_bundle_ref=case.registry_bundle_ref,
+    )
+    assert ref is not None
+    return ref
+
+
+def preflight_selected_program_graph_inputs(
+    case: ProgramGraphTaxSubsidyInputCase,
+    interface_ref: ArtifactRef,
+    context: ModelInputContext,
+    *,
+    steps: tuple[int, ...] = (0, 1),
+    parameter_override_bundle_ref: ParameterOverrideBundleRef | None = None,
+    graph_ref: ArtifactRef | None = None,
+) -> ProgramGraphInputPreflight:
+    """Preflight the selected case graph against its declared model-input interface."""
+    from polisyos.core.contracts.foundry import ExecPlanRef, ProgramGraphRef
+    from polisyos.runtime.quality.model_input_requirements import (
+        preflight_program_graph_inputs,
+    )
+
+    return preflight_program_graph_inputs(
+        case.store,
+        interface_ref=interface_ref,
+        program_graph_ref=ProgramGraphRef.model_validate(
+            (graph_ref or case.program_graph_ref).model_dump()
+        ),
+        exec_plan_ref=ExecPlanRef.model_validate(case.exec_plan_ref.model_dump()),
+        registry_bundle_ref=case.registry_bundle_ref,
+        input_bindings_ref=case.input_bindings_ref,
+        context=context,
+        steps=steps,
+        parameter_override_bundle_ref=parameter_override_bundle_ref,
+    )
 
 
 def prepare_program_graph_tax_subsidy_input_case(

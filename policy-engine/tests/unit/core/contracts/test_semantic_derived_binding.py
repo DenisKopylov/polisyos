@@ -10,8 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from polisyos.core.artifacts import artifact_manifest_profile_sha256
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.contracts.foundry import (
     ExecPlanRef,
@@ -47,11 +45,6 @@ from polisyos.core.contracts.variable_binding import (
     ScopedMeasurementOccurrenceRef,
     ScopedSourceSelection,
     SelectedVariableBindingRef,
-    VariableRepresentation,
-    VariableRepresentationRef,
-    VariableSemanticDefinition,
-    VariableSemanticDefinitionRef,
-    variable_representation_manifest_inputs,
 )
 from polisyos.core.derivations import (
     AuthorityProjection,
@@ -66,92 +59,18 @@ from polisyos.core.derivations import (
     persist_transform_family_registry,
 )
 from polisyos.ir.kernel.units import DEFAULT_UNITS_REGISTRY, MoneyUnit
-
-
-def _selected(store: FileSystemCAS, ref: ArtifactRef) -> SelectedVariableBindingRef:
-    return SelectedVariableBindingRef.model_validate(
-        ref.model_dump()
-        | {"manifest_profile_sha256": artifact_manifest_profile_sha256(store.get_manifest(ref))}
-    )
-
-
-def _put_contract(store: FileSystemCAS, value, *, version="1.0", inputs=()):
-    return _selected(
-        store,
-        store.put_json(
-            value,
-            PutOptions(
-                kind=value.ARTIFACT_KIND,
-                media_type="application/json",
-                schema=SchemaInfo(name=value.ARTIFACT_SCHEMA_NAME, version=version),
-                inputs=list(inputs),
-            ),
-            return_selected_profile=True,
-        ),
-    )
-
-
-def _definition(store: FileSystemCAS, stable_id: str):
-    evidence = _selected(
-        store,
-        store.put_bytes(
-            f"Explicit bounded fixture definition: {stable_id}".encode(),
-            PutOptions(kind="fixture.semantic_definition", media_type="text/plain"),
-        ),
-    )
-    value = VariableSemanticDefinition(
-        namespace="fixture",
-        stable_id=stable_id,
-        revision="1",
-        meaning=f"Explicitly declared fixture meaning for {stable_id}.",
-        definition_evidence_refs=(evidence,),
-    )
-    ref = VariableSemanticDefinitionRef.model_validate(
-        _put_contract(
-            store,
-            value,
-            inputs=(input_ref_from_artifact_ref(evidence, role="definition_evidence"),),
-        ).model_dump()
-    )
-    return ref, value
-
-
-def _representation(
-    store: FileSystemCAS,
-    definition_ref: VariableSemanticDefinitionRef,
-    *,
-    population: str,
-    money: MoneyUnit,
-    numerator_ref=None,
-    denominator_ref=None,
-):
-    value = VariableRepresentation(
-        schema_version="polisyos.catalog.variable_representation.v3",
-        representation_id="fixture." + definition_ref.artifact_id.hex,
-        revision="1",
-        semantic_definition_ref=definition_ref,
-        quantity_kind="flow",
-        measure_form="ratio" if denominator_ref is not None else "absolute",
-        unit_id="ratio" if denominator_ref is not None else "usd",
-        scale_to_unit=Decimal("1"),
-        numerator_ref=numerator_ref,
-        denominator_ref=denominator_ref,
-        time_support="period_total",
-        temporal_granularity="annual",
-        aggregation="identity",
-        grain=("aggregate_community", "period"),
-        population_ref=population,
-        money_unit=money,
-    )
-    ref = VariableRepresentationRef.model_validate(
-        _put_contract(
-            store,
-            value,
-            version="3.0",
-            inputs=variable_representation_manifest_inputs(value),
-        ).model_dump()
-    )
-    return ref, value
+from tests._helpers.artifacts import (
+    make_variable_representation as _representation,
+)
+from tests._helpers.artifacts import (
+    make_variable_semantic_definition as _definition,
+)
+from tests._helpers.artifacts import (
+    put_selected_variable_contract as _put_contract,
+)
+from tests._helpers.artifacts import (
+    selected_variable_binding_ref as _selected,
+)
 
 
 def _arithmetic(

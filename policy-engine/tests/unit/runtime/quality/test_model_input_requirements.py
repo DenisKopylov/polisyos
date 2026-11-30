@@ -14,7 +14,6 @@ from polisyos.core.artifacts import (
     CoreJSONArtifactStore,
     WarningRecord,
     input_ref_from_artifact_ref,
-    load_core_json_artifact,
     validate_core_model_json_artifact,
 )
 from polisyos.core.artifacts.manifest import SchemaInfo
@@ -27,7 +26,6 @@ from polisyos.core.contracts.foundry import (
     ProgramGraphRef,
 )
 from polisyos.core.contracts.model_input_requirements import (
-    ModelInputContext,
     ModelInputObligationSet,
     ModelInputPhysicalEncoding,
     ModelInputPort,
@@ -66,15 +64,21 @@ from polisyos.foundry.execute.model_input_requirements import (
 )
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.runtime.quality.model_input_requirements import (
-    ProgramGraphInputPreflight,
     SelectedProgramGraphInputBasis,
-    derive_program_graph_input_interface,
-    preflight_program_graph_inputs,
     replay_selected_program_graph_input_obligations,
 )
 from tests._helpers.program_graph_tax_subsidy_input import (
     ProgramGraphTaxSubsidyInputCase,
     prepare_program_graph_tax_subsidy_input_case,
+)
+from tests._helpers.program_graph_tax_subsidy_input import (
+    derive_selected_program_graph_input_interface as _interface,
+)
+from tests._helpers.program_graph_tax_subsidy_input import (
+    preflight_selected_program_graph_inputs as _preflight,
+)
+from tests._helpers.program_graph_tax_subsidy_input import (
+    selected_program_graph_input_context as _context,
 )
 
 _SUBSIDY_NODE_ID = "fixture_subsidy"
@@ -379,55 +383,6 @@ def _stock_declaration(
             port.model_copy(update={"port_id": "stock-forecast", "purpose": "outcome_validation"}),
         )
     return persist_model_input_port_declaration(store, ModelInputPortDeclaration(ports=ports))
-
-
-def _context(case: ProgramGraphTaxSubsidyInputCase) -> ModelInputContext:
-    candidate = load_core_json_artifact(case.store, case.policy_candidate_ref)
-    candidate_id = candidate.get("candidate_id") if isinstance(candidate, dict) else None
-    if not isinstance(candidate_id, str) or not candidate_id:
-        raise AssertionError("selected_candidate_id_missing_from_persisted_candidate")
-    return ModelInputContext(
-        run_id="model-input-preflight-test",
-        candidate_id=candidate_id,
-        candidate_content_hash=str(case.policy_candidate_ref.artifact_id),
-        design_problem_ref=str(case.trinity_ref.artifact_id),
-        candidate_source_ref=case.policy_candidate_ref,
-    )
-
-
-def _interface(case: ProgramGraphTaxSubsidyInputCase) -> ArtifactRef:
-    ref = derive_program_graph_input_interface(
-        case.store,
-        program_graph_ref=ProgramGraphRef.model_validate(case.program_graph_ref.model_dump()),
-        exec_plan_ref=ExecPlanRef.model_validate(case.exec_plan_ref.model_dump()),
-        registry_bundle_ref=case.registry_bundle_ref,
-    )
-    assert ref is not None
-    return ref
-
-
-def _preflight(
-    case: ProgramGraphTaxSubsidyInputCase,
-    interface_ref: ArtifactRef,
-    context: ModelInputContext,
-    *,
-    steps: tuple[int, ...] = (0, 1),
-    parameter_override_bundle_ref: ParameterOverrideBundleRef | None = None,
-    graph_ref: ArtifactRef | None = None,
-) -> ProgramGraphInputPreflight:
-    return preflight_program_graph_inputs(
-        case.store,
-        interface_ref=interface_ref,
-        program_graph_ref=ProgramGraphRef.model_validate(
-            (graph_ref or case.program_graph_ref).model_dump()
-        ),
-        exec_plan_ref=ExecPlanRef.model_validate(case.exec_plan_ref.model_dump()),
-        registry_bundle_ref=case.registry_bundle_ref,
-        input_bindings_ref=case.input_bindings_ref,
-        context=context,
-        steps=steps,
-        parameter_override_bundle_ref=parameter_override_bundle_ref,
-    )
 
 
 def _supplied_rate(case: ProgramGraphTaxSubsidyInputCase) -> ParameterOverrideBundleRef:

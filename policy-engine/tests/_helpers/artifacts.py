@@ -4,12 +4,14 @@ import os
 import platform
 import stat
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from polisyos.core.artifacts import artifact_manifest_profile_sha256
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
@@ -19,10 +21,120 @@ from polisyos.core.artifacts.manifest import (
     ProducerInfo,
     SchemaInfo,
     artifact_reference_parts,
+    input_ref_from_artifact_ref,
 )
 from polisyos.core.artifacts.signing import DetachedSignature
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
+from polisyos.core.contracts.variable_binding import (
+    SelectedVariableBindingRef,
+    VariableRepresentation,
+    VariableRepresentationRef,
+    VariableSemanticDefinition,
+    VariableSemanticDefinitionRef,
+    variable_representation_manifest_inputs,
+)
+from polisyos.ir.kernel.units import MoneyUnit
+
+
+def selected_variable_binding_ref(
+    store: FileSystemCAS, ref: ArtifactRef
+) -> SelectedVariableBindingRef:
+    """Bind a test artifact ref to its actual selected CAS manifest profile."""
+    return SelectedVariableBindingRef.model_validate(
+        ref.model_dump()
+        | {"manifest_profile_sha256": artifact_manifest_profile_sha256(store.get_manifest(ref))}
+    )
+
+
+def put_selected_variable_contract(
+    store: FileSystemCAS,
+    value: Any,
+    *,
+    version: str = "1.0",
+    inputs: Sequence[InputRef] = (),
+) -> SelectedVariableBindingRef:
+    """Persist a test variable-binding contract and return its selected profile ref."""
+    return selected_variable_binding_ref(
+        store,
+        store.put_json(
+            value,
+            PutOptions(
+                kind=value.ARTIFACT_KIND,
+                media_type="application/json",
+                schema=SchemaInfo(name=value.ARTIFACT_SCHEMA_NAME, version=version),
+                inputs=list(inputs),
+            ),
+            return_selected_profile=True,
+        ),
+    )
+
+
+def make_variable_semantic_definition(
+    store: FileSystemCAS, stable_id: str
+) -> tuple[VariableSemanticDefinitionRef, VariableSemanticDefinition]:
+    """Persist an explicitly bounded semantic-definition fixture."""
+    evidence = selected_variable_binding_ref(
+        store,
+        store.put_bytes(
+            f"Explicit bounded fixture definition: {stable_id}".encode(),
+            PutOptions(kind="fixture.semantic_definition", media_type="text/plain"),
+        ),
+    )
+    value = VariableSemanticDefinition(
+        namespace="fixture",
+        stable_id=stable_id,
+        revision="1",
+        meaning=f"Explicitly declared fixture meaning for {stable_id}.",
+        definition_evidence_refs=(evidence,),
+    )
+    ref = VariableSemanticDefinitionRef.model_validate(
+        put_selected_variable_contract(
+            store,
+            value,
+            inputs=(input_ref_from_artifact_ref(evidence, role="definition_evidence"),),
+        ).model_dump()
+    )
+    return ref, value
+
+
+def make_variable_representation(
+    store: FileSystemCAS,
+    definition_ref: VariableSemanticDefinitionRef,
+    *,
+    population: str,
+    money: MoneyUnit,
+    numerator_ref: VariableSemanticDefinitionRef | None = None,
+    denominator_ref: VariableSemanticDefinitionRef | None = None,
+) -> tuple[VariableRepresentationRef, VariableRepresentation]:
+    """Persist an explicit annual fixture representation for a semantic definition."""
+    value = VariableRepresentation(
+        schema_version="polisyos.catalog.variable_representation.v3",
+        representation_id="fixture." + definition_ref.artifact_id.hex,
+        revision="1",
+        semantic_definition_ref=definition_ref,
+        quantity_kind="flow",
+        measure_form="ratio" if denominator_ref is not None else "absolute",
+        unit_id="ratio" if denominator_ref is not None else "usd",
+        scale_to_unit=Decimal("1"),
+        numerator_ref=numerator_ref,
+        denominator_ref=denominator_ref,
+        time_support="period_total",
+        temporal_granularity="annual",
+        aggregation="identity",
+        grain=("aggregate_community", "period"),
+        population_ref=population,
+        money_unit=money,
+    )
+    ref = VariableRepresentationRef.model_validate(
+        put_selected_variable_contract(
+            store,
+            value,
+            version="3.0",
+            inputs=variable_representation_manifest_inputs(value),
+        ).model_dump()
+    )
+    return ref, value
 
 
 def put_json_artifact(

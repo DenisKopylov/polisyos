@@ -1624,7 +1624,7 @@ def test_data_requirement_grouped_getter_binds_actual_imported_objects():
         directory_entries={},
         source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
     )
-    assert index.mapping_names == frozenset()
+    assert index.mapping_names == frozenset({"_LAZY_IMPORTS"})
     assert index.providers_by_export["DataRequirementCompiler"] == frozenset(
         {"polisyos.data_requirement.compiler"}
     )

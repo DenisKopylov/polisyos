@@ -71,9 +71,14 @@ from polisyos.scientist.policy_design.schema import (
     TargetPopulationSpec,
     persist_policy_candidate_schema,
 )
+from tests._helpers.artifacts import (
+    make_variable_semantic_definition as _definition,
+)
+from tests._helpers.artifacts import (
+    put_selected_variable_contract as _put_contract,
+)
 from tests._helpers.program_graph_tax_subsidy_input import ProgramGraphTaxSubsidyInputCase
 from tests._helpers.registered_derived_method_input import prepare_registered_method_input_preflight
-from tests.unit.core.contracts.test_semantic_derived_binding import _definition, _put_contract
 
 
 def vector_read_limits() -> CoreJsonReadLimits:

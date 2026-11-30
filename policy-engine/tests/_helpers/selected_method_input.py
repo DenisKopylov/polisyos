@@ -59,12 +59,16 @@ from polisyos.scientist.policy_design.schema import (
     TargetPopulationSpec,
     persist_policy_candidate_schema,
 )
-from tests._helpers.program_graph_tax_subsidy_input import ProgramGraphTaxSubsidyInputCase
-from tests.unit.core.contracts.test_semantic_derived_binding import (
-    _definition,
-    _put_contract,
-    _representation,
+from tests._helpers.artifacts import (
+    make_variable_representation as _representation,
 )
+from tests._helpers.artifacts import (
+    make_variable_semantic_definition as _definition,
+)
+from tests._helpers.artifacts import (
+    put_selected_variable_contract as _put_contract,
+)
+from tests._helpers.program_graph_tax_subsidy_input import ProgramGraphTaxSubsidyInputCase
 
 if TYPE_CHECKING:
     from collections.abc import Callable

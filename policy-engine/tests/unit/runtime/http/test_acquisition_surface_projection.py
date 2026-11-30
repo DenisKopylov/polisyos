@@ -152,6 +152,27 @@ def test_acquisition_growth_discloses_zero_ranking_basis_and_voi_owner() -> None
     }
 
 
+@pytest.mark.parametrize("score_state", ["absent", "null"])
+def test_acquisition_growth_refuses_absent_or_null_owner_ranking_score(
+    score_state: str,
+) -> None:
+    """A removed or null source score is not rewritten as a measured zero."""
+
+    sources = _sources()
+    backlog = sources["census"]["growth_backlog"]
+    assert isinstance(backlog, list) and backlog
+    first_row = backlog[0]
+    assert isinstance(first_row, dict)
+    assert first_row["ranking_score"] == 0.0
+    if score_state == "absent":
+        del first_row["ranking_score"]
+    else:
+        first_row["ranking_score"] = None
+
+    with pytest.raises(ValueError, match="ranking_score_must_be_number"):
+        build_acquisition_growth_projection(**sources)
+
+
 def test_acquisition_growth_keeps_qualification_and_n13b_history_negative() -> None:
     """DS15-QUALIFICATION-DISCLOSURE and DS15-N13B-NEGATIVE-HONESTY."""
 

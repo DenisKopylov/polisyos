@@ -21911,10 +21911,34 @@
               },
               {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 1047,
-                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
@@ -21968,6 +21992,49 @@
               },
               {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
                 "operation": "read_bytes",
                 "status": "read",
                 "bytes": 1047,
@@ -21991,6 +22058,859 @@
                 "status": "read",
                 "bytes": 1047,
                 "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1047,
+                "sha256": "a704d6cd386843adf04a2654f3eb553611e15386e06bbd2863175a2fcf1a8b48"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surface_routes/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/surfaces.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 1913,
+                "sha256": "d1e1824563de3811ac617def946ae569e95451bb94e75986f04f24fefaf46588"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/surface_routes.py",

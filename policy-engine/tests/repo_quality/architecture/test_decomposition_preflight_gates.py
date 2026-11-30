@@ -10123,6 +10123,143 @@ def test_dynamic_import_preserves_artifact_id_across_manifest_type_checks(
     assert bindings._source_pydantic_root_model_string(artifact_id) is not None  # noqa: S101
 
 
+def test_dynamic_import_qualifies_local_ir_artifact_id_and_scans_the_owner() -> None:
+    paths = tuple(
+        REPO_ROOT / "src/polisyos" / path
+        for path in (
+            "ir/artifacts/contracts.py",
+            "__init__.py",
+            "ir/__init__.py",
+            "ir/artifacts/__init__.py",
+            "ir/model_layer/__init__.py",
+            "ir/model_layer/canon.py",
+        )
+    )
+    context = preflight._dynamic_read_source_context(paths)
+    bindings = preflight._DynamicImportSourceBindings(paths, source_context=context)
+    artifact_id = "polisyos.ir.artifacts.contracts.ArtifactID"
+    assert bindings._source_pydantic_root_model_string(artifact_id) is not None
+
+    owner = context.members[0]
+    scanner = preflight._DynamicImportSourceScanner(
+        owner.path,
+        relative_path=owner.relative_path,
+        source_bindings=bindings,
+        source_context=context,
+    )
+    assert scanner.scan(context.tree_for(owner)) == []
+    assert artifact_id not in bindings.invalidated_source_classes
+
+
+@pytest.mark.parametrize(
+    ("definition_effect", "expected_status"),
+    [
+        ("", "clean"),
+        (
+            "Alias = Token\n"
+            "class Holder:\n"
+            "    Alias: type\n"
+            '    Alias.observation = "changed"\n'
+            "    Alias = object\n"
+            "Alias = object\n",
+            "changed",
+        ),
+        (
+            "Alias = Token\n"
+            "class Holder:\n"
+            "    Alias = object\n"
+            "    class Nested:\n"
+            '        Alias.observation = "changed"\n'
+            "Alias = object\n",
+            "changed",
+        ),
+        (
+            "Alias = Token\n"
+            "def mark():\n"
+            '    Alias.observation = "changed"\n'
+            "class Holder:\n"
+            "    mark()\n"
+            "Alias = object\n",
+            "changed",
+        ),
+        (
+            "Alias = Token\n"
+            "class Holder:\n"
+            "    def mark(function):\n"
+            '        Alias.observation = "changed"\n'
+            "        return function\n"
+            "    decorate = mark\n"
+            "    mark = object\n"
+            "    @decorate\n"
+            "    def subject(self):\n"
+            "        pass\n"
+            "    decorate = object\n"
+            "Alias = object\n",
+            "changed",
+        ),
+    ],
+    ids=[
+        "ordinary-deferred",
+        "class-local-name",
+        "nested-class",
+        "eager-helper",
+        "class-decorator",
+    ],
+)
+def test_dynamic_import_root_model_class_proof_tracks_definition_effects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    definition_effect: str,
+    expected_status: str,
+) -> None:
+    module_source = (
+        "from importlib import import_module\n"
+        "from pydantic import RootModel\n\n"
+        "class Token(RootModel[str]):\n"
+        "    pass\n\n"
+        + definition_effect
+        + """
+def normalize(value):
+    return Token.model_validate(value)
+
+def ordinary_import():
+    return import_module("json").__name__
+"""
+    )
+    _dynamic_import_internal_modules_fixture(
+        tmp_path,
+        monkeypatch,
+        {"polisyos.__init__": "", "polisyos.models": module_source},
+    )
+    runtime = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from polisyos.models import Token, normalize, ordinary_import; "
+            "print(normalize('value').root, getattr(Token, 'observation', 'clean'), "
+            "ordinary_import())",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert runtime.stdout.splitlines() == [f"value {expected_status} json"]
+
+    if expected_status == "clean":
+        entries = preflight.collect_dynamic_imports()
+        assert [(entry["source_file"], entry["pattern"]) for entry in entries] == [
+            ("src/polisyos/models.py", "json"),
+        ]
+    else:
+        with pytest.raises(
+            preflight.DynamicImportCollectionError,
+            match="guarded importer value escapes through a function return",
+        ):
+            preflight.collect_dynamic_imports()
+
+
 @pytest.mark.parametrize(
     ("scenario", "expected_check"),
     [

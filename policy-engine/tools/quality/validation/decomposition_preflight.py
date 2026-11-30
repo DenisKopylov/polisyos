@@ -3632,14 +3632,13 @@ class _DynamicImportSourceBindings:
             modes.append(keyword.value.value)
         return len(modes) <= 1
 
-    def _source_pydantic_schema_only_model_config(
+    def _source_pydantic_schema_callback(
         self,
         module: str,
         class_node: ast.ClassDef,
-        environment: Mapping[str, _DynamicImportBinding],
         statement: ast.stmt,
-    ) -> bool:
-        """Recognize only ConfigDict's schema-only source callback configuration."""
+    ) -> ast.FunctionDef | None:
+        """Resolve the definition registered by an exact schema-only ConfigDict call."""
         if (
             not isinstance(statement, ast.Assign)
             or len(statement.targets) != 1
@@ -3660,7 +3659,7 @@ class _DynamicImportSourceBindings:
             or statement.value.keywords[0].arg != "json_schema_extra"
             or not isinstance(statement.value.keywords[0].value, ast.Name)
         ):
-            return False
+            return None
         callback = statement.value.keywords[0].value.id
         callback_environment = self._module_environment(
             module,
@@ -3681,7 +3680,7 @@ class _DynamicImportSourceBindings:
                 before_statement=statement,
             )
         ):
-            return False
+            return None
         callback_functions = [
             (index, node)
             for index, node in enumerate(tree.body)
@@ -3691,12 +3690,12 @@ class _DynamicImportSourceBindings:
             (index for index, node in enumerate(tree.body) if node is class_node),
             None,
         )
-        return (
-            len(callback_functions) == 1
-            and class_index is not None
-            and callback_functions[0][0] < class_index
-            and not callback_functions[0][1].decorator_list
-        )
+        if len(callback_functions) != 1 or class_index is None:
+            return None
+        callback_index, callback_definition = callback_functions[0]
+        if callback_index >= class_index or callback_definition.decorator_list:
+            return None
+        return callback_definition
 
     def _source_pydantic_root_model_str_argument(
         self,
@@ -3912,14 +3911,37 @@ class _DynamicImportSourceBindings:
         if len(class_definitions) != 1:
             return False
         class_node = class_definitions[0]
+        schema_callbacks: dict[ast.Call, ast.FunctionDef] = {}
+        for statement in class_node.body:
+            if not isinstance(statement, ast.Assign) or not isinstance(statement.value, ast.Call):
+                continue
+            callback = self._source_pydantic_schema_callback(module, class_node, statement)
+            if callback is None:
+                continue
+            positional = (*callback.args.posonlyargs, *callback.args.args)
+            if (
+                len(positional) != 2
+                or callback.args.vararg is not None
+                or callback.args.kwarg is not None
+                or callback.args.kwonlyargs
+                or callback.args.defaults
+                or callback.args.kw_defaults
+            ):
+                return False
+            schema_callbacks[statement.value] = callback
+
+        # An ordinary function can validate this model without becoming part of
+        # its definition. Establish the eager namespace and registered callbacks
+        # first. The inventory scanner still visits every deferred function body.
         scanner = _DynamicImportSourceScanner(
             source_path,
             relative_path=_dynamic_source_label(source_path),
             source_bindings=self,
             source_context=self.source_context,
+            root_model_schema_callbacks=schema_callbacks,
         )
         scanner.scan(tree)
-        if source_name in self.invalidated_source_classes:
+        if not scanner._module_namespace_complete or source_name in self.invalidated_source_classes:
             return False
         scanner._source_root_model_string_classes.add(source_name)
         module_environment = scanner._module_environment
@@ -3930,81 +3952,21 @@ class _DynamicImportSourceBindings:
             or class_binding.origin_name != source_name
         ):
             return False
-        class_environment = self._module_environment(
-            module,
-            (),
-            before_statement=class_node,
-        )
-        if class_environment is None:
-            return False
 
-        for statement in class_node.body:
-            if (
-                not isinstance(statement, ast.Assign)
-                or len(statement.targets) != 1
-                or not isinstance(statement.targets[0], ast.Name)
-                or statement.targets[0].id != "model_config"
-                or not isinstance(statement.value, ast.Call)
-                or not isinstance(statement.value.func, ast.Name)
-                or statement.value.func.id != "ConfigDict"
-            ):
-                continue
-            callbacks = [
-                keyword.value
-                for keyword in statement.value.keywords
-                if keyword.arg == "json_schema_extra"
-            ]
-            for callback_node in callbacks:
-                if not isinstance(callback_node, ast.Name):
-                    return False
-                callback_name = callback_node.id
-                callback_binding = class_environment.get(callback_name)
-                if (
-                    callback_binding is None
-                    or callback_binding.kind != "other"
-                    or callback_binding.origin_name != f"{module}.{callback_name}"
-                ):
-                    return False
-                callback_definitions = [
-                    (index, candidate)
-                    for index, candidate in enumerate(tree.body)
-                    if isinstance(candidate, ast.FunctionDef) and candidate.name == callback_name
-                ]
-                class_index = next(
-                    (index for index, candidate in enumerate(tree.body) if candidate is class_node),
-                    None,
-                )
-                if (
-                    len(callback_definitions) != 1
-                    or class_index is None
-                    or callback_definitions[0][0] >= class_index
-                ):
-                    return False
-                callback = callback_definitions[0][1]
-                positional = (*callback.args.posonlyargs, *callback.args.args)
-                if (
-                    callback.decorator_list
-                    or len(positional) != 2
-                    or callback.args.vararg is not None
-                    or callback.args.kwarg is not None
-                    or callback.args.kwonlyargs
-                    or callback.args.defaults
-                    or callback.args.kw_defaults
-                ):
-                    return False
-                parameters = {
-                    positional[0].arg: _dynamic_mapping_binding((), ()),
-                    positional[1].arg: class_binding,
-                }
-                scanner._scan_function(
-                    callback,
-                    {},
-                    module_environment,
-                    return_bindings=[],
-                    parameter_bindings=parameters,
-                )
-                if source_name in self.invalidated_source_classes:
-                    return False
+        for callback in schema_callbacks.values():
+            schema, model = (*callback.args.posonlyargs, *callback.args.args)
+            scanner._scan_function(
+                callback,
+                {},
+                module_environment,
+                return_bindings=[],
+                parameter_bindings={
+                    schema.arg: _dynamic_mapping_binding((), ()),
+                    model.arg: class_binding,
+                },
+            )
+            if source_name in self.invalidated_source_classes:
+                return False
 
         for statement in class_node.body:
             if not isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -4160,13 +4122,10 @@ class _DynamicImportSourceBindings:
                 if isinstance(statement.target, ast.Name):
                     if statement.target.id == "root":
                         return None
-                    if statement.target.id == "model_config" and not (
-                        self._source_pydantic_schema_only_model_config(
-                            module,
-                            class_node,
-                            class_environment,
-                            statement,
-                        )
+                    if (
+                        statement.target.id == "model_config"
+                        and self._source_pydantic_schema_callback(module, class_node, statement)
+                        is None
                     ):
                         return None
                     if statement.target.id == "prefix" and not (
@@ -4186,13 +4145,9 @@ class _DynamicImportSourceBindings:
                 }
                 if assigned_names.intersection(unsafe_overrides):
                     return None
-                if "model_config" in assigned_names and not (
-                    self._source_pydantic_schema_only_model_config(
-                        module,
-                        class_node,
-                        class_environment,
-                        statement,
-                    )
+                if (
+                    "model_config" in assigned_names
+                    and self._source_pydantic_schema_callback(module, class_node, statement) is None
                 ):
                     return None
         if self._source_class_has_effect(
@@ -7501,7 +7456,10 @@ class _DynamicImportSourceScanner:
         source_context: _DynamicImportSourceContext | None = None,
         source_function_scanners: dict[str, _DynamicImportSourceScanner] | None = None,
         source_function_module_stack: list[str] | None = None,
+        root_model_schema_callbacks: Mapping[ast.Call, ast.FunctionDef] | None = None,
     ) -> None:
+        self._definition_effects_only = root_model_schema_callbacks is not None
+        self._root_model_schema_callbacks = root_model_schema_callbacks or {}
         self.source_path = source_path
         self.relative_path = relative_path or _dynamic_source_label(source_path)
         self.entries: list[dict[str, Any]] = []
@@ -7698,13 +7656,18 @@ class _DynamicImportSourceScanner:
             # Module names are globals resolved at call time, not closure cells.
             closure = environment
             if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self._scan_function(scope, closure, environment)
+                if not self._definition_effects_only or scope.decorator_list:
+                    self._scan_function(scope, closure, environment)
             elif isinstance(scope, ast.ClassDef):
                 self._scan_class(scope, closure, environment)
             elif isinstance(scope, ast.Lambda):
                 self._scan_function(scope, closure, environment)
             elif isinstance(scope, ast.TypeAlias):
                 self._scan_type_parameter_fields(scope, environment, pending)
+        if self._definition_effects_only and self._invalidated_function_code:
+            raise DynamicImportCollectionError(
+                f"{self.relative_path}: source function effects escape the module definition"
+            )
         return self.entries
 
     def _source_node_identity(self, node: ast.AST) -> _DynamicSourceNodeLocator | int:
@@ -9048,6 +9011,16 @@ class _DynamicImportSourceScanner:
                 )
                 for keyword in node.keywords
             )
+            callback = self._root_model_schema_callbacks.get(node)
+            if (
+                callback is not None
+                and callee.origin_name == "pydantic.ConfigDict"
+                and len(argument_bindings) == 1
+                and argument_bindings[0].kind == "source_function"
+                and argument_bindings[0].origin_name
+                == f"{self.relative_path}:{callback.lineno}:{callback.col_offset}"
+            ):
+                return _DYNAMIC_OTHER
             if (
                 callee.kind == "callable"
                 and callee.name == "builtins.type.__subclasscheck__"
@@ -10173,6 +10146,12 @@ class _DynamicImportSourceScanner:
             environment[target_name] = value
             return value
         if isinstance(node, ast.Lambda):
+            if self._definition_effects_only and self._module_execution_active:
+                reads, _, _ = _dynamic_scope_read_dependencies(node)
+                if reads:
+                    raise DynamicImportCollectionError(
+                        f"{self.relative_path}:{node.lineno}: lambda definition effects are unresolved"
+                    )
             for expression in (*node.args.defaults, *node.args.kw_defaults):
                 if expression is not None:
                     binding = self._expression_binding(expression, environment, pending, scope_info)
@@ -11617,10 +11596,16 @@ class _DynamicImportSourceScanner:
             binding.kind in {"reconstructed_function", "source_closure"}
             for binding in function_bindings
         )
+        eager_class_body = (
+            self._definition_effects_only
+            and self._module_execution_active
+            and "_class" in scope_info
+        )
         if (
             scope_info is not self._module_scope_info
             and not self._active_module_function_stack
             and not source_code_call
+            and not eager_class_body
         ):
             # Nominal source identity is not proof of an untransferred deferred effect.
             self._source_code_opaque_effect = True
@@ -11724,7 +11709,7 @@ class _DynamicImportSourceScanner:
                 module_environment = (
                     (
                         self._active_module_environment or self._module_environment
-                        if source_code_call
+                        if source_code_call or eager_class_body
                         else self._active_module_environment or environment
                     )
                     if scanner is self
@@ -11995,7 +11980,9 @@ class _DynamicImportSourceScanner:
         self._source_code_opaque_effect = True
         if not (self._module_execution_active or self._active_module_function_stack):
             return
-        if self._active_module_function_stack and self._active_module_environment is not None:
+        if self._active_module_environment is not None and (
+            self._active_module_function_stack or "_eager_class_definition" in scope_info
+        ):
             module_environment = self._active_module_environment
         elif scope_info is self._module_scope_info:
             module_environment = environment
@@ -12564,6 +12551,8 @@ class _DynamicImportSourceScanner:
                 return self._unknown_binding(bound_name)
             return _DYNAMIC_OTHER
         binding = _dynamic_binding_for_import(module, name)
+        if self._definition_effects_only and (module, name) == ("pydantic", "ConfigDict"):
+            binding = replace(_DYNAMIC_OTHER, origin_name="pydantic.ConfigDict")
         if self.source_bindings is not None:
             binding = self.source_bindings._module_namespace_effect_binding(
                 module,
@@ -12707,6 +12696,14 @@ class _DynamicImportSourceScanner:
                     name=node.name,
                     origin_name=identity,
                 )
+            elif "_eager_class_definition" in scope_info:
+                identity = f"{self.relative_path}:{node.lineno}:{node.col_offset}"
+                scope_info["_eager_class_definition"].add(identity)
+                environment[node.name] = _DynamicImportBinding(
+                    "source_function",
+                    name=node.name,
+                    origin_name=identity,
+                )
             else:
                 environment[node.name] = _DYNAMIC_OTHER
             pending.append(
@@ -12734,6 +12731,30 @@ class _DynamicImportSourceScanner:
             for keyword in node.keywords:
                 binding = self._expression_binding(keyword.value, environment, pending, scope_info)
                 self._reject_guarded_escape(binding, keyword.value, "a class definition")
+            eager_definition = self._definition_effects_only and (
+                self._active_module_function_stack
+                or (
+                    self._module_execution_active
+                    and (scope_info is self._module_scope_info or "_class" in scope_info)
+                )
+            )
+            if eager_definition:
+                previous_module_environment = self._active_module_environment
+                module_environment = (
+                    environment
+                    if scope_info is self._module_scope_info
+                    else previous_module_environment or self._module_environment
+                )
+                self._active_module_environment = module_environment
+                try:
+                    self._scan_class(
+                        node,
+                        closure_env if "_class" in scope_info else environment,
+                        module_environment,
+                        definition_namespace_only=True,
+                    )
+                finally:
+                    self._active_module_environment = previous_module_environment
             source_tree = (
                 self.source_bindings._module_tree(self.module_name)
                 if self.source_bindings is not None and self.module_name is not None
@@ -12746,6 +12767,8 @@ class _DynamicImportSourceScanner:
                 )
             else:
                 environment[node.name] = _DYNAMIC_OTHER
+            if eager_definition:
+                return environment
             eager_calls = _DefinitionTimeCallVisitor(future_annotations=self.future_annotations)
             eager_calls.visit(node)
             for call in eager_calls.calls:
@@ -12863,6 +12886,8 @@ class _DynamicImportSourceScanner:
             self._check_annotation(
                 node.annotation, environment, pending, scope_info, "an annotation"
             )
+            if node.value is None and "_eager_class_definition" in scope_info:
+                return environment
             if (
                 self._source_instance_summary
                 and self._source_summary_fields is not None
@@ -12935,6 +12960,14 @@ class _DynamicImportSourceScanner:
                 self._expression_binding(node.value, environment, pending, scope_info)
             return environment
         if isinstance(node, ast.Delete):
+            if "_eager_class_definition" in scope_info and any(
+                isinstance(child, ast.Name) and isinstance(child.ctx, ast.Del)
+                for target in node.targets
+                for child in ast.walk(target)
+            ):
+                raise DynamicImportCollectionError(
+                    f"{self.relative_path}:{node.lineno}: class namespace deletion is unresolved"
+                )
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     self._check_cross_scope_write(
@@ -13125,6 +13158,12 @@ class _DynamicImportSourceScanner:
                 node.body, environment, local_names, scope_info, pending, closure_env
             )
         if isinstance(node, (ast.Try, ast.TryStar)):
+            if "_eager_class_definition" in scope_info and any(
+                handler.name is not None for handler in node.handlers
+            ):
+                raise DynamicImportCollectionError(
+                    f"{self.relative_path}:{node.lineno}: class handler name lifetimes are unresolved"
+                )
             branches = [
                 self._scan_statements(
                     node.body, environment.copy(), local_names, scope_info, pending, closure_env
@@ -13564,24 +13603,45 @@ class _DynamicImportSourceScanner:
         node: ast.ClassDef,
         closure_env: Mapping[str, _DynamicImportBinding],
         module_env: Mapping[str, _DynamicImportBinding],
+        *,
+        definition_namespace_only: bool = False,
     ) -> None:
         local_names, global_names, nonlocal_names = _scope_local_bindings(node.body)
+        if definition_namespace_only and (
+            global_names
+            or nonlocal_names
+            or node.keywords
+            or local_names.intersection(
+                _DYNAMIC_SOURCE_CLASS_HOOKS | {"__mro_entries__", "__prepare__", "__set_name__"}
+            )
+        ):
+            raise DynamicImportCollectionError(
+                f"{self.relative_path}:{node.lineno}: class definition has unresolved eager effects"
+            )
         environment = dict(module_env)
-        environment.update(closure_env)
+        if definition_namespace_only:
+            environment.update(
+                (name, value) for name, value in closure_env.items() if name not in local_names
+            )
+        else:
+            environment.update(closure_env)
         for name in global_names:
             environment[name] = self._lookup(name, module_env)
         for name in nonlocal_names:
             environment[name] = closure_env.get(name, self._unknown_binding(name))
         pending: list[_PendingDynamicImportScope] = []
         self._scan_type_parameter_fields(node, environment, pending)
-        for name in local_names:
-            environment[name] = self._unknown_binding(name)
+        if not definition_namespace_only:
+            for name in local_names:
+                environment[name] = self._unknown_binding(name)
         class_scope_info: dict[str, set[str]] = {
             "globals": global_names,
             "nonlocals": nonlocal_names,
             "_effectful": set(),
             "_class": set(),
         }
+        if definition_namespace_only:
+            class_scope_info["_eager_class_definition"] = set()
         class_environment = self._scan_statements(
             node.body,
             environment,
@@ -13591,14 +13651,25 @@ class _DynamicImportSourceScanner:
             closure_env,
         )
         for name in local_names:
+            binding = class_environment.get(name, self._unknown_binding(name))
+            if (
+                definition_namespace_only
+                and binding.kind == "source_function"
+                and binding.origin_name in class_scope_info["_eager_class_definition"]
+            ):
+                # Ordinary method storage does not execute the class-local
+                # function. Applications and other escapes still invalidate it.
+                continue
             self._reject_guarded_escape(
-                class_environment.get(name, self._unknown_binding(name)),
+                binding,
                 node,
                 "the class namespace",
             )
         for deferred in pending:
             scope = deferred.node
             if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if definition_namespace_only and not (scope.decorator_list or node.decorator_list):
+                    continue
                 # Methods do not close over class attributes.
                 type_parameter_environment = self._join_environments(
                     (deferred.environment_at_definition, class_environment), local_names

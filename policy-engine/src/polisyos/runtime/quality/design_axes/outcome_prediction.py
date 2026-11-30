@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from polisyos.core.contracts.forecast_profile_member import FORECAST_PROFILE_MEMBER_KIND
-from polisyos.core.contracts.variable_binding import ModelInputScope  # noqa: TC001
+from polisyos.core.contracts import ModelInputScope  # noqa: TC001
 from polisyos.ir import ArtifactRefModel, ForecastingUncertaintyBundleRef, normalize_artifact_ref
 from polisyos.pdc import AuthorityBoundary, Layer2ReadinessModel
 from polisyos.runtime.quality.design_axes.coupling_composition import (  # noqa: TC001

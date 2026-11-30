@@ -31,6 +31,14 @@ Workflow execution has two layers:
 | `SimpleLoopEngine`                       | `workflows/engine_simple.py`    | Minimal sequential adapter used by tests and cheap loop prototypes.                                              |
 | `LangGraphEngine`                        | `workflows/engine_langgraph.py` | Legacy adapter kept for compatibility; new production runs should go through the builder/runtime DAG path.       |
 
+`build_execution_context(...)` accepts an optional `ProtectedPromotionRunPort`
+from `polisyos.core.contracts`. Runtime supplies it for an eligible,
+authenticated workflow job when protected promotion is configured. The port
+checks the live job scope during preparation and submission of the selected
+policy candidate. L6 consumes the typed `committed`, `replayed`, or `blocked`
+outcome. N9 authorizes the scoped internal promotion and Runtime commits the
+status and effect receipt atomically.
+
 ## Builtin Workflow Catalog
 
 Current builtin specs are:

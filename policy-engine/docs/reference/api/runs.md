@@ -17,8 +17,9 @@ Validation status: Source and test-reference inspection only for this
 documentation update; the listed tests, generator, SQLite cross-process checks,
 and PostgreSQL behavior were not run.
 
-The runs surface is the read-only operational view over runtime executions.
-Every run-specific endpoint enforces tenant access before returning data.
+The runs surface provides scoped operational views over Runtime executions and
+protected candidate-experiment actions. Every run-specific endpoint enforces
+tenant access.
 Read access, response status, or a persisted diagnostic does not establish a
 causal effect, producer authority, or publication permission; the endpoint
 sections identify candidate-only projections and their typed limits.
@@ -210,6 +211,28 @@ The endpoint provides no publication authority, observed-data admission, positiv
 VOI or total-cost estimate. A transport test or queue response does not establish
 the full source→N5→terminal capability; current qualification and remaining
 producer/history work are recorded in the existing E02 working state.
+
+## `POST /api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/terminal-custody`
+
+Settle the retained result of a failed candidate-experiment attempt. In the
+original tenant and cell, the authenticated actor who submitted the job must
+present current permission and an acquisition step-up for this exact request.
+The request binds the run, route, job, failed attempt, pending head, and either
+the existing `terminal_ref` or a quota-interrupted first-generation `reentry_ref`.
+The selected references include their manifest profiles.
+
+Runtime verifies the retained evidence and reconciles the same attempt's job
+failure event, outbox entry, and dead-letter row. The event and outbox must agree
+with the job's failure, and the dead-letter row must contain the canonical
+projection of that error. Settlement preserves the failed attempt in history
+and atomically selects the terminal and advances any eligible evaluation
+frontier. The response identifies the job, selected `terminal_ref`, and
+`frontier_revision`.
+
+Use the scoped candidate-experiment GET to read the selected terminal. A settled
+quota-interrupted reentry keeps a blocked evaluation disposition. The approval
+covers historical custody of retained evidence. New acquisition, N5 execution,
+and publication require their own authority.
 
 ## `GET /api/v1/runs`
 
@@ -485,6 +508,11 @@ curl -H "Authorization: Bearer $TOKEN" \
 ## `GET /api/v1/runs/{run_id}/workflow`
 
 Return workflow graph metadata suitable for DAG or orchestration UIs.
+
+During workflow execution, Runtime can bind the internal policy-status
+promotion port to an admitted, authenticated workflow job when promotion is
+configured. The port checks the live tenant, cell, actor, and attempt before
+submitting a promotion request to the Runtime writer.
 
 - Response body: `RunWorkflowResponse`
   - `workflow`: `RunWorkflowView`

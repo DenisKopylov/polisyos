@@ -290,6 +290,12 @@ identification, sampling-law admission and policy authority. See
 - External reusable methods use `polisyos.foundry_methods`; see
   [methods/README.md](methods/README.md) and
   [architecture/extension_points.toml](../../../architecture/extension_points.toml).
+- `polisyos.foundry.extensions` is the stable facade for the method registry and
+  discovery entry points. It loads the registry and discovery members on first
+  access. On a lookup miss in the active default registry, selected builtin
+  resolution opens the canonical discovery module in an isolated registry
+  scope. It verifies the builtin-only manifest and admits the selected
+  component through the existing catalog bridge.
 - Domain simulation plugins are documented in [plugins/README.md](plugins/README.md)
   and build on `agent_sim` rather than the root facade.
 - Foundry method discovery retains the exported `(target, callable)` builtin loader

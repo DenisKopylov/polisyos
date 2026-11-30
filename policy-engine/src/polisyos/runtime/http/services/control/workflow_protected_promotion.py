@@ -17,12 +17,12 @@ from polisyos.runtime.http.services.control_plane_store import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts.protocol import ArtifactStore
-    from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
+    from polisyos.core.artifacts import ArtifactStore
     from polisyos.core.contracts import (
         ProtectedPromotionPurpose,
         ProtectedPromotionRequest,
         ProtectedPromotionRunPort,
+        SelectedArtifactRef,
     )
     from polisyos.runtime.http.services.control_plane_store import (
         ControlJobExecutionAdmission,

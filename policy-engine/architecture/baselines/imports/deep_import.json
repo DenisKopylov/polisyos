@@ -892,13 +892,6 @@
       "target_root": "common"
     },
     {
-      "source_module": "polisyos.data_forge.domains.catalog.knowledge.overlay",
-      "source_root": "data_forge",
-      "source_file": "src/polisyos/data_forge/domains/catalog/knowledge/overlay.py",
-      "target_module": "polisyos.fabric.connectors.types.units",
-      "target_root": "fabric"
-    },
-    {
       "source_module": "polisyos.data_forge.domains.catalog.knowledge.search",
       "source_root": "data_forge",
       "source_file": "src/polisyos/data_forge/domains/catalog/knowledge/search.py",
@@ -13968,13 +13961,6 @@
       "target_root": "core"
     },
     {
-      "source_module": "polisyos.scientist.governance.passes.base",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/governance/passes/base.py",
-      "target_module": "polisyos.core.governance.passes.base",
-      "target_root": "core"
-    },
-    {
       "source_module": "polisyos.scientist.governance.passes.budget_pass",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/governance/passes/budget_pass.py",
@@ -14297,13 +14283,6 @@
       "target_root": "ir"
     },
     {
-      "source_module": "polisyos.scientist.governance.passes.legal_pass",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/governance/passes/legal_pass.py",
-      "target_module": "polisyos.core.governance.passes.legal_pass",
-      "target_root": "core"
-    },
-    {
       "source_module": "polisyos.scientist.governance.passes.literature_gate_pass",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/governance/passes/literature_gate_pass.py",
@@ -14505,13 +14484,6 @@
       "source_file": "src/polisyos/scientist/governance/passes/refutation_pass.py",
       "target_module": "polisyos.ir.registry.refs",
       "target_root": "ir"
-    },
-    {
-      "source_module": "polisyos.scientist.governance.passes.safety_pass",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/governance/passes/safety_pass.py",
-      "target_module": "polisyos.core.governance.passes.safety_pass",
-      "target_root": "core"
     },
     {
       "source_module": "polisyos.scientist.governance.passes.schema_pass",
@@ -14944,13 +14916,6 @@
       "source_module": "polisyos.scientist.methods.autotune.runtime",
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/methods/autotune/runtime.py",
-      "target_module": "polisyos.core.artifacts.manifest",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.scientist.methods.autotune.warm_start",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/methods/autotune/warm_start.py",
       "target_module": "polisyos.core.artifacts.manifest",
       "target_root": "core"
     },

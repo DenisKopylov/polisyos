@@ -36,7 +36,7 @@ from polisyos.scientist.methods.search.frontier import (
 from polisyos.scientist.methods.search.sentinels import extract_sentinel_metadata
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts import ArtifactRef
 
 logger = common_logger.get_logger(__name__)
 

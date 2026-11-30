@@ -77,6 +77,18 @@ models, and provenance payloads that let `fabric`, `foundry`, `scientist`, `lex`
 
 ## Public API
 
+The lazy facade exports the internal policy-status promotion contracts from
+[`protected_promotion.py`](protected_promotion.py). `PromotionDigest`,
+`PromotionIdentifier`, `ProtectedPromotionPurpose`, and `ProtectedPromotionScope`
+type the action identity and its tenant, cell, and policy subject.
+`ProtectedPromotionRequest` binds the requester and attempt to the selected
+candidate, selected source, and expected predecessor. `ProtectedPromotionPort`
+is the injected submission interface, and `ProtectedPromotionRunPort` adds
+preparation for an admitted workflow. `ProtectedPromotionResult` distinguishes
+committed, replayed, and blocked outcomes. A committed or replayed outcome
+carries the durable `ProtectedPromotionEffectReceipt` for the N9-authorized
+Runtime effect.
+
 The stable lazy facade exports `ProgramEdge` and `ProgramOp` from the same
 Foundry graph-contract owner as `ProgramGraph` and `ProgramNode`. These are
 the original DTO classes; their persisted representation is unchanged.

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Literal, Self
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.core import artifacts, canon
-from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
 from polisyos.core.contracts import (
     PromotionDigest,
     PromotionIdentifier,
@@ -16,6 +15,7 @@ from polisyos.core.contracts import (
     ProtectedPromotionRequest,
     ProtectedPromotionResult,
     ProtectedPromotionScope,
+    SelectedArtifactRef,
 )
 from polisyos.runtime.http.errors import RuntimeDependencyError
 

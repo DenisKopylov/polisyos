@@ -58,7 +58,7 @@ from .job_attempt_publication import (
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactRef, ArtifactStore
-    from polisyos.core.contracts.runtime import RunModelInputUseN5SuccessorProjection
+    from polisyos.core.contracts import RunModelInputUseN5SuccessorProjection
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationN5InputV1,
         GenericN5ResolvedResult,
@@ -758,7 +758,7 @@ def _replay_native_model_input_use_n5_result(
         artifact_ref_identity_key,
         load_core_json_artifact,
     )
-    from polisyos.core.contracts.runtime import (
+    from polisyos.core.contracts import (
         RunGenericCycleSimulationN5ResultBody,
         RunModelInputUseBlockedSourceProjection,
         RunModelInputUseN5SuccessorProjection,

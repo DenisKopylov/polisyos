@@ -14,6 +14,7 @@ from typing import (
     Any,
     ClassVar,
     Protocol,
+    cast,
     get_args,
     get_origin,
     runtime_checkable,
@@ -147,10 +148,10 @@ def _normalize_scalar_artifact_id(value: object) -> ArtifactID:
     facade_target = _trusted_artifact_ref_facade_target(value)
     if facade_target is not None:
         value = facade_target
-    if isinstance(value, str):
+    if type.__subclasscheck__(str, type(value)):
         return ArtifactID.model_validate(value)
-    if _is_pydantic_model_instance(value) and isinstance(value, ArtifactID):
-        return value
+    if type.__subclasscheck__(ArtifactID, type(value)):
+        return cast("ArtifactID", value)
     if not _is_string_root_model(value):
         raise TypeError("Artifact ID selector must be a string scalar")
     original_snapshot = _string_root_model_snapshot(value)

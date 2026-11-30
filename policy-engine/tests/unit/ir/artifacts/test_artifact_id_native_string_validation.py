@@ -5,9 +5,9 @@ from typing import ClassVar, cast
 
 import jsonschema
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, RootModel, ValidationError
 
-from polisyos.ir.artifacts.contracts import ArtifactID
+from polisyos.ir.artifacts.contracts import ArtifactID, _normalize_scalar_artifact_id
 
 DIGEST = "a" * 64
 
@@ -58,6 +58,35 @@ def test_plain_derived_prefix_and_base_rejections_remain_supported() -> None:
         ArtifactID.model_validate("sha256:" + ("g" * 64))
     with pytest.raises(ValueError, match="64 characters"):
         ArtifactID.from_sha256_hex("g" * 64)
+
+
+def test_scalar_artifact_id_selector_uses_actual_inheritance() -> None:
+    callbacks: list[str] = []
+
+    class SpoofedArtifactID(BaseModel):
+        note: str
+
+        @property
+        def __class__(self) -> type[ArtifactID]:
+            callbacks.append("__class__")
+            return ArtifactID
+
+    class NativeArtifactID(ArtifactID):
+        prefix: ClassVar[str] = "artifact:"
+
+    class ForeignStringRoot(RootModel[str]):
+        pass
+
+    native = NativeArtifactID.model_validate("artifact:" + DIGEST)
+    wire = "sha256:" + DIGEST
+    assert _normalize_scalar_artifact_id(native) is native
+    assert _normalize_scalar_artifact_id(wire).root == wire
+    assert _normalize_scalar_artifact_id(ForeignStringRoot(wire)).root == wire
+
+    spoofed = SpoofedArtifactID(note="not an artifact ID")
+    with pytest.raises(TypeError, match="Artifact ID selector must be a string scalar"):
+        _normalize_scalar_artifact_id(spoofed)
+    assert callbacks == []
 
 
 def test_string_subclass_payload_uses_its_text_without_overridden_dispatch() -> None:

@@ -522,7 +522,6 @@ paths = [
   "src/polisyos/ir/_internal",
   "src/polisyos/ir/analytics",
   "src/polisyos/ir/artifacts",
-  "src/polisyos/ir/connectors",
   "src/polisyos/ir/data",
   "src/polisyos/ir/governance",
   "src/polisyos/ir/kernel",
@@ -846,6 +845,7 @@ action = "preserve claim registry, conflict, and effective-independence as disti
 owner_module = "src/polisyos/ir"
 seed_files = [
   "src/polisyos/ir/README.md",
+  "src/polisyos/ir/connectors.py",
   "src/polisyos/ir/loading/portfolio.py",
 ]
 ratchet_state = "implemented"

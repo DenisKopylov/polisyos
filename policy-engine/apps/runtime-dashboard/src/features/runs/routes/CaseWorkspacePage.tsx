@@ -4,6 +4,7 @@ import { useLocation, useParams } from "react-router-dom";
 import { useAuthzDecision } from "@/app/authz/AuthzProvider";
 import { useAcquisitionRoutes } from "@/features/runs/api/useAcquisitionRoutes";
 import { useCaseInspection } from "@/features/runs/api/useCaseInspection";
+import { useEpochStaleness } from "@/features/runs/api/useEpochStaleness";
 import {
   fetchHumanDecisionEvidence,
   HumanDecisionRecoveryAttemptError,
@@ -14,6 +15,10 @@ import {
 } from "@/features/runs/api/useHumanDecisions";
 import type { RunPaperPacket } from "@/features/runs/api/useRunPaper";
 import { AcquisitionApprovalFlow } from "@/features/runs/components/AcquisitionApprovalFlow";
+import {
+  epochSemanticsFromProjection,
+  EpochStalenessView,
+} from "@/features/runs/components/EpochStalenessView";
 import { HumanDecisionGate } from "@/features/runs/components/HumanDecisionGate";
 import { HumanDecisionReviewEffectivenessPanel } from "@/features/runs/components/HumanDecisionReviewEffectivenessPanel";
 import { downloadRunPaperPacket } from "@/features/runs/components/runPaperExport";
@@ -24,8 +29,15 @@ import {
   type RunPaperSemanticNode,
 } from "@/features/runs/domain/runPaperPresentation";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
-import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
-import { TimeSemanticsLabel } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import {
+  evidenceArtifactRefKey,
+  sameCoreArtifactRefView,
+} from "@/shared/lib/domain/evidence";
+import {
+  epochNonreceipt,
+  EpochSemanticsProvider,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { exportCapturedResponseBytes } from "@/shared/ui/dataExport";
 import { Button, Card, EmptyState, PanelSkeleton } from "@polisyos/atlas-ui";
 
@@ -552,12 +564,28 @@ function AuthorizedCaseWorkspace({
   const { t } = useI18n();
   const location = useLocation();
   const query = useCaseInspection(runId, location.search);
+  const inspectedCase =
+    !query.isError && !query.isPaused && query.data?.packet.run.run_id === runId
+      ? query.data
+      : undefined;
+  const decisionPackets = inspectedCase?.packet.artifact_links.filter(
+    ({ artifact_ref }) => artifact_ref.kind === "scientist.decision_packet",
+  );
+  const decisionPacketRef =
+    decisionPackets?.length === 1 ? decisionPackets[0].artifact_ref : undefined;
+  const epochQuery = useEpochStaleness({
+    enabled: Boolean(
+      decisionPacketRef?.media_type === "application/json" &&
+      decisionPacketRef.manifest_profile_sha256,
+    ),
+    runId,
+  });
   const routesQuery = useAcquisitionRoutes(runId);
   const reviewEffectiveness = useHumanDecisionReviewEffectiveness(runId);
   const acquisitionRoute = routesQuery.data?.packet.routes[0];
 
   if (query.isLoading) return <PanelSkeleton rows={8} />;
-  if (query.isError || !query.data) {
+  if (!inspectedCase) {
     return (
       <Card>
         <EmptyState
@@ -567,39 +595,78 @@ function AuthorizedCaseWorkspace({
       </Card>
     );
   }
+
+  const capturedEpoch =
+    !epochQuery.isError &&
+    !epochQuery.isPaused &&
+    epochQuery.isFetchedAfterMount
+      ? epochQuery.data
+      : undefined;
+  const projection = capturedEpoch?.projection;
+  const caseEpoch =
+    projection &&
+    projection.run_id === runId &&
+    sameCoreArtifactRefView(
+      decisionPacketRef,
+      projection.decision_packet_ref,
+    ) &&
+    projection.decision_packet_ref?.manifest_profile_sha256 &&
+    projection.status === "not_established" &&
+    projection.current_epoch_ref === null &&
+    projection.decision_validity_status === null &&
+    projection.owner_as_of === null &&
+    !projection.fixture_only &&
+    Object.values(projection.temporal_scope).every((value) => value === null)
+      ? capturedEpoch
+      : undefined;
+  const epochSemantics = caseEpoch
+    ? epochSemanticsFromProjection(caseEpoch.projection)
+    : epochNonreceipt();
+
   return (
-    <div className="space-y-4" data-testid="case-workspace-page">
-      <div data-testid="case-workspace-boundary-time-semantics">
-        <TimeSemanticsLabel />
+    <EpochSemanticsProvider value={epochSemantics}>
+      <div className="space-y-4" data-testid="case-workspace-page">
+        <div data-testid="case-workspace-boundary-time-semantics">
+          {caseEpoch ? (
+            <EpochStalenessView
+              projection={caseEpoch.projection}
+              rawBytes={caseEpoch.rawBytes}
+            />
+          ) : (
+            <TimeSemanticsLabel />
+          )}
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() =>
+            downloadRunPaperPacket(runId, inspectedCase.rawPacketBytes)
+          }
+        >
+          {t("pages.runs.report.exportMachine")}
+        </Button>
+        <CaseWorkspaceDocument packet={inspectedCase.packet} />
+        {routesQuery.isLoading ? <PanelSkeleton rows={6} /> : null}
+        {acquisitionRoute ? (
+          <AcquisitionApprovalFlow
+            canMutate={canCreateHumanDecision}
+            key={acquisitionRoute.run_id}
+            route={acquisitionRoute}
+          />
+        ) : (
+          <HumanDecisionWorkspace
+            canCreateHumanDecision={canCreateHumanDecision}
+            key={runId}
+            runId={runId}
+          />
+        )}
+        {reviewEffectiveness.data ? (
+          <HumanDecisionReviewEffectivenessPanel
+            report={reviewEffectiveness.data}
+          />
+        ) : null}
       </div>
-      <Button
-        type="button"
-        variant="ghost"
-        onClick={() => downloadRunPaperPacket(runId, query.data.rawPacketBytes)}
-      >
-        {t("pages.runs.report.exportMachine")}
-      </Button>
-      <CaseWorkspaceDocument packet={query.data.packet} />
-      {routesQuery.isLoading ? <PanelSkeleton rows={6} /> : null}
-      {acquisitionRoute ? (
-        <AcquisitionApprovalFlow
-          canMutate={canCreateHumanDecision}
-          key={acquisitionRoute.run_id}
-          route={acquisitionRoute}
-        />
-      ) : (
-        <HumanDecisionWorkspace
-          canCreateHumanDecision={canCreateHumanDecision}
-          key={runId}
-          runId={runId}
-        />
-      )}
-      {reviewEffectiveness.data ? (
-        <HumanDecisionReviewEffectivenessPanel
-          report={reviewEffectiveness.data}
-        />
-      ) : null}
-    </div>
+    </EpochSemanticsProvider>
   );
 }
 

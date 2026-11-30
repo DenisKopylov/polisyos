@@ -2,7 +2,6 @@ import type { ConnectorCharacterCard } from "../domain/productionSlice";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber } from "@/shared/lib/utils";
-import { Quantity } from "@/shared/ui/quantity";
 import { Badge, Card, EmptyState } from "@polisyos/atlas-ui";
 
 export function ConnectorCharacterCards({
@@ -57,18 +56,6 @@ export function ConnectorCharacterCards({
                     : t("phase32.connectors.unavailable")}
                 </Badge>
               )}
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-muted text-xs font-semibold uppercase">
-                {t("phase32.connectors.errorBudget")}
-              </span>
-              <Quantity
-                format="percent"
-                precision={0}
-                value={card.errorBudgetBurn}
-                variant="dense"
-              />
             </div>
 
             <div className="text-muted grid gap-1 text-xs">

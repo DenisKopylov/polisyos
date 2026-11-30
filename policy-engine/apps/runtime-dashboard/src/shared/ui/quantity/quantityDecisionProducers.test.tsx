@@ -6,6 +6,7 @@ import {
   quantityControlIdentities,
   quantityDecisionProducerProbes,
   readAbsentDecisionScore,
+  renderConnectorInventoryConsumer,
   renderContainedPublicSectorConsumer,
   readKnownConfidenceWithoutScore,
   removedAuthorityGuessIdentities,
@@ -13,7 +14,7 @@ import {
   renderKnownConfidenceWithoutScoreConsumer,
   renderTypedFixtureAuthorityConsumer,
   renderUntracedNumericScoreConsumer,
-  retiredAttributionBaselineIdentities,
+  retiredDecisionQuantityIdentities,
   typedFixtureAuthority,
 } from "@/test/contracts/quantityDecisionProducerHarness";
 import { renderWithProviders } from "@/test/render";
@@ -74,7 +75,7 @@ function c06OriginalDiagnostics(): Diagnostic[] {
   const c06Paths = new Set(
     [
       ...quantityDecisionProducerProbes,
-      ...retiredAttributionBaselineIdentities,
+      ...retiredDecisionQuantityIdentities,
     ].map(({ path }) => path),
   );
   const controls = new Set(quantityControlIdentities.map(identityKey));
@@ -126,7 +127,7 @@ describe("quantity decision producers", () => {
     const diagnostics = c06OriginalDiagnostics();
     const accountedOrigins = [
       ...quantityDecisionProducerProbes,
-      ...retiredAttributionBaselineIdentities,
+      ...retiredDecisionQuantityIdentities,
     ];
     expect(accountedOrigins.map(identityKey).sort()).toEqual(
       diagnostics.map(identityKey).sort(),
@@ -167,6 +168,14 @@ describe("quantity decision producers", () => {
       .map((quantity) => quantity.getAttribute("data-quantity-metric-id"));
     expect(metrics).toContain("run.decision_score");
     expect(metrics).not.toContain("run.attribution.baseline");
+  });
+
+  it("preserves observed connector inventory after retiring the unavailable burn quantity", () => {
+    renderWithProviders(renderConnectorInventoryConsumer());
+
+    expect(screen.getByText("Datasets: 0")).toBeInTheDocument();
+    expect(screen.queryByText(/error budget burn/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("quantity")).not.toBeInTheDocument();
   });
 
   it("content-binds every removed authority guess to the manifest", () => {

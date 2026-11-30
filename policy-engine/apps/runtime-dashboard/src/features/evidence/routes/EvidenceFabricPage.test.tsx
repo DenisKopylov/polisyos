@@ -294,7 +294,7 @@ describe("EvidenceFabricPage", () => {
       },
     });
 
-    renderEvidencePage("/evidence", "en");
+    renderEvidencePage("/evidence?surface=connector-cards", "en");
 
     const metrics = within(screen.getByTestId("evidence-metric-strip"));
     const loaded = within(
@@ -315,6 +315,18 @@ describe("EvidenceFabricPage", () => {
       "Known datasets: Unknown",
     );
     expect(screen.getAllByText(/Estimated datasets: 4/)).not.toHaveLength(0);
+    const connectorCards = within(
+      screen.getByTestId("connector-character-cards"),
+    );
+    expect(connectorCards.getByText("Datasets: 0")).toBeVisible();
+    expect(connectorCards.getAllByText("Datasets: Unknown")).not.toHaveLength(
+      0,
+    );
+    expect(
+      connectorCards.queryAllByText(
+        /\bp(?:50|95)\b|latency|cost|error budget/i,
+      ),
+    ).toHaveLength(0);
     expect(screen.getAllByText("1,234 docs added last run")).not.toHaveLength(
       0,
     );

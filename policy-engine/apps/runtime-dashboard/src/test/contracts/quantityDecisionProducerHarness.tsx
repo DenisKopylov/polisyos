@@ -1,10 +1,7 @@
 import type { ReactElement } from "react";
 
 import { ConnectorCharacterCards } from "@/features/evidence/components/ConnectorCharacterCards";
-import {
-  buildConnectorCharacterCards,
-  type ConnectorCharacterCard,
-} from "@/features/evidence/domain/productionSlice";
+import { buildConnectorCharacterCards } from "@/features/evidence/domain/productionSlice";
 import { AtlasRunDeck } from "@/features/runs/components/AtlasRunDeck";
 import { PublicSectorReadinessPanel } from "@/features/runs/components/PublicSectorReadinessPanel";
 import { RunExplainabilityPanel } from "@/features/runs/components/RunExplainabilityPanel";
@@ -61,8 +58,8 @@ const baseDecisionView: DecisionCardViewModel = {
   verdict: "REVIEW",
 };
 
-function offlineConnectorCards(): ConnectorCharacterCard[] {
-  return buildConnectorCharacterCards({
+export function renderConnectorInventoryConsumer(): ReactElement {
+  const cards = buildConnectorCharacterCards({
     connectors: [
       {
         connector_id: "offline",
@@ -75,6 +72,7 @@ function offlineConnectorCards(): ConnectorCharacterCard[] {
     ],
     profiles: [],
   });
+  return <ConnectorCharacterCards cards={cards} />;
 }
 
 function runDecisionScore(input: {
@@ -157,17 +155,6 @@ const summaryPath =
 
 export const quantityDecisionProducerProbes: QuantityProducerProbe[] = [
   {
-    column: 9,
-    expectedMetricId: "connector.offline.error_budget_burn",
-    expectedPoint: null,
-    line: 264,
-    path: productionPath,
-    read: () => offlineConnectorCards()[0]?.errorBudgetBurn,
-    renderConsumer: () => (
-      <ConnectorCharacterCards cards={offlineConnectorCards()} />
-    ),
-  },
-  {
     column: 20,
     expectedMetricId: "template.decision_score",
     expectedPoint: 0.78,
@@ -212,7 +199,8 @@ export const quantityDecisionProducerProbes: QuantityProducerProbe[] = [
 ];
 
 // FG-20 retires both C06 origins for the invented zero prediction baseline.
-export const retiredAttributionBaselineIdentities = [
+export const retiredDecisionQuantityIdentities = [
+  { column: 9, line: 264, path: productionPath },
   { column: 18, line: 323, path: explainabilityPath },
   { column: 16, line: 329, path: explainabilityPath },
 ] as const;

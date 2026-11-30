@@ -12,6 +12,11 @@ import {
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import { server } from "@/test/msw/server";
 import {
+  epochProjection,
+  epochStalenessAbsenceFixture,
+  withServerSemanticHash,
+} from "@/test/fixtures/epochStaleness";
+import {
   availableHumanDecisionGate,
   humanDecisionReviewEffectivenessFixture,
   humanDecisionSourceRef,
@@ -77,7 +82,7 @@ function renderCase(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  const rendered = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[entry]}>
         <Routes>
@@ -94,6 +99,7 @@ function renderCase(
       </MemoryRouter>
     </QueryClientProvider>,
   );
+  return { ...rendered, queryClient };
 }
 
 describe("CaseWorkspacePage", () => {
@@ -121,6 +127,108 @@ describe("CaseWorkspacePage", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  it.each([
+    { admission: "selected packet", expose: true },
+    { admission: "different manifest profile", expose: false },
+    { admission: "fixture authority", expose: false },
+    { admission: "unsolicited valid coordinate", expose: false },
+    { admission: "different run", expose: false },
+  ])(
+    "binds the Epoch nonreceipt to the $admission",
+    async ({ admission, expose }) => {
+      const packet = runPaperPacketFixture();
+      const output = packet.artifact_links[0];
+      const ref = {
+        ...output.artifact_ref,
+        manifest_profile_sha256: `sha256:${"d".repeat(64)}`,
+      };
+      output.artifact_ref = ref;
+      useCaseInspectionMock.mockReturnValue({
+        data: {
+          packet,
+          rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+        },
+        isError: false,
+        isLoading: false,
+      });
+      const absence = epochStalenessAbsenceFixture();
+      Object.assign(epochProjection(absence), {
+        decision_packet_ref:
+          admission === "different manifest profile"
+            ? { ...ref, manifest_profile_sha256: `sha256:${"e".repeat(64)}` }
+            : ref,
+        fixture_only: admission === "fixture authority",
+        run_id: admission === "different run" ? "run-2" : "run-1",
+        temporal_scope: {
+          branch: null,
+          scenario_id: null,
+          snapshot_id: null,
+          tx_at: null,
+          valid_at:
+            admission === "unsolicited valid coordinate"
+              ? "2026-08-29T10:00:00Z"
+              : null,
+        },
+      });
+      const requests: string[] = [];
+      server.use(
+        http.get(
+          "*/api/v1/temporal/runs/:runId/epoch-staleness",
+          ({ request }) => {
+            const url = new URL(request.url);
+            requests.push(url.pathname + url.search);
+            return HttpResponse.json(withServerSemanticHash(absence));
+          },
+        ),
+      );
+
+      const { queryClient } = renderCase();
+      await waitFor(() => {
+        const state = queryClient.getQueryCache().find({
+          exact: false,
+          queryKey: ["runtime", "run", "run-1", "epoch-staleness"],
+        })?.state;
+        expect(state?.status).toBe(
+          admission === "different run" ? "error" : "success",
+        );
+      });
+      expect(requests).toEqual(["/api/v1/temporal/runs/run-1/epoch-staleness"]);
+      const boundary = within(
+        screen.getByTestId("case-workspace-boundary-time-semantics"),
+      );
+      await waitFor(() =>
+        expect(Boolean(boundary.queryByTestId("epoch-staleness-view"))).toBe(
+          expose,
+        ),
+      );
+      const typedReasons =
+        boundary.queryByTestId("epoch-staleness-view")?.textContent ?? "";
+      expect(typedReasons.includes("policy_admission_missing")).toBe(expose);
+      expect(
+        typedReasons.includes("epoch_transition_signer_not_established"),
+      ).toBe(expose);
+      expect(
+        boundary.getByTestId("time-semantics-revalidation"),
+      ).toHaveTextContent(/Revalidation:\s*not established/u);
+      const humanDecision = within(
+        screen.getByTestId("case-workspace-time-semantics"),
+      );
+      expect(
+        humanDecision.getByTestId("time-semantics-as-of"),
+      ).toHaveTextContent(
+        expose
+          ? "owner_time_not_established"
+          : "epoch_projection_not_established",
+      );
+      expect(boundary.getByTestId("time-semantics-valid-at")).toHaveTextContent(
+        /Valid at:\s*unknown/iu,
+      );
+      expect(boundary.getByTestId("time-semantics-tx-at")).toHaveTextContent(
+        /Knowledge tx at:\s*unknown/iu,
+      );
+    },
+  );
 
   it("authorizes before human-decision query and mutation", async () => {
     const sourceRef = humanDecisionSourceRef;

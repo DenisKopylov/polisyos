@@ -203,7 +203,7 @@ describe("Phase 3.2 production slice adapters", () => {
     ).toBe(true);
   });
 
-  it("reports registered inventory and leaves unmeasured connector telemetry unknown", () => {
+  it("reports registered inventory without projecting unmeasured connector telemetry", () => {
     const cards = buildConnectorCharacterCards({
       connectors,
       profiles,
@@ -213,14 +213,10 @@ describe("Phase 3.2 production slice adapters", () => {
     expect(cards[0]).toMatchObject({
       connectorId: "world-bank",
       datasetCount: 3,
-      errorBudgetBurn: expect.objectContaining({
-        metric_id: "connector.world-bank.error_budget_burn",
-        point: null,
-        time: null,
-      }),
       loaded: true,
       profileCount: 1,
     });
+    expect(cards[0]).not.toHaveProperty("errorBudgetBurn");
     expect(cards[0]).not.toHaveProperty("retryProfile");
     expect(cards[0]).not.toHaveProperty("costTier");
     expect(cards[0]).not.toHaveProperty("latencyP50Ms");
@@ -246,13 +242,9 @@ describe("Phase 3.2 production slice adapters", () => {
 
     expect(cards[0]).toMatchObject({
       datasetCount: 0,
-      errorBudgetBurn: expect.objectContaining({
-        metric_id: "connector.offline.error_budget_burn",
-        point: null,
-        quantity_class: "decision",
-      }),
       loaded: false,
     });
+    expect(cards[0]).not.toHaveProperty("errorBudgetBurn");
     expect(cards[0]).not.toHaveProperty("retryProfile");
   });
 

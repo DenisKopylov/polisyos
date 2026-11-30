@@ -57,12 +57,11 @@ describe("ConnectorCharacterCards", () => {
 
     for (const article of articles) {
       const card = within(article);
-      const burn = card.getByTestId("quantity");
-      expect(burn).toHaveTextContent("Unknown");
-      expect(burn).toHaveAttribute("data-quantity-presentation", "unknown");
-      expect(burn).toHaveAttribute("data-lineage-status", "untraced");
+      expect(card.queryByTestId("quantity")).not.toBeInTheDocument();
       expect(
-        card.queryByText(/p50|p95|cost|last green|connector facts/i),
+        card.queryByText(
+          /p50|p95|cost|error budget|last green|connector facts/i,
+        ),
       ).toBeNull();
     }
   });

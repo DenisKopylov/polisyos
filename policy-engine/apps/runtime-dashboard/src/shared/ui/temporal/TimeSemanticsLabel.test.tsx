@@ -14,6 +14,34 @@ describe("TimeSemanticsLabel", () => {
     rerender(
       <TimeSemanticsLabel
         epochSemantics={{
+          asOf: null,
+          asOfReason: "owner_time_not_established",
+          currentEpochRef: null,
+          epochRefs: [],
+          kind: "admitted",
+          projectionSemanticHash: `sha256:${"b".repeat(64)}`,
+          revalidationRequired: false,
+          status: "not_established",
+          validityStatus: null,
+        }}
+        freshness={{
+          basis: "source_timestamp",
+          observed_at: "2026-07-20T09:00:00Z",
+          source_as_of: "2026-07-19T12:00:00Z",
+          state: "observed",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("time-semantics-revalidation")).toHaveTextContent(
+      /Revalidation:\s*not established/u,
+    );
+    expect(screen.getByTestId("time-semantics-observed-at")).toHaveTextContent(
+      "2026-07-20T09:00:00Z",
+    );
+
+    rerender(
+      <TimeSemanticsLabel
+        epochSemantics={{
           asOf: "2026-07-20T12:00:00Z",
           asOfReason: null,
           currentEpochRef: `sha256:${"a".repeat(64)}`,

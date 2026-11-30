@@ -5,8 +5,6 @@ import {
   createInteractionState,
   type InteractionState,
 } from "@/shared/lib/domain/statusOwnership";
-import { untracedDecisionQuantity } from "@/shared/ui/quantity";
-import type { QuantityValueOutput } from "@polisyos/runtime-api-client";
 
 export type FreshnessBraidThread = {
   connectorId: string;
@@ -43,7 +41,6 @@ export type FreshnessBraidView = {
 export type ConnectorCharacterCard = {
   connectorId: string;
   datasetCount: number | null;
-  errorBudgetBurn: QuantityValueOutput;
   loaded: boolean | null;
   namespace: string;
   profileCount: number;
@@ -277,14 +274,6 @@ export function buildConnectorCharacterCards(input: {
     (connector) => ({
       connectorId: connector.connectorId,
       datasetCount: connector.datasetCount,
-      errorBudgetBurn: untracedDecisionQuantity({
-        label: "Error budget burn",
-        metricId: `connector.${connector.connectorId}.error_budget_burn`,
-        point: null,
-        reasonCode: "connector_projection_without_runtime_quantity",
-        trackingIssue: "ATLAS-DS4-C06",
-        unit: { code: "1", display: "ratio", system: "ucum" },
-      }),
       loaded: connector.loaded,
       namespace: connector.namespace,
       profileCount: connector.profileIds.length,

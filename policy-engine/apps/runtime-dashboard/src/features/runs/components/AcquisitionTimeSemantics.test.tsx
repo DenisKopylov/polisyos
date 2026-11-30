@@ -426,7 +426,7 @@ describe("acquisition decision-root time semantics", () => {
       branchSemantics: "case-workspace-time-semantics",
     },
   ])(
-    "keeps the case boundary and $branch branch under the same scoped epoch evidence",
+    "keeps the case boundary and $branch branch unestablished without a scoped epoch read",
     ({ routes, branchRoot, branchSemantics }) => {
       useAcquisitionRoutesMock.mockReturnValue({
         data: { packet: { routes, run_id: "run-1" } },
@@ -457,33 +457,19 @@ describe("acquisition decision-root time semantics", () => {
         }
       }
 
-      expectCaseTimes({
-        "as-of": "2026-08-29T12:00:00Z",
-        epoch: digest("a"),
-        "epoch-status": "current",
-        validity: "active",
-        revalidation: "not required",
-      });
-
-      rerender(caseTree(queryClient, epoch("revalidation_required")));
-      expect(screen.getByTestId("case-workspace-page")).toBe(caseRoot);
-      expect(within(caseRoot).getByTestId(branchRoot)).toBe(selectedBranch);
-      expectCaseTimes({
-        "as-of": "2026-08-29T13:00:00Z",
-        epoch: digest("b"),
-        "epoch-status": "revalidation required",
-        validity: "review_required",
-        revalidation: "required",
-      });
-
-      rerender(caseTree(queryClient));
-      expectCaseTimes({
+      const unestablished = {
         "as-of": "epoch_projection_not_established",
         epoch: "Epoch not established",
         "epoch-status": "not established",
         validity: "not established",
         revalidation: "not established",
-      });
+      };
+      expectCaseTimes(unestablished);
+
+      rerender(caseTree(queryClient, epoch("revalidation_required")));
+      expect(screen.getByTestId("case-workspace-page")).toBe(caseRoot);
+      expect(within(caseRoot).getByTestId(branchRoot)).toBe(selectedBranch);
+      expectCaseTimes(unestablished);
     },
   );
 });

@@ -4,13 +4,14 @@ import {
   useSuspenseQuery,
 } from "@tanstack/react-query";
 
+import { AuthSessionChangedError } from "@/app/auth/authSession";
 import {
   RUNS_DEFAULT_LIMIT,
   RUNS_SAMPLE_LIMIT,
   RUNS_SAMPLE_STALE_MS,
 } from "@/shared/lib/constants";
 import { runtimeApiClient } from "../client";
-import { createRuntimeApiError } from "../http";
+import { classifyRuntimeApiError, createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
 import { runsListSchema } from "../validators";
 
@@ -58,7 +59,31 @@ export function runsQueryOptions(filters: RunsFilters) {
 
   return queryOptions({
     queryKey: queryKeys.runs(filters),
-    queryFn: () => fetchRuns(filters),
+    queryFn: async (context) => {
+      try {
+        return await fetchRuns(filters);
+      } catch (error) {
+        const kind = classifyRuntimeApiError(error);
+        const accessWithdrawn =
+          kind === "auth" ||
+          kind === "forbidden" ||
+          error instanceof AuthSessionChangedError;
+        if (accessWithdrawn && !context.signal.aborted) {
+          const entry = context.client
+            .getQueryCache()
+            .find({ queryKey: context.queryKey, exact: true });
+          if (entry?.state.data !== undefined) {
+            // Keep the refusal and retry observable without retaining denied rows.
+            entry.setState({
+              data: undefined,
+              dataUpdatedAt: 0,
+              status: "pending",
+            });
+          }
+        }
+        throw error;
+      }
+    },
     staleTime: isSampleQuery ? RUNS_SAMPLE_STALE_MS : 30_000,
   });
 }

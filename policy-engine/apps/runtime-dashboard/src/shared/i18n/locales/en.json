@@ -3085,6 +3085,7 @@
     "returnToChat": "Return to Chat",
     "newAnalysis": "New Analysis",
     "myAnalyses": "My Analyses",
+    "historyRetainedNotice": "Showing the last loaded runs. Their status may have changed.",
     "welcomeTitle": "What policy would you like to analyze?",
     "welcomeSubtitle": "Describe your question in natural language. The system will collect data, build causal models, and produce a verified decision.",
     "statusPlanning": "Planning analysis...",

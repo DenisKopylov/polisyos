@@ -548,9 +548,10 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
   "8000a1b024baee638a4292b8e7e4216c8fe0e90b678d103ddc1da3fb4152129b";
-// The repair archive adds copy to the two active locale catalogs.
+// E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
+  "clerk.historyRetainedNotice",
   "pages.composer.artifactIdInvalid",
   "phase32.freshness.runCandidatesAndPlans",
   "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_denominator_state",

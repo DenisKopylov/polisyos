@@ -27,11 +27,10 @@ function getPages() {
   );
 }
 
-/** @type {{ baseUrl: string; client: RuntimeApiClient | null; governedProjectionCount: number | null }} */
+/** @type {{ baseUrl: string; client: RuntimeApiClient | null }} */
 const state = {
   baseUrl: "http://127.0.0.1:8000",
   client: null,
-  governedProjectionCount: null,
 };
 
 const elements = {
@@ -73,31 +72,72 @@ const elements = {
   timelineSummary: requireElement("timeline-summary", HTMLElement),
 };
 
+const clearResults = {
+  runs: () => {
+    elements.runsState.textContent = "";
+    elements.runsTable.replaceChildren();
+  },
+  timeline: () => {
+    elements.timelineSummary.textContent = "";
+    elements.timelineEvents.replaceChildren();
+    elements.nodeGraph.replaceChildren();
+  },
+  nodeDebug: () => {
+    elements.nodeDebugView.textContent = "";
+  },
+  artifact: () => {
+    elements.artifactView.textContent = "";
+  },
+};
+
+/** @typedef {keyof typeof clearResults} ResultSurface */
+/** @type {Map<ResultSurface, symbol>} */
+const requests = new Map();
+
+/** @param {ResultSurface} surface */
+function resetSurface(surface) {
+  requests.delete(surface);
+  clearResults[surface]();
+}
+
+/** @param {ResultSurface} surface */
+function beginRequest(surface) {
+  const client = ensureClient();
+  resetSurface(surface);
+  const request = Symbol(surface);
+  requests.set(surface, request);
+  return {
+    client,
+    isCurrent: () =>
+      state.client === client && requests.get(surface) === request,
+  };
+}
+
 /** @param {string} baseUrl */
 function connectClient(baseUrl) {
   state.baseUrl = baseUrl.replace(/\/$/, "");
-  const client = new RuntimeApiClient({ baseUrl: state.baseUrl });
-  state.client = client;
-  elements.runsState.textContent = `Connected to ${state.baseUrl}`;
-  void renderGovernedProjectionCatalogProof(client, state.baseUrl);
+  state.client = new RuntimeApiClient({ baseUrl: state.baseUrl });
+  resetSurface("timeline");
+  resetSurface("nodeDebug");
+  resetSurface("artifact");
+  void renderGovernedProjectionCatalogProof(state.baseUrl);
 }
 
 /**
  * Prove the reference shell consumes the shared generated-client home without
  * introducing a DS3 UI route.
- * @param {RuntimeApiClient} client
  * @param {string} baseUrl
  */
-async function renderGovernedProjectionCatalogProof(client, baseUrl) {
+async function renderGovernedProjectionCatalogProof(baseUrl) {
+  const { client, isCurrent } = beginRequest("runs");
+  elements.runsState.textContent = `Connected to ${baseUrl}`;
   const proof = await verifyGovernedProjectionCatalog(client);
-  if (state.client !== client) {
+  if (!isCurrent()) {
     return;
   }
   if (proof.status === "available") {
-    state.governedProjectionCount = proof.projectionCount;
     elements.runsState.textContent = `Connected to ${baseUrl}; governed projections: ${proof.projectionCount}`;
   } else {
-    state.governedProjectionCount = null;
     elements.runsState.textContent = `Connected to ${baseUrl}; projection catalog unavailable: ${proof.reason}`;
   }
 }
@@ -135,62 +175,78 @@ function showPage(page) {
 /** @param {any} payload */
 function renderRuns(payload) {
   const rows = /** @type {Array<any>} */ (payload.runs || []);
-  elements.runsTable.innerHTML = rows
-    .map((run) => {
-      const statusClass = `status-${String(run.status || "").toLowerCase()}`;
-      return `
-        <tr data-run-id="${run.run_id}">
-          <td><code>${run.run_id}</code></td>
-          <td><span class="badge core">${run.source_kind}</span></td>
-          <td class="${statusClass}">${run.status}</td>
-          <td>${run.started_at || "-"}</td>
-          <td>${run.tenant_id || "&lt;unscoped&gt;"}</td>
-          <td>${run.duration_ms ?? "-"}</td>
-        </tr>
-      `;
-    })
-    .join("");
+  for (const run of rows) {
+    const row = elements.runsTable.insertRow();
+    row.dataset.runId = run.run_id;
 
-  elements.runsTable.querySelectorAll("tr").forEach((row) => {
+    const runIdCode = document.createElement("code");
+    runIdCode.textContent = run.run_id;
+    row.insertCell().append(runIdCode);
+
+    const source = document.createElement("span");
+    source.className = "badge core";
+    source.textContent = run.source_kind;
+    row.insertCell().append(source);
+
+    const status = row.insertCell();
+    status.textContent = run.status;
+    const statusKey = String(run.status || "").toLowerCase();
+    if (/^[a-z0-9_-]+$/.test(statusKey)) {
+      status.classList.add(`status-${statusKey}`);
+    }
+    row.insertCell().textContent = run.started_at || "-";
+    row.insertCell().textContent = run.tenant_id || "<unscoped>";
+    row.insertCell().textContent = String(run.duration_ms ?? "-");
+
     row.addEventListener("click", () => {
       const runId = row.dataset.runId;
       if (!runId) {
         return;
       }
+      resetSurface("timeline");
+      resetSurface("nodeDebug");
       elements.timelineRunId.value = runId;
       elements.nodeDebugRunId.value = runId;
       showPage("timeline");
     });
-  });
+  }
 }
 
 /** @param {Array<any> | undefined} events */
 function renderTimelineEvents(events) {
-  elements.timelineEvents.innerHTML = (events || [])
-    .map(
-      (event) => `
-      <tr>
-        <td>${event.index}</td>
-        <td>${event.timestamp}</td>
-        <td>${event.phase}</td>
-        <td>${event.event}</td>
-        <td>${event.error_count ?? 0}</td>
-      </tr>
-    `,
-    )
-    .join("");
+  for (const event of events || []) {
+    const row = elements.timelineEvents.insertRow();
+    row.insertCell().textContent = String(event.index);
+    row.insertCell().textContent = event.timestamp;
+    row.insertCell().textContent = event.phase;
+    row.insertCell().textContent = event.event;
+    row.insertCell().textContent = String(event.error_count ?? 0);
+  }
 }
 
 /** @param {Array<any> | undefined} nodes */
 function renderNodeGraph(nodes) {
-  const chips = (nodes || [])
-    .map((node) => {
-      const status = node.status || "unknown";
-      return `<div class="node-chip"><strong>${node.alias}</strong><br/>status=${status}<br/>duration=${node.duration_ms ?? 0}ms</div>`;
-    })
-    .join("");
-  elements.nodeGraph.innerHTML =
-    chips || '<div class="node-chip">No node records</div>';
+  if (!nodes?.length) {
+    const chip = document.createElement("div");
+    chip.className = "node-chip";
+    chip.textContent = "No node records";
+    elements.nodeGraph.append(chip);
+    return;
+  }
+  for (const node of nodes) {
+    const chip = document.createElement("div");
+    chip.className = "node-chip";
+    const alias = document.createElement("strong");
+    alias.textContent = node.alias;
+    chip.append(
+      alias,
+      document.createElement("br"),
+      `status=${node.status || "unknown"}`,
+      document.createElement("br"),
+      `duration=${node.duration_ms ?? 0}ms`,
+    );
+    elements.nodeGraph.append(chip);
+  }
 }
 
 elements.connectionForm.addEventListener("submit", (event) => {
@@ -206,21 +262,26 @@ elements.tabs.forEach((tab) => {
 
 elements.runsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const client = ensureClient();
+  const { client, isCurrent } = beginRequest("runs");
   try {
     const limit = Number(elements.runsLimit.value || 50);
     const status = elements.runsStatus.value.trim() || undefined;
     const payload = await client.listRuns({ limit, status });
-    elements.runsState.textContent = `Loaded ${payload.page?.count ?? 0} runs.`;
-    renderRuns(payload);
+    if (isCurrent()) {
+      renderRuns(payload);
+      elements.runsState.textContent = `Loaded ${payload.page?.count ?? 0} runs.`;
+    }
   } catch (error) {
-    elements.runsState.textContent = String(error);
+    if (isCurrent()) {
+      clearResults.runs();
+      elements.runsState.textContent = String(error);
+    }
   }
 });
 
 elements.timelineForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const client = ensureClient();
+  const { client, isCurrent } = beginRequest("timeline");
   const runId = elements.timelineRunId.value.trim();
   if (!runId) {
     elements.timelineSummary.textContent = "run_id is required";
@@ -228,7 +289,13 @@ elements.timelineForm.addEventListener("submit", async (event) => {
   }
   try {
     const timeline = await client.getRunTimeline({ run_id: runId });
+    if (!isCurrent()) {
+      return;
+    }
     const nodes = await client.getRunNodes({ run_id: runId });
+    if (!isCurrent()) {
+      return;
+    }
     setJson(elements.timelineSummary, {
       source_kind: timeline.timeline?.source_kind,
       summary: timeline.timeline?.summary,
@@ -237,13 +304,16 @@ elements.timelineForm.addEventListener("submit", async (event) => {
     renderTimelineEvents(timeline.timeline?.events || []);
     renderNodeGraph(nodes.nodes || []);
   } catch (error) {
-    elements.timelineSummary.textContent = String(error);
+    if (isCurrent()) {
+      clearResults.timeline();
+      elements.timelineSummary.textContent = String(error);
+    }
   }
 });
 
 elements.nodeDebugForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const client = ensureClient();
+  const { client, isCurrent } = beginRequest("nodeDebug");
   const runId = elements.nodeDebugRunId.value.trim();
   const alias = elements.nodeDebugAlias.value.trim();
   if (!runId || !alias) {
@@ -252,15 +322,19 @@ elements.nodeDebugForm.addEventListener("submit", async (event) => {
   }
   try {
     const payload = await client.getNodeDebug({ run_id: runId, alias });
-    setJson(elements.nodeDebugView, payload);
+    if (isCurrent()) {
+      setJson(elements.nodeDebugView, payload);
+    }
   } catch (error) {
-    elements.nodeDebugView.textContent = String(error);
+    if (isCurrent()) {
+      elements.nodeDebugView.textContent = String(error);
+    }
   }
 });
 
 /** @param {"manifest" | "content" | "lineage" | "schema"} mode */
 async function loadArtifact(mode) {
-  const client = ensureClient();
+  const { client, isCurrent } = beginRequest("artifact");
   const artifactId = elements.artifactId.value.trim();
   if (!artifactId) {
     elements.artifactView.textContent = "artifact_id is required";
@@ -284,9 +358,13 @@ async function loadArtifact(mode) {
     } else {
       payload = await client.getArtifactSchema({ artifact_id: artifactId });
     }
-    setJson(elements.artifactView, payload);
+    if (isCurrent()) {
+      setJson(elements.artifactView, payload);
+    }
   } catch (error) {
-    elements.artifactView.textContent = String(error);
+    if (isCurrent()) {
+      elements.artifactView.textContent = String(error);
+    }
   }
 }
 

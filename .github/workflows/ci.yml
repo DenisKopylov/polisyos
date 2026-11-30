@@ -61,7 +61,8 @@ jobs:
   frontend-quality:
     name: Standard PR / Frontend quality
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Lint alone consumed over 20 minutes on the selected hosted runner.
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: policy-engine/apps/runtime-dashboard

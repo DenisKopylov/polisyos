@@ -85,6 +85,12 @@ DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE = (
     "with each exact landing delta, then transformed only by exact source "
     "reconciliation rebindings; counts are derived summaries"
 )
+DS18_TIME_SEMANTICS_CURRENT_ENTRANTS_COMPOSITION_RULE = (
+    "current obligations equal the immutable freeze mapping disjoint-unioned "
+    "with each exact landing delta, then transformed by exact source reconciliation "
+    "rebindings and disjoint-unioned with admitted current source entrants; "
+    "counts are derived summaries"
+)
 DS18_TIME_SEMANTICS_GIT_REGISTER_REF = (
     "policy-engine/architecture/atlas_surfaces/frontend-disposition-register.json"
 )
@@ -124,8 +130,15 @@ class _DS18RootRelocation(NamedTuple):
     after_sha256: str
 
 
+class _DS18RootAdmission(NamedTuple):
+    selector: tuple[str, str, int]
+    source_sha256: str
+    classification: str
+
+
 # Explicit current-source relocations require reviewed old and new render roots.
 DS18_CURRENT_SOURCE_ROOT_RELOCATIONS: tuple[_DS18RootRelocation, ...] = ()
+DS18_CURRENT_SOURCE_ROOT_ADMISSIONS: tuple[_DS18RootAdmission, ...] = ()
 
 DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF = (
     "policy-engine/architecture/generated_artifacts.toml"
@@ -17951,6 +17964,41 @@ def _ds18_rebinding_destination(selector: tuple[str, str, int]) -> dict[str, str
     return {"path": selector[0], "component_identity": selector[1], "occurrence": selector[2]}
 
 
+def _ds18_current_source_entrants(
+    entered: set[tuple[str, str, int]],
+    current: Mapping[tuple[str, str, int], Mapping[str, Any]],
+    task_d_coverage: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Recompute the exact later obligations authorized for the current checkpoint."""
+    declarations = DS18_CURRENT_SOURCE_ROOT_ADMISSIONS
+    expected = {admission.selector: admission for admission in declarations}
+    if len(expected) != len(declarations) or set(expected) != entered:
+        raise ValueError("DS18 source root admissions disagree with the entered obligation set")
+    task_d_roots = _ds18_coverage_root_index(task_d_coverage)
+    previous_paths = {file_row["path"] for file_row in task_d_coverage["files"]}
+    entrants: list[dict[str, Any]] = []
+    for selector in sorted(entered):
+        admission = expected[selector]
+        binding = _ds18_obligation_binding(current[selector])
+        if (
+            binding["root_source_sha256"] != admission.source_sha256
+            or binding["classification"] != admission.classification
+        ):
+            raise ValueError(
+                f"DS18 source root admission disagrees: {_ds18_selector_label(selector)}"
+            )
+        if selector in task_d_roots:
+            change_kind = "reclassified"
+        elif selector[0] in previous_paths:
+            change_kind = "source_added_existing_file"
+        else:
+            change_kind = "source_added_new_file"
+        entrants.append(
+            {**_ds18_rebinding_destination(selector), **binding, "change_kind": change_kind}
+        )
+    return entrants
+
+
 def _ds18_rebinding_manifest_sha256(
     entries: Sequence[Mapping[str, Any]],
 ) -> str:
@@ -18451,11 +18499,16 @@ def _build_ds18_time_semantics_lineage(
         }
         entered = set(stage_roots) - previous_selectors
         exited = previous_selectors - set(stage_roots)
-        if entered or exited:
+        if exited or (historical and entered):
             raise ValueError(
                 "DS18 current obligation membership requires a new slice landing:"
                 f"entered={sorted(entered)}:exited={sorted(exited)}"
             )
+        entrants = (
+            []
+            if historical
+            else _ds18_current_source_entrants(entered, stage_roots, task_d_coverage)
+        )
         rebindings: list[dict[str, Any]] = []
         for selector in sorted(previous_obligated):
             destination = relocations.get(selector, selector)
@@ -18496,12 +18549,14 @@ def _build_ds18_time_semantics_lineage(
             "root_manifest_sha256": stage_coverage["root_manifest_sha256"],
             "obligation_manifest_sha256": (_ds18_obligation_manifest_sha256(stage_roots)),
             "obligation_count_summary": len(stage_roots),
-            "entered_root_count": 0,
+            "entered_root_count": len(entrants),
             "exited_root_count": 0,
             "rebound_root_count": len(rebindings),
             "rebound_manifest_sha256": (_ds18_rebinding_manifest_sha256(rebindings)),
             "rebindings": rebindings,
         }
+        if entrants:
+            reconciliation["entrants"] = entrants
         checkpoint_errors = _ds18_source_checkpoint_errors(
             reconciliation,
             stage_coverage,
@@ -18513,11 +18568,16 @@ def _build_ds18_time_semantics_lineage(
             raise ValueError("DS18 Task-D source receipt disagrees with the archived receipt")
         source_reconciliations.append(reconciliation)
         previous_obligated = stage_roots
+    composition_rule = (
+        DS18_TIME_SEMANTICS_CURRENT_ENTRANTS_COMPOSITION_RULE
+        if any("entrants" in receipt for receipt in source_reconciliations)
+        else DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE
+    )
     return {
         "schema_id": DS18_TIME_SEMANTICS_LINEAGE_SCHEMA_ID,
         "predicate_provenance": "recomputed",
         "selector_identity": DS18_TIME_SEMANTICS_LINEAGE_SELECTOR_IDENTITY,
-        "composition_rule": DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE,
+        "composition_rule": composition_rule,
         "freeze": freeze,
         "landings": landings,
         "source_reconciliations": source_reconciliations,
@@ -18530,7 +18590,7 @@ def _validate_ds18_time_semantics_lineage(
     *,
     git_blob_loader: Callable[[str, str], bytes] = _ds18_git_blob,
 ) -> dict[str, Any] | None:
-    """Prove current obligations are the freeze plus exact disjoint landings."""
+    """Prove current obligations from exact landings and source reconciliation."""
     if not isinstance(coverage, Mapping):
         errors.append("ds18_time_semantics_lineage_coverage_missing")
         return None
@@ -18544,9 +18604,6 @@ def _validate_ds18_time_semantics_lineage(
         errors.append("ds18_time_semantics_lineage_provenance_drift")
     if lineage.get("selector_identity") != DS18_TIME_SEMANTICS_LINEAGE_SELECTOR_IDENTITY:
         errors.append("ds18_time_semantics_lineage_selector_identity_drift")
-    if lineage.get("composition_rule") != DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE:
-        errors.append("ds18_time_semantics_lineage_composition_rule_drift")
-
     resolved_freeze = _ds18_resolve_lineage_checkpoint(
         lineage.get("freeze"),
         label="freeze",
@@ -18791,8 +18848,27 @@ def _validate_ds18_time_semantics_lineage(
         }
         entered_selectors = set(stage_by_origin) - set(composed_obligated)
         exited_selectors = set(composed_obligated) - set(stage_by_origin)
-        if entered_selectors or exited_selectors or len(stage_by_origin) != len(stage_obligated):
+        if (
+            exited_selectors
+            or (historical and entered_selectors)
+            or len(stage_by_origin) != len(stage_obligated)
+        ):
             errors.append(f"ds18_time_semantics_source_membership_drift:{landing_id}")
+        try:
+            entrants = (
+                []
+                if historical
+                else _ds18_current_source_entrants(
+                    entered_selectors, stage_obligated, task_d_coverage
+                )
+            )
+        except ValueError as exc:
+            errors.append(f"ds18_time_semantics_source_admissions_invalid:{landing_id}:{exc}")
+            continue
+        if (entrants and reconciliation.get("entrants") != entrants) or (
+            not entrants and "entrants" in reconciliation
+        ):
+            errors.append(f"ds18_time_semantics_source_admission_receipt_drift:{landing_id}")
         rebound_selectors = {
             selector
             for selector in set(composed_obligated) & set(stage_by_origin)
@@ -18895,11 +18971,23 @@ def _validate_ds18_time_semantics_lineage(
             freeze_selectors = {
                 relocations.get(selector, selector) for selector in freeze_selectors
             }
+        if entrants:
+            composed_obligated.update(
+                {selector: stage_obligated[selector] for selector in entered_selectors}
+            )
         source_counts[landing_id] = {
             "entered": len(entered_selectors),
             "exited": len(exited_selectors),
             "rebound": len(rebound_selectors),
         }
+    current_source_counts = source_counts.get(DS18_CURRENT_SOURCE_RECONCILIATION_ID)
+    expected_composition_rule = (
+        DS18_TIME_SEMANTICS_CURRENT_ENTRANTS_COMPOSITION_RULE
+        if current_source_counts and current_source_counts["entered"]
+        else DS18_TIME_SEMANTICS_LINEAGE_COMPOSITION_RULE
+    )
+    if lineage.get("composition_rule") != expected_composition_rule:
+        errors.append("ds18_time_semantics_lineage_composition_rule_drift")
     for selector in sorted(freeze_selectors - set(current_obligated)):
         errors.append(
             f"ds18_time_semantics_frozen_obligation_missing:{_ds18_selector_label(selector)}"

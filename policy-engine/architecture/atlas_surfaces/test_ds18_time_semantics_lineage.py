@@ -405,19 +405,21 @@ def test_source_checkpoint_binds_current_scanner_and_manifest_bytes() -> None:
 
 
 @contextmanager
-def _checkpoint_with_panel(
+def _checkpoint_with_source(
     task_d_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
-    panel_bytes: bytes,
+    source_bytes: bytes,
+    *,
+    source_path: str = checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH,
 ) -> Iterator[Path]:
     """Bind an actual source-only commit while preserving archive fixture bytes."""
     monkeypatch.setattr(checker, "REPO_ROOT", task_d_workspace)
-    adjustment = task_d_workspace / checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
+    adjustment = task_d_workspace / source_path
     original = adjustment.read_bytes()
     repo = task_d_workspace.parent
     _, archived_source = checker.DS18_TIME_SEMANTICS_SOURCE_RECONCILIATIONS[0]
     try:
-        adjustment.write_bytes(panel_bytes)
+        adjustment.write_bytes(source_bytes)
         _git(repo, "add", "--", str(adjustment.relative_to(repo)))
         tree = _git(repo, "write-tree").decode().strip()
         current = (
@@ -452,7 +454,7 @@ def current_checkpoint(
     """Create one real source-only commit with the same obligation selectors."""
     panel = task_d_workspace / checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
     # Move the real render roots without changing their subtrees or ownership.
-    with _checkpoint_with_panel(
+    with _checkpoint_with_source(
         task_d_workspace, monkeypatch, b"\n" + panel.read_bytes()
     ) as source:
         with_current = _register()
@@ -570,7 +572,7 @@ def test_current_checkpoint_relocates_only_the_exact_bound_roots(
     data = _register()
     historical = data["ds18_time_semantics_coverage"]
     archived_roots = checker._ds18_coverage_root_index(historical)
-    with _checkpoint_with_panel(task_d_workspace, monkeypatch, source):
+    with _checkpoint_with_source(task_d_workspace, monkeypatch, source):
         coverage = _fresh_coverage()
         live_roots = checker._ds18_coverage_root_index(coverage)
         with pytest.raises(ValueError, match="membership requires a new slice"):
@@ -634,3 +636,121 @@ def test_current_checkpoint_relocates_only_the_exact_bound_roots(
             )
             with pytest.raises(ValueError, match="root relocation disagrees"):
                 checker._build_ds18_time_semantics_lineage(coverage)
+
+
+def test_current_checkpoint_admits_only_a_bound_new_obligation(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH
+    opening = (task_d_workspace / path).read_bytes()
+    body = b'<dd className="min-w-0">{children}</dd>'
+    assert opening.count(body) == 1
+    source = opening.replace(
+        body, b'<dd className="min-w-0"><CurrentDetail payload={children} /></dd>'
+    )
+    source += (
+        b"\nfunction CurrentDetail({payload}: {payload: ReactNode})"
+        b" { return <span>{payload}</span>; }\n"
+    )
+    selector = (path, "CurrentDetail", 0)
+    data = _register()
+    historical = data["ds18_time_semantics_coverage"]["historical_lineage"]
+    with _checkpoint_with_source(task_d_workspace, monkeypatch, source):
+        coverage = _fresh_coverage()
+        live = checker._ds18_coverage_root_index(coverage)[selector]
+        with pytest.raises(ValueError, match="entered obligation set"):
+            checker._build_ds18_time_semantics_lineage(coverage)
+        admission = checker._DS18RootAdmission(
+            selector, live["root_source_sha256"], "inherits_admitted_dom"
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_ADMISSIONS", (admission,))
+        coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
+        data["ds18_time_semantics_coverage"] = coverage
+        assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
+        errors: list[str] = []
+        summary = checker._validate_ds18_time_semantics_coverage(data, errors)
+        assert errors == []
+        assert summary["current_obligated_root_count"] == 127
+        lineage = coverage["historical_lineage"]
+        previous_rule = historical["composition_rule"]
+        current_rule = lineage["composition_rule"]
+        assert current_rule != previous_rule
+        lineage["composition_rule"] = previous_rule
+        assert checker._schema_errors(data, checker.SCHEMA_PATH)
+        errors.clear()
+        checker._validate_ds18_time_semantics_lineage(coverage, errors)
+        assert "ds18_time_semantics_lineage_composition_rule_drift" in errors
+        lineage["composition_rule"] = current_rule
+
+        steps = lineage["source_reconciliations"]
+        assert steps[0] == historical["source_reconciliations"][0]
+        current = steps[-1]
+        assert current["entered_root_count"] == 1
+        assert current["entrants"] == [
+            {
+                "path": path,
+                "component_identity": "CurrentDetail",
+                "occurrence": 0,
+                "root_id": live["root_id"],
+                "root_source_sha256": live["root_source_sha256"],
+                "classification": "inherits_admitted_dom",
+                "change_kind": "source_added_existing_file",
+            }
+        ]
+        current["entrants"][0]["change_kind"] = "reclassified"
+        errors.clear()
+        checker._validate_ds18_time_semantics_lineage(coverage, errors)
+        assert "ds18_time_semantics_source_admission_receipt_drift:E02-dashboard-current" in errors
+
+        monkeypatch.setattr(
+            checker,
+            "DS18_CURRENT_SOURCE_ROOT_ADMISSIONS",
+            (admission._replace(classification="decision_bearing"),),
+        )
+        with pytest.raises(ValueError, match="source root admission disagrees"):
+            checker._build_ds18_time_semantics_lineage(coverage)
+
+
+def test_first_render_root_keeps_the_existing_task_d_file_identity(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "apps/runtime-dashboard/src/features/runs/components/MetricCard.tsx"
+    data = _register()
+    historical = data["ds18_time_semantics_coverage"]
+    (old_file,) = [row for row in historical["files"] if row["path"] == path]
+    assert old_file["roots"] == []
+    source = (
+        b"import { epochNonreceipt, TimeSemanticsLabel } from "
+        b'"@/shared/ui/temporal/TimeSemanticsLabel";\n'
+        + (task_d_workspace / path).read_bytes()
+        + b"\nexport function CurrentMetricTiming() {"
+        b" return <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />; }\n"
+    )
+    selector = (path, "CurrentMetricTiming", 0)
+    monkeypatch.setattr(
+        checker,
+        "DS18_TIME_SEMANTICS_DIRECT_FILES",
+        checker.DS18_TIME_SEMANTICS_DIRECT_FILES | {path},
+    )
+    monkeypatch.setitem(
+        checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS,
+        path,
+        checker.DS18_TIME_SEMANTICS_BEHAVIOR_TESTS[checker.DS17_CONFIDENCE_LEDGER_PANEL_PATH],
+    )
+    with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
+        coverage = _fresh_coverage()
+        live = checker._ds18_coverage_root_index(coverage)[selector]
+        monkeypatch.setattr(
+            checker,
+            "DS18_CURRENT_SOURCE_ROOT_ADMISSIONS",
+            (checker._DS18RootAdmission(selector, live["root_source_sha256"], "decision_bearing"),),
+        )
+        coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
+        current = coverage["historical_lineage"]["source_reconciliations"][-1]
+        (entrant,) = current["entrants"]
+        assert entrant["path"] == path
+        assert entrant["change_kind"] == "source_added_existing_file"
+        data["ds18_time_semantics_coverage"] = coverage
+        errors: list[str] = []
+        checker._validate_ds18_time_semantics_coverage(data, errors)
+        assert errors == []

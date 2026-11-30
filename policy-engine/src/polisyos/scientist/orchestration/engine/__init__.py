@@ -7,6 +7,7 @@ from importlib import import_module
 __all__ = [
     "read_retained_budget_snapshot",
     "verify_completed_standard_invocations_historical",
+    "matches_retained_binary_sensitivity_component_identity",
     "ProducerBudgetObservation",
     "ProducerBudgetSourceError",
     "BudgetInvocationCapacityObservation",
@@ -143,6 +144,10 @@ __all__ = [
 ]
 
 _EXPORTS = {
+    "matches_retained_binary_sensitivity_component_identity": (
+        "polisyos.scientist.orchestration.engine.component_identity",
+        "matches_retained_binary_sensitivity_component_identity",
+    ),
     "read_retained_budget_snapshot": (
         "polisyos.scientist.orchestration.engine.producer_budget",
         "read_retained_budget_snapshot",

@@ -1925,6 +1925,9 @@ export type RunRecursiveCycleBranchFailure =
 export type RunRecursiveCycleCheckpoint =
   RuntimeApiComponents["schemas"]["RunRecursiveCycleCheckpoint"];
 
+export type RunSensitivityDiagnosticProjection =
+  RuntimeApiComponents["schemas"]["RunSensitivityDiagnosticProjection"];
+
 export type RunStressScenarioProjection =
   RuntimeApiComponents["schemas"]["RunStressScenarioProjection"];
 

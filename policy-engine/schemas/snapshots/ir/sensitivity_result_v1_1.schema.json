@@ -1,0 +1,445 @@
+{
+  "$defs": {
+    "ArtifactID": {
+      "description": "IR-local artifact ID model compatible with CAS interfaces.",
+      "maxLength": 71,
+      "minLength": 71,
+      "pattern": "^sha256:[0-9A-Fa-f]{64}$",
+      "title": "ArtifactID",
+      "type": "string"
+    },
+    "ArtifactRefModel": {
+      "additionalProperties": false,
+      "description": "Provide the common mapping-compatible base contract for artifact refs.",
+      "properties": {
+        "artifact_id": {
+          "$ref": "#/$defs/ArtifactID"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "manifest_profile_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manifest Profile Sha256"
+        },
+        "media_type": {
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id",
+        "kind",
+        "media_type"
+      ],
+      "title": "ArtifactRefModel",
+      "type": "object"
+    },
+    "BenchmarkResult": {
+      "additionalProperties": false,
+      "description": "Cinelli-Hazlett benchmarking result relative to a named observed covariate.\n\nQuantifies how much confounding would be needed (relative to this covariate's\nassociation strength) to explain away the estimated effect.",
+      "properties": {
+        "bias_scale": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bias Scale"
+        },
+        "covariate_name": {
+          "title": "Covariate Name",
+          "type": "string"
+        },
+        "interpretation": {
+          "default": "",
+          "title": "Interpretation",
+          "type": "string"
+        },
+        "r2td_x": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "R2Td X"
+        },
+        "r2yd_x": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "R2Yd X"
+        },
+        "rv_benchmarked": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rv Benchmarked"
+        }
+      },
+      "required": [
+        "covariate_name"
+      ],
+      "title": "BenchmarkResult",
+      "type": "object"
+    },
+    "BinaryRiskSensitivityCandidate": {
+      "additionalProperties": false,
+      "description": "Candidate-only E-value basis for a selected full-population binary TMLE.",
+      "properties": {
+        "authority_purpose": {
+          "const": "diagnostic_candidate_only",
+          "default": "diagnostic_candidate_only",
+          "title": "Authority Purpose",
+          "type": "string"
+        },
+        "control_count": {
+          "minimum": 2,
+          "title": "Control Count",
+          "type": "integer"
+        },
+        "control_event_count": {
+          "minimum": 1,
+          "title": "Control Event Count",
+          "type": "integer"
+        },
+        "effect_scale": {
+          "const": "risk_ratio",
+          "default": "risk_ratio",
+          "title": "Effect Scale",
+          "type": "string"
+        },
+        "estimand_ref": {
+          "$ref": "#/$defs/EstimandASTRef"
+        },
+        "method_evidence_ref": {
+          "$ref": "#/$defs/ArtifactRefModel"
+        },
+        "method_result_ref": {
+          "$ref": "#/$defs/ArtifactRefModel"
+        },
+        "observational_data_ref": {
+          "$ref": "#/$defs/ArtifactRefModel"
+        },
+        "profile": {
+          "const": "selected_binary_tmle_risk_ratio.v1",
+          "default": "selected_binary_tmle_risk_ratio.v1",
+          "title": "Profile",
+          "type": "string"
+        },
+        "risk_control": {
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Risk Control",
+          "type": "number"
+        },
+        "risk_treated": {
+          "exclusiveMaximum": 1.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Risk Treated",
+          "type": "number"
+        },
+        "run_id": {
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "treated_count": {
+          "minimum": 2,
+          "title": "Treated Count",
+          "type": "integer"
+        },
+        "treated_event_count": {
+          "minimum": 1,
+          "title": "Treated Event Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run_id",
+        "observational_data_ref",
+        "estimand_ref",
+        "method_result_ref",
+        "method_evidence_ref",
+        "risk_control",
+        "risk_treated",
+        "control_event_count",
+        "control_count",
+        "treated_event_count",
+        "treated_count"
+      ],
+      "title": "BinaryRiskSensitivityCandidate",
+      "type": "object"
+    },
+    "EValueResult": {
+      "additionalProperties": false,
+      "description": "E value result data model.",
+      "properties": {
+        "ci_crosses_null": {
+          "default": false,
+          "title": "Ci Crosses Null",
+          "type": "boolean"
+        },
+        "ci_rr": {
+          "anyOf": [
+            {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ci Rr"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        },
+        "method": {
+          "minLength": 1,
+          "title": "Method",
+          "type": "string"
+        },
+        "raw_effect": {
+          "title": "Raw Effect",
+          "type": "number"
+        },
+        "rr_equivalent": {
+          "exclusiveMinimum": 0.0,
+          "title": "Rr Equivalent",
+          "type": "number"
+        }
+      },
+      "required": [
+        "raw_effect",
+        "rr_equivalent",
+        "method"
+      ],
+      "title": "EValueResult",
+      "type": "object"
+    },
+    "EstimandASTRef": {
+      "additionalProperties": false,
+      "description": "Stable handle for a persisted normalized estimand AST.",
+      "properties": {
+        "artifact_id": {
+          "$ref": "#/$defs/ArtifactID"
+        },
+        "kind": {
+          "const": "ir.estimand_ast",
+          "default": "ir.estimand_ast",
+          "title": "Kind",
+          "type": "string"
+        },
+        "manifest_profile_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manifest Profile Sha256"
+        },
+        "media_type": {
+          "const": "application/json",
+          "default": "application/json",
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifact_id"
+      ],
+      "title": "EstimandASTRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Sensitivity 1.1 with a required, separate binary-risk diagnostic candidate.",
+  "properties": {
+    "benchmark_covariates": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Benchmark Covariates",
+      "type": "array"
+    },
+    "benchmark_results": {
+      "items": {
+        "$ref": "#/$defs/BenchmarkResult"
+      },
+      "title": "Benchmark Results",
+      "type": "array"
+    },
+    "binary_risk_candidate": {
+      "$ref": "#/$defs/BinaryRiskSensitivityCandidate"
+    },
+    "conversion_method": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Conversion Method"
+    },
+    "e_value": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "E Value"
+    },
+    "e_value_ci_lower": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "E Value Ci Lower"
+    },
+    "e_value_result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EValueResult"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "interpretation": {
+      "default": "",
+      "title": "Interpretation",
+      "type": "string"
+    },
+    "is_robust": {
+      "default": false,
+      "title": "Is Robust",
+      "type": "boolean"
+    },
+    "metadata": {
+      "additionalProperties": true,
+      "title": "Metadata",
+      "type": "object"
+    },
+    "partial_r2_treatment": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Partial R2 Treatment"
+    },
+    "robustness_value": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Robustness Value"
+    },
+    "rosenbaum_gamma": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rosenbaum Gamma"
+    },
+    "rosenbaum_p_value": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rosenbaum P Value"
+    },
+    "schema_version": {
+      "const": "1.1",
+      "default": "1.1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "binary_risk_candidate"
+  ],
+  "title": "BinaryRiskSensitivityResult",
+  "type": "object"
+}

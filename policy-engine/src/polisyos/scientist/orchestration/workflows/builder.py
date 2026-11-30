@@ -32,6 +32,7 @@ from polisyos.scientist.adapters.foundry_bridge import DefaultFoundryPort
 from polisyos.scientist.evidence.claims import build_default_claim_ledger_owner
 from polisyos.scientist.methods.research_dag.projections import RESEARCH_DAG_FEATURE_FLAG
 from polisyos.scientist.nodes.builtins.state_keys import (
+    INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF,
     INPUT_DATA_SNAPSHOT_REF,
     INPUT_DATA_VIEW_REQUEST_REF,
     INPUT_GRAPH_PRIOR_BUNDLE_REF,
@@ -59,6 +60,7 @@ from polisyos.scientist.orchestration.engine.runner.config import (
     build_workflow_runner,
 )
 from polisyos.scientist.orchestration.engine.state_branching import snapshot_state
+from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation
 from polisyos.scientist.orchestration.workflows.causal_full import causal_full_workflow_spec
 from polisyos.scientist.orchestration.workflows.default import default_workflow_spec
 from polisyos.scientist.orchestration.workflows.discovery import discovery_workflow_spec
@@ -979,6 +981,19 @@ def run_discovery_workflow(
         lock.release()
 
 
+def _default_execution_workflow(state: ExperimentState) -> WorkflowSpec:
+    """Append a diagnostic leaf only when the caller selects an event estimand."""
+    workflow = default_workflow_spec()
+    if INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF not in state.inputs:
+        return workflow
+    leaf = NodeInvocation(
+        alias="run_binary_risk_sensitivity",
+        node_id="scientist.node_run_binary_risk_sensitivity@1.0.0",
+        depends_on=["run_causal_evaluation"],
+    )
+    return workflow.model_copy(update={"nodes": [*workflow.nodes, leaf]})
+
+
 def run_default_workflow(
     initial_state: ExperimentState,
     *,
@@ -1070,7 +1085,7 @@ def run_default_workflow(
         _maybe_create_provenance_dag(state.run_id)
 
         runner_config = WorkflowRunnerConfig.from_env()
-        workflow = default_workflow_spec()
+        workflow = _default_execution_workflow(state)
         if budget_middleware is not None or capture_workflow_execution_admission:
             from polisyos.common import async_tools
             from polisyos.scientist.orchestration.engine.runner.local_runner import (

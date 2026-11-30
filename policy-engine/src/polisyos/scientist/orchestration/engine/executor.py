@@ -147,6 +147,8 @@ _CACHE_DISABLED_NODE_IDS = frozenset(
         "scientist.node_enrich_knowledge@1.1.0",
         # A sub-workflow must reconcile its independently owned child run.
         "scientist.node_sub_workflow@1.0.0",
+        # Selected binary sensitivity requires a current engine invocation and source views.
+        "scientist.node_run_binary_risk_sensitivity@1.0.0",
     }
 )
 

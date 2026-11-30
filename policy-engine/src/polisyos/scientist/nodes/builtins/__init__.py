@@ -176,6 +176,9 @@ def builtin_nodes() -> list[Node]:
     from polisyos.scientist.nodes.builtins.simulate.propagate_welfare import (
         PropagateWelfareNode,
     )
+    from polisyos.scientist.nodes.builtins.simulate.run_binary_risk_sensitivity import (
+        RunBinaryRiskSensitivityNode,
+    )
     from polisyos.scientist.nodes.builtins.simulate.run_causal_evaluation import (
         RunCausalEvaluationNode,
     )
@@ -221,6 +224,7 @@ def builtin_nodes() -> list[Node]:
         RunDistributionalAnalysisNode(),
         PropagateWelfareNode(),
         RunCausalEvaluationNode(),
+        RunBinaryRiskSensitivityNode(),
         PropagateUncertaintyNode(),
         LegalCheckNode(),
         DataPlaneGateNode(),

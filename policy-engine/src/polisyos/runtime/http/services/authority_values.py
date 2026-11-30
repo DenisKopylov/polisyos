@@ -13,9 +13,9 @@ Why the contract is a refusal register
 --------------------------------------
 The eleven retired value families carry scoped refusals in the DS16 projection.
 Causal sensitivity analysis can compute E-values on compatible effect scales, and
-Scientist stress tests can produce reports for configured scenarios. An independently
-replayed finite sample can accompany the inventory as a separate diagnostic. The
-stress-ranking refusal describes the availability of an ordering rule.
+Scientist stress tests can produce reports for configured scenarios. Selected E-value
+and finite scenario diagnostics can accompany the inventory when their sources
+reopen. The stress-ranking refusal describes the availability of an ordering rule.
 
 So the contract does not define value fields that the runtime would populate with
 `null`. That shape is `contract_only` by construction and is exactly what the capability
@@ -40,12 +40,33 @@ from __future__ import annotations
 import hashlib
 import json
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from math import isclose
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from polisyos.core.artifacts import ArtifactRef
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    artifact_ref_identity_key,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.security import get_current_access_scope_or_none
+from polisyos.core.trace import RunTerminality
+from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
+from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+from polisyos.runtime.http.services.control.observational_source_access import (
+    _reader_source_read_scope,
+    _require_source_read_owner,
+)
 from polisyos.scientist.policy_design import SelectedFiniteStressScenarios
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore
+    from polisyos.runtime.http.services.run_index import IndexedRunRecord
+    from polisyos.scientist.orchestration.engine import ExperimentState
 
 INVENTORY_VERSION = "ds16-c05.1"
 
@@ -189,6 +210,29 @@ class RunStressScenarioProjection(_StrictModel):
         return self
 
 
+class RunSensitivityDiagnosticProjection(_StrictModel):
+    """E-value for the selected completed binary TMLE diagnostic."""
+
+    schema_version: Literal["polisyos.runtime.run_sensitivity_diagnostic_projection.v1"] = (
+        "polisyos.runtime.run_sensitivity_diagnostic_projection.v1"
+    )
+    authority_purpose: Literal["diagnostic_candidate_only"]
+    predicate_status: Literal["recomputed"] = "recomputed"
+    method_fqn: Literal["causal.treatment_effects.tmle@1.0.0"]
+    effect_scale: Literal["risk_ratio"]
+    profile: Literal["selected_binary_tmle_risk_ratio.v1"]
+    risk_ratio: float = Field(gt=0.0, allow_inf_nan=False)
+    e_value: float = Field(ge=1.0, allow_inf_nan=False)
+    result_ref: ArtifactRef
+    observation_ref: ArtifactRef
+    estimand_ref: ArtifactRef
+    method_result_ref: ArtifactRef
+    method_evidence_ref: ArtifactRef
+    base_sensitivity_ref: ArtifactRef
+    causal_completion_ref: ArtifactRef
+    diagnostic_completion_ref: ArtifactRef
+
+
 class RunAuthorityProjection(_StrictModel):
     """The complete disposition of the DS4-C23 inventory for one run.
 
@@ -202,6 +246,9 @@ class RunAuthorityProjection(_StrictModel):
     retirement_commit: str = Field(min_length=1)
     values: tuple[AuthorityValue, ...]
     stress_scenarios: RunStressScenarioProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    sensitivity_diagnostic: RunSensitivityDiagnosticProjection | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -332,7 +379,10 @@ def authority_value_dispositions() -> tuple[AuthorityValue, ...]:
 
 
 def build_run_authority_projection(
-    run_id: str, *, stress_scenarios: RunStressScenarioProjection | None = None
+    run_id: str,
+    *,
+    stress_scenarios: RunStressScenarioProjection | None = None,
+    sensitivity_diagnostic: RunSensitivityDiagnosticProjection | None = None,
 ) -> RunAuthorityProjection:
     """Produce the complete disposition of the retired inventory for one run.
 
@@ -340,13 +390,283 @@ def build_run_authority_projection(
     an incomplete inventory, so a value cannot be dropped by omission.
     """
 
+    values = authority_value_dispositions()
+    if sensitivity_diagnostic is not None:
+        values = tuple(
+            value.model_copy(
+                update={
+                    "reason": (
+                        "The selected E-value serves sensitivity diagnostics. "
+                        "Governed decisions require independently admitted effect evidence."
+                    )
+                }
+            )
+            if isinstance(value, RefusedAuthorityValue)
+            and value.value_id is AuthorityValueId.SCIENTIFIC_SENSITIVITY_E_VALUE
+            else value
+            for value in values
+        )
     return RunAuthorityProjection(
         inventory_version=INVENTORY_VERSION,
         retirement_commit=RETIREMENT_COMMIT,
         run_id=run_id,
-        values=authority_value_dispositions(),
+        values=values,
         stress_scenarios=stress_scenarios,
+        sensitivity_diagnostic=sensitivity_diagnostic,
     )
+
+
+_BINARY_SENSITIVITY_NODE = "scientist.node_run_binary_risk_sensitivity@1.0.0"
+_CAUSAL_EVALUATION_NODE = "scientist.node_run_causal_evaluation@2.0.0"
+_TMLE_METHOD = "causal.treatment_effects.tmle@1.0.0"
+
+
+def _binary_sensitivity_inputs(state: ExperimentState) -> tuple[ArtifactRef, ...]:
+    observation_ref = state.observational_data_ref
+    if observation_ref is None:
+        raise ValueError("binary_sensitivity_observation_not_selected")
+    return (
+        observation_ref,
+        state.inputs["causal_binary_event_estimand_ref"],
+        state.artifacts_index["causal_method_result_ref"],
+        state.artifacts_index["causal_method_evidence_ref"],
+        state.artifacts_index["sensitivity_result_ref"],
+    )
+
+
+def read_run_sensitivity_diagnostic(
+    run: IndexedRunRecord, *, store: ArtifactStore
+) -> RunSensitivityDiagnosticProjection | None:
+    """Reopen the same-run candidate diagnostic from its selected Core evidence.
+
+    Args:
+        run: The indexed run after Runtime's tenant access check.
+        store: Runtime's enforcing artifact reader.
+
+    Returns:
+        The recomputed diagnostic when its producer and selected support can be reopened.
+    """
+    scope = get_current_access_scope_or_none()
+    if (
+        scope is None
+        or run.source_kind != "core_run"
+        or run.summary.run_terminality != RunTerminality.TERMINAL
+        or run.trace_path is None
+        or run.experiment_state_ref is None
+        or run.experiment_state_ref.manifest_profile_sha256 is None
+        or run.workflow_report_ref is None
+        or not scope.cell_id
+        or not (scope.user_sub or scope.spiffe_id)
+        or (scope.tenant_id, scope.cell_id) != (run.details.tenant_id, run.details.cell_id)
+        or RuntimePermission.RUNS_VIEW not in permissions_for_roles(scope.roles)
+        or not any(ref.kind == "ir.sensitivity_result" for ref in run.details.root_artifacts)
+    ):
+        return None
+
+    from polisyos.core.run.custody import read_runtime_invocation_attempts
+    from polisyos.ir.analytics import (
+        BinaryRiskSensitivityResult,
+        CausalEffectReport,
+        CausalMethod,
+        EstimationStatus,
+        SensitivityResult,
+        load_sensitivity_result,
+        validate_binary_event_estimand,
+    )
+    from polisyos.ir.registry import CausalSensitivityResultRef
+    from polisyos.scientist.orchestration.engine import ExperimentState, WorkflowSpec
+
+    try:
+        _require_source_read_owner(store, _reader_source_read_scope(scope.tenant_id, scope.cell_id))
+        state = validate_core_model_json_artifact(ExperimentState, store, run.experiment_state_ref)
+        if state.run_id != run.run_id:
+            return None
+        result_ref = state.artifacts_index["binary_risk_sensitivity_result_ref"]
+        sources = _binary_sensitivity_inputs(state)
+        if any(
+            ref.manifest_profile_sha256 is None or ref.media_type != "application/json"
+            for ref in (result_ref, *sources)
+        ):
+            return None
+        observation_ref, estimand_ref, method_result_ref, method_evidence_ref, base_ref = sources
+
+        terminal = load_terminal_core_run_source(
+            store=store, core_runs_root=run.run_dir.parent, run_id=run.run_id
+        )
+        if (
+            terminal.manifest_ref != run.details.manifest_ref
+            or terminal.workflow_finalization_ref is None
+            or (terminal.tenant_id, terminal.cell_id) != (scope.tenant_id, scope.cell_id)
+        ):
+            return None
+        finalization = load_core_json_artifact(store, terminal.workflow_finalization_ref)
+        if (
+            not isinstance(finalization, dict)
+            or ArtifactRef.model_validate(finalization.get("final_state_ref"))
+            != run.experiment_state_ref
+        ):
+            return None
+        workflow_ref = ArtifactRef.model_validate(finalization.get("workflow_spec_ref"))
+        terminal_outputs = tuple(map(artifact_ref_identity_key, terminal.manifest.outputs))
+        result_identity = artifact_ref_identity_key(result_ref)
+        if terminal_outputs.count(result_identity) != 1:
+            return None
+
+        attempts = read_runtime_invocation_attempts(
+            store,
+            terminal.trace_path,
+            run_id=run.run_id,
+            terminal_manifest_ref=terminal.manifest_ref,
+            workflow_finalization_ref=terminal.workflow_finalization_ref,
+        )
+        leaves = [
+            (index, attempt)
+            for index, attempt in enumerate(attempts)
+            if attempt.basis.component_id == _BINARY_SENSITIVITY_NODE
+            and attempt.basis.node_alias == "run_binary_risk_sensitivity"
+            and attempt.basis.workflow_spec_ref == workflow_ref
+        ]
+        if not leaves:
+            return None
+        leaf_index, leaf = leaves[-1]
+        if (
+            leaf.basis.implementation_identity is None
+            or leaf.outcome is None
+            or leaf.outcome.status != "ok"
+            or leaf.outcome_ref is None
+            or tuple(map(artifact_ref_identity_key, leaf.outcome.output_refs)) != (result_identity,)
+        ):
+            return None
+        leaf_input = validate_core_model_json_artifact(
+            ExperimentState, store, leaf.basis.input_state_ref
+        )
+        if leaf_input.run_id != run.run_id or _binary_sensitivity_inputs(leaf_input) != sources:
+            return None
+        causal_outputs = set(map(artifact_ref_identity_key, sources[2:]))
+        causal_attempts = [
+            (index, attempt)
+            for index, attempt in enumerate(attempts)
+            if attempt.basis.component_id == _CAUSAL_EVALUATION_NODE
+            and attempt.basis.node_alias == "run_causal_evaluation"
+            and attempt.basis.workflow_spec_ref == workflow_ref
+        ]
+        if not causal_attempts:
+            return None
+        causal_index, causal = causal_attempts[-1]
+        if (
+            causal_index >= leaf_index
+            or causal.basis.implementation_identity is None
+            or causal.outcome_ref is None
+            or causal.outcome is None
+            or causal.outcome.status != "ok"
+            or not causal_outputs.issubset(
+                map(artifact_ref_identity_key, causal.outcome.output_refs)
+            )
+        ):
+            return None
+        causal_input = validate_core_model_json_artifact(
+            ExperimentState, store, causal.basis.input_state_ref
+        )
+        if (
+            causal_input.run_id != run.run_id
+            or causal_input.observational_data_ref != observation_ref
+        ):
+            return None
+
+        from polisyos.scientist.orchestration.engine import (
+            matches_retained_binary_sensitivity_component_identity,
+        )
+
+        workflow = validate_core_model_json_artifact(WorkflowSpec, store, workflow_ref)
+        for attempt in (causal, leaf):
+            selected = [node for node in workflow.nodes if node.alias == attempt.basis.node_alias]
+            if (
+                len(selected) != 1
+                or str(selected[0].node_id) != attempt.basis.component_id
+                or not matches_retained_binary_sensitivity_component_identity(
+                    attempt.basis,
+                    attempt.basis.component_id,
+                    selected[0].params,
+                )
+            ):
+                return None
+
+        ir_store = ensure_ir_artifact_store(store)
+        result = load_sensitivity_result(
+            ir_store, CausalSensitivityResultRef.model_validate(result_ref.model_dump(mode="json"))
+        )
+        if not isinstance(result, BinaryRiskSensitivityResult):
+            return None
+        candidate = result.binary_risk_candidate
+        selected_basis = tuple(
+            ArtifactRef.model_validate(ref.model_dump(mode="json"))
+            for ref in (
+                candidate.observational_data_ref,
+                candidate.estimand_ref,
+                candidate.method_result_ref,
+                candidate.method_evidence_ref,
+            )
+        )
+        if candidate.run_id != run.run_id or selected_basis != sources[:4]:
+            return None
+        manifest = store.get_manifest(result_ref)
+        base_edges = [edge for edge in manifest.inputs if edge.role == "causal_base_sensitivity"]
+        if base_edges != [input_ref_from_artifact_ref(base_ref, role="causal_base_sensitivity")]:
+            return None
+
+        validate_binary_event_estimand(
+            ir_store, candidate.estimand_ref, candidate.observational_data_ref
+        )
+        if not store.verify(observation_ref).ok:
+            return None
+        base = load_sensitivity_result(
+            ir_store, CausalSensitivityResultRef.model_validate(base_ref.model_dump(mode="json"))
+        )
+        if type(base) is not SensitivityResult or base.schema_version != "1.0":
+            return None
+        evidence = load_core_json_artifact(store, method_evidence_ref)
+        if (
+            not isinstance(evidence, dict)
+            or evidence.get("method_fqn") != _TMLE_METHOD
+            or evidence.get("result_ref") != str(method_result_ref.artifact_id)
+            or evidence.get("method_result_ref") != method_result_ref.model_dump(mode="json")
+        ):
+            return None
+        method = load_core_json_artifact(store, method_result_ref)
+        if not isinstance(method, dict):
+            return None
+        report = CausalEffectReport.model_validate(method.get("report"))
+        if (
+            report.method is not CausalMethod.TMLE
+            or report.status is not EstimationStatus.SUCCESS
+            or report.point_estimate is None
+            or not isclose(
+                candidate.risk_treated - candidate.risk_control,
+                report.point_estimate,
+                rel_tol=0.0,
+                abs_tol=1e-12,
+            )
+        ):
+            return None
+
+        return RunSensitivityDiagnosticProjection(
+            authority_purpose=candidate.authority_purpose,
+            method_fqn=_TMLE_METHOD,
+            effect_scale=candidate.effect_scale,
+            profile=candidate.profile,
+            risk_ratio=candidate.risk_ratio,
+            e_value=candidate.e_value,
+            result_ref=result_ref,
+            observation_ref=observation_ref,
+            estimand_ref=estimand_ref,
+            method_result_ref=method_result_ref,
+            method_evidence_ref=method_evidence_ref,
+            base_sensitivity_ref=base_ref,
+            causal_completion_ref=causal.outcome_ref,
+            diagnostic_completion_ref=leaf.outcome_ref,
+        )
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return None
 
 
 def authority_value_inventory_artifact() -> dict[str, object]:

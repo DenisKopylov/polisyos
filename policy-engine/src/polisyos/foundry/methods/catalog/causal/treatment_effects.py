@@ -489,6 +489,62 @@ class TMLEEstimator:
             The unchanged descriptive result, a canonical candidate/failure causal
             report, and its existing non-gating uncertainty projection.
         """
+        output, _ = TMLEEstimator._fit_and_project(state, params, include_binary_risk_arms=False)
+        return output
+
+    @staticmethod
+    def replay_selected_binary_risks(
+        data: HTEObservationalData, *, params: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], tuple[float, float]] | None:
+        """Recompute the legacy result and target risks for a bounded binary profile.
+
+        Args:
+            data: The independently loaded selected observation rows.
+            params: The selected method's persisted effective nuisance parameters.
+
+        Returns:
+            The legacy output and the targeted control/treated risks over all
+            selected rows, or no result outside the bounded diagnostic profile.
+        """
+        width = data.covariates.shape[1]
+        if data.confounders is not None:
+            width += data.confounders.shape[1]
+        if (
+            data.outcome.size > 128
+            or width > 8
+            or params.get("outcome_family") != "binary"
+            or params.get("propensity_backend") != "logistic"
+            or params.get("outcome_backend") != "linear"
+            or params.get("calibration_mode") != "none"
+            or params.get("inference_profile") != "regular_iid"
+            or params.get("parallel_folds") is not False
+            or params.get("propensity_backend_candidates")
+            or params.get("outcome_backend_candidates")
+            or any(key.startswith("__") for key in params)
+        ):
+            return None
+        for key, lower, upper in (
+            ("crossfit_folds", 2, 3),
+            ("n_repeats", 1, 2),
+            ("max_targeting_iter", 1, 3),
+        ):
+            setting = params.get(key)
+            if type(setting) is not int or not lower <= setting <= upper:
+                return None
+        output, arms = TMLEEstimator._fit_and_project(
+            data,
+            {**params, "__disable_shared_nuisance_cache": True},
+            include_binary_risk_arms=True,
+        )
+        return (output, arms) if arms is not None else None
+
+    @staticmethod
+    def _fit_and_project(
+        state: HTEObservationalData | Mapping[str, Any],
+        params: Mapping[str, Any],
+        *,
+        include_binary_risk_arms: bool,
+    ) -> tuple[dict[str, Any], tuple[float, float] | None]:
         if isinstance(state, HTEObservationalData):
             X = np.asarray(state.covariates, dtype=float)
             if state.confounders is not None:
@@ -499,7 +555,9 @@ class TMLEEstimator:
             X = np.asarray(state["X"], dtype=float)
             T = np.asarray(state["treatment"], dtype=float)
             Y = np.asarray(state["outcome"], dtype=float)
-        fit_result, nuisance = fit_tmle_ate(X, T, Y, params)
+        fit_result, nuisance = fit_tmle_ate(
+            X, T, Y, params, include_binary_risk_arms=include_binary_risk_arms
+        )
         payload = result_payload(fit_result, nuisance)
         result = {
             "ate": fit_result.ate,
@@ -515,11 +573,13 @@ class TMLEEstimator:
             **payload,
         }
         report = TMLEEstimator.report_from_result(data=state, params=params, result=result)
-        return {
+        output = {
             "result": result,
             "report": report,
             "envelope": report.to_uncertainty_envelope(),
         }
+        arms = fit_result.binary_risk_arms if fit_result.eif_values.size == len(Y) else None
+        return output, arms
 
 
 @foundry_method(

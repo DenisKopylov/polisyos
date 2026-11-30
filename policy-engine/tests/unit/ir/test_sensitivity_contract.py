@@ -4,17 +4,51 @@ import pytest
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.ir import analytics
+from polisyos.ir.analytics import sensitivity
 from polisyos.ir.analytics.sensitivity import (
+    BinaryRiskSensitivityResult,
     EValueResult,
     SensitivityResult,
     load_sensitivity_result,
     persist_sensitivity_result,
 )
+from polisyos.schemas.abi_models import CompatMode
+from polisyos.schemas.abi_models.catalog import IR_ABI_MODELS
 
 
 def test_sensitivity_result_rejects_invalid_e_value() -> None:
     with pytest.raises(ValueError, match="E-value must be >= 1.0"):
         SensitivityResult(e_value=0.99)
+
+
+def test_binary_risk_has_a_distinct_strict_sensitivity_abi() -> None:
+    entries = {entry.abi_key: entry for entry in IR_ABI_MODELS}
+    legacy = entries["causal_sensitivity_result"]
+    current = entries["causal_sensitivity_result_v1_1"]
+    assert legacy.compat_mode is current.compat_mode is CompatMode.STRICT
+    assert legacy.fqn.endswith(".SensitivityResult")
+    assert current.fqn.endswith(".BinaryRiskSensitivityResult")
+    assert legacy.schema_file == "sensitivity_result.schema.json"
+    assert current.schema_file == "sensitivity_result_v1_1.schema.json"
+    assert "binary_risk_candidate" not in SensitivityResult.model_json_schema()["properties"]
+    candidate_schema = BinaryRiskSensitivityResult.model_json_schema()
+    assert candidate_schema["properties"]["schema_version"]["const"] == "1.1"
+    assert "binary_risk_candidate" in candidate_schema["required"]
+    assert candidate_schema["additionalProperties"] is False
+
+
+def test_binary_sensitivity_facade_reuses_the_canonical_objects() -> None:
+    names = (
+        "BinaryRiskSensitivityCandidate",
+        "BinaryRiskSensitivityResult",
+        "SensitivityResult",
+        "load_sensitivity_result",
+        "persist_sensitivity_result",
+        "validate_binary_event_estimand",
+    )
+    assert set(names) <= set(analytics.__all__)
+    assert all(getattr(analytics, name) is getattr(sensitivity, name) for name in names)
 
 
 def test_sensitivity_result_persist_roundtrip(tmp_path) -> None:

@@ -237,6 +237,14 @@ IR_ABI_MODELS: tuple[ABIModelEntry, ...] = (
         priority=Priority.P1,
     ),
     ABIModelEntry(
+        abi_key="causal_sensitivity_result_v1_1",
+        fqn="polisyos.ir.analytics.sensitivity.BinaryRiskSensitivityResult",
+        module="ir",
+        schema_file="sensitivity_result_v1_1.schema.json",
+        priority=Priority.P1,
+        compat_mode=CompatMode.STRICT,
+    ),
+    ABIModelEntry(
         abi_key="distributional_report",
         fqn="polisyos.ir.analytics.distributional.DistributionalReport",
         module="ir",

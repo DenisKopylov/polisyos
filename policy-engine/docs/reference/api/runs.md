@@ -44,6 +44,7 @@ for the complete schema-described and route-only surfaces.
 | `GET`  | `/api/v1/runs/{run_id}/evidence-context`       | `RunEvidenceContextResponse`    | Evidence bundle and context resolution                                 |
 | `GET`  | `/api/v1/runs/{run_id}/paper`                  | `RunPaperPacket`                | Replay-pinned run paper and selected artifact refs                     |
 | `GET`  | `/api/v1/runs/{run_id}/workflow`               | `RunWorkflowResponse`           | Workflow/DAG view                                                      |
+| `GET`  | `/api/v1/runs/{run_id}/authority-values`       | `RunAuthorityProjection`        | Selected, scoped scientific diagnostics and authority statuses            |
 | `GET`  | `/api/v1/runs/{run_id}/human-decision-gate` | `HumanDecisionGateResponse` | `RUNS_REVIEW`; `source_kind` query selector |
 | `GET`  | `/api/v1/runs/{run_id}/human-decision-evidence/{artifact_id}/content` | Exact artifact bytes | `RUNS_REVIEW`; `artifact_id` path selector and exposure header |
 | `GET`  | `/api/v1/runs/{run_id}/candidate-acquisition-experiment` | `CandidateExperimentRouteProjection` | Selected candidate policy and replay pins; no execution permission |
@@ -67,6 +68,18 @@ Validation anchors:
 - `tests/unit/runtime/http/test_lineage_routes.py`
 - `tests/unit/runtime/http/test_temporal_routes.py`
 - `tests/property/runtime/http/test_access_invariants_properties.py`
+
+## Selected run diagnostics
+
+`GET /api/v1/runs/{run_id}/authority-values` returns the run's authority
+inventory and any diagnostics whose selected evidence still resolves for the
+authenticated reader. A completed binary TMLE diagnostic may add
+`sensitivity_diagnostic`, including the recomputed `risk_ratio`, `e_value`,
+and exact manifest-profile references for its source, method and completion
+records. The reader ties the two selected workflow attempts to the sealed Core
+journal. If a required profile or the journal is withdrawn, the response omits
+the diagnostic and continues to report the inventory with its applicable
+statuses. The diagnostic carries `diagnostic_candidate_only` authority purpose.
 
 ## Human-decision gate and evidence reads
 

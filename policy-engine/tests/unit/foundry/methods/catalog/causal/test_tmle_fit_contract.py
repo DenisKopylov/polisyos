@@ -496,7 +496,9 @@ def test_sibling_nuisance_resolver_cannot_fallback_after_offered_core_refusal(ch
 
 def test_native_binary_target_score_ate_and_eif_oracle() -> None:
     x, a, y = _dgp(n=3000)
-    result, bundle = core.fit_tmle_ate(x, a, y, _params())
+    result, bundle = core.fit_tmle_ate(
+        x, a, y, _params(outcome_family="binary"), include_binary_risk_arms=True
+    )
     summary = result.targeting_summary
     assert summary["fluctuation_link"] == "logit"
     assert summary["converged"]
@@ -508,6 +510,11 @@ def test_native_binary_target_score_ate_and_eif_oracle() -> None:
     assert result.standard_error == pytest.approx(independent_se)
     assert result.ci_upper - result.ate == pytest.approx(1.959963984540054 * independent_se)
     assert result.interval_method == "wald_eif_regular_iid"
+    assert "binary_risk_arms" not in core.result_payload(result, bundle)
+    assert result.binary_risk_arms is not None
+    control_risk, treated_risk = result.binary_risk_arms
+    assert 0 < control_risk < treated_risk < 1
+    assert treated_risk - control_risk == pytest.approx(result.ate, abs=1e-12)
     assert len(bundle.split_manifest) == 2
     assert sum(len(r["folds"]) for r in bundle.split_manifest) == 6
 

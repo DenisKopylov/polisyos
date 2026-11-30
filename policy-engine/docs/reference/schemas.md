@@ -12,7 +12,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Snapshot Summary
 
-- IR snapshot: `107` schemas, generated `2026-11-24T09:22:21+00:00`.
+- IR snapshot: `108` schemas, generated `2026-11-30T19:14:46+00:00`.
 - Fabric ABI snapshot: `3` schemas, generated `2026-10-28T12:37:42+00:00`.
 - Direct-read compatibility is declared in `polisyos.ir.migrations.schema_registry` and surfaced below.
 
@@ -61,7 +61,8 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `recourse_feasibility_certificate` | `polisyos.ir.analytics.recourse_manifold.RecourseFeasibilityCertificate` | `analytics` | `1.0` | `p2` | `—` | `snapshot_only` | [RecourseFeasibilityCertificate](ir/schema-catalog.md#polisyos-ir-analytics-recourse-manifold-recoursefeasibilitycertificate) | `schemas/snapshots/ir/recourse_feasibility_certificate.schema.json` |
 | `recourse_proof_bundle` | `polisyos.ir.analytics.recourse_manifold.RecourseProofBundle` | `analytics` | `1.0` | `p2` | `—` | `snapshot_only` | [RecourseProofBundle](ir/schema-catalog.md#polisyos-ir-analytics-recourse-manifold-recourseproofbundle) | `schemas/snapshots/ir/recourse_proof_bundle.schema.json` |
 | `regime_shift_forecast_bundle` | `polisyos.ir.analytics.regime_shift_forecast.RegimeShiftForecastBundle` | `analytics` | `1.0` | `p1` | `full` | `root_facade` | [RegimeShiftForecastBundle](ir/schema-catalog.md#polisyos-ir-analytics-regime-shift-forecast-regimeshiftforecastbundle) | `schemas/snapshots/ir/regime_shift_forecast_bundle.schema.json` |
-| `causal_sensitivity_result` | `polisyos.ir.analytics.sensitivity.SensitivityResult` | `analytics` | `1.0` | `p1` | `—` | `snapshot_only` | [SensitivityResult](ir/schema-catalog.md#polisyos-ir-analytics-sensitivity-sensitivityresult) | `schemas/snapshots/ir/sensitivity_result.schema.json` |
+| `causal_sensitivity_result_v1_1` | `polisyos.ir.analytics.sensitivity.BinaryRiskSensitivityResult` | `analytics` | `1.1` | `p1` | `—` | `package_facade` | [BinaryRiskSensitivityResult](ir/schema-catalog.md#polisyos-ir-analytics-sensitivity-binaryrisksensitivityresult) | `schemas/snapshots/ir/sensitivity_result_v1_1.schema.json` |
+| `causal_sensitivity_result` | `polisyos.ir.analytics.sensitivity.SensitivityResult` | `analytics` | `1.0` | `p1` | `—` | `package_facade` | [SensitivityResult](ir/schema-catalog.md#polisyos-ir-analytics-sensitivity-sensitivityresult) | `schemas/snapshots/ir/sensitivity_result.schema.json` |
 | `structural_causal_model_spec` | `polisyos.ir.analytics.structural_causal_model.StructuralCausalModelSpec` | `analytics` | `1.2` | `p1` | `backward` | `root_facade` | [StructuralCausalModelSpec](ir/schema-catalog.md#polisyos-ir-analytics-structural-causal-model-structuralcausalmodelspec) | `schemas/snapshots/ir/structural_causal_model_spec.schema.json` |
 | `transportability_result` | `polisyos.ir.analytics.transportability.TransportabilityResult` | `analytics` | `2.2` | `p1` | `none` | `root_facade` | [TransportabilityResult](ir/schema-catalog.md#polisyos-ir-analytics-transportability-transportabilityresult) | `schemas/snapshots/ir/transportability_result.schema.json` |
 | `uncertainty_envelope` | `polisyos.ir.analytics.uncertainty.UncertaintyEnvelope` | `analytics` | `1.1` | `p1` | `—` | `root_facade` | [UncertaintyEnvelope](ir/schema-catalog.md#polisyos-ir-analytics-uncertainty-uncertaintyenvelope) | `schemas/snapshots/ir/uncertainty_envelope.schema.json` |

@@ -64,6 +64,20 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.partial_identification import (
         BoundSoundnessLevel as BoundSoundnessLevel,
     )
+    from polisyos.ir.analytics.sensitivity import (
+        BinaryRiskSensitivityCandidate as BinaryRiskSensitivityCandidate,
+    )
+    from polisyos.ir.analytics.sensitivity import (
+        BinaryRiskSensitivityResult as BinaryRiskSensitivityResult,
+    )
+    from polisyos.ir.analytics.sensitivity import SensitivityResult as SensitivityResult
+    from polisyos.ir.analytics.sensitivity import load_sensitivity_result as load_sensitivity_result
+    from polisyos.ir.analytics.sensitivity import (
+        persist_sensitivity_result as persist_sensitivity_result,
+    )
+    from polisyos.ir.analytics.sensitivity import (
+        validate_binary_event_estimand as validate_binary_event_estimand,
+    )
 
 __all__ = sorted(ANALYTICS_FACADE_EXPORTS)
 

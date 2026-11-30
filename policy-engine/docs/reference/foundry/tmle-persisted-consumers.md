@@ -27,6 +27,17 @@ repeat, logistic propensity, and the existing linear outcome backend. This is
 the minimum selected fixture for consumer composition. It does not repeat the
 numerical coverage, cache, default-fold, or aggregate resource experiments.
 
+## Selected binary risk sensitivity
+
+The regular-IID TMLE profile can retain the two adjusted outcome risks from
+its existing fit. The opt-in binary sensitivity reader requires a selected
+binary event estimand, both treatment arms, and exact observation, result,
+and execution-evidence profiles. Its bounded replay accepts at most 128 rows
+and eight covariates. Replay reconciles both risks and their treatment contrast
+before deriving the risk ratio and E-value. The optional `SensitivityResult`
+1.1 artifact carries this diagnostic candidate in its own strict schema.
+Historical 1.0 artifacts retain their original schema and can still be read.
+
 ## Confidence intake
 
 `ConfidencePass.validate` retains the causal-purpose BLOCKER independently of

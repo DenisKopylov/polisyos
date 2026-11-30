@@ -22,11 +22,25 @@ from typing import Any
 from uuid import uuid4
 
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
-from polisyos.core.run.manifest import RunInvocationImplementationIdentity
+from polisyos.core.run.manifest import RunInvocationImplementationIdentity, RunInvocationStarted
 
 _CANON = CanonSpec(forbid_floats=False, sort_keys=True, exclude_none=False)
 _PROCESS_ID = os.getpid()
 _PROCESS_NONCE = uuid4().hex
+_DURABLE_IDENTITY_FIELDS = (
+    "schema_version",
+    "scope",
+    "component_id",
+    "owner_module",
+    "owner_qualname",
+    "module_source_sha256",
+    "execute_code_sha256",
+    "bind_code_sha256",
+    "spec_accessor_code_sha256",
+    "node_spec_sha256",
+    "bound_state_sha256",
+    "dispatch_params_sha256",
+)
 
 
 @dataclass(frozen=True)
@@ -45,7 +59,7 @@ class _BuiltinOwner:
 
 # Import-time references are held independently of the mutable registry. The
 # executor imports this module before workflow execution and plugin discovery.
-def _load_builtin_node_types() -> tuple[type[Any], type[Any], type[Any], type[Any]]:
+def _load_builtin_node_types() -> tuple[type[Any], ...]:
     from polisyos.scientist.nodes.builtins.causal.resolve_transport import (
         RunTransportabilityNode,
     )
@@ -56,12 +70,20 @@ def _load_builtin_node_types() -> tuple[type[Any], type[Any], type[Any], type[An
         RunGovernanceNode,
     )
     from polisyos.scientist.nodes.builtins.planning.run_evaluator import RunEvaluatorNode
+    from polisyos.scientist.nodes.builtins.simulate.run_binary_risk_sensitivity import (
+        RunBinaryRiskSensitivityNode,
+    )
+    from polisyos.scientist.nodes.builtins.simulate.run_causal_evaluation import (
+        RunCausalEvaluationNode,
+    )
 
     return (
         BuildVerifiedPolicyReportNode,
         RunGovernanceNode,
         RunTransportabilityNode,
         RunEvaluatorNode,
+        RunCausalEvaluationNode,
+        RunBinaryRiskSensitivityNode,
     )
 
 
@@ -70,6 +92,8 @@ def _load_builtin_node_types() -> tuple[type[Any], type[Any], type[Any], type[An
     _RunGovernanceNode,
     _RunTransportabilityNode,
     _RunEvaluatorNode,
+    _RunCausalEvaluationNode,
+    _RunBinaryRiskSensitivityNode,
 ) = _load_builtin_node_types()
 
 
@@ -156,6 +180,8 @@ _OWNERS = {
         _owner(_RunGovernanceNode),
         _owner(_RunTransportabilityNode),
         _owner(_RunEvaluatorNode),
+        _owner(_RunCausalEvaluationNode),
+        _owner(_RunBinaryRiskSensitivityNode),
     )
 }
 
@@ -297,6 +323,59 @@ def matches_engine_component_identity(
         return False
 
 
+def _matches_durable_builtin_identity(
+    identity: RunInvocationImplementationIdentity,
+    owner: _BuiltinOwner,
+    params: dict[str, Any],
+) -> bool:
+    expected = _bound_owner_instance(owner, params)
+    if type(expected) is not owner.node_type:
+        return False
+    recomputed = _identity_for(owner, expected, params)
+    return all(
+        getattr(identity, field) == getattr(recomputed, field) for field in _DURABLE_IDENTITY_FIELDS
+    )
+
+
+def matches_retained_binary_sensitivity_component_identity(
+    basis: RunInvocationStarted,
+    component_id: str,
+    params: dict[str, Any],
+) -> bool:
+    """Reconcile the durable builtin identity for a selected binary-sensitivity attempt.
+
+    Args:
+        basis: The attempt start resolved by the caller from verified Core run custody.
+        component_id: The exact component selected by that attempt's persisted workflow.
+        params: The dispatch parameters from that selected workflow invocation.
+
+    Returns:
+        Whether all durable implementation fields match the current stock causal
+        evaluator or binary-sensitivity node. This comparison carries no execution
+        admission, source currentness, or live-process attestation.
+    """
+    if (
+        type(basis) is not RunInvocationStarted
+        or type(component_id) is not str
+        or type(params) is not dict
+        or basis.component_id != component_id
+        or basis.workflow_spec_ref.manifest_profile_sha256 is None
+        or basis.input_state_ref.manifest_profile_sha256 is None
+        or type(basis.implementation_identity) is not RunInvocationImplementationIdentity
+    ):
+        return False
+    owner = _OWNERS.get(component_id)
+    if owner is None or owner.node_type not in (
+        _RunCausalEvaluationNode,
+        _RunBinaryRiskSensitivityNode,
+    ):
+        return False
+    try:
+        return _matches_durable_builtin_identity(basis.implementation_identity, owner, params)
+    except Exception:
+        return False
+
+
 def matches_spawned_timeout_worker_component_identity(
     ctx: object,
     identity: RunInvocationImplementationIdentity,
@@ -428,25 +507,7 @@ def matches_spawned_timeout_worker_component_identity(
         owner = _OWNERS.get(component_id)
         if owner is None or owner.node_type is not _RunTransportabilityNode:
             return False
-        expected = _bound_owner_instance(owner, params)
-        if type(expected) is not owner.node_type:
-            return False
-        recomputed = _identity_for(owner, expected, params)
-        stable_fields = (
-            "schema_version",
-            "scope",
-            "component_id",
-            "owner_module",
-            "owner_qualname",
-            "module_source_sha256",
-            "execute_code_sha256",
-            "bind_code_sha256",
-            "spec_accessor_code_sha256",
-            "node_spec_sha256",
-            "bound_state_sha256",
-            "dispatch_params_sha256",
-        )
-        return all(getattr(identity, name) == getattr(recomputed, name) for name in stable_fields)
+        return _matches_durable_builtin_identity(identity, owner, params)
     except Exception:
         return False
 
@@ -454,6 +515,7 @@ def matches_spawned_timeout_worker_component_identity(
 __all__ = [
     "capture_engine_component_identity",
     "matches_engine_component_identity",
+    "matches_retained_binary_sensitivity_component_identity",
     "matches_spawned_timeout_worker_component_identity",
 ]
 

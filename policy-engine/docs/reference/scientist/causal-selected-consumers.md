@@ -64,6 +64,15 @@ report. Both remain non-gating until the existing authority contract is admitted
 readers, changed adjustment inputs and substituted report quantities. This
 numerical bridge does not prove a production common-pool workload or budget.
 
+An evaluation that explicitly selects a binary event estimand can add
+`scientist.node_run_binary_risk_sensitivity@1.0.0` after the existing causal
+evaluation. The node consumes the selected persisted TMLE result and writes
+its own diagnostic slot. It revalidates the chosen evidence on each attempt;
+if the selected source is withdrawn, the next attempt withholds that slot.
+The Runtime reader also checks the latest successful producer identities and
+outputs against the selected sealed Core journal. The value remains a
+diagnostic candidate and leaves Phase5 required sensitivity unestablished.
+
 The defining numerical tests are
 `tests/unit/scientist/nodes/builtins/simulate/test_causal_selected_consumers.py`.
 They run genuine method jobs and CAS readers, compare the DoWhy interval against

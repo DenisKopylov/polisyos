@@ -40335,6 +40335,16 @@
             "title": "Run Id",
             "type": "string"
           },
+          "sensitivity_diagnostic": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunSensitivityDiagnosticProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "stress_scenarios": {
             "anyOf": [
               {
@@ -50601,6 +50611,96 @@
           }
         },
         "title": "RunRecursiveCycleCheckpoint",
+        "type": "object"
+      },
+      "RunSensitivityDiagnosticProjection": {
+        "additionalProperties": false,
+        "description": "E-value for the selected completed binary TMLE diagnostic.",
+        "properties": {
+          "authority_purpose": {
+            "const": "diagnostic_candidate_only",
+            "title": "Authority Purpose",
+            "type": "string"
+          },
+          "base_sensitivity_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "causal_completion_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "diagnostic_completion_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "e_value": {
+            "minimum": 1.0,
+            "title": "E Value",
+            "type": "number"
+          },
+          "effect_scale": {
+            "const": "risk_ratio",
+            "title": "Effect Scale",
+            "type": "string"
+          },
+          "estimand_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "method_evidence_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "method_fqn": {
+            "const": "causal.treatment_effects.tmle@1.0.0",
+            "title": "Method Fqn",
+            "type": "string"
+          },
+          "method_result_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "observation_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "predicate_status": {
+            "const": "recomputed",
+            "default": "recomputed",
+            "title": "Predicate Status",
+            "type": "string"
+          },
+          "profile": {
+            "const": "selected_binary_tmle_risk_ratio.v1",
+            "title": "Profile",
+            "type": "string"
+          },
+          "result_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "risk_ratio": {
+            "exclusiveMinimum": 0.0,
+            "title": "Risk Ratio",
+            "type": "number"
+          },
+          "schema_version": {
+            "const": "polisyos.runtime.run_sensitivity_diagnostic_projection.v1",
+            "default": "polisyos.runtime.run_sensitivity_diagnostic_projection.v1",
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authority_purpose",
+          "method_fqn",
+          "effect_scale",
+          "profile",
+          "risk_ratio",
+          "e_value",
+          "result_ref",
+          "observation_ref",
+          "estimand_ref",
+          "method_result_ref",
+          "method_evidence_ref",
+          "base_sensitivity_ref",
+          "causal_completion_ref",
+          "diagnostic_completion_ref"
+        ],
+        "title": "RunSensitivityDiagnosticProjection",
         "type": "object"
       },
       "RunStressScenarioProjection": {

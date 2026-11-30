@@ -177,3 +177,14 @@ reader validates each run GET response and rejects an incomplete selected Core
 manifest reference; an explicit write invalidates that reader. These views
 present the Runtime owner's status and limitations rather than promoting UI
 cache entries into evidence.
+
+Run Detail shares one authority-values response between the scientific-depth
+and authority panels. A current `auth/me` response must verify the browser
+session before the dashboard requests authority values for the selected tenant,
+cell, and run. Replacing the session clears the previous view while the new
+identity is verified. If access expires or a refresh reports that the selected
+source is unavailable, the panels withhold the previous numerical details.
+When the Runtime returns finite stress evidence, the scientific-depth panel
+shows the selected scenarios, objective threshold, and recomputed Level 5
+fraction. The authority panel still displays the status the server returned
+for each authority value, including a refusal to rank when applicable.

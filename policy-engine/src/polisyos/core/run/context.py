@@ -1236,6 +1236,19 @@ def _trace_terminal_run_finalized_ref(
             records.append(TraceRecord.model_validate_json(line))
         except (TypeError, ValueError) as exc:
             raise _FinalizeRecoveryError("run_finalize_trace_record_invalid") from exc
+    return _terminal_run_finalized_ref_from_records(
+        records,
+        owner=owner,
+        expected_workflow_finalization_ref=expected_workflow_finalization_ref,
+    )
+
+
+def _terminal_run_finalized_ref_from_records(
+    records: list[TraceRecord],
+    *,
+    owner: _RunOwnerIdentity,
+    expected_workflow_finalization_ref: ArtifactRef | None = None,
+) -> ArtifactRef | None:
     if not records:
         raise _FinalizeRecoveryError("run_finalize_trace_empty")
 
@@ -1523,12 +1536,80 @@ def new_run_id() -> str:
     return "R_" + secrets.token_hex(8)
 
 
+def _validate_terminal_run_binding(
+    store: ArtifactStore,
+    *,
+    run_ref: ArtifactRef,
+    snapshot: RunOwnerSnapshot | RunOwnerSnapshotV101,
+    records: list[TraceRecord],
+    trace_bytes: bytes,
+) -> RunManifest:
+    """Reconcile the selected terminal manifest with its sealed owner history."""
+    try:
+        manifest = RunManifest.model_validate(from_canonical_bytes(store.get_bytes(run_ref)))
+    except (OSError, TypeError, ValueError) as exc:
+        raise _FinalizeRecoveryError("run_terminal_manifest_unavailable") from exc
+    _validate_terminal_run_manifest_ref(
+        store, run_manifest=manifest, run_ref=run_ref, require_selected_profile=True
+    )
+    owner = snapshot.run_manifest
+    if (
+        manifest.run_id != owner.run_id
+        or (manifest.tenant_id, manifest.cell_id) != (owner.tenant_id, owner.cell_id)
+        or manifest.parent_run_id != owner.parent_run_id
+        or manifest.registry_bundle != owner.registry_bundle
+    ):
+        raise _FinalizeRecoveryError("run_terminal_manifest_owner_mismatch")
+    immutable_fields = (
+        "started_at",
+        "producer",
+        "env",
+        "seed",
+        "replay_source_ref",
+        "execution_profile",
+        "control_job_id",
+        "capability_manifest_ref",
+        "environment_manifest_ref",
+        "sbom_ref",
+        "tee_attestation_ref",
+    )
+    if any(getattr(manifest, field) != getattr(owner, field) for field in immutable_fields):
+        raise _FinalizeRecoveryError("run_terminal_provenance_mismatch")
+    if (
+        not manifest.status
+        or manifest.status == "running"
+        or manifest.finished_at is None
+        or manifest.trace_ref is None
+    ):
+        raise _FinalizeRecoveryError("run_terminal_state_not_established")
+    if (
+        manifest.trace_ref.kind != "core.trace.jsonl"
+        or manifest.trace_ref.media_type != "application/jsonl"
+        or not store.verify(manifest.trace_ref).ok
+    ):
+        raise _FinalizeRecoveryError("run_terminal_trace_artifact_invalid")
+    trace_lines = trace_bytes.splitlines(keepends=True)
+    terminal_index = next(
+        (index for index in range(len(trace_lines) - 1, -1, -1) if trace_lines[index].strip()),
+        None,
+    )
+    if terminal_index is None or store.get_bytes(manifest.trace_ref) != b"".join(
+        trace_lines[:terminal_index]
+    ):
+        raise _FinalizeRecoveryError("run_terminal_trace_artifact_mismatch")
+    recorded_inputs, recorded_outputs = RunContext._owner_refs_from_records(records)
+    if recorded_inputs != tuple(manifest.inputs) or recorded_outputs != tuple(manifest.outputs):
+        raise _FinalizeRecoveryError("run_owner_refs_trace_manifest_mismatch")
+    return manifest
+
+
 def _read_run_owner_records(
     store: ArtifactStore,
     trace_path: Path,
     *,
     run_id: str,
     require_registry_profile: bool = True,
+    terminal_refs: tuple[ArtifactRef, ArtifactRef] | None = None,
 ) -> tuple[list[TraceRecord], RunOwnerSnapshot | RunOwnerSnapshotV101, int]:
     """Read and validate the persisted Core owner trace and snapshot chain."""
     trace_bytes = _read_run_trace_bytes(
@@ -1568,6 +1649,23 @@ def _read_run_owner_records(
         started=started,
         require_registry_profile=require_registry_profile,
     )
+    if terminal_refs is not None:
+        manifest_ref, finalization_ref = terminal_refs
+        run_ref = _terminal_run_finalized_ref_from_records(
+            records,
+            owner=_RunOwnerIdentity(started.run_id, started.tenant_id, started.cell_id),
+            expected_workflow_finalization_ref=finalization_ref,
+        )
+        if run_ref is None or run_ref != manifest_ref:
+            raise _FinalizeRecoveryError("run_terminal_manifest_ref_binding_mismatch")
+        manifest = _validate_terminal_run_binding(
+            store, run_ref=run_ref, snapshot=snapshot, records=records, trace_bytes=trace_bytes
+        )
+        if (
+            finalization_ref.manifest_profile_sha256 is None
+            or manifest.outputs.count(finalization_ref) != 1
+        ):
+            raise _FinalizeRecoveryError("run_terminal_workflow_finalization_not_selected")
     return records, snapshot, last_snapshot_index
 
 
@@ -1577,10 +1675,15 @@ def _read_runtime_invocation_attempts(
     *,
     run_id: str,
     require_registry_profile: bool = True,
+    terminal_refs: tuple[ArtifactRef, ArtifactRef] | None = None,
 ) -> list[_RunInvocationAttempt]:
     """Read attempt bases from a fresh CAS/trace view, without producer memory."""
     _, snapshot, _ = _read_run_owner_records(
-        store, trace_path, run_id=run_id, require_registry_profile=require_registry_profile
+        store,
+        trace_path,
+        run_id=run_id,
+        require_registry_profile=require_registry_profile,
+        terminal_refs=terminal_refs,
     )
     tail_ref = getattr(snapshot, "runtime_invocation_tail_ref", None)
     return _run_invocation_attempt_chain(
@@ -1591,14 +1694,27 @@ def _read_runtime_invocation_attempts(
 
 
 def read_runtime_invocation_attempts(
-    store: ArtifactStore, trace_path: Path, *, run_id: str
+    store: ArtifactStore,
+    trace_path: Path,
+    *,
+    run_id: str,
+    terminal_manifest_ref: ArtifactRef | None = None,
+    workflow_finalization_ref: ArtifactRef | None = None,
 ) -> list[RunInvocationAttempt]:
     """Read validated invocation history without acquiring or resuming a run.
 
-    An empty history establishes no invocation or authority. Callers requiring
-    a stable continuation must hold their own run lock and applicable fence.
+    A terminal consumer must supply both selected transition references to
+    bind the returned attempts to the sealed history. Callers own access
+    authorization. Stable continuation still requires a run lock and fence.
     """
-    return _read_runtime_invocation_attempts(store, trace_path, run_id=run_id)
+    terminal_refs = None
+    if terminal_manifest_ref is not None and workflow_finalization_ref is not None:
+        terminal_refs = (terminal_manifest_ref, workflow_finalization_ref)
+    elif terminal_manifest_ref is not None or workflow_finalization_ref is not None:
+        raise _FinalizeRecoveryError("run_terminal_finalization_binding_incomplete")
+    return _read_runtime_invocation_attempts(
+        store, trace_path, run_id=run_id, terminal_refs=terminal_refs
+    )
 
 
 def read_run_owner_snapshot(
@@ -1661,66 +1777,12 @@ def read_terminal_run(
         snapshot = read_run_owner_snapshot(
             store, trace_path, run_id=run_id, access_scope=access_scope
         )
-        try:
-            manifest = RunManifest.model_validate(from_canonical_bytes(store.get_bytes(run_ref)))
-        except (OSError, TypeError, ValueError) as exc:
-            raise _FinalizeRecoveryError("run_terminal_manifest_unavailable") from exc
-        _validate_terminal_run_manifest_ref(
-            store, run_manifest=manifest, run_ref=run_ref, require_selected_profile=True
-        )
-        if (
-            manifest.run_id != run_id
-            or (manifest.tenant_id, manifest.cell_id) != (owner.tenant_id, owner.cell_id)
-            or manifest.parent_run_id != snapshot.run_manifest.parent_run_id
-            or manifest.registry_bundle != snapshot.run_manifest.registry_bundle
-        ):
-            raise _FinalizeRecoveryError("run_terminal_manifest_owner_mismatch")
-        immutable_fields = (
-            "started_at",
-            "producer",
-            "env",
-            "seed",
-            "replay_source_ref",
-            "execution_profile",
-            "control_job_id",
-            "capability_manifest_ref",
-            "environment_manifest_ref",
-            "sbom_ref",
-            "tee_attestation_ref",
-        )
-        if any(
-            getattr(manifest, field) != getattr(snapshot.run_manifest, field)
-            for field in immutable_fields
-        ):
-            raise _FinalizeRecoveryError("run_terminal_provenance_mismatch")
-        if (
-            not manifest.status
-            or manifest.status == "running"
-            or manifest.finished_at is None
-            or manifest.trace_ref is None
-        ):
-            raise _FinalizeRecoveryError("run_terminal_state_not_established")
-        if (
-            manifest.trace_ref.kind != "core.trace.jsonl"
-            or manifest.trace_ref.media_type != "application/jsonl"
-            or not store.verify(manifest.trace_ref).ok
-        ):
-            raise _FinalizeRecoveryError("run_terminal_trace_artifact_invalid")
         trace_bytes = _read_run_trace_bytes(
             trace_path, failure_code="run_terminal_trace_unreadable"
         )
-        trace_lines = trace_bytes.splitlines(keepends=True)
-        terminal_index = next(
-            (index for index in range(len(trace_lines) - 1, -1, -1) if trace_lines[index].strip()),
-            None,
+        manifest = _validate_terminal_run_binding(
+            store, run_ref=run_ref, snapshot=snapshot, records=records, trace_bytes=trace_bytes
         )
-        if terminal_index is None or store.get_bytes(manifest.trace_ref) != b"".join(
-            trace_lines[:terminal_index]
-        ):
-            raise _FinalizeRecoveryError("run_terminal_trace_artifact_mismatch")
-        recorded_inputs, recorded_outputs = RunContext._owner_refs_from_records(records)
-        if recorded_inputs != tuple(manifest.inputs) or recorded_outputs != tuple(manifest.outputs):
-            raise _FinalizeRecoveryError("run_owner_refs_trace_manifest_mismatch")
         return TerminalRunRead(
             run_manifest=manifest,
             run_ref=run_ref,

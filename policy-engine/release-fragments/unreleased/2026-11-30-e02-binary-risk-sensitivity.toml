@@ -1,0 +1,63 @@
+id = "2026-11-30-e02-binary-risk-sensitivity"
+title = "Add a bounded binary risk sensitivity diagnostic"
+type = "added"
+component = "scientist"
+owner = "team-polisyos"
+summary = "An explicit selected binary event can produce an independently replayed sensitivity candidate with separate typed lineage."
+evidence = [
+  "tests/unit/scientist/nodes/builtins/simulate/test_run_binary_risk_sensitivity.py",
+  "tests/unit/ir/test_sensitivity_contract.py",
+  "tests/unit/runtime/http/services/test_evaluation_safety.py",
+  "schemas/snapshots/ir/sensitivity_result_v1_1.schema.json",
+  "schemas/runtime_api_v1.openapi.json",
+]
+compatibility = "The new candidate uses its own SensitivityResult 1.1 schema. SensitivityResult 1.0 and unselected workflow outputs retain their existing formats."
+migration = "Use the stored artifact profile and typed version when opening a selected binary sensitivity candidate."
+api = "The IR facade exposes the typed 1.1 candidate. The run authority endpoint can return the selected diagnostic after replaying its evidence."
+limitations = "The evidence applies to a bounded selected cohort, a supported binary TMLE profile and the recorded EvalSafety admission. The result carries diagnostic candidate authority."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "binary-risk-sensitivity-artifact"
+change_class = "persisted-artifact-format"
+impact = "additive"
+surface = "public_stable: IR sensitivity artifact schemas"
+owner = "team-polisyos"
+version_owner = "team-ir"
+deprecation_window = "not_applicable"
+release_note = "A separate strict 1.1 artifact carries the binary risk diagnostic, with the 1.0 schema preserved."
+generated_client_compatibility = "not_applicable"
+
+[[compatibility_change]]
+id = "typed-binary-sensitivity-reader"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.ir.analytics"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "not_applicable"
+release_note = "The IR analytics facade exposes the selected candidate DTO and its typed reader."
+generated_client_compatibility = "not_applicable"
+
+[[compatibility_change]]
+id = "runtime-selected-binary-risk-sensitivity"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "public_stable: Runtime API v1 authority values"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "The scoped authority response may include the recomputed risk ratio, E-value and selected evidence references."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "runtime-binary-risk-sensitivity-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "public_stable: Runtime client and Dashboard API types"
+owner = "team-frontend"
+version_owner = "team-frontend"
+deprecation_window = "not_applicable"
+release_note = "The generated clients include the optional run sensitivity diagnostic."
+generated_client_compatibility = "requires_regeneration"

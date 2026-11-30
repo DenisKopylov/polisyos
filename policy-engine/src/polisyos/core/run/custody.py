@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 from .context import RunContext as _RunContext
-from .context import TerminalRunRead, read_terminal_run
+from .context import TerminalRunRead, read_runtime_invocation_attempts, read_terminal_run
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
@@ -107,6 +107,7 @@ __all__ = [
     "RunOwnerMismatchError",
     "TerminalRunRead",
     "read_active_run_refs",
+    "read_runtime_invocation_attempts",
     "read_terminal_run",
     "require_active_run_owner",
     "workflow_execution_scope",

@@ -390,7 +390,7 @@ timestamps
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
 | `polisyos.core.trace` | `src/polisyos/core/trace/__init__.py` | `eager_exports` | 6 |
 | `polisyos.core.registry` | `src/polisyos/core/registry/__init__.py` | `lazy_facade` | 12 |
-| `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 7 |
+| `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 8 |
 | `polisyos.core.run.worker_lifecycle` | `src/polisyos/core/run/worker_lifecycle.py` | `eager_exports` | 4 |
 
 #### `polisyos.core`
@@ -2230,13 +2230,14 @@ load_registry_bundle_payload
 - Facade: `eager_exports`
 - Summary: Access selected run evidence through the existing Core owner.
 
-<details><summary>Entrypoint exports (7)</summary>
+<details><summary>Entrypoint exports (8)</summary>
 
 ```text
 RunCustodyOwner
 RunOwnerMismatchError
 TerminalRunRead
 read_active_run_refs
+read_runtime_invocation_attempts
 read_terminal_run
 require_active_run_owner
 workflow_execution_scope
@@ -2419,7 +2420,7 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 546 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 334 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 340 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 106 |
@@ -2997,7 +2998,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (334)</summary>
+<details><summary>Entrypoint exports (340)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3023,6 +3024,8 @@ BacktestPoolingProjection
 BacktestReport
 BacktestScenario
 BiasDirection
+BinaryRiskSensitivityCandidate
+BinaryRiskSensitivityResult
 BlockSupportReport
 BoundMethod
 BoundSoundnessLevel
@@ -3243,6 +3246,7 @@ SelectedDefinitionRef
 SensitivityAnalysisBundle
 SensitivityAnalysisBundleRef
 SensitivityAnalysisIndex
+SensitivityResult
 ShiftComponent
 ShiftDiagnosticReport
 ShiftDiagnosticReportRef
@@ -3313,6 +3317,7 @@ load_hte_outcome
 load_hte_point_result
 load_hte_refusal_diagnostic
 load_hte_result_v2
+load_sensitivity_result
 parse_truthfulness_scope
 parse_truthfulness_status
 parse_truthfulness_tier
@@ -3322,6 +3327,7 @@ persist_hte_outcome
 persist_hte_point_result
 persist_hte_refusal_diagnostic
 persist_hte_result_v2
+persist_sensitivity_result
 pooling_policy_edge
 project_backtest_pooling
 read_selected_inputs
@@ -3332,6 +3338,7 @@ to_econml_design_bridge
 to_pgmpy_graph_bridge
 to_tigramite_pcmci_bridge
 truthfulness_depth
+validate_binary_event_estimand
 validate_truthfulness_receipt
 verify_pooling_policy_edge
 ```
@@ -6889,7 +6896,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 35 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
-| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 135 |
+| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 136 |
 | `polisyos.scientist.replay` | `src/polisyos/scientist/replay/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
@@ -7223,11 +7230,12 @@ validate_source_invalidation_event
 - Facade: `lazy_facade`
 - Summary: Scientist workflow engine public facade with lazy exports.
 
-<details><summary>Entrypoint exports (135)</summary>
+<details><summary>Entrypoint exports (136)</summary>
 
 ```text
 read_retained_budget_snapshot
 verify_completed_standard_invocations_historical
+matches_retained_binary_sensitivity_component_identity
 ProducerBudgetObservation
 ProducerBudgetSourceError
 BudgetInvocationCapacityObservation

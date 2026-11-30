@@ -61,6 +61,16 @@ G acceptance or whole-lane PASS. Existing source-qualified checks retain their
 own source/input/backend scope; generated/public, docs and composed consumer
 checks must be reported from their actual invocations.
 
+## Selected binary sensitivity impact (2026-11-30)
+
+The IR analytics facade exposes the strict binary risk sensitivity model for
+the separately versioned 1.1 artifact. The Scientist built-in registry adds
+the opt-in binary diagnostic, and the engine facade exposes its retained
+implementation comparison for the two selected causal steps. This compares
+their own persisted implementation records across processes. Live execution
+continues to use its process-bound proof. The Runtime uses these records to
+read the diagnostic described in the [Runs API](api/runs.md#selected-run-diagnostics).
+
 ## Fabric facade and completed NL run read impact (2026-11-30)
 
 The supported `polisyos.fabric.connectors` facade now exports

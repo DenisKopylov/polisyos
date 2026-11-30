@@ -3530,6 +3530,140 @@ def test_terminal_reader_reconciles_selected_manifest_to_owner_events(
         run_context.read_terminal_run(store, run_dir, run_id=run_id, access_scope=None)
 
 
+def test_terminal_invocation_reader_binds_selected_transition_to_sealed_history(
+    store: FileSystemCAS, tmp_path: Path, producer: Any, env_info: Any
+) -> None:
+    from uuid import uuid4
+
+    from polisyos.core.security.tenant_context import (
+        reset_current_access_scope,
+        set_current_access_scope,
+    )
+
+    tenant_id, cell_id = "tenant-terminal-invocations", "cell-terminal-invocations"
+    owner = AccessScope.for_service(
+        tenant_id=tenant_id, cell_id=cell_id, spiffe_id="spiffe://policyos/terminal-owner"
+    )
+    viewer = AccessScope.from_dict(
+        {"tenant_id": tenant_id, "cell_id": cell_id, "user_sub": "reviewer", "roles": ["viewer"]}
+    )
+    run_id = "R_terminal_invocation_reader"
+    run_dir = tmp_path / "runs" / run_id
+    trace_path = run_dir / "trace.jsonl"
+    tenant_store = store.for_tenant(tenant_id, cell_id)
+
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        run = RunContext.start(
+            store=tenant_store,
+            registry_bundle=_bootstrap_registry_bundle(tenant_store, selected_profile=True),
+            producer=producer,
+            env=env_info,
+            run_id=run_id,
+            run_dir=run_dir,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+            access_scope=owner,
+        )
+        workflow_ref = tenant_store.put_json(
+            {"workflow_id": "terminal_invocation"},
+            PutOptions(kind="scientist.workflow_spec", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        state_ref = tenant_store.put_json(
+            {"run_id": run_id},
+            PutOptions(kind="scientist.experiment_state", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        finalization_ref = tenant_store.put_json(
+            {
+                "final_state_ref": state_ref.model_dump(),
+                "workflow_spec_ref": workflow_ref.model_dump(),
+            },
+            PutOptions(kind="scientist.workflow_state_finalization", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        attempt_id = str(uuid4())
+        basis_ref = run._record_runtime_invocation_started(
+            attempt_id=attempt_id,
+            attempt_number=1,
+            workflow_spec_ref=workflow_ref,
+            node_alias="terminal_attempt",
+            component_id="scientist.test_terminal_attempt@1.0.0",
+            input_state_ref=state_ref,
+        )
+        outcome_ref = run._record_runtime_invocation_completed(
+            attempt_id=attempt_id,
+            attempt_number=1,
+            basis_ref=basis_ref,
+            status="ok",
+            outcome_state_ref=state_ref,
+            output_refs=[],
+        )
+        run.add_output(finalization_ref)
+        manifest_ref = run.finalize(status="ok", workflow_finalization_ref=finalization_ref)
+        trace_ref = run.run_manifest.trace_ref
+        assert trace_ref is not None and trace_ref.manifest_profile_sha256 is None
+        digest = trace_ref.artifact_id.hex
+        blob = store.root / "artifacts" / "sha256" / digest[:2] / digest[2:4] / f"{digest}.blob"
+        withheld = blob.with_suffix(".withheld")
+        live_trace = trace_path.read_bytes()
+        fresh = FileSystemCAS(store.root).for_tenant(tenant_id, cell_id)
+        read = run_context.read_runtime_invocation_attempts
+        selection = {
+            "terminal_manifest_ref": manifest_ref,
+            "workflow_finalization_ref": finalization_ref,
+        }
+
+        token = set_current_access_scope(viewer)
+        try:
+            with pytest.raises(
+                run_context._FinalizeRecoveryError, match="run_resume_owner_inputs_mismatch"
+            ):
+                run_context.read_terminal_run(fresh, run_dir, run_id=run_id, access_scope=viewer)
+
+            attempts = read(fresh, trace_path, run_id=run_id, **selection)
+            assert len(attempts) == 1 and attempts[0].outcome_ref == outcome_ref
+            with pytest.raises(
+                run_context._FinalizeRecoveryError,
+                match="run_terminal_finalization_binding_incomplete",
+            ):
+                read(fresh, trace_path, run_id=run_id, terminal_manifest_ref=manifest_ref)
+            with pytest.raises(
+                run_context._FinalizeRecoveryError,
+                match="run_finalize_workflow_finalization_not_established",
+            ):
+                read(
+                    fresh,
+                    trace_path,
+                    run_id=run_id,
+                    terminal_manifest_ref=manifest_ref,
+                    workflow_finalization_ref=state_ref,
+                )
+
+            blob.rename(withheld)
+            try:
+                assert trace_path.read_bytes() == live_trace
+                assert read(fresh, trace_path, run_id=run_id) == attempts
+                with pytest.raises(
+                    run_context._FinalizeRecoveryError, match="run_terminal_trace_artifact_invalid"
+                ):
+                    read(fresh, trace_path, run_id=run_id, **selection)
+            finally:
+                withheld.rename(blob)
+
+            trace_path.write_bytes(b" " + live_trace)
+            try:
+                with pytest.raises(
+                    run_context._FinalizeRecoveryError, match="run_terminal_trace_artifact_mismatch"
+                ):
+                    read(fresh, trace_path, run_id=run_id, **selection)
+            finally:
+                trace_path.write_bytes(live_trace)
+            assert read(fresh, trace_path, run_id=run_id, **selection) == attempts
+        finally:
+            reset_current_access_scope(token)
+
+
 def test_started_record_binds_selected_admission_and_budget_resource(
     store: FileSystemCAS, tmp_path: Path, producer: Any, env_info: Any
 ) -> None:

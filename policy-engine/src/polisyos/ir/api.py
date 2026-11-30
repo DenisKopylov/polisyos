@@ -188,6 +188,27 @@ ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
     "BoundMethod": ("polisyos.ir.analytics.partial_identification", "BoundMethod"),
     "BoundsBundle": ("polisyos.ir.analytics.partial_identification", "BoundsBundle"),
     "BoundSoundnessLevel": ("polisyos.ir.analytics.partial_identification", "BoundSoundnessLevel"),
+    "BinaryRiskSensitivityCandidate": (
+        "polisyos.ir.analytics.sensitivity",
+        "BinaryRiskSensitivityCandidate",
+    ),
+    "BinaryRiskSensitivityResult": (
+        "polisyos.ir.analytics.sensitivity",
+        "BinaryRiskSensitivityResult",
+    ),
+    "SensitivityResult": ("polisyos.ir.analytics.sensitivity", "SensitivityResult"),
+    "load_sensitivity_result": (
+        "polisyos.ir.analytics.sensitivity",
+        "load_sensitivity_result",
+    ),
+    "persist_sensitivity_result": (
+        "polisyos.ir.analytics.sensitivity",
+        "persist_sensitivity_result",
+    ),
+    "validate_binary_event_estimand": (
+        "polisyos.ir.analytics.sensitivity",
+        "validate_binary_event_estimand",
+    ),
     "AccessTier": ("polisyos.ir.analytics.data_views", "AccessTier"),
     "AdmittedClaimAdjudicationBatch": (
         "polisyos.ir.analytics.literature",

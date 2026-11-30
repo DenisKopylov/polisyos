@@ -160,6 +160,7 @@ from polisyos.runtime.http.services.authority_values import (
     RunAuthorityProjection,
     RunStressScenarioProjection,
     build_run_authority_projection,
+    read_run_sensitivity_diagnostic,
 )
 from polisyos.runtime.http.services.candidate_hte_packet_projection import (
     DECISION_PACKET_CANDIDATE_READ_LIMITS,
@@ -9989,7 +9990,11 @@ if router is not None:
                             stress_scenarios = selected
                 except (KeyError, OSError, RuntimeError, TypeError, ValueError):
                     pass
-        projection = build_run_authority_projection(run_id, stress_scenarios=stress_scenarios)
+        projection = build_run_authority_projection(
+            run_id,
+            stress_scenarios=stress_scenarios,
+            sensitivity_diagnostic=read_run_sensitivity_diagnostic(run, store=ctx.store),
+        )
         record_data_access_audit(
             request,
             resource_id=run_id,

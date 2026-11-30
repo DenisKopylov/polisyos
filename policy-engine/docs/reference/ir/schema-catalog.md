@@ -12,15 +12,15 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 ## Summary
 
-- Total IR types: `1691`.
-- Public/root-or-package facade types: `702`.
-- ABI snapshot-backed types: `103`.
+- Total IR types: `1693`.
+- Public/root-or-package facade types: `705`.
+- ABI snapshot-backed types: `104`.
 - Export enumeration covers these public packages:
 
 | Package | Export count |
 | ------- | ------------ |
 | `polisyos.ir` | 549 |
-| `polisyos.ir.analytics` | 334 |
+| `polisyos.ir.analytics` | 340 |
 | `polisyos.ir.kernel` | 81 |
 | `polisyos.ir.loading` | 12 |
 | `polisyos.ir.model_layer` | 6 |
@@ -31,7 +31,7 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 
 | Section | Type count | Public types | Snapshot-backed |
 | ------- | ---------- | ------------ | ---------------- |
-| `analytics` | 1043 | 355 | 45 |
+| `analytics` | 1045 | 357 | 46 |
 | `artifacts` | 30 | 3 | 0 |
 | `governance` | 99 | 27 | 8 |
 | `kernel` | 60 | 54 | 0 |
@@ -18825,6 +18825,63 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | `r2yd_x` | `float \| NoneType` | `no` | `—` | — |
 | `rv_benchmarked` | `float \| NoneType` | `no` | `—` | — |
 
+### `polisyos.ir.analytics.sensitivity.BinaryRiskSensitivityCandidate` { #polisyos-ir-analytics-sensitivity-binaryrisksensitivitycandidate }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `—`
+- Exported from: `polisyos.ir.analytics:BinaryRiskSensitivityCandidate`
+- ABI snapshot: `—` / `—`
+- Compatibility mode: `—`
+- References: `polisyos.ir.registry.refs.ArtifactRefModel`, `polisyos.ir.registry.refs.EstimandASTRef`
+- Summary: Candidate-only E-value basis for a selected full-population binary TMLE.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `authority_purpose` | `Literal[diagnostic_candidate_only]` | `no` | `'diagnostic_candidate_only'` | — |
+| `control_count` | `int` | `yes` | `—` | — |
+| `control_event_count` | `int` | `yes` | `—` | — |
+| `effect_scale` | `Literal[risk_ratio]` | `no` | `'risk_ratio'` | — |
+| `estimand_ref` | `polisyos.ir.registry.refs.EstimandASTRef` | `yes` | `—` | `polisyos.ir.registry.refs.EstimandASTRef` |
+| `method_evidence_ref` | `polisyos.ir.registry.refs.ArtifactRefModel` | `yes` | `—` | `polisyos.ir.registry.refs.ArtifactRefModel` |
+| `method_result_ref` | `polisyos.ir.registry.refs.ArtifactRefModel` | `yes` | `—` | `polisyos.ir.registry.refs.ArtifactRefModel` |
+| `observational_data_ref` | `polisyos.ir.registry.refs.ArtifactRefModel` | `yes` | `—` | `polisyos.ir.registry.refs.ArtifactRefModel` |
+| `profile` | `Literal[selected_binary_tmle_risk_ratio.v1]` | `no` | `'selected_binary_tmle_risk_ratio.v1'` | — |
+| `risk_control` | `float` | `yes` | `—` | — |
+| `risk_treated` | `float` | `yes` | `—` | — |
+| `run_id` | `str` | `yes` | `—` | — |
+| `treated_count` | `int` | `yes` | `—` | — |
+| `treated_event_count` | `int` | `yes` | `—` | — |
+
+### `polisyos.ir.analytics.sensitivity.BinaryRiskSensitivityResult` { #polisyos-ir-analytics-sensitivity-binaryrisksensitivityresult }
+
+- Kind: `pydantic_model`
+- Public status: `package_facade`
+- Current version: `1.1`
+- Exported from: `polisyos.ir.analytics:BinaryRiskSensitivityResult`
+- ABI snapshot: `causal_sensitivity_result_v1_1` / `schemas/snapshots/ir/sensitivity_result_v1_1.schema.json`
+- Compatibility mode: `—`
+- References: `polisyos.ir.analytics.sensitivity.BenchmarkResult`, `polisyos.ir.analytics.sensitivity.BinaryRiskSensitivityCandidate`, `polisyos.ir.analytics.sensitivity.EValueResult`
+- Summary: Sensitivity 1.1 with a required, separate binary-risk diagnostic candidate.
+
+| Field | Type | Required | Default | IR refs |
+| ----- | ---- | -------- | ------- | ------- |
+| `benchmark_covariates` | `list[str]` | `no` | `—` | — |
+| `benchmark_results` | `list[polisyos.ir.analytics.sensitivity.BenchmarkResult]` | `no` | `—` | `polisyos.ir.analytics.sensitivity.BenchmarkResult` |
+| `binary_risk_candidate` | `polisyos.ir.analytics.sensitivity.BinaryRiskSensitivityCandidate` | `yes` | `—` | `polisyos.ir.analytics.sensitivity.BinaryRiskSensitivityCandidate` |
+| `conversion_method` | `str \| NoneType` | `no` | `—` | — |
+| `e_value` | `float \| NoneType` | `no` | `—` | — |
+| `e_value_ci_lower` | `float \| NoneType` | `no` | `—` | — |
+| `e_value_result` | `polisyos.ir.analytics.sensitivity.EValueResult \| NoneType` | `no` | `—` | `polisyos.ir.analytics.sensitivity.EValueResult` |
+| `interpretation` | `str` | `no` | `''` | — |
+| `is_robust` | `bool` | `no` | `False` | — |
+| `metadata` | `dict[str, Any]` | `no` | `—` | — |
+| `partial_r2_treatment` | `float \| NoneType` | `no` | `—` | — |
+| `robustness_value` | `float \| NoneType` | `no` | `—` | — |
+| `rosenbaum_gamma` | `float \| NoneType` | `no` | `—` | — |
+| `rosenbaum_p_value` | `float \| NoneType` | `no` | `—` | — |
+| `schema_version` | `Literal[1.1]` | `no` | `'1.1'` | — |
+
 ### `polisyos.ir.analytics.sensitivity.EValueResult` { #polisyos-ir-analytics-sensitivity-evalueresult }
 
 - Kind: `pydantic_model`
@@ -18891,9 +18948,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 ### `polisyos.ir.analytics.sensitivity.SensitivityResult` { #polisyos-ir-analytics-sensitivity-sensitivityresult }
 
 - Kind: `pydantic_model`
-- Public status: `snapshot_only`
+- Public status: `package_facade`
 - Current version: `1.0`
-- Exported from: —
+- Exported from: `polisyos.ir.analytics:SensitivityResult`
 - ABI snapshot: `causal_sensitivity_result` / `schemas/snapshots/ir/sensitivity_result.schema.json`
 - Compatibility mode: `—`
 - References: `polisyos.ir.analytics.sensitivity.BenchmarkResult`, `polisyos.ir.analytics.sensitivity.EValueResult`

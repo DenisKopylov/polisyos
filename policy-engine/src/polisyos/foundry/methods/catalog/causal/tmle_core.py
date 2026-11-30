@@ -279,6 +279,8 @@ class ATEFitResult:
     nuisance_bundle: ATENuisanceBundle
     targeting_summary: dict[str, Any] | None = None
     inference_limitations: tuple[str, ...] = ()
+    binary_risk_arms: tuple[float, float] | None = None
+    """Control and treated targeted event risks over the exact ATE population."""
 
     @property
     def effect_scale(self) -> float:
@@ -1261,6 +1263,8 @@ def fit_tmle_ate(
     T: np.ndarray,
     Y: np.ndarray,
     params: Mapping[str, Any] | None = None,
+    *,
+    include_binary_risk_arms: bool = False,
 ) -> tuple[ATEFitResult, ATENuisanceBundle]:
     """Target the binary-treatment ATE with a family-specific fluctuation.
 
@@ -1268,6 +1272,8 @@ def fit_tmle_ate(
     supports a declared continuous-outcome profile. EIF intervals are
     asymptotic under regular iid units, positivity and appropriate nuisance
     convergence. Declaring the profile does not verify those assumptions.
+    A diagnostic replay can request in-memory arm means for an explicit binary
+    outcome. The ordinary method result keeps its existing projection.
     """
     X = np.asarray(X, dtype=float)
     T = np.asarray(T, dtype=float).reshape(-1)
@@ -1378,6 +1384,12 @@ def fit_tmle_ate(
         z = 1.959963984540054
         ci_lower, ci_upper = ate - z * se, ate + z * se
         interval_method = "wald_eif_regular_iid"
+    binary_risk_arms = None
+    if include_binary_risk_arms and family == "binary" and not limitations:
+        risk_control = float(np.mean(q0_star[valid]))
+        risk_treated = float(np.mean(q1_star[valid]))
+        if 0.0 < risk_control < 1.0 and 0.0 < risk_treated < 1.0:
+            binary_risk_arms = (risk_control, risk_treated)
     result = ATEFitResult(
         ate=ate,
         standard_error=se,
@@ -1389,6 +1401,7 @@ def fit_tmle_ate(
         eif_values=eif_values,
         nuisance_bundle=nuisance,
         inference_limitations=tuple(limitations),
+        binary_risk_arms=binary_risk_arms,
         targeting_summary={
             "n_iterations": len(history),
             "converged": converged,

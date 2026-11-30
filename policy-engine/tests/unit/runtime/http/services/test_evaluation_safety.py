@@ -15,8 +15,8 @@ from polisyos.core.artifacts import ArtifactRef as CoreArtifactRef
 from polisyos.core.artifacts import artifact_ref_for_manifest, read_core_manifest_profile
 from polisyos.core.artifacts.manifest import EnvInfo, ProducerInfo, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
 from polisyos.core.canon import content_hash as canonical_content_hash
-from polisyos.core.canon import from_canonical_bytes, to_canonical_bytes
 from polisyos.pdc import ArtifactRef, gy_content_hash
 from polisyos.runtime.http.services.control import evaluation_safety as c02
 from polisyos.runtime.http.services.control.evaluation_safety import (
@@ -68,11 +68,10 @@ def _ref(value: str, kind: str) -> ArtifactRef:
     )
 
 
-def _service(tmp_path) -> tuple[EvaluationSafetyPersistenceService, FileSystemCAS]:
-    artifact_store = FileSystemCAS(tmp_path / "cas").for_tenant(
-        "tenant-1",
-        cell_id="cell-a",
-    )
+def _service(
+    tmp_path, *, tenant_id: str = "tenant-1", cell_id: str = "cell-a"
+) -> tuple[EvaluationSafetyPersistenceService, FileSystemCAS]:
+    artifact_store = FileSystemCAS(tmp_path / "cas").for_tenant(tenant_id, cell_id=cell_id)
     control_store = ControlPlaneStore(
         backend="sqlite",
         sqlite_path=tmp_path / "control.sqlite3",
@@ -110,10 +109,12 @@ def _unowned_service(tmp_path) -> tuple[EvaluationSafetyPersistenceService, File
     )
 
 
-def _context(source_ref: str) -> EvaluationSafetyPersistenceContext:
+def _context(
+    source_ref: str, *, tenant_id: str = "tenant-1", cell_id: str = "cell-a"
+) -> EvaluationSafetyPersistenceContext:
     return EvaluationSafetyPersistenceContext(
-        tenant_id="tenant-1",
-        cell_id="cell-a",
+        tenant_id=tenant_id,
+        cell_id=cell_id,
         run_id="run-eval-safety",
         job_id="job-eval-safety",
         trace_id="trace-eval-safety",
@@ -129,8 +130,8 @@ def _context(source_ref: str) -> EvaluationSafetyPersistenceContext:
             status="closed",
             run_id="run-eval-safety",
             job_id="job-eval-safety",
-            tenant_id="tenant-1",
-            cell_id="cell-a",
+            tenant_id=tenant_id,
+            cell_id=cell_id,
             evidence_input_refs=(source_ref,),
             closure_sha256="1" * 64,
         ),
@@ -151,6 +152,7 @@ def _context(source_ref: str) -> EvaluationSafetyPersistenceContext:
 class _PassingFixture:
     service: EvaluationSafetyPersistenceService
     artifact_store: FileSystemCAS
+    source_ref: CoreArtifactRef
     intake: EvaluationAttemptIntake
     authorities: EvaluationSafetyAttemptAuthorities
     persisted: object
@@ -176,15 +178,31 @@ def _passing_fixture(
     *,
     evaluated_at: datetime | None = None,
     design_problem_ref: str | None = None,
+    causal_observations: dict[str, Any] | None = None,
+    evaluator_owner_id: core_components.ComponentId | None = None,
+    tenant_id: str = "tenant-1",
+    cell_id: str = "cell-a",
 ) -> _PassingFixture:
-    service, artifact_store = _service(tmp_path)
+    service, artifact_store = _service(tmp_path, tenant_id=tenant_id, cell_id=cell_id)
     evaluated_at = evaluated_at or (datetime.now(UTC) - timedelta(minutes=1))
     design_problem_ref = design_problem_ref or ("sha256:" + "0" * 64)
-    source = artifact_store.put_json(
-        {"input": "real-world"},
-        opts=PutOptions(kind="test.eval-input", media_type="application/json"),
-    )
-    source_ref = _ref(str(source.artifact_id), "test.eval-input")
+    if causal_observations is None:
+        source = artifact_store.put_json(
+            {"input": "real-world"},
+            opts=PutOptions(kind="test.eval-input", media_type="application/json"),
+        )
+    else:
+        source = artifact_store.put_json(
+            causal_observations,
+            opts=PutOptions(
+                kind="ir.observational_data",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.ir.ObservationalData", version="1.0"),
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    source_ref = _ref(str(source.artifact_id), source.kind)
     registry = semantic_epoch.build_facet_registry(
         (
             semantic_epoch.SemanticFacetRegistration(
@@ -509,9 +527,8 @@ def _passing_fixture(
     )
     intake = EvaluationAttemptIntake(
         attempt_id="attempt-c02-passing",
-        evaluator_owner_id=core_components.ComponentId(
-            "polisyos.runtime.quality.foundry_value_port@1.0.0"
-        ),
+        evaluator_owner_id=evaluator_owner_id
+        or core_components.ComponentId("polisyos.runtime.quality.foundry_value_port@1.0.0"),
         design_problem_ref=design_problem_ref,
         candidate_ref=_ref("sha256:" + "6" * 64, "test.candidate"),
         world_model_record_ref=_ref("sha256:" + "7" * 64, "test.wmr"),
@@ -562,7 +579,7 @@ def _passing_fixture(
     persisted = service.compose_and_persist_attempt(
         intake=intake,
         authorities=authorities,
-        context=_context(source_ref.artifact_id),
+        context=_context(source_ref.artifact_id, tenant_id=tenant_id, cell_id=cell_id),
         evaluated_at=evaluated_at,
     )
     assert persisted.certificate_ref is not None
@@ -607,6 +624,7 @@ def _passing_fixture(
     return _PassingFixture(
         service=service,
         artifact_store=artifact_store,
+        source_ref=source,
         intake=intake,
         authorities=authorities,
         persisted=persisted,
@@ -1578,6 +1596,573 @@ def test_cas_backed_admission_verifier_is_fresh_and_current(tmp_path) -> None:
         parameter.kind not in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}
         for parameter in signature.parameters.values()
     )
+
+
+def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read a retained protected candidate under a new authenticated HTTP reader."""
+    import json
+    import logging
+
+    import numpy as np
+    from fastapi.testclient import TestClient
+
+    from polisyos.core import artifacts
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.run.context import RunContext
+    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.foundry.methods.catalog.causal.treatment_effects import TMLEEstimator
+    from polisyos.foundry.methods.causal import HTEObservationalData
+    from polisyos.ir.analytics.estimand import (
+        DistributionDomain,
+        DistributionRef,
+        EstimandAST,
+        EventPredicate,
+        load_estimand_ast,
+        persist_estimand_ast,
+    )
+    from polisyos.ir.analytics.sensitivity import (
+        BinaryRiskSensitivityResult,
+        SensitivityResult,
+        load_sensitivity_result,
+    )
+    from polisyos.ir.registry.refs import CausalSensitivityResultRef
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.deployment_security import (
+        DeploymentSecurityConfig,
+        build_deployment_security,
+    )
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        ARTIFACT_BINARY_RISK_SENSITIVITY_RESULT_REF,
+        ARTIFACT_CAUSAL_METHOD_EVIDENCE_REF,
+        ARTIFACT_CAUSAL_METHOD_RESULT_REF,
+        ARTIFACT_SENSITIVITY_RESULT_REF,
+        INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF,
+    )
+    from polisyos.scientist.orchestration.engine import (
+        matches_retained_binary_sensitivity_component_identity,
+    )
+    from polisyos.scientist.orchestration.engine.component_identity import (
+        matches_engine_component_identity,
+    )
+    from polisyos.scientist.orchestration.engine.context import (
+        ExecutionContext,
+        _EngineInvocationBinding,
+    )
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.idempotency import (
+        NodeResultCache,
+        compute_idempotency_key,
+    )
+    from polisyos.scientist.orchestration.engine.protocol import (
+        NodeOutcome,
+        NodeOutputDisposition,
+        NodeOutputRefusal,
+        NodeSpec,
+        OutputAwareNodeOutcome,
+    )
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.state_branching import branch_state
+    from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation
+    from polisyos.scientist.orchestration.workflows.builder import (
+        _default_execution_workflow,
+        build_registry_with_builtin_nodes,
+    )
+    from tests._helpers.acquisition_served_history import CELL, TENANT, _ExternalTrust
+    from tests._helpers.control_worker import stop_embedded_control_worker
+
+    data = HTEObservationalData(
+        treatment=np.repeat([0.0, 1.0], 40),
+        outcome=np.concatenate(
+            (np.tile([1.0, 0.0, 0.0, 0.0, 0.0], 8), np.tile([1.0, 1.0, 0.0, 0.0, 0.0], 8))
+        ),
+        covariates=np.zeros((80, 1)),
+    )
+    evaluator = core_components.ComponentId("scientist.node_run_causal_evaluation@2.0.0")
+    fixture = _passing_fixture(
+        tmp_path,
+        causal_observations=data.model_dump(mode="json"),
+        evaluator_owner_id=evaluator,
+        tenant_id=TENANT,
+        cell_id=CELL,
+    )
+
+    class CurrentStateResolver:
+        def resolve(self, context: es.EvaluationExecutionContext) -> EvaluationSafetyReplayMaterial:
+            assert context == fixture.execution_context
+            return fixture.replay_material
+
+    verifier = c02.EvaluationSafetyAdmissionVerifier(
+        persistence_service=fixture.service,
+        current_state_resolver=CurrentStateResolver(),
+        authority_resolver=fixture.authority_resolver,
+        appointment_resolver=fixture.appointment_resolver,
+        verifier_registry=fixture.verifier_registry,
+    )
+    store = fixture.artifact_store
+    source = fixture.source_ref
+    run_id = "run-eval-safety"
+    owner = AccessScope.for_service(
+        tenant_id=TENANT, cell_id=CELL, spiffe_id="spiffe://policyos/evaluation-safety-producer"
+    )
+    with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+        fresh_store = FileSystemCAS(store.root).for_tenant(TENANT, cell_id=CELL)
+        fresh_reader = artifacts.ensure_ir_artifact_store(fresh_store)
+        estimand = persist_estimand_ast(
+            artifacts.ensure_ir_artifact_store(store),
+            EstimandAST(
+                query_str="P(outcome ∈ {1} | do(treatment))",
+                root=DistributionRef(
+                    domain=DistributionDomain.SOURCE,
+                    variables=("outcome",),
+                    intervention_set=("treatment",),
+                    dataset_ref=str(source.artifact_id),
+                    event=EventPredicate(variable="outcome", relation="in_set", value_ref=(1.0,)),
+                ),
+                treatment="treatment",
+                outcome="outcome",
+                all_variables=("treatment", "outcome"),
+            ),
+            inputs=[
+                artifacts.input_ref_from_artifact_ref(source, role="causal_observational_data")
+            ],
+        )
+        state = ExperimentState(
+            run_id=run_id,
+            observational_data_ref=source,
+            causal_method_fqn="causal.treatment_effects.tmle@1.0.0",
+            causal_method_params={
+                "propensity_backend": "logistic",
+                "outcome_backend": "linear",
+                "calibration_mode": "none",
+                "outcome_scaling": "raw",
+                "crossfit_folds": 2,
+                "n_repeats": 1,
+                "random_seed": 18,
+                "ci_mode": "wald",
+                "inference_profile": "regular_iid",
+                "coverage_guard": "off",
+                "outcome_family": "binary",
+                "parallel_folds": False,
+            },
+            params={"random_seed": 18},
+            inputs={
+                INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF: CoreArtifactRef.model_validate(
+                    estimand.model_dump(mode="json")
+                )
+            },
+        )
+        expected_estimand = load_estimand_ast(fresh_reader, estimand)
+        wrong_profile = persist_estimand_ast(
+            fresh_reader,
+            expected_estimand,
+            inputs=[
+                artifacts.input_ref_from_artifact_ref(source, role="causal_observational_data"),
+                artifacts.input_ref_from_artifact_ref(source, role="additional_test_context"),
+            ],
+        )
+        assert wrong_profile.artifact_id == estimand.artifact_id
+        assert wrong_profile.manifest_profile_sha256 != estimand.manifest_profile_sha256
+        event_ref = state.inputs[INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF]
+        selected_bytes = fresh_store.get_bytes(event_ref)
+        selected_path = store._manifest_path_for_ref(  # noqa: SLF001
+            event_ref.artifact_id, event_ref.manifest_profile_sha256
+        )
+        withdrawn_path = tmp_path / "withdrawn-estimand.manifest"
+        full_workflow = _default_execution_workflow(state)
+        causal = next(node for node in full_workflow.nodes if node.alias == "run_causal_evaluation")
+        leaf = full_workflow.nodes[-1]
+        bundle = build_default_registry_bundle(store, return_selected_profile=True)
+        run = RunContext.start(
+            store=store,
+            registry_bundle=bundle.bundle_ref,
+            run_id=run_id,
+            tenant_id=TENANT,
+            cell_id=CELL,
+            access_scope=owner,
+        )
+        ctx = ExecutionContext(
+            store=store,
+            run=run,
+            logger=logging.getLogger("selected_binary_sensitivity"),
+            eval_safety_execution_context=fixture.execution_context,
+            eval_safety_verifier=verifier,
+        )
+        registry = build_registry_with_builtin_nodes(include_discovered_nodes=False)
+        executor = WorkflowExecutor(ctx, registry)
+        leaf_spec = registry.get(leaf.node_id).spec
+        slot = ARTIFACT_BINARY_RISK_SENSITIVITY_RESULT_REF
+
+        @dataclass(frozen=True)
+        class SelectTestManifest:
+            alias: str
+            restore: bool
+
+            @property
+            def spec(self) -> NodeSpec:
+                return NodeSpec(
+                    metadata=core_components.ComponentMetadata(
+                        component_id=core_components.ComponentId(f"test.node_{self.alias}@1.0.0"),
+                        kind=core_components.ComponentKind.SCIENTIST_NODE,
+                        abi_targets={"world_abi": "1.x"},
+                        capabilities=core_components.Capability.SCIENTIST_NODE,
+                        display_name=self.alias,
+                    ),
+                    state_reads=[f"artifacts_index.{slot}"],
+                )
+
+            def execute(self, context: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+                if self.restore:
+                    assert slot not in state.artifacts_index
+                    withdrawn_path.replace(selected_path)
+                    assert fresh_store.get_bytes(event_ref) == selected_bytes
+                else:
+                    # Seed an actual legacy, non-output-aware cache packet from the
+                    # successful protected output. Its key does not change during
+                    # withdrawal, and a fresh cache can still reopen its candidate.
+                    positive = state.artifacts_index[slot]
+                    key = compute_idempotency_key(leaf_spec, state)
+                    first_attempt = next(
+                        attempt
+                        for attempt in context.run.read_runtime_invocation_attempts()
+                        if attempt.basis.node_alias == leaf.alias
+                    )
+                    first_input = ExperimentState.model_validate(
+                        from_canonical_bytes(
+                            context.store.get_bytes(first_attempt.basis.input_state_ref)
+                        )
+                    )
+                    legacy_output = branch_state(
+                        first_input, write_paths=(f"artifacts_index.{slot}",)
+                    ).state
+                    legacy_output.artifacts_index[slot] = positive
+                    legacy = NodeResultCache(context.store, run_id=state.run_id)
+                    cache_ref = legacy.put(
+                        key,
+                        str(leaf.node_id),
+                        NodeOutcome(
+                            status="ok",
+                            state=legacy_output,
+                            artifacts=[positive],
+                        ),
+                    )
+                    retained = NodeResultCache(fresh_store, run_id=state.run_id)
+                    assert retained.seed_from_entry_refs([cache_ref]) == 1
+                    assert executor._cache is not None  # noqa: SLF001
+                    assert executor._cache.seed_from_entry_refs([cache_ref]) == 1  # noqa: SLF001
+                    selected_path.replace(withdrawn_path)
+                    with pytest.raises(FileNotFoundError):
+                        fresh_store.get_manifest(event_ref)
+                    assert fresh_store.get_bytes(event_ref.artifact_id) == selected_bytes
+                    assert load_estimand_ast(fresh_reader, wrong_profile) == expected_estimand
+                    cached = retained.get(key)
+                    assert cached is not None and cached.artifacts == [positive]
+                return NodeOutcome(status="ok", state=state)
+
+        withdraw = SelectTestManifest("withdraw_binary_risk_view", False)
+        restore = SelectTestManifest("restore_binary_risk_view", True)
+        registry.register(withdraw)
+        registry.register(restore)
+        withdrawn_alias = "binary_risk_after_withdrawal"
+        restored_alias = "binary_risk_after_restoration"
+        workflow = full_workflow.model_copy(
+            update={
+                "required_binds": ["run_id"],
+                "nodes": [
+                    causal.model_copy(update={"depends_on": []}),
+                    leaf,
+                    NodeInvocation(
+                        alias=withdraw.alias,
+                        node_id=withdraw.spec.metadata.component_id,
+                        depends_on=[leaf.alias],
+                    ),
+                    leaf.model_copy(
+                        update={"alias": withdrawn_alias, "depends_on": [withdraw.alias]}
+                    ),
+                    NodeInvocation(
+                        alias=restore.alias,
+                        node_id=restore.spec.metadata.component_id,
+                        depends_on=[withdrawn_alias],
+                    ),
+                    leaf.model_copy(
+                        update={"alias": restored_alias, "depends_on": [restore.alias]}
+                    ),
+                ],
+            }
+        )
+        try:
+            result = executor.execute(workflow, state)
+        finally:
+            if withdrawn_path.exists():
+                withdrawn_path.replace(selected_path)
+        outcomes = {row.alias: (row.status, row.error) for row in result.report.nodes}
+        assert outcomes == {node.alias: ("ok", None) for node in workflow.nodes}, outcomes
+        attempts = {row.basis.node_alias: row for row in run.read_runtime_invocation_attempts()}
+        causal_attempt = attempts[causal.alias]
+        leaf_attempt = attempts[leaf.alias]
+        withheld = attempts[withdrawn_alias]
+        restored = attempts[restored_alias]
+        assert causal_attempt.basis.schema_version == "1.1"
+        identity = causal_attempt.basis.implementation_identity
+        assert identity is not None and identity.component_id == str(evaluator)
+        invocations = {invocation.alias: invocation for invocation in workflow.nodes}
+        for attempt in (causal_attempt, leaf_attempt, withheld, restored):
+            invocation = invocations[attempt.basis.node_alias]
+            assert matches_retained_binary_sensitivity_component_identity(
+                attempt.basis, str(invocation.node_id), dict(invocation.params)
+            )
+        assert not matches_retained_binary_sensitivity_component_identity(
+            leaf_attempt.basis, str(leaf.node_id), {"other_dispatch": True}
+        )
+        leaf_identity = leaf_attempt.basis.implementation_identity
+        assert leaf_identity is not None
+        foreign_process = leaf_identity.model_copy(
+            update={"runtime_process_id": leaf_identity.runtime_process_id + 1}
+        )
+        assert not matches_engine_component_identity(foreign_process, str(leaf.node_id), {})
+        assert matches_retained_binary_sensitivity_component_identity(
+            leaf_attempt.basis.model_copy(update={"implementation_identity": foreign_process}),
+            str(leaf.node_id),
+            {},
+        )
+        assert leaf_attempt.outcome is not None and restored.outcome is not None
+        assert leaf_attempt.outcome.output_refs == restored.outcome.output_refs
+        assert result.state.artifacts_index[slot] in restored.outcome.output_refs
+        assert withheld.outcome is not None and withheld.outcome.outcome_state_ref is not None
+        withheld_state = ExperimentState.model_validate(
+            from_canonical_bytes(fresh_store.get_bytes(withheld.outcome.outcome_state_ref))
+        )
+        assert slot not in withheld_state.artifacts_index
+        (refused_ref,) = withheld.outcome.output_refs
+        assert refused_ref.kind == "scientist.node_output_refusal"
+        refusal = NodeOutputRefusal.model_validate(
+            artifacts.load_core_json_artifact(fresh_store, refused_ref)
+        )
+        assert refusal.reason_code == "binary_risk_sensitivity_not_established"
+        assert event_ref in refusal.source_refs
+        assert (
+            len(
+                {
+                    compute_idempotency_key(
+                        leaf_spec,
+                        ExperimentState.model_validate(
+                            from_canonical_bytes(
+                                fresh_store.get_bytes(attempt.basis.input_state_ref)
+                            )
+                        ),
+                    )
+                    for attempt in (leaf_attempt, withheld, restored)
+                }
+            )
+            == 1
+        )
+        trace = [json.loads(line) for line in run.trace_path.read_text().splitlines()]
+        assert not any(
+            row["event"] == "NODE_CACHE_HIT"
+            and row["phase"]
+            in {
+                f"scientist.node.{alias}" for alias in (leaf.alias, withdrawn_alias, restored_alias)
+            }
+            for row in trace
+        )
+
+        base_ref = result.state.artifacts_index[ARTIFACT_SENSITIVITY_RESULT_REF]
+        new_ref = result.state.artifacts_index[slot]
+        base = load_sensitivity_result(
+            fresh_reader,
+            CausalSensitivityResultRef.model_validate(base_ref.model_dump(mode="json")),
+        )
+        selected = load_sensitivity_result(
+            fresh_reader, CausalSensitivityResultRef.model_validate(new_ref.model_dump(mode="json"))
+        )
+        assert type(base) is SensitivityResult
+        assert isinstance(selected, BinaryRiskSensitivityResult)
+        assert selected.e_value is None
+        candidate = selected.binary_risk_candidate
+        assert candidate.run_id == run_id
+        assert candidate.authority_purpose == "diagnostic_candidate_only"
+        assert (
+            candidate.observational_data_ref.manifest_profile_sha256
+            == source.manifest_profile_sha256
+        )
+        assert (candidate.control_event_count, candidate.control_count) == (8, 40)
+        assert (candidate.treated_event_count, candidate.treated_count) == (16, 40)
+        assert candidate.e_value == pytest.approx(3.2308491275122937)
+        method_ref = result.state.artifacts_index[ARTIFACT_CAUSAL_METHOD_RESULT_REF]
+        method = artifacts.load_core_json_artifact(fresh_store, method_ref)
+        assert "binary_risk_arms" not in method["result"]
+
+        # The same event bytes with another real manifest profile cannot replace
+        # the event selected in the recorded workflow input.
+        offered = ExperimentState.model_validate(
+            from_canonical_bytes(fresh_store.get_bytes(leaf_attempt.basis.input_state_ref))
+        )
+        offered.inputs[INPUT_CAUSAL_BINARY_EVENT_ESTIMAND_REF] = CoreArtifactRef.model_validate(
+            wrong_profile.model_dump(mode="json")
+        )
+        selected_ctx = replace(
+            ctx,
+            _engine_invocation=_EngineInvocationBinding(
+                run_id=run_id,
+                attempt_id=leaf_attempt.basis.attempt_id,
+                basis_ref=leaf_attempt.basis_ref,
+            ),
+        )
+        refused = registry.get(leaf.node_id).execute(selected_ctx, offered)
+        assert refused.status == "skip" and not refused.artifacts
+
+        class SameIdReplacement:
+            @property
+            def spec(self) -> NodeSpec:
+                return leaf_spec
+
+            def execute(self, context: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+                del context
+                return OutputAwareNodeOutcome(
+                    status="ok",
+                    state=state,
+                    artifacts=[new_ref],
+                    output_dispositions=(
+                        NodeOutputDisposition(
+                            output_key=slot, disposition="produced", artifact_ref=new_ref
+                        ),
+                    ),
+                )
+
+        # Core really owned this attempted execution and accepted the shape.
+        # Its replacing class cannot emit the builtin implementation identity.
+        registry.register(SameIdReplacement(), override=True)
+        replacement_run_id = "run-eval-safety-binary-replacement"
+        replacement_run = RunContext.start(
+            store=store,
+            registry_bundle=bundle.bundle_ref,
+            run_id=replacement_run_id,
+            tenant_id=TENANT,
+            cell_id=CELL,
+            access_scope=owner,
+        )
+        replacement_workflow = workflow.model_copy(
+            update={"nodes": [leaf.model_copy(update={"depends_on": []})]}
+        )
+        replacement = WorkflowExecutor(replace(ctx, run=replacement_run), registry).execute(
+            replacement_workflow,
+            ExperimentState(run_id=replacement_run_id, artifacts_index={slot: new_ref}),
+        )
+        assert replacement.report.nodes[0].status == "ok"
+        (replacement_attempt,) = replacement_run.read_runtime_invocation_attempts()
+        assert replacement_attempt.outcome is not None
+        assert replacement_attempt.outcome.output_refs == [new_ref]
+        assert replacement_attempt.basis.implementation_identity is None
+        assert not matches_retained_binary_sensitivity_component_identity(
+            replacement_attempt.basis, str(leaf.node_id), dict(leaf.params)
+        )
+
+    assert run.trace_path is not None
+    trace_before = run.trace_path.read_bytes()
+    sealed_trace_ref = run.run_manifest.trace_ref
+    assert sealed_trace_ref is not None
+    digest = sealed_trace_ref.artifact_id.hex
+    sealed_trace = store.root / "artifacts" / "sha256" / digest[:2] / digest[2:4] / f"{digest}.blob"
+    runs_root = store.root / "runs"
+    trust = _ExternalTrust(tmp_path)
+
+    def repeat_calculation(*args, **kwargs):
+        pytest.fail("fresh authority-values reader repeated the selected TMLE calculation")
+
+    def headers() -> dict[str, str]:
+        return {
+            "Authorization": trust.authorization_header("human-reviewer-1"),
+            "X-Tenant-ID": TENANT,
+        }
+
+    path = f"/api/v1/runs/{run_id}/authority-values"
+    try:
+        app = create_runtime_api_app(
+            cas_root=store.root,
+            core_runs_root=runs_root,
+            deployment_security=build_deployment_security(
+                DeploymentSecurityConfig.from_mapping(trust.raw)
+            ),
+            enable_security_middlewares=True,
+        )
+        monkeypatch.setattr(TMLEEstimator, "pure_step", repeat_calculation)
+        monkeypatch.setattr(TMLEEstimator, "replay_selected_binary_risks", repeat_calculation)
+        with TestClient(app) as reader:
+            stop_embedded_control_worker(app.state._control_service)
+
+            def read():
+                response = reader.get(path, headers=headers())
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            body = read()
+            assert body["run_id"] == run_id
+            assert len(body["values"]) == 11
+            assert "stress_scenarios" not in body
+            diagnostic = body["sensitivity_diagnostic"]
+            assert diagnostic["predicate_status"] == "recomputed"
+            assert diagnostic["authority_purpose"] == "diagnostic_candidate_only"
+            assert diagnostic["method_fqn"] == state.causal_method_fqn
+            assert diagnostic["effect_scale"] == "risk_ratio"
+            assert diagnostic["profile"] == "selected_binary_tmle_risk_ratio.v1"
+            assert diagnostic["risk_ratio"] == pytest.approx(1.9111978724097343)
+            assert diagnostic["e_value"] == pytest.approx(3.2308491275122937)
+            for role, ref in (
+                ("result_ref", new_ref),
+                ("observation_ref", source),
+                ("estimand_ref", event_ref),
+                ("method_result_ref", method_ref),
+                (
+                    "method_evidence_ref",
+                    result.state.artifacts_index[ARTIFACT_CAUSAL_METHOD_EVIDENCE_REF],
+                ),
+                ("base_sensitivity_ref", base_ref),
+                ("causal_completion_ref", causal_attempt.outcome_ref),
+                ("diagnostic_completion_ref", leaf_attempt.outcome_ref),
+            ):
+                assert CoreArtifactRef.model_validate(diagnostic[role]) == ref
+            sensitivity = next(
+                value
+                for value in body["values"]
+                if value["value_id"] == "scientific.sensitivity_e_value"
+            )
+            assert sensitivity["state"] == "refused" and "point" not in sensitivity
+            assert "Governed decisions" in sensitivity["reason"]
+
+            for support in (selected_path, sealed_trace):
+                withdrawn_support = tmp_path / "withdrawn-api-support"
+                support.replace(withdrawn_support)
+                try:
+                    if support == selected_path:
+                        with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+                            assert fresh_store.get_bytes(event_ref.artifact_id) == selected_bytes
+                            assert (
+                                load_estimand_ast(fresh_reader, wrong_profile) == expected_estimand
+                            )
+                    assert run.trace_path.read_bytes() == trace_before
+                    missing = read()
+                    assert "sensitivity_diagnostic" not in missing
+                    assert [
+                        (value["value_id"], value["state"], value["refusal_code"])
+                        for value in missing["values"]
+                    ] == [
+                        (value["value_id"], value["state"], value["refusal_code"])
+                        for value in body["values"]
+                    ]
+                finally:
+                    withdrawn_support.replace(support)
+            assert read() == body
+
+            denied = reader.get(
+                path, headers={**headers(), "X-Tenant-ID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}
+            )
+            assert denied.status_code in {401, 403}, denied.text
+            assert "sensitivity_diagnostic" not in denied.json()
+        assert run.trace_path.read_bytes() == trace_before
+    finally:
+        trust.close()
 
 
 def test_consumer_admission_blocks_request_design_problem_mismatch(tmp_path) -> None:

@@ -18430,6 +18430,7 @@ export interface components {
             retirement_commit: string;
             /** Run Id */
             run_id: string;
+            sensitivity_diagnostic?: components["schemas"]["RunSensitivityDiagnosticProjection"] | null;
             stress_scenarios?: components["schemas"]["RunStressScenarioProjection"] | null;
             /** Values */
             values: (components["schemas"]["RefusedAuthorityValue"] | components["schemas"]["SuppliedAuthorityValue"])[];
@@ -22262,6 +22263,56 @@ export interface components {
              * @constant
              */
             status: "partial";
+        };
+        /**
+         * RunSensitivityDiagnosticProjection
+         * @description E-value for the selected completed binary TMLE diagnostic.
+         */
+        RunSensitivityDiagnosticProjection: {
+            /**
+             * Authority Purpose
+             * @constant
+             */
+            authority_purpose: "diagnostic_candidate_only";
+            base_sensitivity_ref: components["schemas"]["ArtifactRef-Output"];
+            causal_completion_ref: components["schemas"]["ArtifactRef-Output"];
+            diagnostic_completion_ref: components["schemas"]["ArtifactRef-Output"];
+            /** E Value */
+            e_value: number;
+            /**
+             * Effect Scale
+             * @constant
+             */
+            effect_scale: "risk_ratio";
+            estimand_ref: components["schemas"]["ArtifactRef-Output"];
+            method_evidence_ref: components["schemas"]["ArtifactRef-Output"];
+            /**
+             * Method Fqn
+             * @constant
+             */
+            method_fqn: "causal.treatment_effects.tmle@1.0.0";
+            method_result_ref: components["schemas"]["ArtifactRef-Output"];
+            observation_ref: components["schemas"]["ArtifactRef-Output"];
+            /**
+             * Predicate Status
+             * @default recomputed
+             * @constant
+             */
+            predicate_status: "recomputed";
+            /**
+             * Profile
+             * @constant
+             */
+            profile: "selected_binary_tmle_risk_ratio.v1";
+            result_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Risk Ratio */
+            risk_ratio: number;
+            /**
+             * Schema Version
+             * @default polisyos.runtime.run_sensitivity_diagnostic_projection.v1
+             * @constant
+             */
+            schema_version: "polisyos.runtime.run_sensitivity_diagnostic_projection.v1";
         };
         /**
          * RunStressScenarioProjection

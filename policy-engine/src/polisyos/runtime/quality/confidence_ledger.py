@@ -10737,6 +10737,20 @@ def _literal_module_getattr_mapping_providers(
             helper_name="load_lazy_export",
         )
     )
+    lazy_map_names_by_call: dict[ast.Call, str | None] = {}
+
+    def lazy_map_name_for_call(call: ast.Call) -> str | None:
+        # Cache the lexical call shape for this getter's analysis. Each export
+        # still evaluates its own table entry and reachable return paths.
+        if call not in lazy_map_names_by_call:
+            lazy_map_names_by_call[call] = _literal_resolve_lazy_export_map_name(
+                tree,
+                function,
+                call,
+                helper_aliases=lazy_export_aliases,
+                source_module_name=source_module_name,
+            )
+        return lazy_map_names_by_call[call]
 
     def is_import_call(node: ast.AST) -> bool:
         if not isinstance(node, ast.Call):
@@ -10761,13 +10775,7 @@ def _literal_module_getattr_mapping_providers(
     }
     for node in scope:
         if isinstance(node, ast.Call):
-            map_name = _literal_resolve_lazy_export_map_name(
-                tree,
-                function,
-                node,
-                helper_aliases=lazy_export_aliases,
-                source_module_name=source_module_name,
-            )
+            map_name = lazy_map_name_for_call(node)
             if map_name is not None and map_name in mapping_names:
                 referenced_map_names.add(map_name)
     referenced_maps = frozenset(referenced_map_names)
@@ -11107,13 +11115,7 @@ def _literal_module_getattr_mapping_providers(
                 return _UNKNOWN_SOURCE_LITERAL
             return _UNKNOWN_SOURCE_LITERAL
         if isinstance(node, ast.Call):
-            lazy_map_name = _literal_resolve_lazy_export_map_name(
-                tree,
-                function,
-                node,
-                helper_aliases=lazy_export_aliases,
-                source_module_name=source_module_name,
-            )
+            lazy_map_name = lazy_map_name_for_call(node)
             if lazy_map_name is not None and lazy_map_name in tables:
                 raw_target = tables[lazy_map_name].get(export_name, _STATIC_FACADE_UNKNOWN)
                 target = _literal_facade_provider_target(export_name, raw_target)
@@ -21557,10 +21559,7 @@ def _source_optional_import_binding_route(
         ):
             return None
         available_names.add(target.id)
-    source_candidate_only = (
-        discovery_only
-        and source_index.source_closure_candidate
-    )
+    source_candidate_only = discovery_only and source_index.source_closure_candidate
     if source_candidate_only:
         locked_arm = _source_locked_optional_arms(tree).get(export_name)
         if locked_arm is not None and locked_arm.statement is statement:
@@ -21989,11 +21988,7 @@ def _source_module_direct_binding_route(
             f"rebound direct source export: {module_name}.{export_name}",
         )
     binding_kind, statement, alias = sites[0]
-    if (
-        discovery_only
-        and source_index.source_closure_candidate
-        and isinstance(statement, ast.Try)
-    ):
+    if discovery_only and source_index.source_closure_candidate and isinstance(statement, ast.Try):
         locked_arm = _source_locked_optional_arms(tree).get(export_name)
         if locked_arm is not None and locked_arm.statement is statement:
             # The source-only pass may name the local optional wrapper, but

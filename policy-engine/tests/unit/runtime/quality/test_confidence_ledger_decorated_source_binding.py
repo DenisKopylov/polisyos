@@ -1423,9 +1423,11 @@ def test_data_forge_lazy_export_map_binds_catalog_selection_error_live():
     assert route.route == ("symbol", module_name, "CatalogSelectionError")
     assert route.binding_basis == "literal_getattr"
 
-    helper = importlib.import_module("polisyos.data_forge.read_api._lazy")
-    assert vars(catalog)["load_lazy_export"] is vars(helper)["load_lazy_export"]
+    helper = importlib.import_module("polisyos.ir.api")
+    export_owner = importlib.import_module("polisyos.data_forge.read_api._catalog_exports")
+    assert vars(catalog)["resolve_lazy_export"] is vars(helper)["resolve_lazy_export"]
     assert vars(catalog)["lazy_dir"] is vars(helper)["lazy_dir"]
+    assert vars(catalog)["_EXPORTS"] is vars(export_owner)["CATALOG_EXPORTS"]
     selected = catalog.CatalogSelectionError
     provider = sys.modules[module_name]
     assert (
@@ -1802,14 +1804,15 @@ def test_ir_analytics_guarded_lazy_export_binds_truthfulness_tier_and_keeps_chil
     facade = importlib.import_module("polisyos.ir.analytics")
     root = Path(ledger.__file__).parents[4]
     facade_path = Path(facade.__file__)
-    tree = ast.parse(facade_path.read_bytes(), filename=facade_path.name)
-    index = ledger._source_module_provider_index(
-        root,
-        facade.__name__,
-        tree,
-        directory_entries={},
-        source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
-    )
+    source_index = ledger._AuthorityImportClosureSourceIndex({}, {})
+    tree = source_index.parse(facade_path.read_bytes(), filename=facade_path.name)
+
+    def index_tree():
+        return ledger._source_module_provider_index(
+            root, facade.__name__, tree, directory_entries={}, source_index=source_index
+        )
+
+    index = index_tree()
     assert "ANALYTICS_FACADE_EXPORTS" in index.mapping_names
     assert index.providers_by_export["TruthfulnessTier"] == frozenset(
         {"polisyos.ir.analytics._truthfulness"}
@@ -1844,6 +1847,18 @@ def test_ir_analytics_guarded_lazy_export_binds_truthfulness_tier_and_keeps_chil
         None,
     )
     assert imported_child is importlib.import_module(child_candidate.route[1])
+
+    resolver = next(
+        node.func
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "resolve_lazy_export"
+    )
+    resolver.id = "lazy_dir"
+    assert "TruthfulnessTier" not in index_tree().providers_by_export
+    resolver.id = "resolve_lazy_export"
+    assert index_tree() == index
 
 
 @pytest.mark.parametrize(

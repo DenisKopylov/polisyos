@@ -1266,14 +1266,18 @@ def _dynamic_binding_for_import(module: str, name: str | None = None) -> _Dynami
         return _DynamicImportBinding("callable", canonical, guarded=True)
     if module.startswith("polisyos.") and name == "list_entry_points":
         return _DynamicImportBinding("callable", "list_entry_points", guarded=True)
-    if any(call_name.startswith(canonical + ".") for call_name in DYNAMIC_CALL_NAMES):
-        return _DynamicImportBinding("module", canonical, guarded=True)
-    if canonical in {"importlib.metadata", "importlib.resources"}:
-        return _DynamicImportBinding("module", canonical, guarded=True)
-    if canonical == "builtins":
-        return _DynamicImportBinding("module", canonical, guarded=True)
-    if canonical == "sys":
-        return _DynamicImportBinding("module", canonical, guarded=True)
+    if canonical in {"importlib.metadata", "importlib.resources", "builtins", "sys"} or any(
+        call_name.startswith(canonical + ".") for call_name in DYNAMIC_CALL_NAMES
+    ):
+        # An unchanged module must have the same identity before and after a branch join.
+        return _DynamicImportBinding(
+            "module",
+            canonical,
+            guarded=True,
+            namespace_origins=(canonical,)
+            if _dynamic_is_importer_namespace_name(canonical)
+            else (),
+        )
     return _DYNAMIC_OTHER
 
 

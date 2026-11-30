@@ -92,9 +92,7 @@ def test_dynamic_source_context_reparses_only_pinned_bytes_after_eviction(
     locator = context.node_locator(first_member, function)
     assert locator is not None
     replica_function = next(
-        node
-        for node in replica.tree_for(replica_member).body
-        if isinstance(node, ast.FunctionDef)
+        node for node in replica.tree_for(replica_member).body if isinstance(node, ast.FunctionDef)
     )
     assert replica.node_locator(replica_member, replica_function) == locator
 
@@ -321,6 +319,33 @@ importlib = replacement
             source_text=source_text + "load_hidden()\n",
             use_collector=True,
         )
+
+
+def test_native_importer_namespace_survives_unrelated_loop_join(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_text = """import importlib
+
+def load_replay(limits):
+    for limit in limits:
+        if limit is None:
+            continue
+    return importlib.import_module("polisyos.scientist.replay.deterministic")
+"""
+    entries = _scan_temporal_source(
+        preflight, tmp_path, monkeypatch, source_text=source_text, use_collector=True
+    )
+    assert [
+        (entry["source_file"], entry["line"], entry["call"], entry["pattern"]) for entry in entries
+    ] == [
+        (
+            "src/polisyos/consumer.py",
+            7,
+            "importlib.import_module",
+            "polisyos.scientist.replay.deterministic",
+        )
+    ]
 
 
 def test_module_time_call_with_joined_global_state_fails_closed(

@@ -662,6 +662,24 @@ class _DynamicSourceCodeOrigin:
 
 
 @dataclass(frozen=True, slots=True)
+class _DynamicGroupedStringMap:
+    """Source-owned string routes retained in declaration order without expanding choices."""
+
+    group_origin: str
+    groups: tuple[tuple[str, tuple[str, ...]], ...]
+    overrides: tuple[tuple[str, str], ...] = ()
+
+    def lookup(self, symbol: str) -> str | None:
+        for name, module in reversed(self.overrides):
+            if name == symbol:
+                return module
+        for module, names in reversed(self.groups):
+            if symbol in names:
+                return module
+        return None
+
+
+@dataclass(frozen=True, slots=True)
 class _DynamicImportBinding:
     """A bounded source-level binding fact for the dynamic-import collector."""
 
@@ -723,6 +741,8 @@ class _DynamicImportBinding:
     source_execution_origins: tuple[str, ...] = ()
     opaque_payload_origins: tuple[str, ...] = ()
     callable_result_unresolved: bool = False
+    grouped_string_map: _DynamicGroupedStringMap | None = None
+    mapping_allocation: _DynamicSourceNodeLocator | int | None = None
 
     def __post_init__(self) -> None:
         self._normalize_negative_execution()
@@ -1640,6 +1660,11 @@ def _dynamic_mapping_lookup(
             (mapping, key),
             _DYNAMIC_OTHER,
         )
+    if mapping.grouped_string_map is not None:
+        if mapping.guarded or key.kind != "string" or key.name is None or key.guarded:
+            return _dynamic_join_with_guarded_origin((mapping, key), _DYNAMIC_UNKNOWN)
+        target = mapping.grouped_string_map.lookup(key.name)
+        return _dynamic_string_binding(target) if target is not None else default
     if mapping.items is None or mapping.values is None:
         return _dynamic_join_with_guarded_origin(
             (mapping, key),
@@ -2380,7 +2405,9 @@ class _DynamicImportSourceContext:
     )
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "_members_by_path", {member.path: member for member in self.members})
+        object.__setattr__(
+            self, "_members_by_path", {member.path: member for member in self.members}
+        )
         if self.tree_cache_limit < 1:
             raise ValueError("dynamic import AST cache limit must be positive")
 
@@ -2516,6 +2543,17 @@ class _DynamicImportModuleExecutionSnapshot:
     namespace: tuple[tuple[str, _DynamicImportBinding], ...]
     namespace_complete: bool
     written_names: frozenset[str]
+
+
+def _dynamic_source_node_identity(
+    node: ast.AST, path: Path, context: _DynamicImportSourceContext | None
+) -> _DynamicSourceNodeLocator | int:
+    """Bind a source site to the selected bytes or the retained AST for this scan."""
+    if context is not None and (member := context.member_for_path(path)) is not None:
+        locator = context.node_locator(member, node)
+        if locator is not None:
+            return locator
+    return id(node)
 
 
 class _DynamicHookRuntimeReadCollector(ast.NodeVisitor):
@@ -2756,11 +2794,144 @@ def resolve_lazy_export(name, *, namespace, exports):
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _DynamicGroupedMapInitializer:
+    groups: str
+    exports: str
+    suffix: str
+    names: str
+    module_name: str
+    symbol: str
+
+
+def _dynamic_grouped_map_initializers(
+    tree: ast.Module, module: str | None
+) -> dict[int, _DynamicGroupedMapInitializer]:
+    """Recognize closed module initializers that invert literal owner groups."""
+    if module is None or not module.startswith("polisyos."):
+        return {}
+    initializers = {}
+    for statement in tree.body:
+        match statement:
+            case ast.For(
+                target=ast.Tuple(elts=[ast.Name(id=suffix), ast.Name(id=names)]),
+                iter=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id=groups), attr="items"),
+                    args=[],
+                    keywords=[],
+                ),
+                body=[
+                    ast.Assign(
+                        targets=[ast.Name(id=full_name)],
+                        value=ast.JoinedStr(
+                            values=[
+                                ast.Constant(value=prefix),
+                                ast.FormattedValue(
+                                    value=ast.Name(id=read_suffix),
+                                    conversion=-1,
+                                    format_spec=None,
+                                ),
+                            ]
+                        ),
+                    ),
+                    ast.For(
+                        target=ast.Name(id=symbol),
+                        iter=ast.Name(id=read_names),
+                        body=[
+                            ast.Assign(
+                                targets=[
+                                    ast.Subscript(
+                                        value=ast.Name(id=exports),
+                                        slice=ast.Name(id=read_symbol),
+                                    ),
+                                ],
+                                value=ast.Name(id=read_full_name),
+                            ),
+                        ],
+                        orelse=[],
+                    ),
+                ],
+                orelse=[],
+            ) if (
+                prefix == module
+                and (suffix, names, symbol, full_name)
+                == (read_suffix, read_names, read_symbol, read_full_name)
+                and len({groups, exports, suffix, names, full_name, symbol}) == 6
+            ):
+                initializers[id(statement)] = _DynamicGroupedMapInitializer(
+                    groups, exports, suffix, names, full_name, symbol
+                )
+    return initializers
+
+
+def _dynamic_literal_export_list_extensions(tree: ast.Module) -> tuple[int | None, set[int]]:
+    """Select direct literal list extensions with no other source-local list uses."""
+    declaration = None
+    names: set[int] = set()
+    extensions: set[int] = set()
+    for statement in tree.body:
+        match statement:
+            case ast.Assign(
+                targets=[ast.Name(id="__all__") as target],
+                value=ast.List(elts=items),
+            ) if all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items
+            ):
+                if declaration is not None:
+                    return None, set()
+                declaration = id(statement)
+                names.add(id(target))
+            case ast.Expr(
+                value=ast.Call(
+                    func=ast.Attribute(value=ast.Name(id="__all__") as receiver, attr="extend"),
+                    args=[ast.List(elts=items) | ast.Tuple(elts=items)],
+                    keywords=[],
+                ) as call,
+            ) if all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items
+            ):
+                names.add(id(receiver))
+                extensions.add(id(call))
+    if (
+        declaration is not None
+        and extensions
+        and all(
+            id(node) in names
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Name) and node.id == "__all__"
+        )
+    ):
+        return declaration, extensions
+    return None, set()
+
+
+def _dynamic_string_items(
+    items: Sequence[_DynamicImportBinding] | None,
+) -> tuple[str, ...] | None:
+    if items is None or any(
+        item.kind != "string" or item.name is None or item.guarded for item in items
+    ):
+        return None
+    return tuple(item.name for item in items if item.name is not None)
+
+
+def _dynamic_relative_group(value: str) -> bool:
+    return value.startswith(".") and all(part.isidentifier() for part in value[1:].split("."))
+
+
+def _dynamic_group_names(value: _DynamicImportBinding) -> tuple[str, ...] | None:
+    if value.kind != "sequence" or value.sequence_type != "tuple" or not value.immutable:
+        return None
+    return _dynamic_string_items(value.items)
+
+
 def _dynamic_is_source_lazy_export_map(
     module: str,
     name: str,
     expression: ast.AST,
     binding: _DynamicImportBinding,
+    *,
+    grouped_declaration: bool = False,
 ) -> bool:
     """Recognize a source-owned literal export map without importing its owner."""
     if (
@@ -2778,7 +2949,11 @@ def _dynamic_is_source_lazy_export_map(
             not isinstance(key, ast.Constant)
             or not isinstance(key.value, str)
             or not isinstance(value, ast.Tuple)
-            or len(value.elts) != 2
+            or (
+                not _dynamic_relative_group(key.value)
+                if grouped_declaration
+                else len(value.elts) != 2
+            )
             or any(
                 not isinstance(item, ast.Constant) or not isinstance(item.value, str)
                 for item in value.elts
@@ -2797,8 +2972,10 @@ def _dynamic_is_source_lazy_export_map_binding(
     return (
         binding.kind == "mapping"
         and not binding.guarded
-        and binding.items is not None
-        and binding.values is not None
+        and (
+            binding.grouped_string_map is not None
+            or (binding.items is not None and binding.values is not None)
+        )
         and separator == "."
         and bool(symbol)
         and owner in selected_modules
@@ -3048,17 +3225,19 @@ class _DynamicImportSourceBindings:
         exports = self._expression_binding(node.args[1], environment, module, stack)
         return exports if self._source_literal_mapping_is_current(exports) else None
 
-    def _source_literal_mapping_is_current(self, binding: _DynamicImportBinding) -> bool:
-        if not _dynamic_is_source_lazy_export_map_binding(
-            binding,
-            self._selected_source_module_names(),
-        ):
-            return False
-        origin = binding.origin_name
+    def _source_mapping_origin_is_unchanged(self, origin: str | None) -> bool:
+        """Check exact owner selection and recorded namespace or alias effects."""
         if origin is None or origin in self._source_mapping_effects:
             return False
         owner, separator, symbol = origin.rpartition(".")
-        if separator != "." or not symbol:
+        path = self.module_paths.get(owner)
+        if (
+            separator != "."
+            or not symbol
+            or path is None
+            or owner in self.ambiguous_modules
+            or (self.selected_source_paths is not None and path not in self.selected_source_paths)
+        ):
             return False
         if self.source_context is not None:
             namespace_effects = dict(self.source_context.module_namespace_effects or ())
@@ -3066,17 +3245,37 @@ class _DynamicImportSourceBindings:
                 written_names = namespace_effects[owner]
                 if written_names is None or symbol in written_names:
                     return False
+        return True
+
+    def _source_literal_mapping_is_current(self, binding: _DynamicImportBinding) -> bool:
+        origin = binding.origin_name
+        if (
+            origin is None
+            or binding.mapping_allocation is None
+            or not _dynamic_is_source_lazy_export_map_binding(
+                binding, self._selected_source_module_names()
+            )
+            or not self._source_mapping_origin_is_unchanged(origin)
+        ):
+            return False
+        owner, _, symbol = origin.rpartition(".")
         snapshot = self._module_execution_snapshot(owner)
         if snapshot is None or not snapshot.namespace_complete:
             return False
         current = dict(snapshot.namespace).get(symbol)
-        return (
-            current is not None
-            and current.kind == "mapping"
-            and not current.guarded
-            and _dynamic_source_lazy_export_map_entries(current)
-            == _dynamic_source_lazy_export_map_entries(binding)
-        )
+        if (
+            current is None
+            or current.kind != "mapping"
+            or current.guarded
+            or current.mapping_allocation != binding.mapping_allocation
+        ):
+            return False
+        if binding.grouped_string_map is not None:
+            return current == binding and self._source_mapping_origin_is_unchanged(
+                binding.grouped_string_map.group_origin
+            )
+        entries = _dynamic_source_lazy_export_map_entries(binding)
+        return entries is not None and _dynamic_source_lazy_export_map_entries(current) == entries
 
     def _resolve_lazy_export_call(
         self,
@@ -5339,7 +5538,9 @@ class _DynamicImportSourceBindings:
         if path is None:
             self._module_execution_snapshots[module] = None
             return None
-        member = self.source_context.member_for_path(path) if self.source_context is not None else None
+        member = (
+            self.source_context.member_for_path(path) if self.source_context is not None else None
+        )
         if self.source_context is not None and member is None:
             self._module_execution_snapshots[module] = None
             return None
@@ -5910,7 +6111,10 @@ class _DynamicImportSourceBindings:
                 # PEP 562 facades commonly cache the proven export in their
                 # module namespace. The exact requested export name is the
                 # only admitted global write; it cannot alter the source map.
-                return True
+                namespace = self._expression_binding(
+                    target.value.func, local_environment, module, stack
+                )
+                return namespace.kind == "callable" and namespace.name == "builtins.globals"
             return False
 
         def execute(
@@ -6006,15 +6210,28 @@ class _DynamicImportSourceBindings:
             return None
 
         resolved = execute(hook.body, environment)
+        if (
+            resolved is not None
+            and resolved.kind in {"ambiguous", "unknown"}
+            and any(
+                environment[name].grouped_string_map is not None
+                for name in observed_hook_globals
+                if name in environment
+            )
+        ):
+            return unresolved_module_getattr_export()
         for name in observed_hook_globals:
             before = initial_environment.get(name, _DYNAMIC_UNKNOWN)
             after = environment.get(name, _DYNAMIC_UNKNOWN)
+            if after.mapping_allocation is not None:
+                if not self._source_literal_mapping_is_current(after):
+                    return unresolved_module_getattr_export()
+                continue
             if (before != after or name in snapshot.written_names) and not (
                 _dynamic_importer_origins(after)
                 or _dynamic_unresolved_importer_origins(after)
                 or _dynamic_binding_is_proven_nonimporter(after)
                 or _dynamic_binding_is_same_module_namespace_refinement(before, after)
-                or self._source_literal_mapping_is_current(after)
             ):
                 return unresolved_module_getattr_export()
         return None if resolved is not None and resolved.kind == "none" else resolved
@@ -6098,6 +6315,10 @@ class _DynamicImportSourceBindings:
         path = self.module_paths.get(module)
         if tree is None or path is None:
             return None
+        groups = {
+            initializer.groups
+            for initializer in _dynamic_grouped_map_initializers(tree, module).values()
+        }
         statements = tree.body
         if before_statement is not None:
             boundary = next(
@@ -6152,9 +6373,16 @@ class _DynamicImportSourceBindings:
                                 bound_name,
                                 statement.value,
                                 value,
+                                grouped_declaration=bound_name in groups,
                             )
                         ):
-                            value = replace(value, origin_name=f"{module}.{bound_name}")
+                            value = replace(
+                                value,
+                                origin_name=f"{module}.{bound_name}",
+                                mapping_allocation=_dynamic_source_node_identity(
+                                    statement.value, path, self.source_context
+                                ),
+                            )
                         environment[bound_name] = value
             elif isinstance(statement, ast.AnnAssign):
                 if statement.value is not None:
@@ -6167,9 +6395,16 @@ class _DynamicImportSourceBindings:
                                 bound_name,
                                 statement.value,
                                 value,
+                                grouped_declaration=bound_name in groups,
                             )
                         ):
-                            value = replace(value, origin_name=f"{module}.{bound_name}")
+                            value = replace(
+                                value,
+                                origin_name=f"{module}.{bound_name}",
+                                mapping_allocation=_dynamic_source_node_identity(
+                                    statement.value, path, self.source_context
+                                ),
+                            )
                         environment[bound_name] = value
             elif isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
                 if module == "polisyos.ir.api" and statement.name == "resolve_lazy_export":
@@ -6475,6 +6710,11 @@ class _DynamicImportSourceBindings:
         if isinstance(node, ast.Subscript):
             mapping = self._expression_binding(node.value, environment, module, stack)
             key = self._expression_binding(node.slice, environment, module, stack)
+            if (
+                mapping.grouped_string_map is not None
+                and not self._source_literal_mapping_is_current(mapping)
+            ):
+                return _DYNAMIC_AMBIGUOUS
             result = _dynamic_mapping_lookup(mapping, key)
             return _DYNAMIC_AMBIGUOUS if result.kind in {"unknown", "ambiguous"} else result
         return _DYNAMIC_AMBIGUOUS
@@ -7276,6 +7516,12 @@ class _DynamicImportSourceScanner:
             )
         self._type_checking_namespace_unknown = False
         self._module_scope_info: Mapping[str, set[str]] = {}
+        self._module_group_initializers: dict[int, _DynamicGroupedMapInitializer] = {}
+        self._module_group_names: set[str] = set()
+        self._module_group_slots: set[int] = set()
+        self._module_literal_map_allocations: set[int] = set()
+        self._module_literal_export_list_declaration: int | None = None
+        self._module_literal_export_list_extensions: set[int] = set()
         self._module_possible_rebindings: set[str] = set()
         self._active_function_returns: list[list[_DynamicImportBinding]] = []
         self._module_function_summaries: dict[str, _DynamicImportFunctionSummary] = {}
@@ -7356,7 +7602,11 @@ class _DynamicImportSourceScanner:
         try:
             return self._scan_tree(tree)
         finally:
-            if self._active_tree_is_selected and member is not None and self.source_context is not None:
+            if (
+                self._active_tree_is_selected
+                and member is not None
+                and self.source_context is not None
+            ):
                 self.source_context.deactivate_tree(member, tree)
 
     def _scan_tree(self, tree: ast.Module) -> list[dict[str, Any]]:
@@ -7370,6 +7620,40 @@ class _DynamicImportSourceScanner:
         self._module_execution_active = False
         self._module_namespace_complete = True
         self._module_namespace_written_names.clear()
+        self._module_group_initializers = (
+            _dynamic_grouped_map_initializers(tree, self.module_name)
+            if self._active_tree_is_selected
+            else {}
+        )
+        self._module_group_names = {
+            initializer.groups for initializer in self._module_group_initializers.values()
+        }
+        (
+            self._module_literal_export_list_declaration,
+            self._module_literal_export_list_extensions,
+        ) = (
+            _dynamic_literal_export_list_extensions(tree)
+            if self._module_group_names
+            else (
+                None,
+                set(),
+            )
+        )
+        self._module_group_slots = {
+            id(target)
+            for statement in tree.body
+            if isinstance(statement, ast.Assign) and len(statement.targets) == 1
+            for target in statement.targets
+            if isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id in self._module_group_names
+        }
+        self._module_literal_map_allocations = {
+            id(statement.value)
+            for statement in tree.body
+            if isinstance(statement, ast.Assign | ast.AnnAssign)
+            and isinstance(statement.value, ast.Dict)
+        }
         self._module_initializer_call_ids = {
             id(statement.value)
             for statement in tree.body
@@ -7417,19 +7701,9 @@ class _DynamicImportSourceScanner:
                 self._scan_type_parameter_fields(scope, environment, pending)
         return self.entries
 
-    def _source_node_identity(self, node: ast.AST) -> object:
+    def _source_node_identity(self, node: ast.AST) -> _DynamicSourceNodeLocator | int:
         """Return a digest-bound locator for selected nodes, else invocation identity."""
-        member = (
-            self.source_context.member_for_path(self.source_path)
-            if self.source_context is not None
-            else None
-        )
-        locator = (
-            self.source_context.node_locator(member, node)
-            if self.source_context is not None and member is not None
-            else None
-        )
-        return locator if locator is not None else id(node)
+        return _dynamic_source_node_identity(node, self.source_path, self.source_context)
 
     def _invalidate_type_checking_modules(
         self,
@@ -7850,12 +8124,13 @@ class _DynamicImportSourceScanner:
         environment: dict[str, _DynamicImportBinding],
         *,
         delete: bool = False,
+        source_group_write: bool = False,
     ) -> bool:
         """Model an exact slot update on a complete local mapping binding."""
         if (
             not isinstance(target.value, ast.Name)
             or mapping.kind != "mapping"
-            or mapping.origin_name is not None
+            or (mapping.origin_name is not None and not source_group_write)
             or mapping.immutable
             or mapping.items is None
             or mapping.values is None
@@ -7893,6 +8168,12 @@ class _DynamicImportSourceScanner:
             values.append(value)
 
         updated = _dynamic_mapping_binding(keys, values, guarded=mapping.guarded)
+        if source_group_write:
+            updated = replace(
+                updated,
+                origin_name=mapping.origin_name,
+                mapping_allocation=mapping.mapping_allocation,
+            )
         memo: dict[int, tuple[_DynamicImportBinding, bool]] = {id(mapping): (updated, True)}
 
         def replace_container_reference(
@@ -8722,6 +9003,29 @@ class _DynamicImportSourceScanner:
                 )
                 for keyword in node.keywords
             )
+            if (
+                id(node) in self._module_literal_export_list_extensions
+                and self.source_bindings is not None
+                and scope_info is self._module_scope_info
+                and self._module_execution_active
+                and self._module_namespace_complete
+                and (export_list := self._lookup("__all__", environment)).kind == "sequence"
+                and export_list.sequence_type == "list"
+                and not export_list.guarded
+                and export_list.origin_name == f"{self.module_name}.__all__"
+                and self.source_bindings._source_mapping_origin_is_unchanged(
+                    export_list.origin_name
+                )
+            ):
+                # A built-in list extending from a literal string sequence has
+                # no importer effects. Do not infer its externally visible contents.
+                self._bind_name(
+                    "__all__",
+                    replace(export_list, items=None, element=None),
+                    environment,
+                    scope_info,
+                )
+                return _DYNAMIC_NONE
             builtin_protocol_call = (
                 callee.name is not None
                 and callee.name.startswith("builtins.")
@@ -9972,6 +10276,163 @@ class _DynamicImportSourceScanner:
             return _dynamic_join_with_guarded_origin(child_values, _DYNAMIC_AMBIGUOUS)
         return _DYNAMIC_OTHER
 
+    def _replace_source_owned_mapping(
+        self,
+        previous: _DynamicImportBinding,
+        updated: _DynamicImportBinding,
+        environment: dict[str, _DynamicImportBinding],
+    ) -> None:
+        """Project an in-place write to bindings holding this exact allocation."""
+        environments = (environment, self._module_environment, self._active_module_environment)
+        seen: set[int] = set()
+        for target_environment in environments:
+            if target_environment is None or id(target_environment) in seen:
+                continue
+            seen.add(id(target_environment))
+            for name, existing in target_environment.items():
+                if existing is previous or (
+                    previous.mapping_allocation is not None
+                    and existing.mapping_allocation == previous.mapping_allocation
+                    and existing == previous
+                ):
+                    target_environment[name] = updated
+
+    def _apply_source_grouped_map_initializer(
+        self,
+        initializer: _DynamicGroupedMapInitializer,
+        environment: dict[str, _DynamicImportBinding],
+        scope_info: Mapping[str, set[str]],
+    ) -> bool:
+        """Retain the ordered source groups and resolve only a demanded export."""
+        if (
+            self.source_bindings is None
+            or self.module_name is None
+            or scope_info is not self._module_scope_info
+            or not self._module_execution_active
+            or not self._module_namespace_complete
+            or self._active_module_function_stack
+        ):
+            return False
+        groups = self._lookup(initializer.groups, environment)
+        exports = self._lookup(initializer.exports, environment)
+        groups_origin = f"{self.module_name}.{initializer.groups}"
+        exports_origin = f"{self.module_name}.{initializer.exports}"
+        if (
+            groups.kind != "mapping"
+            or groups.guarded
+            or groups.origin_name != groups_origin
+            or groups.mapping_allocation is None
+            or groups.values is None
+            or exports.kind != "mapping"
+            or exports.guarded
+            or exports.origin_name != exports_origin
+            or exports.mapping_allocation is None
+            or exports.items != ()
+            or exports.values != ()
+            or not self.source_bindings._source_mapping_origin_is_unchanged(groups_origin)
+            or not self.source_bindings._source_mapping_origin_is_unchanged(exports_origin)
+        ):
+            return False
+        suffixes = _dynamic_string_items(groups.items)
+        if suffixes is None or len(suffixes) != len(groups.values):
+            return False
+        grouped: dict[str, tuple[tuple[str, ...], _DynamicImportBinding]] = {}
+        for suffix, value in zip(suffixes, groups.values, strict=True):
+            names = _dynamic_group_names(value)
+            if names is None or not _dynamic_relative_group(suffix):
+                return False
+            grouped[suffix] = names, value
+        route_groups = tuple(
+            (self.module_name + suffix, names) for suffix, (names, _) in grouped.items()
+        )
+        self._replace_source_owned_mapping(
+            exports,
+            replace(
+                exports,
+                items=None,
+                values=None,
+                grouped_string_map=_DynamicGroupedStringMap(groups_origin, route_groups),
+            ),
+            environment,
+        )
+        if grouped:
+            last_suffix = next(reversed(grouped))
+            self._bind_name(
+                initializer.suffix, _dynamic_string_binding(last_suffix), environment, scope_info
+            )
+            self._bind_name(
+                initializer.names,
+                grouped[last_suffix][1],
+                environment,
+                scope_info,
+            )
+            self._bind_name(
+                initializer.module_name,
+                _dynamic_string_binding(self.module_name + last_suffix),
+                environment,
+                scope_info,
+            )
+            last_symbol = next((names[-1] for _, names in reversed(route_groups) if names), None)
+            if last_symbol is not None:
+                self._bind_name(
+                    initializer.symbol,
+                    _dynamic_string_binding(last_symbol),
+                    environment,
+                    scope_info,
+                )
+        return True
+
+    def _apply_source_grouped_map_update(
+        self,
+        node: ast.Call,
+        receiver: _DynamicImportBinding,
+        update: _DynamicImportBinding,
+        environment: dict[str, _DynamicImportBinding],
+    ) -> bool:
+        """Apply an exact literal string override to its live owner map."""
+        grouped = receiver.grouped_string_map
+        expression = node.args[0]
+        if (
+            grouped is None
+            or self.source_bindings is None
+            or self.module_name is None
+            or not self._active_tree_is_selected
+            or not isinstance(node.func, ast.Attribute)
+            or not isinstance(node.func.value, ast.Name)
+            or receiver.origin_name != f"{self.module_name}.{node.func.value.id}"
+            or not isinstance(expression, ast.Dict)
+            or any(
+                not isinstance(item, ast.Constant) or not isinstance(item.value, str)
+                for item in (*expression.keys, *expression.values)
+            )
+            or not self.source_bindings._source_mapping_origin_is_unchanged(grouped.group_origin)
+        ):
+            return False
+        names = _dynamic_string_items(update.items)
+        modules = _dynamic_string_items(update.values)
+        if (
+            names is None
+            or modules is None
+            or len(names) != len(modules)
+            or any(
+                not module.startswith(self.module_name + ".")
+                or not _dynamic_relative_group(module.removeprefix(self.module_name))
+                for module in modules
+            )
+        ):
+            return False
+        overrides = dict(grouped.overrides)
+        overrides.update(zip(names, modules, strict=True))
+        self._replace_source_owned_mapping(
+            receiver,
+            replace(
+                receiver,
+                grouped_string_map=replace(grouped, overrides=tuple(overrides.items())),
+            ),
+            environment,
+        )
+        return True
+
     @staticmethod
     def _source_lazy_export_comprehension_value(node: ast.AST) -> bool:
         """Return whether a comprehension value uses only finite literal bindings."""
@@ -10068,7 +10529,7 @@ class _DynamicImportSourceScanner:
         environment: dict[str, _DynamicImportBinding],
         scope_info: Mapping[str, set[str]],
     ) -> bool:
-        """Replay a finite owner-module map update before its lazy hook is defined."""
+        """Replay a finite statement-local update of a source-owned export map."""
         receiver = callee.receiver
         if (
             receiver is None
@@ -10079,6 +10540,7 @@ class _DynamicImportSourceScanner:
                 else (),
             )
             or receiver.origin_name is None
+            or receiver.mapping_allocation is None
             or receiver.origin_name.rpartition(".")[0] != self.module_name
             or self.source_bindings is None
             or self.module_name is None
@@ -10086,8 +10548,6 @@ class _DynamicImportSourceScanner:
             or not self._module_execution_active
             or self._active_module_function_stack
             or id(node) not in self._module_initializer_call_ids
-            or environment.get("__getattr__", self._unknown_binding("__getattr__")).kind
-            == "source_function"
             or receiver.origin_name in self.source_bindings._source_mapping_effects
             or not isinstance(node.func, ast.Attribute)
             or node.func.attr != "update"
@@ -10097,10 +10557,18 @@ class _DynamicImportSourceScanner:
             or isinstance(node.args[0], ast.Starred)
         ):
             return False
+        update_binding = argument_bindings[0] if argument_bindings else _DYNAMIC_UNKNOWN
+        if receiver.grouped_string_map is not None:
+            return self._apply_source_grouped_map_update(
+                node, receiver, update_binding, environment
+            )
+        if environment.get("__getattr__", self._unknown_binding("__getattr__")).kind == (
+            "source_function"
+        ):
+            return False
         current_entries = _dynamic_source_lazy_export_map_entries(receiver)
         if current_entries is None:
             return False
-        update_binding = argument_bindings[0] if argument_bindings else _DYNAMIC_UNKNOWN
         update_entries = self._source_lazy_export_update_entries(
             node.args[0],
             update_binding,
@@ -10126,16 +10594,9 @@ class _DynamicImportSourceScanner:
                 ),
             ),
             origin_name=receiver.origin_name,
+            mapping_allocation=receiver.mapping_allocation,
         )
-        environments = [environment, self._module_environment, self._active_module_environment]
-        seen: set[int] = set()
-        for target_environment in environments:
-            if not isinstance(target_environment, dict) or id(target_environment) in seen:
-                continue
-            seen.add(id(target_environment))
-            for name, existing in tuple(target_environment.items()):
-                if existing.kind == "mapping" and existing.origin_name == receiver.origin_name:
-                    target_environment[name] = updated
+        self._replace_source_owned_mapping(receiver, updated, environment)
         return True
 
     def _scan_comprehension(
@@ -10772,6 +11233,21 @@ class _DynamicImportSourceScanner:
                         value,
                         environment,
                         delete=delete,
+                        source_group_write=(
+                            id(target) in self._module_group_slots
+                            and scope_info is self._module_scope_info
+                            and self._module_execution_active
+                            and self.source_bindings is not None
+                            and isinstance(target.value, ast.Name)
+                            and base.origin_name == f"{self.module_name}.{target.value.id}"
+                            and base.mapping_allocation is not None
+                            and self.source_bindings._source_mapping_origin_is_unchanged(
+                                base.origin_name
+                            )
+                            and _dynamic_group_names(value) is not None
+                            and isinstance(key_value, str)
+                            and _dynamic_relative_group(key_value)
+                        ),
                     ):
                         self._invalidate_unmodeled_source_mapping_inputs(
                             (base, key, value),
@@ -11015,9 +11491,7 @@ class _DynamicImportSourceScanner:
             return scanner
         source_path = self.source_bindings.module_paths.get(source_module)
         member = (
-            self.source_context.member_for_path(source_path)
-            if source_path is not None
-            else None
+            self.source_context.member_for_path(source_path) if source_path is not None else None
         )
         if member is None:
             raise DynamicImportCollectionError(
@@ -12301,6 +12775,8 @@ class _DynamicImportSourceScanner:
             ):
                 return environment
             value = self._expression_binding(node.value, environment, pending, scope_info)
+            if id(node) == self._module_literal_export_list_declaration:
+                value = replace(value, origin_name=f"{self.module_name}.__all__")
             if (
                 scope_info is self._module_scope_info
                 and self._module_execution_active
@@ -12314,9 +12790,18 @@ class _DynamicImportSourceScanner:
                     node.targets[0].id,
                     node.value,
                     value,
+                    grouped_declaration=node.targets[0].id in self._module_group_names,
                 )
             ):
-                value = replace(value, origin_name=f"{self.module_name}.{node.targets[0].id}")
+                value = replace(
+                    value,
+                    origin_name=f"{self.module_name}.{node.targets[0].id}",
+                    mapping_allocation=(
+                        self._source_node_identity(node.value)
+                        if id(node.value) in self._module_literal_map_allocations
+                        else None
+                    ),
+                )
             for target in node.targets:
                 self._check_cross_scope_write(target, value, environment, scope_info, node.lineno)
                 self._assign_target(target, value, environment, pending, scope_info)
@@ -12352,9 +12837,18 @@ class _DynamicImportSourceScanner:
                     node.target.id,
                     node.value,
                     value,
+                    grouped_declaration=node.target.id in self._module_group_names,
                 )
             ):
-                value = replace(value, origin_name=f"{self.module_name}.{node.target.id}")
+                value = replace(
+                    value,
+                    origin_name=f"{self.module_name}.{node.target.id}",
+                    mapping_allocation=(
+                        self._source_node_identity(node.value)
+                        if id(node.value) in self._module_literal_map_allocations
+                        else None
+                    ),
+                )
             self._check_cross_scope_write(node.target, value, environment, scope_info, node.lineno)
             self._assign_target(node.target, value, environment, pending, scope_info)
             return environment
@@ -12527,6 +13021,11 @@ class _DynamicImportSourceScanner:
                 return body
             return self._join_environments((body, otherwise), local_names)
         if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            initializer = self._module_group_initializers.get(id(node))
+            if initializer is not None and self._apply_source_grouped_map_initializer(
+                initializer, environment, scope_info
+            ):
+                return environment
             if isinstance(node, ast.While):
                 self._expression_binding(node.test, environment, pending, scope_info)
                 loop_value = _DYNAMIC_UNKNOWN

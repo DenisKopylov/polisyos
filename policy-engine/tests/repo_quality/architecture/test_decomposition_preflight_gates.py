@@ -11740,6 +11740,257 @@ def test_dynamic_import_resolves_core_lazy_exports_after_finite_owner_updates() 
     assert facade == direct  # noqa: S101
 
 
+def test_dynamic_import_resolves_core_grouped_contracts_in_openapi() -> None:
+    source_paths = [
+        REPO_ROOT / "src/polisyos" / relative
+        for relative in (
+            "runtime/http/openapi_contract.py",
+            "core/contracts/__init__.py",
+            "core/contracts/capability_discovery.py",
+            "core/contracts/runtime.py",
+            "core/contracts/search.py",
+            "core/contracts/decision_validity.py",
+            "core/contracts/control.py",
+            "core/contracts/control_admission_attempt.py",
+        )
+    ]
+    source_context = preflight._dynamic_read_source_context(source_paths)
+    bindings = preflight._DynamicImportSourceBindings(source_paths, source_context=source_context)
+    consumer = source_context.members[0]
+    entries = preflight._DynamicImportSourceScanner(
+        consumer.path,
+        relative_path=consumer.relative_path,
+        source_bindings=bindings,
+        source_context=source_context,
+    ).scan(source_context.tree_for(consumer))
+    assert any(entry["pattern"] == "polisyos.runtime.http" for entry in entries)  # noqa: S101
+
+    facade = "polisyos.core.contracts"
+    for symbol, owner in {
+        "CapabilityDiscoveryResponse": "capability_discovery",
+        "DecisionValidityStatus": "decision_validity",
+        "EpochValidityBatchReceipt": "decision_validity",
+        "EpochValidityBatchTarget": "decision_validity",
+        "EpochValidityBatchResponse": "control",
+        "ControlPreAdmissionAttemptResponse": "control_admission_attempt",
+    }.items():
+        direct = bindings.import_binding(f"{facade}.{owner}", symbol)
+        assert direct.origin_name == f"{facade}.{owner}.{symbol}"  # noqa: S101
+        assert bindings.import_binding(facade, symbol) == direct  # noqa: S101
+
+
+@pytest.mark.parametrize(
+    ("change", "expected_owner"),
+    [
+        ("none", "main"),
+        ("redirect", "alternate"),
+        ("foreign_effect", None),
+        ("group_effect", None),
+        ("importer_shadow", None),
+        ("cache_shadow", None),
+        ("missing_destination", None),
+        ("outside_selection", None),
+    ],
+)
+def test_dynamic_import_uses_current_grouped_facade_routes(
+    change: str,
+    expected_owner: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = "polisyos.fixture.facade"
+    groups = {
+        f".group{index}": tuple(f"Symbol{index}_{slot}" for slot in range(300))
+        for index in range(4)
+    }
+    groups.update({".alternate": ("Other", "Selected"), ".main": ("Selected",)})
+    source = f"""import importlib
+
+GROUPS = {groups!r}
+EXPORTS = {{}}
+for suffix, names in GROUPS.items():
+    owner = f"{module}{{suffix}}"
+    for name in names:
+        EXPORTS[name] = owner
+
+def __getattr__(name):
+    if name not in EXPORTS:
+        raise AttributeError(name)
+    provider = importlib.import_module(EXPORTS[name])
+    value = getattr(provider, name)
+    globals()[name] = value
+    return value
+
+EXPORTS.update({{"Patched": "{module}.main"}})
+
+__all__ = ["Selected"]
+__all__.extend(["Patched"])
+"""
+    if change == "importer_shadow":
+        source += "importlib = None\n"
+    elif change == "cache_shadow":
+        source += "globals = None\n"
+
+    modules = {
+        "polisyos.fixture.facade.__init__": source,
+        f"{module}.alternate": "class Selected:\n    pass\n",
+        "polisyos.fixture.consumer": "from .facade import Selected\nSelected()\n",
+    }
+    if change != "missing_destination":
+        modules[f"{module}.main"] = "class Selected:\n    pass\n\nclass Patched:\n    pass\n"
+    if change in {"foreign_effect", "group_effect"}:
+        altered = "EXPORTS" if change == "foreign_effect" else "GROUPS"
+        key = "Selected" if change == "foreign_effect" else ".main"
+        value = f"{module}.alternate" if change == "foreign_effect" else ("Other",)
+        modules["polisyos.fixture.z_mutator"] = (
+            f"from .facade import {altered} as aliases\naliases[{key!r}] = {value!r}\n"
+        )
+    _dynamic_import_internal_modules_fixture(tmp_path, monkeypatch, modules)
+
+    main_path = tmp_path / "src/polisyos/fixture/facade/main.py"
+    if change == "outside_selection":
+        assert main_path.is_file()  # noqa: S101
+        all_paths = preflight._dynamic_source_paths
+        monkeypatch.setattr(
+            preflight,
+            "_dynamic_source_paths",
+            lambda *scopes: [path for path in all_paths(*scopes) if path != main_path.resolve()],
+        )
+
+    if change == "redirect":
+        before_paths = preflight._dynamic_source_paths("src")
+        before = preflight._dynamic_read_source_context(before_paths)
+        before_bindings = preflight._DynamicImportSourceBindings(
+            before_paths, source_context=before
+        )
+        assert before_bindings.import_binding(module, "Selected").origin_name == (  # noqa: S101
+            f"{module}.main.Selected"
+        )
+        facade_path = main_path.with_name("__init__.py")
+        facade_path.write_text(
+            source + f'EXPORTS.update({{"Selected": "{module}.alternate"}})\n',
+            encoding="utf-8",
+        )
+        assert before_bindings.import_binding(module, "Selected").origin_name == (  # noqa: S101
+            f"{module}.main.Selected"
+        )
+
+    if expected_owner is None:
+        with pytest.raises(
+            preflight.DynamicImportCollectionError,
+            match=r"dynamic importer binding is ambiguous or unresolved|unproven module-time",
+        ):
+            preflight.collect_dynamic_imports()
+    else:
+        assert [entry["pattern"] for entry in preflight.collect_dynamic_imports()] == [  # noqa: S101
+            "EXPORTS[name]"
+        ]
+        source_paths = preflight._dynamic_source_paths("src")
+        source_context = preflight._dynamic_read_source_context(source_paths)
+        bindings = preflight._DynamicImportSourceBindings(
+            source_paths, source_context=source_context
+        )
+        assert bindings.import_binding(module, "Selected").origin_name == (  # noqa: S101
+            f"{module}.{expected_owner}.Selected"
+        )
+        assert bindings.import_binding(module, "Patched").origin_name == (  # noqa: S101
+            f"{module}.main.Patched"
+        )
+
+
+@pytest.mark.parametrize(
+    ("relative_to_rebind", "runtime_owner"),
+    [
+        ("same-instance", "alternate"),
+        ("before-first-population", None),
+        ("after-first-population", "main"),
+        ("equal-content-rebind", "main"),
+    ],
+)
+def test_dynamic_import_groups_preserve_the_held_dict_allocation(
+    relative_to_rebind: str,
+    runtime_owner: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = "polisyos.fixture.facade"
+    populate = f"""for suffix, names in GROUPS.items():
+    owner = f"{module}{{suffix}}"
+    for name in names:
+        EXPORTS[name] = owner
+"""
+    capture = "ALIAS = EXPORTS\n"
+    rebind = "EXPORTS = {}\n"
+    override = f'EXPORTS.update({{"Selected": "{module}.alternate"}})\n'
+    initialization = {
+        "same-instance": capture + populate + override,
+        "before-first-population": capture + rebind + populate,
+        "after-first-population": populate + capture + rebind + populate + override,
+        "equal-content-rebind": populate + capture + rebind + populate,
+    }[relative_to_rebind]
+    source = (
+        """import importlib
+GROUPS = {".alternate": ("Selected",), ".main": ("Selected",)}
+EXPORTS = {}
+"""
+        + initialization
+        + """
+def __getattr__(name):
+    if name not in ALIAS:
+        raise AttributeError(name)
+    provider = importlib.import_module(ALIAS[name])
+    value = getattr(provider, name)
+    globals()[name] = value
+    return value
+"""
+    )
+    _dynamic_import_internal_modules_fixture(
+        tmp_path,
+        monkeypatch,
+        {
+            "polisyos.__init__": "",
+            "polisyos.fixture.__init__": "",
+            f"{module}.__init__": source,
+            f"{module}.main": "class Selected:\n    pass\n",
+            f"{module}.alternate": "class Selected:\n    pass\n",
+            "polisyos.fixture.consumer": "from .facade import Selected\nSelected()\n",
+        },
+    )
+    live = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from polisyos.fixture.consumer import Selected; print(Selected.__module__)",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if runtime_owner is None:
+        assert live.returncode == 1  # noqa: S101
+        assert "ImportError: cannot import name 'Selected'" in live.stderr  # noqa: S101
+    else:
+        assert live.returncode == 0, live.stderr  # noqa: S101
+        assert live.stdout.splitlines() == [f"{module}.{runtime_owner}"]  # noqa: S101
+
+    if relative_to_rebind == "same-instance":
+        entries = preflight.collect_dynamic_imports()
+        assert [entry["pattern"] for entry in entries] == ["ALIAS[name]"]  # noqa: S101
+        paths = preflight._dynamic_source_paths("src")
+        context = preflight._dynamic_read_source_context(paths)
+        bindings = preflight._DynamicImportSourceBindings(paths, source_context=context)
+        selection = bindings.import_binding(module, "Selected")
+        assert selection.origin_name == f"{module}.alternate.Selected"  # noqa: S101
+    else:
+        with pytest.raises(
+            preflight.DynamicImportCollectionError,
+            match="dynamic importer binding is ambiguous or unresolved",
+        ):
+            preflight.collect_dynamic_imports()
+
+
 def test_dynamic_import_resolves_finite_mutable_pep562_export_map_updates(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -11870,7 +12121,7 @@ def __getattr__(name):
         source_bindings=bindings,
         source_context=source_context,
     )
-    scanner.scan(mutator.tree)
+    scanner.scan(source_context.tree_for(mutator))
 
     assert "polisyos.catalog.facade._EXPORTS" in bindings._source_mapping_effects  # noqa: S101
     facade = bindings.import_binding(

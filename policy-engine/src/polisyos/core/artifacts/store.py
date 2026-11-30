@@ -29,6 +29,7 @@ from typing import (
     TypedDict,
     TypeVar,
     Union,
+    cast,
     get_args,
     get_origin,
     get_type_hints,
@@ -768,7 +769,7 @@ def _revalidate_input_ref(value: InputRef) -> InputRef:
     if set(fields) != {"artifact_id", "role", "manifest_profile_sha256"}:
         raise ValueError("transactional CAS input selector fields are invalid")
     raw_artifact_id = fields.get("artifact_id")
-    if isinstance(raw_artifact_id, ArtifactID):
+    if type.__subclasscheck__(ArtifactID, type(raw_artifact_id)):
         raw_artifact_id = raw_artifact_id.root
     artifact_id = ArtifactID.model_validate(raw_artifact_id)
     role = fields.get("role")
@@ -794,8 +795,12 @@ def _transactional_read_selector(
     """Normalize compatible selector models through the existing Core adapter."""
     if type(value) is InputRef:
         return _revalidate_input_ref(value)
-    if isinstance(value, (ArtifactID, ArtifactRef, str)):
-        return value
+    if (
+        type.__subclasscheck__(ArtifactID, type(value))
+        or type.__subclasscheck__(ArtifactRef, type(value))
+        or type.__subclasscheck__(str, type(value))
+    ):
+        return cast("ArtifactID | ArtifactRef | str", value)
 
     from .ir_adapter import _coerce_core_artifact_selector
 

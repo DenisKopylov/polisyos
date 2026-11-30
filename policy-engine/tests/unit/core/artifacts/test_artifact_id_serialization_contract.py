@@ -15,6 +15,7 @@ from polisyos.core.artifacts.ids import ArtifactID as CoreArtifactID
 from polisyos.core.artifacts.manifest import (
     ArtifactGovernanceInfo,
     ArtifactRef,
+    InputRef,
     ProducerInfo,
     SchemaInfo,
 )
@@ -229,6 +230,69 @@ def test_transactional_reads_normalize_and_enforce_reader_selector_contracts(
     ]
     assert lease_depth == 0
     assert captured_reads
+
+
+def test_transactional_read_replays_persisted_input_through_exact_selectors(tmp_path: Path) -> None:
+    class NativeArtifactID(CoreArtifactID):
+        pass
+
+    class NativeArtifactRef(ArtifactRef):
+        pass
+
+    class WireText(str):
+        pass
+
+    writer = FileSystemCAS(tmp_path / "cas")
+    payload = b"same bytes under separate manifest profiles"
+    default, selected = (
+        writer.put_bytes(
+            payload,
+            PutOptions(kind=kind, media_type="application/json"),
+            return_selected_profile=True,
+        )
+        for kind in ("test.default", "ir.backtest_report")
+    )
+    assert default.artifact_id == selected.artifact_id
+    profile = selected.manifest_profile_sha256
+    assert profile is not None and profile != default.manifest_profile_sha256
+    edge = InputRef(
+        artifact_id=selected.artifact_id, role="evidence", manifest_profile_sha256=profile
+    )
+    child = writer.put_bytes(
+        b"derived artifact bytes",
+        PutOptions(kind="test.derived", media_type="application/octet-stream", inputs=[edge]),
+        return_selected_profile=True,
+    )
+
+    reader = FileSystemCAS.open_existing_read_only(writer.root)
+    (stored_edge,) = reader.get_manifest(child).inputs
+    assert stored_edge == edge
+    expected_manifest = reader.get_raw_manifest_bytes(selected)
+    assert reader.get_raw_manifest_bytes(default) != expected_manifest
+    native_ref = NativeArtifactRef.model_validate(selected.model_dump(mode="python"))
+    ir_ref = BacktestReportRef.model_validate(selected.model_dump(mode="python"))
+    for ref in (native_ref, ir_ref):
+        assert reader.get_raw_manifest_bytes(ref) == expected_manifest
+        assert reader.get_bytes(ref) == payload
+
+    native_id = NativeArtifactID.model_validate(selected.artifact_id.root)
+    wire_id = WireText("sha256:" + native_id.hex.upper())
+    for selector in (native_id, wire_id):
+        assert reader.get_raw_manifest_bytes(selector, manifest_profile_sha256=profile) == (
+            expected_manifest
+        )
+        receipt = reader.read_raw_manifest_bytes_bounded_for_input(
+            stored_edge.model_copy(update={"artifact_id": selector}),
+            max_manifest_bytes=len(expected_manifest),
+        )
+        assert receipt.raw_manifest_bytes == expected_manifest
+        assert receipt.usage.observed_manifest_selection_bytes == len(expected_manifest)
+
+    with pytest.raises(TypeError, match="transactional CAS input role must be a string"):
+        reader.read_raw_manifest_bytes_bounded_for_input(
+            stored_edge.model_copy(update={"role": 7}),
+            max_manifest_bytes=len(expected_manifest),
+        )
 
 
 def test_constructed_artifact_ref_serializes_foreign_artifact_id_without_warning() -> None:

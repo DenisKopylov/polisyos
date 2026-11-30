@@ -9,6 +9,7 @@ from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import import_module
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
@@ -61,10 +62,6 @@ from polisyos.runtime.http.services.control_registry_providers import (
 )
 from polisyos.runtime.quality.evaluation_modes import resolve_evaluation_mode
 from polisyos.runtime.quality.evaluation_safety import EvaluationAttemptIntake
-
-# Allow explicit imports from tests that need the runtime HTTP helpers when
-# pytest uses importlib mode for duplicate-basename safety.
-sys.modules.setdefault("polisyos_tests_runtime_http_conftest", sys.modules[__name__])
 
 _put_json_raw = put_json_artifact
 _RUNTIME_API_ENVS: list[dict[str, object]] = []
@@ -2643,3 +2640,25 @@ def deployment_security_config_mapping(tmp_path: Path) -> dict[str, object]:
             }
         ],
     }
+
+
+def _publish_runtime_http_aliases() -> None:
+    """Share the completed fixture owner across pytest's supported import roots."""
+    packages = [sys.modules["_helpers"]]
+    try:
+        packages.append(import_module("tests._helpers"))
+    except ModuleNotFoundError as error:
+        if error.name not in {"tests", "tests._helpers"}:
+            raise
+
+    owner = sys.modules.setdefault("polisyos_tests_runtime_http_conftest", sys.modules[__name__])
+    package_file = Path(__file__).resolve().with_name("__init__.py")
+    for package in packages:
+        origin = getattr(package, "__file__", None)
+        if origin is not None and Path(origin).resolve() == package_file:
+            sys.modules[f"{package.__name__}.runtime_http"] = owner
+            package.runtime_http = owner
+
+
+# Publish only after all fixtures and their shared resource registry are defined.
+_publish_runtime_http_aliases()

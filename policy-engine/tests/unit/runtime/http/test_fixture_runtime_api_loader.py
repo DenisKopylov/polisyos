@@ -10,6 +10,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -41,8 +42,7 @@ def test_fixture_runtime_api_loader_uses_canonical_runtime_http_helper() -> None
 
     builder = module._load_fixture_builder()
 
-    assert builder.__module__ == "_helpers.runtime_http"
-    assert builder.__name__ == "build_runtime_api_env"
+    assert builder is import_module("_helpers.runtime_http").build_runtime_api_env
 
 
 def test_fixture_runtime_api_metadata_rejects_authority_hidden_tokens() -> None:

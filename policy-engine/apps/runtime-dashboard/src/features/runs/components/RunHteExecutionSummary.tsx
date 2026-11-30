@@ -19,6 +19,10 @@ import {
 import { parseRunExecutionHteProjection } from "@/shared/lib/domain/runExecutionHte";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber } from "@/shared/lib/utils";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 export type PacketHteReviewScope = Readonly<{
   tenantId: string;
@@ -160,6 +164,7 @@ export function RunPacketHteSummary(request: SelectedPacketHteRequest) {
           value={t(`epochChrome.status.${candidate.liveSourceCurrentness}`)}
         />
       </div>
+      <TimeSemanticsLabel className="mt-3" epochSemantics={epochNonreceipt()} />
       <HteSelectedSummary summary={candidate.summary} />
     </section>
   );

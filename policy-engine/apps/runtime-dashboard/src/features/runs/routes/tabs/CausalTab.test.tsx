@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Dispatch, SetStateAction } from "react";
@@ -21,6 +22,7 @@ import {
 import type { GraphInteractionState } from "@/features/causal";
 import type { TemporalScope } from "@/shared/lib/domain/temporal";
 import { TemporalRuntimeBridgeProvider } from "@/shared/ui/temporal/TemporalRuntimeBridge";
+import { EpochSemanticsProvider } from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 vi.hoisted(() => {
   vi.stubEnv("VITE_RUNTIME_API_URL", "http://localhost");
@@ -49,7 +51,8 @@ vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => {
   };
 });
 
-vi.mock("@/shared/i18n/LocaleProvider", () => ({
+vi.mock("@/shared/i18n/LocaleProvider", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/i18n/LocaleProvider")>()),
   useI18n: () => ({ t: (key: string) => key }),
 }));
 
@@ -279,6 +282,18 @@ function packetHteHttpResponse(body: unknown, status = 200) {
   });
 }
 
+const enclosingRunEpoch = {
+  asOf: "2026-10-15T13:00:00Z",
+  asOfReason: null,
+  currentEpochRef: `sha256:${"e".repeat(64)}`,
+  epochRefs: [`sha256:${"e".repeat(64)}`],
+  kind: "admitted",
+  projectionSemanticHash: `sha256:${"d".repeat(64)}`,
+  revalidationRequired: false,
+  status: "current",
+  validityStatus: "active",
+} as const;
+
 function mountPacketHte(
   fixture: ReturnType<typeof packetHteFixture>,
   { response = fixture.projection, canReview = true } = {},
@@ -314,11 +329,13 @@ function mountPacketHte(
           stepValidTime: vi.fn(),
         }}
       >
-        <MemoryRouter initialEntries={[`/runs/${fixture.run.run_id}/causal`]}>
-          <Routes>
-            <Route path="/runs/:runId/causal" element={<CausalTab />} />
-          </Routes>
-        </MemoryRouter>
+        <EpochSemanticsProvider value={enclosingRunEpoch}>
+          <MemoryRouter initialEntries={[`/runs/${fixture.run.run_id}/causal`]}>
+            <Routes>
+              <Route path="/runs/:runId/causal" element={<CausalTab />} />
+            </Routes>
+          </MemoryRouter>
+        </EpochSemanticsProvider>
       </TemporalRuntimeBridgeProvider>
     </QueryClientProvider>
   );
@@ -1065,6 +1082,35 @@ describe("CausalTab", () => {
     const panel = await screen.findByTestId("run-packet-hte-summary");
     expect(panel).toHaveTextContent(fixture.displayPoint);
     expect(panel).toHaveTextContent("epochChrome.status.not_established");
+
+    const epoch = within(panel).getByTestId("time-semantics-epoch");
+    expect(within(epoch).getByRole("definition")).toHaveTextContent(
+      /^Epoch not established$/,
+    );
+    const status = within(panel).getByTestId("time-semantics-epoch-status");
+    expect(within(status).getByRole("term")).toHaveTextContent("Epoch status");
+    expect(within(status).getByRole("definition")).toHaveTextContent(
+      /^not established$/,
+    );
+    for (const timeRole of [
+      "valid-at",
+      "tx-at",
+      "payload-as-of",
+      "source-as-of",
+      "observed-at",
+      "source-state",
+    ]) {
+      const row = within(panel).getByTestId(`time-semantics-${timeRole}`);
+      expect(within(row).getByRole("definition")).toHaveTextContent(
+        /^unknown$/,
+      );
+    }
+    expect(within(panel).getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "epoch_projection_not_established",
+    );
+    expect(panel).not.toHaveTextContent(fixture.projection.reader_at);
+    expect(panel).not.toHaveTextContent(enclosingRunEpoch.asOf);
+    expect(panel).not.toHaveTextContent(enclosingRunEpoch.currentEpochRef);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [request] = fetchSpy.mock.calls[0];
     expect(request.method).toBe("GET");

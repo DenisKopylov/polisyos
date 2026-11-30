@@ -114,6 +114,29 @@ describe("bureaucratic export parity", () => {
     expect(link.getAttribute("href")).toBe(v1);
     expect(checkBureaucraticExportParity(document, html).passed).toBe(true);
 
+    const caveat = Array.from(section.children).find(
+      (node) => node.tagName === "P" && node.textContent === block.text,
+    );
+    if (!caveat) throw new Error("Authored caveat paragraph is missing");
+    const baseline = parsed.documentElement.outerHTML;
+    const next = caveat.nextSibling;
+    caveat.remove();
+    expect(section.textContent).not.toContain(block.text);
+    expect(section.textContent).toContain("7 днів");
+    expect(section.contains(interval)).toBe(true);
+    expect(interval.textContent).toContain("[3,22; 10,78]");
+    expect(section.contains(link)).toBe(true);
+    expect(link.getAttribute("href")).toBe(v1);
+    expect(
+      checkBureaucraticExportParity(document, parsed.documentElement.outerHTML),
+    ).toMatchObject({
+      passed: false,
+      missingBlockIds: [],
+      watermarkPresent: true,
+    });
+    section.insertBefore(caveat, next);
+    expect(parsed.documentElement.outerHTML).toBe(baseline);
+
     link.setAttribute("href", v1.replace("/v1", "/v2"));
     expect(
       checkBureaucraticExportParity(document, parsed.documentElement.outerHTML)

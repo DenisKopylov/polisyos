@@ -3375,7 +3375,11 @@ def _d1_worldbank_problem(owner):
     return type(context).model_validate(payload)
 
 
-def _fabric_measurement_envelope(owner, *, include_requirement=True):
+def _fabric_measurement_envelope(
+    owner, *, include_requirement=True, selected_plan: core_contracts.FetchPlan | None = None
+):
+    """Build measurement custody from the fixture's declared acquisition route."""
+
     from polisyos.core.contracts.control import DataNeed, DataResolveRequest
     from polisyos.data_forge.domains.catalog.selection import (
         validate_catalog_run_profile,
@@ -3389,16 +3393,23 @@ def _fabric_measurement_envelope(owner, *, include_requirement=True):
     assert source_policy.enabled
     assert source_policy.connector_id == binding.connector_id == owner.plan.connector_id
     assert source_policy.included_in_run_profile(run_profile)
-    resolved = owner.service.resolve(
-        DataResolveRequest(
-            data_needs=[DataNeed(metric=owner.plan.metric_id)],
-            mode="fastlane",
-            catalog_run_profile=run_profile,
-        ),
+    if selected_plan is None:
+        resolved = owner.service.resolve(
+            DataResolveRequest(
+                data_needs=[DataNeed(metric=owner.plan.metric_id)],
+                mode="fastlane",
+                catalog_run_profile=run_profile,
+            ),
+        )
+        plans = list(resolved.fetch_plans)
+    else:
+        # The recorded owner already binds this exact plan to its graph. Its
+        # temporary catalog carries no publisher release for automatic selection.
+        plans = [selected_plan]
+    outcome = owner.service.execute_fetch_plans(
+        plans, persist_payload=True, allow_fallback=selected_plan is None
     )
-    executed = owner.service.execute_fetch_plans(
-        list(resolved.fetch_plans), persist_payload=True
-    ).previews[0]
+    executed = outcome.previews[0]
     assert executed.fetch_receipt_ref is not None
     if not hasattr(owner, "problem"):
         from tests.unit.runtime.quality.test_generation_cycle import _problem
@@ -3765,8 +3776,9 @@ def test_fabric_measurement_repeated_verification_emits_honest_event_identity(
 def test_fabric_measurement_root_cannot_bypass_existing_source_admission(
     fabric_measurement_owner,
 ):
+    owner = fabric_measurement_owner
     with pytest.raises(ValueError, match="measurement_root_source_requirement"):
-        _fabric_measurement_envelope(fabric_measurement_owner, include_requirement=False)
+        _fabric_measurement_envelope(owner, include_requirement=False, selected_plan=owner.plan)
 
 
 @pytest.mark.parametrize(
@@ -3995,6 +4007,76 @@ def test_n9_replays_current_measurement_source_at_admission(fabric_measurement_o
     )
     assert current.producer_root_refs == (bridge,)
     assert after.consumer_promotable is False
+
+
+def test_n9_measurement_bridge_replays_current_connector_contract(
+    fabric_measurement_owner,
+) -> None:
+    """The bound bridge reopens selected connector custody on each read."""
+
+    from polisyos.fabric.connectors.contracts import ContractRegistry
+    from polisyos.fabric.connectors.sources._contracts import build_builtin_contract_registry
+
+    owner = fabric_measurement_owner
+    envelope = _fabric_measurement_envelope(owner, selected_plan=owner.plan)
+    initial = CanonicalPromotionInput(
+        design_problem_binding=N9DesignProblemBinding.from_problem(owner.problem),
+        candidate_summary=_summary(),
+    )
+
+    def open_repository():
+        return promotion_sequence_module.N9PromotionEvidenceBridgeRepository(
+            store=owner.store,
+            execution_scope_binding=owner.measurement_execution_binding,
+            measurement_catalog=owner.graph,
+            measurement_providers=owner.providers,
+        )
+
+    bridge = open_repository().persist_measurement_root(promotion_input=initial, envelope=envelope)
+    current = initial.model_copy(update={"producer_root_refs": (bridge,)})
+
+    def read_bridge():
+        return open_repository().resolve(
+            promotion_input=current, evidence_kind="measurement_root", bridge_ref=bridge
+        )
+
+    before = read_bridge()
+    assert before.status == "established"
+    assert before.limitation_code == "measurement_root_established"
+    assert before.predicate_class == "independently_reconciled"
+    assert before.evidence_refs[0] == bridge.artifact_id
+
+    registry = owner.providers.registry
+    contracts = build_builtin_contract_registry()
+    selected = contracts.resolve(owner.plan.connector_id, owner.plan.dataset_id)
+    assert selected is not None
+    replacement = selected.model_copy(update={"min_completeness": 0.75})
+    assert replacement.contract_id == selected.contract_id
+    assert replacement.schema_version == selected.schema_version
+    assert replacement.content_hash != selected.content_hash
+    changed = ContractRegistry()
+    changed.register(replacement)
+    for contract_registry, reason in (
+        (None, "measurement_root_fetch_contract_not_admitted"),
+        (changed, "measurement_root_fabric_projection_mismatch"),
+    ):
+        registry.configure_contracts(contract_registry, validation_mode="warn")
+        with pytest.raises(FabricMeasurementRootBindingError, match=reason):
+            resolve_measurement_root_evidence(
+                store=owner.store,
+                measurement_root=envelope,
+                catalog=owner.graph,
+                providers=owner.providers,
+                execution_scope_binding=owner.measurement_execution_binding,
+            )
+        refused = read_bridge()
+        assert refused.status == "not_established"
+        assert refused.limitation_code == "measurement_root_evidence_not_established"
+        assert not refused.evidence_refs
+
+    registry.configure_contracts(contracts, validation_mode="warn")
+    assert read_bridge() == before
+    assert {exchange.kind for exchange in owner.http_requests} == {"data", "health"}
 
 
 @pytest.mark.parametrize("mutation", ["empty", "not_observations", "has_more"])

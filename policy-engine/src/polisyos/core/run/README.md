@@ -1,9 +1,10 @@
-# Core run worker lifecycle boundary
+# Core run boundaries
 
 `polisyos.core.run.worker_lifecycle` is the narrow supported Core leaf for
-staging child-worker events and admitting a parent-bound receipt. The
-`polisyos.core.run` package and `RunContext` remain internal implementation
-surfaces.
+staging child-worker events and admitting a parent-bound receipt.
+`polisyos.core.run.custody` exposes active-owner checks and a terminal reader
+for callers with selected runs. The package root and concrete `RunContext`
+are internal implementation surfaces.
 
 `WorkerLifecycleCapability.for_parent` binds only the exact active Core run
 whose process owns the current lease. It issues a typed dispatch binding from
@@ -43,8 +44,17 @@ supplied active scope and returns the existing typed owner snapshot. Its job,
 registry and scope fields are facts to reconcile, not an execution grant.
 
 `read_terminal_run` acquires the run lease and reconciles the selected terminal
-manifest with its owner trace. It returns exact transition inputs without
-inventing a missing transition or interpreting a consumer's output.
+manifest with its owner trace. It returns exact transition inputs for the
+consumer to validate.
+
+AutoTune uses `workflow_execution_scope` and `read_active_run_refs` for its
+selected store and run. The execution scope pins the current lease and refuses
+overlapping work. The reader reconciles ordered owner events with the current
+manifest before AutoTune can claim a checkpoint. Backtesting uses
+`require_active_run_owner` before recording a pooling policy, and
+`read_terminal_run` to reopen the exact terminal profile. These operations
+require the caller's selected owner or terminal identity. Input and output
+records go through the existing Core owner methods.
 
 `RunContext.start_child` accepts only the live parent owner, its exact selected
 unfinished invocation basis, and the same store. The child receives a separate

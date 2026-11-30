@@ -62,6 +62,7 @@ __all__ = [
     "BudgetLedgerProducerRunBinding",
     "BudgetLedgerSettlementOutcomeUnknownError",
     "FileBudgetLedger",
+    "recompute_settled_producer_prefix",
 ]
 
 
@@ -764,6 +765,37 @@ def _reentry_prefix(
         to_canonical_bytes([record.model_dump(mode="json") for record in records])
     )
     return total, digest
+
+
+def recompute_settled_producer_prefix(
+    snapshot: BudgetLedgerSnapshot,
+    binding: BudgetLedgerProducerRunBinding,
+    *,
+    cutoff: int | None,
+) -> tuple[Decimal, str]:
+    """Recompute the settled producer cost and digest from a selected snapshot.
+
+    Args:
+        snapshot: Snapshot independently reopened by the caller from its ledger owner.
+        binding: Exact run binding whose producer records form the prefix.
+        cutoff: Inclusive ledger revision, or None for all rows in the snapshot.
+
+    Returns:
+        The exact known-cost USD total and canonical digest of the selected rows.
+
+    Raises:
+        ValueError: If the prefix selection or a required settled record is unestablished.
+
+    This calculation establishes neither live ledger identity nor spending permission.
+    """
+    if (
+        type(snapshot) is not BudgetLedgerSnapshot
+        or type(binding) is not BudgetLedgerProducerRunBinding
+    ):
+        raise ValueError("reentry_budget_producer_prefix_selection_untyped")
+    if cutoff is not None and (type(cutoff) is not int or not 0 <= cutoff <= snapshot.revision):
+        raise ValueError("reentry_budget_producer_prefix_cutoff_not_established")
+    return _reentry_prefix(snapshot, binding, cutoff=cutoff)
 
 
 def _same_reentry_action_basis(

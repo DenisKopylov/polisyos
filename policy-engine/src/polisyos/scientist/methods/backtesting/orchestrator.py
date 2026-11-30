@@ -140,7 +140,7 @@ def _trust_scorer_profile(scorer: TrustScorer) -> dict[str, Any] | None:
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactTenantContextInfo
     from polisyos.core.artifacts.protocol import ArtifactStore as CoreArtifactStore
-    from polisyos.core.run.context import RunContext
+    from polisyos.core.run.custody import RunCustodyOwner
     from polisyos.ir.analytics import BacktestPoolingPolicyRef, BacktestPoolingProjection
     from polisyos.ir.artifacts import ArtifactStore as IRArtifactStore
     from polisyos.scientist.methods.backtesting.replica_budget import (
@@ -289,9 +289,7 @@ class _BacktestReplicaFoundryPort:
                     store, snapshot_ref=bindings.bound_state_snapshot_ref
                 )
                 raw_state_step = np.asarray(bound_state.step)
-                if raw_state_step.size != 1 or not np.issubdtype(
-                    raw_state_step.dtype, np.integer
-                ):
+                if raw_state_step.size != 1 or not np.issubdtype(raw_state_step.dtype, np.integer):
                     raise ValueError("backtest_foundry_state_step_not_established")
                 state_step = int(raw_state_step.item())
                 horizon_step_id = build_backtest_foundry_horizon_step_id(
@@ -681,7 +679,7 @@ class BacktestOrchestrator:
         metadata: dict[str, Any] | None = None,
         trust_screening: TrustScreeningMode = TrustScreeningMode.DEFAULT,
         pooling_policy_ref: BacktestPoolingPolicyRef | None = None,
-        pooling_run_context: RunContext | None = None,
+        pooling_run_context: RunCustodyOwner | None = None,
     ) -> BacktestReport:
         """Execute every historical plan and persist its report in CAS.
 
@@ -709,7 +707,7 @@ class BacktestOrchestrator:
         metadata: dict[str, Any] | None = None,
         trust_screening: TrustScreeningMode = TrustScreeningMode.DEFAULT,
         pooling_policy_ref: BacktestPoolingPolicyRef | None = None,
-        pooling_run_context: RunContext | None = None,
+        pooling_run_context: RunCustodyOwner | None = None,
     ) -> tuple[BacktestReport, BacktestReportRef]:
         """Execute the plans and return the report plus its exact persisted CAS ref.
 
@@ -1066,7 +1064,7 @@ class BacktestOrchestrator:
         else:
             stable_scope = (
                 f"{self._foundry_invocation_budget.profile.profile_digest}\0{plan.plan_id}"
-            ).encode("utf-8")
+            ).encode()
             cohort_nonce = hashlib.sha256(stable_scope).hexdigest()[:12]
         native_first_state: dict[str, Any] | None = None
         native_plan_ref: CoreArtifactRef | None = None

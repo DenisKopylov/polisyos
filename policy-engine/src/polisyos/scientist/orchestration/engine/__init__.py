@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib import import_module
 
 __all__ = [
+    "read_retained_budget_snapshot",
     "verify_completed_standard_invocations_historical",
     "ProducerBudgetObservation",
     "ProducerBudgetSourceError",
@@ -32,6 +33,7 @@ __all__ = [
     "BudgetExhaustedError",
     "BudgetInvocationQuotaPolicy",
     "BudgetLedgerInvocationProfile",
+    "BudgetLedgerInvocationReservation",
     "BudgetLedgerReentryBudgetScope",
     "BudgetLedgerReentryBudgetWindow",
     "BudgetLedger",
@@ -40,7 +42,9 @@ __all__ = [
     "BudgetLedgerProducerRecord",
     "BudgetLedgerProducerRunBinding",
     "BudgetLedgerSnapshot",
+    "BudgetLedgerSpendReceipt",
     "decode_budget_ledger_snapshot",
+    "recompute_settled_producer_prefix",
     "BudgetLedgerWriter",
     "BudgetLimit",
     "BudgetMiddleware",
@@ -137,6 +141,10 @@ __all__ = [
 ]
 
 _EXPORTS = {
+    "read_retained_budget_snapshot": (
+        "polisyos.scientist.orchestration.engine.producer_budget",
+        "read_retained_budget_snapshot",
+    ),
     "verify_completed_standard_invocations_historical": (
         "polisyos.scientist.orchestration.engine.producer_budget",
         "verify_completed_standard_invocations_historical",
@@ -180,6 +188,10 @@ _EXPORTS = {
     "BudgetLedgerInvocationProfile": (
         "polisyos.scientist.orchestration.engine.budget_ledger",
         "BudgetLedgerInvocationProfile",
+    ),
+    "BudgetLedgerInvocationReservation": (
+        "polisyos.scientist.orchestration.engine.budget_ledger",
+        "BudgetLedgerInvocationReservation",
     ),
     "NodeInputRule": (
         "polisyos.scientist.orchestration.engine.protocol",
@@ -469,6 +481,14 @@ _EXPORTS = {
     "decode_budget_ledger_snapshot": (
         "polisyos.scientist.orchestration.engine.budget_ledger",
         "decode_budget_ledger_snapshot",
+    ),
+    "recompute_settled_producer_prefix": (
+        "polisyos.scientist.orchestration.engine.budget_ledger",
+        "recompute_settled_producer_prefix",
+    ),
+    "BudgetLedgerSpendReceipt": (
+        "polisyos.scientist.orchestration.engine.budget_ledger",
+        "BudgetLedgerSpendReceipt",
     ),
     "BudgetLedgerSnapshot": (
         "polisyos.scientist.orchestration.engine.budget_ledger",

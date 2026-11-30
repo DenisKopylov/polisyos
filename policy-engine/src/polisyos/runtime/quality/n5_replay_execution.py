@@ -53,14 +53,12 @@ if TYPE_CHECKING:
         N5ReplayUseQuery,
     )
     from polisyos.scientist.orchestration.engine import (
+        BudgetLedgerInvocationProfile,
+        BudgetLedgerInvocationReservation,
         BudgetLedgerSnapshot,
         BudgetMiddleware,
         N5DiagnosticCapacityObservation,
         ProducerBudgetObserver,
-    )
-    from polisyos.scientist.orchestration.engine.budget_ledger import (
-        BudgetLedgerInvocationProfile,
-        BudgetLedgerInvocationReservation,
     )
 
 
@@ -812,7 +810,7 @@ def _selected_diagnostic_invocations(
     snapshot: BudgetLedgerSnapshot, profile: BudgetLedgerInvocationProfile
 ) -> dict[str, BudgetLedgerInvocationReservation] | None:
     """Reconcile every selected run's terminal N5 row without mixing run budgets."""
-    from polisyos.scientist.orchestration.engine.budget_ledger import (
+    from polisyos.scientist.orchestration.engine import (
         BudgetLedgerInvocationProfile,
         BudgetLedgerInvocationReservation,
     )

@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.llm import LLMProducerSettlement, LLMSettledResponse
     from polisyos.runtime.quality.design_generation import LLMGenerationCall
-    from polisyos.scientist.orchestration.engine.budget_ledger import (
+    from polisyos.scientist.orchestration.engine import (
         BudgetLedgerProducerRecord,
         BudgetLedgerReentryBudgetWindow,
         BudgetLedgerSnapshot,
@@ -211,7 +211,7 @@ def _verify_settled_n4_recovery(
     action lease supplies the separate time interval for its six charged N4
     retries; this verifier makes no claim about external N5 execution.
     """
-    from polisyos.scientist.orchestration.engine.budget_ledger import _reentry_prefix
+    from polisyos.scientist.orchestration.engine import recompute_settled_producer_prefix
 
     binding = window.scope.run_binding
     key = f"nl-run:{binding.run_id}"
@@ -243,7 +243,7 @@ def _verify_settled_n4_recovery(
         raise ValueError("native_settled_n4_ledger_cut_mismatch")
 
     try:
-        baseline_total, baseline_prefix_digest = _reentry_prefix(
+        baseline_total, baseline_prefix_digest = recompute_settled_producer_prefix(
             snapshot, binding, cutoff=window.revision
         )
     except ValueError as exc:
@@ -298,7 +298,7 @@ def _verify_settled_n4_recovery(
         raise ValueError("native_settled_n4_producer_outcome_mismatch")
 
     try:
-        current_total, _ = _reentry_prefix(snapshot, binding, cutoff=None)
+        current_total, _ = recompute_settled_producer_prefix(snapshot, binding, cutoff=None)
     except ValueError as exc:
         raise ValueError("native_settled_n4_current_total_not_established") from exc
     if current_total > window.effective_limit_usd:
@@ -467,7 +467,7 @@ def _verify_baseline_n4_response(
     """Reconcile one original producer receipt with its selected durable source bytes."""
     from polisyos.core.llm import LLMSettledResponse
     from polisyos.scientist import GatewayLLMResponse
-    from polisyos.scientist.orchestration.engine.budget_ledger import _reentry_prefix
+    from polisyos.scientist.orchestration.engine import recompute_settled_producer_prefix
 
     if (
         snapshot.ledger_id != window.ledger_id
@@ -475,7 +475,9 @@ def _verify_baseline_n4_response(
         or record.revision > window.baseline_revision
         or record.run_binding != window.scope.run_binding
         or snapshot.producer_settlements.get(record.event_id) != record
-        or _reentry_prefix(snapshot, window.scope.run_binding, cutoff=window.revision)
+        or recompute_settled_producer_prefix(
+            snapshot, window.scope.run_binding, cutoff=window.revision
+        )
         != (window.baseline_total_usd, window.baseline_prefix_digest)
     ):
         raise ValueError("native_settled_n4_baseline_prefix_mismatch")

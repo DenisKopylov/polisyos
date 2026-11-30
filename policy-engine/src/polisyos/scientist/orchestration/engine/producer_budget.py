@@ -46,6 +46,7 @@ __all__ = [
     "ProducerBudgetObservation",
     "ProducerBudgetObserver",
     "ProducerBudgetSourceError",
+    "read_retained_budget_snapshot",
     "verify_completed_standard_invocations_historical",
     "verify_standard_invocation_exhaustion_historical",
 ]
@@ -287,6 +288,31 @@ def _capacity_store_snapshot(
         if require_existing_lock:
             return FileBudgetLedger._continuation_state(ledger, require_existing_lock=True)
         return FileBudgetLedger._continuation_state(ledger)
+
+
+def read_retained_budget_snapshot(
+    settlement_store: BudgetMiddleware,
+) -> tuple[tuple[str, str, str], tuple[int, int, str, int, int], BudgetLedgerSnapshot]:
+    """Read a detached snapshot of an already selected concrete ledger.
+
+    Args:
+        settlement_store: The caller's selected durable budget owner.
+
+    Returns:
+        The confirmed settlement owner, physical lock/resource identity, and snapshot.
+
+    Raises:
+        ValueError: If the concrete owner or snapshot identity is unestablished.
+        OSError: If its existing ledger or lock cannot be read.
+
+    This read does not create a lock, change a policy, or grant a reservation.
+    """
+    owner, resource, anchor, snapshot = _capacity_store_snapshot(
+        settlement_store, require_existing_lock=True
+    )
+    if type(snapshot) is not BudgetLedgerSnapshot or snapshot.revision != anchor[0]:
+        raise ValueError("invocation_capacity_source_anchor_mismatch")
+    return owner, resource, snapshot
 
 
 def _validate_exhaustion_witness(witness: object) -> BudgetInvocationExhaustionWitness:

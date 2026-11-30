@@ -171,6 +171,7 @@ supported_entrypoints = [
   "polisyos.core.trace",
 
   "polisyos.core.registry",
+  "polisyos.core.run.custody",
   "polisyos.core.run.worker_lifecycle",
 ]
 major_subsystem = true

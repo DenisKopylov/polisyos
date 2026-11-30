@@ -718,6 +718,15 @@ returns the stored rows without configuring a policy, reserving capacity or
 granting future work; it does not by itself assert exhaustion or protected
 permission.
 
+The supported engine facade exposes `read_retained_budget_snapshot(...)` for
+historical custody checks that also need the selected physical owner and ledger
+rows. It requires the existing concrete lock, verifies the snapshot anchor, and
+returns the detached snapshot without opening a new budget. A caller can run
+`recompute_settled_producer_prefix(...)` on an independently selected snapshot
+to obtain the exact USD total and canonical record digest through a revision.
+These readings supply evidence for the caller's separate action and result
+checks. They never authorize new work.
+
 The observation also retains the existing Core producer request digest as
 `producer_request_ref`. The caller-input hash names another quantity and is not
 a claim to recompute Core's tenant/sanitizer/caching contract. The canonical Core

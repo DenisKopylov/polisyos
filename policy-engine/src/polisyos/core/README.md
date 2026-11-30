@@ -53,8 +53,8 @@ depends on `polisyos.ir`, but not the other way around.
   remains `not_established`, with no inferred score. `builtin_v1` binds its definition
   digest; `selected_registry_bundle` binds the exact bundle and units member profile.
   This experimental module API does not establish a Runtime N7 production bridge.
-- Narrow worker-lifecycle API leaf: `polisyos.core.run.worker_lifecycle`.
-  This does not make `polisyos.core.run` or `RunContext` a supported package API.
+- Worker staging and receipt admission belong to `polisyos.core.run.worker_lifecycle`.
+- Active run owner checks and selected terminal reads belong to `polisyos.core.run.custody`.
 - Lazy facade exports from `src/polisyos/core/__init__.py`: `artifacts`,
   `backends`, `cache`, `canon`, `components`, `contracts`, `discovery`,
   `evaluation`, `errors`, `llm`, `observability`, `pipeline`, `registry`,
@@ -65,11 +65,10 @@ depends on `polisyos.ir`, but not the other way around.
   unless you also update the generated
   [Public Surface](../../../docs/reference/public-surface.md).
 
-`run` is available as a lazy attribute of `polisyos.core`, but the supported
-surface is limited to the explicit `polisyos.core.run.worker_lifecycle` leaf.
-The `polisyos.core.run` package and `RunContext` remain internal; lazy
-availability alone does not make a package or class public. `WarningRecord`
-remains the existing supported public model from `polisyos.core.artifacts`.
+`run` is a lazy attribute of `polisyos.core`. The supported run entrypoints
+are the two explicit leaves above. The `polisyos.core.run` package root and
+concrete `RunContext` are internal. The supported public `WarningRecord`
+model belongs to `polisyos.core.artifacts`.
 
 Worker dispatch staging and parent receipt admission belong to
 `polisyos.core.run.worker_lifecycle.WorkerLifecycleCapability`. It accepts only

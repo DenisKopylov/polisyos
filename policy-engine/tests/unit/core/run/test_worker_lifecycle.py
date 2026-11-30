@@ -15,6 +15,12 @@ from polisyos.core.run.context import (
     _FinalizeRecoveryError,
     _validate_run_owner_snapshot_ref,
 )
+from polisyos.core.run.custody import (
+    RunOwnerMismatchError,
+    read_active_run_refs,
+    require_active_run_owner,
+    workflow_execution_scope,
+)
 from polisyos.core.run.worker_lifecycle import (
     WorkerDispatchBinding,
     WorkerLifecycleCapability,
@@ -169,6 +175,21 @@ def test_worker_view_refuses_lifecycle_aliases_and_detaches_mutable_manifest(
         cell_id=snapshot.cell_id,
     )
     view = worker_capability.worker_view()
+
+    require_active_run_owner(parent_run, store)
+    with workflow_execution_scope(parent_run, store):
+        assert read_active_run_refs(parent_run, store, run_id=run_id) == ((), ())
+    with pytest.raises(RunOwnerMismatchError, match="run_custody_owner_mismatch"):
+        require_active_run_owner(view, store)
+    with pytest.raises(RunOwnerMismatchError, match="run_custody_owner_mismatch"):
+        read_active_run_refs(view, store, run_id=run_id)
+    with pytest.raises(RunOwnerMismatchError, match="run_custody_owner_mismatch"):
+        workflow_execution_scope(view, store)
+    reopened = FileSystemCAS.open_existing_read_only(store.root)
+    with pytest.raises(RunOwnerMismatchError, match="run_custody_owner_mismatch"):
+        read_active_run_refs(parent_run, reopened, run_id=run_id)
+    with pytest.raises(RunOwnerMismatchError, match="run_custody_owner_mismatch"):
+        read_active_run_refs(parent_run, store, run_id="another-run")
 
     for operation in (view.finalize, view.suspend_for_resume):
         with pytest.raises(_FinalizeRecoveryError, match="timeout_worker_run_lifecycle_not_owned"):

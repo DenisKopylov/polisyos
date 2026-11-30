@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from typing import Any
 
     from polisyos.core.artifacts import CoreJSONArtifactStore
-    from polisyos.core.run import RunContext
+    from polisyos.core.run.custody import RunCustodyOwner
     from polisyos.scientist.methods.autotune.models import SearchLoopSpec
     from polisyos.scientist.methods.autotune.paid_methodjob import PaidMethodJobExecutor
     from polisyos.scientist.methods.search.contracts import SearchIteration
@@ -596,7 +596,7 @@ def _configured_restart_paid_executor(inputs: SearchRestartInputs) -> PaidMethod
 
 
 def _priced_restart_source(
-    run_context: RunContext, executor: PaidMethodJobExecutor
+    run_context: RunCustodyOwner, executor: PaidMethodJobExecutor
 ) -> SearchRestartPaidSource:
     from .paid_methodjob import PaidMethodJobExecutor
 
@@ -619,7 +619,7 @@ def _priced_restart_source(
 
 
 def _restart_configuration(
-    run_context: RunContext,
+    run_context: RunCustodyOwner,
     inputs: SearchRestartInputs,
 ) -> tuple[SearchRestartConfiguration, BayesianOptimizer]:
     from polisyos.scientist.methods.autotune.bayesian_generator import BayesianCandidateGenerator
@@ -1020,7 +1020,7 @@ def _validate_restart_prefix(
 
 
 def _build_restart_basis(
-    run_context: RunContext,
+    run_context: RunCustodyOwner,
     inputs: SearchRestartInputs,
     checkpoint: SearchRunCheckpoint,
     retained: SearchResult,
@@ -1056,7 +1056,7 @@ def retain_search_run_interruption(
     loop_id: str,
     suite_ref: ArtifactRef,
     sentinel_evaluation_refs: Sequence[ArtifactRef] = (),
-    run_context: RunContext | None = None,
+    run_context: RunCustodyOwner | None = None,
     restart_inputs: SearchRestartInputs | None = None,
 ) -> ArtifactRef | None:
     """Publish the native partial carried by the original runner exception.
@@ -1080,15 +1080,12 @@ def retain_search_run_interruption(
         if interruption is None:
             return None
         if run_context is not None:
-            from polisyos.core.run import RunContext
+            from polisyos.core.run.custody import RunOwnerMismatchError, read_active_run_refs
 
-            if (
-                type(run_context) is not RunContext
-                or run_context.store is not store
-                or run_context.run_manifest.run_id != run_id
-            ):
-                raise ValueError("search_checkpoint_core_run_owner_mismatch")
-            run_context._read_active_runtime_owner_trace()
+            try:
+                read_active_run_refs(run_context, store, run_id=run_id)
+            except RunOwnerMismatchError as exc:
+                raise ValueError("search_checkpoint_core_run_owner_mismatch") from exc
         checkpoint = _checkpoint_from_interruption(
             interruption,
             run_id=run_id,
@@ -1169,7 +1166,7 @@ def read_search_run_checkpoint(
 
 @contextmanager
 def _search_session_scope(
-    run_context: RunContext | None,
+    run_context: RunCustodyOwner | None,
     store: CoreJSONArtifactStore,
 ) -> Iterator[None]:
     """Hold the Core owner's execution lease before preparing mutable search state."""
@@ -1177,21 +1174,24 @@ def _search_session_scope(
         yield
         return
 
-    from polisyos.core.run import RunContext
+    from polisyos.core.run.custody import RunOwnerMismatchError, workflow_execution_scope
 
-    if type(run_context) is not RunContext or run_context.store is not store:
-        raise ValueError("search_checkpoint_core_run_owner_mismatch")
-    with run_context._workflow_execution_guard():
+    try:
+        scope = workflow_execution_scope(run_context, store)
+    except RunOwnerMismatchError as exc:
+        raise ValueError("search_checkpoint_core_run_owner_mismatch") from exc
+    with scope:
         yield
 
 
 def _record_new_search_session(
-    run_context: RunContext,
+    run_context: RunCustodyOwner,
     suite_ref: ArtifactRef,
 ) -> None:
     """Record the selected suite under the already held execution lease."""
-    records = run_context._read_active_runtime_owner_trace()
-    inputs, outputs = run_context._owner_refs_from_records(records)
+    from polisyos.core.run.custody import read_active_run_refs
+
+    inputs, outputs = read_active_run_refs(run_context, run_context.store)
     if any(_is_search_suite_ref(item) for item in inputs) or any(
         item.kind == _KIND for item in outputs
     ):
@@ -1202,8 +1202,7 @@ def _record_new_search_session(
     if suite_ref.kind != f"scientist.autotune.{suite.kind}.suite":
         raise ValueError("search_checkpoint_suite_kind_mismatch")
     run_context.add_input(suite_ref)
-    recorded = run_context._read_active_runtime_owner_trace()
-    recorded_inputs, _ = run_context._owner_refs_from_records(recorded)
+    recorded_inputs, _ = read_active_run_refs(run_context, run_context.store)
     if recorded_inputs.count(suite_ref) != 1:
         raise ValueError("search_session_source_not_established")
 
@@ -1213,7 +1212,7 @@ def _is_search_suite_ref(ref: ArtifactRef) -> bool:
 
 
 def _admit_search_run_continuation(
-    run_context: RunContext,
+    run_context: RunCustodyOwner,
     ref: ArtifactRef,
     *,
     inputs: SearchRestartInputs,
@@ -1223,10 +1222,10 @@ def _admit_search_run_continuation(
     The original checkpoint becomes a durable Core input before the private
     driver can enter the next operation.
     """
+    from polisyos.core.run.custody import read_active_run_refs
     from polisyos.scientist.methods.search.strategies.types import StrategyState
 
-    records = run_context._read_active_runtime_owner_trace()
-    consumed, outputs = run_context._owner_refs_from_records(records)
+    consumed, outputs = read_active_run_refs(run_context, run_context.store)
     if any(item.kind == _KIND and item.artifact_id == ref.artifact_id for item in consumed):
         raise ValueError("search_restart_checkpoint_already_consumed")
     current = next((item for item in reversed(outputs) if item.kind == _KIND), None)
@@ -1279,8 +1278,7 @@ def _admit_search_run_continuation(
                 except ValueError as error:
                     raise ValueError("search_restart_paid_live_scope_required") from error
             run_context.add_input(ref)
-        recorded = run_context._read_active_runtime_owner_trace()
-        recorded_inputs, _ = run_context._owner_refs_from_records(recorded)
+        recorded_inputs, _ = read_active_run_refs(run_context, run_context.store)
         if recorded_inputs.count(ref) != 1:
             raise ValueError("search_restart_claim_not_established")
     except BaseException as admission_error:

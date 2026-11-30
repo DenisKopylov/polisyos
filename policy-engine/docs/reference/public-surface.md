@@ -363,7 +363,7 @@ timestamps
 ## `polisyos.core`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.worker_lifecycle`
+- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/core/README.md`
@@ -390,6 +390,7 @@ timestamps
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
 | `polisyos.core.trace` | `src/polisyos/core/trace/__init__.py` | `eager_exports` | 6 |
 | `polisyos.core.registry` | `src/polisyos/core/registry/__init__.py` | `lazy_facade` | 12 |
+| `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 7 |
 | `polisyos.core.run.worker_lifecycle` | `src/polisyos/core/run/worker_lifecycle.py` | `eager_exports` | 4 |
 
 #### `polisyos.core`
@@ -2217,6 +2218,26 @@ build_registry_bundle_from_components
 load_registry_bundle
 load_registry_bundle_content
 load_registry_bundle_payload
+```
+
+</details>
+
+#### `polisyos.core.run.custody`
+
+- Source: `src/polisyos/core/run/custody.py`
+- Facade: `eager_exports`
+- Summary: Access selected run evidence through the existing Core owner.
+
+<details><summary>Entrypoint exports (7)</summary>
+
+```text
+RunCustodyOwner
+RunOwnerMismatchError
+TerminalRunRead
+read_active_run_refs
+read_terminal_run
+require_active_run_owner
+workflow_execution_scope
 ```
 
 </details>
@@ -6866,7 +6887,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 35 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
-| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 129 |
+| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 133 |
 | `polisyos.scientist.replay` | `src/polisyos/scientist/replay/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
@@ -7199,9 +7220,10 @@ validate_source_invalidation_event
 - Facade: `lazy_facade`
 - Summary: Scientist workflow engine public facade with lazy exports.
 
-<details><summary>Entrypoint exports (129)</summary>
+<details><summary>Entrypoint exports (133)</summary>
 
 ```text
+read_retained_budget_snapshot
 verify_completed_standard_invocations_historical
 ProducerBudgetObservation
 ProducerBudgetSourceError
@@ -7229,6 +7251,7 @@ AsyncWorkflowExecutor
 BudgetExhaustedError
 BudgetInvocationQuotaPolicy
 BudgetLedgerInvocationProfile
+BudgetLedgerInvocationReservation
 BudgetLedgerReentryBudgetScope
 BudgetLedgerReentryBudgetWindow
 BudgetLedger
@@ -7237,7 +7260,9 @@ BudgetLedgerCacheReuseAdmission
 BudgetLedgerProducerRecord
 BudgetLedgerProducerRunBinding
 BudgetLedgerSnapshot
+BudgetLedgerSpendReceipt
 decode_budget_ledger_snapshot
+recompute_settled_producer_prefix
 BudgetLedgerWriter
 BudgetLimit
 BudgetMiddleware

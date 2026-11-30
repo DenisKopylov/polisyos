@@ -19,7 +19,7 @@ from polisyos.core import artifacts, canon
 from polisyos.runtime.quality.authority_reconciliation import reconcile_authority_ref
 from polisyos.runtime.quality.generation_cycle import SimulationPortObservation
 from polisyos.scientist import SchedulingDecision
-from polisyos.scientist.orchestration.engine.budget_ledger import (
+from polisyos.scientist.orchestration.engine import (
     BudgetLedgerInvocationReservation,
     BudgetLedgerMutation,
 )
@@ -1124,9 +1124,9 @@ def _require_historical_candidate_quota_stop(
     """Reconcile the original standard partition and each selected unit at its cut."""
     from polisyos.scientist.orchestration.engine import (
         BudgetLedgerInvocationProfile,
+        read_retained_budget_snapshot,
         verify_completed_standard_invocations_historical,
     )
-    from polisyos.scientist.orchestration.engine.producer_budget import _capacity_store_snapshot
 
     observed = verify_completed_standard_invocations_historical(
         settlement_store=settlement_store,
@@ -1136,9 +1136,7 @@ def _require_historical_candidate_quota_stop(
         expected_invocations=invocations,
     )
     profile = BudgetLedgerInvocationProfile.from_policy(binding, policy)
-    owner, resource, anchor, snapshot = _capacity_store_snapshot(
-        settlement_store, require_existing_lock=True
-    )
+    owner, resource, snapshot = read_retained_budget_snapshot(settlement_store)
     standard_at_cut = _standard_invocations_at_quota_cut(
         snapshot, run_id=binding.run_id, profile_digest=profile.profile_digest, cut=cut
     )
@@ -1180,8 +1178,7 @@ def _require_historical_candidate_quota_stop(
     if (
         owner != budget_owner
         or resource != budget_resource
-        or snapshot.revision != anchor[0]
-        or cut > anchor[0]
+        or cut > snapshot.revision
         or after_revision >= cut
         or proof.after_revision != after_revision
         or proof.cut_revision != cut
@@ -1229,14 +1226,14 @@ def _recheck_candidate_quota_custody_ledger(
     witness: CandidateExperimentQuotaInterruptionWitness,
 ) -> None:
     """Reopen the established window and its exact standard rows under the ledger owner."""
-    from polisyos.scientist.orchestration.engine import BudgetMiddleware
-    from polisyos.scientist.orchestration.engine.producer_budget import _capacity_store_snapshot
+    from polisyos.scientist.orchestration.engine import (
+        BudgetMiddleware,
+        read_retained_budget_snapshot,
+    )
 
     if type(settlement_store) is not BudgetMiddleware:
         raise ValueError("candidate_quota_custody_ledger_changed")
-    owner, resource, anchor, snapshot = _capacity_store_snapshot(
-        settlement_store, require_existing_lock=True
-    )
+    owner, resource, snapshot = read_retained_budget_snapshot(settlement_store)
     binding = window.scope.run_binding
     cut = witness.quota_cut
     profile = snapshot.invocation_profiles.get(binding.run_id)
@@ -1244,7 +1241,6 @@ def _recheck_candidate_quota_custody_ledger(
         owner != witness.budget_owner
         or resource != witness.budget_resource
         or resource != window.resource_identity
-        or snapshot.revision != anchor[0]
         or cut.cut_revision > snapshot.revision
         or window.window_id != witness.window_id
         or window.record_digest != witness.window_digest

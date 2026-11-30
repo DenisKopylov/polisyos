@@ -577,6 +577,31 @@ def test_fenced_raw_snapshot_uses_owner_validation_and_rejects_corruption(tmp_pa
         ledger.snapshot_with_raw_bytes()
 
 
+def test_retained_snapshot_requires_existing_owner_and_lock(tmp_path, monkeypatch):
+    from polisyos.scientist.orchestration.engine import read_retained_budget_snapshot
+
+    ledger, middleware = _populated_file_ledger(tmp_path)
+    path = tmp_path / "snapshot-ledger.json"
+    before = path.read_bytes()
+    owner, _resource, snapshot = read_retained_budget_snapshot(middleware)
+    assert owner == ledger.settlement_owner_identity
+    assert snapshot == ledger.snapshot()
+    assert path.read_bytes() == before
+
+    with monkeypatch.context() as patch:
+        patch.setitem(
+            vars(ledger), "_read_snapshot", lambda: pytest.fail("shadowed ledger reader called")
+        )
+        with pytest.raises(ValueError, match="invocation_capacity_source_shadowed"):
+            read_retained_budget_snapshot(middleware)
+
+    ledger._lock_path.unlink()
+    with pytest.raises(FileNotFoundError):
+        read_retained_budget_snapshot(middleware)
+    assert not ledger._lock_path.exists()
+    assert path.read_bytes() == before
+
+
 def test_file_ledger_snapshot_safe_returns_fresh_graph_without_mutable_aliases(tmp_path):
     ledger, middleware = _populated_file_ledger(tmp_path)
 

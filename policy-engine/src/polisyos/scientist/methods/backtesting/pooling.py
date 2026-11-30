@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.core.artifacts import ArtifactStore as CoreArtifactStore
-    from polisyos.core.run.context import RunContext
+    from polisyos.core.run.custody import RunCustodyOwner
     from polisyos.core.security import AccessScope
     from polisyos.ir import ArtifactStore
     from polisyos.ir.analytics import BacktestPoolingPolicyRef, BacktestReport
@@ -72,13 +72,19 @@ class BacktestPoolingRunSelectionRequiredError(ValueError):
 
 
 def record_backtest_pooling_policy(
-    context: RunContext,
+    context: RunCustodyOwner,
     store: CoreArtifactStore,
     ref: BacktestPoolingPolicyRef,
 ) -> None:
     """Record a previously resolved policy on its active Core run before row intake."""
-    if context.store is not store or context.trace_path is None or context._active_lease is None:
-        raise ValueError("backtest pooling requires an active run on the same artifact store")
+    from polisyos.core.run.custody import require_active_run_owner
+
+    try:
+        require_active_run_owner(context, store)
+    except ValueError as exc:
+        raise ValueError(
+            "backtest pooling requires an active run on the same artifact store"
+        ) from exc
     if any(item.kind == ref.kind for item in context.run_manifest.inputs):
         raise ValueError("backtest pooling run already selected a policy")
     context.add_input(ArtifactRef.model_validate(dict(ref)))
@@ -90,7 +96,7 @@ def _verify_selected_run(
     report_ref: BacktestReportRef,
     policy_ref: BacktestPoolingPolicyRef,
 ) -> None:
-    from polisyos.core.run.context import read_terminal_run
+    from polisyos.core.run.custody import read_terminal_run
     from polisyos.core.trace import TraceRecord
 
     if selected.terminal_ref.manifest_profile_sha256 is None:

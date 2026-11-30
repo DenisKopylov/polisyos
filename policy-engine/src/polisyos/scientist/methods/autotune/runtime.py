@@ -119,7 +119,7 @@ if TYPE_CHECKING:
     from typing import TypeGuard
 
     from polisyos.core.artifacts import ArtifactStore
-    from polisyos.core.run import RunContext
+    from polisyos.core.run.custody import RunCustodyOwner
     from polisyos.scientist.methods.search.strategies.transfer import RunFingerprint
     from polisyos.scientist.orchestration.engine.budget_ledger import (
         BudgetLedgerProducerRunBinding,
@@ -2118,7 +2118,7 @@ class SearchLoopRunner:
         warm_start_fingerprint: Any | None = None,
         producer_settlement_store: BudgetMiddleware | None = None,
         producer_run_binding: BudgetLedgerProducerRunBinding | None = None,
-        run_context: RunContext | None = None,
+        run_context: RunCustodyOwner | None = None,
         replica_evaluation_refs: tuple[ArtifactRef, ...] = (),
     ) -> SearchResult:
         """Run search and retain interruptions when given an active Core owner.
@@ -2153,7 +2153,7 @@ class SearchLoopRunner:
         *,
         suite_ref: ArtifactRef,
         checkpoint_ref: ArtifactRef,
-        run_context: RunContext,
+        run_context: RunCustodyOwner,
         context: dict[str, Any] | None = None,
         max_iterations: int = 10,
         warm_start_bridge: WarmStartBridge | None = None,
@@ -2203,7 +2203,7 @@ class SearchLoopRunner:
         warm_start_fingerprint: Any | None = None,
         producer_settlement_store: BudgetMiddleware | None = None,
         producer_run_binding: BudgetLedgerProducerRunBinding | None = None,
-        run_context: RunContext | None = None,
+        run_context: RunCustodyOwner | None = None,
         checkpoint_ref: ArtifactRef | None = None,
         replica_evaluation_refs: tuple[ArtifactRef, ...] = (),
     ) -> SearchResult:

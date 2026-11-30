@@ -1,6 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { act, screen, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import type { ReactNode } from "react";
 import { onTestFinished } from "vitest";
 
 import { RuntimeApiRequestError } from "@/api/http";
@@ -13,6 +15,8 @@ import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { renderRouteWithProviders } from "@/test/routes";
 
 const DEFAULT_PROFILE = `sha256:${"c".repeat(64)}`;
@@ -113,7 +117,7 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
   };
 });
 
-import ArtifactInspectorPage from "@/features/artifacts/routes/ArtifactInspectorPage";
+import { artifactRoute } from "@/features/artifacts/route";
 
 const predictiveCoverageApiResponseFixture = {
   meta: {
@@ -300,14 +304,25 @@ function mutableRecord(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function renderArtifactPage(
+function mountArtifactPage(
   initialEntry = "/artifacts/artifact-1?tab=content",
+  extra?: ReactNode,
 ) {
   return renderRouteWithProviders({
-    element: <ArtifactInspectorPage />,
-    path: "/artifacts/:artifactId",
+    element: (
+      <>
+        {extra}
+        {artifactRoute.element}
+      </>
+    ),
+    path: `/${artifactRoute.path}`,
     initialEntry,
   });
+}
+
+async function renderArtifactPage(initialEntry?: string, extra?: ReactNode) {
+  mountArtifactPage(initialEntry, extra);
+  await screen.findByTestId("artifact-page");
 }
 
 function SwitchToUkrainian() {
@@ -458,7 +473,7 @@ describe("ArtifactInspectorPage", () => {
       );
       setDecisionQuantityRouteData(kind, preview, profile);
 
-      renderArtifactPage(
+      await renderArtifactPage(
         `/artifacts/${DECISION_QUANTITY_ARTIFACT_ID}?tab=content&manifest_profile_sha256=${encodeURIComponent(profile)}`,
       );
 
@@ -496,7 +511,7 @@ describe("ArtifactInspectorPage", () => {
     },
   );
 
-  it("withholds the quantity time label when the selected manifest profile differs from content", () => {
+  it("withholds the quantity time label when the selected manifest profile differs from content", async () => {
     const selectedProfile = CAUSAL_EFFECT_PROFILE;
     const differentContentProfile = `sha256:${"f".repeat(64)}`;
     const causalCase = decisionQuantityCases[0];
@@ -507,7 +522,7 @@ describe("ArtifactInspectorPage", () => {
       differentContentProfile,
     );
 
-    renderArtifactPage(
+    await renderArtifactPage(
       `/artifacts/${DECISION_QUANTITY_ARTIFACT_ID}?tab=content&manifest_profile_sha256=${encodeURIComponent(selectedProfile)}`,
     );
 
@@ -537,7 +552,7 @@ describe("ArtifactInspectorPage", () => {
     },
   ])(
     "withholds the quantity time label when same-profile cached content is $label",
-    ({ error, isError, isLoading, visibleState }) => {
+    async ({ error, isError, isLoading, visibleState }) => {
       const causalCase = decisionQuantityCases[0];
       const response = makeDecisionQuantityContent(
         causalCase.kind,
@@ -556,7 +571,7 @@ describe("ArtifactInspectorPage", () => {
         isLoading,
       });
 
-      renderArtifactPage(
+      await renderArtifactPage(
         `/artifacts/${DECISION_QUANTITY_ARTIFACT_ID}?tab=content&manifest_profile_sha256=${encodeURIComponent(causalCase.profile)}`,
       );
 
@@ -590,16 +605,10 @@ describe("ArtifactInspectorPage", () => {
         },
       },
     });
-    renderRouteWithProviders({
-      element: (
-        <>
-          <SwitchToUkrainian />
-          <ArtifactInspectorPage />
-        </>
-      ),
-      path: "/artifacts/:artifactId",
-      initialEntry: `/artifacts/artifact-1?tab=schema&manifest_profile_sha256=${DEFAULT_PROFILE}`,
-    });
+    await renderArtifactPage(
+      `/artifacts/artifact-1?tab=schema&manifest_profile_sha256=${DEFAULT_PROFILE}`,
+      <SwitchToUkrainian />,
+    );
 
     expect(screen.getByText("Legal report", { selector: "dd" })).toBeVisible();
     expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
@@ -618,7 +627,7 @@ describe("ArtifactInspectorPage", () => {
 
   it.each([404, 403])(
     "keeps readable manifest metadata when selected content returns %s",
-    (status) => {
+    async (status) => {
       useArtifactContentMock.mockReturnValue({
         data: undefined,
         error: new RuntimeApiRequestError(
@@ -629,7 +638,7 @@ describe("ArtifactInspectorPage", () => {
         isError: true,
         isLoading: false,
       });
-      renderArtifactPage();
+      await renderArtifactPage();
 
       expect(screen.getByText("atlas", { selector: "dd" })).toBeVisible();
       expect(
@@ -651,6 +660,23 @@ describe("ArtifactInspectorPage", () => {
 
   it("withdraws cached views during explicit manifest refusal and restores them after success", async () => {
     const user = userEvent.setup();
+    const selectedRef = {
+      artifact_id: "artifact-1",
+      manifest_profile_sha256: DEFAULT_PROFILE,
+    };
+    const authRequested = vi.fn();
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await currentAuth;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+
     const queryKey = ["fg44-controlled-manifest"] as const;
     const readManifest = vi
       .fn<() => Promise<typeof DEFAULT_MANIFEST_QUERY_RESULT.data>>()
@@ -659,9 +685,26 @@ describe("ArtifactInspectorPage", () => {
       return useQuery({ queryKey, queryFn: readManifest, retry: false });
     }
     useArtifactManifestMock.mockImplementation(useControlledManifestQuery);
-    const { queryClient } = renderArtifactPage();
+    const { queryClient } = mountArtifactPage(
+      `/artifacts/artifact-1?tab=content&manifest_profile_sha256=${encodeURIComponent(DEFAULT_PROFILE)}`,
+    );
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(useArtifactManifestMock).not.toHaveBeenCalled();
+      expect(useArtifactContentMock).not.toHaveBeenCalled();
+      expect(readManifest).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("artifact-page")).not.toBeInTheDocument();
+    } finally {
+      finishAuthRead();
+    }
     expect(await screen.findByTestId("artifact-viewer")).toBeVisible();
     expect(screen.getByText("atlas", { selector: "dd" })).toBeVisible();
+    expect(useArtifactManifestMock).toHaveBeenCalledWith(selectedRef);
+    expect(useArtifactContentMock).toHaveBeenCalledWith(selectedRef, {
+      enabled: true,
+      maxBytes: 65536,
+    });
+    expect(readManifest).toHaveBeenCalledTimes(1);
 
     readManifest.mockRejectedValueOnce(
       new RuntimeApiRequestError(null, 403, "Selected manifest refused"),
@@ -731,12 +774,17 @@ describe("ArtifactInspectorPage", () => {
     expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
       DEFAULT_PROFILE,
     );
+    expect(useArtifactManifestMock).toHaveBeenLastCalledWith(selectedRef);
+    expect(useArtifactContentMock).toHaveBeenLastCalledWith(selectedRef, {
+      enabled: true,
+      maxBytes: 65536,
+    });
     expect(readManifest).toHaveBeenCalledTimes(3);
   });
 
   it("renders content previews, related refs, and escalates preview size", async () => {
     const user = userEvent.setup();
-    renderArtifactPage();
+    await renderArtifactPage();
 
     expect(screen.getByTestId("artifact-page")).toBeInTheDocument();
     expect(screen.getByText("pages.artifacts.title")).toBeInTheDocument();
@@ -784,7 +832,7 @@ describe("ArtifactInspectorPage", () => {
     });
   });
 
-  it("shows validated reader and producer status from a predictive content response", () => {
+  it("shows validated reader and producer status from a predictive content response", async () => {
     const parsedResponse = artifactContentSchema.parse(
       predictiveCoverageApiResponseFixture,
     );
@@ -815,7 +863,7 @@ describe("ArtifactInspectorPage", () => {
       isLoading: false,
     });
 
-    renderArtifactPage(`/artifacts/${artifactId}?tab=content`);
+    await renderArtifactPage(`/artifacts/${artifactId}?tab=content`);
 
     expect(screen.getByTestId("artifact-canon-read-status")).toHaveTextContent(
       "declared_bytes_conformant",
@@ -839,7 +887,7 @@ describe("ArtifactInspectorPage", () => {
     ["media type", "json", "text/plain"],
   ] as const)(
     "withholds predictive previews when the selected source %s is not JSON",
-    (_label, mode, mediaType) => {
+    async (_label, mode, mediaType) => {
       const parsed = artifactContentSchema.parse(
         predictiveCoverageApiResponseFixture,
       );
@@ -872,7 +920,7 @@ describe("ArtifactInspectorPage", () => {
         isLoading: false,
       });
 
-      renderArtifactPage(`/artifacts/${content.artifact_id}?tab=content`);
+      await renderArtifactPage(`/artifacts/${content.artifact_id}?tab=content`);
 
       expect(
         screen.getByTestId("artifact-profile-mismatch-content"),
@@ -884,7 +932,7 @@ describe("ArtifactInspectorPage", () => {
     },
   );
 
-  it("withholds a schema response whose schema version differs from the manifest", () => {
+  it("withholds a schema response whose schema version differs from the manifest", async () => {
     const schema = {
       artifact_id: "artifact-1",
       canon_read_status: "not_evaluated",
@@ -902,7 +950,7 @@ describe("ArtifactInspectorPage", () => {
       isLoading: false,
     });
 
-    renderArtifactPage("/artifacts/artifact-1?tab=schema");
+    await renderArtifactPage("/artifacts/artifact-1?tab=schema");
 
     expect(
       screen.getByTestId("artifact-profile-mismatch-schema"),
@@ -914,7 +962,7 @@ describe("ArtifactInspectorPage", () => {
 
   it("renders schema keys and lineage warnings across tabs", async () => {
     const user = userEvent.setup();
-    renderArtifactPage("/artifacts/artifact-1?tab=schema");
+    await renderArtifactPage("/artifacts/artifact-1?tab=schema");
 
     expect(screen.getByText("summary")).toBeInTheDocument();
     expect(screen.getByText("verdict")).toBeInTheDocument();
@@ -940,8 +988,8 @@ describe("ArtifactInspectorPage", () => {
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
   });
 
-  it("passes the reading view mode through artifact search params", () => {
-    renderArtifactPage("/artifacts/artifact-1?tab=content&view=reading");
+  it("passes the reading view mode through artifact search params", async () => {
+    await renderArtifactPage("/artifacts/artifact-1?tab=content&view=reading");
 
     expect(renderArtifactViewerMock).toHaveBeenLastCalledWith({
       kind: "decision_packet",
@@ -960,7 +1008,7 @@ describe("ArtifactInspectorPage", () => {
     });
   });
 
-  it("uses the exact selected profile for manifest and content reads", () => {
+  it("uses the exact selected profile for manifest and content reads", async () => {
     const profile = `sha256:${"a".repeat(64)}`;
     useArtifactManifestMock.mockReturnValue({
       data: {
@@ -981,7 +1029,7 @@ describe("ArtifactInspectorPage", () => {
       isLoading: false,
     });
 
-    renderArtifactPage(
+    await renderArtifactPage(
       `/artifacts/artifact-1?tab=content&manifest_profile_sha256=${encodeURIComponent(profile)}`,
     );
 
@@ -1007,7 +1055,7 @@ describe("ArtifactInspectorPage", () => {
     );
   });
 
-  it("propagates the exact full selected ref through every consumer hook", () => {
+  it("propagates the exact full selected ref through every consumer hook", async () => {
     const selectedRef = {
       artifact_id: "artifact-1",
       kind: "decision_packet",
@@ -1015,7 +1063,7 @@ describe("ArtifactInspectorPage", () => {
       manifest_profile_sha256: DEFAULT_PROFILE,
     };
 
-    renderArtifactPage(
+    await renderArtifactPage(
       `/artifacts/artifact-1?tab=content&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(selectedRef))}`,
     );
 
@@ -1049,8 +1097,8 @@ describe("ArtifactInspectorPage", () => {
     ],
   ])(
     "refuses %s profile selection instead of choosing a query value",
-    (_label, query) => {
-      renderArtifactPage(`/artifacts/artifact-1?tab=content&${query}`);
+    async (_label, query) => {
+      await renderArtifactPage(`/artifacts/artifact-1?tab=content&${query}`);
 
       expect(
         screen.getByTestId("artifact-profile-invalid-selection"),
@@ -1071,8 +1119,8 @@ describe("ArtifactInspectorPage", () => {
     ["lineage", 'pages.artifacts.missingArtifacts:{"artifacts":"missing-1"}'],
   ] as const)(
     "withholds stale %s data for malformed profile selection",
-    (tab, staleResult) => {
-      renderArtifactPage(
+    async (tab, staleResult) => {
+      await renderArtifactPage(
         `/artifacts/artifact-1?tab=${tab}&manifest_profile_sha256=unknown`,
       );
 
@@ -1096,7 +1144,7 @@ describe("ArtifactInspectorPage", () => {
     },
   );
 
-  it("refuses a response whose selected manifest profile differs", () => {
+  it("refuses a response whose selected manifest profile differs", async () => {
     const selectedProfile = `sha256:${"a".repeat(64)}`;
     const responseProfile = `sha256:${"b".repeat(64)}`;
     useArtifactContentMock.mockReturnValue({
@@ -1120,7 +1168,7 @@ describe("ArtifactInspectorPage", () => {
       isLoading: false,
     });
 
-    renderArtifactPage(
+    await renderArtifactPage(
       `/artifacts/artifact-1?tab=content&manifest_profile_sha256=${encodeURIComponent(selectedProfile)}`,
     );
 
@@ -1130,8 +1178,8 @@ describe("ArtifactInspectorPage", () => {
     expect(screen.queryByTestId("artifact-viewer")).not.toBeInTheDocument();
   });
 
-  it("keeps an unqualified request distinct from the reader-resolved default view", () => {
-    renderArtifactPage("/artifacts/artifact-1?tab=content");
+  it("keeps an unqualified request distinct from the reader-resolved default view", async () => {
+    await renderArtifactPage("/artifacts/artifact-1?tab=content");
 
     expect(
       screen.getByTestId("artifact-reference-selection"),
@@ -1142,7 +1190,7 @@ describe("ArtifactInspectorPage", () => {
     expect(screen.getByTestId("artifact-viewer")).toBeInTheDocument();
   });
 
-  it("withholds predictive diagnostics whose schema differs from the selected manifest", () => {
+  it("withholds predictive diagnostics whose schema differs from the selected manifest", async () => {
     const parsedResponse = artifactContentSchema.parse(
       predictiveCoverageApiResponseFixture,
     );
@@ -1172,7 +1220,7 @@ describe("ArtifactInspectorPage", () => {
       isLoading: false,
     });
 
-    renderArtifactPage(`/artifacts/${artifact.artifact_id}?tab=content`);
+    await renderArtifactPage(`/artifacts/${artifact.artifact_id}?tab=content`);
 
     expect(
       screen.getByTestId("artifact-profile-mismatch-content"),
@@ -1182,7 +1230,7 @@ describe("ArtifactInspectorPage", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("withholds a same-profile response whose kind differs from the full ref", () => {
+  it("withholds a same-profile response whose kind differs from the full ref", async () => {
     const expectedRef = {
       artifact_id: "artifact-1",
       kind: "decision_packet",
@@ -1214,7 +1262,7 @@ describe("ArtifactInspectorPage", () => {
       isLoading: false,
     });
 
-    renderArtifactPage(
+    await renderArtifactPage(
       `/artifacts/artifact-1?artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(expectedRef))}`,
     );
 

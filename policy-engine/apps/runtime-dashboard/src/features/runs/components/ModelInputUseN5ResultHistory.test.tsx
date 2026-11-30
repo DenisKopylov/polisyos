@@ -7,10 +7,26 @@ import {
   runModelInputUseN5SuccessorResponseSchema,
   type RunModelInputUseActionsProjection,
 } from "@/api/validators";
+import {
+  EpochSemanticsProvider,
+  type EpochSemantics,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { renderWithProviders } from "@/test/render";
 import { ModelInputUseN5ResultHistory } from "./ModelInputUseN5ResultHistory";
 
 const apiState = vi.hoisted(() => ({ get: vi.fn() }));
+
+const unrelatedCurrentEpoch: EpochSemantics = {
+  asOf: "2026-11-14T08:48:08.820936Z",
+  asOfReason: null,
+  currentEpochRef: `sha256:${"c".repeat(64)}`,
+  epochRefs: [`sha256:${"c".repeat(64)}`],
+  kind: "admitted",
+  projectionSemanticHash: `sha256:${"d".repeat(64)}`,
+  revalidationRequired: false,
+  status: "current",
+  validityStatus: "active",
+};
 
 vi.mock("@/api/client", () => ({
   runtimeApiClient: {
@@ -174,7 +190,11 @@ describe("ModelInputUseN5ResultHistory", () => {
           };
     });
 
-    renderWithProviders(<ModelInputUseN5ResultHistory inventory={inventory} />);
+    renderWithProviders(
+      <EpochSemanticsProvider value={unrelatedCurrentEpoch}>
+        <ModelInputUseN5ResultHistory inventory={inventory} />
+      </EpochSemanticsProvider>,
+    );
     expect(apiState.get).not.toHaveBeenCalled();
 
     fireEvent.click(buttonForAction(current.action_job_id));
@@ -189,6 +209,21 @@ describe("ModelInputUseN5ResultHistory", () => {
     expect(
       within(currentRow).getByTestId("model-input-use-currentness"),
     ).toHaveTextContent("not established");
+    expect(
+      within(currentRow).getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent(/not established/i);
+    expect(
+      within(currentRow).getByTestId("time-semantics-as-of"),
+    ).toHaveTextContent("epoch_projection_not_established");
+    expect(
+      within(currentRow).getByTestId("time-semantics-valid-at"),
+    ).toHaveTextContent(/unknown/i);
+    expect(
+      within(currentRow).getByTestId("time-semantics-tx-at"),
+    ).toHaveTextContent(/unknown/i);
+    expect(
+      within(currentRow).getByTestId("time-semantics-payload-as-of"),
+    ).toHaveTextContent(/unknown/i);
     expect(
       within(currentRow).getByTestId("model-input-use-scope"),
     ).toHaveTextContent("Candidate-only N5 evidence");
@@ -242,6 +277,12 @@ describe("ModelInputUseN5ResultHistory", () => {
     expect(
       within(retainedRow).getByTestId("model-input-use-frontier-selection"),
     ).toHaveTextContent("selection: superseded");
+    expect(
+      within(retainedRow).getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent(/not established/i);
+    expect(
+      within(retainedRow).getByTestId("time-semantics-as-of"),
+    ).toHaveTextContent("epoch_projection_not_established");
     const retainedRefs = within(retainedRow).getByTestId(
       "model-input-use-references",
     );
@@ -267,6 +308,10 @@ describe("ModelInputUseN5ResultHistory", () => {
     expect(retainedBody).toHaveTextContent("government.balance");
     expect(retainedBody).toHaveTextContent("640");
     expect(retainedBody).toHaveTextContent("602.5");
+    expect(retainedBody).toHaveTextContent('"valid_time_role": "valid_time"');
+    expect(retainedBody).toHaveTextContent(
+      '"transaction_time_role": "transaction_time"',
+    );
     expect(retainedBody).not.toHaveTextContent(/\bUSD\b/);
     expect(apiState.get).toHaveBeenCalledTimes(2);
   });

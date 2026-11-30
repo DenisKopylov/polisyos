@@ -1,5 +1,5 @@
 import type { PropsWithChildren, ReactNode } from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
@@ -156,6 +156,7 @@ describe("DashboardPage", () => {
         stats: {
           docs_added_last_run: 12,
           index_docs_total: 120,
+          last_updated: "2026-03-10T08:00:00Z",
           source_coverage: {
             world_bank: 12,
             imf: 5,
@@ -252,6 +253,52 @@ describe("DashboardPage", () => {
       "/evidence?focus=promotion&promotionId=promotion-1",
     );
   });
+
+  it.each([
+    {
+      name: "a cold index",
+      lastUpdated: null,
+      visibleCount: en.common.unknown,
+    },
+    {
+      name: "an observed update",
+      lastUpdated: "2026-03-10T10:00:00.123456+02:00",
+      visibleCount: "0",
+    },
+  ])(
+    "qualifies the last-run document count in $name",
+    ({ lastUpdated, visibleCount }) => {
+      localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+      useSuspenseDataIndexStatsMock.mockReturnValue({
+        data: {
+          stats: {
+            docs_added_last_run: 0,
+            index_docs_total: 0,
+            last_updated: lastUpdated,
+            source_coverage: {},
+          },
+        },
+      });
+
+      renderDashboard();
+
+      const freshness = screen
+        .getAllByRole("article")
+        .find((article) =>
+          within(article).queryByText(en.pages.dashboard.indexFreshness),
+        );
+      if (!freshness) throw new Error("Index freshness card is missing");
+      expect(within(freshness).getByText(visibleCount)).toBeVisible();
+      expect(screen.getByText(`${visibleCount} / 1`)).toBeVisible();
+      expect(
+        screen.getByText(
+          en.pages.dashboard.narrativeEvidenceBody
+            .replace("{docs}", visibleCount)
+            .replace("{promotions}", "1"),
+        ),
+      ).toBeVisible();
+    },
+  );
 
   it("preserves an unseen run label and reports unknown sample total", () => {
     useSuspenseRunsSampleMock.mockReturnValue({

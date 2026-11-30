@@ -1,6 +1,69 @@
 import type { PropsWithChildren } from "react";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import type { CapturedCapabilitySearch } from "@/api/hooks/useCapabilitySearch";
+
+const observationTimes = {
+  response: {
+    freshness: "current",
+    observed_at: "2026-08-26T15:00:00Z",
+    valid_from: "2026-08-26T14:00:00Z",
+    valid_until: "2026-08-27T14:00:00Z",
+  },
+  item: {
+    freshness: "current",
+    observed_at: "2026-08-26T01:00:00Z",
+    valid_from: "2026-08-26T00:00:00Z",
+    valid_until: "2026-08-27T00:00:00Z",
+  },
+  discovery: {
+    freshness: "stale",
+    observed_at: "2026-08-24T04:00:00Z",
+    valid_from: "2026-08-24T03:00:00Z",
+    valid_until: "2026-08-25T03:00:00Z",
+  },
+  execution: {
+    freshness: "current",
+    observed_at: "2026-08-26T07:00:00Z",
+    valid_from: "2026-08-26T06:00:00Z",
+    valid_until: "2026-08-27T06:00:00Z",
+  },
+  authority: {
+    freshness: "unknown",
+    observed_at: "2026-08-26T10:00:00Z",
+    valid_from: "2026-08-26T09:00:00Z",
+    valid_until: null,
+  },
+} satisfies Record<string, CapturedCapabilitySearch["response"]["time"]>;
+
+const capabilityResponse = {
+  frontier: {
+    completeness_status: "complete",
+    incompleteness_reasons: [],
+  },
+  results: [
+    {
+      authority_result: {
+        state: "bridge_missing",
+        time: observationTimes.authority,
+      },
+      capability_ref: "capability:legal_norm:generated",
+      description: "Owner-projected legal norm.",
+      discovery_result: {
+        state: "discoverable",
+        time: observationTimes.discovery,
+      },
+      execution_result: {
+        state: "not_established",
+        time: observationTimes.execution,
+      },
+      label: "Generated owner row",
+      resource_kind: "legal_norm",
+      time: observationTimes.item,
+    },
+  ],
+  time: observationTimes.response,
+};
 
 const {
   cycleDensityMock,
@@ -108,11 +171,7 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
 import PlatformHealthPage from "@/features/platform/routes/PlatformHealthPage";
 
 function renderPlatformHealthPage() {
-  return render(
-    <MemoryRouter>
-      <PlatformHealthPage />
-    </MemoryRouter>,
-  );
+  return render(<PlatformHealthPage />, { wrapper: MemoryRouter });
 }
 
 describe("PlatformHealthPage", () => {
@@ -154,25 +213,7 @@ describe("PlatformHealthPage", () => {
     });
     useCapabilitySearchMock.mockReset();
     useCapabilitySearchMock.mockReturnValue({
-      data: {
-        response: {
-          frontier: {
-            completeness_status: "complete",
-            incompleteness_reasons: [],
-          },
-          results: [
-            {
-              authority_result: { state: "bridge_missing" },
-              capability_ref: "capability:legal_norm:generated",
-              description: "Owner-projected legal norm.",
-              discovery_result: { state: "discoverable" },
-              execution_result: { state: "not_established" },
-              label: "Generated owner row",
-              resource_kind: "legal_norm",
-            },
-          ],
-        },
-      },
+      data: { response: capabilityResponse },
       error: null,
       isError: false,
       isLoading: false,
@@ -225,7 +266,7 @@ describe("PlatformHealthPage", () => {
     expect(screen.getByText("Generated owner row")).toBeInTheDocument();
     expect(screen.queryByText("Workflow runs")).not.toBeInTheDocument();
     expect(screen.queryByText("Promotion lane")).not.toBeInTheDocument();
-    expect(screen.getByText(/Candidate · discoverable/)).toBeInTheDocument();
+    expect(screen.getByText("Candidate")).toBeInTheDocument();
     expect(screen.getByText("world-bank")).toBeInTheDocument();
     expect(
       screen.getByText("pages.platform.connectorUnavailable"),
@@ -234,6 +275,108 @@ describe("PlatformHealthPage", () => {
       "platform.health.page",
       { routeId: "platform.health" },
     );
+  });
+
+  it("binds the frontier, selected candidate and each posture to its own time", () => {
+    renderPlatformHealthPage();
+
+    const scopes = [
+      ["capabilityDiscovery.frontier", observationTimes.response, "complete"],
+      ["Generated owner row", observationTimes.item, "Candidate"],
+      ["discovery", observationTimes.discovery, "discoverable"],
+      ["execution", observationTimes.execution, "not_established"],
+      ["authority", observationTimes.authority, "bridge_missing"],
+    ] as const;
+    for (const [name, time, status] of scopes) {
+      const scope = screen.getByRole("group", { name });
+      expect(scope).toHaveTextContent(status);
+      expect(scope).toHaveTextContent(
+        `epochChrome.observedAt: ${time.observed_at}`,
+      );
+      expect(scope).toHaveTextContent(
+        `pages.runs.report.humanDecision.gate.validFrom: ${time.valid_from}`,
+      );
+      expect(scope).toHaveTextContent(
+        `pages.runs.report.humanDecision.gate.validUntil: ${time.valid_until ?? "common.unavailable"}`,
+      );
+      expect(scope).toHaveTextContent(
+        `capabilityDiscovery.freshnessLabel ${time.freshness}`,
+      );
+    }
+    expect(screen.getByText("epochChrome.notEstablished")).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+  });
+
+  it("reports zero only after a current empty response and withholds a retained failed read", () => {
+    useCapabilitySearchMock.mockReturnValue({
+      isError: false,
+      isLoading: true,
+    });
+    const { rerender } = renderPlatformHealthPage();
+
+    expect(
+      screen.getByText("pages.platform.loadingCandidateRows"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("pages.platform.candidateRowsLabel common.unknown"),
+    ).toBeInTheDocument();
+
+    useCapabilitySearchMock.mockReturnValue({
+      data: { response: capabilityResponse },
+      isError: false,
+      isLoading: false,
+    });
+    rerender(<PlatformHealthPage />);
+    expect(
+      screen.getByText("pages.platform.candidateRowsLabel 1"),
+    ).toBeInTheDocument();
+
+    useCapabilitySearchMock.mockReturnValue({
+      data: { response: capabilityResponse },
+      error: new Error("candidate search failed"),
+      isError: true,
+      isLoading: false,
+    });
+    rerender(<PlatformHealthPage />);
+    expect(
+      screen.getByText("pages.platform.searchCapabilityRegistryError"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("pages.platform.candidateRowsLabel common.unknown"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("pages.platform.frontierLabel common.unknown"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Generated owner row")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(observationTimes.response.observed_at, {
+        exact: false,
+      }),
+    ).not.toBeInTheDocument();
+
+    useCapabilitySearchMock.mockReturnValue({
+      data: {
+        response: {
+          ...capabilityResponse,
+          frontier: {
+            ...capabilityResponse.frontier,
+            completeness_status: "complete_no_match",
+          },
+          results: [],
+        },
+      },
+      isError: false,
+      isLoading: false,
+    });
+    rerender(<PlatformHealthPage />);
+    expect(
+      screen.getByText("pages.platform.candidateRowsLabel 0"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("pages.platform.noCandidateRows · complete_no_match"),
+    ).toBeInTheDocument();
   });
 
   it("renders capability and runtime errors while leaving the rest of the page intact", () => {

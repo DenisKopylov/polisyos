@@ -2,6 +2,7 @@ import { useCapabilities } from "@/api/hooks/useCapabilities";
 import {
   createCapabilitySearchRequest,
   useCapabilitySearch,
+  type CapturedCapabilitySearch,
 } from "@/api/hooks/useCapabilitySearch";
 import { useConnectors } from "@/api/hooks/useConnectors";
 import { useHealth } from "@/api/hooks/useHealth";
@@ -11,9 +12,12 @@ import { useTelemetryReadyMark } from "@/app/providers/TelemetryProvider";
 import { PrefetchButton } from "@/app/routes/PrefetchButton";
 import { AppearanceSection } from "@/features/platform/settings/AppearanceSection";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { epochNonreceipt } from "@/shared/lib/domain/epochSemantics";
 import { formatDate, formatNumber } from "@/shared/lib/utils";
 import { Badge, Card } from "@polisyos/atlas-ui";
 import { ApiErrorAlert, DataFreshnessBadge } from "@/shared/ui";
+
+const capabilityEpoch = epochNonreceipt();
 
 export default function PlatformHealth() {
   const { t } = useI18n();
@@ -28,14 +32,26 @@ export default function PlatformHealth() {
   const runsQuery = useRuns({ limit: 12 });
 
   const connectors = connectorsQuery.data?.connectors ?? [];
-  const capabilityCandidates =
-    capabilitySearchQuery.data?.response.results ?? [];
-  const capabilityCount = capabilitySearchQuery.data?.response.results.length;
+  const capabilityResponse =
+    capabilitySearchQuery.isLoading || capabilitySearchQuery.isError
+      ? undefined
+      : capabilitySearchQuery.data?.response;
+  const capabilityCount = capabilityResponse?.results.length;
   const capabilityState =
-    capabilitySearchQuery.data?.response.frontier.completeness_status ??
-    t("common.unknown");
+    capabilityResponse?.frontier.completeness_status ?? t("common.unknown");
 
   useTelemetryReadyMark("platform.health.page", { routeId: "platform.health" });
+
+  function describeCapabilityTime(
+    time: CapturedCapabilitySearch["response"]["time"],
+  ) {
+    return [
+      `${t("epochChrome.observedAt")}: ${time.observed_at}`,
+      `${t("pages.runs.report.humanDecision.gate.validFrom")}: ${time.valid_from}`,
+      `${t("pages.runs.report.humanDecision.gate.validUntil")}: ${time.valid_until ?? t("common.unavailable")}`,
+      `${t("capabilityDiscovery.freshnessLabel")} ${time.freshness}`,
+    ].join(" · ");
+  }
 
   return (
     <div className="space-y-5" data-testid="platform-page">
@@ -52,19 +68,33 @@ export default function PlatformHealth() {
               {t("pages.platform.subtitle")}
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-start gap-2">
             {healthQuery.data ? (
               <Badge kind={healthQuery.data.status === "ok" ? "ok" : "warn"}>
                 {String(healthQuery.data.status ?? t("common.unknown"))}
               </Badge>
             ) : null}
             <DataFreshnessBadge />
-            <Badge kind="neutral">
-              {t("pages.platform.candidateRowsLabel")} {capabilityCount ?? 0}
-            </Badge>
-            <Badge kind="warn">
-              {t("pages.platform.frontierLabel")} {capabilityState}
-            </Badge>
+            <div
+              aria-label={t("capabilityDiscovery.frontier")}
+              className="max-w-xl space-y-1"
+              role="group"
+            >
+              <div className="flex flex-wrap gap-2">
+                <Badge kind="neutral">
+                  {t("pages.platform.candidateRowsLabel")}{" "}
+                  {capabilityCount ?? t("common.unknown")}
+                </Badge>
+                <Badge kind="warn">
+                  {t("pages.platform.frontierLabel")} {capabilityState}
+                </Badge>
+              </div>
+              {capabilityResponse ? (
+                <p className="text-muted text-xs">
+                  {describeCapabilityTime(capabilityResponse.time)}
+                </p>
+              ) : null}
+            </div>
           </div>
         </div>
       </Card>
@@ -161,43 +191,73 @@ export default function PlatformHealth() {
               error={capabilitySearchQuery.error}
             />
           ) : null}
-          {!capabilitySearchQuery.isLoading &&
-          !capabilitySearchQuery.isError ? (
+          {capabilityResponse ? (
             <div className="space-y-3">
-              {capabilityCandidates.map((candidate) => (
+              {capabilityResponse.results.length > 0 ? (
+                <p
+                  className="text-muted text-xs"
+                  data-epoch-presentation={capabilityEpoch.kind}
+                  data-epoch-status={capabilityEpoch.status}
+                >
+                  {t("epochChrome.notEstablished")}
+                </p>
+              ) : null}
+              {capabilityResponse.results.map((candidate) => (
                 <div
                   key={candidate.capability_ref}
                   className="bg-surface/80 border-line rounded-2xl border p-3"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <p className="font-semibold">{candidate.label}</p>
-                      <p className="text-muted mt-1 text-sm">
-                        {candidate.description}
-                      </p>
+                  <div aria-label={candidate.label} role="group">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold">{candidate.label}</p>
+                        <p className="text-muted mt-1 text-sm">
+                          {candidate.description}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Badge kind="neutral">
+                          {t("capabilityDiscovery.candidateLabel")}
+                        </Badge>
+                        <span className="border-line bg-panel text-muted rounded-full border px-2 py-1 text-xs">
+                          {candidate.resource_kind}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Badge kind="neutral">
-                        {t("capabilityDiscovery.candidateLabel")} ·{" "}
-                        {candidate.discovery_result.state}
-                      </Badge>
-                      <span className="border-line bg-panel text-muted rounded-full border px-2 py-1 text-xs">
-                        {candidate.resource_kind} ·{" "}
-                        {candidate.execution_result.state} ·{" "}
-                        {candidate.authority_result.state}
-                      </span>
-                    </div>
+                    <p className="text-muted mt-1 text-xs">
+                      {describeCapabilityTime(candidate.time)}
+                    </p>
+                  </div>
+                  <div
+                    aria-label={t("capabilityDiscovery.postureProofs")}
+                    className="border-line mt-2 space-y-2 border-t pt-2 text-xs"
+                    role="group"
+                  >
+                    {(
+                      [
+                        ["discovery", candidate.discovery_result],
+                        ["execution", candidate.execution_result],
+                        ["authority", candidate.authority_result],
+                      ] as const
+                    ).map(([name, proof]) => (
+                      <div key={name} aria-label={name} role="group">
+                        <p className="font-medium">
+                          {name} · {proof.state}
+                        </p>
+                        <p className="text-muted">
+                          {describeCapabilityTime(proof.time)}
+                        </p>
+                      </div>
+                    ))}
                   </div>
                 </div>
               ))}
-              {capabilitySearchQuery.data &&
-              capabilityCandidates.length === 0 ? (
+              {capabilityCount === 0 ? (
                 <p className="text-muted text-sm">
                   {t("pages.platform.noCandidateRows")} · {capabilityState}
-                  {capabilitySearchQuery.data.response.frontier
-                    .incompleteness_reasons.length > 0
+                  {capabilityResponse.frontier.incompleteness_reasons.length > 0
                     ? " · " +
-                      capabilitySearchQuery.data.response.frontier.incompleteness_reasons.join(
+                      capabilityResponse.frontier.incompleteness_reasons.join(
                         ", ",
                       )
                     : ""}

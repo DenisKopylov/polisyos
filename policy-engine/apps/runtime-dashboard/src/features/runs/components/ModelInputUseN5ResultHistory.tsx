@@ -8,6 +8,10 @@ import type {
   RunModelInputUseN5SuccessorProjection,
 } from "@/api/validators";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 function modelInputUseRefs(projection: RunModelInputUseN5SuccessorProjection) {
   if (
@@ -110,11 +114,17 @@ function ResultCard({
           status: projection.result_status,
         })}
       </p>
-      <p data-testid="model-input-use-currentness">
-        {t("pages.runs.modelInputUse.currentness", {
-          status: t("epochChrome.status.not_established"),
-        })}
-      </p>
+      <div data-testid="model-input-use-currentness">
+        <p>
+          {t("pages.runs.modelInputUse.currentness", {
+            status: t(`epochChrome.status.${projection.currentness_status}`),
+          })}
+        </p>
+        <TimeSemanticsLabel
+          className="mt-2"
+          epochSemantics={epochNonreceipt()}
+        />
+      </div>
       <p data-testid="model-input-use-units-not-supplied">
         {t("pages.runs.modelInputUse.resultUnitNotSupplied")}
       </p>

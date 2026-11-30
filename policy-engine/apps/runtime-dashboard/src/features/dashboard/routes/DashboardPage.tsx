@@ -26,6 +26,7 @@ import {
 } from "@/features/runs";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { DEFAULT_LEX_OUTPUT_DIR } from "@/shared/lib/constants";
+import { readObservedDocsAddedLastRun } from "@/shared/lib/domain/evidence";
 import {
   formatDuration,
   formatNumber,
@@ -238,14 +239,15 @@ function DashboardActionQueueContent() {
 function DashboardMetricsContent() {
   const { t } = useI18n();
   const indexStatsQuery = useSuspenseDataIndexStats();
+  const docsAdded = readObservedDocsAddedLastRun(indexStatsQuery.data?.stats);
 
   return (
     <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
       <DashboardMetric
         label={t("pages.dashboard.indexFreshness")}
-        value={formatNumber(
-          indexStatsQuery.data?.stats.docs_added_last_run ?? 0,
-        )}
+        value={
+          docsAdded === null ? t("common.unknown") : formatNumber(docsAdded)
+        }
         hint={t("pages.dashboard.indexFreshnessHint")}
       />
     </section>
@@ -259,7 +261,9 @@ function DashboardNarrativeContent() {
   const promotionCandidatesQuery = useSuspenseDataPromotionCandidates();
   const runs = runsQuery.data?.runs ?? [];
   const artifactBearingRunCount = getDecisionQueue(runs, runs.length).length;
-  const docsAdded = indexStatsQuery.data?.stats.docs_added_last_run ?? 0;
+  const docsAdded = readObservedDocsAddedLastRun(indexStatsQuery.data?.stats);
+  const docsAddedLabel =
+    docsAdded === null ? t("common.unknown") : formatNumber(docsAdded);
   const promotions = promotionCandidatesQuery.data?.candidates?.length ?? 0;
 
   const items = [
@@ -272,11 +276,11 @@ function DashboardNarrativeContent() {
     },
     {
       body: t("pages.dashboard.narrativeEvidenceBody", {
-        docs: formatNumber(docsAdded),
+        docs: docsAddedLabel,
         promotions: formatNumber(promotions),
       }),
       label: t("pages.dashboard.narrativeEvidence"),
-      value: `${formatNumber(docsAdded)} / ${formatNumber(promotions)}`,
+      value: `${docsAddedLabel} / ${formatNumber(promotions)}`,
     },
   ];
 

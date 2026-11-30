@@ -1001,8 +1001,8 @@ async def run_blocking_async[T](
             current_span = None
         source_path = str(Path(__file__).resolve())
         source_sha256 = hashlib.sha256(Path(source_path).read_bytes()).hexdigest()
-        helper_function = globals().get("_RUN_BLOCKING_ASYNC_FUNCTION")
-        helper_code = getattr(helper_function, "__code__", None)
+        helper_function = _RUN_BLOCKING_ASYNC_FUNCTION
+        helper_code = sys._getframe().f_code
         target_function = _observed_target_function(func)
         target_code = getattr(target_function, "__code__", None)
 

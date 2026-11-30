@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
 import pytest
 
 from polisyos.core.artifacts import ArtifactIntegrityError, ArtifactWriteOptions, ProducerInfo
@@ -36,6 +41,44 @@ def _event_log(tmp_path, store: FileSystemCAS) -> RuntimeDiagnosticEventLog:
         ),
         artifact_store=store,
     )
+
+
+def test_cold_monitor_import_resolves_core_alias_after_model_definitions() -> None:
+    script = """
+        import sys
+        from importlib import import_module
+
+        sys.path.insert(0, sys.argv[1])
+        from polisyos.core import contracts
+
+        module_name = "polisyos.scientist.governance.continuous.monitors"
+        alias_name = "EpochPerturbationClass"
+        assert module_name not in sys.modules
+        assert alias_name not in vars(contracts)
+        resolve = contracts.__getattr__
+        looked_up_after_definition = []
+
+        def observe(name):
+            if name == alias_name and module_name in sys.modules:
+                looked_up_after_definition.append(
+                    "GovernanceMonitorEvent" in vars(sys.modules[module_name])
+                )
+            return resolve(name)
+
+        contracts.__getattr__ = observe
+        monitors = import_module(module_name)
+        assert looked_up_after_definition == [True], looked_up_after_definition
+        assert monitors.EpochPerturbationClass is contracts.EpochPerturbationClass
+    """
+    src_root = Path(monitors.__file__).resolve().parents[4]
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", textwrap.dedent(script), str(src_root)],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_drift_warning_triggers_human_review() -> None:

@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal, TypeAlias
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from polisyos.core import artifacts as core_artifacts
+from polisyos.core import contracts as core_contracts
 from polisyos.core.artifacts.manifest import (
     ArtifactGovernanceInfo,
     ArtifactRef,
@@ -22,7 +23,6 @@ from polisyos.core.artifacts.manifest import (
 )
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
-from polisyos.core.contracts import EpochPerturbationClass
 
 CONTINUOUS_GOVERNANCE_FLAG = "scientist.best_in_class.wave2.phase2_6.continuous_governance"
 ENABLE_REISSUE_WORKFLOW_FLAG = "scientist.best_in_class.wave2.phase2_6.enable_reissue_workflow"
@@ -1104,6 +1104,10 @@ def aggregate_validity_status(
     if any(item.status is DecisionValidityStatus.STALE for item in recommendations):
         return DecisionValidityStatus.STALE
     return DecisionValidityStatus.MONITORING
+
+
+# Resolve the compatibility export after creating the monitor models.
+EpochPerturbationClass: TypeAlias = core_contracts.EpochPerturbationClass
 
 
 __all__ = [

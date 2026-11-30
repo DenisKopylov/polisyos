@@ -281,12 +281,12 @@ class _BacktestReplicaFoundryPort:
                 if self.invocation_scope is None:
                     raise ValueError("backtest_foundry_invocation_scope_missing")
 
+                from polisyos.foundry.execute import load_state_snapshot
                 from polisyos.scientist.methods.backtesting.replica_budget import (
                     BacktestFoundryDispatchState,
                     build_backtest_foundry_horizon_step_id,
                     execute_backtest_foundry_once,
                 )
-                from polisyos.foundry.execute.executor import load_state_snapshot
 
                 bound_state = load_state_snapshot(
                     store, snapshot_ref=bindings.bound_state_snapshot_ref

@@ -21,6 +21,7 @@ from polisyos.core.contracts import (
     load_variable_representation,
 )
 from polisyos.fabric.connectors import FixedUnitFactorError, resolve_fixed_unit_factor
+from polisyos.ir import InputRef
 from polisyos.ir.analytics.backtest_pooling import (
     BacktestFixedUnitTransform,
     BacktestPoolingMeasure,
@@ -30,8 +31,7 @@ from polisyos.ir.analytics.backtest_pooling import (
     load_backtest_pooling_policy,
     read_selected_inputs,
 )
-from polisyos.ir.artifacts import InputRef
-from polisyos.ir.registry.refs import BacktestReportRef
+from polisyos.ir.registry import BacktestReportRef
 from polisyos.scientist.methods.backtesting.plan import PredictionSource
 
 if TYPE_CHECKING:
@@ -41,9 +41,9 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore as CoreArtifactStore
     from polisyos.core.run.context import RunContext
     from polisyos.core.security import AccessScope
+    from polisyos.ir import ArtifactStore
     from polisyos.ir.analytics.backtest import BacktestReport
     from polisyos.ir.analytics.backtest_pooling import BacktestPoolingPolicyRef
-    from polisyos.ir.artifacts import ArtifactStore
     from polisyos.scientist.methods.backtesting.plan import HistoricalValidationPlan
 
 _AXES = (

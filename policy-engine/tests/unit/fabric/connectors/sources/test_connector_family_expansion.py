@@ -2,12 +2,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from polisyos.fabric.connectors import contract_for_family
 from polisyos.fabric.connectors.base import ConnectionConfig, FetchRequest
+from polisyos.fabric.connectors.cache.store import ResultSerializer
 from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
 from polisyos.fabric.connectors.registry import ConnectorRegistry
 from polisyos.fabric.connectors.sources.event_stream import EventStreamConnector
@@ -16,6 +21,7 @@ from polisyos.fabric.connectors.sources.geojson import GeoJSONConnector
 from polisyos.fabric.connectors.sources.graphql_api import GraphQLConnector
 from polisyos.fabric.connectors.sources.object_storage import ObjectStorageConnector
 from polisyos.fabric.connectors.sources.sql_query import SQLQueryConnector
+from polisyos.fabric.connectors.types import FetchError
 
 
 @pytest.fixture(autouse=True)
@@ -183,9 +189,305 @@ async def test_geojson_connector_preserves_crs_and_lineage(tmp_path: Path):
     await connector.disconnect(handle)
 
     assert result.row_count == 1
+    assert result.data.iloc[0]["feature_id"] == "f1"
+    assert result.data.iloc[0]["name"] == "Kyiv"
+    assert result.data.iloc[0]["geometry_type"] == "Point"
+    assert result.data.iloc[0]["geometry"] == '{"coordinates": [30.52, 50.45], "type": "Point"}'
     assert result.data.attrs["spatial_metadata"]["crs"] == "EPSG:3857"
     assert schema["spatial_metadata"]["geometry_types"] == ["Point"]
     assert schema["lineage"]["source_location"].endswith("sample.geojson")
+
+
+@pytest.mark.asyncio
+async def test_geojson_mixed_numeric_ids_roundtrip_exactly_through_parquet(tmp_path: Path):
+    geojson_path = tmp_path / "numeric-ids.geojson"
+    geojson_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": 9007199254740993,
+                        "properties": {},
+                        "geometry": {"type": "Point", "coordinates": [1, 2]},
+                    },
+                    {
+                        "type": "Feature",
+                        "id": 0.5,
+                        "properties": {},
+                        "geometry": {"type": "Point", "coordinates": [3, 4]},
+                    },
+                    {
+                        "type": "Feature",
+                        "id": "HIGH_PRECISION_ID",
+                        "properties": {},
+                        "geometry": {"type": "Point", "coordinates": [5, 6]},
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload_text = geojson_path.read_text(encoding="utf-8").replace(
+        '"id": "HIGH_PRECISION_ID"',
+        '"id": 0.123456789012345678901',
+    )
+    geojson_path.write_text(payload_text, encoding="utf-8")
+
+    connector = GeoJSONConnector()
+    handle = await connector.connect(ConnectionConfig(url=geojson_path.as_uri()))
+    try:
+        result = await connector.fetch(handle, FetchRequest(dataset_id="feature_collection"))
+        schema = await connector.get_dataset_schema(handle, "feature_collection")
+
+        serialized, media_type = ResultSerializer.serialize(result)
+        restored = ResultSerializer.deserialize(serialized)
+    finally:
+        await connector.disconnect(handle)
+
+    expected_ids = [
+        Decimal("9007199254740993"),
+        Decimal("0.5"),
+        Decimal("0.123456789012345678901"),
+    ]
+    assert media_type.endswith("application/parquet")
+    envelope_length = int.from_bytes(serialized[:4], "big")
+    parquet_schema = pq.read_schema(BytesIO(serialized[4 + envelope_length :]))
+    assert parquet_schema.field("feature_id").type == pa.decimal128(37, 21)
+    assert result.data["feature_id"].tolist() == expected_ids
+    assert restored.data["feature_id"].tolist() == expected_ids
+    assert all(type(value) is Decimal for value in restored.data["feature_id"])
+    id_schema = next(field for field in schema["fields"] if field["name"] == "feature_id")
+    assert {
+        key: id_schema[key] for key in ("name", "data_type", "nullable", "precision", "scale")
+    } == {
+        "name": "feature_id",
+        "data_type": "decimal",
+        "nullable": False,
+        "precision": 37,
+        "scale": 21,
+    }
+    assert id_schema["field_id"]
+
+
+@pytest.mark.asyncio
+async def test_geojson_rounded_fractional_id_uses_exact_parquet_decimal(tmp_path: Path):
+    geojson_path = tmp_path / "fractional-id.geojson"
+    geojson_path.write_text(
+        '{"type":"FeatureCollection","features":[{"type":"Feature",'
+        '"id":9007199254740993.25,"properties":{},"geometry":{"type":"Point",'
+        '"coordinates":[1,2]}}]}',
+        encoding="utf-8",
+    )
+
+    connector = GeoJSONConnector()
+    handle = await connector.connect(ConnectionConfig(url=geojson_path.as_uri()))
+    try:
+        result = await connector.fetch(handle, FetchRequest(dataset_id="feature_collection"))
+        schema = await connector.get_dataset_schema(handle, "feature_collection")
+        serialized, _ = ResultSerializer.serialize(result)
+        restored = ResultSerializer.deserialize(serialized)
+    finally:
+        await connector.disconnect(handle)
+
+    expected_id = Decimal("9007199254740993.25")
+    envelope_length = int.from_bytes(serialized[:4], "big")
+    parquet_schema = pq.read_schema(BytesIO(serialized[4 + envelope_length :]))
+    assert parquet_schema.field("feature_id").type == pa.decimal128(18, 2)
+    assert result.data.iloc[0]["feature_id"] == expected_id
+    assert type(restored.data.iloc[0]["feature_id"]) is Decimal
+    assert restored.data.iloc[0]["feature_id"] == expected_id
+    id_schema = next(field for field in schema["fields"] if field["name"] == "feature_id")
+    assert (id_schema["data_type"], id_schema["precision"], id_schema["scale"]) == (
+        "decimal",
+        18,
+        2,
+    )
+
+
+@pytest.mark.parametrize(
+    ("feature_ids", "expected_type"),
+    [(["source-a", "source-b"], str), ([11, 12], int), ([0.5, 1.5], float)],
+)
+@pytest.mark.asyncio
+async def test_geojson_homogeneous_ids_keep_native_type_through_parquet(
+    tmp_path: Path,
+    feature_ids: list[str | int | float],
+    expected_type: type[object],
+):
+    geojson_path = tmp_path / "homogeneous-ids.geojson"
+    geojson_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": feature_id,
+                        "properties": {},
+                        "geometry": {"type": "Point", "coordinates": [index, index]},
+                    }
+                    for index, feature_id in enumerate(feature_ids)
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    connector = GeoJSONConnector()
+    handle = await connector.connect(ConnectionConfig(url=geojson_path.as_uri()))
+    try:
+        result = await connector.fetch(handle, FetchRequest(dataset_id="feature_collection"))
+        serialized, _ = ResultSerializer.serialize(result)
+        restored = ResultSerializer.deserialize(serialized)
+    finally:
+        await connector.disconnect(handle)
+
+    restored_ids = restored.data["feature_id"].tolist()
+    assert restored_ids == feature_ids
+    assert all(type(value) is expected_type for value in restored_ids)
+
+
+@pytest.mark.parametrize(
+    ("feature_ids", "error_code"),
+    [
+        (["source-id", 42], "unsupported_geojson_mixed_feature_id_types"),
+        ([10**38, 0.5], "unsupported_geojson_feature_id_precision"),
+        ([10**38], "unsupported_geojson_feature_id_precision"),
+        ([1, 1e-39], "unsupported_geojson_feature_id_precision"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_geojson_rejects_feature_id_profiles_not_preservable_in_parquet(
+    tmp_path: Path,
+    feature_ids: list[str | int | float],
+    error_code: str,
+):
+    geojson_path = tmp_path / "unsupported-numeric-ids.geojson"
+    geojson_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": feature_id,
+                        "properties": {},
+                        "geometry": {"type": "Point", "coordinates": [index, index]},
+                    }
+                    for index, feature_id in enumerate(feature_ids)
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    connector = GeoJSONConnector()
+    handle = await connector.connect(ConnectionConfig(url=geojson_path.as_uri()))
+    try:
+        with pytest.raises(FetchError, match=error_code):
+            await connector.fetch(handle, FetchRequest(dataset_id="feature_collection"))
+    finally:
+        await connector.disconnect(handle)
+
+
+@pytest.mark.parametrize("reserved_property", ["feature_id", "geometry_type", "geometry"])
+@pytest.mark.asyncio
+async def test_geojson_rejects_source_properties_that_collide_with_output_fields(
+    tmp_path: Path, reserved_property: str
+):
+    geojson_path = tmp_path / "collision.geojson"
+    geojson_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "id": "source-feature-1",
+                        "properties": {reserved_property: "source-value"},
+                        "geometry": {"type": "Point", "coordinates": [1, 2]},
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    connector = GeoJSONConnector()
+    handle = await connector.connect(ConnectionConfig(url=geojson_path.as_uri()))
+    try:
+        with pytest.raises(FetchError, match="reserved_output_field") as exc_info:
+            await connector.fetch(handle, FetchRequest(dataset_id="feature_collection"))
+    finally:
+        await connector.disconnect(handle)
+
+    assert reserved_property in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "type": "NotACollection",
+            "features": [
+                {
+                    "type": "NotAFeature",
+                    "id": "source-feature-1",
+                    "properties": {"feature_id": "overridden"},
+                    "geometry": {"type": "Point", "coordinates": ["bad"]},
+                }
+            ],
+        },
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "NotAFeature",
+                    "id": "feature-1",
+                    "properties": {},
+                    "geometry": {"type": "Point", "coordinates": [1, 2]},
+                }
+            ],
+        },
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "id": "feature-1",
+                    "properties": {},
+                    "geometry": {"type": "Point", "coordinates": ["bad"]},
+                }
+            ],
+        },
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {},
+                    "geometry": {"type": [], "coordinates": []},
+                }
+            ],
+        },
+    ],
+)
+@pytest.mark.asyncio
+async def test_geojson_rejects_invalid_structure_and_coordinates(
+    tmp_path: Path, payload: dict[str, object]
+):
+    geojson_path = tmp_path / "invalid.geojson"
+    geojson_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    connector = GeoJSONConnector()
+    handle = await connector.connect(ConnectionConfig(url=geojson_path.as_uri()))
+    try:
+        with pytest.raises(FetchError, match="invalid_geojson"):
+            await connector.fetch(handle, FetchRequest(dataset_id="feature_collection"))
+    finally:
+        await connector.disconnect(handle)
 
 
 @pytest.mark.asyncio

@@ -83,6 +83,27 @@ the full connector entry-point table in one TOML configuration file, and the
 built-in class list in one Python component module. They describe code and
 registration surfaces, not live-provider reachability or source truth.
 
+### GeoJSON output identity and validation
+
+`GeoJSONConnector.fetch()` accepts a `FeatureCollection` whose features and
+geometries have valid GeoJSON structure and coordinate arrays, subject to the
+tabular artifact profile below. It preserves the official `feature.id` in the
+connector-generated `feature_id` column. Source properties named `feature_id`,
+`geometry_type`, or `geometry` collide with connector-generated columns, so the
+connector rejects the fetch with `FetchError` before emitting rows instead of
+silently replacing the ID or losing source data.
+
+Homogeneous string or native-range numeric IDs retain their scalar
+representation. A numeric ID whose JSON spelling would be rounded by Python's
+binary-float decoding, or a collection mixing integer and fractional numeric
+IDs, is stored as schema-declared `DECIMAL(precision, scale)` using the JSON
+number spelling. The Parquet cache round-trip therefore preserves the exact
+integer and fractional digits. Numeric IDs that exceed the current Decimal128
+precision/scale limit of 38, or a collection that mixes string and numeric IDs,
+fail with a typed `FetchError`; the tabular artifact has no lossless scalar-union
+representation for those cases. This adapter contract does not establish
+downstream source admission or the truth of the supplied features.
+
 ## Phase Controls
 
 | Phase   | Connector rule                                                                                                                                                                      |

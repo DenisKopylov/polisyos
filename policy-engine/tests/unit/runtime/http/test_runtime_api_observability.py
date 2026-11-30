@@ -11,6 +11,7 @@ from polisyos.core.contracts.control import WorkflowDataSourceBinding, WorkflowR
 from polisyos.core.observability import get_tracer
 from polisyos.runtime.http import container as runtime_container
 from polisyos.runtime.http.services.control import ControlPlaneService
+from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 
 
 class _FakeTracer:
@@ -520,9 +521,7 @@ def test_control_job_execution_metrics_preserve_trace_context(
         app_kwargs={"metrics_factory": lambda: metrics, "tracer_factory": lambda: tracer},
     )
     service = env["app"].state._control_service
-    worker = service._worker
-    if worker is not None:
-        worker.stop()
+    stop_embedded_control_worker(service)
     seen: dict[str, str | None] = {"trace_id": None}
 
     def _capture_workflow(_state_payload, _checkpoint_policy):
@@ -546,8 +545,11 @@ def test_control_job_execution_metrics_preserve_trace_context(
                 request_id="req-trace-001",
             )
 
-        if worker is not None:
-            assert worker.dispatch_once() is True
+        dispatch_one_control_job(
+            store=service._control_store,
+            handler=service._process_control_job,
+            expected_job_id=response.job_id,
+        )
 
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:

@@ -160,7 +160,9 @@ class ControlWorker:
         self._wake.set()
 
     def dispatch_once(self) -> bool:
-        """Lease and process one job, returning `True` when work was executed."""
+        """Lease and process one job unless the worker is stopped."""
+        if self._stop.is_set():
+            return False
         if self._sqlite_lease_pulse_config is None:
             return self._dispatch_once()
         if not self._dispatch_lock.acquire(blocking=False):

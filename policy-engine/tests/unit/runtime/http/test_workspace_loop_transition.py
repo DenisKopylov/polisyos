@@ -20,6 +20,10 @@ from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneSer
 from polisyos.runtime.http.services.control.workspace_loop_transition import (
     RunBoundDesignRecordTenantNonReceipt,
 )
+from polisyos.runtime.quality.attestation import (
+    DIAGNOSTIC_ATTESTATION_SCHEMA_VERSION,
+    AttestationRecord,
+)
 from polisyos.runtime.quality.authority import ProductionLoopRunProof
 from polisyos.runtime.quality.workspace import loop as workspace_loop_module
 from polisyos.runtime.quality.workspace.loop import WorkspaceLoopRunProof
@@ -573,8 +577,11 @@ def test_workflow_request_defaults_to_workspace_loop_transition(
     )
 
     launch = _launch_owner_bound_workflow(runtime_api_env, request)
-    assert service._worker is not None
-    service._worker.dispatch_once()
+    dispatch_one_control_job(
+        store=service._control_store,
+        handler=service._process_control_job,
+        expected_job_id=launch.job_id,
+    )
 
     response = _await_terminal_job(service, launch.job_id)
     assert response.state == "completed", (
@@ -665,14 +672,21 @@ def test_workflow_request_defaults_to_workspace_loop_transition(
         assert attestation_manifest.tenant_context.tenant_id == tenant_id
         assert attestation_manifest.tenant_context.cell_id == cell_id
         assert store.verify(attestation_ref).ok
-        attestation = json.loads(store.get_bytes(attestation_ref))
+        attestation = AttestationRecord.model_validate_json(store.get_bytes(attestation_ref))
 
-    assert attestation["environment_identity"]["tenant_id"] == tenant_id
-    assert attestation["environment_identity"]["cell_id"] == cell_id
-    assert any(
-        material["key"] == "tenant_identity" and material["ref"] == tenant_id
-        for material in attestation["observed_materials"]
-    )
+    assert attestation.schema_version == DIAGNOSTIC_ATTESTATION_SCHEMA_VERSION
+    assert attestation.environment_identity.tenant_id == tenant_id
+    assert attestation.environment_identity.cell_id == cell_id
+    assert [
+        material.ref
+        for material in attestation.expected_materials
+        if material.key == "tenant_identity"
+    ] == [tenant_id]
+    assert attestation.observed_materials == []
+    assert attestation.observed_products == []
+    assert attestation.consumer_verification == "not_verified"
+    assert attestation.metadata["authority_role"] == "diagnostic_only"
+    assert attestation.metadata["predicate_class"] == "not_established"
 
 
 def test_control_store_job_status_read_does_not_write_while_worker_finalizes_proof(
@@ -697,8 +711,11 @@ def test_control_store_job_status_read_does_not_write_while_worker_finalizes_pro
 
     def dispatch() -> None:
         try:
-            assert service._worker is not None
-            assert service._worker.dispatch_once()
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=launch.job_id,
+            )
         except BaseException as exc:
             worker_errors.append(exc)
         finally:
@@ -1656,6 +1673,7 @@ def test_workspace_loop_non_authority_terminal_is_not_verifier_stamped(
     from polisyos.runtime.quality.authority import authority_surface_decision
 
     service: ControlPlaneService = runtime_api_env["app"].state._control_service
+    stop_embedded_control_worker(service)
     original_fixture = service._run_workspace_loop_fixture  # noqa: SLF001
 
     def run_non_authority_fixture(**kwargs):
@@ -1710,8 +1728,11 @@ def test_workspace_loop_non_authority_terminal_is_not_verifier_stamped(
                 }
             )
             launch = service.launch_workflow_run(request, principal=RuntimePrincipal())
-    assert service._worker is not None
-    service._worker.dispatch_once()
+    dispatch_one_control_job(
+        store=service._control_store,
+        handler=service._process_control_job,
+        expected_job_id=launch.job_id,
+    )
 
     response = _await_terminal_job(service, launch.job_id)
     assert response.state == "completed"
@@ -1820,6 +1841,8 @@ def test_workflow_transition_uses_injected_catalog_and_persists_measurement_payl
             params={"slice0_fixture_id": "ua_msme_credit_worldbank_measurement"},
         )
 
+    service: ControlPlaneService = client.app.state._control_service
+    stop_embedded_control_worker(service)
     post = client.post(
         "/api/v1/control/runs",
         headers={"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant_id},
@@ -1830,10 +1853,11 @@ def test_workflow_transition_uses_injected_catalog_and_persists_measurement_payl
     )
     assert post.status_code == 200, post.text
     launch = post.json()
-    service: ControlPlaneService = client.app.state._control_service
-    stop_embedded_control_worker(service)
-    assert service._worker is not None
-    service._worker.dispatch_once()
+    dispatch_one_control_job(
+        store=service._control_store,
+        handler=service._process_control_job,
+        expected_job_id=launch["job_id"],
+    )
 
     response = _await_terminal_job(service, launch["job_id"])
     proof = WorkspaceLoopRunProof.model_validate(response.progress["production_loop_run_proof"])
@@ -1969,8 +1993,11 @@ def test_workspace_loop_refuses_unresolved_selected_profile_before_v2_writes(
         params={"slice0_fixture_id": "ua_msme_credit_worldbank_measurement"},
     )
     launch = _launch_owner_bound_workflow(runtime_api_env, request)
-    assert service._worker is not None
-    service._worker.dispatch_once()
+    dispatch_one_control_job(
+        store=service._control_store,
+        handler=service._process_control_job,
+        expected_job_id=launch.job_id,
+    )
 
     response = _await_terminal_job(service, launch.job_id)
     assert response.state == "failed"
@@ -2837,6 +2864,8 @@ def test_workspace_loop_actual_production_case_intake_runs_as_candidate_a_spec_g
     monkeypatch.setattr(store, "get_bytes", record_selected_read)
     monkeypatch.setattr(store, "get_manifest", record_selected_manifest)
 
+    service: ControlPlaneService = client.app.state._control_service
+    stop_embedded_control_worker(service)
     post = client.post(
         "/api/v1/control/runs",
         headers={"Authorization": f"Bearer {bearer}", "X-Tenant-ID": tenant_id},
@@ -2851,10 +2880,11 @@ def test_workspace_loop_actual_production_case_intake_runs_as_candidate_a_spec_g
     )
     assert post.status_code == 200, post.text
     launch = post.json()
-    service: ControlPlaneService = client.app.state._control_service
-    stop_embedded_control_worker(service)
-    assert service._worker is not None
-    service._worker.dispatch_once()
+    dispatch_one_control_job(
+        store=service._control_store,
+        handler=service._process_control_job,
+        expected_job_id=launch["job_id"],
+    )
     _await_terminal_job(service, launch["job_id"])
 
     completed_record_before_get = service._control_store.get_job(launch["job_id"])
@@ -2970,8 +3000,11 @@ def test_workspace_loop_actual_production_case_intake_runs_as_candidate_a_spec_g
     )
     assert params_only_post.status_code == 200, params_only_post.text
     params_only_job_id = params_only_post.json()["job_id"]
-    assert service._worker is not None
-    assert service._worker.dispatch_once()
+    dispatch_one_control_job(
+        store=service._control_store,
+        handler=service._process_control_job,
+        expected_job_id=params_only_job_id,
+    )
     params_only = _await_terminal_job(service, params_only_job_id)
     assert params_only.state == "failed"
     assert params_only.error_message == "production_case_intake_requires_declared_input_ref"

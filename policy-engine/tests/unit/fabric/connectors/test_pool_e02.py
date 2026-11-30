@@ -13,6 +13,7 @@ import pytest
 
 from polisyos.fabric.connectors.base import ConnectionConfig, ConnectionHandle, HealthStatus
 from polisyos.fabric.connectors.pool import ConnectionPool, PoolConfig, PoolExhaustedError
+from tests._helpers import pool_cleanup_worker
 
 
 @pytest.mark.parametrize("entrypoint", ["release", "close_all"])
@@ -23,7 +24,7 @@ def test_terminal_cancelled_cleanup_settles_without_blocking_loop(
     """A parent watchdog bounds the defective loop without treating a kill as success."""
     resource = tmp_path / "owned-resource"
     resource.write_bytes(b"terminal-cleanup-owned-resource")
-    worker = Path(__file__).parents[3] / "_helpers" / "pool_cleanup_worker.py"
+    worker = Path(pool_cleanup_worker.__file__)
     result = subprocess.run(
         [sys.executable, str(worker), str(resource), entrypoint],
         capture_output=True,

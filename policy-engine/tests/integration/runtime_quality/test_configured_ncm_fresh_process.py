@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 
+from tests._helpers import cyc02_fresh_configured_ncm
+
 
 def _child(mode: str, root: Path, handoff: dict[str, Any] | None = None) -> dict[str, Any]:
     product = Path(__file__).resolve().parents[3]
@@ -30,7 +32,7 @@ def _child(mode: str, root: Path, handoff: dict[str, Any] | None = None) -> dict
         sys.executable,
         "-B",
         "-m",
-        "tests._helpers.cyc02_fresh_configured_ncm",
+        cyc02_fresh_configured_ncm.__name__,
         mode,
         str(root),
     ]

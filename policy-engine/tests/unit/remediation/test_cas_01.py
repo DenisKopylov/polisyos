@@ -40,6 +40,7 @@ from polisyos.core.artifacts.store import (
     FileSystemCAS,
     PutOptions,
 )
+from tests._helpers import cas_custody_process
 
 PAYLOAD = b"cas-01-first-writer-payload"
 
@@ -1528,7 +1529,7 @@ def _custody_process(request: dict[str, Any], *, interrupted: bool = False) -> d
         [
             sys.executable,
             "-B",
-            str(product / "tests" / "_helpers" / "cas_custody_process.py"),
+            str(Path(cas_custody_process.__file__).resolve()),
             json.dumps(request),
         ],
         cwd=product,

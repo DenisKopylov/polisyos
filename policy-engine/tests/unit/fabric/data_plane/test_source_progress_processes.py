@@ -9,10 +9,10 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from tests._helpers.source_progress import finite_source_reader
-
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.fabric.data_plane.cursor_store import CursorStore
+from tests._helpers import source_progress_stream_worker
+from tests._helpers.source_progress import finite_source_reader
 
 
 def test_b83_two_os_processes_reopen_horizon_at_86399_and_86400(tmp_path: Path) -> None:
@@ -45,7 +45,7 @@ def test_b83_two_os_processes_reopen_horizon_at_86399_and_86400(tmp_path: Path) 
             [str(product_root / "src"), str(product_root), child_env.get("PYTHONPATH", "")]
         )
         completed = subprocess.run(
-            [sys.executable, "-m", "tests._helpers.source_progress_stream_worker", str(config)],
+            [sys.executable, "-m", source_progress_stream_worker.__name__, str(config)],
             check=False,
             env=child_env,
             capture_output=True,

@@ -154,7 +154,7 @@ def _validate_dynamic_imports_gate(
     return _services.dispatch(
         "_preflight_errors",
         check="dynamic-imports",
-        findings=decomposition_preflight.validate_dynamic_imports(),
+        findings=decomposition_preflight.validate_dynamic_imports(repo_root=repo_root),
         repo_root=repo_root,
     )
 
@@ -167,7 +167,7 @@ def _validate_import_cycles_gate(
     return _services.dispatch(
         "_preflight_errors",
         check="import-cycle",
-        findings=decomposition_preflight.validate_import_cycles(),
+        findings=decomposition_preflight.validate_import_cycles(repo_root=repo_root),
         repo_root=repo_root,
     )
 
@@ -180,7 +180,7 @@ def _validate_reexport_shim_shape_gate(
     return _services.dispatch(
         "_preflight_errors",
         check="reexport-shim-shape",
-        findings=decomposition_preflight.validate_reexport_shim_shapes(),
+        findings=decomposition_preflight.validate_reexport_shim_shapes(repo_root=repo_root),
         repo_root=repo_root,
     )
 
@@ -209,7 +209,7 @@ def _import_cycles_summary(
 ) -> dict[str, Any]:
     from tools.quality.validation import decomposition_preflight
 
-    findings = decomposition_preflight.validate_import_cycles()
+    findings = decomposition_preflight.validate_import_cycles(repo_root=repo_root)
     lazy_path = repo_root / "architecture" / "imports" / "lazy.toml"
     allowed_cycle_count = 0
     if lazy_path.exists():

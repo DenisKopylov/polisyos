@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, date, datetime
+from importlib.machinery import PathFinder
 from pathlib import Path
 from statistics import median
 from typing import Any, Literal
@@ -135,6 +136,7 @@ class _ImportSourceSnapshot:
     trees: dict[str, ast.Module]
     input_manifest: tuple[dict[str, Any], ...]
     discovery_errors: tuple[dict[str, Any], ...]
+    repo_root: Path | None = None
 
 
 class ImportGraphInputError(RuntimeError):
@@ -157,10 +159,10 @@ class DynamicImportSourcePathError(DynamicImportCollectionError):
     """Raised when a selected source path cannot be safely labeled in-repository."""
 
 
-def _import_source_path(path: Path) -> str:
+def _import_source_path(path: Path, *, repo_root: Path | None = None) -> str:
     """Return a lexical, repository-relative label without resolving symlinks."""
     try:
-        return path.relative_to(REPO_ROOT).as_posix()
+        return path.relative_to(repo_root if repo_root is not None else REPO_ROOT).as_posix()
     except ValueError:
         return path.as_posix()
 
@@ -170,9 +172,10 @@ def _read_import_source_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def _collect_import_source_snapshot() -> _ImportSourceSnapshot:
+def _collect_import_source_snapshot(*, repo_root: Path | None = None) -> _ImportSourceSnapshot:
     """Enumerate and parse every source selected by the import-cycle gate."""
-    roots = [SRC_ROOT / "polisyos" / "scientist", SRC_ROOT / "polisyos" / "foundry"]
+    source_root = _selected_source_root(repo_root)
+    roots = [source_root / "polisyos" / "scientist", source_root / "polisyos" / "foundry"]
     module_paths: dict[str, Path] = {}
     trees: dict[str, ast.Module] = {}
     manifest: list[dict[str, Any]] = []
@@ -182,7 +185,7 @@ def _collect_import_source_snapshot() -> _ImportSourceSnapshot:
         filename = Path(error.filename) if error.filename else root
         discovery_errors.append(
             {
-                "path": _import_source_path(filename),
+                "path": _import_source_path(filename, repo_root=repo_root),
                 "outcome": "discovery_error",
                 "error_type": type(error).__name__,
                 "error": error.strerror or str(error),
@@ -193,7 +196,7 @@ def _collect_import_source_snapshot() -> _ImportSourceSnapshot:
         if not root.is_dir():
             discovery_errors.append(
                 {
-                    "path": _import_source_path(root),
+                    "path": _import_source_path(root, repo_root=repo_root),
                     "outcome": "root_unavailable",
                     "error_type": "FileNotFoundError",
                     "error": "selected import root is absent or is not a directory",
@@ -210,7 +213,7 @@ def _collect_import_source_snapshot() -> _ImportSourceSnapshot:
                 if Path(filename).suffix != ".py":
                     continue
                 path = Path(directory) / filename
-                label = _import_source_path(path)
+                label = _import_source_path(path, repo_root=repo_root)
                 try:
                     if not stat.S_ISREG(path.stat().st_mode):
                         continue
@@ -239,7 +242,7 @@ def _collect_import_source_snapshot() -> _ImportSourceSnapshot:
                     continue
                 digest = hashlib.sha256(raw).hexdigest()
                 try:
-                    module = module_fqn_from_path(path)
+                    module = module_fqn_from_path(path, repo_root=repo_root)
                 except (OSError, ValueError) as error:
                     manifest.append(
                         {
@@ -315,6 +318,7 @@ def _collect_import_source_snapshot() -> _ImportSourceSnapshot:
         trees=trees,
         input_manifest=tuple(manifest),
         discovery_errors=tuple(discovery_errors),
+        repo_root=repo_root,
     )
 
 
@@ -326,10 +330,13 @@ def _import_source_errors(snapshot: _ImportSourceSnapshot) -> list[dict[str, Any
 
 def _import_graph_input_receipt(snapshot: _ImportSourceSnapshot) -> dict[str, Any]:
     """Build the complete, content-bound receipt for a deciding cycle-gate run."""
+    source_root = _selected_source_root(snapshot.repo_root)
     selector = {
         "roots": [
-            _import_source_path(SRC_ROOT / "polisyos" / "scientist"),
-            _import_source_path(SRC_ROOT / "polisyos" / "foundry"),
+            _import_source_path(
+                source_root / "polisyos" / "scientist", repo_root=snapshot.repo_root
+            ),
+            _import_source_path(source_root / "polisyos" / "foundry", repo_root=snapshot.repo_root),
         ],
         "recursive": True,
         "filename_suffix": ".py",
@@ -385,11 +392,11 @@ def _import_graph_input_receipt(snapshot: _ImportSourceSnapshot) -> dict[str, An
     }
 
 
-def _rel(path: Path) -> str:
-    return path.resolve().relative_to(REPO_ROOT).as_posix()
+def _rel(path: Path, *, repo_root: Path | None = None) -> str:
+    return path.resolve().relative_to(repo_root if repo_root is not None else REPO_ROOT).as_posix()
 
 
-def _diagnostic_path(path: Path) -> str:
+def _diagnostic_path(path: Path, *, repo_root: Path | None = None) -> str:
     """Format a path for diagnostics without weakening repository containment checks.
 
     Validators may be given temporary paths by tests or callers. Keep `_rel`
@@ -397,7 +404,7 @@ def _diagnostic_path(path: Path) -> str:
     useful instead of raising while handling the original input error.
     """
     try:
-        return _rel(path)
+        return _rel(path, repo_root=repo_root)
     except OSError, RuntimeError, ValueError:
         return path.as_posix()
 
@@ -450,8 +457,12 @@ def _shim_source_python_path(path: Path) -> Path:
     return path
 
 
-def module_fqn_from_path(path: Path) -> str:
-    rel = path.resolve().relative_to(SRC_ROOT).with_suffix("")
+def _selected_source_root(repo_root: Path | None) -> Path:
+    return SRC_ROOT if repo_root is None else repo_root / "src"
+
+
+def module_fqn_from_path(path: Path, *, repo_root: Path | None = None) -> str:
+    rel = path.resolve().relative_to(_selected_source_root(repo_root)).with_suffix("")
     parts = rel.parts
     if parts[-1] == "__init__":
         parts = parts[:-1]
@@ -515,6 +526,7 @@ def _call_pattern(
     *,
     call_name: str | None = None,
     first_argument_binding: _DynamicImportBinding | None = None,
+    repo_root: Path | None = None,
 ) -> tuple[str, str, list[str]]:
     call_name = call_name or _imported_module_name(node.func)
     first_arg = _literal_string(node.args[0]) if node.args else None
@@ -531,7 +543,7 @@ def _call_pattern(
             pattern = ast.unparse(node.args[0]) if node.args else ast.unparse(node)
         except Exception:
             pattern = "<dynamic>"
-    allowed_targets = _allowed_targets_for_pattern(call_name, pattern)
+    allowed_targets = _allowed_targets_for_pattern(call_name, pattern, repo_root=repo_root)
     if not allowed_targets and first_argument_binding is not None:
         alternatives = _dynamic_binding_alternatives(first_argument_binding)
         if alternatives is not None and alternatives:
@@ -550,8 +562,9 @@ def _call_pattern(
     return call_name, pattern, allowed_targets
 
 
-def _entry_point_targets(group: str) -> list[str]:
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+def _entry_point_targets(group: str, *, repo_root: Path | None = None) -> list[str]:
+    root = repo_root if repo_root is not None else REPO_ROOT
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     groups = pyproject.get("project", {}).get("entry-points", {})
     raw = groups.get(group, {})
     targets: list[str] = []
@@ -564,13 +577,15 @@ def _entry_point_targets(group: str) -> list[str]:
     return sorted(set(targets))
 
 
-def _allowed_targets_for_pattern(call_name: str, pattern: str) -> list[str]:
+def _allowed_targets_for_pattern(
+    call_name: str, pattern: str, *, repo_root: Path | None = None
+) -> list[str]:
     if pattern.startswith("group:"):
-        return _entry_point_targets(pattern.removeprefix("group:"))
+        return _entry_point_targets(pattern.removeprefix("group:"), repo_root=repo_root)
     if pattern in EXTENSION_ENTRY_POINT_GROUP_NAMES:
-        return _entry_point_targets(pattern)
+        return _entry_point_targets(pattern, repo_root=repo_root)
     if call_name.endswith("entry_points") and pattern.startswith("polisyos."):
-        return _entry_point_targets(pattern)
+        return _entry_point_targets(pattern, repo_root=repo_root)
     if pattern.startswith("polisyos."):
         return [pattern.split(":", 1)[0]]
     return []
@@ -2393,6 +2408,7 @@ class _DynamicImportSourceContext:
     module_namespace_effects: tuple[tuple[str, tuple[str, ...] | None], ...] | None = None
     source_mapping_effects: frozenset[str] | None = None
     tree_cache_limit: int = 16
+    repo_root: Path | None = None
     _members_by_path: Mapping[Path, _DynamicImportSourceMember] = dataclass_field(
         default_factory=dict,
         init=False,
@@ -2663,6 +2679,7 @@ def _dynamic_read_source_context(
     paths: Sequence[Path],
     *,
     tree_cache_limit: int = 16,
+    repo_root: Path | None = None,
 ) -> _DynamicImportSourceContext:
     """Pin every selected input and preflight syntax without retaining every AST."""
     if tree_cache_limit < 1:
@@ -2670,7 +2687,7 @@ def _dynamic_read_source_context(
     members: list[_DynamicImportSourceMember] = []
     identity = hashlib.sha256()
     for path in paths:
-        relative_path = _dynamic_source_label(path)
+        relative_path = _dynamic_source_label(path, repo_root=repo_root)
         try:
             content = path.read_bytes()
             source = content.decode("utf-8")
@@ -2691,6 +2708,7 @@ def _dynamic_read_source_context(
         identity.hexdigest(),
         tuple(members),
         tree_cache_limit=tree_cache_limit,
+        repo_root=repo_root,
     )
 
 
@@ -3029,6 +3047,7 @@ class _DynamicImportSourceBindings:
     ) -> None:
         self.source_paths = tuple(source_paths)
         self.source_context = source_context
+        self.repo_root = source_context.repo_root if source_context is not None else None
         self._module_execution_snapshots: dict[
             str, _DynamicImportModuleExecutionSnapshot | None
         ] = {}
@@ -3051,11 +3070,11 @@ class _DynamicImportSourceBindings:
             if source_context is not None
             else None
         )
-        source_root = SRC_ROOT.resolve()
+        source_root = _selected_source_root(self.repo_root).resolve()
         for path in self.source_paths:
             try:
                 path.resolve().relative_to(source_root)
-                module = module_fqn_from_path(path)
+                module = module_fqn_from_path(path, repo_root=self.repo_root)
             except OSError, RuntimeError, ValueError:
                 continue
             if module in self.module_paths:
@@ -3349,7 +3368,7 @@ class _DynamicImportSourceBindings:
             return self.source_context.tree_for_path(path)
         try:
             source = path.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=_dynamic_source_label(path))
+            tree = ast.parse(source, filename=_dynamic_source_label(path, repo_root=self.repo_root))
         except OSError, SyntaxError, UnicodeError, ValueError, RecursionError:
             tree = None
         self.trees[module] = tree
@@ -3935,7 +3954,7 @@ class _DynamicImportSourceBindings:
         # first. The inventory scanner still visits every deferred function body.
         scanner = _DynamicImportSourceScanner(
             source_path,
-            relative_path=_dynamic_source_label(source_path),
+            relative_path=_dynamic_source_label(source_path, repo_root=self.repo_root),
             source_bindings=self,
             source_context=self.source_context,
             root_model_schema_callbacks=schema_callbacks,
@@ -5513,7 +5532,11 @@ class _DynamicImportSourceBindings:
         if tree is None:
             self._module_execution_snapshots[module] = None
             return None
-        relative_path = member.relative_path if member is not None else _dynamic_source_label(path)
+        relative_path = (
+            member.relative_path
+            if member is not None
+            else _dynamic_source_label(path, repo_root=self.repo_root)
+        )
 
         self._module_execution_scans_in_progress.add(module)
         try:
@@ -5854,7 +5877,8 @@ class _DynamicImportSourceBindings:
             return unresolved_module_getattr_export()
         hook = bindings.hooks[0]
         snapshot = self._module_execution_snapshot(module)
-        expected_hook_identity = f"{_dynamic_source_label(path)}:{hook.lineno}:{hook.col_offset}"
+        source_label = _dynamic_source_label(path, repo_root=self.repo_root)
+        expected_hook_identity = f"{source_label}:{hook.lineno}:{hook.col_offset}"
         if (
             snapshot is None
             or not snapshot.namespace_complete
@@ -6919,7 +6943,7 @@ def _dynamic_scope_read_dependencies(
     )
 
 
-def _dynamic_source_paths(*scopes: str) -> list[Path]:
+def _dynamic_source_paths(*scopes: str, repo_root: Path | None = None) -> list[Path]:
     """Enumerate all selected Python paths, surfacing missing roots and walk errors."""
     ignored_parts = {
         ".git",
@@ -6933,8 +6957,9 @@ def _dynamic_source_paths(*scopes: str) -> list[Path]:
         "node_modules",
     }
     selected: list[Path] = []
+    selected_root = repo_root if repo_root is not None else REPO_ROOT
     for scope in scopes:
-        root = REPO_ROOT / scope
+        root = selected_root / scope
         try:
             root_mode = os.lstat(root).st_mode
         except OSError as error:
@@ -6964,15 +6989,16 @@ def _dynamic_source_paths(*scopes: str) -> list[Path]:
                 try:
                     directory_mode = os.lstat(directory_path).st_mode
                 except OSError as error:
+                    label = _import_source_path(directory_path, repo_root=repo_root)
                     raise DynamicImportCollectionError(
                         "source directory inspection failed under "
-                        f"{scope!r}: {_import_source_path(directory_path)}: "
+                        f"{scope!r}: {label}: "
                         f"{type(error).__name__}: {error}"
                     ) from error
                 if stat.S_ISLNK(directory_mode):
+                    label = _import_source_path(directory_path, repo_root=repo_root)
                     raise DynamicImportCollectionError(
-                        "non-ignored directory symlink under "
-                        f"{scope!r}: {_import_source_path(directory_path)}"
+                        f"non-ignored directory symlink under {scope!r}: {label}"
                     )
                 selected_directories.append(name)
             directories[:] = selected_directories
@@ -6987,14 +7013,14 @@ def _dynamic_source_paths(*scopes: str) -> list[Path]:
     return sorted(selected)
 
 
-def _dynamic_source_label(path: Path) -> str:
+def _dynamic_source_label(path: Path, *, repo_root: Path | None = None) -> str:
     """Validate a selected source path and return its lexical repository label.
 
     Source symlinks are permitted only when their resolved target remains inside the
     repository. Keeping the label lexical preserves the selected path in diagnostics,
     while the resolved containment check prevents reading through an external link.
     """
-    repository = REPO_ROOT.absolute()
+    repository = (repo_root if repo_root is not None else REPO_ROOT).absolute()
     try:
         lexical_path = path.absolute().relative_to(repository)
     except ValueError as error:
@@ -7003,7 +7029,7 @@ def _dynamic_source_label(path: Path) -> str:
         ) from error
 
     try:
-        resolved_repository = REPO_ROOT.resolve(strict=True)
+        resolved_repository = repository.resolve(strict=True)
         resolved_path = path.resolve(strict=True)
         resolved_path.relative_to(resolved_repository)
     except ValueError as error:
@@ -7461,7 +7487,12 @@ class _DynamicImportSourceScanner:
         self._definition_effects_only = root_model_schema_callbacks is not None
         self._root_model_schema_callbacks = root_model_schema_callbacks or {}
         self.source_path = source_path
-        self.relative_path = relative_path or _dynamic_source_label(source_path)
+        self.repo_root = source_bindings.repo_root if source_bindings is not None else None
+        if source_context is not None:
+            self.repo_root = source_context.repo_root
+        self.relative_path = relative_path or _dynamic_source_label(
+            source_path, repo_root=self.repo_root
+        )
         self.entries: list[dict[str, Any]] = []
         self.sink_sites: list[_DynamicImportSite] = []
         self._module_environment: dict[str, _DynamicImportBinding] = {}
@@ -7540,8 +7571,10 @@ class _DynamicImportSourceScanner:
         if source_bindings is not None and source_context is not None:
             source_bindings.invalidate_source_classes(source_context.source_class_effects or ())
         try:
-            source_path.resolve().relative_to(SRC_ROOT.resolve())
-            self.module_name: str | None = module_fqn_from_path(source_path)
+            source_path.resolve().relative_to(_selected_source_root(self.repo_root).resolve())
+            self.module_name: str | None = module_fqn_from_path(
+                source_path, repo_root=self.repo_root
+            )
         except OSError, RuntimeError, ValueError:
             self.module_name = None
 
@@ -12492,6 +12525,7 @@ class _DynamicImportSourceScanner:
             node,
             call_name=resolved_call,
             first_argument_binding=first_argument_binding,
+            repo_root=self.repo_root,
         )
         identity = f"{self.relative_path}:{node.lineno}:{resolved_call}:{pattern}"
         entry_id = f"dynamic-{_sha(identity)}"
@@ -13694,11 +13728,13 @@ class _DynamicImportSourceScanner:
                 self._scan_type_parameter_fields(scope, child_parent, pending)
 
 
-def collect_dynamic_imports() -> list[dict[str, Any]]:
-    paths = _dynamic_source_paths("src", "tools", "apps", "packages")
+def collect_dynamic_imports(*, repo_root: Path | None = None) -> list[dict[str, Any]]:
+    """Collect dynamic imports from the four selected source trees."""
+    selected_root = {} if repo_root is None else {"repo_root": repo_root.resolve()}
+    paths = _dynamic_source_paths("src", "tools", "apps", "packages", **selected_root)
     # This invocation owns one complete, byte-pinned source context. There is no
     # cross-call cache: any member or path-set change is reread before pruning.
-    source_context = _dynamic_read_source_context(paths)
+    source_context = _dynamic_read_source_context(paths, **selected_root)
     source_bindings = _DynamicImportSourceBindings(paths, source_context=source_context)
     local_context = replace(source_context, type_checking_effects=())
     first_entries: list[dict[str, Any]] = []
@@ -18394,6 +18430,7 @@ def _collect_runtime_import_edges(
     source_value_target_names: frozenset[str] | None = None,
     source_value_observations: list[dict[str, Any]] | None = None,
     include_unentered_source_functions: bool = False,
+    repo_root: Path | None = None,
 ) -> tuple[dict[str, set[str]], list[dict[str, Any]]]:
     """Build module-eager edges using source-identified, flow-joined call targets."""
     module_names = set(module_paths)
@@ -18447,7 +18484,7 @@ def _collect_runtime_import_edges(
                 source_class_base_unknown,
                 source_class_metaclasses,
                 is_package=module_paths[module].name == "__init__.py",
-                source_path=_import_source_path(module_paths[module]),
+                source_path=_import_source_path(module_paths[module], repo_root=repo_root),
                 source_value_observation_sites=(source_value_observation_sites or {}).get(
                     module, set()
                 ),
@@ -18799,7 +18836,9 @@ def collect_import_graph(
     module_names = set(module_paths)
     dispatch_observations: list[dict[str, Any]] = []
     if runtime_only:
-        edges, dispatch_observations = _collect_runtime_import_edges(trees, module_paths)
+        edges, dispatch_observations = _collect_runtime_import_edges(
+            trees, module_paths, repo_root=snapshot.repo_root
+        )
     else:
         edges = {module: set() for module in module_names}
         for module, tree in trees.items():
@@ -19164,15 +19203,39 @@ def validate_pickle_fixtures() -> list[Finding]:
     return findings
 
 
-def validate_dynamic_imports() -> list[Finding]:
+def _selected_dynamic_target_resolves(module: str, repo_root: Path) -> bool:
+    """Resolve a candidate module without executing any candidate initializer."""
+    search_locations = [str(repo_root / "src")]
+    for part in module.split("."):
+        if not part.isidentifier() or not search_locations:
+            return False
+        # Each lookup sees only the preceding package's selected path. Passing
+        # a single component also avoids importing a namespace package parent.
+        spec = PathFinder.find_spec(part, search_locations)
+        if spec is None:
+            return False
+        search_locations = list(spec.submodule_search_locations or ())
+    return True
+
+
+def validate_dynamic_imports(*, repo_root: Path | None = None) -> list[Finding]:
+    """Reconcile the dynamic registry against the selected repository sources."""
+    if repo_root is not None:
+        repo_root = repo_root.resolve()
+    registry_path = (
+        DYNAMIC_IMPORTS_PATH
+        if repo_root is None
+        else repo_root / "architecture" / "imports" / "dynamic.toml"
+    )
+    registry_label = _diagnostic_path(registry_path, repo_root=repo_root)
     try:
-        registry_text = DYNAMIC_IMPORTS_PATH.read_text(encoding="utf-8")
+        registry_text = registry_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return [
             Finding(
                 "dynamic_imports_gate",
                 "dynamic import registry is missing",
-                _diagnostic_path(DYNAMIC_IMPORTS_PATH),
+                registry_label,
             )
         ]
     except (OSError, UnicodeError) as error:
@@ -19180,7 +19243,7 @@ def validate_dynamic_imports() -> list[Finding]:
             Finding(
                 "dynamic_imports_gate",
                 "dynamic import registry cannot be read",
-                f"{_diagnostic_path(DYNAMIC_IMPORTS_PATH)}: {type(error).__name__}: {error}",
+                f"{registry_label}: {type(error).__name__}: {error}",
             )
         ]
     try:
@@ -19190,12 +19253,16 @@ def validate_dynamic_imports() -> list[Finding]:
             Finding(
                 "dynamic_imports_gate",
                 "dynamic import registry is malformed",
-                f"{_diagnostic_path(DYNAMIC_IMPORTS_PATH)}: {error}",
+                f"{registry_label}: {error}",
             )
         ]
 
     try:
-        current = collect_dynamic_imports()
+        current = (
+            collect_dynamic_imports()
+            if repo_root is None
+            else collect_dynamic_imports(repo_root=repo_root)
+        )
     except DynamicImportCollectionError as error:
         return [
             Finding(
@@ -19434,10 +19501,14 @@ def validate_dynamic_imports() -> list[Finding]:
         for target in allowed_targets:
             module = target.split(":", 1)[0]
             try:
-                found = importlib.util.find_spec(module)
-            except ImportError, ModuleNotFoundError, ValueError:
-                found = None
-            if found is None:
+                found = (
+                    importlib.util.find_spec(module) is not None
+                    if repo_root is None
+                    else _selected_dynamic_target_resolves(module, repo_root)
+                )
+            except ImportError, OSError, ValueError:
+                found = False
+            if not found:
                 findings.append(
                     Finding(
                         "dynamic_imports_gate",
@@ -19449,19 +19520,33 @@ def validate_dynamic_imports() -> list[Finding]:
 
 
 def validate_import_cycles(
-    *, source_snapshot: _ImportSourceSnapshot | None = None
+    *, source_snapshot: _ImportSourceSnapshot | None = None, repo_root: Path | None = None
 ) -> list[Finding]:
+    """Check the selected source graph against the same repository's cycle registry."""
+    if repo_root is not None:
+        repo_root = repo_root.resolve()
+    if source_snapshot is not None:
+        if repo_root is not None and source_snapshot.repo_root != repo_root:
+            raise ValueError("import source snapshot does not belong to the selected repository")
+        repo_root = source_snapshot.repo_root
+    registry_path = (
+        LAZY_IMPORTS_PATH
+        if repo_root is None
+        else repo_root / "architecture" / "imports" / "lazy.toml"
+    )
     findings: list[Finding] = []
-    if not LAZY_IMPORTS_PATH.exists():
+    if not registry_path.exists():
         findings.append(
             Finding(
-                "import_cycles_gate", "lazy import registry is missing", _rel(LAZY_IMPORTS_PATH)
+                "import_cycles_gate",
+                "lazy import registry is missing",
+                _diagnostic_path(registry_path, repo_root=repo_root),
             )
         )
     else:
-        data = tomllib.loads(LAZY_IMPORTS_PATH.read_text(encoding="utf-8"))
+        data = tomllib.loads(registry_path.read_text(encoding="utf-8"))
         allowed = {tuple(sorted(entry["modules"])) for entry in data.get("allowed_cycle", [])}
-        snapshot = source_snapshot or _collect_import_source_snapshot()
+        snapshot = source_snapshot or _collect_import_source_snapshot(repo_root=repo_root)
         full_graph = collect_import_graph(source_snapshot=snapshot, allow_incomplete=True)
         eager_graph = collect_import_graph(
             runtime_only=True, source_snapshot=snapshot, allow_incomplete=True
@@ -19565,16 +19650,27 @@ def _blueprint_source_and_targets() -> list[str]:
     ]
 
 
-def validate_reexport_shim_shapes() -> list[Finding]:
+def validate_reexport_shim_shapes(*, repo_root: Path | None = None) -> list[Finding]:
+    """Validate Python re-export shims selected by the repository's manifest."""
     findings: list[Finding] = []
-    shims_path = REPO_ROOT / "architecture" / "shims.toml"
+    root = REPO_ROOT if repo_root is None else repo_root.resolve()
+    shims_path = root / "architecture" / "shims.toml"
     if not shims_path.exists():
         return findings
     data = tomllib.loads(shims_path.read_text(encoding="utf-8"))
     for shim in data.get("shim", []):
         if shim.get("type") != "python_reexport":
             continue
-        source_path = _shim_source_python_path(REPO_ROOT / str(shim.get("source_path", "")))
+        source_path = _shim_source_python_path(root / str(shim.get("source_path", "")))
+        if repo_root is not None and not source_path.resolve().is_relative_to(root):
+            findings.append(
+                Finding(
+                    "reexport_shim_shape_gate",
+                    "shim source is outside the selected repository",
+                    str(shim.get("source_path", "")),
+                )
+            )
+            continue
         tree = _parse_python(source_path)
         if tree is None:
             findings.append(
@@ -19589,7 +19685,7 @@ def validate_reexport_shim_shapes() -> list[Finding]:
                     Finding(
                         "reexport_shim_shape_gate",
                         "python re-export shim uses star import",
-                        f"{_rel(source_path)}:{node.lineno}",
+                        f"{_rel(source_path, repo_root=root)}:{node.lineno}",
                     )
                 )
     return findings

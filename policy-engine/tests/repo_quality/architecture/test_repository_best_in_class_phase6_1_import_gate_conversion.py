@@ -5,8 +5,14 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from tools.quality.validation import architecture_report_only_contracts as contracts
-from tools.quality.validation import check_package_import_gates, directory_health
+from tools.quality.validation import (
+    check_package_import_gates,
+    decomposition_preflight,
+    directory_health,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKSPACE_ROOT = REPO_ROOT.parent
@@ -113,6 +119,172 @@ def test_phase6_1_conversion_report_covers_all_package_import_gates() -> None:
     assert summary["package_layout"]["mode"] == "report_only"
     assert summary["name_collisions"]["mode"] == "report_only"
     assert summary["shim_debt"]["expired_count"] == 0
+
+
+_IMPORT_GATE_REVIEW = {
+    "review_owner": "team-architecture",
+    "reviewed_at": "2026-11-30",
+    "review_expires": "2027-05-30",
+}
+
+
+def _write_checkout_for_import_gates(root: Path) -> None:
+    for relative in (
+        "src/polisyos/scientist",
+        "src/polisyos/foundry",
+        "tools",
+        "apps",
+        "packages",
+        "architecture/imports",
+    ):
+        (root / relative).mkdir(parents=True)
+    sources = {
+        "pyproject.toml": "[project]\n",
+        "architecture/imports/dynamic.toml": decomposition_preflight.render_dynamic_imports_toml(
+            [], review_metadata=_IMPORT_GATE_REVIEW
+        ),
+        "architecture/imports/lazy.toml": "[lazy_imports]\n",
+        "architecture/shims.toml": (
+            '[[shim]]\ntype = "python_reexport"\nsource_path = "tools/shim.py"\n'
+        ),
+        "src/polisyos/scientist/a.py": "import polisyos.scientist.b\n",
+        "src/polisyos/scientist/b.py": "B = 1\n",
+        "tools/shim.py": "from polisyos.scientist.b import B\n",
+    }
+    for relative, source in sources.items():
+        (root / relative).write_text(source, encoding="utf-8")
+
+
+def _use_default_import_checkout(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    monkeypatch.setattr(decomposition_preflight, "REPO_ROOT", root)
+    monkeypatch.setattr(decomposition_preflight, "SRC_ROOT", root / "src")
+    monkeypatch.setattr(
+        decomposition_preflight, "DYNAMIC_IMPORTS_PATH", root / "architecture/imports/dynamic.toml"
+    )
+    monkeypatch.setattr(
+        decomposition_preflight, "LAZY_IMPORTS_PATH", root / "architecture/imports/lazy.toml"
+    )
+
+
+def test_phase6_1_import_subgates_read_only_the_selected_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    healthy = tmp_path / "healthy"
+    candidate = tmp_path / "candidate"
+    _write_checkout_for_import_gates(healthy)
+    _write_checkout_for_import_gates(candidate)
+    (candidate / "src/polisyos/scientist/a.py").write_text(
+        'import polisyos.scientist.b\nimport importlib\nimportlib.import_module("polisyos.scientist.b")\n',
+        encoding="utf-8",
+    )
+    (candidate / "src/polisyos/scientist/b.py").write_text(
+        "import polisyos.scientist.a\n", encoding="utf-8"
+    )
+    shim = candidate / "tools/shim.py"
+    shim.write_text("from polisyos.scientist.b import *\n", encoding="utf-8")
+
+    def findings(root: Path) -> list[tuple[str, str, str]]:
+        return [
+            (item.check, item.message, item.detail)
+            for gate in (
+                contracts._validate_dynamic_imports_gate,
+                contracts._validate_import_cycles_gate,
+                contracts._validate_reexport_shim_shape_gate,
+            )
+            for item in gate(root)
+        ]
+
+    _use_default_import_checkout(monkeypatch, healthy)
+    expected = [
+        (
+            "dynamic-imports",
+            "dynamic import call is not registered",
+            "('src/polisyos/scientist/a.py', 3, 'importlib.import_module', 'polisyos.scientist.b')",
+        ),
+        (
+            "import-cycle",
+            "new module-eager import cycle",
+            "polisyos.scientist.a, polisyos.scientist.b",
+        ),
+        ("reexport-shim-shape", "python re-export shim uses star import", "tools/shim.py:1"),
+    ]
+    assert findings(healthy) == []
+    assert findings(candidate) == expected
+    assert contracts._import_cycles_summary(candidate)["new_cycle_count"] == 1
+
+    _use_default_import_checkout(monkeypatch, candidate)
+    assert findings(candidate) == expected
+    assert findings(healthy) == []
+    assert contracts._import_cycles_summary(healthy)["new_cycle_count"] == 0
+
+    shim.write_bytes(b"\xff")
+    assert [item.message for item in contracts._validate_reexport_shim_shape_gate(candidate)] == [
+        "shim source is not parseable"
+    ]
+    snapshot = decomposition_preflight._collect_import_source_snapshot(repo_root=healthy)
+    with pytest.raises(ValueError, match="does not belong to the selected repository"):
+        decomposition_preflight.validate_import_cycles(
+            repo_root=candidate, source_snapshot=snapshot
+        )
+
+
+def test_phase6_1_dynamic_import_gate_resolves_selected_provider_without_loading_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default = tmp_path / "default"
+    candidate = tmp_path / "candidate"
+    _write_checkout_for_import_gates(default)
+    _write_checkout_for_import_gates(candidate)
+    _use_default_import_checkout(monkeypatch, default)
+    source_file = "src/polisyos/scientist/plugin_slot.py"
+    provider = "polisyos.scientist.selected_probe.provider"
+    group = "polisyos.scientist_nodes"
+    pattern = f"group:{group}"
+    (candidate / source_file).write_text(
+        "from importlib.metadata import entry_points\n"
+        "from polisyos.scientist.source_factory import PathLookingFactory\n"
+        "PathLookingFactory().path().exists()\n"
+        f'entry_points(group="{group}")\n',
+        encoding="utf-8",
+    )
+    (candidate / "src/polisyos/scientist/source_factory.py").write_text(
+        "from pathlib import Path\n\n"
+        "class PathLookingFactory:\n"
+        "    def path(self) -> Path:\n"
+        '        return Path("/tmp")\n',
+        encoding="utf-8",
+    )
+    (candidate / "pyproject.toml").write_text(
+        f'[project.entry-points."{group}"]\nselected_node = "{provider}:Node"\n',
+        encoding="utf-8",
+    )
+    for root in (default, candidate):
+        package = root / "src/polisyos/scientist/selected_probe"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            'raise RuntimeError("candidate initializer must never run")\n', encoding="utf-8"
+        )
+        (package / "provider.py").write_text("class Node: ...\n", encoding="utf-8")
+    (default / "pyproject.toml").write_text(
+        f'[project.entry-points."{group}"]\nother_node = "polisyos.scientist.b:B"\n',
+        encoding="utf-8",
+    )
+    entries = decomposition_preflight.collect_dynamic_imports(repo_root=candidate)
+    assert [
+        (entry["source_file"], entry["pattern"], entry["allowed_targets"]) for entry in entries
+    ] == [(source_file, pattern, [provider])]
+    registry = decomposition_preflight.render_dynamic_imports_toml(
+        entries, review_metadata=_IMPORT_GATE_REVIEW
+    )
+    (candidate / "architecture/imports/dynamic.toml").write_text(registry, encoding="utf-8")
+    assert contracts._validate_dynamic_imports_gate(candidate) == []
+
+    provider_path = candidate / "src/polisyos/scientist/selected_probe/provider.py"
+    provider_path.rename(provider_path.with_suffix(".txt"))
+    selected = contracts._validate_dynamic_imports_gate(candidate)
+    assert [(item.message, item.detail) for item in selected] == [
+        ("allowed dynamic import target does not resolve", f"{source_file}:4 -> {provider}")
+    ]
 
 
 def test_phase6_1_report_only_gate_registry_lists_converted_gates() -> None:

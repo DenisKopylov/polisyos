@@ -114,7 +114,7 @@ shell.
 - [`../../docs/reference/api/artifacts.md`](../../docs/reference/api/artifacts.md)
 - [`../../docs/reference/operations/observability-topology.md`](../../docs/reference/operations/observability-topology.md)
 
-Last updated: 2026-11-30
+Last updated: 2026-12-01
 
 ## Acquisition history v3 rollout
 
@@ -156,6 +156,14 @@ generated type is less specific; they do not issue a server grant or replace
 the OpenAPI contract. Regenerate the full client family from OpenAPI when that
 contract changes, and use `check_runtime_api_contract.py` to detect byte drift.
 
+For ordinary data-snapshot launches, generated `launch_run` types expose an
+optional route-owned `Idempotency-Key`. Runtime owns the durable intent binding;
+the generated client only transports the header. This is separate from the
+required key and IndexedDB recovery flow for natural-language launches, and
+from the middleware's optional `X-Idempotency-Key`. See the
+[control API contract](../../docs/reference/api/control.md) for retry scope and
+conflict behavior.
+
 Production transport modules consume generated API shapes and shared domain
 parsers. `pnpm check:architecture` checks this boundary in both runtime imports
 and TypeScript type references. Colocated API unit tests can mount feature
@@ -166,6 +174,38 @@ timeline displays recorded event occurrences. Selecting a source-valid marker
 uses its explicit validity coordinate and preserves the independently selected
 transaction coordinate. The first request after navigation uses the new URL
 scope, including an absent transaction coordinate when the URL omits it.
+
+### Fabric decision quantities and profile lineage
+
+The run overview sends its committed temporal selector with the
+`fabric-decision-data` request and includes that selector in the query-cache
+key. Before converting the response into quantities, the hook checks its
+`temporal_scope` against the request: each explicit selector must be preserved,
+and an instant must match at the API's millisecond precision. Runtime may
+materialize omitted valid/transaction clocks for a dated or named-snapshot
+request; a branch/scenario-only request cannot acquire non-null clocks. A
+fully unscoped request accepts only a null/unscoped response. A mismatched
+HTTP 200 becomes the existing panel load error before quantity conversion or a
+lineage POST. On refresh, the overview withholds previously displayed
+quantities while that error is active.
+
+For an admitted response, the overview enables lineage only when the returned
+run ID matches the requested run, then derives selectors from the returned
+quantities and passes the selected artifact references and effective response
+scope into lineage batch/admission reads. The UI keeps an unestablished profile
+binding visible as a limitation rather than treating it as trust.
+
+The colocated
+[`useRunFabricDecisionData.test.tsx`](src/api/hooks/useRunFabricDecisionData.test.tsx)
+uses controlled Runtime client responses to check route arguments, selected
+refs, partial-scope defaults, mismatched-response refusal, stale-value
+withholding, and the absence of a follow-on lineage request after refusal. The
+reviewed 28-test R2 cut uses controlled responses; it does not exercise a live
+Fabric producer. The consumer behavior is bound to source blobs
+`useRunFabricDecisionData.ts` `09bdb40c52f3c16f0ecd70f3ff5bbeafca29aa91`,
+`RunOverviewProfileLineage.tsx` `d582166b4f0d399193c16cde0008d7e17c45610e`,
+and test `useRunFabricDecisionData.test.tsx`
+`8d87195fd7264ecf858d5f39cc67f50062ca91df`.
 
 Before a billable natural-language launch, the dashboard records the caller
 scope, request-body digest, and idempotency key in IndexedDB. An unresolved

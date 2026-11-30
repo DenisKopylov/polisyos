@@ -84,6 +84,23 @@ returned `ArrayBuffer`.
 - ESM import surface for the reference shell:
   [`canonicalRuntimeApiClient.js`](canonicalRuntimeApiClient.js)
 
+## Ordinary Workflow Launch Key
+
+The generated `launch_run` operation models `Idempotency-Key` as an optional
+header for `POST /api/v1/control/runs`. A caller that supplies it should choose
+the key before the first request and reuse it only for the same request intent
+under the same verified actor, tenant, and cell. Runtime owns the durable
+binding and replay/refusal behavior; this client forwards the typed request but
+does not persist launch intent or resolve an ambiguous outcome for the caller.
+
+This header is distinct from the optional middleware `X-Idempotency-Key`, which
+does not replace the route-owned key. The natural-language launch operation has
+its own required `Idempotency-Key` contract. See the
+[control API contract](../../docs/reference/api/control.md) for the exact
+retry and conflict behavior. These generated types were inspected at snapshot
+`d02335d79d2a026622a96c2fed7028b2e1ead31a`; the Runtime API contract checker was
+not run for this README update.
+
 ## Registered source and cancellation transport
 
 The generated client exposes the Runtime API's registered SQL registration,
@@ -268,6 +285,6 @@ generated types by hand.
 - [`../../docs/reference/api/artifacts.md`](../../docs/reference/api/artifacts.md)
 - [`../../src/polisyos/runtime/http/README.md`](../../src/polisyos/runtime/http/README.md)
 
-Last updated: 2026-10-10
+Last updated: 2026-12-01
 
 The generated runs operation group also includes POST and GET for the run-bound predictive-calibration candidate diagnostic. Regenerate both client surfaces from the OpenAPI schema after changing its request or response contract; the client is transport only and carries no predictive or causal authority.

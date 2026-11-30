@@ -97,7 +97,40 @@ def solve_transportability(
     privacy_context: TransportPrivacyContext | None = None,
     surrogate_data_profile: object = Y0_SURROGATE_DATA_PROFILE_ABSENT,
 ) -> TransportabilityResult:
-    """Solve transportability helper."""
+    """Solve a scalar transportability query against a selection diagram.
+
+    The solver validates the supplied graph profile before selecting an
+    identification path. Unsupported or incomplete cases remain typed
+    outcomes rather than being reported as an identified result. Any result
+    is conditional on the declared graph and inputs; this function does not
+    discover or verify real-world causal structure, establish that target data
+    or assumptions hold, or authorize a policy recommendation.
+
+    Args:
+        selection_diagram: Caller-supplied graph and population-selection nodes
+            for the query.
+        query_treatment: Canonical treatment variable in the diagram.
+        query_outcome: Canonical outcome variable in the diagram.
+        solver_mode: Solver route to use, such as ``auto``, ``symbolic``, or
+            ``full_auto``.
+        allow_degraded_transport: Whether the selected route may try its
+            declared degraded fallback.
+        pag_identification_policy: Optional policy for PAG/CPDAG identification
+            candidates.
+        pag_max_dag_samples: Maximum sampled completions for probabilistic PAG
+            handling.
+        pag_threshold: Support threshold used by probabilistic PAG handling.
+        pag_seed: Seed for reproducible PAG completion sampling.
+        capability_contract: Optional contract describing available causal
+            backends.
+        privacy_context: Optional privacy constraints applied to the result.
+        surrogate_data_profile: Caller-declared Y0 surrogate-data profile, or
+            the typed absent sentinel.
+
+    Returns:
+        A typed ``TransportabilityResult`` describing the selected computation
+        or its bounded/unsupported outcome.
+    """
     mode = _normalize_solver_mode(solver_mode)
     selection_diagram, malformed_graph_refusal = validate_scalar_graph_selection_diagram(
         selection_diagram,

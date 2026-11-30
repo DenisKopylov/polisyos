@@ -83,6 +83,42 @@ bootstrap logs before the JSON document on stdout.
 | `suggest_adapter_methods()`           | Two methods do not link directly.                                                                   |
 | `authoring_catalog_payload()`         | Prompt or docs generation needs a compact family summary.                                           |
 
+## Selection History
+
+`SelectionHistoryStore` keeps execution outcomes used by Foundry's advisor and
+runtime predictor. Its `MethodExecutionRecord.timestamp` is the time the
+execution record was made; the rolling `success_rate()` window uses that value.
+It is selection telemetry, not a source-validity, observation, transaction,
+policy-effective, or evidence-currentness time.
+
+The global store is process-local. A new process does not populate its in-memory
+history by reading the JSONL file automatically. Configure the user-state root
+with `POLISYOS_FOUNDRY_STATE_HOME` or pass an explicit `persist_path`, then call
+`import_jsonl()` when the persisted history is intentionally needed. Import
+validates every non-empty row before mutating the store. `clear_existing=True`
+clears only after that validation succeeds; successful imports append to each
+method's history in file order, so importing the same file again without
+clearing adds duplicate rows.
+
+This history supports advisory method selection and runtime prediction. It does
+not qualify a method, establish causal evidence, or authorize a recommendation.
+The selection-history and direct transport claims below were inspected against
+snapshot `d02335d79d2a026622a96c2fed7028b2e1ead31a`. Relevant source-level
+coverage lives in `tests/unit/foundry/methods/selection/test_history_paths.py`
+and `tests/unit/foundry/methods/catalog/causal/test_transport_check.py`; these
+tests were not run for this documentation update.
+
+## Direct Transportability Query
+
+The causal catalog exports `solve_transportability()` for a caller-supplied
+`SelectionDiagram` and treatment/outcome query. It validates the scalar graph
+profile and returns a typed `TransportabilityResult`, including bounded or
+unsupported outcomes when the selected path cannot establish a result. The
+result is conditional on the declared graph and inputs: this solver does not
+discover or verify real-world causal structure, establish that target data or
+assumptions hold, or authorize a policy recommendation. See the causal package
+README for its graph-admission and solver boundaries.
+
 ## Truthfulness Tiers
 
 Catalog rows carry `truthfulness_tier` so docs and planners do not present every

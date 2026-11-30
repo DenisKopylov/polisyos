@@ -113,11 +113,20 @@ Capability output reports only executable Y0 `direct` and `trso` families when t
 | `build_strategic_response_bundle()`      | Builds the strategic response input bundle.                 |
 | `OptimalPolicyLearner`                   | Learner for policy-selection oriented causal workflows.     |
 | `CheckTransportability`                  | Transportability gate for cross-context use.                |
+| `solve_transportability()`                | Validates and evaluates a scalar query over a supplied selection diagram. |
 | `transport_bounds()`                     | Computes transportability bounds.                           |
 | `SpaceTimeSPDEGComputation`              | FEM SPDE g-computation for ST-DSCM policy spillovers.       |
 | `simulate_reaction_diffusion_response()` | Validation helper for nonlinear reaction-diffusion systems. |
 
 → Full reference: [docs/reference/foundry/index.md](../../../../../../docs/reference/foundry/index.md)
+
+`solve_transportability()` returns a typed `TransportabilityResult`; an
+identified status is conditional on its admitted graph and declared inputs.
+The helper does not establish that the supplied graph or transport assumptions
+match an observed population, and it does not grant recommendation or
+publication authority. This public-surface description reflects source
+inspection at snapshot `d02335d79d2a026622a96c2fed7028b2e1ead31a`; no solver
+scenario was run for this documentation update.
 
 ## Internal Layout
 
@@ -519,7 +528,7 @@ Linux DoWhy worker or empirical causal validity.
 
 ## Current State
 
-- Last updated: 2026-10-14
+- Last updated: 2026-12-01
 - The source inventory is the Python module tree below this directory,
   including subpackages; the public export surface is `__all__` in
   `__init__.py`. Fixed totals are omitted because these use different

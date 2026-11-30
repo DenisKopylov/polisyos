@@ -19,7 +19,14 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from polisyos.core.artifacts import ArtifactID, ArtifactManifest, ArtifactRef, CanonInfo, SchemaInfo
+from polisyos.core.artifacts import (
+    ArtifactID,
+    ArtifactManifest,
+    ArtifactRef,
+    CanonInfo,
+    SchemaInfo,
+    artifact_reference_parts,
+)
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
 from polisyos.core.contracts.chronology import CHRONOLOGY_CANON_SPEC
 
@@ -524,8 +531,9 @@ def c4_profile(record: str) -> C4PersistedProfileSpec:
 
 
 def _raw_value(value: Any, *, by_alias: bool = False) -> Any:
-    if isinstance(value, ArtifactID):
-        return str(value)
+    if type.__subclasscheck__(ArtifactID, type(value)):
+        artifact_id, _, _ = artifact_reference_parts(value)
+        return artifact_id.root
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, BaseModel):

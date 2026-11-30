@@ -11,8 +11,15 @@ from pathlib import Path
 
 import pytest
 from pydantic import Field, create_model
+from pydantic_core import PydanticSerializationError
 
-from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, CanonInfo, SchemaInfo
+from polisyos.core.artifacts import (
+    ArtifactID,
+    ArtifactRef,
+    ArtifactWriteOptions,
+    CanonInfo,
+    SchemaInfo,
+)
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.canon import CanonSpec, from_canonical_bytes, to_canonical_bytes
 from polisyos.core.contracts.c4_persisted_profiles import (
@@ -905,6 +912,43 @@ def test_head_statement_round_trips_without_prefilled_self_ref(tmp_path: Path) -
                 "head_ref": persisted.head_ref.model_dump(mode="json"),
             },
         )
+
+
+def test_head_digest_uses_the_stored_root_receipt_artifact_id(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    statement = _persisted_head(store, owner_key=_owner_key("d"), seed="e").statement
+    root_ref = statement.root_receipt_ref.model_copy(
+        update={"manifest_profile_sha256": "sha256:" + "6" * 64}
+    )
+    statement = statement.model_copy(update={"root_receipt_ref": root_ref})
+    persisted_ref, expected_hash = _persist_profiled_statement(
+        store=store,
+        record="claim_ledger_head",
+        value=statement,
+    )
+    expected_bytes = store.get_bytes(persisted_ref)
+    displays: list[str] = []
+
+    class DisplayId(ArtifactID):
+        def __str__(self) -> str:
+            displays.append("display")
+            return "sha256:" + "f" * 64
+
+    selected_ref = root_ref.model_copy(
+        update={"artifact_id": DisplayId.model_construct(root_ref.artifact_id.root)}
+    )
+    selected = statement.model_copy(update={"root_receipt_ref": selected_ref})
+    assert c4_canonical_bytes("claim_ledger_head", selected) == expected_bytes
+    assert c4_semantic_digest("claim_ledger_head", selected) == expected_hash
+    assert displays == []
+
+    corrupted_ref = root_ref.model_copy(
+        update={"artifact_id": DisplayId.model_construct("invalid id")}
+    )
+    corrupted = statement.model_copy(update={"root_receipt_ref": corrupted_ref})
+    with pytest.raises(PydanticSerializationError, match="ArtifactID"):
+        c4_semantic_digest("claim_ledger_head", corrupted)
+    assert displays == []
 
 
 def test_mutated_head_statement_under_old_pointer_fails(tmp_path: Path) -> None:

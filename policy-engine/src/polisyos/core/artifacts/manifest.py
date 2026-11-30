@@ -273,7 +273,7 @@ class ArtifactRef(BaseModel):
 
     @field_serializer("artifact_id")
     def _serialize_artifact_id(self, value: object) -> str:
-        return str(value)
+        return _revalidate_artifact_id(value).root
 
     @field_validator("manifest_profile_sha256")
     @classmethod

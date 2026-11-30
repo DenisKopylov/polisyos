@@ -26,6 +26,7 @@ from polisyos.core.artifacts import (
     InputRef,
     RawManifestBytesReader,
     SchemaInfo,
+    artifact_reference_parts,
     input_ref_from_artifact_ref,
 )
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
@@ -242,8 +243,9 @@ def _sha256(*chunks: bytes) -> Digest:
 
 
 def _raw(value: Any) -> Any:
-    if isinstance(value, ArtifactID):
-        return str(value)
+    if type.__subclasscheck__(ArtifactID, type(value)):
+        artifact_id, _, _ = artifact_reference_parts(value)
+        return artifact_id.root
     if isinstance(value, BaseModel):
         return {
             field.alias or name: _raw(getattr(value, name))

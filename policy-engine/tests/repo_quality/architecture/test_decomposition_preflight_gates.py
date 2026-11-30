@@ -10080,17 +10080,26 @@ signature_path.stat().st_mode & 0o777
     assert scanner.scan(ast.parse(source)) == []
 
 
-@pytest.mark.parametrize("preceding_owners", [False, True], ids=["manifest", "profile-and-adapter"])
+@pytest.mark.parametrize("scope", ["manifest", "profile-and-adapter", "persisted-contracts"])
 def test_dynamic_import_preserves_artifact_id_across_manifest_type_checks(
-    preceding_owners: bool,
+    scope: str,
 ) -> None:
-    scanned = ("core/artifacts/manifest.py",)
-    if preceding_owners:
-        scanned = ("core/artifacts/canonical_profile.py", "core/artifacts/ir_adapter.py", *scanned)
-    paths = tuple(
-        REPO_ROOT / "src/polisyos" / path
-        for path in (*scanned, "core/artifacts/ids.py", "core/components/ids.py")
-    )
+    preceding = {
+        "manifest": (),
+        "profile-and-adapter": (
+            "core/artifacts/canonical_profile.py",
+            "core/artifacts/ir_adapter.py",
+        ),
+        "persisted-contracts": (
+            "core/contracts/c4_persisted_profiles.py",
+            "core/contracts/epoch.py",
+        ),
+    }[scope]
+    scanned = (*preceding, "core/artifacts/manifest.py")
+    supporting = ("core/artifacts/ids.py", "core/components/ids.py")
+    if scope == "persisted-contracts":
+        supporting += ("core/artifacts/__init__.py", "core/contracts/chronology.py")
+    paths = tuple(REPO_ROOT / "src/polisyos" / path for path in (*scanned, *supporting))
     context = preflight._dynamic_read_source_context(paths)
     bindings = preflight._DynamicImportSourceBindings(paths, source_context=context)
     entries = []
@@ -10104,7 +10113,9 @@ def test_dynamic_import_preserves_artifact_id_across_manifest_type_checks(
         entries.extend(scanner.scan(context.tree_for(member)))
 
     expected = (
-        [("src/polisyos/core/artifacts/canonical_profile.py", "name")] if preceding_owners else []
+        [("src/polisyos/core/artifacts/canonical_profile.py", "name")]
+        if scope == "profile-and-adapter"
+        else []
     )
     assert [(entry["source_file"], entry["pattern"]) for entry in entries] == expected  # noqa: S101
     artifact_id = "polisyos.core.artifacts.ids.ArtifactID"

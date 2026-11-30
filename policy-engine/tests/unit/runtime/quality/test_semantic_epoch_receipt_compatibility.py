@@ -16,6 +16,29 @@ from polisyos.core.contracts import epoch as epoch_contract
 from polisyos.runtime.quality import semantic_epoch
 
 
+def test_epoch_serialization_validates_the_stored_artifact_id() -> None:
+    class DisplayId(artifacts.ArtifactID):
+        def __str__(self) -> str:
+            return "display label"
+
+    wire = "sha256:" + "a" * 64
+    canonical = epoch_contract.canonical_epoch_bytes({"artifact_id": wire})
+    assert (
+        epoch_contract.canonical_epoch_bytes(
+            {"artifact_id": artifacts.ArtifactID.model_validate(wire)}
+        )
+        == canonical
+    )
+    assert (
+        epoch_contract.canonical_epoch_bytes({"artifact_id": DisplayId.model_construct(wire)})
+        == canonical
+    )
+    with pytest.raises(ValidationError):
+        epoch_contract.canonical_epoch_bytes(
+            {"artifact_id": DisplayId.model_construct("invalid id")}
+        )
+
+
 def test_historical_production_receipt_wire_shape_survives_profiled_readback(
     tmp_path: Path,
 ) -> None:

@@ -3860,8 +3860,8 @@
         {
           "module": "polisyos.core.llm",
           "facade_mode_observed": "eager_exports",
-          "export_count": 26,
-          "known_export_count": 26,
+          "export_count": 28,
+          "known_export_count": 28,
           "exports": [
             "SECRET_AND_PII_SCAN_SCOPES",
             "SECRET_PII_DETECTOR_VERSION",
@@ -3884,10 +3884,12 @@
             "replay_llm_usage_payload",
             "retry_async",
             "scan_secret_and_pii",
+            "LLMManagedProducerOutcomeError",
             "LLMProducerAdmissionGuard",
             "LLMProducerEvent",
             "LLMProducerIntent",
             "LLMSettlementOwnershipError",
+            "has_managed_prepared_producer_request",
             "normalize_llm_cost_evidence"
           ],
           "has___getattr__": false,
@@ -3914,8 +3916,8 @@
                 "path": "src/polisyos/core/llm/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 2300,
-                "sha256": "63a97fbfddbbd1fa91a9a474aaf562867311a144b92de65bcb33a3deac0401dd"
+                "bytes": 2638,
+                "sha256": "43fa1043ed553c083df8117db50cc78ecd6b5ff134c49d3598025a0040fa7965"
               },
               {
                 "path": "src/polisyos/core/llm",

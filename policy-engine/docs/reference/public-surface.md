@@ -384,7 +384,7 @@ timestamps
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
-| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 26 |
+| `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 28 |
 | `polisyos.core.llm.cache_settlement` | `src/polisyos/core/llm/cache_settlement.py` | `eager_exports` | 8 |
 | `polisyos.core.observability` | `src/polisyos/core/observability/__init__.py` | `eager_exports` | 25 |
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
@@ -1950,7 +1950,7 @@ SafetyPass
 - Facade: `eager_exports`
 - Summary: Exports LLM pricing, retry, tracing, and response-normalization helpers.
 
-<details><summary>Entrypoint exports (26)</summary>
+<details><summary>Entrypoint exports (28)</summary>
 
 ```text
 SECRET_AND_PII_SCAN_SCOPES
@@ -1974,10 +1974,12 @@ recorded_llm_usage_payload
 replay_llm_usage_payload
 retry_async
 scan_secret_and_pii
+LLMManagedProducerOutcomeError
 LLMProducerAdmissionGuard
 LLMProducerEvent
 LLMProducerIntent
 LLMSettlementOwnershipError
+has_managed_prepared_producer_request
 normalize_llm_cost_evidence
 ```
 

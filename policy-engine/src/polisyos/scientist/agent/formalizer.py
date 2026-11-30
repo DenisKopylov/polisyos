@@ -18,8 +18,7 @@ from pydantic import ValidationError
 from polisyos.common.logger import get_logger
 from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.canon import truncated_hash
-from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError
-from polisyos.core.llm.traced_client import has_managed_prepared_producer_request
+from polisyos.core.llm import LLMManagedProducerOutcomeError, has_managed_prepared_producer_request
 from polisyos.ir.governance.policy_spec import InterventionSpec as TrinityInterventionSpec
 from polisyos.ir.governance.policy_spec import ParameterSpec, PolicySpec
 from polisyos.ir.governance.problem_frame import (

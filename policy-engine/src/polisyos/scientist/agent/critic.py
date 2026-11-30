@@ -12,8 +12,7 @@ from typing import Any
 from polisyos.common.logger import get_logger
 from polisyos.common.serialization import extract_llm_json_object
 from polisyos.core.canon import content_hash, truncated_hash
-from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError
-from polisyos.core.llm.traced_client import has_managed_prepared_producer_request
+from polisyos.core.llm import LLMManagedProducerOutcomeError, has_managed_prepared_producer_request
 from polisyos.ir.trinity import TrinityBundle
 from polisyos.scientist.agent._llm_timeouts import resolve_agent_llm_timeout_s
 from polisyos.scientist.agent.feasibility import FeasibilityProbe

@@ -49,6 +49,9 @@ from polisyos.core.llm.response import (
     normalize_llm_cost_evidence as normalize_llm_cost_evidence,
 )
 from polisyos.core.llm.settlement import (
+    LLMManagedProducerOutcomeError as LLMManagedProducerOutcomeError,
+)
+from polisyos.core.llm.settlement import (
     LLMProducerAdmissionGuard as LLMProducerAdmissionGuard,
 )
 from polisyos.core.llm.settlement import (
@@ -60,13 +63,18 @@ from polisyos.core.llm.settlement import (
 from polisyos.core.llm.settlement import (
     LLMSettlementOwnershipError as LLMSettlementOwnershipError,
 )
+from polisyos.core.llm.traced_client import (
+    has_managed_prepared_producer_request as has_managed_prepared_producer_request,
+)
 
 __all__.extend(
     [
+        "LLMManagedProducerOutcomeError",
         "LLMProducerAdmissionGuard",
         "LLMProducerEvent",
         "LLMProducerIntent",
         "LLMSettlementOwnershipError",
+        "has_managed_prepared_producer_request",
         "normalize_llm_cost_evidence",
     ]
 )

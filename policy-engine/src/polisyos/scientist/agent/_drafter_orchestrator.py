@@ -1134,19 +1134,19 @@ class MultiPassLLMDrafter(
 
 
 def _has_managed_prepared_request(client: object, request: Mapping[str, Any]) -> bool:
-    from polisyos.core.llm.traced_client import has_managed_prepared_producer_request
+    from polisyos.core.llm import has_managed_prepared_producer_request
 
     return has_managed_prepared_producer_request(client, request)
 
 
 def _is_managed_producer_outcome_error(exc: BaseException) -> bool:
-    from polisyos.core.llm.settlement import LLMManagedProducerOutcomeError
+    from polisyos.core.llm import LLMManagedProducerOutcomeError
 
     return isinstance(exc, LLMManagedProducerOutcomeError)
 
 
 def _mark_managed_response_invalid(client: object, request: Mapping[str, Any]) -> None:
-    from polisyos.core.llm.traced_client import TracedLLMClient
+    from polisyos.core.llm import TracedLLMClient
 
     if type(client) is not TracedLLMClient:
         return
@@ -1157,7 +1157,7 @@ def _mark_managed_response_invalid(client: object, request: Mapping[str, Any]) -
 
 
 def _managed_recording_call_cursor(client: object) -> tuple[object, int] | None:
-    from polisyos.core.llm.traced_client import TracedLLMClient
+    from polisyos.core.llm import TracedLLMClient
 
     if type(client) is not TracedLLMClient:
         return None

@@ -39,16 +39,14 @@ from polisyos.core.contracts.control import (
     ExecutionProfile,
     OperatorDiagnostic,
 )
-from polisyos.core.contracts.protected_promotion import (
-    ProtectedPromotionEffectReceipt,
-    ProtectedPromotionRequest,
-    ProtectedPromotionResult,
-    ProtectedPromotionScope,
-)
 from polisyos.core.contracts import (
     CONTROL_PRE_ADMISSION_SETTLEMENT_REQUIRED_PROFILES,
     NO_CALL_REASON_VALUES,
     PRODUCER_CALL_STATE_VALUES,
+    ProtectedPromotionEffectReceipt,
+    ProtectedPromotionRequest,
+    ProtectedPromotionResult,
+    ProtectedPromotionScope,
     validate_producer_call_observation,
 )
 from polisyos.core.contracts.runtime import ApiMeta

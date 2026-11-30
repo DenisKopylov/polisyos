@@ -61,7 +61,7 @@ from polisyos.scientist.policy_design.objectives import PolicyEvaluationVector
 from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 
 if TYPE_CHECKING:
-    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRequest
+    from polisyos.core.contracts import ProtectedPromotionRequest
 
 
 @dataclass(slots=True)

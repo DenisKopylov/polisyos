@@ -380,7 +380,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 981 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 990 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
@@ -823,7 +823,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (981)</summary>
+<details><summary>Entrypoint exports (990)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -1807,6 +1807,15 @@ reconcile_model_input_step_coverage
 resolve_model_input_step_scope
 resolve_model_input_step_selections
 resolve_model_input_step_subjects
+PromotionDigest
+PromotionIdentifier
+ProtectedPromotionPurpose
+ProtectedPromotionScope
+ProtectedPromotionRequest
+ProtectedPromotionEffectReceipt
+ProtectedPromotionResult
+ProtectedPromotionPort
+ProtectedPromotionRunPort
 ```
 
 </details>
@@ -2383,7 +2392,7 @@ security
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 106 |
 | `polisyos.ir.observation` | `src/polisyos/ir/observation/__init__.py` | `lazy_facade` | 171 |
-| `polisyos.ir.connectors` | `src/polisyos/ir/connectors/__init__.py` | `eager_exports` | 52 |
+| `polisyos.ir.connectors` | `src/polisyos/ir/connectors.py` | `eager_exports` | 52 |
 | `polisyos.ir.kernel` | `src/polisyos/ir/kernel/__init__.py` | `lazy_facade` | 81 |
 | `polisyos.ir.loading` | `src/polisyos/ir/loading/__init__.py` | `lazy_facade` | 12 |
 | `polisyos.ir.model_layer` | `src/polisyos/ir/model_layer/__init__.py` | `lazy_facade` | 6 |
@@ -3633,7 +3642,7 @@ write_parquet_rows
 
 #### `polisyos.ir.connectors`
 
-- Source: `src/polisyos/ir/connectors/__init__.py`
+- Source: `src/polisyos/ir/connectors.py`
 - Facade: `eager_exports`
 - Summary: Canonical connector contracts for the data fabric layer.
 

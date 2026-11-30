@@ -74,7 +74,7 @@ if TYPE_CHECKING:
     from typing import Protocol
 
     from polisyos.core.artifacts.protocol import ArtifactStore
-    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRunPort
+    from polisyos.core.contracts import ProtectedPromotionRunPort
     from polisyos.core.security import AuditLog
     from polisyos.pdc import EvalSafetyVerifierPort, EvaluationExecutionContext
     from polisyos.scientist.orchestration.engine.budget_middleware import BudgetMiddleware

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from polisyos.core.artifacts import load_core_json_artifact, read_core_manifest_profile
-from polisyos.core.contracts.protected_promotion import (
+from polisyos.core.contracts import (
     ProtectedPromotionResult,
     ProtectedPromotionScope,
 )
@@ -19,7 +19,7 @@ from polisyos.runtime.http.services.control_plane_store import (
 if TYPE_CHECKING:
     from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
-    from polisyos.core.contracts.protected_promotion import (
+    from polisyos.core.contracts import (
         ProtectedPromotionPurpose,
         ProtectedPromotionRequest,
         ProtectedPromotionRunPort,

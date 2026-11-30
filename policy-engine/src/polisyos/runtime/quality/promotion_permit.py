@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from polisyos.core import artifacts, canon
 from polisyos.core.contracts.owned_attempt_anchor import SelectedArtifactRef
-from polisyos.core.contracts.protected_promotion import (
+from polisyos.core.contracts import (
     PromotionDigest,
     PromotionIdentifier,
     ProtectedPromotionEffectReceipt,

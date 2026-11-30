@@ -2082,7 +2082,7 @@ if TYPE_CHECKING:
     from polisyos.core.contracts.owned_attempt_anchor import (
         OwnedHTERequestContextV1 as _OwnedHTERequestContextV1,
     )
-    from polisyos.core.contracts.protected_promotion import ProtectedPromotionPurpose
+    from polisyos.core.contracts import ProtectedPromotionPurpose
     from polisyos.core.contracts.runtime import (
         CompletedExAnteCandidateRanking,
         CompletedExAnteComparisonRequest,

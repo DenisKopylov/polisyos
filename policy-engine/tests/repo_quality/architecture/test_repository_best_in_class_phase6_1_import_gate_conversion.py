@@ -406,6 +406,29 @@ def test_phase7_unregistered_package_root_python_file_fails(tmp_path: Path) -> N
     ]
 
 
+def test_phase7_registered_root_path_does_not_admit_the_same_basename(
+    tmp_path: Path,
+) -> None:
+    canonical = "src/polisyos/ir/connectors.py"
+    unrelated = "src/polisyos/demo/connectors.py"
+    for relative in (canonical, unrelated):
+        module = tmp_path / relative
+        module.parent.mkdir(parents=True)
+        module.write_text("VALUE = 1\n", encoding="utf-8")
+        (module.parent / "__init__.py").write_text("", encoding="utf-8")
+
+    layout = tmp_path / "architecture" / "packages" / "layout.toml"
+    layout.parent.mkdir(parents=True)
+    layout.write_text(
+        f'[defaults]\nallowed_root_py_files = ["__init__.py", "{canonical}"]\n',
+        encoding="utf-8",
+    )
+
+    findings = check_package_import_gates._check_root_file_exceptions(tmp_path)
+
+    assert [finding.subject for finding in findings] == [unrelated]
+
+
 def test_phase7_unregistered_scientist_first_level_root_fails(tmp_path: Path) -> None:
     root = tmp_path / "src" / "polisyos" / "scientist" / "rogue"
     root.mkdir(parents=True)

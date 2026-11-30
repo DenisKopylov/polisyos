@@ -36,7 +36,7 @@ from polisyos.data_forge.read_api import catalog as catalog_api
 from polisyos.fabric.retrieval.providers import RetrievalProviders  # noqa: TC001
 
 if TYPE_CHECKING:
-    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRequest
+    from polisyos.core.contracts import ProtectedPromotionRequest
     from polisyos.runtime.quality.data_forge_binding import MeasurementRootExecutionBinding
 
 # The former TC001-suppressed posture DTOs remain eager for Pydantic runtime resolution.

@@ -8,14 +8,15 @@ from pathlib import Path
 import pytest
 
 
-def test_ir_root_contains_only_facade_python_files() -> None:
+def test_ir_root_contains_only_registered_python_files() -> None:
     repo_root = Path(__file__).resolve().parents[3]
     ir_root = repo_root / "src" / "polisyos" / "ir"
-    allowed = {"__init__.py", "api.py", "_api.py"}
+    allowed = {"__init__.py", "api.py", "_api.py", "connectors.py"}
 
     root_python_files = sorted(path.name for path in ir_root.glob("*.py"))
 
-    assert root_python_files
+    assert "connectors.py" in root_python_files
+    assert not (ir_root / "connectors" / "__init__.py").exists()
     assert set(root_python_files) <= allowed
     assert root_python_files == sorted(name for name in root_python_files if name in allowed)
 

@@ -2223,8 +2223,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 981,
-          "known_export_count": 981,
+          "export_count": 990,
+          "known_export_count": 990,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -3206,7 +3206,16 @@
             "reconcile_model_input_step_coverage",
             "resolve_model_input_step_scope",
             "resolve_model_input_step_selections",
-            "resolve_model_input_step_subjects"
+            "resolve_model_input_step_subjects",
+            "PromotionDigest",
+            "PromotionIdentifier",
+            "ProtectedPromotionPurpose",
+            "ProtectedPromotionScope",
+            "ProtectedPromotionRequest",
+            "ProtectedPromotionEffectReceipt",
+            "ProtectedPromotionResult",
+            "ProtectedPromotionPort",
+            "ProtectedPromotionRunPort"
           ],
           "has___getattr__": true,
           "has___dir__": true,
@@ -3232,8 +3241,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 106738,
-                "sha256": "587a6f16e7f0983c6a00101e66d662a80a763dfd544ffd4f6fd7ed2ca3dbe29d"
+                "bytes": 107803,
+                "sha256": "b8222939a81cffc0390651c35168d39d14bbc6eee056cd1ced7bcbab3c152e5a"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -4096,8 +4105,8 @@
                 "path": "src/polisyos/core/observability/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 21779,
-                "sha256": "8a64c6c239f486989c17eaa7298288ff555ff8fde6fa8663cd915c19d132dec1"
+                "bytes": 22604,
+                "sha256": "d66dce71df914cfc12bc1bf2601a9e2ea895dada3a6f5c958af39783c806d288"
               },
               {
                 "path": "src/polisyos/core/observability",
@@ -5970,8 +5979,8 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/ir/connectors",
-                "operation": "is_dir",
+                "path": "src/polisyos/ir/connectors.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
@@ -7829,7 +7838,7 @@
           ],
           "has___getattr__": false,
           "has___dir__": false,
-          "source_file": "src/polisyos/ir/connectors/__init__.py",
+          "source_file": "src/polisyos/ir/connectors.py",
           "summary": "Canonical connector contracts for the data fabric layer.",
           "export_resolution": {
             "complete_verdict": true,
@@ -7838,17 +7847,17 @@
               {
                 "path": "src/polisyos/ir/connectors.py",
                 "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/ir/connectors/__init__.py",
-                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
               {
                 "path": "src/polisyos/ir/connectors/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/ir/connectors.py",
                 "operation": "read_bytes",
                 "status": "read",
                 "bytes": 36970,
@@ -7857,13 +7866,7 @@
               {
                 "path": "src/polisyos/ir/connectors",
                 "operation": "is_dir",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/ir/connectors/__init__.py",
-                "operation": "is_dir",
-                "status": "present",
+                "status": "absent",
                 "result": false
               }
             ],

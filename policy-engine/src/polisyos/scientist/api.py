@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
     from polisyos.core.artifacts import ArtifactRef
     from polisyos.core.artifacts.protocol import ArtifactStore
-    from polisyos.core.contracts.protected_promotion import ProtectedPromotionRunPort
+    from polisyos.core.contracts import ProtectedPromotionRunPort
     from polisyos.core.governance.passes.base import ValidatorPass
     from polisyos.pdc import EvalSafetyVerifierPort, EvaluationExecutionContext
     from polisyos.scientist.governance.pipeline import ValidationPipeline

@@ -600,7 +600,7 @@ def _check_root_file_exceptions(repo_root: Path) -> list[Finding]:
         return []
     layout = _read_toml(layout_path)
     defaults = layout.get("defaults", {})
-    allowed_names = {
+    allowed_files = {
         str(item) for item in defaults.get("allowed_root_py_files", ["__init__.py", "api.py"])
     }
     exceptions = {str(item.get("path", "")): item for item in layout.get("root_file_exception", [])}
@@ -627,7 +627,7 @@ def _check_root_file_exceptions(repo_root: Path) -> list[Finding]:
         return findings
     for path in sorted(source_root.glob("*/*.py")):
         rel = _relative(path, repo_root)
-        if path.name in allowed_names:
+        if path.name in allowed_files or rel in allowed_files:
             continue
         if rel in registered_shims:
             continue

@@ -21,11 +21,11 @@ status = "resolved_root_facade"
 layout_owner = "team-ir"
 source_root = "src/polisyos/ir"
 readme = "src/polisyos/ir/README.md"
-root_facade_policy = "root .py is limited to __init__.py and api.py; implementation lives in semantic groups such as model_layer, loading, registry, analytics, schemas, or _internal"
+root_facade_policy = "root .py is limited to __init__.py, api.py, and the canonical connectors.py contract module; other implementation lives in semantic groups such as model_layer, loading, registry, analytics, schemas, or _internal"
 implementation_roots = [
   "src/polisyos/ir/analytics",
   "src/polisyos/ir/artifacts",
-  "src/polisyos/ir/connectors",
+  "src/polisyos/ir/connectors.py",
   "src/polisyos/ir/data",
   "src/polisyos/ir/governance",
   "src/polisyos/ir/kernel",

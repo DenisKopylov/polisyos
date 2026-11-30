@@ -101,6 +101,17 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "build_policy_design_case_projection_from_runtime_graph",
         "build_policy_design_case_projection_semantics",
     ),
+    ".protected_promotion": (
+        "PromotionDigest",
+        "PromotionIdentifier",
+        "ProtectedPromotionPurpose",
+        "ProtectedPromotionScope",
+        "ProtectedPromotionRequest",
+        "ProtectedPromotionEffectReceipt",
+        "ProtectedPromotionResult",
+        "ProtectedPromotionPort",
+        "ProtectedPromotionRunPort",
+    ),
     ".source_truth": (
         "SOURCE_TRUTH_CONFLICT_SCHEMA",
         "detect_source_truth_conflict",
@@ -3076,4 +3087,31 @@ if TYPE_CHECKING:
         resolve_model_input_step_scope,
         resolve_model_input_step_selections,
         resolve_model_input_step_subjects,
+    )
+
+__all__.extend(
+    [
+        "PromotionDigest",
+        "PromotionIdentifier",
+        "ProtectedPromotionPurpose",
+        "ProtectedPromotionScope",
+        "ProtectedPromotionRequest",
+        "ProtectedPromotionEffectReceipt",
+        "ProtectedPromotionResult",
+        "ProtectedPromotionPort",
+        "ProtectedPromotionRunPort",
+    ]
+)
+
+if TYPE_CHECKING:
+    from .protected_promotion import (
+        PromotionDigest,
+        PromotionIdentifier,
+        ProtectedPromotionEffectReceipt,
+        ProtectedPromotionPort,
+        ProtectedPromotionPurpose,
+        ProtectedPromotionRequest,
+        ProtectedPromotionResult,
+        ProtectedPromotionRunPort,
+        ProtectedPromotionScope,
     )

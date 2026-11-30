@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from polisyos.common.logger import get_logger
-from polisyos.core.contracts.protected_promotion import (
+from polisyos.core.contracts import (
     ProtectedPromotionRequest,
     ProtectedPromotionResult,
 )
@@ -29,7 +29,7 @@ from polisyos.scientist.methods.search.objective import (
 from polisyos.scientist.methods.search.uncertainty import UncertaintyEnvelope
 
 if TYPE_CHECKING:
-    from polisyos.core.contracts.protected_promotion import ProtectedPromotionPort
+    from polisyos.core.contracts import ProtectedPromotionPort
 
 logger = get_logger(__name__)
 

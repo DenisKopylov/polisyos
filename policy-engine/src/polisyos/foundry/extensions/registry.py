@@ -81,7 +81,7 @@ def _selected_method_entry(fqn: str, registry: MethodRegistry) -> MethodEntry | 
     if registry is not default_registry or get_registry() is not default_registry:
         return None
 
-    from . import discovery
+    import polisyos.foundry.extensions.discovery as discovery
 
     # Discover against an isolated active registry without holding the
     # destination lock across imports. Only the selected component is then

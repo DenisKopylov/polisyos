@@ -8,7 +8,8 @@ description = "Repository package layout contract for root facade modules, loose
 [defaults]
 max_top_level_entries = 250
 max_root_py_files = 5
-allowed_root_py_files = ["__init__.py", "api.py", "_api.py"]
+# Use a full repository-relative path for an allowance scoped to one package.
+allowed_root_py_files = ["__init__.py", "api.py", "_api.py", "src/polisyos/ir/connectors.py"]
 empty_namespace_policy = "ban_if_populated_descendant_shares_name"
 root_facade_policy = "root contains only package facade modules plus registered python_reexport shims; implementation lives in subpackages or _internal"
 gate_mode = "fail_closed"
@@ -35,12 +36,6 @@ path = "src/polisyos/ir/_internal"
 owner = "team-ir"
 sunset = "2026-07-31"
 reason = "Legacy IR internal shell package is time-boxed until Wave 3 semantic grouping."
-
-[[single_file_shell_package_exception]]
-path = "src/polisyos/ir/connectors"
-owner = "team-ir"
-sunset = "2026-07-31"
-reason = "Legacy IR connectors shell package is time-boxed until Wave 3 semantic grouping."
 
 [[single_file_shell_package_exception]]
 path = "src/polisyos/ir/trinity"

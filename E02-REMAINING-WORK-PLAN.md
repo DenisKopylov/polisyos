@@ -70,6 +70,8 @@
 
 - **W1 test helper reverse dependencies removed in the tracked tree.** The shared WDI issuer and policy inputs use the existing Catalog owner. The maintained v1 and v2 templates reopen from the same retained CAS and budget ledger in a second process, with unchanged source identity, three missing-input refusals and zero N5 reservations. The complete tracked comparison removes the final reverse edge, from one to zero. Numeric topology caps retain their separate denominator reconciliation. Output `/private/tmp/policyos-w1-retained-issuer.bQ7yHJQU/`.
 
+- **DS18 HTE specialized reader and mounted Causal consumer.** A fresh authorized Runtime selects the exact terminal DecisionPacket with its HTE profile and returns its estimate 0.5001850324. The Causal tab shows 0.5002 with source currentness `not_established`. A foreign profile returns 409, a Viewer without `runs.review` gets 403, and the generic Inspector and closeout retain their separately observed 409. Forty-two mounted checks preserve scope and withhold stale content during a new fetch. Seven independent cases also pass. This qualifies the captured candidate reading with the local fixture identity. The positive Epoch signer, transition owner and generic Inspector association remain open. Output `Primary:policy-engine/_cache/e02/lane12-ds18-hte-owner.jPakTUxX/`.
+
 ## Actionable seams
 
 | ID | Owner and files | Work and deciding result |

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   fireEvent,
@@ -16,6 +19,13 @@ import {
 } from "react-router-dom";
 
 import type { GraphInteractionState } from "@/features/causal";
+import type { TemporalScope } from "@/shared/lib/domain/temporal";
+import { TemporalRuntimeBridgeProvider } from "@/shared/ui/temporal/TemporalRuntimeBridge";
+
+vi.hoisted(() => {
+  vi.stubEnv("VITE_RUNTIME_API_URL", "http://localhost");
+});
+afterAll(() => vi.unstubAllEnvs());
 
 const { causalCanvasRenderMock, useAuthzMock, useRunDetailsMock } = vi.hoisted(
   () => ({
@@ -188,6 +198,137 @@ const NOW = new Date("2026-08-16T12:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1_000;
 const SCOPE_A = { tenantId: "tenant-a", userId: "user-a" };
 const SCOPE_B = { tenantId: "tenant-b", userId: "user-b" };
+
+const packetHteRef = {
+  artifact_id: "sha256:" + "b".repeat(64),
+  kind: "scientist.decision_packet",
+  media_type: "application/json",
+  manifest_profile_sha256: "sha256:" + "a".repeat(64),
+};
+
+function packetHteFixture() {
+  const run = {
+    run_id: "packet-hte-run",
+    source_kind: "core_run",
+    status: "completed",
+    tenant_id: "tenant-a",
+    cell_id: "cell-a",
+    root_artifacts: [packetHteRef],
+  };
+  const projection = {
+    schema_version: "1",
+    candidate_only: true,
+    packet_run_id: run.run_id,
+    decision_packet_ref: packetHteRef,
+    candidate_status: "selected",
+    source: {
+      source_run_id: run.run_id,
+      association: {
+        run_id: run.run_id,
+        tenant_id: run.tenant_id,
+        cell_id: run.cell_id,
+      },
+      summary: r5RunHteSelectedProjection().selection.hte,
+    },
+    limitations: [],
+    live_source_currentness: "not_established",
+    publication_authorization: "not_established",
+    reader_at: "2026-11-30T17:20:00Z",
+  };
+  const captureDirectory = process.env.POLISYOS_PACKET_HTE_TEST_CAPTURE;
+  if (captureDirectory) {
+    const captured = Object.fromEntries(
+      ["run", "candidate"].map((name) => [
+        name,
+        JSON.parse(
+          readFileSync(join(captureDirectory, `fresh-${name}.json`), "utf8"),
+        ),
+      ]),
+    ) as { run: { run: typeof run }; candidate: typeof projection };
+    runDetailsSchema.parse(captured.run);
+    return {
+      run: captured.run.run,
+      packet: captured.candidate.decision_packet_ref,
+      projection: captured.candidate,
+      displayPoint: "0.5002",
+    };
+  }
+  return { run, packet: packetHteRef, projection, displayPoint: "0.25" };
+}
+
+function packetHteAuth(
+  { run }: ReturnType<typeof packetHteFixture>,
+  canReview: boolean,
+  cellId = run.cell_id,
+) {
+  return {
+    status: "ready",
+    user: {
+      user_id: SCOPE_A.userId,
+      tenant_id: run.tenant_id,
+      cell_id: cellId,
+    },
+    can: (permission: string) => canReview && permission === "runs.review",
+  };
+}
+
+function packetHteHttpResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function mountPacketHte(
+  fixture: ReturnType<typeof packetHteFixture>,
+  { response = fixture.projection, canReview = true } = {},
+) {
+  useAuthzMock.mockReturnValue(packetHteAuth(fixture, canReview));
+  useRunDetailsMock.mockReturnValue({
+    data: { run: fixture.run },
+    isSuccess: true,
+  });
+  const fetchSpy = vi.fn(async (_request: Request) =>
+    packetHteHttpResponse(response),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const element = (committedScope: TemporalScope | null = null) => (
+    <QueryClientProvider client={queryClient}>
+      <TemporalRuntimeBridgeProvider
+        value={{
+          capabilities: null,
+          committedScope,
+          effectiveScope: committedScope,
+          previewScope: null,
+          eventPoints: [],
+          range: { earliest: null, latest: null },
+          txRange: { earliest: null, latest: null },
+          commitPreview: vi.fn(),
+          commitScope: vi.fn(),
+          resetScope: vi.fn(),
+          setPreviewScope: vi.fn(),
+          setTemporalCapabilities: vi.fn(),
+          stepValidTime: vi.fn(),
+        }}
+      >
+        <MemoryRouter initialEntries={[`/runs/${fixture.run.run_id}/causal`]}>
+          <Routes>
+            <Route path="/runs/:runId/causal" element={<CausalTab />} />
+          </Routes>
+        </MemoryRouter>
+      </TemporalRuntimeBridgeProvider>
+    </QueryClientProvider>
+  );
+  const mounting = render(element());
+  return {
+    fetchSpy,
+    queryClient,
+    rerender: (scope?: TemporalScope) => mounting.rerender(element(scope)),
+  };
+}
 
 class MemoryStorage {
   readonly calls: string[] = [];
@@ -592,6 +733,8 @@ describe("causal draft persistence", () => {
 });
 
 describe("CausalTab", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   beforeEach(() => {
     causalCanvasRenderMock.mockClear();
     window.localStorage.clear();
@@ -912,6 +1055,140 @@ describe("CausalTab", () => {
     );
     expect(useRunDetailsMock).toHaveBeenCalledWith("run-hte", {
       resolveCurrentAlias: true,
+    });
+  });
+
+  it("mounts the exact owned packet HTE with separate observed outcome and live source currentness", async () => {
+    const fixture = packetHteFixture();
+    const { fetchSpy } = mountPacketHte(fixture);
+
+    const panel = await screen.findByTestId("run-packet-hte-summary");
+    expect(panel).toHaveTextContent(fixture.displayPoint);
+    expect(panel).toHaveTextContent("epochChrome.status.not_established");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [request] = fetchSpy.mock.calls[0];
+    expect(request.method).toBe("GET");
+    expect(request.cache).toBe("no-store");
+    const url = new URL(request.url);
+    expect(decodeURIComponent(url.pathname)).toBe(
+      `/api/v1/runs/${fixture.run.run_id}/decision-packets/${fixture.packet.artifact_id}/candidate-hte`,
+    );
+    expect(url.searchParams.get("manifest_profile_sha256")).toBe(
+      fixture.packet.manifest_profile_sha256,
+    );
+  });
+
+  it.each(["packet_run_id", "manifest_profile_sha256"] as const)(
+    "withholds packet HTE when the returned %s belongs to a different subject",
+    async (field) => {
+      const fixture = packetHteFixture();
+      const response = structuredClone(fixture.projection);
+      if (field === "packet_run_id") {
+        response.packet_run_id = "foreign-run";
+      } else {
+        response.decision_packet_ref.manifest_profile_sha256 =
+          "sha256:" + "0".repeat(64);
+      }
+      const { fetchSpy, queryClient } = mountPacketHte(fixture, { response });
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      expect(
+        screen.queryByTestId("run-packet-hte-summary"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("does not request candidate HTE outside the current reviewer's exact run scope", () => {
+    const fixture = packetHteFixture();
+    const { fetchSpy, rerender } = mountPacketHte(fixture, {
+      canReview: false,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    useAuthzMock.mockReturnValue(packetHteAuth(fixture, true, "foreign-cell"));
+    rerender();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId("run-packet-hte-summary"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not reuse the live source response for a historical valid/transaction scope", async () => {
+    const fixture = packetHteFixture();
+    const { fetchSpy, rerender } = mountPacketHte(fixture);
+    await screen.findByTestId("run-packet-hte-summary");
+
+    rerender({ validAt: "2026-11-01T00:00:00Z", txAt: "2026-11-03T00:00:00Z" });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByTestId("run-packet-hte-summary"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("waits for one complete packet profile from the current completed run", () => {
+    const fixture = packetHteFixture();
+    const { fetchSpy, rerender } = mountPacketHte(fixture, {
+      canReview: false,
+    });
+
+    useAuthzMock.mockReturnValue(packetHteAuth(fixture, true));
+    const withProfile = fixture.packet;
+    for (const rootArtifacts of [
+      [{ ...withProfile, manifest_profile_sha256: null }],
+      [
+        withProfile,
+        { ...withProfile, manifest_profile_sha256: "sha256:" + "0".repeat(64) },
+      ],
+    ]) {
+      useRunDetailsMock.mockReturnValue({
+        isSuccess: true,
+        data: { run: { ...fixture.run, root_artifacts: rootArtifacts } },
+      });
+      rerender();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it("withdraws a previously rendered packet result when the current candidate read is refused", async () => {
+    const fixture = packetHteFixture();
+    const { fetchSpy, queryClient } = mountPacketHte(fixture);
+    await screen.findByTestId("run-packet-hte-summary");
+    let finishRefetch: (response: Response) => void = () => {
+      throw new Error("Refetch was not started");
+    };
+    fetchSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishRefetch = resolve;
+        }),
+    );
+    const refetch = queryClient.invalidateQueries();
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(
+        screen.queryByTestId("run-packet-hte-summary"),
+      ).not.toBeInTheDocument();
+    });
+
+    await act(async () => {
+      finishRefetch(
+        packetHteHttpResponse(
+          { code: "action_permission_denied", detail: "Review denied" },
+          403,
+        ),
+      );
+      await refetch;
+    });
+    await waitFor(() => {
+      expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+      expect(
+        screen.queryByTestId("run-packet-hte-summary"),
+      ).not.toBeInTheDocument();
     });
   });
 

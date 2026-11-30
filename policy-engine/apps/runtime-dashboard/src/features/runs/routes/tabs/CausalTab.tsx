@@ -15,7 +15,11 @@ import {
   type RunConditionalTransportCandidateProjectionView,
   type RunDetailsView,
 } from "@/api/validators";
-import { RunHteExecutionSummary } from "@/features/runs/components/RunHteExecutionSummary";
+import {
+  RunHteExecutionSummary,
+  RunPacketHteSummary,
+  type PacketHteReviewScope,
+} from "@/features/runs/components/RunHteExecutionSummary";
 import { useAuthz } from "@/app/authz/AuthzProvider";
 import {
   createAuthorityLocalStateEnvelopeFamily,
@@ -23,6 +27,7 @@ import {
 } from "@/app/offline/authorityLocalState";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { formatNumber, formatPercent } from "@/shared/lib/utils";
+import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
 import {
   markUiMilestone,
   measureUiLatency,
@@ -741,9 +746,11 @@ const INITIAL_GRAPH_INTERACTION: GraphInteractionState = {
 function CausalTabContent({
   runId,
   scope,
+  packetReviewScope,
 }: {
   runId: string;
   scope: AuthorityLocalScope | null;
+  packetReviewScope: PacketHteReviewScope | null;
 }) {
   const { t } = useI18n();
   const runDetailsQuery = useRunDetails(runId, { resolveCurrentAlias: true });
@@ -759,6 +766,34 @@ function CausalTabContent({
   const coreRunId = coreRunIdFromDetails(run);
   const runDetails = run as RunDetailsView | undefined;
   const methodExecutionSelection = runDetails?.method_execution_selection;
+  const committedTemporalScope = useMaybeTemporalCursor()?.committedScope;
+  const decisionPackets = runDetails?.root_artifacts?.filter(
+    ({ kind }) => kind === "scientist.decision_packet",
+  );
+  const selectedPacket =
+    decisionPackets?.length === 1 ? decisionPackets[0] : undefined;
+  const packetHte =
+    packetReviewScope &&
+    runDetailsQuery.isSuccess &&
+    !runDetailsQuery.isFetching &&
+    !runDetailsQuery.isPaused &&
+    !runDetailsQuery.isPlaceholderData &&
+    !committedTemporalScope &&
+    coreRunId === runId &&
+    runDetails?.status === "completed" &&
+    runDetails.tenant_id === packetReviewScope.tenantId &&
+    runDetails.cell_id === packetReviewScope.cellId &&
+    selectedPacket?.media_type === "application/json" &&
+    selectedPacket.manifest_profile_sha256 ? (
+      <RunPacketHteSummary
+        runId={runId}
+        scope={packetReviewScope}
+        packetRef={{
+          ...selectedPacket,
+          manifest_profile_sha256: selectedPacket.manifest_profile_sha256,
+        }}
+      />
+    ) : null;
   const conditionalTransportCandidate =
     parseRunConditionalTransportCandidateProjection(
       runDetails?.conditional_transport_candidate,
@@ -853,6 +888,7 @@ function CausalTabContent({
     return (
       <div className="space-y-6">
         <RunHteExecutionSummary projection={methodExecutionSelection} />
+        {packetHte}
         <ConditionalTransportCandidateSummary
           projection={conditionalTransportCandidate}
         />
@@ -883,6 +919,7 @@ function CausalTabContent({
   return (
     <div className="space-y-6">
       <RunHteExecutionSummary projection={methodExecutionSelection} />
+      {packetHte}
       <ConditionalTransportCandidateSummary
         projection={conditionalTransportCandidate}
       />
@@ -1160,6 +1197,10 @@ export default function CausalTab() {
   );
 
   if (!runId) return null;
+  const packetReviewScope =
+    scope && authz.user?.cell_id && authz.can("runs.review")
+      ? { ...scope, cellId: authz.user.cell_id }
+      : null;
 
   const persistenceBinding = JSON.stringify(
     scope
@@ -1175,7 +1216,12 @@ export default function CausalTab() {
       resetKeys={[runId]}
       title={t("causal.title")}
     >
-      <CausalTabContent key={persistenceBinding} runId={runId} scope={scope} />
+      <CausalTabContent
+        key={persistenceBinding}
+        runId={runId}
+        scope={scope}
+        packetReviewScope={packetReviewScope}
+      />
     </FeatureAsyncBoundary>
   );
 }

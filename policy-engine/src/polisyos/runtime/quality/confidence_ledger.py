@@ -9927,6 +9927,8 @@ def _static_facade_mapping_values(
         # Only exact canonical helper reads of these maps are exempt from the
         # conservative deferred-argument escape scan. Their live bindings and
         # selected outputs are reconciled by the downstream facade projection.
+        resolve_aliases: frozenset[str] | None = None
+        dir_aliases: frozenset[str] | None = None
         for statement in tree.body:
             if not isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -9935,19 +9937,23 @@ def _static_facade_mapping_values(
                     continue
                 map_name = None
                 if statement.name == "__getattr__":
+                    if resolve_aliases is None:
+                        resolve_aliases = _literal_resolve_lazy_export_aliases(tree)
                     map_name = _literal_resolve_lazy_export_map_name(
                         tree,
                         statement,
                         node,
-                        helper_aliases=_literal_resolve_lazy_export_aliases(tree),
+                        helper_aliases=resolve_aliases,
                         source_module_name=source_module_name,
                     )
                 elif statement.name == "__dir__":
+                    if dir_aliases is None:
+                        dir_aliases = _literal_ir_api_helper_aliases(tree, "lazy_dir")
                     map_name = _literal_lazy_dir_map_name(
                         tree,
                         statement,
                         node,
-                        helper_aliases=_literal_ir_api_helper_aliases(tree, "lazy_dir"),
+                        helper_aliases=dir_aliases,
                         source_module_name=source_module_name,
                     )
                 else:

@@ -1398,6 +1398,45 @@ def test_resolve_lazy_export_map_recognizes_only_the_canonical_finite_call_shape
     assert ledger._literal_module_getattr_mapping_names(ast.parse(noncanonical_call)) == frozenset()
 
 
+def test_facade_mapping_rereads_helper_imports_on_each_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = ast.parse("""
+from polisyos.ir.api import lazy_dir as _dir, resolve_lazy_export as _resolve
+
+EXPORTS = {"Claim": ("polisyos.provider", "Claim")}
+
+def __getattr__(name):
+    return _resolve(name, namespace=globals(), exports=EXPORTS)
+
+def __dir__():
+    return _dir(globals(), EXPORTS)
+""")
+    original = ledger._literal_ir_api_helper_aliases
+    scans: list[str] = []
+
+    def observe(source: ast.Module, helper_name: str) -> frozenset[str]:
+        scans.append(helper_name)
+        return original(source, helper_name)
+
+    monkeypatch.setattr(ledger, "_literal_ir_api_helper_aliases", observe)
+    expected = {"EXPORTS": {"Claim": ("polisyos.provider", "Claim")}}
+    assert ledger._static_facade_mapping_values(tree, frozenset({"EXPORTS"})) == (
+        expected,
+        frozenset(),
+    )
+    assert scans == ["resolve_lazy_export", "lazy_dir"]
+
+    helper_import = tree.body[0]
+    assert isinstance(helper_import, ast.ImportFrom)
+    helper_import.module = "polisyos.other.api"
+    scans.clear()
+    values, invalid = ledger._static_facade_mapping_values(tree, frozenset({"EXPORTS"}))
+    assert values == expected
+    assert invalid == frozenset({"EXPORTS"})
+    assert scans == ["resolve_lazy_export", "lazy_dir"]
+
+
 def test_data_forge_lazy_export_map_binds_catalog_selection_error_live():
     from polisyos.data_forge.read_api import catalog
 

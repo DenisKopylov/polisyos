@@ -228,6 +228,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore, CoreJSONArtifactStore
     from polisyos.core.artifacts.manifest import ArtifactManifest
     from polisyos.core.artifacts.manifest import InputRef as CoreInputRef
+    from polisyos.core.security.access_scope import AccessScope
     from polisyos.ir import InputRef as IRInputRef
     from polisyos.runtime.http.services.acquisition_action_service import AcquisitionActionService
     from polisyos.runtime.http.services.control_plane_store import (
@@ -8540,6 +8541,65 @@ def _filter_temporal_lineage_roots(
     return selected, limitation
 
 
+def _recover_authorized_run_details(
+    request: Request,
+    *,
+    ctx: RuntimeApiContext,
+    run_id: str,
+    run: IndexedRunRecord,
+    scope: AccessScope,
+) -> IndexedRunRecord:
+    """Finish the selected run owner's durable finalize intent for a current read."""
+    if (
+        run.source_kind != "core_run"
+        or run.run_id != run_id
+        or run.details.tenant_id != scope.tenant_id
+        or not scope.cell_id
+        or run.details.cell_id != scope.cell_id
+        or not (run.run_dir / ".finalize-journal.json").exists()
+    ):
+        return run
+
+    from polisyos.core.run.context import recover_pending_run_finalize
+    from polisyos.runtime.http.services.adapters.core_run import derive_core_run_dir
+
+    try:
+        run_dir = derive_core_run_dir(ctx.core_runs_root, run_id)
+        if run_dir != run.run_dir.resolve(strict=True):
+            raise ValueError("run_finalize_selected_directory_mismatch")
+        recovered = recover_pending_run_finalize(
+            ctx.store, run_dir, authorized_run_id=run_id, access_scope=scope
+        )
+        # A concurrent scoped replay can clear the journal before this caller
+        # gets the lease. Rebind either result to the new indexed source.
+        ctx.run_index.refresh(force=True)
+        current = ctx.run_index.get_run(run_id)
+        if (
+            current.run_dir.resolve(strict=True) != run_dir
+            or current.details.tenant_id != scope.tenant_id
+            or current.details.cell_id != scope.cell_id
+            or current.summary.run_terminality is not RunTerminality.TERMINAL
+            or (recovered is not None and current.details.manifest_ref != recovered)
+        ):
+            raise ValueError("run_finalize_selected_readback_mismatch")
+    except (KeyError, OSError, TypeError, ValueError) as exc:
+        raise conflict(
+            "The selected run's pending finalization could not be verified",
+            code="run_finalize_recovery_unavailable",
+        ) from exc
+
+    if recovered is not None:
+        record_data_access_audit(
+            request,
+            resource_id=run_id,
+            resource_kind="runtime.run",
+            tenant_id=scope.tenant_id,
+            outcome="finalize_replayed",
+            metadata={"manifest_ref": str(recovered.artifact_id)},
+        )
+    return current
+
+
 if router is not None:
 
     @router.get("", response_model=RunsListResponse, operation_id="list_runs")
@@ -9253,6 +9313,10 @@ if router is not None:
             snapshot_id=snapshot_id,
             scenario_id=scenario_id,
         )
+        if temporal_scope is None and method_selection_authorization.allowed:
+            run = _recover_authorized_run_details(
+                request, ctx=ctx, run_id=run_id, run=run, scope=review_scope
+            )
         set_authz_resource(
             request,
             tenant_id=run.details.tenant_id,

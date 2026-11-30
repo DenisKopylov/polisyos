@@ -501,7 +501,7 @@ class RunIndexService:
         raise RuntimeError("run_index_source_changed_during_read")
 
     def _adapt_core_run(self, run_dir: Path) -> IndexedRunRecord | None:
-        result = load_core_run(store=self._store, run_dir=run_dir)
+        result = load_core_run(store=self._store, run_dir=run_dir, recover_pending=False)
         if result is None:
             return None
         return _core_result_to_indexed(

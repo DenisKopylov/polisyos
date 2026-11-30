@@ -3685,10 +3685,23 @@ def test_terminal_invocation_reader_binds_selected_transition_to_sealed_history(
         )
         finalization_ref = tenant_store.put_json(
             {
+                "schema_version": "1.0",
+                "run_id": run_id,
+                "workflow_id": "terminal_invocation",
                 "final_state_ref": state_ref.model_dump(),
+                "prior_state_ref": state_ref.model_dump(),
                 "workflow_spec_ref": workflow_ref.model_dump(),
+                "output_bindings": [],
             },
-            PutOptions(kind="scientist.workflow_state_finalization", media_type="application/json"),
+            PutOptions(
+                kind="scientist.workflow_state_finalization",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.scientist.orchestration.engine.WorkflowStateFinalization",
+                    version="1.0",
+                ),
+                tenant_context=ArtifactTenantContextInfo(tenant_id=tenant_id, cell_id=cell_id),
+            ),
             return_selected_profile=True,
         )
         attempt_id = str(uuid4())

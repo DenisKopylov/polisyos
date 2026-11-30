@@ -310,6 +310,12 @@ Return the full `RunDetailsResponse` payload for a single run.
   - `run`: `RunDetails`
   - `meta`: `ApiMeta`
 
+For a current direct Core run, Runtime can complete an existing finalize
+journal after it verifies the selected run owner, cell and review permission.
+It reuses the persisted workflow receipt and returns the selected report after
+the terminal record is durable. This replay does not dispatch a workflow
+node. Index discovery and dated reads leave pending finalization untouched.
+
 `run.generic_cycle_simulation` is present when the run persisted a generic cycle
 simulation projection. It exposes the exact source, profile-family, complete
 N4-derived child-profile-set, N5 input/execution, and result references that the

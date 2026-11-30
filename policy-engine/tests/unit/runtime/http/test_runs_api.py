@@ -1413,7 +1413,7 @@ def test_finalize_recovery_does_not_accept_ambiguous_manifest_outputs(runtime_ap
     assert finalized[-1].refs.outputs == [manifest_ref]
 
 
-def test_cached_active_run_observes_journal_only_finalize_recovery(runtime_api_env) -> None:
+def test_run_index_observes_pending_finalize_without_replaying_the_journal(runtime_api_env) -> None:
     ctx = runtime_api_env["app"].state.runtime_api_ctx
     run_id = "R_terminality_cached_journal_recovery"
     registry_ref = _with_runtime_api_owner(
@@ -1454,16 +1454,241 @@ def test_cached_active_run_observes_journal_only_finalize_recovery(runtime_api_e
         ),
         encoding="utf-8",
     )
+    journal_before = journal_path.read_bytes()
+    trace_before = (run_dir / "trace.jsonl").read_bytes()
 
     _with_runtime_api_owner(runtime_api_env, ctx.run_index.refresh, force=True)
 
-    assert journal_path.exists() is False
+    assert journal_path.read_bytes() == journal_before
+    assert (run_dir / "trace.jsonl").read_bytes() == trace_before
     assert (
         _with_runtime_api_owner(
             runtime_api_env, ctx.run_index.get_run, run_id
         ).summary.run_terminality
-        is RunTerminality.TERMINAL
+        is RunTerminality.NON_TERMINAL
     )
+
+
+def test_signed_run_details_replays_only_the_authorized_current_finalize(
+    tmp_path, monkeypatch
+) -> None:
+    import logging
+    from pathlib import Path
+
+    from _helpers.process_run_lifecycle import CachedCounterNode
+
+    from polisyos.core.artifacts import read_core_json_artifact
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.security.cell import CellSpec, CellTier
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.finalization import (
+        FINAL_WORKFLOW_REPORT_STATE_PATH,
+        WorkflowStateFinalization,
+    )
+    from polisyos.scientist.orchestration.engine.registry import NodeRegistry
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+    from tests.unit.runtime.http.test_runtime_api_authz import _MethodSelectionOPA
+
+    cas_root = tmp_path / "cas"
+    runs_root = cas_root / "runs"
+    tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    foreign_tenant = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=10)
+    other_cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1", max_tenants=10)
+    store = FileSystemCAS(cas_root).for_tenant(tenant, cell.cell_id)
+    run_ids = {
+        "healthy": "R_auto_finalize_healthy",
+        "selected": "R_auto_finalize_selected",
+        "damaged": "R_auto_finalize_damaged",
+        "foreign": "R_auto_finalize_foreign",
+    }
+    monkeypatch.setenv("POLISYOS_RUNNER_BACKEND", "local")
+    monkeypatch.setattr(CachedCounterNode, "calls", 0)
+    node = CachedCounterNode()
+    registry = NodeRegistry()
+    registry.register(node)
+    workflow = WorkflowSpec(
+        workflow_id="auto_finalize_readback",
+        nodes=[NodeInvocation(alias="cached", node_id=node.spec.metadata.component_id)],
+    )
+
+    with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
+        bundle = build_default_registry_bundle(store, return_selected_profile=True)
+
+        def produce(run_id: str, *, interrupted: bool) -> tuple[ArtifactRef, ArtifactRef]:
+            run = RunContext.start(
+                store=store,
+                registry_bundle=bundle.bundle_ref,
+                run_id=run_id,
+                tenant_id=tenant,
+                cell_id=cell.cell_id,
+            )
+            context = ExecutionContext(store=store, run=run, logger=logging.getLogger(__name__))
+            executor = WorkflowExecutor(context, registry)
+            state = ExperimentState(
+                run_id=run_id, inputs={"registry_bundle_ref": bundle.bundle_ref}, params={"seed": 3}
+            )
+            terminal_inputs: list[ArtifactRef] = []
+            emit = run._emit_record
+
+            def observe_terminal(phase, event, **kwargs):
+                if phase == "core" and event == "RUN_FINALIZED":
+                    terminal_inputs.extend(kwargs["inputs"])
+                    if interrupted:
+                        raise OSError("before terminal append")
+                return emit(phase, event, **kwargs)
+
+            with monkeypatch.context() as fault:
+                fault.setattr(run, "_emit_record", observe_terminal)
+                if interrupted:
+                    with pytest.raises(OSError, match="before terminal append"):
+                        executor.execute(workflow, state)
+                else:
+                    assert executor.execute(workflow, state).run_ref is not None
+            (selected,) = terminal_inputs
+            receipt = WorkflowStateFinalization.model_validate(
+                read_core_json_artifact(store, selected).value
+            )
+            report = next(
+                binding.artifact_ref
+                for binding in receipt.output_bindings
+                if binding.state_path == FINAL_WORKFLOW_REPORT_STATE_PATH
+            )
+            return selected, report
+
+        _, healthy_report = produce(run_ids["healthy"], interrupted=False)
+        selected_receipt, selected_report = produce(run_ids["selected"], interrupted=True)
+        produce(run_ids["damaged"], interrupted=True)
+
+    foreign_store = FileSystemCAS(cas_root).for_tenant(foreign_tenant, cell.cell_id)
+    with tenant_scope(None, tenant_id=foreign_tenant, cell_id=cell.cell_id):
+        registry_ref = foreign_store.put_json(
+            {"fixture": "foreign-auto-finalize"},
+            PutOptions(kind="core.registry_bundle", media_type="application/json"),
+            return_selected_profile=True,
+        )
+        foreign_run = RunContext.start(
+            store=foreign_store,
+            registry_bundle=registry_ref,
+            run_id=run_ids["foreign"],
+            tenant_id=foreign_tenant,
+            cell_id=cell.cell_id,
+        )
+        foreign_run.suspend_for_resume()
+
+    def journal_path(name: str) -> Path:
+        return runs_root / run_ids[name] / ".finalize-journal.json"
+
+    def trace_path(name: str) -> Path:
+        return runs_root / run_ids[name] / "trace.jsonl"
+
+    journal_path("foreign").write_bytes(b'{"malformed-journal":')
+    damaged = json.loads(journal_path("damaged").read_bytes())
+    # This is a valid CAS artifact in the right tenant, but it was never
+    # recorded as an output of this run's durable producer history.
+    damaged["run_manifest"]["outputs"].append(healthy_report.model_dump(mode="json"))
+    journal_path("damaged").write_text(json.dumps(damaged), encoding="utf-8")
+    pending = {
+        name: (journal_path(name).read_bytes(), trace_path(name).read_bytes())
+        for name in ("selected", "damaged", "foreign")
+    }
+
+    def assert_unchanged(name: str) -> None:
+        assert (journal_path(name).read_bytes(), trace_path(name).read_bytes()) == pending[name]
+
+    def trusted_reader(policy):
+        client, _, provider = _build_secure_client(
+            {"cas_root": cas_root, "tenant_a": tenant, "tenant_b": foreign_tenant},
+            opa_client=policy,
+            claims_by_token={},
+            cell_spec=cell,
+            repo_root=Path.cwd(),
+        )
+        headers = {}
+        for role, owner, cell_id, roles in (
+            ("analyst", tenant, cell.cell_id, frozenset({PolicyOSRole.ANALYST})),
+            ("viewer", tenant, cell.cell_id, frozenset({PolicyOSRole.VIEWER})),
+            ("other_tenant", foreign_tenant, cell.cell_id, frozenset({PolicyOSRole.ANALYST})),
+            ("foreign_viewer", foreign_tenant, cell.cell_id, frozenset({PolicyOSRole.VIEWER})),
+            ("other_cell", tenant, other_cell.cell_id, frozenset({PolicyOSRole.ANALYST})),
+        ):
+            bearer = _fixture_bearer(f"auto-finalize-{role}")
+            provider.put_claim(
+                bearer,
+                _claims(
+                    tenant_id=owner, cell_id=cell_id, jti=f"jwt-auto-finalize-{role}", roles=roles
+                ),
+            )
+            headers[role] = {"Authorization": f"Bearer {bearer}", "X-Tenant-ID": owner}
+        return client, headers
+
+    selected_route = f"/api/v1/runs/{run_ids['selected']}"
+    denied_client, denied_headers = trusted_reader(_MethodSelectionOPA(decision="deny"))
+    with denied_client:
+        denied = denied_client.get(selected_route, headers=denied_headers["analyst"])
+        assert denied.status_code == 200, denied.text
+        assert denied.json()["run"]["workflow_report_ref"] is None
+        assert_unchanged("selected")
+
+    client, headers = trusted_reader(_AllowOPA())
+    with client:
+        healthy = client.get(f"/api/v1/runs/{run_ids['healthy']}", headers=headers["analyst"])
+        assert healthy.status_code == 200, healthy.text
+        assert healthy.json()["run"]["workflow_report_ref"] == healthy_report.model_dump(
+            mode="json"
+        )
+        for name in pending:
+            assert_unchanged(name)
+        for role, expected_status in (("viewer", 200), ("other_tenant", 403), ("other_cell", 403)):
+            restricted = client.get(selected_route, headers=headers[role])
+            assert restricted.status_code == expected_status, restricted.text
+            assert_unchanged("selected")
+        foreign_view = client.get(
+            f"/api/v1/runs/{run_ids['foreign']}", headers=headers["foreign_viewer"]
+        )
+        assert foreign_view.status_code == 200, foreign_view.text
+        assert foreign_view.json()["run"]["workflow_report_ref"] is None
+        assert_unchanged("foreign")
+        started_at = json.loads(pending["selected"][1].splitlines()[0])["ts"]
+        dated = client.get(
+            selected_route, params={"valid_at": started_at}, headers=headers["analyst"]
+        )
+        assert dated.status_code == 200, dated.text
+        assert dated.json()["run"]["workflow_report_ref"] is None
+        assert_unchanged("selected")
+
+        refused = client.get(f"/api/v1/runs/{run_ids['damaged']}", headers=headers["analyst"])
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["code"] == "run_finalize_recovery_unavailable"
+        assert_unchanged("damaged")
+        restored = client.get(selected_route, headers=headers["analyst"])
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["run"]["workflow_report_ref"] == selected_report.model_dump(
+            mode="json"
+        )
+        assert not journal_path("selected").exists()
+        sealed_trace = trace_path("selected").read_bytes()
+        terminal = [
+            row
+            for line in sealed_trace.splitlines()
+            if (row := json.loads(line))["event"] == "RUN_FINALIZED"
+        ]
+        (one_terminal,) = terminal
+        assert one_terminal["refs"]["inputs"] == [selected_receipt.model_dump(mode="json")]
+
+        again = client.get(selected_route, headers=headers["analyst"])
+        assert again.status_code == 200, again.text
+        assert (
+            again.json()["run"]["workflow_report_ref"]
+            == restored.json()["run"]["workflow_report_ref"]
+        )
+        assert trace_path("selected").read_bytes() == sealed_trace
+        assert_unchanged("damaged")
+        assert_unchanged("foreign")
+    assert CachedCounterNode.calls == 3
 
 
 def test_finalize_keeps_journal_when_required_local_trace_write_fails(

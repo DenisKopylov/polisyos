@@ -317,9 +317,11 @@ def load_core_run(
     *,
     store: ArtifactStore,
     run_dir: Path,
+    recover_pending: bool = True,
 ) -> CoreRunAdapterResult | None:
-    """Load core run."""
-    recover_pending_run_finalize(store, run_dir)
+    """Load a Core run, with recovery available to already scoped callers."""
+    if recover_pending:
+        recover_pending_run_finalize(store, run_dir)
     trace_path = run_dir / "trace.jsonl"
     if not trace_path.exists():
         return None

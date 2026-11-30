@@ -11,7 +11,7 @@ from polisyos.core.artifacts.manifest import ArtifactRef, ArtifactTenantContextI
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.run.context import RunContext
-from polisyos.core.trace import RunTerminality
+from polisyos.core.trace import RunTerminality, TraceRecord
 from polisyos.runtime.http.services.adapters.core_run import load_core_run
 from polisyos.scientist.orchestration.engine.executor import WorkflowReport
 from polisyos.scientist.orchestration.engine.finalization import (
@@ -24,6 +24,13 @@ from polisyos.scientist.orchestration.engine.finalization import (
 )
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.workflow_spec import WorkflowSpec
+
+_REJECTED_FINALIZER_SELECTIONS = {
+    "receipt_run": "run_finalize_workflow_transition_owner_mismatch",
+    "receipt_kind": "run_finalize_workflow_transition_not_owner_linked",
+    "receipt_tenant": "run_finalize_workflow_transition_owner_mismatch",
+    "duplicate_terminal_ref": "run_finalize_workflow_transition_not_owner_linked",
+}
 
 
 def _put(
@@ -55,6 +62,7 @@ def _run_with_finalization(
     extra_finalization: bool = False,
     reverse_state_order: bool = False,
     earlier_report: bool = False,
+    expect_write_refusal: bool = False,
 ) -> tuple[FileSystemCAS, Path, ArtifactRef, ArtifactRef, ArtifactRef]:
     store = FileSystemCAS(root / "cas")
     registry = _put(
@@ -190,12 +198,30 @@ def _run_with_finalization(
     run.add_output(receipt_ref)
     if fault == "duplicate_terminal_ref":
         run.add_output(receipt_ref)
-    run.finalize(
-        status="ok",
-        workflow_finalization_ref=None if fault == "terminal_ref_absent" else receipt_ref,
-    )
-    assert run.trace_path is not None
-    return store, run.trace_path.parent, prior_ref, final_ref, report_ref
+    trace = run.trace_path
+    assert trace is not None
+    if expect_write_refusal:
+        prefix = trace.read_bytes()
+        with pytest.raises(ValueError, match=_REJECTED_FINALIZER_SELECTIONS[fault]):
+            run.finalize(status="ok", workflow_finalization_ref=receipt_ref)
+        assert trace.read_bytes() == prefix
+        assert not (trace.parent / ".finalize-journal.json").exists()
+    elif fault in _REJECTED_FINALIZER_SELECTIONS:
+        # Preserve the historical reader control. Seal the manifest and prefix
+        # legitimately, then populate the terminal edge older writers allowed.
+        run.finalize(status="ok")
+        records = trace.read_bytes().splitlines(keepends=True)
+        terminal = TraceRecord.model_validate_json(records[-1])
+        assert terminal.event == "RUN_FINALIZED" and not terminal.refs.inputs
+        terminal.refs.inputs.append(receipt_ref)
+        records[-1] = (terminal.model_dump_json() + "\n").encode()
+        trace.write_bytes(b"".join(records))
+    else:
+        run.finalize(
+            status="ok",
+            workflow_finalization_ref=None if fault == "terminal_ref_absent" else receipt_ref,
+        )
+    return store, trace.parent, prior_ref, final_ref, report_ref
 
 
 @pytest.mark.parametrize("reverse_state_order", [False, True])
@@ -254,6 +280,13 @@ def test_terminal_index_does_not_fallback_to_prior_for_invalid_owner_selection(
     assert indexed.experiment_state_ref is None
     assert indexed.workflow_report_ref is None
     assert "core_run_workflow_finalization_unavailable" in indexed.warnings
+
+
+@pytest.mark.parametrize("fault", sorted(_REJECTED_FINALIZER_SELECTIONS))
+def test_current_finalizer_refuses_invalid_selection_before_terminal_write(
+    tmp_path: Path, fault: str
+) -> None:
+    _run_with_finalization(tmp_path, fault=fault, expect_write_refusal=True)
 
 
 class _DenyFinalizationRead(FileSystemCAS):

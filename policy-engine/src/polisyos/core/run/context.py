@@ -1508,6 +1508,7 @@ def _recover_pending_run_finalize_locked(
     run_dir: Path,
     *,
     expected_workflow_finalization_ref: ArtifactRef | None = None,
+    authorized_owner: _RunOwnerIdentity | None = None,
 ) -> ArtifactRef | None:
     """Resume a journal while the caller holds this run's exclusive lease."""
     journal_path = _finalize_journal_path(run_dir)
@@ -1532,6 +1533,8 @@ def _recover_pending_run_finalize_locked(
     )
     if journal_owner != trace_owner:
         raise _FinalizeRecoveryError("run_finalize_journal_owner_scope_mismatch")
+    if authorized_owner is not None and trace_owner != authorized_owner:
+        raise _FinalizeRecoveryError("run_finalize_authorized_owner_scope_mismatch")
     selection = journal.workflow_finalization_ref
     expected_inputs: tuple[ArtifactRef, ...] | None = None
     if journal.records_workflow_selection:
@@ -1546,6 +1549,27 @@ def _recover_pending_run_finalize_locked(
     existing_ref = _trace_terminal_run_finalized_ref(
         trace_path, owner=trace_owner, expected_workflow_inputs=expected_inputs
     )
+    if authorized_owner is not None:
+        records, snapshot, _ = _read_run_owner_records(
+            store,
+            trace_path,
+            run_id=authorized_owner.run_id,
+            require_registry_profile=False,
+        )
+        trace_bytes = _read_run_trace_bytes(
+            trace_path, failure_code="run_finalize_trace_unreadable"
+        )
+        _validate_finalized_owner_history(
+            store,
+            manifest=run_manifest,
+            snapshot=snapshot,
+            records=records,
+            preterminal_trace=(
+                _trace_before_terminal_fact(trace_bytes)
+                if existing_ref is not None
+                else trace_bytes
+            ),
+        )
     if existing_ref is not None:
         _validate_terminal_run_manifest_ref(
             store,
@@ -1590,14 +1614,35 @@ def _recover_pending_run_finalize_locked(
     return run_ref
 
 
-def recover_pending_run_finalize(store: ArtifactStore, run_dir: Path) -> ArtifactRef | None:
-    """Resume a journal under the run-scoped cross-process finalization lease."""
+def recover_pending_run_finalize(
+    store: ArtifactStore,
+    run_dir: Path,
+    *,
+    authorized_run_id: str | None = None,
+    access_scope: AccessScope | None = None,
+) -> ArtifactRef | None:
+    """Resume a journal under the run-scoped cross-process finalization lease.
+
+    An HTTP caller supplies its authorized direct run and exact cell scope.
+    Recovery validates that scope and producer history before applying the journal.
+    """
+    if (authorized_run_id is None) != (access_scope is None):
+        raise _FinalizeRecoveryError("run_finalize_authorized_owner_not_established")
+    authorized_owner = None
+    if authorized_run_id is not None and access_scope is not None:
+        if not authorized_run_id or not access_scope.tenant_id or not access_scope.cell_id:
+            raise _FinalizeRecoveryError("run_finalize_authorized_owner_not_established")
+        authorized_owner = _RunOwnerIdentity(
+            authorized_run_id, access_scope.tenant_id, access_scope.cell_id
+        )
     journal_path = _finalize_journal_path(run_dir)
     lock_path = run_dir / _FINALIZE_LOCK_NAME
-    if not journal_path.exists() and not lock_path.exists():
+    if not journal_path.exists() and (authorized_owner is not None or not lock_path.exists()):
         return None
     with _run_finalize_lease(run_dir):
-        return _recover_pending_run_finalize_locked(store, run_dir)
+        return _recover_pending_run_finalize_locked(
+            store, run_dir, authorized_owner=authorized_owner
+        )
 
 
 def _read_run_trace_bytes(path: Path, *, failure_code: str) -> bytes:
@@ -1640,6 +1685,35 @@ def _validate_terminal_run_binding(
     _validate_terminal_run_manifest_ref(
         store, run_manifest=manifest, run_ref=run_ref, require_selected_profile=True
     )
+    _validate_finalized_owner_history(
+        store,
+        manifest=manifest,
+        snapshot=snapshot,
+        records=records,
+        preterminal_trace=_trace_before_terminal_fact(trace_bytes),
+    )
+    return manifest
+
+
+def _trace_before_terminal_fact(trace_bytes: bytes) -> bytes:
+    trace_lines = trace_bytes.splitlines(keepends=True)
+    terminal_index = next(
+        (index for index in range(len(trace_lines) - 1, -1, -1) if trace_lines[index].strip()),
+        None,
+    )
+    if terminal_index is None:
+        raise _FinalizeRecoveryError("run_terminal_trace_artifact_mismatch")
+    return b"".join(trace_lines[:terminal_index])
+
+
+def _validate_finalized_owner_history(
+    store: ArtifactStore,
+    *,
+    manifest: RunManifest,
+    snapshot: RunOwnerSnapshot | RunOwnerSnapshotV101,
+    records: list[TraceRecord],
+    preterminal_trace: bytes,
+) -> None:
     owner = snapshot.run_manifest
     if (
         manifest.run_id != owner.run_id
@@ -1676,19 +1750,11 @@ def _validate_terminal_run_binding(
         or not store.verify(manifest.trace_ref).ok
     ):
         raise _FinalizeRecoveryError("run_terminal_trace_artifact_invalid")
-    trace_lines = trace_bytes.splitlines(keepends=True)
-    terminal_index = next(
-        (index for index in range(len(trace_lines) - 1, -1, -1) if trace_lines[index].strip()),
-        None,
-    )
-    if terminal_index is None or store.get_bytes(manifest.trace_ref) != b"".join(
-        trace_lines[:terminal_index]
-    ):
+    if store.get_bytes(manifest.trace_ref) != preterminal_trace:
         raise _FinalizeRecoveryError("run_terminal_trace_artifact_mismatch")
     recorded_inputs, recorded_outputs = RunContext._owner_refs_from_records(records)
     if recorded_inputs != tuple(manifest.inputs) or recorded_outputs != tuple(manifest.outputs):
         raise _FinalizeRecoveryError("run_owner_refs_trace_manifest_mismatch")
-    return manifest
 
 
 def _read_run_owner_records(

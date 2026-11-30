@@ -138,9 +138,11 @@ def _acquisition_growth_request(
     return bindings, payload
 
 
-def _copy_acquisition_growth_inputs(destination: Path) -> None:
+def _copy_acquisition_growth_inputs(destination: Path, *, omit: str | None = None) -> None:
     bindings, _ = _acquisition_growth_request()
     for relative_path in bindings:
+        if relative_path == omit:
+            continue
         target = destination / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO_ROOT / relative_path, target)
@@ -437,11 +439,14 @@ def test_acquisition_growth_rejects_owner_contract_drift(
     assert result["issue_codes"] == [expected_issue]
 
 
+@pytest.mark.parametrize("mutation", ["remove", "replace"])
 def test_acquisition_growth_rejects_replaced_owner_registration(
     tmp_path: Path,
+    mutation: str,
 ) -> None:
-    """A valid-shaped replacement cannot shrink the owner-derived family."""
+    """A valid-shaped removal or replacement cannot shrink the owner-derived family."""
 
+    original_bindings, _ = _acquisition_growth_request()
     _copy_acquisition_growth_inputs(tmp_path)
     lifecycle_path = (
         tmp_path / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
@@ -449,17 +454,27 @@ def test_acquisition_growth_rejects_replaced_owner_registration(
     lifecycle = json.loads(lifecycle_path.read_text(encoding="utf-8"))
     replacement_path = "architecture/policy_design_case/layer3_gy_n13a_acquisition_census.json"
     replaced = next(
-        row for row in lifecycle["registrations"] if row["registration_status"] == "content_bound"
+        row
+        for row in lifecycle["registrations"]
+        if row["registration_status"] == "content_bound" and ".view." in row["path"]
     )
-    replacement_bytes = (tmp_path / replacement_path).read_bytes()
-    replaced.update(
-        {
-            "path": replacement_path,
-            "role": "receipt",
-            "byte_sha256": f"sha256:{hashlib.sha256(replacement_bytes).hexdigest()}",
-            "byte_size": len(replacement_bytes),
-        }
-    )
+    removed_path = replaced["path"]
+    expected_paths = set(original_bindings) - {removed_path}
+    if mutation == "remove":
+        lifecycle["registrations"].remove(replaced)
+        lifecycle["registered_output_count"] -= 1
+        lifecycle["content_bound_output_count"] -= 1
+    else:
+        replacement_bytes = (tmp_path / replacement_path).read_bytes()
+        replaced.update(
+            {
+                "path": replacement_path,
+                "role": "receipt",
+                "byte_sha256": f"sha256:{hashlib.sha256(replacement_bytes).hexdigest()}",
+                "byte_size": len(replacement_bytes),
+            }
+        )
+        expected_paths.add(replacement_path)
     lifecycle["registrations"] = sorted(
         lifecycle["registrations"],
         key=lambda row: row["path"],
@@ -476,7 +491,7 @@ def test_acquisition_growth_rejects_replaced_owner_registration(
     lifecycle["manifest_sha256"] = content_sha256(identity)
     lifecycle_path.write_text(json.dumps(lifecycle, sort_keys=True), encoding="utf-8")
     bindings, payload = _acquisition_growth_request(tmp_path)
-    assert len(bindings) == 45
+    assert set(bindings) == expected_paths
 
     result = _run_worker(
         projection_id="acquisition-growth",
@@ -487,6 +502,68 @@ def test_acquisition_growth_rejects_replaced_owner_registration(
 
     assert result["status"] == "failed"
     assert result["issue_codes"] == ["acquisition_growth_owner_denominator_mismatch"]
+
+
+@pytest.mark.parametrize(
+    ("omit_output", "issue_code"),
+    [
+        (True, "acquisition_growth_lifecycle_declared_output_missing"),
+        (False, "acquisition_growth_owner_denominator_mismatch"),
+    ],
+    ids=["paired-omission", "contradictory-declaration"],
+)
+def test_acquisition_growth_requires_complete_declared_lifecycle(
+    tmp_path: Path,
+    omit_output: bool,
+    issue_code: str,
+) -> None:
+    from tools.quality.validation.layer3_gy_n13b_acquisition_contract import (
+        N13bLifecycleManifest,
+        derive_lifecycle_manifest,
+    )
+
+    output = "architecture/policy_design_case/layer3_gy_n13b_derivation_universality.json"
+    lifecycle_path = (
+        tmp_path / "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
+    )
+    original_bindings, _ = _acquisition_growth_request()
+    assert output in original_bindings
+    _copy_acquisition_growth_inputs(tmp_path, omit=output if omit_output else None)
+    expected_paths = set(original_bindings)
+    owner = derive_lifecycle_manifest(tmp_path)
+    if omit_output:
+        assert not (tmp_path / output).exists()
+        assert owner.phantom_output_count == 1
+        assert not owner.owner_registration_derivation_missing_closed
+        persisted = owner
+        expected_paths.remove(output)
+    else:
+        assert owner.phantom_output_count == 0
+        contradictory = owner.model_copy(
+            update={
+                "phantom_output_count": 1,
+                "owner_registration_derivation_missing_closed": False,
+            }
+        )
+        persisted = N13bLifecycleManifest.model_validate(
+            {
+                **contradictory.model_dump(mode="json"),
+                "manifest_sha256": content_sha256(contradictory.identity_payload()),
+            }
+        )
+    lifecycle_path.write_text(persisted.model_dump_json(), encoding="utf-8")
+    bindings, payload = _acquisition_growth_request(tmp_path)
+    assert set(bindings) == expected_paths
+
+    result = _run_worker(
+        projection_id="acquisition-growth",
+        repository_root=tmp_path,
+        component_bindings=bindings,
+        projection_payload=payload,
+    )
+
+    assert result["status"] == "failed"
+    assert result["issue_codes"] == [issue_code]
 
 
 def test_acquisition_growth_fails_when_validator_property_is_removed(

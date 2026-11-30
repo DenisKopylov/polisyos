@@ -242,23 +242,23 @@ def test_runtime_http_import_does_not_read_governed_artifacts(
 def test_acquisition_growth_is_one_content_bound_composite_projection(
     owner_validator_pass: None,
 ) -> None:
+    from polisyos.runtime.http.services.governed_projection_validation_worker import (
+        _acquisition_growth_inputs,
+    )
+
+    expected_paths, _ = _acquisition_growth_inputs(REPO_ROOT)
     service = GovernedProjectionService(REPO_ROOT)
     definition = MODULE._DEFINITION_BY_ID[ProjectionId.ACQUISITION_GROWTH]
     loaded = service._load(definition)
     packet = service.get(ProjectionId.ACQUISITION_GROWTH)
 
     assert definition.source_format == "acquisition_growth"
-    assert len(loaded.component_bindings) == 46
-    assert {
-        "architecture/policy_design_case/layer3_gy_n13a_acquisition_census.json",
-        "architecture/policy_design_case/layer3_gy_n13a_live_probe_journal.json",
-        "architecture/policy_design_case/"
-        "layer3_gy_n13a_worldbank_government_balance_carrier_liveness.json",
-        "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json",
-        "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json",
-        "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json",
-    }.issubset(dict(loaded.component_bindings))
+    assert set(dict(loaded.component_bindings)) == expected_paths
+    assert len(loaded.component_bindings) == len(expected_paths)
     assert packet.availability is ProjectionAvailability.AVAILABLE
+    assert packet.source.artifact_content_hash == hash_export_projection(
+        dict(loaded.component_bindings)
+    )
     payload = _payload(packet)
     assert payload["summary"]["backlog_count"] == 15
     assert payload["n13b_history"]["response_admitted_count"] == 0

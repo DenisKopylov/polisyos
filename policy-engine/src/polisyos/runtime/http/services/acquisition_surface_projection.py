@@ -29,6 +29,13 @@ _QUALIFICATION_NON_EFFECTS = (
     "re-entry",
 )
 
+_LIFECYCLE_WRITER_MANAGED_PATHS = frozenset(
+    {
+        "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json",
+        "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json",
+    }
+)
+
 
 def build_acquisition_growth_projection(
     *,
@@ -284,13 +291,22 @@ def _project_structural_route(
 
 def _require_lifecycle(source: Mapping[str, object]) -> None:
     registrations = _records(source, "registrations")
-    if len(registrations) != 43:
+    if len(registrations) != _integer(source, "registered_output_count"):
         raise ValueError("n13b_lifecycle_registration_count_mismatch")
-    content_bound = sum(row.get("registration_status") == "content_bound" for row in registrations)
-    writer_managed = sum(
-        row.get("registration_status") == "writer_managed" for row in registrations
-    )
-    if content_bound != 41 or writer_managed != 2:
+
+    # The validation worker independently derives the complete owner roster and its bytes.
+    statuses_by_path = {_text(row, "path"): row.get("registration_status") for row in registrations}
+    content_bound = sum(status == "content_bound" for status in statuses_by_path.values())
+    writer_managed_paths = {
+        path for path, status in statuses_by_path.items() if status == "writer_managed"
+    }
+    if (
+        len(statuses_by_path) != len(registrations)
+        or content_bound == 0
+        or content_bound != _integer(source, "content_bound_output_count")
+        or writer_managed_paths != _LIFECYCLE_WRITER_MANAGED_PATHS
+        or content_bound + len(writer_managed_paths) != len(registrations)
+    ):
         raise ValueError("n13b_lifecycle_registration_partition_mismatch")
 
 

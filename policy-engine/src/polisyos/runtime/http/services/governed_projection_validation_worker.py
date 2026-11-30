@@ -563,25 +563,9 @@ def validate_acquisition_growth(root: Path) -> list[str]:
     except ValueError:
         return ["acquisition_growth_lifecycle_manifest_invalid"]
     owner_manifest = derive_lifecycle_manifest(root)
-    persisted_bindings = tuple(
-        (
-            row.path,
-            row.registration_status,
-            row.byte_sha256,
-            row.byte_size,
-        )
-        for row in persisted_manifest.registrations
-    )
-    owner_bindings = tuple(
-        (
-            row.path,
-            row.registration_status,
-            row.byte_sha256,
-            row.byte_size,
-        )
-        for row in owner_manifest.registrations
-    )
-    if persisted_bindings != owner_bindings:
+    if owner_manifest.phantom_output_count:
+        return ["acquisition_growth_lifecycle_declared_output_missing"]
+    if persisted_manifest != owner_manifest:
         return ["acquisition_growth_owner_denominator_mismatch"]
     return []
 

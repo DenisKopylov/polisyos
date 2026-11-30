@@ -67,6 +67,33 @@ def test_acquisition_growth_refuses_previous_epochs_at_current_admission(
         build_acquisition_growth_projection(**sources)
 
 
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    [
+        ("registered_output_count", "n13b_lifecycle_registration_count_mismatch"),
+        ("content_bound_output_count", "n13b_lifecycle_registration_partition_mismatch"),
+    ],
+)
+def test_acquisition_growth_rejects_drifted_lifecycle_counts(field: str, reason: str) -> None:
+    sources = _sources()
+    manifest = sources["lifecycle_manifest"]
+    manifest[field] += 1
+
+    with pytest.raises(ValueError, match=reason):
+        build_acquisition_growth_projection(**sources)
+
+
+def test_acquisition_growth_rejects_a_foreign_writer_with_matching_partition() -> None:
+    sources = _sources()
+    registrations = sources["lifecycle_manifest"]["registrations"]
+    writer = next(row for row in registrations if row["registration_status"] == "writer_managed")
+    writer["path"] = "architecture/policy_design_case/foreign_executor_contract.json"
+    registrations.sort(key=lambda row: row["path"])
+
+    with pytest.raises(ValueError, match="n13b_lifecycle_registration_partition_mismatch"):
+        build_acquisition_growth_projection(**sources)
+
+
 def test_acquisition_growth_preserves_structural_and_data_denominators() -> None:
     """DS15-STRUCTURAL-NOT-DATA and DS15-BINDING-NOT-DATA."""
 

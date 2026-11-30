@@ -23,6 +23,8 @@ orchestration stack.
 - State and spec contracts in [`state.py`](state.py) and [`workflow_spec.py`](workflow_spec.py): `ExperimentState`, `WorkflowSpec`, and `NodeInvocation`
 - Node contracts in [`protocol.py`](protocol.py): `Node`, `NodeSpec`, `NodeOutcome`, `NodeError`, and `NodeStatus`
 - Executors in [`executor.py`](executor.py) and [`async_executor.py`](async_executor.py): `WorkflowExecutor` and `AsyncWorkflowExecutor`
+- The persisted `WorkflowReport` and the `REPORT_LEGAL_REPORT_REF` final-state
+  index key support readers that bind legal-check execution to its own run.
 - Checkpoint helpers in [`checkpoint.py`](checkpoint.py): `resume_from_checkpoint(...)`, `acquire_run_lock(...)`, and workflow fingerprint utilities
 - Idempotency/cache helpers in [`idempotency.py`](idempotency.py)
 - Durable budget accounting in [`budget_ledger.py`](budget_ledger.py) and

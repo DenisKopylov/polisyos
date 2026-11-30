@@ -297,15 +297,16 @@ def test_governance_debug_prefers_governance_report(runtime_api_env) -> None:
 
 
 @pytest.mark.parametrize(
-    ("node_status", "selected_state", "projected_ref", "expected"),
+    ("node_status", "selected_state", "projected_ref", "same_run", "expected"),
     [
-        ("ok", "output", "output", True),
-        ("ok", "output", None, True),
-        ("skip", None, None, False),
-        ("fail", None, None, None),
-        ("ok", "other", "output", None),
-        ("ok", "output", "other", None),
-        ("ok", None, "output", None),
+        ("ok", "output", "output", True, True),
+        ("ok", "output", None, True, True),
+        ("skip", None, None, True, False),
+        ("fail", None, None, True, None),
+        ("ok", "other", "output", True, None),
+        ("ok", "output", "other", True, None),
+        ("ok", None, "output", True, None),
+        ("ok", "output", "output", False, None),
     ],
 )
 def test_legal_execution_uses_selected_workflow_output_only(
@@ -313,6 +314,7 @@ def test_legal_execution_uses_selected_workflow_output_only(
     node_status: str,
     selected_state: str | None,
     projected_ref: str | None,
+    same_run: bool,
     expected: bool | None,
 ) -> None:
     tenant_id = "tenant-legal-status"
@@ -366,7 +368,7 @@ def test_legal_execution_uses_selected_workflow_output_only(
         )
     report = WorkflowReport(
         workflow_id="legal-status-test",
-        run_id=run_id,
+        run_id=run_id if same_run else "run-legal-status-foreign",
         error_policy="fail_fast",
         status=node_status,
         nodes=[

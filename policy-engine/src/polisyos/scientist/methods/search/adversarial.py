@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Callable
-from typing import Any, Protocol, TypeGuard, cast, runtime_checkable
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, Protocol, TypeGuard, cast, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,15 +17,12 @@ from polisyos.core.artifacts.manifest import (
     SchemaInfo,
     input_ref_from_artifact_ref,
 )
-from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
+from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.scientist import PlatformMetaEvaluationReportRef
 from polisyos.ir.world.ids import stable_world_id_from_canon
 from polisyos.scientist.methods.autotune.models import BenchmarkEvaluation, BenchmarkSplit
 from polisyos.scientist.methods.doe.designs import (
-    _ADVERSARIAL_PLAN_ARTIFACT_KIND,
-    _ADVERSARIAL_PLAN_SCHEMA_NAME,
-    _ADVERSARIAL_PLAN_SCHEMA_VERSION,
     AdversarialPlan,
     AdversarialStrategy,
 )
@@ -37,11 +35,13 @@ from polisyos.scientist.methods.doe.stress_report import (
     _STRESS_OUTCOME_BASIS_ARTIFACT_KIND,
     _STRESS_OUTCOME_BASIS_SCHEMA_NAME,
     _STRESS_OUTCOME_BASIS_SCHEMA_VERSION,
+    _STRESS_OUTCOME_BASIS_SELECTED_ADVERSARIAL_SCHEMA_VERSION,
     _STRESS_TEST_REPORT_ARTIFACT_KIND,
     _STRESS_TEST_REPORT_SCHEMA_NAME,
     StressObjectiveEvidence,
     StressOutcomeBasis,
     StressOutcomeRecord,
+    StressScenarioExecution,
     StressScoreComponent,
     StressTestReport,
     Vulnerability,
@@ -51,7 +51,11 @@ from polisyos.scientist.methods.doe.stress_report import (
     _detect_objective_vulnerability,
     _is_objective_vulnerable,
     _objective_badness,
+    configured_runtime_stress_objective,
+    load_selected_adversarial_plan,
+    persist_adversarial_plan,
     resolve_stress_score_components,
+    validate_runtime_stress_plan,
 )
 from polisyos.scientist.methods.search.contracts import SearchIteration
 from polisyos.scientist.methods.search.objective import (
@@ -60,6 +64,7 @@ from polisyos.scientist.methods.search.objective import (
     ObjectiveScoreStatus,
     ObjectiveValue,
     OptimizationDirection,
+    RawMetricObjective,
     configured_objective_rule_spec,
     objective_value_matches_rule,
 )
@@ -71,6 +76,9 @@ from polisyos.scientist.methods.search.stopping import (
     StoppingCondition,
     StoppingCriterion,
 )
+
+if TYPE_CHECKING:
+    from polisyos.core.contracts import WorkflowStressObjectiveAdmission
 
 
 @runtime_checkable
@@ -531,7 +539,7 @@ def _is_worse_objective(
 
 def _evaluate_stress_result(
     *,
-    base_objective: CompositeObjective,
+    base_objective: CompositeObjective | RawMetricObjective,
     result: object,
 ) -> tuple[dict[str, Any], float, list[ObjectiveValue], ObjectiveValue]:
     """Validate one evaluator result before it enters stress-search state."""
@@ -596,12 +604,13 @@ def _invoke_stress_stage_b(
 
 def _persist_stress_objective_evidence(
     *,
-    cas: FileSystemCAS,
+    cas: ArtifactStore,
     result: dict[str, Any],
     objective: ObjectiveValue,
     selected_rule_spec: str | None,
     expected_name: str,
     expected_direction: OptimizationDirection,
+    execution: StressScenarioExecution | None = None,
 ) -> tuple[StressObjectiveEvidence | None, ObjectiveScoreStatus, str | None]:
     """Persist a qualifying exact source and assessment, or retain a typed refusal."""
     if selected_rule_spec is None:
@@ -638,6 +647,14 @@ def _persist_stress_objective_evidence(
                     name=_STRESS_OBJECTIVE_SOURCE_SCHEMA_NAME,
                     version=_STRESS_OBJECTIVE_SOURCE_SCHEMA_VERSION,
                 ),
+                inputs=(
+                    []
+                    if execution is None
+                    else [
+                        input_ref_from_artifact_ref(ref, role=role)
+                        for role, ref in execution.input_refs().items()
+                    ]
+                ),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
             return_selected_profile=True,
@@ -648,6 +665,7 @@ def _persist_stress_objective_evidence(
             objective_rule_spec=selected_rule_spec,
             score_assessment=assessment.to_payload(),
             source_ref=source_ref,
+            execution=execution,
         )
     except (OSError, RuntimeError, TypeError, ValueError):
         return (
@@ -747,18 +765,18 @@ def _classify_stress_failure(
 def run_stress_test(
     *,
     adversarial_plan: AdversarialPlan,
-    base_objective: CompositeObjective,
+    base_objective: CompositeObjective | RawMetricObjective,
     stage_b_evaluator: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
     candidate_generator: object | None = None,
     context: dict[str, Any] | None = None,
-    cas: FileSystemCAS | None = None,
+    cas: ArtifactStore | None = None,
     decision_packet_ref: str | None = None,
+    selected_intent: WorkflowStressObjectiveAdmission | None = None,
 ) -> StressTestReport:
-    """Run stress test."""
+    """Execute the configured adversarial plan and capture its occurrence evidence."""
     objective_direction, source_objective_direction = _admit_adversarial_directions(base_objective)
     runtime_context = context or {}
     param_names = [item.name for item in adversarial_plan.parameter_specs]
-    initial_samples = generate_adversarial_samples(adversarial_plan)
     selected_rule_spec = configured_objective_rule_spec(base_objective)
     expected_objective_name = getattr(base_objective, "name", "")
     candidate_ref: ArtifactRef | None = None
@@ -771,6 +789,27 @@ def run_stress_test(
                 candidate_ref = ArtifactRef.model_validate(raw_candidate_ref)
             except Exception:
                 candidate_ref = None
+    protected_started_at = None
+    if selected_intent is not None:
+        intent = selected_intent.intent
+        if (
+            cas is None
+            or candidate_generator is not None
+            or candidate_ref is None
+            or candidate_ref.model_dump(mode="json") != intent.candidate_ref.model_dump(mode="json")
+            or adversarial_plan != load_selected_adversarial_plan(cas, intent.plan_ref)
+            or selected_rule_spec
+            != configured_objective_rule_spec(configured_runtime_stress_objective(intent))
+        ):
+            raise ValueError("workflow_stress_selection_mismatch_before_work")
+        validate_runtime_stress_plan(adversarial_plan, intent)
+        protected_started_at = datetime.now(UTC)
+        if (
+            selected_intent.created_at.tzinfo is None
+            or protected_started_at < selected_intent.created_at
+        ):
+            raise ValueError("workflow_stress_intent_required_before_work")
+    initial_samples = generate_adversarial_samples(adversarial_plan)
     capture_objective_sources = (
         cas is not None
         and candidate_ref is not None
@@ -807,10 +846,17 @@ def run_stress_test(
             )
             objective_evidence = None
             if capture_objective_sources and cas is not None:
+                execution = result.get("_protected_stress_scenario_execution")
+                if selected_intent is not None and type(execution) is not StressScenarioExecution:
+                    raise _ObjectiveScoreUnavailable(
+                        ObjectiveScoreStatus.NOT_ESTABLISHED,
+                        "workflow_stress_scenario_execution_missing",
+                    )
                 objective_evidence, observed_status, reason = _persist_stress_objective_evidence(
                     cas=cas,
                     result=result,
                     objective=objective_value,
+                    execution=execution if selected_intent is not None else None,
                     selected_rule_spec=selected_rule_spec,
                     expected_name=expected_objective_name,
                     expected_direction=source_objective_direction,
@@ -1095,18 +1141,10 @@ def run_stress_test(
     )
 
     if cas is not None and candidate_ref is not None:
-        plan_ref = cas.put_json(
-            adversarial_plan.model_dump(mode="json"),
-            PutOptions(
-                kind=_ADVERSARIAL_PLAN_ARTIFACT_KIND,
-                media_type="application/json",
-                schema=SchemaInfo(
-                    name=_ADVERSARIAL_PLAN_SCHEMA_NAME,
-                    version=_ADVERSARIAL_PLAN_SCHEMA_VERSION,
-                ),
-            ),
-            canon_spec=CanonSpec(forbid_floats=False),
-            return_selected_profile=True,
+        plan_ref = (
+            persist_adversarial_plan(cas, adversarial_plan)
+            if selected_intent is None
+            else selected_intent.intent.plan_ref
         )
         report = report.model_copy(update={"adversarial_plan_ref": str(plan_ref.artifact_id)})
         complete_objective_evidence = (
@@ -1121,8 +1159,15 @@ def run_stress_test(
         if complete_objective_evidence:
             expected_count = total_evaluated if adaptive_continuation else len(initial_samples)
             source_id = f"adversarial_plan:{plan_ref.artifact_id}"
+            basis_version = (
+                _STRESS_OUTCOME_BASIS_ADVERSARIAL_SCHEMA_VERSION
+                if selected_intent is None
+                else _STRESS_OUTCOME_BASIS_SELECTED_ADVERSARIAL_SCHEMA_VERSION
+            )
             basis = StressOutcomeBasis(
-                schema_version=_STRESS_OUTCOME_BASIS_ADVERSARIAL_SCHEMA_VERSION,
+                schema_version=basis_version,
+                captured_at=protected_started_at or datetime.now(UTC),
+                selected_intent_ref=None if selected_intent is None else selected_intent.intent_ref,
                 source_kind="adversarial_plan",
                 source_id=source_id,
                 expected_count=expected_count,
@@ -1152,12 +1197,21 @@ def run_stress_test(
                     media_type="application/json",
                     schema=SchemaInfo(
                         name=_STRESS_OUTCOME_BASIS_SCHEMA_NAME,
-                        version=_STRESS_OUTCOME_BASIS_ADVERSARIAL_SCHEMA_VERSION,
+                        version=basis_version,
                     ),
                     inputs=[
                         input_ref_from_artifact_ref(plan_ref, role="adversarial_plan"),
                         input_ref_from_artifact_ref(candidate_ref, role="candidate"),
                         *objective_source_inputs,
+                        *(
+                            []
+                            if selected_intent is None
+                            else [
+                                input_ref_from_artifact_ref(
+                                    selected_intent.intent_ref, role="selected_stress_intent"
+                                )
+                            ]
+                        ),
                     ],
                 ),
                 canon_spec=CanonSpec(forbid_floats=False),
@@ -1169,7 +1223,11 @@ def run_stress_test(
                 outcome_basis_ref=basis_ref,
             )
             resolution = resolve_stress_score_components(
-                cas, [component], expected_candidate_ref=candidate_ref
+                cas,
+                [component],
+                expected_candidate_ref=candidate_ref,
+                expected_run_id=None if selected_intent is None else selected_intent.run_id,
+                expected_stress_intent=selected_intent,
             )
             # An unavailable score may return before replaying any occurrence. Its default
             # zero summary is not a replacement for observed producer diagnostics. Retain

@@ -85,10 +85,12 @@ if TYPE_CHECKING:
         LexPort,
         MethodMetricSelectionOwnerPort,
         ScholarPort,
+        StressIntentOwnerPort,
         Tracer,
     )
     from polisyos.scientist.orchestration.engine.metrics_protocol import EngineMetricsCollector
     from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.workflow_spec import WorkflowSpec
     from polisyos.scientist.validation.epoch_certificate_issuance import (
         EpochCertificateIssuanceOwner,
     )
@@ -323,6 +325,7 @@ def build_execution_context(
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
     protected_promotion: ProtectedPromotionRunPort | None = None,
+    stress_intent_owner: StressIntentOwnerPort | None = None,
 ) -> ClaimCapableExecutionContext:
     """Create the engine execution context shared by all nodes in one run.
 
@@ -400,6 +403,7 @@ def build_execution_context(
             method_metric_selection_owner=method_metric_selection_owner,
             completed_method_hte_selection_owner=completed_method_hte_selection_owner,
             protected_promotion=protected_promotion,
+            stress_intent_owner=stress_intent_owner,
             memory=memory,
             claim_ledger_owner=build_default_claim_ledger_owner(store=store),
         )
@@ -606,6 +610,7 @@ def run_selected_workflow(
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
     protected_promotion: ProtectedPromotionRunPort | None = None,
+    stress_intent_owner: StressIntentOwnerPort | None = None,
     budget_middleware: BudgetMiddleware | None = None,
     strict_budget_attempts: bool = False,
     capture_workflow_execution_admission: bool = False,
@@ -641,6 +646,8 @@ def run_selected_workflow(
         raise ValueError("workflow_budget_profile_requires_scientist_default")
     if capture_workflow_execution_admission and workflow_id != "scientist_default":
         raise ValueError("workflow_continuation_profile_requires_scientist_default")
+    if stress_intent_owner is not None and workflow_id != "scientist_policy_design":
+        raise ValueError("stress_intent_requires_scientist_policy_design")
     if workflow_id == "scientist_policy_design":
         return run_policy_design_workflow(
             initial_state,
@@ -663,6 +670,7 @@ def run_selected_workflow(
             method_metric_selection_owner=method_metric_selection_owner,
             completed_method_hte_selection_owner=completed_method_hte_selection_owner,
             protected_promotion=protected_promotion,
+            stress_intent_owner=stress_intent_owner,
         )
     if workflow_id == "scientist_discovery":
         return run_discovery_workflow(
@@ -754,6 +762,29 @@ def run_selected_workflow(
     )
 
 
+def _policy_design_execution_workflow(
+    stress_intent_owner: StressIntentOwnerPort | None,
+) -> WorkflowSpec:
+    """Select the prerequisite DAG for the Runtime-authorized finite stress scope."""
+    workflow = policy_design_workflow_spec()
+    if stress_intent_owner is None:
+        return workflow
+
+    by_alias = {node.alias: node for node in workflow.nodes}
+    pending = ["run_policy_blueprint_runtime"]
+    selected_aliases = set(pending)
+    while pending:
+        parents = set(by_alias[pending.pop()].depends_on) - selected_aliases
+        selected_aliases.update(parents)
+        pending.extend(parents)
+    return workflow.model_copy(
+        update={
+            "nodes": [node for node in workflow.nodes if node.alias in selected_aliases],
+            "notes": ["Execute the prerequisite graph and selected finite stress refutation."],
+        }
+    )
+
+
 def run_policy_design_workflow(
     initial_state: ExperimentState,
     *,
@@ -777,6 +808,7 @@ def run_policy_design_workflow(
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
     protected_promotion: ProtectedPromotionRunPort | None = None,
+    stress_intent_owner: StressIntentOwnerPort | None = None,
 ) -> WorkflowExecutionResult:
     """Execute the policy-design DAG with search and translation stages.
 
@@ -784,6 +816,8 @@ def run_policy_design_workflow(
         initial_state: Initial policy-design workflow state.
         completed_method_hte_selection_owner: Runtime-owned completed HTE reader passed into the
             workflow context; source selection is never sourced from a workflow payload.
+        stress_intent_owner: Runtime-selected finite stress scope, ending at the exact
+            Blueprint refutation reader.
     """
     store = _resolve_store(store, store_factory=store_factory)
     policy = normalize_checkpoint_policy(checkpoint_policy)
@@ -846,6 +880,7 @@ def run_policy_design_workflow(
             method_metric_selection_owner=method_metric_selection_owner,
             completed_method_hte_selection_owner=completed_method_hte_selection_owner,
             protected_promotion=protected_promotion,
+            stress_intent_owner=stress_intent_owner,
         )
         _propagate_runtime_run_metadata(ctx, state)
 
@@ -859,7 +894,7 @@ def run_policy_design_workflow(
             cell_id=ctx.run.cell_id,
         )
         executor = WorkflowExecutor(ctx, registry, checkpoint_hook=checkpoint_hook)
-        workflow = policy_design_workflow_spec()
+        workflow = _policy_design_execution_workflow(stress_intent_owner)
         result = executor.execute(workflow, state)
         return _attach_foundry_method_report_if_required(result, store=store)
     finally:

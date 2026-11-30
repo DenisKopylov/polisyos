@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         FabricPort,
         FoundryPort,
         MethodMetricSelectionOwnerPort,
+        StressIntentOwnerPort,
     )
     from polisyos.scientist.orchestration.engine.metrics_protocol import EngineMetricsCollector
     from polisyos.scientist.orchestration.engine.registry import NodeBootstrapReport, NodeRegistry
@@ -238,6 +239,7 @@ def run_experiment(
     method_metric_selection_owner: MethodMetricSelectionOwnerPort | None = None,
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = None,
     protected_promotion: ProtectedPromotionRunPort | None = None,
+    stress_intent_owner: StressIntentOwnerPort | None = None,
     budget_middleware: BudgetMiddleware | None = None,
     strict_budget_attempts: bool = False,
     capture_workflow_execution_admission: bool = False,
@@ -264,6 +266,8 @@ def run_experiment(
         completed_method_hte_selection_owner: Separate Runtime-owned completed HTE source
             lookup installed for an authorized follow-up policy-design run; never read from
             workflow state.
+        stress_intent_owner: Runtime-owned immutable selection reader installed for an
+            authorized stress workflow. Never read from experiment state.
         protected_promotion: Job-bound protected writer installed by trusted Runtime
             composition. It is never loaded from or persisted as workflow state.
         budget_middleware: Trusted existing workflow ledger enforcement for the supported
@@ -365,6 +369,7 @@ def run_experiment(
                     method_metric_selection_owner=method_metric_selection_owner,
                     completed_method_hte_selection_owner=(completed_method_hte_selection_owner),
                     protected_promotion=protected_promotion,
+                    stress_intent_owner=stress_intent_owner,
                     **budget_kwargs,
                 )
             final_state = result.state

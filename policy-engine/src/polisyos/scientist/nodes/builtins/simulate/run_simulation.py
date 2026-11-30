@@ -208,6 +208,7 @@ class RunSimulationNode:
     """
 
     exec_config: FoundryExecConfig = field(default_factory=FoundryExecConfig)
+    return_selected_profile: bool = field(default=False, kw_only=True)
 
     @property
     def spec(self) -> NodeSpec:
@@ -282,7 +283,11 @@ class RunSimulationNode:
             return NodeOutcome(status="fail", state=new_state, error=error)
 
         try:
-            materialized = maybe_materialize_policy_override_bundle(ctx, new_state)
+            materialized = maybe_materialize_policy_override_bundle(
+                ctx,
+                new_state,
+                **({"return_selected_profile": True} if self.return_selected_profile else {}),
+            )
         except _SIMULATION_VALIDATION_ERRORS as exc:
             error = NodeError(
                 code=node_errors.ERROR_INVALID_STATE,
@@ -398,6 +403,7 @@ class RunSimulationNode:
                     else None
                 ),
                 exec_config=exec_config,
+                **({"return_selected_profile": True} if self.return_selected_profile else {}),
             )
         except _SIMULATION_VALIDATION_ERRORS as exc:
             error = NodeError(

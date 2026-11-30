@@ -29,6 +29,7 @@ __all__ = [
     "CHECKPOINT_KIND",
     "CHECKPOINT_SCHEMA_VERSION",
     "IDEMPOTENCY_CONTRACT_VERSION",
+    "REPORT_LEGAL_REPORT_REF",
     "AsyncWorkflowExecutor",
     "BudgetExhaustedError",
     "BudgetInvocationQuotaPolicy",
@@ -117,6 +118,7 @@ __all__ = [
     "UnknownNodeError",
     "WorkflowExecutor",
     "WorkflowMismatchError",
+    "WorkflowReport",
     "WorkflowRunnerBackend",
     "WorkflowRunnerConfig",
     "WorkflowSpec",
@@ -255,6 +257,10 @@ _EXPORTS = {
         "polisyos.scientist.orchestration.engine.async_executor",
         "AsyncWorkflowExecutor",
     ),
+    "WorkflowReport": (
+        "polisyos.scientist.orchestration.engine.executor",
+        "WorkflowReport",
+    ),
     "WorkflowExecutor": (
         "polisyos.scientist.orchestration.engine.executor",
         "WorkflowExecutor",
@@ -391,6 +397,10 @@ _EXPORTS = {
     "resume_from_checkpoint": (
         "polisyos.scientist.orchestration.engine.checkpoint",
         "resume_from_checkpoint",
+    ),
+    "REPORT_LEGAL_REPORT_REF": (
+        "polisyos.scientist.nodes.builtins.state_keys",
+        "REPORT_LEGAL_REPORT_REF",
     ),
     "IDEMPOTENCY_CONTRACT_VERSION": (
         "polisyos.scientist.orchestration.engine.idempotency",

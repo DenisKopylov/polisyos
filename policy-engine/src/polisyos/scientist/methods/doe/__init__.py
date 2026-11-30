@@ -54,7 +54,16 @@ from .sensitivity_benchmark import (
     sobol_sparse_interaction_truth,
     summarize_coverage_observations,
 )
-from .stress_report import StressTestReport, Vulnerability, VulnerabilityType
+from .stress_report import (
+    StressTestReport,
+    Vulnerability,
+    VulnerabilityType,
+    configured_runtime_stress_objective,
+    load_selected_adversarial_plan,
+    persist_adversarial_plan,
+    prepare_policy_stress_scenario,
+    validate_runtime_stress_plan,
+)
 from .uncertainty import (
     JointSensitivityUncertainty,
     MorrisStoragePayload,
@@ -90,6 +99,11 @@ __all__ = [
     "AblationPlan",
     "AdversarialPlan",
     "AdversarialStrategy",
+    "configured_runtime_stress_objective",
+    "load_selected_adversarial_plan",
+    "persist_adversarial_plan",
+    "prepare_policy_stress_scenario",
+    "validate_runtime_stress_plan",
     "CoverageAcceptanceCriteria",
     "CoverageBenchmarkConfig",
     "CoverageObservation",

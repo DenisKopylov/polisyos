@@ -66,6 +66,7 @@ from polisyos.core.contracts import (
     ControlPreAdmissionOwnerBinding,
     DataSnapshot,
     SearchRequest,
+    WorkflowStressObjectiveAdmission,
 )
 from polisyos.core.contracts.control import (
     BindingProfileInfo,
@@ -331,6 +332,14 @@ from ..control_plane_store import (
     _completed_hte_source_invalidation_dedupe_key as _control_hte_invalidation_dedupe_key,
 )
 from ..control_worker import ControlWorker
+from .workflow_stress_intent import (
+    _STRESS_INTENT_LIVE_STATE_KEY,
+    _STRESS_INTENT_PAYLOAD_KEY,
+    _STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY,
+    _prepare_workflow_stress_selection,
+    _read_workflow_stress_admission,
+    _verify_workflow_stress_intent_sources,
+)
 
 logger = get_logger(__name__)
 
@@ -14795,7 +14804,93 @@ class ControlPlaneService(
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
         record = self._current_normative_job_record(record)
+        record = self._current_workflow_stress_job_record(record)
         return self._current_producer_cost_job_record(record).to_response(request_id=request_id)
+
+    def _current_workflow_stress_job_record(self, record: ControlJobRecord) -> ControlJobRecord:
+        """Project a protected stress result from the owning terminal state on each read."""
+        from polisyos.core.artifacts import validate_core_model_json_artifact
+        from polisyos.core.security import get_current_access_scope_or_none
+        from polisyos.runtime.http.permissions import RuntimePermission, permissions_for_roles
+        from polisyos.scientist.orchestration.engine import ExperimentState
+
+        key = "workflow_stress_refutation"
+        if record.kind != "workflow_run":
+            return record
+        if key in record.progress:
+            progress = {k: v for k, v in record.progress.items() if k != key}
+            record = replace(record, progress=progress)
+        access = get_current_access_scope_or_none()
+        if (
+            record.state != "completed"
+            or not record.run_id
+            or access is None
+            or not access.user_sub
+            or not access.tenant_id
+            or not access.cell_id
+            or RuntimePermission.RUNS_VIEW not in permissions_for_roles(access.roles)
+        ):
+            return record
+        try:
+            created = self._control_store.get_job_created_outbox_event(record.job_id)
+            if created is None or _STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY not in created.payload:
+                return record
+            scope = self._control_store.historical_completed_job_execution_scope(
+                job_id=record.job_id, expected_run_id=record.run_id
+            )
+            if (scope.tenant_id, scope.cell_id) != (access.tenant_id, access.cell_id):
+                return record
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return record
+        projection: dict[str, Any] = {
+            "schema_version": "polisyos.runtime.workflow_stress_refutation_projection.v1",
+            "predicate_status": "not_established",
+        }
+        try:
+            admission = self.resolve_stress_objective_intent(
+                run_id=record.run_id, tenant_id=access.tenant_id, cell_id=access.cell_id
+            )
+            if admission is None or admission.job_id != record.job_id:
+                raise ValueError("workflow_stress_admission_not_reestablished")
+            terminal_ref = self._terminal_experiment_state_ref_for_control_job(
+                job_id=record.job_id,
+                run_id=record.run_id,
+                tenant_id=access.tenant_id,
+                cell_id=access.cell_id,
+            )
+            if terminal_ref is None:
+                raise ValueError("workflow_stress_terminal_state_not_established")
+            terminal = validate_core_model_json_artifact(
+                ExperimentState, self._artifact_store, terminal_ref
+            )
+            candidate_ref = ArtifactRef.model_validate(terminal.params.get("policy_candidate_ref"))
+            report_ref = terminal.artifacts_index.get("stress_test_report_ref")
+            if (
+                terminal.run_id != record.run_id
+                or terminal.control_job_id != record.job_id
+                or candidate_ref != admission.intent.candidate_ref
+                or report_ref is None
+            ):
+                raise ValueError("workflow_stress_terminal_selection_mismatch")
+            from polisyos.scientist.policy_design import evaluate_runtime_stress_refutation
+
+            result = evaluate_runtime_stress_refutation(
+                store=self._artifact_store,
+                run_id=record.run_id,
+                tenant_id=access.tenant_id,
+                cell_id=access.cell_id,
+                candidate_ref=candidate_ref,
+                report_ref=report_ref,
+                intent_owner=self,
+            )
+            projection.update(
+                **result,
+                intent_ref=admission.intent_ref.model_dump(mode="json"),
+                report_ref=report_ref.model_dump(mode="json"),
+            )
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            logger.debug("Workflow stress readback unavailable for %s: %s", record.job_id, exc)
+        return replace(record, progress={**record.progress, key: projection})
 
     def _current_producer_cost_job_record(self, record: ControlJobRecord) -> ControlJobRecord:
         """Read current proposal costs through the canonical durable event join."""
@@ -17257,6 +17352,27 @@ class ControlPlaneService(
                 job=job,
                 execution_scope=execution_scope,
             )
+            if job.kind == "workflow_run" and _STRESS_INTENT_PAYLOAD_KEY in payload:
+                # The checkpoint resumer cannot yet install this owner. A reclaimed
+                # attempt must fail before it can evaluate a protected objective.
+                if job.attempt != 1 or not job.run_id:
+                    raise ValueError("workflow_stress_checkpoint_resume_not_supported")
+                selected = self.resolve_stress_objective_intent(
+                    run_id=job.run_id,
+                    tenant_id=execution_scope.tenant_id or "",
+                    cell_id=execution_scope.cell_id or "",
+                )
+                state = payload.get("state_payload")
+                params = state.get("params") if isinstance(state, dict) else None
+                if (
+                    selected is None
+                    or selected.job_id != job.job_id
+                    or not isinstance(state, dict)
+                    or not isinstance(params, Mapping)
+                    or params.get("control_plane_transition") != "legacy_shadow"
+                ):
+                    raise ValueError("workflow_stress_job_admission_not_established")
+                state[_STRESS_INTENT_LIVE_STATE_KEY] = selected
             if self._has_observational_method_job_selection(job=job, payload=payload):
                 self._read_validated_observational_method_job_intent(job=job, payload=payload)
             capability_manifest_ref, capability_manifest = (
@@ -17489,6 +17605,9 @@ class ControlPlaneService(
         *,
         request_id: str | None = None,
         principal: RuntimePrincipal | None = None,
+        authorization_proof: object = None,
+        authorization_request_body: bytes = b"",
+        authorization_query_bytes: bytes = b"",
     ) -> RunLaunchResponse:
         """Persist a workflow payload/capability manifest and queue a durable `workflow_run` job.
 
@@ -17505,6 +17624,35 @@ class ControlPlaneService(
             policy_flags=request.policy_flags,
             principal=principal,
         )
+        stress_selection = None
+        if request.stress_objective_intent is not None:
+            if (
+                request.mode != "workflow"
+                or request.observational_input is not None
+                or policy.effective_profile not in {"dev", "research"}
+                or not isinstance(request.trinity_bundle_ref, ArtifactRef)
+                or request.params.get("control_plane_transition") != "legacy_shadow"
+                or request.params.get("policy_mode") is not True
+            ):
+                raise unprocessable_entity(
+                    "The selected stress objective requires a candidate policy-design workflow.",
+                    code="workflow_stress_profile_not_supported",
+                )
+            try:
+                stress_selection = _prepare_workflow_stress_selection(
+                    request=request,
+                    job_id=job_id,
+                    run_id=run_id,
+                    scope=self._execution_scope_for_policy(policy),
+                    authorization_proof=authorization_proof,
+                    request_body=authorization_request_body,
+                    request_query=authorization_query_bytes,
+                )
+            except (TypeError, ValueError) as exc:
+                raise forbidden(
+                    "An exact authorized workflow request is required for this objective.",
+                    code="workflow_stress_authorization_not_established",
+                ) from exc
         if request.observational_input is not None:
             return self._launch_observational_workflow_run(
                 request,
@@ -17580,6 +17728,47 @@ class ControlPlaneService(
             "state_payload": state_payload,
             "checkpoint_policy": request.checkpoint_policy,
         }
+        if stress_selection is not None:
+            from polisyos.scientist import resolve_workflow_id
+            from polisyos.scientist.orchestration.engine import ExperimentState
+
+            try:
+                _verify_workflow_stress_intent_sources(
+                    self._artifact_store,
+                    stress_selection.intent,
+                    inputs,
+                    tenant_id=stress_selection.tenant_id,
+                    cell_id=stress_selection.cell_id,
+                )
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                raise unprocessable_entity(
+                    "The selected candidate, world and finite objective cannot be established.",
+                    code="workflow_stress_selection_not_established",
+                ) from exc
+            candidate = stress_selection.intent.candidate_ref.model_dump(mode="json")
+            params = state_payload["params"]
+            if "policy_candidate_ref" in params and params["policy_candidate_ref"] != candidate:
+                raise unprocessable_entity(
+                    "The workflow candidate must match the candidate selected for stress.",
+                    code="workflow_stress_candidate_selection_conflict",
+                )
+            params["policy_candidate_ref"] = candidate
+            if (
+                resolve_workflow_id(
+                    ExperimentState(
+                        run_id=run_id,
+                        inputs=inputs,
+                        params=params,
+                        execution_profile=policy.effective_profile,
+                    )
+                )
+                != "scientist_policy_design"
+            ):
+                raise unprocessable_entity(
+                    "The workflow inputs select a different Scientist program.",
+                    code="workflow_stress_profile_not_supported",
+                )
+            payload[_STRESS_INTENT_PAYLOAD_KEY] = stress_selection.model_dump(mode="json")
         if data_view_request_intent is not None:
             payload[_WORKFLOW_DATA_VIEW_REQUEST_INTENT_KEY] = data_view_request_intent.model_dump(
                 mode="json"
@@ -17602,6 +17791,49 @@ class ControlPlaneService(
             effective_execution_profile=_typed_execution_profile(policy.effective_profile),
             message=f"Workflow run {run_id} accepted and queued for durable execution.",
         )
+
+    def resolve_stress_objective_intent(
+        self,
+        *,
+        run_id: str,
+        tenant_id: str,
+        cell_id: str,
+    ) -> WorkflowStressObjectiveAdmission | None:
+        """Reconcile the scoped live lease or historical job with its selected input."""
+        try:
+            read_scope = _reader_source_read_scope(tenant_id, cell_id)
+            _require_source_read_owner(self._artifact_store, read_scope)
+            jobs = self._control_store.list_jobs_by_run_and_kind(
+                run_id=run_id, kind="workflow_run", limit=2
+            )
+            if len(jobs) != 1:
+                return None
+            job = jobs[0]
+            if job.state == "completed":
+                scope = self._control_store.historical_completed_job_execution_scope(
+                    job_id=job.job_id, expected_run_id=run_id
+                )
+                live = None
+            else:
+                live = self._control_store.current_execution_job_admission()
+                if not live.job.same_execution_inputs(job):
+                    return None
+                scope = live.scope
+            if (scope.tenant_id, scope.cell_id) != (tenant_id, cell_id):
+                return None
+            created = self._control_store.get_job_created_outbox_event(job.job_id)
+            if created is None or _STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY not in created.payload:
+                return None
+            result = _read_workflow_stress_admission(
+                self._artifact_store, job=job, scope=scope, created=created
+            )
+            if live is not None and not live.same_execution_identity(
+                self._control_store.current_execution_job_admission()
+            ):
+                return None
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return None
+        return result
 
     def publish_decision_validity_event(
         self,
@@ -18099,6 +18331,13 @@ class ControlPlaneService(
         from polisyos.scientist.api import run_experiment
 
         execution_payload = dict(state_payload)
+        stress_selection = execution_payload.pop(_STRESS_INTENT_LIVE_STATE_KEY, None)
+        if stress_selection is not None and (
+            type(stress_selection) is not WorkflowStressObjectiveAdmission
+            or job is None
+            or (stress_selection.job_id, stress_selection.run_id) != (job.job_id, job.run_id)
+        ):
+            raise ValueError("workflow_stress_live_selection_not_established")
         # These values are already bound to the admitted job and installed
         # execution context. They are runtime custody, not Scientist inputs.
         # The strict ExperimentState boundary accepts the canonical run/job
@@ -18142,6 +18381,7 @@ class ControlPlaneService(
         if (
             job is not None
             and registered_sql_input is None
+            and stress_selection is None
             and self._protected_promotion_runtime is not None
         ):
             from polisyos.runtime.http.services.control.workflow_protected_promotion import (
@@ -18169,6 +18409,8 @@ class ControlPlaneService(
                     execution_kwargs["capture_workflow_execution_admission"] = True
                 if protected_promotion is not None:
                     execution_kwargs["protected_promotion"] = protected_promotion
+                if stress_selection is not None:
+                    execution_kwargs["stress_intent_owner"] = self
                 final_state = run_experiment(
                     execution_payload,
                     store=self._artifact_store,

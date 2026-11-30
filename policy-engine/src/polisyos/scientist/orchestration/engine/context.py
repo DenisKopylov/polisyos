@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactTenantContextInfo
-    from polisyos.core.contracts import ProtectedPromotionRunPort
+    from polisyos.core.contracts import ProtectedPromotionRunPort, WorkflowStressObjectiveAdmission
     from polisyos.core.security import AuditLog
     from polisyos.data_forge.read_api.academic import PreparedSKGRead
     from polisyos.pdc import EvalSafetyVerifierPort, EvaluationExecutionContext
@@ -247,6 +247,20 @@ class _EngineInvocationBinding:
     )
 
 
+class StressIntentOwnerPort(Protocol):
+    """Runtime read port for an objective fixed by authorized workflow launch."""
+
+    def resolve_stress_objective_intent(
+        self,
+        *,
+        run_id: str,
+        tenant_id: str,
+        cell_id: str,
+    ) -> WorkflowStressObjectiveAdmission | None:
+        """Replay the selected immutable job intent in its admitted run scope."""
+        ...
+
+
 @dataclass(frozen=True)
 class ExecutionContext:
     """Execution context public type."""
@@ -286,6 +300,11 @@ class ExecutionContext:
         repr=False,
     )
     completed_method_hte_selection_owner: CompletedMethodHTESelectionOwnerPort | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+    )
+    stress_intent_owner: StressIntentOwnerPort | None = field(
         default=None,
         kw_only=True,
         repr=False,

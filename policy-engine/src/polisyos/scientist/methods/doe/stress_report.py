@@ -23,9 +23,17 @@ from polisyos.core.artifacts import ArtifactManifest, ArtifactRef, input_ref_fro
 from polisyos.ir.world import stable_world_id_from_canon
 
 if TYPE_CHECKING:
-    from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.artifacts import ArtifactStore, ArtifactTenantContextInfo
+    from polisyos.core.contracts import (
+        WorkflowStressObjectiveAdmission,
+        WorkflowStressObjectiveIntent,
+    )
+    from polisyos.foundry.execute import ExecutionSourceAdmission
     from polisyos.scientist.methods.backtesting.phase_d4_source import PhaseD4SuiteRoster
     from polisyos.scientist.methods.doe.designs import AdversarialPlan
+    from polisyos.scientist.methods.search.objective import RawMetricObjective
+    from polisyos.scientist.orchestration.engine.context import StressIntentOwnerPort
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 
 
 _STRESS_OUTCOME_BASIS_ARTIFACT_KIND = "scientist.stress_outcome_basis"
@@ -33,6 +41,7 @@ _STRESS_OUTCOME_BASIS_SCHEMA_NAME = "polisyos.scientist.StressOutcomeBasis"
 _STRESS_OUTCOME_BASIS_SCHEMA_VERSION = "1.0"
 _STRESS_OUTCOME_BASIS_D4_SCHEMA_VERSION = "2.0"
 _STRESS_OUTCOME_BASIS_ADVERSARIAL_SCHEMA_VERSION = "1.1"
+_STRESS_OUTCOME_BASIS_SELECTED_ADVERSARIAL_SCHEMA_VERSION = "1.2"
 _STRESS_OBJECTIVE_SOURCE_ARTIFACT_KIND = "scientist.stress_objective_source"
 _STRESS_OBJECTIVE_SOURCE_SCHEMA_NAME = "polisyos.scientist.StressObjectiveSource"
 _STRESS_OBJECTIVE_SOURCE_SCHEMA_VERSION = "1.0"
@@ -108,6 +117,28 @@ def _deduplicate_vulnerabilities(vulnerabilities: list[Vulnerability]) -> list[V
     return list(unique.values())
 
 
+class StressScenarioExecution(BaseModel):
+    """Exact source refs emitted by the stock evaluator for one scenario."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    candidate_ref: ArtifactRef
+    compile_report_ref: ArtifactRef
+    simulation_result_ref: ArtifactRef
+    metrics_ref: ArtifactRef
+    snapshot_ref: ArtifactRef
+
+    def input_refs(self) -> dict[str, ArtifactRef]:
+        """Return the source roles needed for a fresh execution read."""
+        return {
+            "scenario_candidate": self.candidate_ref,
+            "scenario_compile_report": self.compile_report_ref,
+            "scenario_simulation_result": self.simulation_result_ref,
+            "scenario_metrics": self.metrics_ref,
+            "scenario_snapshot": self.snapshot_ref,
+        }
+
+
 class StressObjectiveEvidence(BaseModel):
     """One source-replayable objective assessment for a single stress occurrence."""
 
@@ -119,6 +150,14 @@ class StressObjectiveEvidence(BaseModel):
     objective_rule_spec: str = Field(min_length=1)
     score_assessment: dict[str, Any]
     source_ref: ArtifactRef
+    execution: StressScenarioExecution | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_execution(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        payload = handler(self)
+        if self.execution is None:
+            payload.pop("execution", None)
+        return payload
 
     @model_validator(mode="after")
     def validate_selected_source(self) -> StressObjectiveEvidence:
@@ -203,7 +242,7 @@ class StressOutcomeBasis(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["1.0", "1.1", "2.0"] = "1.0"
+    schema_version: Literal["1.0", "1.1", "1.2", "2.0"] = "1.0"
     score_profile: Literal["finite_binary_scenario_v1"] = "finite_binary_scenario_v1"
     source_kind: Literal["adversarial_plan", "phase_d4_suite"]
     source_id: str = Field(min_length=1)
@@ -219,10 +258,18 @@ class StressOutcomeBasis(BaseModel):
     suite_version: str | None = None
     candidate_ref: ArtifactRef | None = None
     phase_d4_replay_source_ref: ArtifactRef | None = None
+    selected_intent_ref: ArtifactRef | None = None
 
     @model_validator(mode="after")
     def validate_replay_source_contract(self) -> StressOutcomeBasis:
-        """Require the replay artifact only for the source-bound D.4 schema."""
+        """Separate historical diagnostics from each typed replay schema."""
+        selected_adversarial = (
+            self.schema_version == _STRESS_OUTCOME_BASIS_SELECTED_ADVERSARIAL_SCHEMA_VERSION
+        )
+        if selected_adversarial != (self.selected_intent_ref is not None) or (
+            selected_adversarial and self.source_kind != "adversarial_plan"
+        ):
+            raise ValueError("adversarial_basis_selected_intent_schema_mismatch")
         if self.schema_version == "2.0" and (
             self.source_kind != "phase_d4_suite" or self.phase_d4_replay_source_ref is None
         ):
@@ -244,6 +291,8 @@ class StressOutcomeBasis(BaseModel):
             raise TypeError("stress_outcome_basis_serializer_must_return_object")
         if self.schema_version != _STRESS_OUTCOME_BASIS_D4_SCHEMA_VERSION:
             payload.pop("phase_d4_replay_source_ref", None)
+        if self.selected_intent_ref is None:
+            payload.pop("selected_intent_ref", None)
         return payload
 
 
@@ -386,14 +435,350 @@ def load_selected_stress_outcome_basis(
         StressOutcomeBasis,
         expected_kind=_STRESS_OUTCOME_BASIS_ARTIFACT_KIND,
         expected_schema_name=_STRESS_OUTCOME_BASIS_SCHEMA_NAME,
-        expected_schema_version=lambda item: (
-            _STRESS_OUTCOME_BASIS_D4_SCHEMA_VERSION
-            if item.schema_version == _STRESS_OUTCOME_BASIS_D4_SCHEMA_VERSION
-            else _STRESS_OUTCOME_BASIS_ADVERSARIAL_SCHEMA_VERSION
-            if item.schema_version == _STRESS_OUTCOME_BASIS_ADVERSARIAL_SCHEMA_VERSION
-            else _STRESS_OUTCOME_BASIS_SCHEMA_VERSION
-        ),
+        expected_schema_version=lambda item: item.schema_version,
     )
+
+
+def load_selected_adversarial_plan(store: ArtifactStore, ref: ArtifactRef) -> AdversarialPlan:
+    """Read an adversarial plan only from its exact selected Core profile."""
+    from polisyos.scientist.methods.doe.designs import (
+        _ADVERSARIAL_PLAN_ARTIFACT_KIND,
+        _ADVERSARIAL_PLAN_SCHEMA_NAME,
+        _ADVERSARIAL_PLAN_SCHEMA_VERSION,
+        AdversarialPlan,
+    )
+
+    plan, _ = _load_selected_model(
+        store,
+        ref,
+        AdversarialPlan,
+        expected_kind=_ADVERSARIAL_PLAN_ARTIFACT_KIND,
+        expected_schema_name=_ADVERSARIAL_PLAN_SCHEMA_NAME,
+        expected_schema_version=_ADVERSARIAL_PLAN_SCHEMA_VERSION,
+    )
+    return plan
+
+
+def persist_adversarial_plan(
+    store: ArtifactStore,
+    plan: AdversarialPlan,
+    *,
+    tenant_context: ArtifactTenantContextInfo | None = None,
+) -> ArtifactRef:
+    """Persist an adversarial plan without executing any scenario."""
+    from polisyos.core.artifacts import PutOptions, SchemaInfo
+    from polisyos.core.canon import CanonSpec
+    from polisyos.scientist.methods.doe.designs import (
+        _ADVERSARIAL_PLAN_ARTIFACT_KIND,
+        _ADVERSARIAL_PLAN_SCHEMA_NAME,
+        _ADVERSARIAL_PLAN_SCHEMA_VERSION,
+    )
+
+    return store.put_json(
+        plan.model_dump(mode="json"),
+        PutOptions(
+            kind=_ADVERSARIAL_PLAN_ARTIFACT_KIND,
+            media_type=_JSON_MEDIA_TYPE,
+            schema=SchemaInfo(
+                name=_ADVERSARIAL_PLAN_SCHEMA_NAME, version=_ADVERSARIAL_PLAN_SCHEMA_VERSION
+            ),
+            tenant_context=tenant_context,
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+
+def resolve_runtime_stress_intent(
+    owner: StressIntentOwnerPort,
+    *,
+    run_id: str,
+    tenant_id: str | None,
+    cell_id: str | None,
+) -> WorkflowStressObjectiveAdmission:
+    """Join a live or fresh Scientist scope to its existing Runtime owner."""
+    from polisyos.core.contracts import WorkflowStressObjectiveAdmission
+
+    if not tenant_id or not cell_id:
+        raise ValueError("workflow_stress_intent_scope_not_established")
+    admission = owner.resolve_stress_objective_intent(
+        run_id=run_id, tenant_id=tenant_id, cell_id=cell_id
+    )
+    if (
+        type(admission) is not WorkflowStressObjectiveAdmission
+        or (admission.run_id, admission.tenant_id, admission.cell_id)
+        != (run_id, tenant_id, cell_id)
+        or admission.intent_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("workflow_stress_intent_not_established")
+    return admission
+
+
+def configured_runtime_stress_objective(
+    intent: WorkflowStressObjectiveIntent,
+) -> RawMetricObjective:
+    """Resolve the currently supported independently observable raw metric rule."""
+    from polisyos.scientist.methods.search.objective import (
+        OptimizationDirection,
+        RawMetricObjective,
+        configured_objective_rule_spec,
+    )
+
+    if (intent.metric_id, intent.unit) != ("government_balance", "usd"):
+        raise ValueError("workflow_stress_metric_profile_not_supported")
+    objective = RawMetricObjective(
+        intent.metric_id,
+        direction=OptimizationDirection(intent.direction),
+        expected_unit=intent.unit,
+    )
+    if configured_objective_rule_spec(objective) != intent.rule_spec:
+        raise ValueError("workflow_stress_objective_rule_mismatch")
+    return objective
+
+
+def validate_runtime_stress_plan(
+    plan: AdversarialPlan, intent: WorkflowStressObjectiveIntent
+) -> None:
+    """Require a reproducible complete cohort before invoking any evaluator."""
+    from polisyos.scientist.methods.doe.designs import AdversarialStrategy
+
+    if (
+        plan.strategy not in {AdversarialStrategy.GRID_EXTREME, AdversarialStrategy.RANDOM_TAIL}
+        or (plan.strategy is AdversarialStrategy.RANDOM_TAIL and plan.seed is None)
+        or plan.stop_on_first_vulnerability
+        or not 0 < (_expected_adversarial_count(plan) or 0) <= 200
+        or not math.isfinite(intent.threshold)
+        or plan.vulnerability_threshold != intent.threshold
+        or any(
+            not math.isfinite(bound)
+            for parameter in plan.parameter_specs
+            for bound in (parameter.lower_bound, parameter.upper_bound)
+        )
+    ):
+        raise ValueError("workflow_stress_finite_plan_mismatch")
+
+
+def prepare_policy_stress_scenario(
+    candidate: PolicyCandidateSchema,
+    plan: AdversarialPlan,
+) -> Callable[[dict[str, float]], PolicyCandidateSchema]:
+    """Bind selected scenarios to tunable ratio parameters in their compiler ABI."""
+    from decimal import Decimal
+
+    from polisyos.ir.kernel import RateValue
+    from polisyos.scientist.methods.search.strategies.codec import _get_path
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+    from polisyos.scientist.policy_design.search import PolicyParameterCodec
+
+    policy = candidate.trinity_bundle.policy_spec
+    positions = {
+        intervention.intervention_id: index
+        for index, intervention in enumerate(policy.interventions)
+    }
+    declared = {item.param_id: item for item in policy.parameters if item.tunable}
+    schedule_by_param: dict[str, list[int]] = {}
+    for index, entry in enumerate(candidate.parameter_schedule):
+        schedule_by_param.setdefault(entry.param_id, []).append(index)
+    template = candidate.model_dump(mode="python")
+    paths: dict[str, str] = {}
+    exemplars: dict[str, Decimal] = {}
+    scheduled_keys: dict[str, str] = {}
+    selected_names = {item.name for item in plan.parameter_specs}
+
+    for parameter in plan.parameter_specs:
+        declaration = declared.get(parameter.name)
+        if declaration is None or parameter.unit != "ratio":
+            raise ValueError("workflow_stress_parameter_profile_mismatch")
+        position = positions.get(declaration.intervention_id)
+        if position is None:
+            raise ValueError("workflow_stress_parameter_target_not_established")
+        path = (
+            f"trinity_bundle.policy_spec.interventions.{position}.params.{declaration.param_path}"
+        )
+        persisted = _get_path(template, path)
+        if type(persisted) not in {str, int, Decimal}:
+            raise ValueError("workflow_stress_parameter_value_not_in_compiler_abi")
+        current = RateValue.model_validate({"value": persisted, "base": "ratio"}).as_ratio()
+        lower, default, upper = (
+            RateValue.model_validate(raw).as_ratio()
+            for raw in (declaration.min_value, declaration.default_value, declaration.max_value)
+        )
+        selected_lower = Decimal(str(parameter.lower_bound))
+        selected_upper = Decimal(str(parameter.upper_bound))
+        if (
+            not lower <= current <= upper
+            or not lower <= default <= upper
+            or not lower <= selected_lower < selected_upper <= upper
+            or path in paths.values()
+        ):
+            raise ValueError("workflow_stress_parameter_bounds_mismatch")
+        paths[parameter.name] = path
+        exemplars[parameter.name] = current
+
+        scheduled = schedule_by_param.get(parameter.name, [])
+        if scheduled:
+            if len(scheduled) != 1:
+                raise ValueError("workflow_stress_parameter_schedule_ambiguous")
+            index = scheduled[0]
+            entry = candidate.parameter_schedule[index]
+            raw = entry.scheduled_value
+            declared_value = RateValue.model_validate(
+                raw if isinstance(raw, (dict, RateValue)) else {"base": "ratio", "value": raw}
+            ).as_ratio()
+            if entry.schedule is not None or declared_value != current:
+                raise ValueError("workflow_stress_parameter_schedule_not_in_compiler_profile")
+            scheduled_key = f"schedule::{entry.entry_id}"
+            scheduled_keys[parameter.name] = scheduled_key
+            paths[scheduled_key] = f"parameter_schedule.{index}.scheduled_value"
+            exemplars[scheduled_key] = declared_value
+
+    codec = PolicyParameterCodec(paths, exemplars)
+
+    def materialize(parameters: dict[str, float]) -> PolicyCandidateSchema:
+        if parameters.keys() != selected_names:
+            raise ValueError("workflow_stress_scenario_parameters_mismatch")
+        values = {**parameters, **{key: parameters[name] for name, key in scheduled_keys.items()}}
+        variant = PolicyCandidateSchema.model_validate(codec.decode(values, template=template))
+        encoded = codec.encode(variant.model_dump(mode="python"))
+        if any(encoded[name] != value for name, value in values.items()):
+            raise ValueError("workflow_stress_scenario_parameter_roundtrip_mismatch")
+        return variant
+
+    return materialize
+
+
+def validate_selected_workflow_stress_intent(
+    store: ArtifactStore,
+    *,
+    candidate: PolicyCandidateSchema,
+    intent: WorkflowStressObjectiveIntent,
+) -> None:
+    """Validate a Runtime-selected objective and plan before physical evaluation.
+
+    Args:
+        store: The artifact store in the selected candidate's read scope.
+        candidate: The selected, verified policy candidate.
+        intent: The exact objective and plan selection admitted by Runtime.
+    """
+    plan = load_selected_adversarial_plan(store, intent.plan_ref)
+    configured_runtime_stress_objective(intent)
+    validate_runtime_stress_plan(plan, intent)
+    prepare_policy_stress_scenario(candidate, plan)
+
+
+def read_selected_runtime_stress_stock(
+    store: ArtifactStore,
+    simulation_result_ref: ArtifactRef,
+) -> tuple[ExecutionSourceAdmission, dict[str, Any]]:
+    """Read the physical stock from an exact admitted native output snapshot."""
+    from polisyos.core.contracts import SimulationResultRef, StateSnapshot
+    from polisyos.core.registry import load_registry_bundle_content
+    from polisyos.foundry.execute import (
+        BoundedModelStateSnapshotReadLimits,
+        admit_execution_source,
+        load_state_snapshot,
+    )
+    from polisyos.ir.kernel import SlotKind, SlotScope, SlotValueType
+
+    run = admit_execution_source(
+        store, SimulationResultRef.model_validate(simulation_result_ref.model_dump(mode="python"))
+    )
+    snapshot_ref = run.simulation_result.state_snapshot_ref
+    if run.mode != "single_step_basis" or run.basis is None or snapshot_ref is None:
+        raise ValueError("workflow_stress_native_stock_source_not_established")
+    registry = load_registry_bundle_content(store, run.basis.runtime_registry_ref)
+    slot = registry.slot_registry.slots.get("government.balance")
+    if (
+        slot is None
+        or slot.state_path != "government_balance"
+        or slot.scope is not SlotScope.GLOBAL
+        or slot.kind is not SlotKind.STOCK
+        or slot.value_type is not SlotValueType.DECIMAL
+        or slot.unit is None
+        or slot.unit.unit_id != "usd"
+    ):
+        raise ValueError("workflow_stress_native_stock_unit_not_established")
+    snapshot, _ = _load_selected_model(
+        store,
+        snapshot_ref,
+        StateSnapshot,
+        expected_kind="foundry.state_snapshot",
+        expected_schema_name="polisyos.core.StateSnapshot",
+        expected_schema_version=StateSnapshot.SCHEMA_MANIFEST_VERSION_BY_PAYLOAD_VERSION["2.2"],
+    )
+    if (
+        snapshot.schema_version != "2.2"
+        or snapshot.layout is not None
+        or snapshot.state_ref.manifest_profile_sha256 is None
+        or snapshot.step != run.basis.effective_step
+        or store.get_manifest(snapshot.state_ref).byte_size
+        > BoundedModelStateSnapshotReadLimits().max_blob_bytes
+    ):
+        raise ValueError("workflow_stress_native_stock_state_profile_not_established")
+    state = load_state_snapshot(store, snapshot_ref=snapshot_ref)
+    value = float(state.government_balance)
+    if not isfinite(value):
+        raise ValueError("workflow_stress_native_stock_value_invalid")
+    return run, {
+        "government_balance": value,
+        "metric_units": {"government_balance": slot.unit.unit_id},
+    }
+
+
+def replay_runtime_stress_scenario(
+    store: ArtifactStore,
+    execution: StressScenarioExecution,
+    expected_candidate: PolicyCandidateSchema,
+) -> dict[str, Any]:
+    """Re-open actual per-scenario Foundry results and independently read their unit."""
+    from polisyos.core.compiler import CompileReport
+    from polisyos.ir import TrinityBundle
+    from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+
+    candidate, _ = _load_selected_model(
+        store,
+        execution.candidate_ref,
+        PolicyCandidateSchema,
+        expected_kind=PolicyCandidateSchema.ARTIFACT_KIND,
+        expected_schema_name=PolicyCandidateSchema.ARTIFACT_SCHEMA_NAME,
+        expected_schema_version=PolicyCandidateSchema.ARTIFACT_SCHEMA_VERSION,
+    )
+    if candidate.model_dump(mode="json") != expected_candidate.model_dump(mode="json"):
+        raise ValueError("workflow_stress_scenario_candidate_mismatch")
+    compiler, compiler_manifest = _load_selected_model(
+        store,
+        execution.compile_report_ref,
+        CompileReport,
+        expected_kind="compiler.compile_report",
+        expected_schema_name="polisyos.core.CompileReport",
+        expected_schema_version="1.0",
+    )
+    selected, measured = read_selected_runtime_stress_stock(store, execution.simulation_result_ref)
+    assert selected.basis is not None
+    simulation = selected.simulation_result
+    if (
+        not compiler.ok
+        or compiler.policy_ref is None
+        or not _same_artifact(compiler.policy_ref, selected.basis.trinity_bundle_ref)
+        or not _same_artifact(compiler.exec_plan_ref, simulation.exec_plan_ref)
+        or not _same_artifact(execution.candidate_ref, selected.basis.candidate_ref)
+        or not _same_artifact(execution.metrics_ref, simulation.metrics_ref)
+        or not _same_artifact(execution.snapshot_ref, simulation.state_snapshot_ref)
+        or not _manifest_has_input(compiler_manifest, compiler.policy_ref, role="ir")
+        or not _manifest_has_input(compiler_manifest, simulation.exec_plan_ref, role="exec_plan")
+    ):
+        raise ValueError("workflow_stress_scenario_compiled_execution_mismatch")
+    trinity_bundle, _ = _load_selected_model(
+        store,
+        compiler.policy_ref,
+        TrinityBundle,
+        expected_kind=TrinityBundle.ARTIFACT_KIND,
+        expected_schema_name=TrinityBundle.ARTIFACT_SCHEMA_NAME,
+        expected_schema_version=TrinityBundle.ARTIFACT_SCHEMA_VERSION,
+    )
+    if trinity_bundle.model_dump(mode="json") != candidate.trinity_bundle.model_dump(mode="json"):
+        raise ValueError("workflow_stress_scenario_compiled_candidate_mismatch")
+    return measured
 
 
 def _resolve_adversarial_objective_evidence(
@@ -402,6 +787,8 @@ def _resolve_adversarial_objective_evidence(
     basis_manifest: ArtifactManifest,
     component_ids: list[str],
     plan: AdversarialPlan,
+    current_candidate: PolicyCandidateSchema,
+    expected_stress_intent: WorkflowStressObjectiveAdmission | None,
 ) -> StressScoreResolution | None:
     """Replay objective values and derive every persisted finite pass/fail row."""
     if basis.schema_version == "1.0":
@@ -420,6 +807,34 @@ def _resolve_adversarial_objective_evidence(
         OptimizationDirection,
         objective_value_matches_rule,
     )
+
+    materialize_scenario = None
+    if basis.selected_intent_ref is not None:
+        if not _manifest_has_input(
+            basis_manifest, basis.selected_intent_ref, role="selected_stress_intent"
+        ):
+            return _resolution("invalid", component_ids, "selected_stress_intent_lineage_mismatch")
+        try:
+            materialize_scenario = prepare_policy_stress_scenario(current_candidate, plan)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return _resolution("invalid", component_ids, "selected_stress_scenarios_unreproducible")
+    intent = None
+    if expected_stress_intent is not None:
+        intent = expected_stress_intent.intent
+        if (
+            not _same_artifact(basis.selected_intent_ref, expected_stress_intent.intent_ref)
+            or not _same_artifact(basis.plan_ref, intent.plan_ref)
+            or not _same_artifact(basis.candidate_ref, intent.candidate_ref)
+            or basis.captured_at.tzinfo is None
+            or expected_stress_intent.created_at.tzinfo is None
+            or basis.captured_at < expected_stress_intent.created_at
+        ):
+            return _resolution("invalid", component_ids, "selected_stress_intent_binding_mismatch")
+        try:
+            configured_runtime_stress_objective(intent)
+            validate_runtime_stress_plan(plan, intent)
+        except (OSError, RuntimeError, TypeError, ValueError):
+            return _resolution("invalid", component_ids, "selected_stress_intent_profile_mismatch")
 
     try:
         planned_samples = generate_adversarial_samples(plan)
@@ -451,6 +866,12 @@ def _resolve_adversarial_objective_evidence(
             evidence.objective_direction,
             evidence.objective_rule_spec,
         )
+        if intent is not None and rule_identity != (
+            intent.metric_id,
+            intent.direction,
+            intent.rule_spec,
+        ):
+            return _resolution("invalid", component_ids, "selected_stress_objective_rule_mismatch")
         if selected_rule is None:
             selected_rule = rule_identity
         elif selected_rule != rule_identity:
@@ -481,6 +902,22 @@ def _resolve_adversarial_objective_evidence(
             )
             if not isinstance(source, dict):
                 return _resolution("invalid", component_ids, "objective_source_not_mapping")
+            if materialize_scenario is not None:
+                execution = evidence.execution
+                if execution is None or any(
+                    not _manifest_has_input(source_manifest, ref, role=role)
+                    for role, ref in execution.input_refs().items()
+                ):
+                    return _resolution(
+                        "invalid", component_ids, "stress_scenario_execution_lineage_mismatch"
+                    )
+                expected_source = replay_runtime_stress_scenario(
+                    store, execution, materialize_scenario(expected_parameters)
+                )
+                if expected_source != source:
+                    return _resolution(
+                        "invalid", component_ids, "stress_scenario_measured_source_mismatch"
+                    )
         except _UnselectedArtifactProfileError:
             return _resolution("unbound", component_ids, "objective_source_profile_missing")
         except Exception:
@@ -568,13 +1005,15 @@ def _resolve_adversarial_objective_evidence(
 
     if selected_rule is None:
         return _resolution("unbound", component_ids, "objective_source_evidence_missing")
-    # The selected objective is carried by the basis itself. The source and rows replay, but no
-    # independent request/run-state selection reference reaches this consumer, so this cannot
-    # qualify a protected finite score.
     return _resolution(
-        "unbound",
+        "available" if intent is not None else "unbound",
         component_ids,
-        "selected_objective_intent_not_independently_established",
+        (
+            "selected_stress_objective_occurrences_recomputed"
+            if intent is not None
+            else "selected_objective_intent_not_independently_established"
+        ),
+        predicate_status="recomputed" if intent is not None else "not_established",
         vulnerability_projection=_deduplicate_vulnerabilities(replayed_vulnerabilities)[
             : plan.collect_top_k
         ],
@@ -641,6 +1080,7 @@ def resolve_stress_score_components(
     expected_run_id: str | None = None,
     expected_selection_evaluation_ref: ArtifactRef | None = None,
     expected_phase_d4_roster: PhaseD4SuiteRoster | None = None,
+    expected_stress_intent: WorkflowStressObjectiveAdmission | None = None,
 ) -> StressScoreResolution:
     """Resolve actual CAS outcome rows and recompute the finite binary score."""
     from polisyos.scientist.methods.autotune.models import (
@@ -648,12 +1088,6 @@ def resolve_stress_score_components(
         BenchmarkEvaluation,
         BenchmarkSplit,
         _benchmark_evaluation_artifact_kind,
-    )
-    from polisyos.scientist.methods.doe.designs import (
-        _ADVERSARIAL_PLAN_ARTIFACT_KIND,
-        _ADVERSARIAL_PLAN_SCHEMA_NAME,
-        _ADVERSARIAL_PLAN_SCHEMA_VERSION,
-        AdversarialPlan,
     )
     from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
 
@@ -691,6 +1125,11 @@ def resolve_stress_score_components(
                 "phase_d4_selected_roster_context_missing_or_mismatched",
                 case_truth_required=bool(expected_phase_d4_roster.suites),
             )
+    if expected_stress_intent is not None and (
+        expected_run_id != expected_stress_intent.run_id
+        or not _same_artifact(expected_candidate_ref, expected_stress_intent.intent.candidate_ref)
+    ):
+        return _resolution("invalid", component_ids, "selected_stress_owner_context_mismatch")
     if not components:
         if expected_phase_d4_roster is not None and expected_phase_d4_roster.suites:
             return _resolution(
@@ -727,6 +1166,7 @@ def resolve_stress_score_components(
     total = passed = critical = high = medium = 0
     projected_vulnerabilities: list[Vulnerability] = []
     selected_intent_unbound: StressScoreResolution | None = None
+    selected_intent_recomputed = False
     case_truth_required: bool | None = (
         True if expected_phase_d4_roster is not None and expected_phase_d4_roster.suites else None
     )
@@ -767,14 +1207,7 @@ def resolve_stress_score_components(
             if basis.plan_ref.manifest_profile_sha256 is None:
                 return _resolution("unbound", component_ids, "adversarial_plan_profile_missing")
             try:
-                plan, _plan_manifest = _load_selected_model(
-                    store,
-                    basis.plan_ref,
-                    AdversarialPlan,
-                    expected_kind=_ADVERSARIAL_PLAN_ARTIFACT_KIND,
-                    expected_schema_name=_ADVERSARIAL_PLAN_SCHEMA_NAME,
-                    expected_schema_version=_ADVERSARIAL_PLAN_SCHEMA_VERSION,
-                )
+                plan = load_selected_adversarial_plan(store, basis.plan_ref)
             except Exception:
                 return _resolution("invalid", component_ids, "adversarial_plan_unreadable")
             if not _manifest_has_input(basis_manifest, basis.plan_ref, role="adversarial_plan"):
@@ -1026,10 +1459,25 @@ def resolve_stress_score_components(
                 return _resolution("invalid", component_ids, "outcome_and_violations_disagree")
         if basis.source_kind == "adversarial_plan":
             objective_resolution = _resolve_adversarial_objective_evidence(
-                store, basis, basis_manifest, component_ids, plan
+                store,
+                basis,
+                basis_manifest,
+                component_ids,
+                plan,
+                current_candidate,
+                expected_stress_intent,
             )
             if objective_resolution is not None:
-                if (
+                if objective_resolution.status == "available":
+                    if selected_intent_recomputed:
+                        return _resolution(
+                            "invalid", component_ids, "multiple_selected_stress_components"
+                        )
+                    selected_intent_recomputed = True
+                    projected_vulnerabilities.extend(
+                        objective_resolution._vulnerability_projection or []
+                    )
+                elif (
                     objective_resolution.status == "unbound"
                     and objective_resolution.reason_code
                     == "selected_objective_intent_not_independently_established"
@@ -1072,6 +1520,8 @@ def resolve_stress_score_components(
             )
     if total == 0:
         return _resolution("not_evaluated", component_ids, "zero_observed_denominator")
+    if expected_stress_intent is not None and not selected_intent_recomputed:
+        return _resolution("unbound", component_ids, "selected_stress_component_missing")
     if selected_intent_unbound is not None:
         resolution = _resolution(
             "unbound",
@@ -1276,6 +1726,7 @@ def resolve_stress_report_artifact(
     expected_selection_evaluation_ref: ArtifactRef | None = None,
     expected_phase_d4_roster: PhaseD4SuiteRoster | None = None,
     require_phase_d4_roster: bool = False,
+    expected_stress_intent: WorkflowStressObjectiveAdmission | None = None,
 ) -> tuple[StressTestReport, StressScoreResolution]:
     """Freshly resolve a selected report and reject summaries that disagree with CAS rows."""
     if report_ref.manifest_profile_sha256 is None:
@@ -1363,6 +1814,7 @@ def resolve_stress_report_artifact(
                 expected_run_id=expected_run_id,
                 expected_selection_evaluation_ref=expected_selection_evaluation_ref,
                 expected_phase_d4_roster=expected_phase_d4_roster,
+                expected_stress_intent=expected_stress_intent,
             )
             report._case_truth_required = component_resolution.case_truth_required
             if component_resolution.status != "available":
@@ -1415,6 +1867,7 @@ def resolve_stress_report_artifact(
         expected_run_id=expected_run_id,
         expected_selection_evaluation_ref=expected_selection_evaluation_ref,
         expected_phase_d4_roster=expected_phase_d4_roster,
+        expected_stress_intent=expected_stress_intent,
     )
     report._case_truth_required = resolution.case_truth_required
     projected_vulnerabilities = resolution._vulnerability_projection

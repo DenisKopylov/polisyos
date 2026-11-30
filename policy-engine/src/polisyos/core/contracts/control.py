@@ -727,6 +727,47 @@ class RegisteredSQLGraphInputSelection(BaseModel):
         return self
 
 
+class WorkflowStressObjectiveIntent(BaseModel):
+    """Explicit objective and finite cohort selected before protected stress evaluation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    candidate_ref: ArtifactRef
+    plan_ref: ArtifactRef
+    metric_id: str = Field(min_length=1, max_length=256)
+    unit: str = Field(min_length=1, max_length=128)
+    rule_spec: str = Field(min_length=1, max_length=4096)
+    direction: Literal["minimize", "maximize"]
+    threshold: float = Field(allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _require_exact_selection(self) -> Self:
+        for ref in (self.candidate_ref, self.plan_ref):
+            if ref.media_type != "application/json" or ref.manifest_profile_sha256 is None:
+                raise ValueError("workflow_stress_intent_reference_requires_selected_profile")
+        for value in (self.metric_id, self.unit, self.rule_spec):
+            if not value.strip() or value != value.strip():
+                raise ValueError("workflow_stress_intent_objective_not_exact")
+        return self
+
+
+class WorkflowStressObjectiveAdmission(BaseModel):
+    """Runtime's independently resolved admission of an exact workflow stress objective."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    purpose: Literal["finite_stress_objective"] = "finite_stress_objective"
+    run_id: str
+    job_id: str
+    tenant_id: str
+    cell_id: str
+    actor_subject: str
+    created_event_id: str
+    created_at: datetime
+    intent: WorkflowStressObjectiveIntent
+    intent_ref: ArtifactRef
+
+
 class WorkflowRunRequest(BaseModel):
     """POST /api/v1/control/runs — launch a workflow run."""
 
@@ -736,6 +777,9 @@ class WorkflowRunRequest(BaseModel):
     data_source: WorkflowDataSourceBinding | None = None
     observational_input: ObservationalRunInput | None = None
     registered_sql_model_input: RegisteredSQLGraphInputSelection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    stress_objective_intent: WorkflowStressObjectiveIntent | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     trinity_bundle_ref: ArtifactRef | str | None = None
@@ -812,6 +856,8 @@ class WorkflowRunRequest(BaseModel):
             raise ValueError("workflow_data_source_explicit_null")
         if "observational_input" in fields_set and self.observational_input is None:
             raise ValueError("observational_input_explicit_null")
+        if "stress_objective_intent" in fields_set and self.stress_objective_intent is None:
+            raise ValueError("workflow_stress_objective_intent_explicit_null")
         if "registered_sql_model_input" in fields_set and (
             self.registered_sql_model_input is None
             or self.observational_input is not None
@@ -2719,6 +2765,8 @@ __all__ = [
     "SourceProfilesListResponse",
     "WorkflowDataSourceBinding",
     "WorkflowRunRequest",
+    "WorkflowStressObjectiveAdmission",
+    "WorkflowStressObjectiveIntent",
     "policy_authority_profile_mapping",
     "require_production_approval_currentness_receipt",
 ]

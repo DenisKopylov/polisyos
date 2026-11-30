@@ -2310,6 +2310,44 @@ class BaseObjective(ABC):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+class RawMetricObjective(BaseObjective):
+    """Apply a directional identity rule to one independently observed metric."""
+
+    def __init__(
+        self,
+        metric_name: str,
+        *,
+        direction: OptimizationDirection,
+        expected_unit: str,
+    ) -> None:
+        if type(direction) is not OptimizationDirection or any(
+            type(value) is not str or not value or value != value.strip()
+            for value in (metric_name, expected_unit)
+        ):
+            raise ValueError("raw_metric_objective_definition_invalid")
+        super().__init__(expected_unit=expected_unit)
+        self._metric_name = metric_name
+        self._direction = direction
+
+    @property
+    def name(self) -> str:
+        """Return the selected measurement identifier."""
+        return self._metric_name
+
+    @property
+    def direction(self) -> OptimizationDirection:
+        """Return the declared direction in the original measurement unit."""
+        return self._direction
+
+    def _extract_value(self, results: dict[str, Any]) -> float:
+        value, status = _read_finite_numeric_metric(results, self.name)
+        return value if status is ObjectiveScoreStatus.AVAILABLE and value is not None else math.nan
+
+    def evaluate_detailed(self, results: dict[str, Any]) -> list[ObjectiveValue]:
+        """Return the single typed objective assessment used in a stress run."""
+        return [self.evaluate(results)]
+
+
 class GDPGrowthObjective(BaseObjective):
     """Maximize GDP growth rate."""
 
@@ -2730,6 +2768,14 @@ def evaluate_objective_detailed_with_owner_context(
 
 def _objective_rule_spec(objective: SearchObjective) -> dict[str, Any] | None:
     """Describe built-in objective rules without relying on a consumer marker."""
+    if type(objective) is RawMetricObjective:
+        return {
+            "kind": "raw_metric",
+            "rule_version": "1.0",
+            "metric_name": objective.name,
+            "direction": objective.direction.value,
+            "expected_unit": objective.expected_unit,
+        }
     if type(objective) is _ConfiguredSearchMetricObjective:
         rule_spec = _configured_search_metric_rule_spec(
             objective.name,
@@ -2819,7 +2865,7 @@ def _rule_input_groups(spec: dict[str, Any]) -> tuple[tuple[str, ...], ...]:
         return (("gini_coefficient",),)
     if kind == "employment":
         return (("employment_rate",),)
-    if kind == "search_metric":
+    if kind in {"search_metric", "raw_metric"}:
         metric_name = spec.get("metric_name")
         return ((metric_name,),) if isinstance(metric_name, str) and metric_name else ()
     if kind == "default_policy_scalar":
@@ -2966,7 +3012,7 @@ def _selected_measurement_fields(spec: dict[str, Any], results: dict[str, Any]) 
         candidates = ("gini_coefficient",)
     elif kind == "employment":
         candidates = ("employment_rate",)
-    elif kind == "search_metric":
+    elif kind in {"search_metric", "raw_metric"}:
         metric_name = spec.get("metric_name")
         candidates = (metric_name,) if isinstance(metric_name, str) else ()
     elif kind == "selected_period_deficit_projection":
@@ -3390,6 +3436,17 @@ def _assessment_for_rule_spec(
         }[kind]
         score, status = _read_finite_numeric_metric(results, input_name)
         derived_values[input_name] = score
+    elif kind == "raw_metric":
+        metric_name = spec.get("metric_name")
+        if (
+            not isinstance(metric_name, str)
+            or not metric_name
+            or spec.get("rule_version") != "1.0"
+            or spec.get("direction") not in {"minimize", "maximize"}
+        ):
+            return _unestablished_score_assessment("raw_metric_objective_definition_invalid")
+        score, status = _read_finite_numeric_metric(results, metric_name)
+        derived_values[metric_name] = score
     elif kind == "search_metric":
         metric_name = spec.get("metric_name")
         source_direction = spec.get("source_direction")
@@ -3510,7 +3567,10 @@ def _assessment_for_rule_spec(
             for child_spec, child_assessment in zip(child_specs, children, strict=True):
                 child_value = child_assessment.value
                 assert child_value is not None
-                direction_sign = -1.0 if child_spec["kind"] in {"gdp_growth", "employment"} else 1.0
+                higher_is_better = child_spec["kind"] in {"gdp_growth", "employment"} or (
+                    child_spec["kind"] == "raw_metric" and child_spec.get("direction") == "maximize"
+                )
+                direction_sign = -1.0 if higher_is_better else 1.0
                 score += direction_sign * child_value * float(child_spec.get("weight", 1.0))
         derived_values["children"] = [item.source_sha256 for item in children]
     else:

@@ -3717,7 +3717,7 @@
       "pattern_pass": "P01/P02/P08/P13/P27/P31/P33/P37/P38/P40/P41: real numerical producer and source-bound persisted fresh consumer, fit support before nonlinear/AD, exact joint-law/scope/stream identity, independent mathematical/removal oracles, one writer per overlapping mechanism, no fixture authority or paperwork backlog.",
       "decisions": {
         "autotune_curvature_consumer": "Repair missing/nonfinite→perfect-score class and independently unverified promotion: retain useful finite candidate diagnostics, withhold protected uncertainty guard; no caller flag/callback becomes evidence. Existing ordered replay explicitly leaves Hessian unreplayed. Precise verification_missing remains until canonical raw-Hessian replay exists. This is a bounded consumer correction, not G acceptance.",
-        "stress_intent_owner": "2026-11-30 user decision: Runtime records exact explicit intent from an authorized user before protected finite stress evaluation. The selected candidate, plan, metric, unit, rule, direction and threshold must precede outcomes and survive stock execution and fresh Level5 replay. The source and bridge are pending."
+        "stress_intent_owner": "2026-11-30 user decision: Runtime admits exact authorized explicit intent before finite stress evaluation. The selected candidate, rule, metric, unit, direction, threshold and plan precede outcomes and remain bound through stock execution and independent fresh Level5. R6 qualifies on its named candidate profile."
       },
       "evidence_catalog": {
         "doe_release": {
@@ -6443,6 +6443,33 @@
               "bytes": 1654
             }
           }
+        },
+        "stress_selected_r6": {
+          "path": "policy-engine/_cache/e02/remaining-str-owner-20261130/str-served-r6/command.log",
+          "sha256": "143219261b40ee842f3116b19ed698cbe69a13dd26d1d99fb64c7fcacbd3dba6",
+          "bytes": 971,
+          "scope": "Authorized explicit finite candidate-only Runtime/Scientist profile, exact pre-work selection and Core terminal ok; one attempt, two protected physical results and one supporting baseline; selected source withdrawal/restoration."
+        },
+        "stress_selected_r6_cold": {
+          "path": "policy-engine/_cache/e02/remaining-str-owner-20261130/str-served-r6-cold-audited/command.log",
+          "sha256": "646f90053c8d18729fd75e23c3fe4accae8120af8d1bbbb7274da58740829faf",
+          "bytes": 10947,
+          "scope": "Independent fresh API process, exact intent/report/current 0.5 and terminal ok; unchanged one job, three events, three outbox records and all 36 protected report/physical manifest/blob records; no additional numerical dispatch."
+        },
+        "stress_exact_admission_and_cold_r7": {
+          "scope": "Independent same-byte profile substitution guards for selected snapshot, registry and Trinity candidate. The current hardened fresh API reads the original R6 exact source, Core ok and 0.5 with no additional work, unchanged control SQL and 36 physical/report records.",
+          "logs": [
+            {
+              "path": "policy-engine/_cache/e02/remaining-str-owner-20261130/str-served-r6-cold-exact-admission/command.log",
+              "sha256": "0fd3ff4281e6346720f17a1947a249fb62926471114d71734f3a88845ea78bf5",
+              "bytes": 11718
+            },
+            {
+              "path": "policy-engine/_cache/e02/str-r7-independent.OkUmLl/world_bind.json",
+              "sha256": "3a01f4885659fdb4c3d12d3f6fb2c513592d1c493ed1dfbd7e4979ab2e7aedc7",
+              "bytes": 288
+            }
+          ]
         }
       },
       "current_source_checkpoint": {
@@ -6530,20 +6557,11 @@
         "scope": "All current15componentpaths are internal Scientist existing source/README or mirrored tests; no source topology/publicentrypoint/registeredABI model changed. UQ/CAL global public regeneration waits for their final source freeze, not silently bound to this partial component."
       },
       "criterion_disposition_counts": {
-        "named_local_profile": 57,
-        "partial_with_named_missing_capability": 1,
+        "named_local_profile": 58,
+        "partial_with_named_missing_capability": 0,
         "formal_G_closures": 0
       },
-      "criterion_remainders": {
-        "REQ-STR-01-03": {
-          "labels": [
-            "producer_missing",
-            "artifact_missing",
-            "bridge_missing"
-          ],
-          "detail": "No independently selected current-run objective intent (subject/rule/direction/threshold/plan) producer/artifact/bridge. Protected positive score withheld. Actual diagnostics and all failure/occurrence preservation remain useful; no guessed institutional intent."
-        }
-      },
+      "criterion_remainders": {},
       "auxiliary_remainder": {
         "owner": "Scientist calibration-meta autotune",
         "criterion_context": "CAL03 canonical conditioning companion, not a59th requirement",
@@ -30992,9 +31010,9 @@
       "lane_sequence": 5,
       "track_id": "10-D",
       "track_position": 1,
-      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION_WITH_DECLARED_REMAINDER",
-      "local_qualification": "PARTIAL_WITH_EXACT_REMAINDER",
-      "integration_qualification": "PARTIAL",
+      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
+      "integration_qualification": "QUALIFIED_NAMED_PROFILE",
       "assigned_executor": "/root/lane10_stress",
       "base_commit": "50389f682411555e03911152f792519116e63cb1",
       "integrated_commit": "9df8d417320ceb13f4a9d7549aacd4091cc6ba29",
@@ -31019,11 +31037,12 @@
       ],
       "evidence": [
         "stress_release",
-        "installed_composed"
+        "installed_composed",
+        "stress_selected_r6",
+        "stress_selected_r6_cold",
+        "stress_exact_admission_and_cold_r7"
       ],
-      "blockers": [
-        "REQ-STR-01-03"
-      ],
+      "blockers": [],
       "deferred_ids": [],
       "requirement_results": [
         {
@@ -31083,19 +31102,18 @@
           "binding_ids": [
             "E02-I10-C-B04"
           ],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
             "stress_release",
-            "installed_composed"
+            "installed_composed",
+            "stress_selected_r6",
+            "stress_selected_r6_cold",
+            "stress_exact_admission_and_cold_r7"
           ],
-          "basis": "Existing complete source/row replay and selected-profile guards are preserved, but no independently selected current-run objective-intent artifact reaches stress producer/basis/fresh consumer. The protected positive TEST04 is UNRUN/unavailable mechanism, not PASS. DEC-STR-01-01 bounded census below gives exact missing contract; root selected preserve guard, no invented IR target→stress-threshold mapping.",
-          "capability_gaps": [
-            "producer_missing",
-            "artifact_missing",
-            "bridge_missing"
-          ],
+          "basis": "Runtime admits an explicitly authorized finite objective before effects. Stock Scientist and Foundry execute two exact USD-stock scenarios with results 9962.50 and 9925.00 against threshold 9950. Level5 revalidates the selected intent, finite plan, observations and order, then recomputes 1 of 2. Independent cold API returns 0.5 and Core ok with no new work. Wrong rule, selected profile withdrawal, missing intent and inadmissible denominator retain fail-closed coverage.",
+          "capability_gaps": [],
           "scope": "Named actual software/input/backend profiles only. Synthetic mathematical adequacy is not empirical causal validity, law/issuer/currentness or G acceptance.",
-          "remaining": "No independently selected current-run objective intent (subject/rule/direction/threshold/plan) producer/artifact/bridge. Protected positive score withheld. Actual diagnostics and all failure/occurrence preservation remain useful; no guessed institutional intent."
+          "remaining": ""
         },
         {
           "requirement_id": "REQ-STR-01-04",
@@ -31121,7 +31139,7 @@
           "scope": "Named actual software/input/backend profiles only. Synthetic mathematical adequacy is not empirical causal validity, law/issuer/currentness or G acceptance."
         }
       ],
-      "independent_review": "GO for released coherent source and actual named runtime scope; explicit partial rows remain unresolved. Independent G acceptance NOT_RUN."
+      "independent_review": "Selected R6 stock launch and independent fresh API profile qualified; independent G acceptance NOT_RUN."
     },
     {
       "packet_id": "GRF-01",
@@ -47865,7 +47883,7 @@
     },
     {
       "scenario_id": "E02-I10-C",
-      "status": "PARTIAL_WITH_EXACT_REMAINDERS",
+      "status": "QUALIFIED_NAMED_PROFILE",
       "commit": "containing_lane10_followup_source_commit",
       "profile": "ExistingPython3.14.3/JAX0.8.2 CPU; CALx64True, UQ/DOEdefaultFalse with explicitlocalfloat32 controls, NumPyHMC32+32, SALib1.5.2/sklearn1.8.0; actual current wheel and compact commands in evidence catalog.",
       "evidence": [
@@ -47875,7 +47893,10 @@
         "mc_output_composed",
         "report_v13_current",
         "installed_output_law",
-        "installed_metadata_current"
+        "installed_metadata_current",
+        "stress_selected_r6",
+        "stress_selected_r6_cold",
+        "stress_exact_admission_and_cold_r7"
       ],
       "binding_ids": [
         "E02-I10-C-B01",
@@ -47979,10 +48000,8 @@
             "TEST-STR-01-03",
             "TEST-STR-01-04"
           ],
-          "status": "PARTIAL",
-          "remaining_requirement_ids": [
-            "REQ-STR-01-03"
-          ],
+          "status": "QUALIFIED_NAMED_PROFILE",
+          "remaining_requirement_ids": [],
           "evidence_refs": [
             "installed_composed",
             "doe_release",
@@ -47990,9 +48009,12 @@
             "mc_output_composed",
             "report_v13_current",
             "installed_output_law",
-            "installed_metadata_current"
+            "installed_metadata_current",
+            "stress_selected_r6",
+            "stress_selected_r6_cold",
+            "stress_exact_admission_and_cold_r7"
           ],
-          "coverage_extent": "Only the declared selected producer/interface/fresh-consumer property plus actual distinguishing controls. Local criterion results retain their own native/oracle/compatibility profiles; not every backend or empirical authority."
+          "coverage_extent": "Runtime admits an explicitly authorized finite objective before effects. Stock Scientist and Foundry execute two exact USD-stock scenarios with results 9962.50 and 9925.00 against threshold 9950. Level5 revalidates the selected intent, finite plan, observations and order, then recomputes 1 of 2. Independent cold API returns 0.5 and Core ok with no new work. Wrong rule, selected profile withdrawal, missing intent and inadmissible denominator retain fail-closed coverage."
         }
       ]
     },

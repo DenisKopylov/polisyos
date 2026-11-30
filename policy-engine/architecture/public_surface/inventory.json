@@ -2224,8 +2224,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 992,
-          "known_export_count": 992,
+          "export_count": 994,
+          "known_export_count": 994,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -3057,6 +3057,8 @@
             "WarningsBundle",
             "WarningsRef",
             "WorkflowRunRequest",
+            "WorkflowStressObjectiveAdmission",
+            "WorkflowStressObjectiveIntent",
             "acquisition_artifact_canon_info",
             "acquisition_artifact_codec",
             "acquisition_native_coordinate_role",
@@ -3244,8 +3246,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 108034,
-                "sha256": "e9cc74bd26117efebcda42e5bd409bb6529e81e6da05813f79a7376a6e4e6b9f"
+                "bytes": 108277,
+                "sha256": "d8aea617a40e21a7f900412eef4e1ff1ea12279472828f9f680851b225fe058d"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -14771,8 +14773,8 @@
         "polisyos.scientist.policy_design"
       ],
       "major_subsystem": true,
-      "export_count": 53,
-      "known_export_count": 53,
+      "export_count": 54,
+      "known_export_count": 54,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -14823,6 +14825,7 @@
         "load_governance_passes",
         "match_blueprint_hte_profile",
         "prepare_blueprint_hte_context",
+        "resolve_workflow_id",
         "run_experiment",
         "run_tool_loop",
         "summarize_tool_contracts",
@@ -14837,8 +14840,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 53,
-          "known_export_count": 53,
+          "export_count": 54,
+          "known_export_count": 54,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -14889,6 +14892,7 @@
             "load_governance_passes",
             "match_blueprint_hte_profile",
             "prepare_blueprint_hte_context",
+            "resolve_workflow_id",
             "run_experiment",
             "run_tool_loop",
             "summarize_tool_contracts",
@@ -14918,8 +14922,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10387,
-                "sha256": "4b31c8085e0b5f7af0fc9784aeb17d215f6eae4b64317b02bef5265973e02c07"
+                "bytes": 10634,
+                "sha256": "75c57e3b32c136ac74cab5880b6c6635e53fdca5c15593afc5d6dd091d04e123"
               },
               {
                 "path": "src/polisyos/scientist",
@@ -15829,8 +15833,8 @@
         {
           "module": "polisyos.scientist.orchestration.engine",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 133,
-          "known_export_count": 133,
+          "export_count": 135,
+          "known_export_count": 135,
           "exports": [
             "read_retained_budget_snapshot",
             "verify_completed_standard_invocations_historical",
@@ -15856,6 +15860,7 @@
             "CHECKPOINT_KIND",
             "CHECKPOINT_SCHEMA_VERSION",
             "IDEMPOTENCY_CONTRACT_VERSION",
+            "REPORT_LEGAL_REPORT_REF",
             "AsyncWorkflowExecutor",
             "BudgetExhaustedError",
             "BudgetInvocationQuotaPolicy",
@@ -15944,6 +15949,7 @@
             "UnknownNodeError",
             "WorkflowExecutor",
             "WorkflowMismatchError",
+            "WorkflowReport",
             "WorkflowRunnerBackend",
             "WorkflowRunnerConfig",
             "WorkflowSpec",
@@ -15990,8 +15996,8 @@
                 "path": "src/polisyos/scientist/orchestration/engine/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 21209,
-                "sha256": "5da66819ada49ec100f4f587e46e04e8aa918eef8447c38e22e16d273babf1ca"
+                "bytes": 21510,
+                "sha256": "10259eefa9bcd6a86a8f2021a77664b86d3bae59668db88e2274f93ceca927fd"
               },
               {
                 "path": "src/polisyos/scientist/orchestration/engine",
@@ -17086,8 +17092,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 107,
-          "known_export_count": 107,
+          "export_count": 109,
+          "known_export_count": 109,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -17185,6 +17191,7 @@
             "critique_to_failure_cards",
             "critique_to_lesson_cards",
             "derive_phase2_parameter_bounds",
+            "evaluate_runtime_stress_refutation",
             "load_adversarial_scenario_bundle",
             "load_policy_artifact_bundle",
             "load_policy_brief",
@@ -17195,7 +17202,8 @@
             "persist_policy_brief",
             "persist_policy_candidate_schema",
             "project_critic_consensus",
-            "trace_to_mutation_hints"
+            "trace_to_mutation_hints",
+            "validate_selected_workflow_stress_intent"
           ],
           "has___getattr__": true,
           "has___dir__": true,
@@ -17221,8 +17229,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 9058,
-                "sha256": "07bc93a8e1c2502ced3174779be41b58b21ac9dd3231a32c579494ab1cd4d31a"
+                "bytes": 9285,
+                "sha256": "ba45184ed47954bffb3169440ea93aae174b8cd598ad54c4bb011d76dad38a5a"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",

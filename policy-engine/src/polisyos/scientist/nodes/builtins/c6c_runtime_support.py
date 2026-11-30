@@ -17,7 +17,12 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
-from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    InputRef,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.foundry import (
@@ -153,6 +158,8 @@ def _blocked_strategic_runtime_output(
 def maybe_materialize_policy_override_bundle(
     ctx: ExecutionContext,
     state: ExperimentState,
+    *,
+    return_selected_profile: bool = False,
 ) -> ParameterOverrideMaterialization:
     """Build and persist parameter overrides when a policy candidate is present.
 
@@ -196,28 +203,41 @@ def maybe_materialize_policy_override_bundle(
     if bundle is None:
         return ParameterOverrideMaterialization()
 
-    input_refs = []
-    lowered_ref = state.artifacts_index.get(ARTIFACT_LOWERED_IR_REF)
-    if lowered_ref is not None:
-        input_refs.append(InputRef(artifact_id=str(lowered_ref.artifact_id), role="lowered_ir"))
-    program_ref = state.artifacts_index.get(ARTIFACT_PROGRAM_GRAPH_REF)
-    if program_ref is not None:
-        input_refs.append(InputRef(artifact_id=str(program_ref.artifact_id), role="program_graph"))
-    trinity_ref = state.inputs.get(INPUT_TRINITY_BUNDLE_REF)
-    if trinity_ref is not None:
-        input_refs.append(InputRef(artifact_id=str(trinity_ref.artifact_id), role="trinity_bundle"))
+    selected_inputs = {
+        "lowered_ir": state.artifacts_index.get(ARTIFACT_LOWERED_IR_REF),
+        "program_graph": state.artifacts_index.get(ARTIFACT_PROGRAM_GRAPH_REF),
+        "trinity_bundle": state.inputs.get(INPUT_TRINITY_BUNDLE_REF),
+    }
+    if return_selected_profile and any(
+        ref is None or ref.manifest_profile_sha256 is None for ref in selected_inputs.values()
+    ):
+        raise ValueError("parameter_override_selected_lineage_not_established")
+    input_refs = [
+        (
+            input_ref_from_artifact_ref(ref, role=role)
+            if return_selected_profile
+            else InputRef(artifact_id=str(ref.artifact_id), role=role)
+        )
+        for role, ref in selected_inputs.items()
+        if ref is not None
+    ]
     bundle_ref = ctx.store.put_json(
         bundle,
         PutOptions(
             kind="foundry.parameter_override_bundle",
             media_type="application/json",
             schema=SchemaInfo(
-                name="polisyos.foundry.ParameterOverrideBundle",
+                name=(
+                    ParameterOverrideBundle.ARTIFACT_SCHEMA_NAME
+                    if return_selected_profile
+                    else "polisyos.foundry.ParameterOverrideBundle"
+                ),
                 version=bundle.schema_version,
             ),
             inputs=input_refs,
         ),
         canon_spec=CanonSpec(forbid_floats=False),
+        **({"return_selected_profile": True} if return_selected_profile else {}),
     )
     return ParameterOverrideMaterialization(bundle_ref=bundle_ref, bundle=bundle)
 

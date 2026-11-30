@@ -16,6 +16,7 @@ from opentelemetry.context import attach, detach
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from polisyos.common import logger as common_logger
+from polisyos.core.artifacts import ArtifactTenantContextInfo
 from polisyos.core.security import AccessScope
 from polisyos.runtime.http.execution_policy import (
     ResolvedExecutionPolicy,
@@ -55,6 +56,14 @@ from .job_attempt_publication import (
     _EXECUTION_INTENT_BINDING_KEY,
     _build_control_execution_intent_binding,
 )
+from .workflow_stress_intent import (
+    _STRESS_INTENT_PAYLOAD_KEY,
+    _STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY,
+    _STRESS_JOB_PAYLOAD_KIND,
+    _STRESS_JOB_PAYLOAD_SCHEMA,
+    _STRESS_JOB_PAYLOAD_VERSION,
+    _WorkflowStressJobSelection,
+)
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactRef, ArtifactStore
@@ -64,11 +73,9 @@ if TYPE_CHECKING:
         GenericN5ResolvedResult,
     )
     from polisyos.scientist.orchestration.engine import (
+        BudgetLedgerInvocationReservation,
         BudgetLedgerReentryBudgetWindow,
         BudgetMiddleware,
-    )
-    from polisyos.scientist.orchestration.engine.budget_ledger import (
-        BudgetLedgerInvocationReservation,
     )
 
     from ..acquisition_action_service import AcquisitionActionService
@@ -239,15 +246,14 @@ def _verify_native_model_input_use_failed_work_cut(
     original_work_cut_revision: int | None,
 ) -> int:
     """Require one physical unit in the retained cut without guessing legacy action identity."""
-    from polisyos.scientist.orchestration.engine.producer_budget import _capacity_store_snapshot
+    from polisyos.scientist.orchestration.engine import read_retained_budget_snapshot
 
     from ..model_input_successor_action import ModelInputSuccessorActionError
 
-    owner, resource, anchor, snapshot = _capacity_store_snapshot(ledger, require_existing_lock=True)
+    owner, resource, snapshot = read_retained_budget_snapshot(ledger)
     if (
         owner != settlement_owner
         or resource != window.resource_identity
-        or snapshot.revision != anchor[0]
         or snapshot.ledger_id != window.ledger_id
         or snapshot.reentry_budget_windows.get(window.window_id) != window
         or snapshot.invocation_reservations.get(reservation.operation_id) != reservation
@@ -1948,7 +1954,24 @@ class ControlJobDiagnosticsMixin:
             )
         try:
             selected_nl_payload_ref = None
-            if job_kind == "natural_language_run" and (
+            selected_stress_payload_ref = None
+            if job_kind == "workflow_run" and _STRESS_INTENT_PAYLOAD_KEY in payload:
+                selection = _WorkflowStressJobSelection.model_validate(
+                    payload[_STRESS_INTENT_PAYLOAD_KEY]
+                )
+                selected_stress_payload_ref = self._put_json_artifact_ref(
+                    payload,
+                    kind=_STRESS_JOB_PAYLOAD_KIND,
+                    schema_name=_STRESS_JOB_PAYLOAD_SCHEMA,
+                    schema_version=_STRESS_JOB_PAYLOAD_VERSION,
+                    tenant_context=ArtifactTenantContextInfo(
+                        tenant_id=selection.tenant_id, cell_id=selection.cell_id
+                    ),
+                    inputs=[selection.intent.candidate_ref, selection.intent.plan_ref],
+                    input_roles=("stress_candidate", "stress_plan"),
+                )
+                payload_ref = str(selected_stress_payload_ref.artifact_id)
+            elif job_kind == "natural_language_run" and (
                 "temporal_scope" in payload
                 or payload.get("joint_interaction_candidate_intent")
                 == "authored_joint_components.v1"
@@ -2015,6 +2038,10 @@ class ControlJobDiagnosticsMixin:
                     else {}
                 ),
             }
+            if selected_stress_payload_ref is not None:
+                creation_event_payload[_STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY] = (
+                    selected_stress_payload_ref.model_dump(mode="json")
+                )
             creation_basis = self._control_store.prepare_job_creation(
                 job_id=job_id,
                 initial_state="failed" if initially_refused else "pending",

@@ -101,6 +101,9 @@ _SYMBOL_TO_MODULE = {
     ),
     "critic_verdict": "polisyos.scientist.policy_design.critic_contracts",
     "derive_phase2_parameter_bounds": "polisyos.scientist.policy_design.search",
+    "evaluate_runtime_stress_refutation": (
+        "polisyos.scientist.methods.search.funnel.level5_refutation_governance"
+    ),
     "materialize_translator_inputs": "polisyos.scientist.policy_design.translator",
     "project_critic_consensus": "polisyos.scientist.policy_design.critic_ensemble",
     "critique_to_failure_cards": "polisyos.scientist.policy_design.critic",
@@ -120,6 +123,7 @@ _SYMBOL_TO_MODULE = {
     "persist_policy_brief": "polisyos.scientist.policy_design.output",
     "persist_policy_candidate_schema": "polisyos.scientist.policy_design.schema",
     "trace_to_mutation_hints": "polisyos.scientist.policy_design.critic",
+    "validate_selected_workflow_stress_intent": "polisyos.scientist.methods.doe.stress_report",
 }
 
 __all__ = sorted(_SYMBOL_TO_MODULE)

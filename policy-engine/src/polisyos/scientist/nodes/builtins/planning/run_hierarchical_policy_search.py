@@ -63,6 +63,16 @@ from polisyos.scientist.methods.search.pareto_registry import (
 )
 
 # isort: split
+from polisyos.scientist.methods.doe.stress_report import (
+    StressScenarioExecution,
+    configured_runtime_stress_objective,
+    load_selected_adversarial_plan,
+    prepare_policy_stress_scenario,
+    replay_runtime_stress_scenario,
+    resolve_runtime_stress_intent,
+    validate_runtime_stress_plan,
+)
+from polisyos.scientist.methods.search.adversarial import run_stress_test
 from polisyos.scientist.methods.search.controller import (
     SearchIteration,
     SearchResult,
@@ -80,7 +90,7 @@ from polisyos.scientist.nodes.builtins.c6c_runtime_support import (
     resolve_baseline_policy_value,
 )
 from polisyos.scientist.nodes.builtins.causal.counterfactual_identification_gate import (
-    evaluate_counterfactual_gate,
+    CounterfactualIdentificationGateNode,
 )
 from polisyos.scientist.nodes.builtins.causal.resolve_parameters import (
     ResolveParametersNode,
@@ -116,6 +126,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_POLICY_FRONTIER_REPORT_REF,
     ARTIFACT_PROGRAM_GRAPH_REF,
     ARTIFACT_SBOM_REF,
+    ARTIFACT_SIMULATION_RESULT_REF,
     ARTIFACT_SLOT_LAYOUT_REF,
     ARTIFACT_STATE_DELTA_REF,
     ARTIFACT_STATE_SNAPSHOT_REF,
@@ -124,10 +135,15 @@ from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_TEE_ATTESTATION_REF,
     ARTIFACT_TRANSPORTABILITY_RESULT_REF,
     ARTIFACT_TREASURY_PLAN_REF,
+    INPUT_DATA_SNAPSHOT_REF,
+    INPUT_PARAMETER_OVERRIDE_BUNDLE_REF,
+    INPUT_REGISTRY_BUNDLE_REF,
     INPUT_TRINITY_BUNDLE_REF,
+    REPORT_COMPILE_REPORT_REF,
 )
 
 if TYPE_CHECKING:
+    from polisyos.core.contracts import WorkflowStressObjectiveAdmission
     from polisyos.data_forge.read_api.academic import PreparedSKGRead
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
@@ -805,6 +821,31 @@ class RunHierarchicalPolicySearchNode:
             inner candidate evaluation raises, otherwise `ok` with the champion
             Trinity ref and optional frontier report ref.
         """
+        if ctx.stress_intent_owner is not None:
+            # The workflow will stress the exact existing candidate selected by
+            # Runtime. Ordinary parameter search would choose another subject.
+            try:
+                admission = resolve_runtime_stress_intent(
+                    ctx.stress_intent_owner,
+                    run_id=state.run_id,
+                    tenant_id=ctx.run.tenant_id,
+                    cell_id=ctx.run.cell_id,
+                )
+                candidate_ref = ArtifactRef.model_validate(state.params.get("policy_candidate_ref"))
+                if state.params.get(
+                    "policy_candidate_schema"
+                ) is not None or candidate_ref.model_dump(
+                    mode="json"
+                ) != admission.intent.candidate_ref.model_dump(mode="json"):
+                    raise ValueError("workflow_stress_candidate_binding_mismatch")
+            except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(code=node_errors.ERROR_INVALID_STATE, message=str(exc)),
+                )
+            return NodeOutcome(status="ok", state=state)
+
         try:
             transfer_intent = _candidate_only_transfer_intent_from_state(state)
             raw_comparison = state.params.get("policy_search_completed_ex_ante_comparison")
@@ -1136,12 +1177,74 @@ def _resolve_search_candidate(
     return PolicyCandidateSchema.from_trinity_bundle(bundle)
 
 
+def _independent_policy_trial_state(state: ExperimentState) -> ExperimentState:
+    """Create a detached trial workspace whose state never merges into its caller."""
+    return ExperimentState.model_validate(state.model_dump(mode="python"))
+
+
+def run_selected_policy_stress(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    *,
+    candidate: PolicyCandidateSchema,
+    candidate_ref: ArtifactRef,
+    admission: WorkflowStressObjectiveAdmission,
+) -> ArtifactRef:
+    """Execute the Runtime-selected cohort through actual candidate simulations."""
+    if candidate_ref.model_dump(mode="json") != admission.intent.candidate_ref.model_dump(
+        mode="json"
+    ):
+        raise ValueError("workflow_stress_candidate_binding_mismatch")
+    plan = load_selected_adversarial_plan(ctx.store, admission.intent.plan_ref)
+    objective = configured_runtime_stress_objective(admission.intent)
+    validate_runtime_stress_plan(plan, admission.intent)
+    scenario_candidate = prepare_policy_stress_scenario(candidate, plan)
+    trial_state = _independent_policy_trial_state(state)
+
+    def evaluate(scenario: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        current_owner = ctx.stress_intent_owner
+        if (
+            current_owner is None
+            or resolve_runtime_stress_intent(
+                current_owner,
+                run_id=state.run_id,
+                tenant_id=ctx.run.tenant_id,
+                cell_id=ctx.run.cell_id,
+            )
+            != admission
+        ):
+            raise ValueError("workflow_stress_intent_not_current_at_scenario")
+        parameters = {spec.name: scenario[spec.name] for spec in plan.parameter_specs}
+        variant = scenario_candidate(parameters)
+        return _evaluate_candidate_payload(
+            ctx,
+            trial_state,
+            candidate_payload=variant.as_search_payload(),
+            context=context,
+            capture_stress_execution=True,
+        )
+
+    report = run_stress_test(
+        adversarial_plan=plan,
+        base_objective=objective,
+        stage_b_evaluator=evaluate,
+        context={"policy_candidate_ref": candidate_ref},
+        cas=ctx.store,
+        selected_intent=admission,
+    )
+    report_ref = report.cas_artifact_ref
+    if report_ref is None:
+        raise ValueError("workflow_stress_report_not_persisted")
+    return report_ref
+
+
 def _evaluate_candidate_payload(
     ctx: ExecutionContext,
     state: ExperimentState,
     *,
     candidate_payload: dict[str, Any],
     context: dict[str, Any],
+    capture_stress_execution: bool = False,
 ) -> dict[str, Any]:
     del context
     candidate = PolicyCandidateSchema.model_validate(
@@ -1153,13 +1256,50 @@ def _evaluate_candidate_payload(
             "params.policy_candidate_schema",
             f"inputs.{INPUT_TRINITY_BUNDLE_REF}",
             *(f"artifacts_index.{key}" for key in _INNER_CANDIDATE_ARTIFACT_KEYS),
+            *(
+                (
+                    "params.lex_policy_bundle_input",
+                    f"inputs.{INPUT_PARAMETER_OVERRIDE_BUNDLE_REF}",
+                )
+                if capture_stress_execution
+                else ()
+            ),
         ),
     ).state
+    if capture_stress_execution:
+        candidate_state.inputs.pop(INPUT_PARAMETER_OVERRIDE_BUNDLE_REF, None)
+        candidate_state.params.pop("lex_policy_bundle_input", None)
     candidate_state.params["policy_candidate_schema"] = candidate
+    stress_candidate_ref = None
+    if capture_stress_execution:
+        from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+
+        snapshot_ref = candidate_state.inputs.get(INPUT_DATA_SNAPSHOT_REF)
+        registry_ref = candidate_state.inputs.get(INPUT_REGISTRY_BUNDLE_REF)
+        model = candidate.trinity_bundle.model_spec
+        if (
+            snapshot_ref is None
+            or registry_ref is None
+            or snapshot_ref.manifest_profile_sha256 is None
+            or registry_ref.manifest_profile_sha256 is None
+            or str(snapshot_ref.artifact_id) != model.data_snapshot_ref
+            or str(registry_ref.artifact_id) != model.registry_bundle_ref
+        ):
+            raise ValueError("workflow_stress_trial_world_profile_not_established")
+        stress_candidate_ref = persist_policy_candidate_schema(
+            ctx.store,
+            candidate,
+            inputs=[
+                input_ref_from_artifact_ref(snapshot_ref, role="world_model_data_snapshot"),
+                input_ref_from_artifact_ref(registry_ref, role="world_model_registry"),
+            ],
+            return_selected_profile=True,
+        )
     candidate_state.inputs[INPUT_TRINITY_BUNDLE_REF] = _persist_trinity_bundle(
         ctx,
         candidate.trinity_bundle,
         state=state,
+        **({} if stress_candidate_ref is None else {"policy_candidate_ref": stress_candidate_ref}),
     )
     for key in _INNER_CANDIDATE_ARTIFACT_KEYS:
         candidate_state.artifacts_index.pop(key, None)
@@ -1200,7 +1340,7 @@ def _evaluate_candidate_payload(
         )
     candidate_state = readiness_outcome.state
 
-    gate_outcome = evaluate_counterfactual_gate(ctx, candidate_state)
+    gate_outcome = CounterfactualIdentificationGateNode().execute(ctx, candidate_state)
     candidate_state = gate_outcome.state
     gate_summary = dict(candidate_state.params.get("counterfactual_gate_summary") or {})
     if gate_outcome.status == "fail":
@@ -1215,7 +1355,9 @@ def _evaluate_candidate_payload(
     tee_ref = getattr(manifest, "tee_attestation_ref", None)
     sbom_ref = getattr(manifest, "sbom_ref", None)
     try:
-        simulation_outcome = RunSimulationNode().execute(ctx, candidate_state)
+        simulation_outcome = RunSimulationNode(
+            return_selected_profile=capture_stress_execution
+        ).execute(ctx, candidate_state)
     finally:
         if manifest is not None:
             manifest.environment_manifest_ref = environment_ref
@@ -1228,6 +1370,19 @@ def _evaluate_candidate_payload(
             details=_node_error_payload(simulation_outcome.error),
         )
     candidate_state = simulation_outcome.state
+
+    if stress_candidate_ref is not None:
+        execution = StressScenarioExecution(
+            candidate_ref=stress_candidate_ref,
+            compile_report_ref=candidate_state.reports_index[REPORT_COMPILE_REPORT_REF],
+            simulation_result_ref=candidate_state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF],
+            metrics_ref=candidate_state.artifacts_index[ARTIFACT_METRICS_REF],
+            snapshot_ref=candidate_state.artifacts_index[ARTIFACT_STATE_SNAPSHOT_REF],
+        )
+        return {
+            "simulation_results": replay_runtime_stress_scenario(ctx.store, execution, candidate),
+            "_protected_stress_scenario_execution": execution,
+        }
 
     simulation_metrics = load_simulation_metrics(ctx, candidate_state) or None
     try:
@@ -1548,8 +1703,13 @@ def _persist_trinity_bundle(
     bundle: TrinityBundle,
     *,
     state: ExperimentState,
+    policy_candidate_ref: ArtifactRef | None = None,
 ) -> TrinityBundleRef:
-    inputs = [input_ref_from_artifact_ref(ref, role=key) for key, ref in state.inputs.items()]
+    inputs = (
+        [input_ref_from_artifact_ref(ref, role=key) for key, ref in state.inputs.items()]
+        if policy_candidate_ref is None
+        else [input_ref_from_artifact_ref(policy_candidate_ref, role="policy_candidate")]
+    )
     from polisyos.core.artifacts import ensure_ir_artifact_store
     from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
 

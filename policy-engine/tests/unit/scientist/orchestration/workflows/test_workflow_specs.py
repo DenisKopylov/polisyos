@@ -257,3 +257,44 @@ class TestCrossWorkflow:
                 assert "ready_to_run" in compile_deps or "run_preflight" in compile_deps, (
                     f"compile_foundry in {spec.workflow_id} doesn't depend on preflight"
                 )
+
+
+def test_policy_design_finite_stress_uses_the_active_blueprint_and_its_prerequisites():
+    from polisyos.scientist.orchestration.workflows.builder import (
+        _policy_design_execution_workflow,
+    )
+
+    class ScopeOwner:
+        def resolve_stress_objective_intent(self, *, run_id, tenant_id, cell_id):
+            raise AssertionError("DAG selection must leave admission to the active node")
+
+    regular = _policy_design_execution_workflow(None)
+    assert regular == policy_design_workflow_spec()
+    finite = _policy_design_execution_workflow(ScopeOwner())
+    _assert_valid_dag(finite)
+    assert (finite.workflow_id, finite.required_binds, finite.error_policy) == (
+        regular.workflow_id,
+        regular.required_binds,
+        regular.error_policy,
+    )
+    dependencies = set().union(*_dep_graph(finite).values())
+    assert _aliases(finite) - dependencies == {"run_policy_blueprint_runtime"}
+    assert {
+        "formalize_verified_policy",
+        "bind_foundry_inputs",
+        "run_data_plane_gate",
+        "compile_foundry",
+        "counterfactual_identification_gate",
+        "run_simulation",
+        "run_governance",
+    } <= _aliases(finite)
+    publication = {
+        "build_verified_policy_report",
+        "run_policy_translation",
+        "run_translator_compliance",
+        "build_policy_output_bundle",
+        "build_decision_packet",
+    }
+    assert publication <= _aliases(regular)
+    assert publication.isdisjoint(_aliases(finite))
+    assert finite.nodes == [node for node in regular.nodes if node.alias in _aliases(finite)]

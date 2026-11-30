@@ -1,0 +1,370 @@
+"""Qualify the served, independently selected finite stress objective."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from decimal import Decimal
+from typing import TYPE_CHECKING
+
+import pytest
+from fastapi.testclient import TestClient
+
+from polisyos.core.artifacts import (
+    ArtifactRef,
+    artifact_ref_identity_key,
+    ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
+    validate_core_model_json_artifact,
+)
+from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.contracts.control import (
+    WorkflowDataSourceBinding,
+    WorkflowRunRequest,
+    WorkflowStressObjectiveIntent,
+)
+from polisyos.core.contracts.foundry import SimulationResult
+from polisyos.core.security import tenant_scope
+from polisyos.foundry.data_plane.bindings import load_input_bindings
+from polisyos.foundry.execute.executor import load_state_snapshot
+from polisyos.ir.governance.policy_spec import ParameterSpec as PolicyParameterSpec
+from polisyos.ir.kernel.values import RateValue
+from polisyos.ir.trinity import persist_trinity_bundle_artifact
+from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.deployment_security import (
+    DeploymentSecurityConfig,
+    build_deployment_security,
+)
+from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+from polisyos.scientist.methods.doe import (
+    AdversarialPlan,
+    AdversarialStrategy,
+    ParameterSpec,
+    persist_adversarial_plan,
+)
+from polisyos.scientist.methods.doe.stress_report import (
+    StressTestReport,
+    load_selected_stress_outcome_basis,
+)
+from polisyos.scientist.methods.search.objective import (
+    OptimizationDirection,
+    RawMetricObjective,
+    configured_objective_rule_spec,
+)
+from polisyos.scientist.orchestration.engine import ExperimentState
+from polisyos.scientist.orchestration.engine.executor import WorkflowReport
+from polisyos.scientist.orchestration.engine.finalization import WorkflowStateFinalization
+from polisyos.scientist.policy_design.schema import (
+    load_policy_candidate_schema,
+    persist_policy_candidate_schema,
+)
+from tests._helpers.acquisition_served_history import CELL, TENANT, _ExternalTrust
+from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
+from tests._helpers.program_graph_tax_subsidy_input import (
+    INCOME_VALUES,
+    prepare_program_graph_tax_subsidy_input_case,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+_BALANCE = 10_000
+_THRESHOLD = 9_950.0
+_RATES = ("0.125", "0.25")
+_OPERATOR = "acquisition-operator"
+_PROJECTION = "workflow_stress_refutation"
+
+
+def _launch_request(store: FileSystemCAS, tmp_path: Path) -> WorkflowRunRequest:
+    case = prepare_program_graph_tax_subsidy_input_case(
+        tmp_path, opening_balance_usd=_BALANCE, store=store
+    )
+    original = load_policy_candidate_schema(store, case.policy_candidate_ref)
+    policy = original.trinity_bundle.policy_spec
+    minimum, maximum = (RateValue(value=Decimal(rate)) for rate in _RATES)
+    policy = policy.model_copy(
+        update={
+            "parameters": [
+                PolicyParameterSpec(
+                    param_id="subsidy_rate",
+                    intervention_id=policy.interventions[0].intervention_id,
+                    param_path="rate",
+                    default_value=minimum,
+                    min_value=minimum,
+                    max_value=maximum,
+                )
+            ]
+        }
+    )
+    trinity = original.trinity_bundle.model_copy(update={"policy_spec": policy})
+    candidate_ref = persist_policy_candidate_schema(
+        store,
+        original.model_copy(update={"trinity_bundle": trinity}),
+        inputs=list(store.get_manifest(case.policy_candidate_ref).inputs),
+        return_selected_profile=True,
+    )
+    trinity_ref = persist_trinity_bundle_artifact(
+        ensure_ir_artifact_store(store),
+        trinity,
+        inputs=[input_ref_from_artifact_ref(candidate_ref, role="policy_candidate")],
+    )
+    plan = AdversarialPlan(
+        strategy=AdversarialStrategy.GRID_EXTREME,
+        max_iterations=2,
+        stop_on_first_vulnerability=False,
+        vulnerability_threshold=_THRESHOLD,
+        parameter_specs=[
+            ParameterSpec(
+                name="subsidy_rate",
+                lower_bound=float(minimum.as_ratio()),
+                upper_bound=float(maximum.as_ratio()),
+                unit="ratio",
+            )
+        ],
+    )
+    plan_ref = persist_adversarial_plan(
+        store, plan, tenant_context=ArtifactTenantContextInfo(tenant_id=TENANT, cell_id=CELL)
+    )
+    rules = load_input_bindings(store, case.input_bindings_ref).rules
+    return WorkflowRunRequest(
+        data_source=WorkflowDataSourceBinding(data_snapshot_ref=case.data_snapshot_ref),
+        registry_bundle_ref=case.registry_bundle_ref,
+        trinity_bundle_ref=ArtifactRef.model_validate(trinity_ref.model_dump(mode="python")),
+        stress_objective_intent=WorkflowStressObjectiveIntent(
+            candidate_ref=candidate_ref,
+            plan_ref=plan_ref,
+            metric_id="government_balance",
+            unit="usd",
+            rule_spec=_raw_balance_rule(OptimizationDirection.MAXIMIZE),
+            direction="maximize",
+            threshold=_THRESHOLD,
+        ),
+        params={
+            "control_plane_transition": "legacy_shadow",
+            "policy_mode": True,
+            "workflow_id": "scientist_policy_design",
+            "foundry_input_binding_rules": [rule.model_dump(mode="json") for rule in rules],
+        },
+    )
+
+
+def _raw_balance_rule(direction: OptimizationDirection) -> str:
+    rule = configured_objective_rule_spec(
+        RawMetricObjective("government_balance", direction=direction, expected_unit="usd")
+    )
+    assert rule is not None
+    return rule
+
+
+def _control_counts(db_path: Path) -> tuple[int, int, int]:
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as connection:
+        jobs = connection.execute("SELECT COUNT(*) FROM control_jobs").fetchone()
+        events = connection.execute("SELECT COUNT(*) FROM control_job_events").fetchone()
+        outbox = connection.execute("SELECT COUNT(*) FROM control_outbox_events").fetchone()
+    return jobs[0], events[0], outbox[0]
+
+
+def _source_balances(
+    store: FileSystemCAS,
+    report_ref: ArtifactRef,
+    intent_ref: ArtifactRef,
+    intent: WorkflowStressObjectiveIntent,
+) -> tuple[dict[float, float], ArtifactRef]:
+    report = validate_core_model_json_artifact(StressTestReport, store, report_ref)
+    (component,) = report.score_components
+    basis, _ = load_selected_stress_outcome_basis(store, component.outcome_basis_ref)
+    assert basis.selected_intent_ref == intent_ref
+    assert basis.candidate_ref == intent.candidate_ref
+    assert basis.plan_ref == intent.plan_ref
+    assert basis.complete and basis.expected_count == 2
+    assert [row.status for row in basis.outcomes] == ["passed", "failed"]
+    balances = {}
+    metrics_refs = []
+    for row in basis.outcomes:
+        assert row.objective_evidence is not None and row.objective_evidence.execution is not None
+        execution = row.objective_evidence.execution
+        simulation = validate_core_model_json_artifact(
+            SimulationResult, store, execution.simulation_result_ref
+        )
+        assert simulation.state_snapshot_ref is not None
+        assert artifact_ref_identity_key(
+            simulation.state_snapshot_ref
+        ) == artifact_ref_identity_key(execution.snapshot_ref)
+        final_state = load_state_snapshot(store, snapshot_ref=simulation.state_snapshot_ref)
+        balances[row.parameter_values["subsidy_rate"]] = float(final_state.government_balance)
+        metrics_refs.append(execution.metrics_ref)
+    assert len({artifact_ref_identity_key(ref) for ref in metrics_refs}) == 2
+    return balances, metrics_refs[0]
+
+
+def _assert_finite_terminal_workflow(
+    store: FileSystemCAS, runs_root: Path, run_id: str, job_id: str, report_ref: ArtifactRef
+) -> None:
+    terminal = load_terminal_core_run_source(store=store, core_runs_root=runs_root, run_id=run_id)
+    assert terminal.manifest.control_job_id == job_id
+    assert terminal.manifest.status == "ok"
+    assert terminal.workflow_finalization_ref is not None
+    receipt = validate_core_model_json_artifact(
+        WorkflowStateFinalization, store, terminal.workflow_finalization_ref
+    )
+    state = validate_core_model_json_artifact(ExperimentState, store, receipt.final_state_ref)
+    workflow = validate_core_model_json_artifact(
+        WorkflowReport, store, state.reports_index["workflow_report"]
+    )
+    assert workflow.status == "ok"
+    statuses = {node.alias: node.status for node in workflow.nodes}
+    assert statuses["run_policy_blueprint_runtime"] == "ok"
+    assert statuses.keys().isdisjoint(
+        {
+            "build_verified_policy_report",
+            "run_policy_translation",
+            "run_translator_compliance",
+            "build_policy_output_bundle",
+            "build_decision_packet",
+        }
+    )
+    assert state.artifacts_index["stress_test_report_ref"] == report_ref
+    level5 = state.params["policy_level5_gate"]
+    assert level5["passed"] is False
+    assert level5["score_status"] == "available"
+    assert level5["robustness_score"] == 0.5
+    assert state.params["policy_runtime_source_statuses"] == {
+        "finite_stress": "available",
+        "policy_evaluation": "not_established",
+        "policy_promotion": "not_established",
+    }
+
+
+@pytest.mark.integration
+def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Serve two physical rates under one admitted objective and reopen their evidence."""
+    monkeypatch.delenv("POLISYOS_CELL_ID", raising=False)
+    monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "research")
+    monkeypatch.setenv("POLISYOS_RESEARCH_ALLOW_LOCAL_CONTROL_PLANE", "1")
+    monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "embedded")
+    monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
+    cas_root = tmp_path / "cas"
+    runs_root = cas_root / "runs"
+    trust = _ExternalTrust(tmp_path)
+    try:
+
+        def new_app():
+            return create_runtime_api_app(
+                cas_root=cas_root,
+                core_runs_root=runs_root,
+                deployment_security=build_deployment_security(
+                    DeploymentSecurityConfig.from_mapping(trust.raw)
+                ),
+                enable_security_middlewares=True,
+            )
+
+        def headers():
+            return {
+                "Authorization": trust.authorization_header(_OPERATOR),
+                "X-Tenant-ID": TENANT,
+            }
+
+        with TestClient(new_app()) as launcher:
+            service = launcher.app.state._control_service
+            stop_embedded_control_worker(service)
+            store = service._artifact_store.for_tenant(TENANT, CELL)
+            with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+                request = _launch_request(store, tmp_path)
+            intent = request.stress_objective_intent
+            assert intent is not None
+            body = request.model_dump(mode="json", exclude_none=True)
+            db_path = service._control_store.sqlite_lease_renewal_path()
+            assert db_path is not None
+            assert _control_counts(db_path) == (0, 0, 0)
+
+            rejected = launcher.post(
+                "/api/v1/control/runs",
+                json={
+                    **body,
+                    "stress_objective_intent": {
+                        **body["stress_objective_intent"],
+                        "rule_spec": _raw_balance_rule(OptimizationDirection.MINIMIZE),
+                    },
+                },
+                headers=headers(),
+            )
+            assert rejected.status_code == 422, rejected.text
+            assert rejected.json()["code"] == "workflow_stress_selection_not_established"
+            assert _control_counts(db_path) == (0, 0, 0)
+
+            accepted = launcher.post("/api/v1/control/runs", json=body, headers=headers())
+            assert accepted.status_code == 200, accepted.text
+            launch = accepted.json()
+            job_id = launch["job_id"]
+            run_id = launch["run_id"]
+            pending = service._control_store.get_job(job_id)
+            assert pending is not None and pending.state == "pending" and pending.started_at is None
+            created = service._control_store.get_job_created_outbox_event(job_id)
+            assert created is not None
+            intent_ref = ArtifactRef.model_validate(
+                created.payload["workflow_stress_payload_artifact_ref"]
+            )
+
+            assert (
+                dispatch_one_control_job(
+                    store=service._control_store,
+                    handler=service._process_control_job,
+                    expected_job_id=job_id,
+                )
+                == job_id
+            )
+            completed = service._control_store.get_job(job_id)
+            assert completed is not None and completed.state == "completed", completed
+            assert completed.attempt == 1
+            assert completed.started_at is not None and created.created_at <= completed.started_at
+            counts_after_work = _control_counts(db_path)
+            assert counts_after_work[0] == 1
+
+        def fresh_projection():
+            with TestClient(new_app()) as reader:
+                reader_service = reader.app.state._control_service
+                assert reader_service is not service
+                stop_embedded_control_worker(reader_service)
+                response = reader.get(f"/api/v1/control/jobs/{job_id}", headers=headers())
+                assert response.status_code == 200, response.text
+                return response.json()["progress"][_PROJECTION]
+
+        projection = fresh_projection()
+        assert projection["predicate_status"] == "recomputed", projection
+        assert projection["score_status"] == "available"
+        assert projection["score_profile"] == "finite_binary_scenario_v1"
+        assert projection["total_scenarios_evaluated"] == 2
+        assert projection["passed_count"] == 1
+        assert projection["robustness_score"] == 0.5
+        assert ArtifactRef.model_validate(projection["intent_ref"]) == intent_ref
+        report_ref = ArtifactRef.model_validate(projection["report_ref"])
+
+        fresh_store = FileSystemCAS(cas_root).for_tenant(TENANT, CELL)
+        with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
+            _assert_finite_terminal_workflow(fresh_store, runs_root, run_id, job_id, report_ref)
+            balances, metrics_ref = _source_balances(fresh_store, report_ref, intent_ref, intent)
+        expected = {
+            float(rate): float(_BALANCE - sum(INCOME_VALUES) * Decimal(rate)) for rate in _RATES
+        }
+        assert balances == expected == {0.125: 9962.5, 0.25: 9925.0}
+        assert sum(balance > _THRESHOLD for balance in balances.values()) == 1
+
+        assert metrics_ref.manifest_profile_sha256 is not None
+        selected_metrics = fresh_store._manifest_path_for_ref(
+            metrics_ref.artifact_id, metrics_ref.manifest_profile_sha256
+        )
+        withheld = selected_metrics.with_suffix(".withheld")
+        selected_metrics.rename(withheld)
+        try:
+            missing_evidence = fresh_projection()
+            assert missing_evidence["predicate_status"] == "not_established", missing_evidence
+            assert missing_evidence.get("robustness_score") is None
+        finally:
+            withheld.rename(selected_metrics)
+        assert fresh_projection() == projection
+        assert _control_counts(db_path) == counts_after_work
+    finally:
+        trust.close()

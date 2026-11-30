@@ -2157,6 +2157,9 @@ export type WorkflowDataSourceBinding =
 export type WorkflowRunRequest =
   RuntimeApiComponents["schemas"]["WorkflowRunRequest"];
 
+export type WorkflowStressObjectiveIntent =
+  RuntimeApiComponents["schemas"]["WorkflowStressObjectiveIntent"];
+
 export type _BuildIdentityArtifactSelection =
   RuntimeApiComponents["schemas"]["_BuildIdentityArtifactSelection"];
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime
 from math import isfinite
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
@@ -25,7 +25,9 @@ from polisyos.scientist.methods.autotune.models import (
     BenchmarkSplit,
 )
 from polisyos.scientist.methods.doe.stress_report import (
+    StressScoreResolution,
     StressTestReport,
+    resolve_runtime_stress_intent,
     resolve_stress_report_artifact,
 )
 from polisyos.scientist.methods.search.actionable_side_information import (
@@ -43,6 +45,10 @@ from polisyos.scientist.methods.search.uncertainty import (
     UncertaintyEnvelope,
     UncertaintyEstimate,
 )
+
+if TYPE_CHECKING:
+    from polisyos.scientist.methods.backtesting.phase_d4_source import PhaseD4SuiteRoster
+    from polisyos.scientist.orchestration.engine.context import StressIntentOwnerPort
 
 logger = get_logger(__name__)
 
@@ -211,13 +217,15 @@ class Level5RefutationGovernanceStage(FunnelStage):
                         )
                     except Exception:
                         phase_d4_roster = None
-                stress_report, resolution = resolve_stress_report_artifact(
+                stress_report, resolution = _reopen_level5_stress_report(
                     store,
                     stress_report_ref,
-                    expected_candidate_ref=current_candidate_ref,
-                    expected_run_id=run_id if isinstance(run_id, str) else None,
-                    expected_selection_evaluation_ref=selection_ref,
-                    expected_phase_d4_roster=phase_d4_roster,
+                    candidate_ref=current_candidate_ref,
+                    run_id=run_id if isinstance(run_id, str) else None,
+                    selection_evaluation_ref=selection_ref,
+                    phase_d4_roster=phase_d4_roster,
+                    intent_owner=context.get("_funnel_stress_intent_owner"),
+                    scope=context.get("_funnel_stress_intent_scope"),
                 )
                 source_score_status = stress_report.score_status
                 source_score_profile = stress_report.score_profile
@@ -611,6 +619,80 @@ def _prior_result(context: dict[str, Any]) -> FunnelStageResult | None:
         if isinstance(result, FunnelStageResult):
             return result
     return None
+
+
+def _reopen_level5_stress_report(
+    store: ArtifactStore,
+    report_ref: ArtifactRef,
+    *,
+    candidate_ref: ArtifactRef | None,
+    run_id: str | None,
+    intent_owner: StressIntentOwnerPort | None,
+    scope: tuple[str | None, str | None] | None,
+    selection_evaluation_ref: ArtifactRef | None = None,
+    phase_d4_roster: PhaseD4SuiteRoster | None = None,
+) -> tuple[StressTestReport, StressScoreResolution]:
+    """Resolve the same exact finite evidence for live and fresh Level5."""
+    intent = None
+    owner_refusal = None
+    if intent_owner is not None:
+        try:
+            if scope is None or run_id is None:
+                raise ValueError("workflow_stress_intent_scope_not_established")
+            intent = resolve_runtime_stress_intent(
+                intent_owner, run_id=run_id, tenant_id=scope[0], cell_id=scope[1]
+            )
+        except (AttributeError, IndexError, OSError, RuntimeError, TypeError, ValueError):
+            owner_refusal = "workflow_stress_intent_not_established"
+
+    report, resolution = resolve_stress_report_artifact(
+        store,
+        report_ref,
+        expected_candidate_ref=candidate_ref,
+        expected_run_id=run_id,
+        expected_selection_evaluation_ref=selection_evaluation_ref,
+        expected_phase_d4_roster=phase_d4_roster,
+        expected_stress_intent=intent,
+    )
+    if owner_refusal is not None:
+        resolution = StressScoreResolution(
+            status="unbound", component_ids=resolution.component_ids, reason_code=owner_refusal
+        )
+    return report, resolution
+
+
+def evaluate_runtime_stress_refutation(
+    *,
+    store: ArtifactStore,
+    run_id: str,
+    tenant_id: str,
+    cell_id: str,
+    candidate_ref: ArtifactRef,
+    report_ref: ArtifactRef,
+    intent_owner: StressIntentOwnerPort,
+) -> dict[str, Any]:
+    """Freshly read the Level5 finite score without writing workflow effects.
+
+    Runtime supplies the report from the authorized terminal state. This is
+    the same refutation reader that the active Level5 stage invokes.
+    """
+    _, resolution = _reopen_level5_stress_report(
+        store,
+        report_ref,
+        candidate_ref=candidate_ref,
+        run_id=run_id,
+        intent_owner=intent_owner,
+        scope=(tenant_id, cell_id),
+    )
+    return {
+        "score_status": resolution.status,
+        "score_profile": resolution.score_profile,
+        "score_reason": resolution.reason_code,
+        "predicate_status": resolution.predicate_status,
+        "robustness_score": resolution.robustness_score,
+        "total_scenarios_evaluated": resolution.total_scenarios_evaluated,
+        "passed_count": resolution.passed_count,
+    }
 
 
 def _stress_score_source_reports(report: StressTestReport) -> list[dict[str, Any]]:

@@ -56031,6 +56031,16 @@
             ],
             "title": "Research Intent Ref"
           },
+          "stress_objective_intent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowStressObjectiveIntent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "trinity_bundle_ref": {
             "anyOf": [
               {
@@ -56047,6 +56057,59 @@
           }
         },
         "title": "WorkflowRunRequest",
+        "type": "object"
+      },
+      "WorkflowStressObjectiveIntent": {
+        "additionalProperties": false,
+        "description": "Explicit objective and finite cohort selected before protected stress evaluation.",
+        "properties": {
+          "candidate_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          },
+          "direction": {
+            "enum": [
+              "minimize",
+              "maximize"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "metric_id": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Metric Id",
+            "type": "string"
+          },
+          "plan_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Input"
+          },
+          "rule_spec": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Rule Spec",
+            "type": "string"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          },
+          "unit": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_ref",
+          "plan_ref",
+          "metric_id",
+          "unit",
+          "rule_spec",
+          "direction",
+          "threshold"
+        ],
+        "title": "WorkflowStressObjectiveIntent",
         "type": "object"
       },
       "_BuildIdentityArtifactSelection": {

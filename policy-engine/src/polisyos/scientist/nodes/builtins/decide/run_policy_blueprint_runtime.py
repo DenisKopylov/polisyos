@@ -68,7 +68,10 @@ from polisyos.scientist.methods.backtesting.adversarial import (
     STRATEGIC_GAMING_SUITE_ID,
     run_phase_d4_challenge_suites,
 )
-from polisyos.scientist.methods.doe.stress_report import StressTestReport
+from polisyos.scientist.methods.doe.stress_report import (
+    StressTestReport,
+    resolve_runtime_stress_intent,
+)
 from polisyos.scientist.methods.search.actionable_side_information import resolve_actionable_store
 from polisyos.scientist.methods.search.adversarial import (
     PlatformMetaEvaluationInput,
@@ -89,6 +92,7 @@ from polisyos.scientist.methods.search.funnel.level3_medium import Level3MediumF
 from polisyos.scientist.methods.search.funnel.level4_full import Level4FullFidelity
 from polisyos.scientist.methods.search.funnel.level5_refutation_governance import (
     Level5RefutationGovernanceStage,
+    evaluate_runtime_stress_refutation,
 )
 from polisyos.scientist.methods.search.funnel.level6_promotion import Level6PromotionStage
 from polisyos.scientist.methods.search.funnel.orchestrator import FunnelOrchestrator
@@ -188,6 +192,9 @@ from polisyos.scientist.nodes.builtins.decide.policy_runtime_support import (
     read_completed_admitted_method_metric_projection,
     run_promotion_with_evidence,
 )
+from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search import (
+    run_selected_policy_stress,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_ABSTRACTION_CERTIFICATE_REF,
     ARTIFACT_CAUSAL_REPORT_REF,
@@ -215,7 +222,10 @@ from polisyos.scientist.policy_design.output import (
     load_replayable_audit_bundle,
     persist_replayable_audit_bundle,
 )
-from polisyos.scientist.policy_design.schema import PolicyCandidateSchema
+from polisyos.scientist.policy_design.schema import (
+    PolicyCandidateSchema,
+    load_policy_candidate_schema,
+)
 from polisyos.scientist.replay.verification import (
     ReplayRegistry,
     load_replay_verification_report,
@@ -477,6 +487,8 @@ class RunPolicyBlueprintRuntimeNode:
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         if not _is_policy_mode(state):
             return NodeOutcome(status="skip", state=state)
+        if ctx.stress_intent_owner is not None:
+            return _run_finite_stress_refutation(ctx, state)
 
         _require_policy_runtime_registry_root(ctx.store)
         runtime_request = resolve_policy_runtime_request(ctx, state)
@@ -488,6 +500,49 @@ class RunPolicyBlueprintRuntimeNode:
         build_runtime_funnel_context(session)
         run_runtime_funnel(session)
         return finalize_runtime_session(session)
+
+
+def _run_finite_stress_refutation(ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
+    """Run an authorized finite simulation and project the shared Level5 read."""
+    intent_owner = ctx.stress_intent_owner
+    assert intent_owner is not None
+    admission = resolve_runtime_stress_intent(
+        intent_owner,
+        run_id=state.run_id,
+        tenant_id=ctx.run.tenant_id,
+        cell_id=ctx.run.cell_id,
+    )
+    candidate_ref = maybe_artifact_ref(state.params.get("policy_candidate_ref"))
+    if candidate_ref is None or candidate_ref.model_dump(
+        mode="json"
+    ) != admission.intent.candidate_ref.model_dump(mode="json"):
+        raise ValueError("workflow_stress_candidate_binding_mismatch")
+    candidate = load_policy_candidate_schema(ctx.store, candidate_ref)
+    report_ref = run_selected_policy_stress(
+        ctx, state, candidate=candidate, candidate_ref=candidate_ref, admission=admission
+    )
+    projection = evaluate_runtime_stress_refutation(
+        store=ctx.store,
+        run_id=state.run_id,
+        tenant_id=admission.tenant_id,
+        cell_id=admission.cell_id,
+        candidate_ref=candidate_ref,
+        report_ref=report_ref,
+        intent_owner=intent_owner,
+    )
+    next_state = branch_state(state, write_paths=_SPEC.state_writes).state
+    next_state.artifacts_index[ARTIFACT_STRESS_TEST_REPORT_REF] = report_ref
+    next_state.params["policy_level5_gate"] = {
+        "passed": False,
+        "reason": "finite_stress_objective_scope",
+        **projection,
+    }
+    next_state.params["policy_runtime_source_statuses"] = {
+        "finite_stress": projection["score_status"],
+        "policy_evaluation": "not_established",
+        "policy_promotion": "not_established",
+    }
+    return NodeOutcome(status="ok", state=next_state, artifacts=[report_ref])
 
 
 _StrategicRuntimeOutput = _SharedStrategicRuntimeOutput

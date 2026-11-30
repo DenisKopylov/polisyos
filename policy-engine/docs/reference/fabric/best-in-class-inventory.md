@@ -33,7 +33,7 @@ Phase 0 is report-only: `--check` fails only when the committed manifest or repo
 Scope: `Manifest derivation records explicit filesystem reads, file/directory probes, and selected Python glob results.`
 Selector: `Connector export inventory is bounded to literal names in src/polisyos/fabric/connectors/sources/__init__.py::__all__.`
 Explicit filesystem operations: 760; complete verdict: `false`; unresolved boundary classes: 3.
-Receipt SHA-256: `e3f843c6d21d5cc58e8eab8085fdcb6a2318e7a3f34ec9939789aeb723d8e6df`.
+Receipt SHA-256: `a9ed142bb660f39625515a1836c3dc761e8340a06dc9aba18e0458bee60fe951`.
 The full path, operation, status, selector, and content-hash receipt is in `tools/quality/validation/fabric_best_in_class_manifest.json` under `input_receipt`; the Markdown view binds it without duplicating its records.
 
 ## Coverage Report

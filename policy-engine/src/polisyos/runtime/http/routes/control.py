@@ -317,6 +317,11 @@ def _artifact_ref(artifact_id: str | None, *, kind: str, media_type: str) -> Art
     )
 
 
+async def _workflow_launch_request_bytes(request: Request) -> tuple[bytes, bytes]:
+    """Return the same body and query bytes consumed by the route authorizer."""
+    return await request.body(), bytes(request.scope.get("query_string", b""))
+
+
 @router.post(
     "/runs",
     response_model=RunLaunchResponse,
@@ -327,6 +332,7 @@ def _artifact_ref(artifact_id: str | None, *, kind: str, media_type: str) -> Art
 def launch_run(
     body: WorkflowRunRequest,
     request: Request,
+    request_bytes: tuple[bytes, bytes] = Depends(_workflow_launch_request_bytes),
 ) -> RunLaunchResponse:
     set_authz_resource(
         request,
@@ -350,6 +356,15 @@ def launch_run(
             )
     control = _get_control_service(request)
     request_id = ensure_request_id(request)
+    if body.stress_objective_intent is not None:
+        return control.launch_workflow_run(
+            body,
+            request_id=request_id,
+            principal=_get_principal(request),
+            authorization_proof=getattr(request.state, "action_permission_verification", None),
+            authorization_request_body=request_bytes[0],
+            authorization_query_bytes=request_bytes[1],
+        )
     return control.launch_workflow_run(
         body,
         request_id=request_id,

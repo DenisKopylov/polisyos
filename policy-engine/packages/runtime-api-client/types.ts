@@ -24440,8 +24440,30 @@ export interface components {
             registry_bundle_ref?: components["schemas"]["ArtifactRef-Input"] | null;
             /** Research Intent Ref */
             research_intent_ref?: string | null;
+            stress_objective_intent?: components["schemas"]["WorkflowStressObjectiveIntent"] | null;
             /** Trinity Bundle Ref */
             trinity_bundle_ref?: components["schemas"]["ArtifactRef-Input"] | string | null;
+        };
+        /**
+         * WorkflowStressObjectiveIntent
+         * @description Explicit objective and finite cohort selected before protected stress evaluation.
+         */
+        WorkflowStressObjectiveIntent: {
+            candidate_ref: components["schemas"]["ArtifactRef-Input"];
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "minimize" | "maximize";
+            /** Metric Id */
+            metric_id: string;
+            plan_ref: components["schemas"]["ArtifactRef-Input"];
+            /** Rule Spec */
+            rule_spec: string;
+            /** Threshold */
+            threshold: number;
+            /** Unit */
+            unit: string;
         };
         /**
          * _BuildIdentityArtifactSelection

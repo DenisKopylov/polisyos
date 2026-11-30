@@ -624,11 +624,6 @@ def test_hierarchical_stage_b_absent_or_mismatched_eval_safety_refuses_without_e
         ),
         patch(
             "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search."
-            "evaluate_counterfactual_gate",
-            return_value=ok,
-        ),
-        patch(
-            "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search."
             "RunSimulationNode.execute",
             return_value=ok,
         ),
@@ -1117,3 +1112,96 @@ def test_legacy_candidate_transfer_continues_cold_with_persisted_limitation(
     report_ref = outcome.state.artifacts_index[ARTIFACT_POLICY_FRONTIER_REPORT_REF]
     report = load_policy_frontier_report(FileSystemCAS(execution_context.store.root), report_ref)
     assert report.metadata["transfer_limitation"] == limitation
+
+
+def test_finite_stress_trial_is_independent_of_blueprint_producer_state(
+    execution_context,
+    minimal_state,
+) -> None:
+    """The real Stage B state preparation can only write in its trial workspace."""
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.scientist.nodes.builtins.decide.run_policy_blueprint_runtime import (
+        RunPolicyBlueprintRuntimeNode,
+    )
+    from polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search import (
+        _independent_policy_trial_state,
+    )
+
+    store = execution_context.store
+    registry = build_default_registry_bundle(store, return_selected_profile=True).bundle_ref
+    snapshot = store.put_json(
+        {"basis": "test world input"},
+        PutOptions(kind="fabric.data_snapshot", media_type="application/json"),
+        return_selected_profile=True,
+    )
+    original = _bundle()
+    selected_model = original.model_spec.model_copy(
+        update={
+            "data_snapshot_ref": str(snapshot.artifact_id),
+            "registry_bundle_ref": str(registry.artifact_id),
+        }
+    )
+    candidate = PolicyCandidateSchema.from_trinity_bundle(
+        original.model_copy(update={"model_spec": selected_model})
+    )
+    baseline = minimal_state.model_copy(deep=True)
+    baseline.inputs["data_snapshot_ref"] = snapshot
+    baseline.inputs["registry_bundle_ref"] = registry
+    parent = real_branch_state(
+        baseline,
+        write_paths=RunPolicyBlueprintRuntimeNode().spec.state_writes,
+        enforce_write_scope=True,
+    ).state
+    before = parent.model_dump(mode="python")
+
+    def prepare_stage_b(workspace):
+        return _evaluate_candidate_payload(
+            execution_context,
+            workspace,
+            candidate_payload=candidate.as_search_payload(),
+            context={},
+            capture_stress_execution=True,
+        )
+
+    with pytest.raises(
+        ValueError, match="nested branch cannot broaden active producer write scope"
+    ):
+        prepare_stage_b(parent)
+
+    class ReachedCompile(Exception):
+        """Stop after inspecting the actual canonical Stage B input."""
+
+    def assert_compiler_input(_ctx, state):
+        assert state is not parent
+        assert "policy_candidate_schema" in state.params
+        trinity_ref = state.inputs["trinity_bundle_ref"]
+        assert trinity_ref.manifest_profile_sha256
+        (candidate_edge,) = store.get_manifest(trinity_ref).inputs
+        assert candidate_edge.role == "policy_candidate"
+        candidate_ref = ArtifactRef(
+            artifact_id=candidate_edge.artifact_id,
+            kind="scientist.policy_design.candidate",
+            media_type="application/json",
+            manifest_profile_sha256=candidate_edge.manifest_profile_sha256,
+        )
+        assert {
+            edge.role: (edge.artifact_id, edge.manifest_profile_sha256)
+            for edge in store.get_manifest(candidate_ref).inputs
+        } == {
+            "world_model_data_snapshot": (snapshot.artifact_id, snapshot.manifest_profile_sha256),
+            "world_model_registry": (registry.artifact_id, registry.manifest_profile_sha256),
+        }
+        raise ReachedCompile
+
+    with (
+        patch(
+            "polisyos.scientist.nodes.builtins.planning.run_hierarchical_policy_search."
+            "CompileFoundryNode.execute",
+            side_effect=assert_compiler_input,
+        ),
+        pytest.raises(ReachedCompile),
+    ):
+        prepare_stage_b(_independent_policy_trial_state(parent))
+
+    assert parent.model_dump(mode="python") == before

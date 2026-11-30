@@ -272,6 +272,8 @@ _MODULE_SYMBOLS: dict[str, tuple[str, ...]] = {
         "ObservationalRunMethodSelection",
         "RegisteredSQLGraphInputSelection",
         "WorkflowRunRequest",
+        "WorkflowStressObjectiveAdmission",
+        "WorkflowStressObjectiveIntent",
         "require_production_approval_currentness_receipt",
     ),
     ".control_admission_attempt": (
@@ -1308,6 +1310,8 @@ if TYPE_CHECKING:
         RunLaunchResponse,
         WorkflowDataSourceBinding,
         WorkflowRunRequest,
+        WorkflowStressObjectiveAdmission,
+        WorkflowStressObjectiveIntent,
         require_production_approval_currentness_receipt,
     )
     from .control_admission_attempt import (
@@ -2676,6 +2680,8 @@ __all__ = [
     "WarningsBundle",
     "WarningsRef",
     "WorkflowRunRequest",
+    "WorkflowStressObjectiveAdmission",
+    "WorkflowStressObjectiveIntent",
     "acquisition_artifact_canon_info",
     "acquisition_artifact_codec",
     "acquisition_native_coordinate_role",

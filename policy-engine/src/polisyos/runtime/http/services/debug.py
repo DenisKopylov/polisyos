@@ -670,8 +670,10 @@ class DebugService:
         run-bound workflow report must agree on the exact typed report view.
         """
         from polisyos.core.contracts import LegalReportRef
-        from polisyos.scientist.nodes.builtins.state_keys import REPORT_LEGAL_REPORT_REF
-        from polisyos.scientist.orchestration.engine.executor import WorkflowReport
+        from polisyos.scientist.orchestration.engine import (
+            REPORT_LEGAL_REPORT_REF,
+            WorkflowReport,
+        )
 
         workflow_ref = run.workflow_report_ref
         if workflow_ref is None or workflow_ref.manifest_profile_sha256 is None:

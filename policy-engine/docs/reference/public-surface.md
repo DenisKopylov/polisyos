@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 56 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 31 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 53 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 54 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -380,7 +380,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 992 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 994 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
@@ -824,7 +824,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (992)</summary>
+<details><summary>Entrypoint exports (994)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -1657,6 +1657,8 @@ ValuePromotionDecisionReason
 WarningsBundle
 WarningsRef
 WorkflowRunRequest
+WorkflowStressObjectiveAdmission
+WorkflowStressObjectiveIntent
 acquisition_artifact_canon_info
 acquisition_artifact_codec
 acquisition_native_coordinate_role
@@ -6881,18 +6883,18 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 53 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 54 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 35 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
-| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 133 |
+| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 135 |
 | `polisyos.scientist.replay` | `src/polisyos/scientist/replay/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 107 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 109 |
 
 #### `polisyos.scientist`
 
@@ -6900,7 +6902,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (53)</summary>
+<details><summary>Entrypoint exports (54)</summary>
 
 ```text
 create_n4_producer_binding
@@ -6952,6 +6954,7 @@ get_tracer
 load_governance_passes
 match_blueprint_hte_profile
 prepare_blueprint_hte_context
+resolve_workflow_id
 run_experiment
 run_tool_loop
 summarize_tool_contracts
@@ -7220,7 +7223,7 @@ validate_source_invalidation_event
 - Facade: `lazy_facade`
 - Summary: Scientist workflow engine public facade with lazy exports.
 
-<details><summary>Entrypoint exports (133)</summary>
+<details><summary>Entrypoint exports (135)</summary>
 
 ```text
 read_retained_budget_snapshot
@@ -7247,6 +7250,7 @@ CHECKPOINT_HEAD_FILENAME
 CHECKPOINT_KIND
 CHECKPOINT_SCHEMA_VERSION
 IDEMPOTENCY_CONTRACT_VERSION
+REPORT_LEGAL_REPORT_REF
 AsyncWorkflowExecutor
 BudgetExhaustedError
 BudgetInvocationQuotaPolicy
@@ -7335,6 +7339,7 @@ TraceCorrelationRecord
 UnknownNodeError
 WorkflowExecutor
 WorkflowMismatchError
+WorkflowReport
 WorkflowRunnerBackend
 WorkflowRunnerConfig
 WorkflowSpec
@@ -7595,7 +7600,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (107)</summary>
+<details><summary>Entrypoint exports (109)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -7694,6 +7699,7 @@ critic_verdict
 critique_to_failure_cards
 critique_to_lesson_cards
 derive_phase2_parameter_bounds
+evaluate_runtime_stress_refutation
 load_adversarial_scenario_bundle
 load_policy_artifact_bundle
 load_policy_brief
@@ -7705,11 +7711,12 @@ persist_policy_brief
 persist_policy_candidate_schema
 project_critic_consensus
 trace_to_mutation_hints
+validate_selected_workflow_stress_intent
 ```
 
 </details>
 
-<details><summary>Supported exports (53)</summary>
+<details><summary>Supported exports (54)</summary>
 
 ```text
 create_n4_producer_binding
@@ -7761,6 +7768,7 @@ get_tracer
 load_governance_passes
 match_blueprint_hte_profile
 prepare_blueprint_hte_context
+resolve_workflow_id
 run_experiment
 run_tool_loop
 summarize_tool_contracts

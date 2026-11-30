@@ -216,6 +216,38 @@ def test_n11_observability_reexport_has_a_provisional_source_route() -> None:
             )
 
 
+def test_n11_finds_the_causal_interference_contracts_source_child() -> None:
+    """Keep ordinary package-child imports discoverable from the causal source."""
+    root = ledger._loaded_policy_engine_root()
+    package = "polisyos.foundry.methods.catalog.causal"
+    export = "_interference_contracts"
+    source_index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+    before = frozenset(sys.modules)
+    candidate = ledger._source_module_import_route_candidate(
+        root,
+        package,
+        export,
+        directory_entries={},
+        source_index=source_index,
+        discovery_only=True,
+    )
+    assert candidate.route == ("module", f"{package}.{export}", None)
+    assert not candidate.package_initializer_effect_unknown
+    assert (
+        ledger._source_module_import_route(
+            root, package, export, directory_entries={}, source_index=source_index
+        )
+        == candidate.route
+    )
+    assert (
+        ledger._source_module_import_route(
+            root, package, f"{export}_absent", directory_entries={}, source_index=source_index
+        )
+        is None
+    )
+    assert not any(name.startswith(package) for name in sys.modules.keys() - before)
+
+
 @pytest.mark.integration
 def test_retained_observability_reexport_binds_actual_consumer(
     monkeypatch: pytest.MonkeyPatch,

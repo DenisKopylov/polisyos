@@ -522,8 +522,7 @@ __all__ = [
     "exact_graph_search",
     "optimal_recourse_intervention",
     "program_cost",
+    "solve_transportability",
 ]
 
 from .transport_engine import solve_transportability
-
-__all__.append("solve_transportability")

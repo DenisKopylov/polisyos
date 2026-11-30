@@ -19,7 +19,9 @@ from polisyos.ir.migrations.base import register_migration as _register_migratio
 from polisyos.ir.migrations.policy_ir import POLICY_IR_CURRENT_VERSION
 from polisyos.ir.trinity import TrinityBundle
 
-from . import schema_registry as _schema_registry  # noqa: F401
+# Install the compatibility rules after the Policy IR baseline is registered.
+# isort: split
+import polisyos.ir.migrations.schema_registry as _schema_registry  # noqa: F401
 
 if TYPE_CHECKING:
     from collections.abc import Callable

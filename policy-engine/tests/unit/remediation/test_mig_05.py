@@ -10,8 +10,12 @@ this corpus (LK25).
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from collections.abc import Callable
 from copy import deepcopy
+from pathlib import Path
+from textwrap import dedent
 from typing import Any, cast
 
 import pytest
@@ -556,6 +560,46 @@ def test_legacy_ir_identity_helper_remains_callable_with_its_owner() -> None:
 
     assert migrated["schema_version"] == "1.0"
     assert migrated["policy_spec"]["policy_id"] == "ps_mig05"
+
+
+def test_ir_schema_registry_provider_is_selectable_at_cold_start() -> None:
+    """Select the real schema registry and preserve its registration order."""
+
+    script = dedent("""\
+        import importlib
+        import sys
+        from pathlib import Path
+
+        package_name = "polisyos.ir.migrations"
+        provider_name = package_name + ".schema_registry"
+        assert package_name not in sys.modules and provider_name not in sys.modules
+
+        from polisyos.runtime.quality.confidence_ledger import _resolve_authority_import_closure
+
+        source = "src/polisyos/ir/migrations/schema_registry.py"
+        closure = dict(_resolve_authority_import_closure(Path.cwd(), package_name))
+        assert closure[provider_name] == source
+
+        package = importlib.import_module(package_name)
+        provider = sys.modules[provider_name]
+        assert package.schema_registry is package._schema_registry is provider
+        assert Path(provider.__file__).relative_to(Path.cwd()).as_posix() == source
+        snapshot = package.base.get_ir_owner_registry_snapshot()
+        baseline = ("policy_ir", package.IR_CURRENT_VERSION)
+        extension = ("structural_causal_model_spec", "1.2")
+        ordered_rules = tuple(snapshot.schema_rules)
+        assert ordered_rules.index(baseline) < ordered_rules.index(extension)
+        assert snapshot.schema_rules[extension] is package.get_schema_rule(*extension)
+        """)
+    run = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[3],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=45,
+    )
+    assert run.returncode == 0, run.stderr
 
 
 def test_shared_engine_annotations_resolve_for_runtime_introspection() -> None:

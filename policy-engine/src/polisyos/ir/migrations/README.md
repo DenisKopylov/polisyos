@@ -16,6 +16,10 @@ non-Trinity surface.
 - [`base.py`](./base.py) — generic migration registry / negotiation primitives.
 - For the payload shape, see [`../trinity/README.md`](../trinity/README.md); for root loaders, see [`../README.md`](../README.md).
 
+The package registers the Policy IR baseline first and then imports
+`polisyos.ir.migrations.schema_registry` by its full module path. This lets
+cold authority discovery select the same compatibility provider before it is loaded.
+
 ## Callback registration identity
 
 IR registration fingerprints supported callback code, defaults and captured

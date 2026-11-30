@@ -644,6 +644,12 @@ class TestFileSystemCASRoundTrip:
     def test_inventory_preserves_views_but_iter_returns_sorted_unique_blob_ids(
         self, tmp_path: Path
     ) -> None:
+        class NativeArtifactID(ArtifactID):
+            pass
+
+        class WireID(str):
+            pass
+
         store = FileSystemCAS(tmp_path / "cas")
         default_view = store.put_bytes(
             b"shared blob",
@@ -712,6 +718,14 @@ class TestFileSystemCASRoundTrip:
         assert ids == expected
         assert len({str(artifact_id) for artifact_id in ids}) == 2
         assert store.iter_artifact_ids() == expected
+
+        fresh = FileSystemCAS(store.root)
+        native = NativeArtifactID.model_validate(default_view.artifact_id.root)
+        wire = WireID("sha256:" + default_view.artifact_id.hex.upper())
+        subject = fresh.artifact_inventory_snapshot(default_view.artifact_id)
+        assert subject.verdict == "pass"
+        assert fresh.artifact_inventory_snapshot(native) == subject
+        assert fresh.artifact_inventory_snapshot(wire) == subject
 
     def test_inventory_snapshot_scopes_view_verification_to_selected_artifact_id(
         self, tmp_path: Path

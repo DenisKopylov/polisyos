@@ -5612,10 +5612,11 @@ class FileSystemCAS:
                 "bulk_cas_inventory_not_established:"
                 f"{snapshot.verdict}:{snapshot.reason or 'no_reason'}"
             )
+        artifact_refs = (entry.artifact_ref for entry in snapshot.entries)
         return _canonical_artifact_id_sequence(
-            entry.artifact_ref
-            for entry in snapshot.entries
-            if isinstance(entry.artifact_ref, ArtifactID)
+            cast("ArtifactID", artifact_ref)
+            for artifact_ref in artifact_refs
+            if type.__subclasscheck__(ArtifactID, type(artifact_ref))
         )
 
     def iter_artifact_ids(self) -> list[ArtifactID]:
@@ -5780,7 +5781,7 @@ class FileSystemCAS:
         _probe_batch_stop(stop_probe)
         for artifact_hex in sorted(default_ids):
             _probe_batch_stop(stop_probe)
-            artifact_id = ArtifactID.from_sha256_hex(artifact_hex)
+            artifact_id = ArtifactID.model_validate("sha256:" + artifact_hex)
             if self._ownership_enforced:
                 if tenant_id is None:
                     if self._ownership_index.has_any_tenant_claim(artifact_id):
@@ -5899,7 +5900,7 @@ class FileSystemCAS:
             selector, kind = selector_kind.split(":", 1)
             if kind != "manifest.json":
                 continue
-            member_artifact_id = ArtifactID.from_sha256_hex(artifact_hex)
+            member_artifact_id = ArtifactID.model_validate("sha256:" + artifact_hex)
             profile_sha256 = None if selector == "default" else f"sha256:{selector}"
             if self._ownership_enforced:
                 if tenant_id is None:
@@ -5955,7 +5956,10 @@ class FileSystemCAS:
         while retaining before/after name and signed owner-generation cuts. It
         verifies every visible manifest and blob for the subject.
         """
-        if not isinstance(artifact_id, (ArtifactID, str)):
+        if not (
+            type.__subclasscheck__(ArtifactID, type(artifact_id))
+            or type.__subclasscheck__(str, type(artifact_id))
+        ):
             raise TypeError("artifact inventory requires an artifact ID")
         selected_artifact_id, _, _ = _artifact_reference(artifact_id)
         if (

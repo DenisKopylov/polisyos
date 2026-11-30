@@ -6,11 +6,11 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
-import importlib.metadata
 import json
 import platform
 import re
 import sys
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any, Literal, NoReturn
 
@@ -204,7 +204,7 @@ def build_source_projection() -> dict[str, Any]:
             "producer_version": PRODUCER_VERSION,
             "python_executable": str(Path(sys.executable).resolve()),
             "python_version": platform.python_version(),
-            "jsonschema_version": importlib.metadata.version("jsonschema"),
+            "jsonschema_version": distribution_version("jsonschema"),
             "schema_dialect": Draft202012Validator.META_SCHEMA["$schema"],
             "implementation_ref": _source_ref(IMPLEMENTATION_PATH, "canonical_source_validator"),
         },

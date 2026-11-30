@@ -1982,6 +1982,7 @@ def test_completed_attempt_projection_matches_full_association_without_output_pa
 
     def fail_notification_enqueue(*, topic: str, **kwargs: Any):
         if topic == "control.decision_validity.event_published":
+            assert kwargs["require_matching_payload"] is True
             raise OSError("injected notification persistence failure")
         return original_enqueue(topic=topic, **kwargs)
 

@@ -16374,6 +16374,7 @@ class ControlPlaneService(
                 event_id=self._completed_hte_source_validity_event_id(
                     dedupe_key=expected.dedupe_key or ""
                 ),
+                completed_hte_delivery=True,
             )
             self._control_store.mark_outbox_published(event_id=delivery.event_id)
         except Exception:
@@ -17851,8 +17852,11 @@ class ControlPlaneService(
         *,
         request_id: str | None = None,
         event_id: str | None = None,
+        completed_hte_delivery: bool = False,
     ) -> DecisionValidityEventResponse:
         """Record a decision-dependency event and enqueue one deduplicated outbox notification."""
+        if completed_hte_delivery and event_id is None:
+            raise ValueError("completed_hte_validity_event_id_not_established")
         if request.monitor_event_ref is not None:
             if event_id is not None:
                 raise ValueError("monitor_event_decision_validity_event_id_not_supported")
@@ -17881,8 +17885,14 @@ class ControlPlaneService(
             source_ref=request.source_ref,
             payload=dict(request.payload),
         )
+        decision_validity = self._decision_validity_service
         try:
-            evaluations = self._decision_validity_service.record_dependency_event(event=event)
+            if completed_hte_delivery:
+                evaluations = decision_validity.apply_completed_hte_source_validity_event(
+                    event=event
+                )
+            else:
+                evaluations = decision_validity.record_dependency_event(event=event)
         except ValueError as exc:
             if str(exc) != "semantic_epoch_dependency_requires_owner_batch":
                 raise
@@ -17914,6 +17924,7 @@ class ControlPlaneService(
                 "affected_packets": affected_packets,
                 "affected_statuses": affected_statuses,
             },
+            **({"require_matching_payload": True} if completed_hte_delivery else {}),
         )
         return DecisionValidityEventResponse(
             meta=_build_api_meta(request_id),

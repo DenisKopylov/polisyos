@@ -94,6 +94,8 @@ _DECISION_VALIDITY_ARTIFACT_LOAD_ERRORS = (
     ValueError,
     ValidationError,
 )
+_DECISION_VALIDITY_EVALUATION_SCHEMA = "polisyos.scientist.DecisionValidityEvaluation"
+_DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION = "1.0"
 _EPOCH_IMPACT_SNAPSHOT_KIND = "scientist.decision_validity_epoch_impact_snapshot"
 _EPOCH_IMPACT_SNAPSHOT_MEDIA_TYPE = "application/json"
 _EPOCH_IMPACT_SNAPSHOT_SCHEMA = "polisyos.decision-validity.epoch-impact-snapshot.v1"
@@ -127,6 +129,9 @@ class _DecisionPacketState(BaseModel):
     transition_history: list[DecisionValidityTransition] = Field(default_factory=list)
     lifecycle_jobs: list[DecisionLifecycleJob] = Field(default_factory=list)
     last_transition_at: datetime | None = None
+    hte_transition_evaluations: dict[str, ArtifactRef] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
 
 
 class _DecisionLineageState(BaseModel):
@@ -147,6 +152,16 @@ class _DecisionDependencyIndex(BaseModel):
     packet_refs: list[str] = Field(default_factory=list)
     lineage_keys: list[str] = Field(default_factory=list)
     updated_at: datetime = Field(default_factory=utc_now)
+
+
+class _CompletedHteValidityApplication(BaseModel):
+    """Freeze the admitted HTE event and its ordered packet denominator."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    event: DecisionDependencyEvent
+    packet_refs: tuple[str, ...]
 
 
 class _PersistedEpochBatchReceiptState(BaseModel):
@@ -361,6 +376,33 @@ class _DecisionValidityStateStore:
                 "utf-8"
             ),
         )
+
+    def load_completed_hte_application(
+        self, dedupe_key: str
+    ) -> _CompletedHteValidityApplication | None:
+        path = self._dedupe_path(dedupe_key)
+        if not path.exists():
+            return None
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                isinstance(payload, dict)
+                and set(payload) == {"event_id"}
+                and isinstance(payload["event_id"], str)
+                and payload["event_id"]
+            ):
+                raise RuntimeError("completed_hte_validity_historical_denominator_not_established")
+            application = _CompletedHteValidityApplication.model_validate(payload)
+        except _DECISION_VALIDITY_JSON_LOAD_ERRORS + _DECISION_VALIDITY_MODEL_ERRORS as exc:
+            raise RuntimeError("decision_validity_owner_state_corrupt") from exc
+        if application.event.dedupe_key != dedupe_key or len(set(application.packet_refs)) != len(
+            application.packet_refs
+        ):
+            raise RuntimeError("decision_validity_owner_state_corrupt")
+        return application
+
+    def save_completed_hte_application(self, application: _CompletedHteValidityApplication) -> None:
+        self._save_model(self._dedupe_path(application.event.dedupe_key), application)
 
     def load_epoch_pending(self, batch_id: str) -> EpochValidityPendingBatch | None:
         """Load one durable phase-one freeze."""
@@ -1760,7 +1802,7 @@ class DecisionValidityService:
                 "superseded_by_ref": None,
             }
         )
-        persisted = self._persist_evaluation(
+        self._persist_evaluation(
             packet_ref=packet_ref,
             evaluation=evaluation,
             sticky_triggers=[],
@@ -1801,7 +1843,7 @@ class DecisionValidityService:
                 decision_lineage_key=envelope.decision_lineage_key,
                 monitoring_contract_ref=monitoring_contract_ref,
             )
-        return persisted
+        return evaluation
 
     @_owner_transactional
     def ensure_evaluation(
@@ -1832,12 +1874,12 @@ class DecisionValidityService:
             packet_payload=payload,
             current_state=current_state,
         )
-        persisted = self._persist_evaluation(
+        self._persist_evaluation(
             packet_ref=packet_ref,
             evaluation=evaluation,
             sticky_triggers=list(current_state.sticky_triggers) if current_state else [],
         )
-        return self._overlay_epoch_pending(persisted)
+        return self._overlay_epoch_pending(evaluation)
 
     def read_current_projection(self, packet_ref: str) -> DecisionValidityEvaluation:
         """Read current owner state plus a restart-safe pending-batch overlay."""
@@ -1993,6 +2035,137 @@ class DecisionValidityService:
         return evaluations
 
     @_owner_transactional
+    def apply_completed_hte_source_validity_event(
+        self, *, event: DecisionDependencyEvent
+    ) -> tuple[DecisionValidityEvaluation, ...]:
+        """Apply Runtime's admitted HTE completion and return its historical outcomes.
+
+        Args:
+            event: The event reconstructed by Runtime from its selected completion row.
+
+        Returns:
+            The durable evaluation of each target in the original application order.
+        """
+        source_run_id = event.payload.get("source_run_id")
+        if (
+            type(source_run_id) is not str
+            or not source_run_id
+            or event.dependency_keys != [f"hte_completed_source_run:{source_run_id}"]
+            or event.trigger_type != DecisionTriggerType.METRIC_INVALIDATION
+            or event.status != DecisionValidityStatus.STALE
+            or event.reason != "completed_hte_source_owner_selection_updated"
+            or not event.event_id
+            or not event.dedupe_key
+            or not event.source_ref
+        ):
+            raise ValueError("completed_hte_validity_event_not_established")
+
+        application = self._state.load_completed_hte_application(event.dedupe_key)
+        if application is None:
+            dependency_key = event.dependency_keys[0]
+            dependency = self._state.load_dependency(dependency_key)
+            if dependency is not None and (
+                dependency.dependency_key != dependency_key
+                or dependency.dependency_kind != DecisionDependencyKind.ECONOMETRIC_EVIDENCE
+            ):
+                raise RuntimeError("completed_hte_validity_dependency_not_established")
+            application = _CompletedHteValidityApplication(
+                event=event,
+                packet_refs=tuple(dict.fromkeys(dependency.packet_refs)) if dependency else (),
+            )
+            self._state.save_completed_hte_application(application)
+        elif self._hte_event_bytes(
+            application.event, exclude_recorded_at=True
+        ) != self._hte_event_bytes(event, exclude_recorded_at=True):
+            raise ValueError("completed_hte_validity_event_conflict")
+
+        evaluations: list[DecisionValidityEvaluation] = []
+        for packet_ref in application.packet_refs:
+            evaluation = self._read_completed_hte_target(
+                packet_ref=packet_ref, event=application.event
+            )
+            if evaluation is None:
+                self._apply_event_to_packet(
+                    packet_ref=packet_ref,
+                    event=application.event,
+                    bind_hte_evaluation=True,
+                )
+                evaluation = self._read_completed_hte_target(
+                    packet_ref=packet_ref, event=application.event
+                )
+                if evaluation is None:
+                    raise RuntimeError("completed_hte_validity_target_not_established")
+            evaluations.append(evaluation)
+        return tuple(evaluations)
+
+    @staticmethod
+    def _hte_event_bytes(
+        event: DecisionDependencyEvent, *, exclude_recorded_at: bool = False
+    ) -> bytes:
+        return to_canonical_bytes(
+            event.model_dump(mode="json", exclude={"recorded_at"} if exclude_recorded_at else None),
+            CanonSpec(),
+        )
+
+    def _read_completed_hte_target(
+        self, *, packet_ref: str, event: DecisionDependencyEvent
+    ) -> DecisionValidityEvaluation | None:
+        state = self._state.load_packet(packet_ref)
+        if state is None or state.packet_ref != packet_ref:
+            raise RuntimeError("completed_hte_validity_target_not_established")
+        recorded_events = [row for row in state.lifecycle_events if row.event_id == event.event_id]
+        transitions = [
+            row for row in state.transition_history if row.triggered_by_event_id == event.event_id
+        ]
+        selected_ref = state.hte_transition_evaluations.get(event.event_id)
+        if recorded_events and (
+            len(recorded_events) != 1
+            or self._hte_event_bytes(recorded_events[0]) != self._hte_event_bytes(event)
+        ):
+            raise RuntimeError("completed_hte_validity_target_event_conflict")
+        if not transitions and selected_ref is None:
+            return None
+        if not recorded_events or len(transitions) != 1 or selected_ref is None:
+            raise RuntimeError("completed_hte_validity_target_transition_unresolved")
+        transition = transitions[0]
+        if (
+            transition.packet_ref != packet_ref
+            or transition.decision_lineage_key != state.decision_lineage_key
+            or transition.reason != event.reason
+            or transition.evaluation_ref != str(selected_ref.artifact_id)
+            or selected_ref.kind != "scientist.decision_validity_evaluation"
+            or selected_ref.media_type != "application/json"
+            or selected_ref.manifest_profile_sha256 is None
+        ):
+            raise RuntimeError("completed_hte_validity_target_transition_unresolved")
+        try:
+            manifest = self._store.get_manifest(selected_ref)
+            evaluation = DecisionValidityEvaluation.model_validate(
+                read_core_json_artifact(self._store, selected_ref).value
+            )
+        except _DECISION_VALIDITY_ARTIFACT_LOAD_ERRORS + (KeyError,) as exc:
+            raise RuntimeError("completed_hte_validity_target_evaluation_unresolved") from exc
+        if (
+            manifest.artifact_schema
+            != SchemaInfo(
+                name=_DECISION_VALIDITY_EVALUATION_SCHEMA,
+                version=_DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION,
+            )
+            or manifest.inputs
+            != [InputRef(artifact_id=ArtifactID.model_validate(packet_ref), role="decision_packet")]
+            or evaluation.schema_version != _DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION
+            or evaluation.decision_packet_ref != packet_ref
+            or evaluation.decision_lineage_key != transition.decision_lineage_key
+            or evaluation.status != transition.current_status
+            or evaluation.review_required != transition.review_required
+            or any(
+                trigger not in evaluation.triggers for trigger in _trigger_records_from_event(event)
+            )
+        ):
+            raise RuntimeError("completed_hte_validity_target_evaluation_unresolved")
+        return evaluation
+
+    @_owner_transactional
     def mark_packet_trigger(
         self,
         *,
@@ -2044,6 +2217,7 @@ class DecisionValidityService:
         *,
         packet_ref: str,
         event: DecisionDependencyEvent,
+        bind_hte_evaluation: bool = False,
     ) -> DecisionValidityEvaluation:
         state = self._state.load_packet(packet_ref)
         if state is None:
@@ -2091,7 +2265,21 @@ class DecisionValidityService:
             }
         )
         self._state.save_packet(state)
-        evaluation = self.ensure_evaluation(packet_ref, force=True)
+        selected_ref = None
+        if bind_hte_evaluation:
+            evaluation = self._compute_evaluation(
+                packet_ref=packet_ref,
+                packet_payload=self._load_packet_payload(packet_ref),
+                current_state=state,
+            )
+            selected_ref = self._persist_evaluation(
+                packet_ref=packet_ref,
+                evaluation=evaluation,
+                sticky_triggers=sticky,
+                return_selected_profile=True,
+            )
+        else:
+            evaluation = self.ensure_evaluation(packet_ref, force=True)
         refreshed_state = self._state.load_packet(packet_ref)
         self._record_transition(
             packet_ref=packet_ref,
@@ -2106,6 +2294,7 @@ class DecisionValidityService:
                 if refreshed_state is not None
                 else previous_evaluation_ref
             ),
+            hte_evaluation_ref=selected_ref,
         )
         return evaluation
 
@@ -2138,11 +2327,12 @@ class DecisionValidityService:
         )
         state = self._state.load_packet(packet_ref)
         sticky = list(state.sticky_triggers) if state is not None else []
-        return self._persist_evaluation(
+        self._persist_evaluation(
             packet_ref=packet_ref,
             evaluation=updated,
             sticky_triggers=sticky,
         )
+        return updated
 
     def _persist_evaluation(
         self,
@@ -2151,20 +2341,25 @@ class DecisionValidityService:
         evaluation: DecisionValidityEvaluation,
         sticky_triggers: list[DecisionTriggerRecord],
         monitoring_contract_ref: str | None = None,
-    ) -> DecisionValidityEvaluation:
+        return_selected_profile: bool = False,
+    ) -> ArtifactRef:
         packet_artifact_id = ArtifactID.model_validate(packet_ref)
-        evaluation_ref = self._store.put_json(
-            evaluation.model_dump(mode="json"),
-            ArtifactWriteOptions(
-                kind="scientist.decision_validity_evaluation",
-                media_type="application/json",
-                schema=SchemaInfo(
-                    name="polisyos.scientist.DecisionValidityEvaluation",
-                    version="1.0",
-                ),
-                inputs=[InputRef(artifact_id=packet_artifact_id, role="decision_packet")],
+        options = ArtifactWriteOptions(
+            kind="scientist.decision_validity_evaluation",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name=_DECISION_VALIDITY_EVALUATION_SCHEMA,
+                version=_DECISION_VALIDITY_EVALUATION_SCHEMA_VERSION,
             ),
+            inputs=[InputRef(artifact_id=packet_artifact_id, role="decision_packet")],
         )
+        payload = evaluation.model_dump(mode="json")
+        if return_selected_profile:
+            evaluation_ref = self._store.put_json(payload, options, return_selected_profile=True)
+            if evaluation_ref.manifest_profile_sha256 is None:
+                raise RuntimeError("completed_hte_validity_target_evaluation_unresolved")
+        else:
+            evaluation_ref = self._store.put_json(payload, options)
         state = self._state.load_packet(packet_ref)
         dependency_keys = list(evaluation.dependency_keys)
         if state is not None and not dependency_keys:
@@ -2198,9 +2393,12 @@ class DecisionValidityService:
             transition_history=list(state.transition_history) if state is not None else [],
             lifecycle_jobs=list(state.lifecycle_jobs) if state is not None else [],
             last_transition_at=state.last_transition_at if state is not None else None,
+            hte_transition_evaluations=(
+                state.hte_transition_evaluations if state is not None else {}
+            ),
         )
         self._state.save_packet(packet_state)
-        return evaluation
+        return evaluation_ref
 
     @_owner_transactional
     def update_feedback_refs(
@@ -2315,6 +2513,7 @@ class DecisionValidityService:
         event_id: str | None,
         review_required: bool,
         evaluation_ref: str | None,
+        hte_evaluation_ref: ArtifactRef | None = None,
     ) -> None:
         state = self._state.load_packet(packet_ref)
         if state is None:
@@ -2340,11 +2539,17 @@ class DecisionValidityService:
             evaluation_ref=evaluation_ref,
             review_required=review_required,
         )
+        hte_evaluations = state.hte_transition_evaluations
+        if hte_evaluation_ref is not None:
+            if event_id is None or evaluation_ref != str(hte_evaluation_ref.artifact_id):
+                raise RuntimeError("completed_hte_validity_target_transition_unresolved")
+            hte_evaluations = {**hte_evaluations, event_id: hte_evaluation_ref}
         self._state.save_packet(
             state.model_copy(
                 update={
                     "transition_history": [*state.transition_history, transition],
                     "last_transition_at": occurred_at,
+                    "hte_transition_evaluations": hte_evaluations,
                 }
             )
         )

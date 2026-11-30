@@ -717,6 +717,11 @@ Publish a durable decision-validity event.
   - `affected_statuses`
   - `message`
 
+For a completed HTE source, the internal delivery owner records the ordered
+set of affected packets before updating them. It publishes the notification
+and acknowledges the source delivery after it can verify durable application
+for every packet. A retry uses that same set and its original outcomes.
+
 ```bash
 curl -X POST "http://localhost:8000/api/v1/control/decision-validity/events" \
   -H "Authorization: Bearer $TOKEN" \

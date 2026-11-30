@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from polisyos.core.artifacts.manifest import ArtifactRef, CanonInfo, SchemaInfo
+from polisyos.core.artifacts.manifest import ArtifactRef, CanonInfo, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, to_canonical_bytes
@@ -42,6 +42,7 @@ from polisyos.runtime.quality.epoch_validity_cascade import (
 )
 from polisyos.scientist.validation.decision_validity import (
     DecisionValidityService,
+    _CompletedHteValidityApplication,
     _DecisionDependencyIndex,
     _DecisionLineageState,
     _DecisionValidityStateStore,
@@ -462,13 +463,12 @@ def test_requested_hte_without_selected_owner_warns_from_persisted_typed_basis(
     assert trigger.details["publication_authorization"] == "not_established"
 
 
-def test_completed_hte_dependency_event_invalidates_registered_packet(tmp_path: Path) -> None:
-    """DecisionValidity consumes a completed-HTE dependency event for its indexed packet."""
-    store = FileSystemCAS(tmp_path)
-    service = DecisionValidityService(store)
+def _register_completed_hte_target(
+    service: DecisionValidityService, store: FileSystemCAS, *, lineage_key: str
+) -> ArtifactRef:
     dependency_key = "hte_completed_source_run:source-run"
     envelope = DecisionValidityEnvelope(
-        decision_lineage_key="hte_followup_event_lineage",
+        decision_lineage_key=lineage_key,
         policy_fingerprint="hte_followup_event_policy",
         data_basis=DecisionBasisSection(
             dependencies=[
@@ -501,12 +501,23 @@ def test_completed_hte_dependency_event_invalidates_registered_packet(tmp_path: 
         },
         kind="scientist.decision_packet",
     )
-    packet_ref = str(packet.artifact_id)
     service.register_decision_packet(
-        packet_ref=packet_ref,
+        packet_ref=str(packet.artifact_id),
         envelope=envelope,
         baseline=baseline,
     )
+    return packet
+
+
+def test_completed_hte_dependency_event_invalidates_registered_packet(tmp_path: Path) -> None:
+    """DecisionValidity consumes a completed-HTE dependency event for its indexed packet."""
+    store = FileSystemCAS(tmp_path)
+    service = DecisionValidityService(store)
+    dependency_key = "hte_completed_source_run:source-run"
+    packet = _register_completed_hte_target(
+        service, store, lineage_key="hte_followup_event_lineage"
+    )
+    packet_ref = str(packet.artifact_id)
 
     evaluations = service.mark_dependency_trigger(
         dependency_key=dependency_key,
@@ -526,6 +537,175 @@ def test_completed_hte_dependency_event_invalidates_registered_packet(tmp_path: 
     assert any(
         trigger.reason == "completed_hte_source_changed" for trigger in evaluations[0].triggers
     )
+
+
+def _completed_hte_application_event() -> DecisionDependencyEvent:
+    dedupe_key = "completed_hte_validity_source_selection"
+    event_hash = "sha256:" + "c" * 64
+    return DecisionDependencyEvent(
+        event_id="decision_evt_" + hashlib.sha256(dedupe_key.encode()).hexdigest(),
+        dedupe_key=dedupe_key,
+        occurred_at=datetime(2026, 11, 11, 13, 0, tzinfo=UTC),
+        recorded_at=datetime(2026, 11, 11, 13, 1, tzinfo=UTC),
+        trigger_type=DecisionTriggerType.METRIC_INVALIDATION,
+        status=DecisionValidityStatus.STALE,
+        reason="completed_hte_source_owner_selection_updated",
+        dependency_keys=["hte_completed_source_run:source-run"],
+        source_ref=f"control-job-event:source-job:4:{event_hash}",
+        payload={
+            "source_run_id": "source-run",
+            "source_job_id": "source-job",
+            "source_attempt": 2,
+            "completed_event_id": 4,
+            "completed_event_payload_sha256": event_hash,
+        },
+    )
+
+
+def test_completed_hte_reopens_frozen_target_order_and_original_outcomes(tmp_path: Path) -> None:
+    """A fresh owner finishes the frozen scope and preserves each historical outcome."""
+    store = FileSystemCAS(tmp_path)
+    service = DecisionValidityService(store)
+    first = _register_completed_hte_target(service, store, lineage_key="hte-first")
+    second = _register_completed_hte_target(service, store, lineage_key="hte-second")
+    event = _completed_hte_application_event()
+    dependency = service._state.load_dependency(event.dependency_keys[0])
+    assert dependency is not None
+    packet_refs = tuple(dependency.packet_refs)
+    assert set(packet_refs) == {str(first.artifact_id), str(second.artifact_id)}
+    application = _CompletedHteValidityApplication(event=event, packet_refs=packet_refs)
+    service._state.save_completed_hte_application(application)
+    first_outcome = service._apply_event_to_packet(
+        packet_ref=packet_refs[0], event=event, bind_hte_evaluation=True
+    )
+    first_state = service._state.load_packet(packet_refs[0])
+    assert first_state is not None
+    first_transition = first_state.transition_history[0]
+    first_evaluation_ref = first_state.hte_transition_evaluations[event.event_id]
+    assert first_evaluation_ref.manifest_profile_sha256 is not None
+
+    fresh_store = FileSystemCAS(tmp_path)
+    fresh = DecisionValidityService(fresh_store)
+    late_packet = _register_completed_hte_target(fresh, fresh_store, lineage_key="hte-late")
+    latest = fresh.mark_packet_trigger(
+        packet_ref=packet_refs[0],
+        trigger=DecisionTriggerRecord(
+            trigger_type=DecisionTriggerType.METRIC_INVALIDATION,
+            status=DecisionValidityStatus.WITHDRAWN,
+            reason="later_owner_observation",
+        ),
+    )
+    assert latest.status == DecisionValidityStatus.WITHDRAWN
+
+    retry = event.model_copy(update={"recorded_at": datetime(2026, 11, 12, tzinfo=UTC)})
+    result = fresh.apply_completed_hte_source_validity_event(event=retry)
+    assert tuple(row.decision_packet_ref for row in result) == packet_refs
+    assert result[0] == first_outcome
+    assert all(row.status == DecisionValidityStatus.STALE for row in result)
+    assert fresh.read_current_projection(packet_refs[0]).status == DecisionValidityStatus.WITHDRAWN
+    assert fresh._state.load_completed_hte_application(event.dedupe_key) == application
+    for packet_ref in packet_refs:
+        state = fresh._state.load_packet(packet_ref)
+        assert state is not None
+        assert [row for row in state.lifecycle_events if row.event_id == event.event_id] == [event]
+        assert (
+            len(
+                [
+                    row
+                    for row in state.transition_history
+                    if row.triggered_by_event_id == event.event_id
+                ]
+            )
+            == 1
+        )
+    first_after = fresh._state.load_packet(packet_refs[0])
+    assert first_after is not None
+    assert first_after.transition_history[0] == first_transition
+    assert first_after.hte_transition_evaluations[event.event_id] == first_evaluation_ref
+    late_state = fresh._state.load_packet(str(late_packet.artifact_id))
+    assert late_state is not None
+    assert late_state.lifecycle_events == []
+
+    completed = tuple(fresh._state._packet_path(ref).read_bytes() for ref in packet_refs)
+    assert fresh.apply_completed_hte_source_validity_event(event=retry) == result
+    assert tuple(fresh._state._packet_path(ref).read_bytes() for ref in packet_refs) == completed
+    with pytest.raises(ValueError, match="completed_hte_validity_event_conflict"):
+        fresh.apply_completed_hte_source_validity_event(
+            event=event.model_copy(update={"occurred_at": datetime(2026, 11, 12, tzinfo=UTC)})
+        )
+
+
+@pytest.mark.parametrize("profile_condition", ["wrong-input", "wrong-schema", "withdrawn"])
+def test_completed_hte_replay_requires_exact_target_evaluation_profile(
+    tmp_path: Path, profile_condition: str
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    service = DecisionValidityService(store)
+    packet = _register_completed_hte_target(service, store, lineage_key="hte-profile")
+    packet_ref = str(packet.artifact_id)
+    event = _completed_hte_application_event()
+    (evaluation,) = service.apply_completed_hte_source_validity_event(event=event)
+    state = service._state.load_packet(packet_ref)
+    assert state is not None
+    selected_ref = state.hte_transition_evaluations[event.event_id]
+    assert selected_ref.manifest_profile_sha256 is not None
+    if profile_condition == "withdrawn":
+        selected_path = store._layout.view_manifest_path(
+            selected_ref.artifact_id, selected_ref.manifest_profile_sha256
+        )
+        selected_path.rename(selected_path.with_suffix(".held"))
+        assert store.get_manifest(selected_ref.artifact_id).artifact_id == selected_ref.artifact_id
+    else:
+        profile_packet = packet
+        if profile_condition == "wrong-input":
+            profile_packet = _register_completed_hte_target(
+                service, store, lineage_key="hte-other-profile"
+            )
+        wrong_profile = store.put_json(
+            evaluation.model_dump(mode="json"),
+            ArtifactWriteOptions(
+                kind=selected_ref.kind,
+                media_type=selected_ref.media_type,
+                schema=SchemaInfo(
+                    name="polisyos.scientist.DecisionValidityEvaluation",
+                    version="2.0" if profile_condition == "wrong-schema" else "1.0",
+                ),
+                inputs=[InputRef(artifact_id=profile_packet.artifact_id, role="decision_packet")],
+            ),
+            return_selected_profile=True,
+        )
+        assert wrong_profile.artifact_id == selected_ref.artifact_id
+        assert wrong_profile.manifest_profile_sha256 != selected_ref.manifest_profile_sha256
+        service._state.save_packet(
+            state.model_copy(update={"hte_transition_evaluations": {event.event_id: wrong_profile}})
+        )
+
+    fresh = DecisionValidityService(FileSystemCAS(tmp_path))
+    packet_path = fresh._state._packet_path(packet_ref)
+    before = packet_path.read_bytes()
+    with pytest.raises(RuntimeError, match="completed_hte_validity_target_evaluation_unresolved"):
+        fresh.apply_completed_hte_source_validity_event(event=event)
+    assert packet_path.read_bytes() == before
+
+
+def test_completed_hte_legacy_dedupe_requires_original_denominator(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path)
+    service = DecisionValidityService(store)
+    packet = _register_completed_hte_target(service, store, lineage_key="hte-legacy")
+    packet_ref = str(packet.artifact_id)
+    event = _completed_hte_application_event()
+    service._state.save_dedupe_event_id(event.dedupe_key, event.event_id)
+    dedupe_path = service._state._dedupe_path(event.dedupe_key)
+    legacy_record = dedupe_path.read_bytes()
+    before = service._state.load_packet(packet_ref)
+
+    with pytest.raises(
+        RuntimeError, match="completed_hte_validity_historical_denominator_not_established"
+    ):
+        service.apply_completed_hte_source_validity_event(event=event)
+
+    assert dedupe_path.read_bytes() == legacy_record
+    assert service._state.load_packet(packet_ref) == before
 
 
 def _semantic_epoch_manifest(

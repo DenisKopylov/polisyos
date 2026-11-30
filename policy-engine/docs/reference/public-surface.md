@@ -5713,7 +5713,7 @@ world
 | `polisyos.foundry.methods.backends` | `src/polisyos/foundry/methods/backends/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.foundry.methods.causal` | `src/polisyos/foundry/methods/causal/__init__.py` | `lazy_facade` | 230 |
 | `polisyos.foundry.methods.selection` | `src/polisyos/foundry/methods/selection/__init__.py` | `lazy_facade` | 42 |
-| `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 39 |
+| `polisyos.foundry.uncertainty` | `src/polisyos/foundry/uncertainty/__init__.py` | `lazy_facade` | 40 |
 | `polisyos.foundry.validation` | `src/polisyos/foundry/validation/__init__.py` | `eager_exports` | 20 |
 
 #### `polisyos.foundry`
@@ -6719,7 +6719,7 @@ verify_value_method_selection_receipt
 - Facade: `lazy_facade`
 - Summary: Expose uncertainty propagation helpers used around Foundry simulation outputs.
 
-<details><summary>Entrypoint exports (39)</summary>
+<details><summary>Entrypoint exports (40)</summary>
 
 ```text
 CALIBRATION_COVARIANCE_RECONCILIATION_ATOL_V1
@@ -6752,6 +6752,7 @@ aggregate_envelopes
 aggregate_persisted_envelope_views
 load_aggregated_envelope_fresh
 persist_aggregated_envelope
+persist_synthetic_gaussian_location_estimates
 compute_first_order_indices
 empirical_indices_from_cdf
 empirical_joint_moments

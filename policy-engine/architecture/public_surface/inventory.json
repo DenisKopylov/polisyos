@@ -14370,8 +14370,8 @@
         {
           "module": "polisyos.foundry.uncertainty",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 39,
-          "known_export_count": 39,
+          "export_count": 40,
+          "known_export_count": 40,
           "exports": [
             "CALIBRATION_COVARIANCE_RECONCILIATION_ATOL_V1",
             "CALIBRATION_COVARIANCE_RECONCILIATION_RTOL_V1",
@@ -14403,6 +14403,7 @@
             "aggregate_persisted_envelope_views",
             "load_aggregated_envelope_fresh",
             "persist_aggregated_envelope",
+            "persist_synthetic_gaussian_location_estimates",
             "compute_first_order_indices",
             "empirical_indices_from_cdf",
             "empirical_joint_moments",
@@ -14437,8 +14438,8 @@
                 "path": "src/polisyos/foundry/uncertainty/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 7894,
-                "sha256": "89a72234da37d9b846724556645e1d6cc9f6f38124d6a830c6547426866cc888"
+                "bytes": 8123,
+                "sha256": "f88dc5c4dea8a74ad192c79573eb4ccb6a1fc7abb090ac51e4fcb1cebb1d74f1"
               },
               {
                 "path": "src/polisyos/foundry/uncertainty",
@@ -14457,6 +14458,12 @@
                 "operation": "is_dir",
                 "status": "present",
                 "result": false
+              },
+              {
+                "path": "src/polisyos/foundry/uncertainty/_selected_gaussian_evidence.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
               },
               {
                 "path": "src/polisyos/foundry/uncertainty/aggregator.py",

@@ -19,6 +19,7 @@ from polisyos.ir.analytics.uncertainty import (
     ExactnessKind,
     IntervalSemantics,
     NumericPolicySpec,
+    ParametricFitCarrier,
     PropagationMethod,
     UncertaintyEnvelope,
     UncertaintySource,
@@ -29,6 +30,7 @@ from polisyos.ir.analytics.uncertainty import (
 from polisyos.ir.artifacts import ArtifactStore, InputRef, normalize_input_sequence
 from polisyos.ir.registry import UncertaintyEnvelopeRef
 
+from ._selected_gaussian_evidence import reconcile_gaussian_location_evidence
 from .covariance import extract_std
 
 
@@ -130,7 +132,7 @@ def _aggregation_metadata(
         "duplicate_source_count": context.duplicate_source_count,
         "sources": [env.source.value for env in envelopes],
     }
-    if context.source_count > 1:
+    if context.source_count > 1 and context.dependency_unknown:
         metadata.update(
             {
                 "relation_status": "not_established",
@@ -359,8 +361,12 @@ def _precision_weighted(
         confidence_level=confidence_level,
         distribution_family=DistributionFamily.NORMAL,
         source=UncertaintySource.ENSEMBLE,
-        propagation_method=PropagationMethod.NONE,
+        propagation_method=PropagationMethod.ANALYTICAL,
         interval_semantics=IntervalSemantics.CONFIDENCE_INTERVAL,
+        distribution_payload=ParametricFitCarrier(
+            family=DistributionFamily.NORMAL,
+            parameters={"mean": float(point), "std": float(combined_std)},
+        ),
         sample_size=context.effective_information_count,
         is_heuristic_ci=False,
         gate_eligible=(
@@ -372,11 +378,12 @@ def _precision_weighted(
             op="compress",
             stage_name="foundry.aggregate.precision_weighted",
             output_flavour=_summary_output_flavour(envelopes),
-            exactness=ExactnessKind.APPROXIMATION,
-            certificate_kind=CertificateKind.WASSERSTEIN_1,
-            certificate_radius=float(combined_std),
-            confidence_level=confidence_level,
-            scope=("expectation", "interval", "quantile"),
+            exactness=ExactnessKind.EXACT,
+            certificate_kind=CertificateKind.EXACT,
+            certificate_radius=None,
+            confidence_level=None,
+            scope=("expectation", "interval", "quantile", "cdf"),
+            assumptions=("selected_synthetic_iid_gaussian_unit_variance", "no_prior"),
             notes={"aggregation_method": "precision_weighted"},
         ),
         metadata=_aggregation_metadata(
@@ -646,36 +653,63 @@ def aggregate_persisted_envelope_views(
     *,
     method: Literal["widest", "precision_weighted", "bayesian_combination"] = "widest",
 ) -> UncertaintyEnvelope:
-    """Aggregate exact selected CAS views, retaining unknown relations as a non-gating hull."""
+    """Aggregate exact selected CAS views and verify any supported precision basis."""
     if not refs:
         raise ValueError("uncertainty_envelope_cohort_empty")
-    selected_envelopes: list[UncertaintyEnvelope] = []
+    selected_views: list[tuple[UncertaintyEnvelope, list[InputRef]]] = []
     for ref in refs:
-        _require_selected_envelope_manifest(store, ref)
-        selected_envelopes.append(load_uncertainty_envelope(store, ref))
-    _reconcile_input_context(tuple(selected_envelopes))
+        manifest = _require_selected_envelope_manifest(store, ref)
+        selected_views.append(
+            (load_uncertainty_envelope(store, ref), normalize_input_sequence(manifest.inputs))
+        )
+    numeric_policy = _reconcile_input_context(tuple(envelope for envelope, _ in selected_views))
 
-    unique: dict[tuple[str, str, str, str | None], UncertaintyEnvelope] = {}
-    for ref, envelope in zip(refs, selected_envelopes, strict=True):
-        key = _selected_envelope_view_key(ref)
-        if key not in unique:
-            unique[key] = _without_unverified_identity_claims(envelope)
+    unique: dict[tuple[str, str, str, str | None], tuple[UncertaintyEnvelope, list[InputRef]]] = {}
+    for ref, view in zip(refs, selected_views, strict=True):
+        unique.setdefault(_selected_envelope_view_key(ref), view)
 
-    envelopes = tuple(unique.values())
-    aggregate = aggregate_envelopes(envelopes, method=method)
+    views = tuple(unique.values())
+    envelopes = tuple(_without_unverified_identity_claims(envelope) for envelope, _ in views)
+    gaussian_level = (
+        reconcile_gaussian_location_evidence(store, views)
+        if method == AggregationStrategy.PRECISION_WEIGHTED
+        else None
+    )
+    effective_count = len(envelopes) if gaussian_level is not None else None
+    predicate_status = "recomputed" if effective_count is not None else "not_established"
+    if gaussian_level is None:
+        aggregate = aggregate_envelopes(envelopes, method=method)
+    else:
+        context = _AggregationContext(
+            source_count=len(envelopes),
+            effective_information_count=effective_count,
+            effective_information_count_status=predicate_status,
+            duplicate_source_count=len(refs) - len(unique),
+            dependency_unknown=False,
+            numeric_policy=numeric_policy,
+        )
+        aggregate = (
+            _passthrough_with_context(envelopes[0], context)
+            if len(envelopes) == 1
+            else _precision_weighted(envelopes, gaussian_level, context=context)
+        )
     metadata = {
         **aggregate.metadata,
         "input_envelope_view_count": len(refs),
         "unique_selected_view_count": len(unique),
         "repeated_selected_view_count": len(refs) - len(unique),
         "selected_view_identity_status": "recomputed",
-        "relation_status": "not_established",
-        "common_estimand_status": "not_established",
-        "common_subject_status": "not_established",
-        "unit_binding_status": "not_established",
-        "effective_information_count": None,
-        "effective_information_count_status": "not_established",
+        "relation_status": predicate_status,
+        "common_estimand_status": predicate_status,
+        "common_subject_status": predicate_status,
+        "unit_binding_status": predicate_status,
+        "effective_information_count": effective_count,
+        "effective_information_count_status": predicate_status,
     }
+    if gaussian_level is not None:
+        metadata.update(
+            {axis: envelopes[0].metadata[axis] for axis in ("estimand", "subject", "unit")}
+        )
     return aggregate.model_copy(
         update={"metadata": metadata, "gate_eligible": aggregate.gate_eligible and len(unique) == 1}
     )

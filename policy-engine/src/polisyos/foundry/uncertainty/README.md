@@ -89,8 +89,9 @@ narrow distinct inputs. In-memory IDs, composition labels, and metadata such as
 independence; those inputs retain a conservative non-gating hull and an unestablished
 effective-information count. The artifact-aware selected-view API verifies kind, media, schema,
 content bytes, and the exact manifest profile before collapsing a repeated CAS view. Equal bytes
-under distinct selected profiles remain distinct views. The selected-view API does not establish a
-common estimand, subject, unit, or dependence law, so distinct views remain non-gating.
+under distinct selected profiles remain distinct views. The bounded synthetic Gaussian path below
+recomputes a common estimand and independence for its controlled observations. Other distinct
+views continue to report unestablished source relations.
 
 ## Artifact-aware selected-view aggregation
 
@@ -110,6 +111,23 @@ helpers preserve ordered source InputRef edges and recompute the result on read.
 with different selected profiles remain different views. Missing or partial context stays
 `not_established`; distinct unresolved views produce a declared conditional candidate-only hull and
 cannot gate downstream decisions. No output is promoted to authority-grade evidence.
+
+`persist_synthetic_gaussian_location_estimates()` writes every member of the requested canonical
+prefix of one bounded `SyntheticWorld` census. It uses one untouched feature from the cross-sectional
+owner's independent standard normal feature matrix. The target is the generating feature mean.
+The selected source captures the DGP, feature, roster prefix, confidence level and observed
+content hash. Each estimate binds exactly that source profile and the canonical observation member.
+Its Gaussian likelihood uses the known unit variance without applying a prior.
+
+When `precision_weighted` receives that complete prefix, the reader regenerates the source and
+recomputes each estimate, checks distinct membership and reuses the inverse-variance formula at the
+source level. An exact duplicate view keeps one member's count and interval. Multi-view groups with
+different source profiles, incomplete prefixes, missing lineage edges or prior-linked estimates
+receive the non-gating hull. A contradictory selected source or estimate refuses. This profile
+admits up to 512 census rows and 16 features. The fused Gaussian law is exact under the selected
+generating model and carries the nominal interval separately from its analytical composition.
+The caller-selected seed, feature and prefix define a conditional synthetic design with
+non-gating evidence. Real-world sampling and post-selection coverage require their own inputs.
 
 ## Evaluation failure boundaries
 
@@ -187,9 +205,8 @@ not compared as shared context.
 Distinct views with unresolved relations remain a non-gating outer hull with effective information
 `not_established`. Repeating one exact selected CAS view reuses its existing envelope and preserves
 its point, bounds, confidence level, interval semantics, and gate flag. The selected-view APIs have
-controlled producer-to-CAS-to-fresh-reader tests, but no current production orchestration caller
-invokes the aggregate API; that bridge remains `bridge_missing` until a real consumer route is owned.
-No HTTP or dashboard publication is claimed.
+controlled producer-to-CAS-to-fresh-reader coverage. Production orchestration, HTTP, and Dashboard
+publication remain outside that verified profile.
 
 → Full reference: [docs/reference/foundry/index.md](../../../../docs/reference/foundry/index.md)
 

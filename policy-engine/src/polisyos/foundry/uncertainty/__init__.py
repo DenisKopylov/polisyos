@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from .monte_carlo import MonteCarloDrawOutcomeLedger
 
 try:  # pragma: no cover - optional numeric stack dependency
+    from ._selected_gaussian_evidence import persist_synthetic_gaussian_location_estimates
     from .aggregator import (
         AggregationStrategy,
         aggregate_envelopes,
@@ -69,6 +70,7 @@ except (
     aggregate_persisted_envelope_views = None  # type: ignore[assignment]
     load_aggregated_envelope_fresh = None  # type: ignore[assignment]
     persist_aggregated_envelope = None  # type: ignore[assignment]
+    persist_synthetic_gaussian_location_estimates = None  # type: ignore[assignment]
     MonteCarloPropagator = None  # type: ignore[assignment]
     PosteriorJointInputMatrix = None  # type: ignore[assignment]
     PosteriorPushforwardFailure = None  # type: ignore[assignment]
@@ -215,6 +217,7 @@ __all__ = [
     "aggregate_persisted_envelope_views",
     "load_aggregated_envelope_fresh",
     "persist_aggregated_envelope",
+    "persist_synthetic_gaussian_location_estimates",
     "compute_first_order_indices",
     "empirical_indices_from_cdf",
     "empirical_joint_moments",

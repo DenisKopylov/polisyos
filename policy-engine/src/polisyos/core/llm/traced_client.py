@@ -1231,8 +1231,15 @@ class TracedLLMClient:
         try:
             response = await asyncio.shield(task)
         except asyncio.CancelledError:
+            # Only the provider task can establish the physical outcome. A
+            # further cancellation of this waiter cannot retire its receipt.
+            while not task.done():
+                try:
+                    await asyncio.wait((task,))
+                except asyncio.CancelledError:
+                    continue
             try:
-                response = await asyncio.shield(task)
+                response = task.result()
             except _ManagedDirectDispatchRefusalError:
                 self._retire_undispatched_producer_event(intent[0])
             except BaseException as error:

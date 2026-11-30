@@ -119,6 +119,9 @@ class _Provider:
     def prepare_cache_request(self, *args, **kwargs):
         return prepare_immutable_call(self.generate, args, kwargs, reusable=True)
 
+    async def ainvoke(self, prompt: str, **kwargs: object) -> GatewayLLMResponse:
+        return await self.generate(prompt, **kwargs)
+
     async def generate(self, *_args: object, **_kwargs: object) -> GatewayLLMResponse:
         self.calls += 1
         self.entered.set()
@@ -190,8 +193,12 @@ async def test_traced_provider_settlement_preserves_zero_and_invalid_cost(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["ainvoke", "generate"])
+@pytest.mark.parametrize("cancellations", [1, 2, 3])
 async def test_cancelled_caller_waits_for_provider_settlement_before_exiting(
     tmp_path: Path,
+    method: str,
+    cancellations: int,
 ) -> None:
     ledger_path = tmp_path / "ledger.json"
     middleware = _middleware(ledger_path)
@@ -206,19 +213,29 @@ async def test_cancelled_caller_waits_for_provider_settlement_before_exiting(
         producer_settlement_store=middleware,
     )
 
-    task = asyncio.create_task(client.generate(user="policy question"))
+    request = (
+        client.ainvoke("policy question")
+        if method == "ainvoke"
+        else client.generate(user="policy question")
+    )
+    task = asyncio.create_task(request)
     await provider.entered.wait()
     pending = FileBudgetLedger(ledger_path).snapshot().producer_settlements
     assert len(pending) == 1
     assert next(iter(pending.values())).status == "pending"
 
-    task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done()
-    provider.release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    try:
+        for _ in range(cancellations):
+            assert task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+            assert FileBudgetLedger(ledger_path).snapshot().producer_settlements == pending
+    finally:
+        provider.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
+    assert provider.calls == 1
     settled = FileBudgetLedger(ledger_path).snapshot()
     assert len(settled.producer_settlements) == 1
     record = next(iter(settled.producer_settlements.values()))

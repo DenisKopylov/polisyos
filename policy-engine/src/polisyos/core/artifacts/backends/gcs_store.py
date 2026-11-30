@@ -25,7 +25,7 @@ from .._integrity_ops import (
     verify_loaded_artifact,
 )
 from .._manifest_lifecycle import ManifestLifecycle
-from ..ids import ArtifactID
+from ..ids import _SHA256_HEX_RE, ArtifactID
 from ..manifest import (
     ArtifactManifest,
     ArtifactRef,
@@ -383,7 +383,7 @@ class GCSArtifactStore:
     ) -> ArtifactRef:
         _validate_return_selected_profile(return_selected_profile)
         sha = content_hash(data)
-        aid = ArtifactID.from_sha256_hex(sha)
+        aid = ArtifactID.model_validate("sha256:" + sha)
 
         blob_obj = self._gcs_bucket().blob(self._blob_key(aid))
         persisted_blob = self._upload_once(blob_obj, data, content_type=opts.media_type)
@@ -485,5 +485,8 @@ class GCSArtifactStore:
                 name = blob.name.rsplit("/", 1)[-1]
                 hex64 = name.removesuffix(".manifest.json")
                 if len(hex64) == 64:
-                    ids.append(ArtifactID.from_sha256_hex(hex64))
+                    digest = str.__str__(hex64).lower()
+                    if not _SHA256_HEX_RE.fullmatch(digest):
+                        raise ValueError("sha256 hex must be 64 characters [0-9a-f]")
+                    ids.append(ArtifactID.model_validate("sha256:" + digest))
         return ids

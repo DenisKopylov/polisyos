@@ -456,6 +456,32 @@ def test_gcs_store_preserves_each_exact_view_for_identical_bytes(
         store.get_manifest(second)
 
 
+def test_gcs_lists_canonical_and_legacy_artifact_manifest_names() -> None:
+    store = GCSArtifactStore(bucket="test-bucket")
+    bucket = _FakeBucket()
+    store._bucket = bucket
+    ref = store.put_bytes(
+        b"retained remote bytes",
+        PutOptions(kind="test.artifact", media_type="application/octet-stream"),
+    )
+    default = store._manifest_key(ref.artifact_id)
+    assert store.iter_artifact_ids() == [ref.artifact_id]
+    assert any(".view." in name for name in bucket.objects)
+
+    prefix = default.rsplit("/", 1)[0]
+    legacy = f"{prefix}/{ref.artifact_id.hex.upper()}.manifest.json"
+    assert legacy != default
+    manifest_bytes = bucket.objects.pop(default)
+    bucket.objects[legacy] = manifest_bytes
+    bucket.objects[f"{prefix}/short.manifest.json"] = manifest_bytes
+    assert store.iter_artifact_ids() == [ref.artifact_id]
+
+    bucket.objects[f"{prefix}/{'x' * 64}.manifest.json"] = manifest_bytes
+    with pytest.raises(ValueError, match=r"^sha256 hex must be 64 characters \[0-9a-f\]$") as error:
+        store.iter_artifact_ids()
+    assert type(error.value) is ValueError
+
+
 @pytest.mark.parametrize(
     ("first_bucket", "first_prefix", "second_bucket", "second_prefix"),
     [

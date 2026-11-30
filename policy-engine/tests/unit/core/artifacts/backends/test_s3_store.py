@@ -479,6 +479,49 @@ def test_s3_store_preserves_each_exact_view_for_identical_bytes(
         store.get_manifest(second)
 
 
+def test_s3_lists_canonical_and_legacy_artifact_manifest_names() -> None:
+    class ListingClient(_FakeS3Client):
+        def get_paginator(self, name: str) -> object:
+            assert name == "list_objects_v2"
+            return SimpleNamespace(paginate=self.pages)
+
+        def pages(self, **selectors: str) -> list[dict[str, list[dict[str, str]]]]:
+            assert selectors["Bucket"] == "test-bucket"
+            return [
+                {
+                    "Contents": [
+                        {"Key": key}
+                        for key in sorted(self.objects)
+                        if key.startswith(selectors["Prefix"])
+                    ]
+                }
+            ]
+
+    store = S3ArtifactStore(bucket="test-bucket")
+    client = ListingClient()
+    store._client = client
+    ref = store.put_bytes(
+        b"retained remote bytes",
+        PutOptions(kind="test.artifact", media_type="application/octet-stream"),
+    )
+    default = store._manifest_key(ref.artifact_id)
+    assert store.iter_artifact_ids() == [ref.artifact_id]
+    assert any(".view." in name for name in client.objects)
+
+    prefix = default.rsplit("/", 1)[0]
+    legacy = f"{prefix}/{ref.artifact_id.hex.upper()}.manifest.json"
+    assert legacy != default
+    manifest_bytes = client.objects.pop(default)
+    client.objects[legacy] = manifest_bytes
+    client.objects[f"{prefix}/short.manifest.json"] = manifest_bytes
+    assert store.iter_artifact_ids() == [ref.artifact_id]
+
+    client.objects[f"{prefix}/{'x' * 64}.manifest.json"] = manifest_bytes
+    with pytest.raises(ValueError, match=r"^sha256 hex must be 64 characters \[0-9a-f\]$") as error:
+        store.iter_artifact_ids()
+    assert type(error.value) is ValueError
+
+
 @pytest.mark.parametrize(
     ("first_bucket", "first_prefix", "second_bucket", "second_prefix"),
     [

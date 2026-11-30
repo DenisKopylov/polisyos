@@ -1077,10 +1077,11 @@ def put_core_json_artifact_bounded(
         object.__setattr__(prepared, name, item)
     object.__setattr__(prepared, "seal", _prepared_write_identity(prepared))
     options = _validate_prepared_core_json_write(store, prepared)
+    sha = hashlib.sha256(data).hexdigest()
     manifest = store._manifests.build(
-        artifact_id=ArtifactID.from_sha256_hex(hashlib.sha256(data).hexdigest()),
+        artifact_id=ArtifactID.model_validate("sha256:" + sha),
         data=data,
-        sha=hashlib.sha256(data).hexdigest(),
+        sha=sha,
         opts=options,
         created_at=datetime.max.replace(tzinfo=UTC),
     )

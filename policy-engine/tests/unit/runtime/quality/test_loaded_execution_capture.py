@@ -206,6 +206,64 @@ def test_coherent_provider_and_importer_substitution_is_refused(tmp_path: Path) 
     _assert_case(tmp_path, _BINDING_CASE.replace("CASE_MODE", "True"))
 
 
+def test_module_import_alias_binds_returned_root_and_held_leaf(tmp_path: Path) -> None:
+    _assert_case(
+        tmp_path,
+        r"""
+import hashlib
+import importlib
+import pathlib
+import sys
+import types
+
+sys.path.insert(0, sys.argv[1])
+from tools.loaded_execution_capture import CaptureError, ExpectedSource, SourceExecutionCapture
+
+root = pathlib.Path(sys.argv[2])
+sources = {
+    "module_witness": ("module_witness/__init__.py", b""),
+    "module_witness.leaf": ("module_witness/leaf.py", b"marker = 'source'\n"),
+    "module_consumer": (
+        "module_consumer.py",
+        b"import module_witness as family\nimport module_witness.leaf as selected\n",
+    ),
+}
+for path, data in sources.values():
+    file = root / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(data)
+capture = SourceExecutionCapture(
+    root,
+    {name: ExpectedSource(path, hashlib.sha256(data).hexdigest())
+     for name, (path, data) in sources.items()},
+    exports={"module_consumer": {"family", "selected"}},
+)
+capture.install()
+sys.path.insert(0, str(root))
+consumer = importlib.import_module("module_consumer")
+events = {event.provider_name: event for event in capture.import_events()
+          if event.importer is consumer}
+family = events["module_witness"]
+leaf = events["module_witness.leaf"]
+assert family.returned is family.provider is consumer.family
+assert leaf.returned is family.provider and leaf.provider is consumer.selected
+assert leaf.returned is not leaf.provider
+capture.assert_module_import_binding(family, importer_attribute="family")
+capture.assert_module_import_binding(leaf, importer_attribute="selected")
+
+replacement = types.ModuleType(leaf.provider_name)
+replacement.__dict__.update(vars(leaf.provider))
+consumer.selected = replacement
+try:
+    capture.assert_module_import_binding(leaf, importer_attribute="selected")
+except CaptureError as exc:
+    assert str(exc) == "retained_export_changed", exc
+else:
+    raise AssertionError("foreign same-origin module alias was admitted")
+""",
+    )
+
+
 _EARLY_CASE = r"""
 import hashlib
 import pathlib

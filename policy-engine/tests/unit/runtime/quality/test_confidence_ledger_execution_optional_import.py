@@ -28,6 +28,7 @@ from polisyos.runtime.quality import confidence_ledger as ledger
         "first-party-loader",
         "package-reexport",
         "unconsumed-alias",
+        "module-alias",
     ],
 )
 def test_n5_capture_requires_actual_initializer_and_locked_members(
@@ -70,6 +71,9 @@ def test_n5_capture_requires_actual_initializer_and_locked_members(
         "tools/_e02_package_forward.py": "from ._e02_package_reexport import measure as selected\n",
         "tools/_e02_package_consumer.py": (
             "from ._e02_package_forward import selected as run\ndef observed(): return run()\n"
+        ),
+        "tools/_e02_module_aliases.py": (
+            "import e02_locked_provider as family\nimport e02_locked_provider.base as leaf\n"
         ),
     }
     for relative, content in sources.items():
@@ -246,6 +250,75 @@ def test_n11_finds_the_causal_interference_contracts_source_child() -> None:
         is None
     )
     assert not any(name.startswith(package) for name in sys.modules.keys() - before)
+
+
+@pytest.mark.integration
+def test_retained_training_external_module_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reconcile the exact locked wheel members of the live training module aliases."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    training = importlib.import_module("polisyos.foundry.plugins.training_adapter")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    relative = Path(training.__file__).relative_to(root).as_posix()
+    closure = ((training.__name__, relative),)
+
+    def project(
+        recorded: ledger._N5LockedOptionalImports | None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=recorded
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    with pytest.raises(ledger.ConfidenceLedgerError, match="module alias binding is unresolved"):
+        project(None)
+
+    projected = project(observed)
+    assert not projected[1]
+    rows = json.loads(projected[0])["locked_module_aliases"]
+    assert [tuple(row["consumer_import"][3:]) for row in rows] == [
+        ("equinox", "eqx"),
+        ("jax.numpy", "jnp"),
+    ]
+    for row, returned, members in zip(
+        rows, ("equinox", "jax"), (("equinox",), ("jax.numpy", "jax")), strict=True
+    ):
+        assert row["consumer_import"][0] == training.__name__
+        assert row["returned_module"] == returned
+        assert tuple(member[0] for member in row["locked_members"]) == members
+        for member in row["locked_members"]:
+            assert tuple(member) == observed.member(member[0])
+    assert training.eqx is sys.modules["equinox"]
+    assert training.jnp is sys.modules["jax.numpy"] and training.jnp is not sys.modules["jax"]
+    assert project(observed) == projected
+
+    without_edge = ledger._n5_locked_optional_imports(root, analysis)
+    assert without_edge is not None
+    without_edge.events.pop((training.__name__, "jax.numpy"))
+    with pytest.raises(
+        ledger.ConfidenceLedgerError, match="locked module alias binding is unresolved"
+    ) as missing:
+        project(without_edge)
+    assert str(missing.value.__cause__) == "locked_module_alias_initializer_edge_not_established"
+
+    foreign = types.ModuleType("jax.numpy")
+    vars(foreign).update(vars(training.jnp))
+    with monkeypatch.context() as mutation:
+        mutation.setattr(training, "jnp", foreign)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError, match="locked module alias binding is unresolved"
+        ):
+            project(observed)
+    assert observed.capture.failure_reason == "retained_export_changed"
 
 
 @pytest.mark.integration
@@ -481,6 +554,7 @@ def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) 
 
 
 _PROBE = r"""
+import ast
 import hashlib
 import importlib
 import importlib.util
@@ -674,6 +748,60 @@ if profile == "package-reexport":
 if profile.startswith("first-party-"):
     observe_first_party()
     raise SystemExit(0)
+
+
+def selected_member(name):
+    retained = selector._selected.get(name)
+    if retained is None:
+        return None
+    completed = capture.completed(name)
+    if selector.select(name, completed.origin, _retained_only=True) != retained[:2]:
+        return None
+    return (name, *retained, hashlib.sha256(lock).hexdigest())
+
+
+def observe_module_aliases():
+    module_name = "tools._e02_module_aliases"
+    relative = Path("tools/_e02_module_aliases.py")
+    sys.path.insert(0, str(site))
+    actual = importlib.import_module(module_name)
+    assert actual.family is sys.modules[facade] and actual.leaf is sys.modules[terminal]
+    assert actual.family is not actual.leaf
+    analysis = ledger._IntegrityAnalysisContext()
+    binding = ledger._N5LockedOptionalImports(root, analysis, capture, selected_member)
+    tree = analysis.source_tree(root / relative)
+    plain, dotted = tree.body
+    assert isinstance(plain, ast.Import) and isinstance(dotted, ast.Import)
+    root_row = binding.reconcile_module_alias(module_name, relative, plain, plain.names[0])
+    leaf_row = binding.reconcile_module_alias(module_name, relative, dotted, dotted.names[0])
+    assert root_row["consumer_import"][3:] == (facade, "family")
+    assert leaf_row["consumer_import"][3:] == (terminal, "leaf")
+    assert root_row["returned_module"] == leaf_row["returned_module"] == facade
+    assert root_row["locked_members"] == (selected_member(facade),)
+    assert leaf_row["locked_members"] == (selected_member(terminal), selected_member(facade))
+    analysis.assert_sources_unchanged()
+
+    def refuse(observed, reason):
+        try:
+            observed.reconcile_module_alias(module_name, relative, dotted, dotted.names[0])
+        except (ValueError, recorder.CaptureError) as exc:
+            assert str(exc) == reason, exc
+        else:
+            raise AssertionError("an unproven locked module alias was admitted")
+
+    without_edge = ledger._N5LockedOptionalImports(root, analysis, capture, selected_member)
+    without_edge.events.pop((module_name, terminal))
+    refuse(without_edge, "locked_module_alias_initializer_edge_not_established")
+    without_member = ledger._N5LockedOptionalImports(
+        root, analysis, capture, lambda name: None if name == terminal else selected_member(name)
+    )
+    refuse(without_member, "n5_optional_locked_python_member_not_established")
+
+
+if profile == "module-alias":
+    observe_module_aliases()
+    raise SystemExit(0)
+
 candidate_closure = ledger._resolve_authority_import_closure(
     root,
     consumer,
@@ -694,16 +822,6 @@ except ledger.ConfidenceLedgerError as exc:
     assert exc.code == "canonical_loaded_runtime_mismatch", str(exc)
 else:
     raise AssertionError("the strict closure consumed the N5-specific route")
-
-
-def selected_member(name):
-    retained = selector._selected.get(name)
-    if retained is None:
-        return None
-    completed = capture.completed(name)
-    if selector.select(name, completed.origin, _retained_only=True) != retained[:2]:
-        return None
-    return (name, *retained, hashlib.sha256(lock).hexdigest())
 
 
 def observe(member, *, remove_initializer_event=False):

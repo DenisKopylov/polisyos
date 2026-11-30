@@ -70,6 +70,29 @@ def test_source_candidates_follow_relative_imports_and_module_aliases() -> None:
     assert "answer" in candidates["example.other"]
 
 
+def test_source_candidates_hold_unique_top_level_external_module_aliases() -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    module = "polisyos.example.consumer"
+    candidates = _source_export_candidates(
+        module,
+        "src/polisyos/example/consumer.py",
+        b"import equinox as eqx\n"
+        b"import jax.numpy as jnp\n"
+        b"import polisyos.runtime as internal\n"
+        b"import first as duplicate\n"
+        b"import second as duplicate\n"
+        b"if configured:\n"
+        b"    import third as conditional\n"
+        b"def run():\n"
+        b"    import fourth as deferred\n"
+        b"    return eqx.filter, jnp.asarray\n",
+    )
+    assert candidates[module] == {"eqx", "jnp"}
+    assert candidates["equinox"] == {"filter"}
+    assert candidates["jax.numpy"] == {"asarray"}
+
+
 def test_source_candidates_retain_literal_lazy_package_provider_symbols() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

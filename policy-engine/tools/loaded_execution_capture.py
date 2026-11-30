@@ -1907,6 +1907,33 @@ class SourceExecutionCapture:
             self._fail("import_event_binding_changed")
             raise CaptureError("import_event_binding_changed")
 
+    def assert_module_import_binding(
+        self, event: ImportEvidence, *, importer_attribute: str
+    ) -> None:
+        """Recheck an initializer's held alias to the selected module object."""
+        if type(importer_attribute) is not str:
+            raise CaptureError("consumer_binding_invalid")
+        self._check_import_event_anchor(event)
+        returned_name = event.provider_name.partition(".")[0]
+        self.assert_retained(frozenset({event.importer_name, event.provider_name, returned_name}))
+        importer = self.completed(event.importer_name)
+        provider = self.completed(event.provider_name)
+        returned = self.completed(returned_name)
+        if (
+            event.route != "builtin_import"
+            or event.requested_exports
+            or event.unresolved_exports
+            or event.caller_code is not importer.code
+            or event.importer is not importer.module
+            or event.provider is not provider.module
+            or event.returned is not returned.module
+        ):
+            self._fail("import_event_binding_unresolved")
+            raise CaptureError("import_event_binding_unresolved")
+        if self.completed_binding(event.importer_name, importer_attribute) is not provider.module:
+            self._fail("import_event_binding_changed")
+            raise CaptureError("import_event_binding_changed")
+
     def _install_import_hooks(self) -> None:
         original_import = builtins.__import__
         original_import_module = importlib.import_module

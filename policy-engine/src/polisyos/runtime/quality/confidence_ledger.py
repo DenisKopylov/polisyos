@@ -7622,6 +7622,47 @@ class _N5LockedOptionalImports:
             self.members[module] = member, self.analysis.source_tree(path)
         return self.members[module]
 
+    def reconcile_module_alias(
+        self,
+        importer_name: str,
+        importer_relative: Path,
+        node: ast.Import,
+        alias: ast.alias,
+    ) -> dict[str, object]:
+        """Bind a selected module alias to the held importer, event and locked members."""
+        local = alias.asname
+        importer = self.capture.completed(importer_name)
+        if local is None or not self.retains_repository_source(
+            importer.module, importer_name, importer_relative
+        ):
+            raise ValueError("locked_module_alias_importer_not_established")
+        events = [
+            event
+            for event in self.events.get((importer_name, alias.name), ())
+            if event.caller_code is importer.code
+            and node.lineno <= event.caller_line <= (node.end_lineno or node.lineno)
+            and not event.requested_exports
+        ]
+        if len(events) != 1:
+            raise ValueError("locked_module_alias_initializer_edge_not_established")
+        event = events[0]
+        self.capture.assert_module_import_binding(event, importer_attribute=local)
+        returned_name = alias.name.partition(".")[0]
+        members = tuple(
+            self._locked_source(name)[0] for name in dict.fromkeys((alias.name, returned_name))
+        )
+        return {
+            "consumer_import": (
+                importer_name,
+                event.caller_line,
+                importer.source_sha256,
+                alias.name,
+                local,
+            ),
+            "returned_module": returned_name,
+            "locked_members": members,
+        }
+
     def _class_chain(
         self, wrapper: str, node: ast.ImportFrom, alias: ast.alias
     ) -> tuple[object, ...]:
@@ -12680,6 +12721,7 @@ def _source_facade_runtime_projection(
                             )
                         )
 
+        locked_module_alias_sites: dict[tuple[str, str], tuple[ast.Import, ast.alias]] = {}
         # Reconcile final module-level aliases from actual source transfer. A
         # temporary package alias may be deleted after its selected member has
         # been bound; only the final consumer binding is authoritative.
@@ -12940,6 +12982,23 @@ def _source_facade_runtime_projection(
                         "canonical_loaded_runtime_mismatch",
                         f"unsupported module alias use: {module_name}",
                     )
+            if n5_recorded_optional_imports is not None:
+                for local_name in sorted(invalid_state):
+                    sites = _module_scope_direct_binding_sites(tree, local_name)
+                    if len(sites) != 1:
+                        continue
+                    kind, statement, alias = sites[0]
+                    if (
+                        kind == "import"
+                        and isinstance(statement, ast.Import)
+                        and statement in tree.body
+                        and alias is not None
+                        and alias.asname == local_name
+                        and _repository_module_root(alias.name) not in {"polisyos", "tools"}
+                    ):
+                        # The finite source site still needs worker evidence before emission.
+                        locked_module_alias_sites[(module_name, local_name)] = (statement, alias)
+                        invalid_state.remove(local_name)
             if invalid_state & deferred_global_reads:
                 raise ConfidenceLedgerError(
                     "canonical_loaded_runtime_mismatch",
@@ -13458,11 +13517,35 @@ def _source_facade_runtime_projection(
                         "loaded facade map changed during reconciliation: "
                         f"{row['module']}.{mapping_name}",
                     )
-        manifest = {
+        manifest: dict[str, object] = {
             "facades": facade_rows,
             "bindings": checked_bindings,
             "read_api_surfaces": read_api_surface_projection,
         }
+        if n5_recorded_optional_imports is not None and locked_module_alias_sites:
+            locked_rows = []
+            for (module_name, local_name), (node, alias) in sorted(
+                locked_module_alias_sites.items()
+            ):
+                try:
+                    locked_rows.append(
+                        n5_recorded_optional_imports.reconcile_module_alias(
+                            module_name, Path(closure_by_name[module_name]), node, alias
+                        )
+                    )
+                except (
+                    AttributeError,
+                    ImportError,
+                    OSError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ) as exc:
+                    raise ConfidenceLedgerError(
+                        "canonical_loaded_runtime_mismatch",
+                        f"locked module alias binding is unresolved: {module_name}.{local_name}",
+                    ) from exc
+            manifest["locked_module_aliases"] = locked_rows
         if owns_analysis:
             analysis.assert_sources_unchanged()
         return _canonical_json(manifest), tuple(sorted(supplemental_modules.items()))

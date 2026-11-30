@@ -33,6 +33,7 @@ import tomllib
 import urllib.parse
 import urllib.request
 import zipfile
+from collections import Counter
 from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from types import CodeType, FunctionType, GetSetDescriptorType, MappingProxyType, ModuleType
@@ -255,6 +256,22 @@ def _source_export_candidates(
     optional_aliases = _source_optional_arm_import_aliases(tree)
     if optional_aliases:
         exports.setdefault(module_name, set()).update(optional_aliases)
+    direct_import_names = Counter(
+        alias.asname or alias.name.partition(".")[0]
+        for statement in tree.body
+        if isinstance(statement, (ast.Import, ast.ImportFrom))
+        for alias in statement.names
+    )
+    for statement in tree.body:
+        if isinstance(statement, ast.Import):
+            for alias in statement.names:
+                if (
+                    alias.asname is not None
+                    and direct_import_names[alias.asname] == 1
+                    and alias.name.partition(".")[0] not in {"polisyos", "tools"}
+                ):
+                    # The owner still qualifies the full source site and locked member.
+                    exports.setdefault(module_name, set()).add(alias.asname)
     if is_package:
         # Lazy facades can cache a leaf without any syntactic import of its
         # symbol. Retain candidates from literal package maps before the leaf
@@ -1733,9 +1750,7 @@ def _child_main(channel: socket.socket, request: dict[str, object]) -> int:
     source_roster = MappingProxyType(
         {
             name: tuple(member)
-            for name, member in cast(
-                "dict[str, tuple[str, str]]", request["sources"]
-            ).items()
+            for name, member in cast("dict[str, tuple[str, str]]", request["sources"]).items()
         }
     )
     export_roster = MappingProxyType(
@@ -2363,7 +2378,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             "usage: authority_bootstrap.py [--wheel-dir DIRECTORY] "
             "[--native-profile selected-modules|locked-wheel-providers] "
-        "{tools|confidence-ledger|runtime|foundry|server|polisy|causal-capabilities|"
+            "{tools|confidence-ledger|runtime|foundry|server|polisy|causal-capabilities|"
             "ukraine-data|test|diagnose} [arguments...]"
         )
     if args[0] == "confidence-ledger" and (

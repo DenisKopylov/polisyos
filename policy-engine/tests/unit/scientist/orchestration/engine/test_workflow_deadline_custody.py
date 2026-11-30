@@ -22,9 +22,15 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
+from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
 from polisyos.scientist.orchestration.engine.async_executor import AsyncWorkflowExecutor
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.errors import WorkflowTimeoutError
+from polisyos.scientist.orchestration.engine.executor import WorkflowReport
+from polisyos.scientist.orchestration.engine.finalization import (
+    FINAL_WORKFLOW_REPORT_STATE_PATH,
+    WorkflowStateFinalization,
+)
 from polisyos.scientist.orchestration.engine.protocol import NodeOutcome, NodeSpec
 from polisyos.scientist.orchestration.engine.registry import NodeRegistry
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -41,15 +47,17 @@ class _WriteGateCAS(FileSystemCAS):
         self.published: ArtifactRef | None = None
         self.thread: int | None = None
 
-    def put_bytes(self, data, opts):
+    def put_bytes(self, data, opts, *, return_selected_profile=False):
         if opts.kind != self.target:
-            return super().put_bytes(data, opts)
+            return super().put_bytes(data, opts, return_selected_profile=return_selected_profile)
         self.thread = threading.get_ident()
         self.entered.set()
         try:
             if not self.release.wait(5):
                 raise RuntimeError("actual CAS publication watchdog expired")
-            self.published = super().put_bytes(data, opts)
+            self.published = super().put_bytes(
+                data, opts, return_selected_profile=return_selected_profile
+            )
             return self.published
         finally:
             self.finished.set()
@@ -112,8 +120,8 @@ class _Node:
         return NodeOutcome(status="ok", state=state, artifacts=[ref])
 
 
-def _setup(store, *, timeout=None):
-    bundle = build_default_registry_bundle(store)
+def _setup(store, *, timeout=None, selected_registry=False):
+    bundle = build_default_registry_bundle(store, return_selected_profile=selected_registry)
     run = RunContext.start(store, bundle.bundle_ref, run_id="R_deadline")
     ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger("deadline-consumer"))
     node = _Node()
@@ -196,6 +204,7 @@ async def test_workflow_cas_wait_cannot_admit_late_ref_or_next_producer(tmp_path
         release = None
     try:
         assert await asyncio.to_thread(store.entered.wait, 5)
+        outputs_at_entry = tuple(ctx.run.run_manifest.outputs)
         if end == "cancel":
             task.cancel()
         with pytest.raises(WorkflowTimeoutError if end == "deadline" else asyncio.CancelledError):
@@ -205,9 +214,14 @@ async def test_workflow_cas_wait_cannot_admit_late_ref_or_next_producer(tmp_path
         )
         assert store.thread != loop_thread
         assert node.calls == (1 if kind == "scientist.workflow_report" else 0)
-        if kind != "scientist.workflow_report":
+        if kind == "scientist.workflow_report":
+            (prior_state_ref,) = outputs_at_entry
+            assert prior_state_ref.kind == "scientist.experiment_state"
+            assert prior_state_ref.manifest_profile_sha256
+        else:
             assert executor._cache is None
-        assert ctx.run.run_manifest.outputs == []
+            assert not outputs_at_entry
+        assert tuple(ctx.run.run_manifest.outputs) == outputs_at_entry
         assert len(ctx.run.run_manifest.inputs) == (
             0
             if kind == "scientist.workflow_spec"
@@ -232,6 +246,10 @@ async def test_workflow_cas_wait_cannot_admit_late_ref_or_next_producer(tmp_path
     assert _events(ctx) == before
     assert all(ref != store.published for ref in ctx.run.run_manifest.inputs)
     assert all(ref != store.published for ref in ctx.run.run_manifest.outputs)
+    if kind == "scientist.workflow_report":
+        prior_state = ExperimentState.model_validate_json(reopened.get_bytes(prior_state_ref))
+        assert prior_state.params == {"seed": 7, "result": 14}
+        assert "workflow_report" not in prior_state.reports_index
     assert state.params == {"seed": 7}
 
 
@@ -259,19 +277,42 @@ async def test_workflow_without_owner_deadline_uses_explicit_unbounded_cas(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_expired_native_cache_lookup_cannot_refresh_provider_admission(tmp_path):
+async def test_expired_native_cache_lookup_cannot_refresh_provider_admission(tmp_path, monkeypatch):
     store = _ReadGateCAS(tmp_path / "cas")
-    ctx, node, workflow, executor = _setup(store)
+    ctx, node, workflow, executor = _setup(store, selected_registry=True)
     state = ExperimentState(run_id="R_deadline", params={"seed": 7})
-    first = await executor.execute(workflow, state)
-    assert first.report.status == "ok"
+
+    def park_before_finalization(*args, **kwargs):
+        raise OSError("park_after_real_cache_store")
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(ctx.run, "finalize", park_before_finalization)
+        with pytest.raises(OSError, match="park_after_real_cache_store"):
+            await executor.execute(workflow, state)
+
     events = _events(ctx)
+    assert node.calls == 1
+    assert not any(event.get("event") == "RUN_FINALIZED" for event in events)
     cache_ref = ArtifactRef.model_validate(
         next(event for event in events if event.get("event") == "NODE_CACHE_STORE")["refs"][
             "outputs"
         ][0]
     )
     assert store.verify(cache_ref).ok
+    assert ctx.run.trace_path is not None
+    reopened = RunContext.resume(
+        store,
+        run_id=state.run_id,
+        run_dir=ctx.run.trace_path.parent,
+        registry_bundle=ctx.run.run_manifest.registry_bundle,
+        producer=None,
+        env=None,
+        access_scope=None,
+    )
+    ctx = ExecutionContext(store=store, run=reopened, logger=ctx.logger)
+    registry = NodeRegistry()
+    registry.register(node)
+    executor = AsyncWorkflowExecutor(ctx, registry)
     store.target = str(cache_ref.artifact_id)
     # One seed read remains healthy; the second native lookup consumes the
     # node's absolute deadline before the miss can reach the actual provider.
@@ -303,7 +344,9 @@ async def test_entered_mutable_publication_is_unacknowledged_unknown_not_rollbac
     from polisyos.scientist.orchestration.engine import checkpoint
 
     store = _WriteGateCAS(tmp_path / "cas")
-    ctx, node, workflow, executor = _setup(store, timeout=0.5)
+    ctx, node, workflow, executor = _setup(
+        store, timeout=0.5, selected_registry=operation == "run.finalize"
+    )
     head_entered = threading.Event()
     head_release = threading.Event()
     head_finished = threading.Event()
@@ -358,9 +401,32 @@ async def test_entered_mutable_publication_is_unacknowledged_unknown_not_rollbac
             assert store.published is not None
             reopened = FileSystemCAS(store.root)
             assert reopened.verify(store.published).ok
-            manifest = json.loads(reopened.get_bytes(store.published))
-            assert manifest["status"] == "ok"
-            assert len(manifest["outputs"]) == 2
+            terminal = load_terminal_core_run_source(
+                store=reopened, core_runs_root=store.root / "runs", run_id="R_deadline"
+            )
+            assert terminal.manifest_ref == store.published and terminal.manifest.status == "ok"
+            finalization_ref = terminal.workflow_finalization_ref
+            assert finalization_ref is not None and finalization_ref.manifest_profile_sha256
+            receipt = WorkflowStateFinalization.model_validate_json(
+                reopened.get_bytes(finalization_ref)
+            )
+            (report_binding,) = receipt.output_bindings
+            assert report_binding.state_path == FINAL_WORKFLOW_REPORT_STATE_PATH
+            report_ref = report_binding.artifact_ref
+            output_refs = [
+                receipt.prior_state_ref,
+                receipt.final_state_ref,
+                report_ref,
+                finalization_ref,
+            ]
+            assert terminal.manifest.outputs == output_refs
+            assert all(reopened.verify(ref).ok for ref in output_refs)
+            restored = ExperimentState.model_validate_json(
+                reopened.get_bytes(receipt.final_state_ref)
+            )
+            assert restored.reports_index["workflow_report"] == report_ref
+            report = WorkflowReport.model_validate_json(reopened.get_bytes(report_ref))
+            assert [(record.alias, record.status) for record in report.nodes] == [("compute", "ok")]
             assert sum(event.get("event") == "RUN_FINALIZED" for event in _events(ctx)) == 1
     finally:
         head_release.set()

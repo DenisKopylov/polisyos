@@ -3716,7 +3716,8 @@
       },
       "pattern_pass": "P01/P02/P08/P13/P27/P31/P33/P37/P38/P40/P41: real numerical producer and source-bound persisted fresh consumer, fit support before nonlinear/AD, exact joint-law/scope/stream identity, independent mathematical/removal oracles, one writer per overlapping mechanism, no fixture authority or paperwork backlog.",
       "decisions": {
-        "autotune_curvature_consumer": "Repair missing/nonfinite→perfect-score class and independently unverified promotion: retain useful finite candidate diagnostics, withhold protected uncertainty guard; no caller flag/callback becomes evidence. Existing ordered replay explicitly leaves Hessian unreplayed. Precise verification_missing remains until canonical raw-Hessian replay exists. This is a bounded consumer correction, not G acceptance."
+        "autotune_curvature_consumer": "Repair missing/nonfinite→perfect-score class and independently unverified promotion: retain useful finite candidate diagnostics, withhold protected uncertainty guard; no caller flag/callback becomes evidence. Existing ordered replay explicitly leaves Hessian unreplayed. Precise verification_missing remains until canonical raw-Hessian replay exists. This is a bounded consumer correction, not G acceptance.",
+        "stress_intent_owner": "2026-11-30 user decision: Runtime records exact explicit intent from an authorized user before protected finite stress evaluation. The selected candidate, plan, metric, unit, rule, direction and threshold must precede outcomes and survive stock execution and fresh Level5 replay. The source and bridge are pending."
       },
       "evidence_catalog": {
         "doe_release": {
@@ -6388,6 +6389,60 @@
           "event": "Read-only CI helper mistakenly invokeduv run for schema check, rebuilding/reinstalling only first-party editable package. Existingenv retained, no dependency reinstall claimed. CurrenteditableURL points tothis8ddaproduct.",
           "observed_backend_metadata_changes": [],
           "scope": "All previously observed named backend METADATA/version hashes reconciled unchanged. Source checks use explicitcheckout paths; isolated installed checks exclude editable.pth and enforcewheel origin. No full hermetic binary attestation."
+        },
+        "selected_gaussian_local_r5": {
+          "output": "policy-engine/_cache/e02/remaining-uqs-gaussian-20261130/r5-facade",
+          "commit": "83806b7d277f09807d9e8540d66dfbe93a1f6fe0",
+          "command": [
+            ".venv/bin/python",
+            "-m",
+            "pytest",
+            "-q",
+            "--junitxml=_cache/e02/remaining-uqs-gaussian-20261130/r5-facade/focused.xml",
+            "tests/integration/foundry/uncertainty/test_artifact_aware_aggregation.py",
+            "tests/unit/foundry/uncertainty/test_artifact_aware_aggregation.py",
+            "tests/unit/remediation/test_uqs_01.py",
+            "tests/integration/foundry/uncertainty/test_posterior_summary_persistence.py"
+          ],
+          "return_code": 0,
+          "counts": {
+            "tests": 63,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0,
+            "passed": 63
+          },
+          "complete": true,
+          "wall_seconds": 17.105,
+          "peak_sampled_process_tree_rss_bytes": 822149120,
+          "scope": "Named local controlled SyntheticWorld profile. The canonical source regenerates the complete selected IID Gaussian cohort with prior excluded and immutable selected artifacts. A fresh CAS reader verifies membership and profiles before fusing a common estimand. General empirical overlap, shared priors, and protected authority remain unestablished by this profile.",
+          "outputs": {
+            "command.log": {
+              "path": "policy-engine/_cache/e02/remaining-uqs-gaussian-20261130/r5-facade/command.log",
+              "sha256": "07ef2673018afac0f550dc47983fd7c74e3e61ce80ed4a8d60881dc214204985",
+              "bytes": 80
+            },
+            "result.json": {
+              "path": "policy-engine/_cache/e02/remaining-uqs-gaussian-20261130/r5-facade/result.json",
+              "sha256": "66d73d031dc827fea262bed3a24b35cc8329f60be1c3236af4f0402bc63a2774",
+              "bytes": 2261
+            },
+            "focused.xml": {
+              "path": "policy-engine/_cache/e02/remaining-uqs-gaussian-20261130/r5-facade/focused.xml",
+              "sha256": "acf602678fb326aa31b11731d6299d996f5f986bd64bfa533a923b5ecc66b51c",
+              "bytes": 11369
+            },
+            "fresh_process": {
+              "path": "policy-engine/_cache/e02/remaining-uqs-gaussian-20261130/fresh-process-r2/budget/command.log",
+              "sha256": "3d20ebb26bd82ed0b001c6d7c9acb4c97f6d0244f7f8794a5f5acbbc5f7bfe9d",
+              "bytes": 3382
+            },
+            "recaptured_prior_profiles": {
+              "path": "policy-engine/_cache/e02/remaining-uqs-gaussian-20261130/facade-prior-profile-read.json",
+              "sha256": "7a8a537c4a5b34b58a005e0769982bf250c3fb2083af5553de4c3203f1558508",
+              "bytes": 1654
+            }
+          }
         }
       },
       "current_source_checkpoint": {
@@ -6475,8 +6530,8 @@
         "scope": "All current15componentpaths are internal Scientist existing source/README or mirrored tests; no source topology/publicentrypoint/registeredABI model changed. UQ/CAL global public regeneration waits for their final source freeze, not silently bound to this partial component."
       },
       "criterion_disposition_counts": {
-        "named_local_profile": 56,
-        "partial_with_named_missing_capability": 2,
+        "named_local_profile": 57,
+        "partial_with_named_missing_capability": 1,
         "formal_G_closures": 0
       },
       "criterion_remainders": {
@@ -6487,14 +6542,6 @@
             "bridge_missing"
           ],
           "detail": "No independently selected current-run objective intent (subject/rule/direction/threshold/plan) producer/artifact/bridge. Protected positive score withheld. Actual diagnostics and all failure/occurrence preservation remain useful; no guessed institutional intent."
-        },
-        "REQ-UQS-01-03": {
-          "labels": [
-            "producer_missing",
-            "verification_missing",
-            "bridge_missing"
-          ],
-          "detail": "Duplicate selected-view and declared-law aggregation are qualified. Positive precision fusion needs independently established common estimand, distinct information units and prior/dependency relationship; no verifier/producer bridge currently supplies these facts. A conservative hull is not fusion."
         }
       },
       "auxiliary_remainder": {
@@ -29593,12 +29640,12 @@
       "lane_sequence": 5,
       "track_id": "10-A",
       "track_position": 5,
-      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION_WITH_DECLARED_REMAINDER",
-      "local_qualification": "PARTIAL_WITH_EXACT_REMAINDER",
-      "integration_qualification": "PARTIAL",
+      "implementation_status": "REVIEWED_LOCAL_IMPLEMENTATION",
+      "local_qualification": "QUALIFIED_NAMED_PROFILE",
+      "integration_qualification": "QUALIFIED_NAMED_PROFILE",
       "assigned_executor": "/root/lane10_uncertainty",
       "base_commit": "50389f682411555e03911152f792519116e63cb1",
-      "integrated_commit": "e30a3df588af8f707ba1a7b4167fdc0314ba7423",
+      "integrated_commit": "83806b7d277f09807d9e8540d66dfbe93a1f6fe0",
       "actual_write_set": [
         "policy-engine/src/polisyos/foundry/uncertainty/README.md",
         "policy-engine/src/polisyos/foundry/uncertainty/__init__.py",
@@ -29628,7 +29675,9 @@
         "policy-engine/src/polisyos/ir/analytics/uncertainty.py",
         "policy-engine/src/polisyos/scientist/nodes/builtins/simulate/uncertainty_source_projection.py",
         "policy-engine/tests/unit/remediation/test_uqp_02.py",
-        "policy-engine/tests/unit/foundry/uncertainty/test_monte_carlo_b194.py"
+        "policy-engine/tests/unit/foundry/uncertainty/test_monte_carlo_b194.py",
+        "policy-engine/src/polisyos/foundry/uncertainty/_selected_gaussian_evidence.py",
+        "policy-engine/tests/integration/foundry/uncertainty/test_artifact_aware_aggregation.py"
       ],
       "shared_writer": null,
       "decision_records": [],
@@ -29654,11 +29703,10 @@
         "mc_output_composed",
         "report_v13_current",
         "installed_output_law",
-        "installed_metadata_current"
+        "installed_metadata_current",
+        "selected_gaussian_local_r5"
       ],
-      "blockers": [
-        "REQ-UQS-01-03"
-      ],
+      "blockers": [],
       "deferred_ids": [],
       "requirement_results": [
         {
@@ -29731,7 +29779,7 @@
             "E02-I10-B-B01",
             "E02-X04-B03"
           ],
-          "status": "PARTIAL",
+          "status": "CONFIRMED_LOCAL_PROFILE",
           "evidence_refs": [
             "uq_composed",
             "native_posterior",
@@ -29740,16 +29788,12 @@
             "mc_output_composed",
             "report_v13_current",
             "installed_output_law",
-            "installed_metadata_current"
+            "installed_metadata_current",
+            "selected_gaussian_local_r5"
           ],
-          "basis": "Exact repeated selected-view dedup and context/profile admission are qualified; distinct unresolved views stay a non-gating hull. Four-unit precision fusion remains producer_missing/verification_missing/bridge_missing: common-estimand, disjoint-unit and prior/model-overlap verifier absent.",
-          "capability_gaps": [
-            "producer_missing",
-            "verification_missing",
-            "bridge_missing"
-          ],
-          "scope": "Named actual software/input/backend profiles only. Synthetic mathematical adequacy is not empirical causal validity, law/issuer/currentness or G acceptance.",
-          "remaining": "Duplicate selected-view and declared-law aggregation are qualified. Positive precision fusion needs independently established common estimand, distinct information units and prior/dependency relationship; no verifier/producer bridge currently supplies these facts. A conservative hull is not fusion."
+          "basis": "The selected stock producer and fresh CAS reader give STD 0.5 with coverage level 0.8 for four replayed distinct units of known variance one. Four repeats of the exact same view retain STD 1, coverage level 0.8, envelope type and one unit. Missing or incomplete cohorts, shared prior and unestablished dependency keep an unqualified hull. Tampered membership or source bytes refuse. Independent replay used a different seed/feature and an analytic numerical oracle. Historical singleton and posterior profiles retain their existing limited semantics.",
+          "capability_gaps": [],
+          "scope": "Named local controlled SyntheticWorld profile. The canonical source regenerates the complete selected IID Gaussian cohort with prior excluded and immutable selected artifacts. A fresh CAS reader verifies membership and profiles before fusing a common estimand. General empirical overlap, shared priors, and protected authority remain unestablished by this profile."
         },
         {
           "requirement_id": "REQ-UQS-01-04",
@@ -29823,7 +29867,11 @@
           "src/polisyos/scientist/nodes/builtins/simulate/uncertainty_source_projection.py",
           "tests/unit/remediation/test_uqp_02.py",
           "tests/unit/foundry/uncertainty/test_monte_carlo_b194.py"
-        ]
+        ],
+        "selected_gaussian_fusion": {
+          "commit": "83806b7d277f09807d9e8540d66dfbe93a1f6fe0",
+          "evidence_ref": "selected_gaussian_local_r5"
+        }
       }
     },
     {
@@ -47636,9 +47684,9 @@
     },
     {
       "scenario_id": "E02-I10-B",
-      "status": "PARTIAL_WITH_EXACT_REMAINDERS",
-      "commit": "containing_lane10_followup_source_commit",
-      "profile": "ExistingPython3.14.3/JAX0.8.2 CPU; CALx64True, UQ/DOEdefaultFalse with explicitlocalfloat32 controls, NumPyHMC32+32, SALib1.5.2/sklearn1.8.0; actual current wheel and compact commands in evidence catalog.",
+      "status": "QUALIFIED_NAMED_PROFILE",
+      "commit": "83806b7d277f09807d9e8540d66dfbe93a1f6fe0",
+      "profile": "ExistingPython3.14.3/JAX0.8.2 CPU; CALx64True, UQ/DOEdefaultFalse with explicitlocalfloat32 controls, NumPyHMC32+32, SALib1.5.2/sklearn1.8.0; actual current wheel and compact commands in evidence catalog. Selected Gaussian addition uses the independently replayed controlled SyntheticWorld source and separate CAS processes.",
       "evidence": [
         "installed_composed",
         "uq_composed",
@@ -47649,7 +47697,8 @@
         "mc_output_composed",
         "report_v13_current",
         "installed_output_law",
-        "installed_metadata_current"
+        "installed_metadata_current",
+        "selected_gaussian_local_r5"
       ],
       "binding_ids": [
         "E02-I10-B-B01",
@@ -47675,10 +47724,8 @@
             "TEST-UQS-01-04",
             "TEST-UQS-01-05"
           ],
-          "status": "PARTIAL",
-          "remaining_requirement_ids": [
-            "REQ-UQS-01-03"
-          ],
+          "status": "QUALIFIED_NAMED_PROFILE",
+          "remaining_requirement_ids": [],
           "evidence_refs": [
             "installed_composed",
             "uq_composed",
@@ -47689,7 +47736,8 @@
             "mc_output_composed",
             "report_v13_current",
             "installed_output_law",
-            "installed_metadata_current"
+            "installed_metadata_current",
+            "selected_gaussian_local_r5"
           ],
           "coverage_extent": "Only the declared selected producer/interface/fresh-consumer property plus actual distinguishing controls. Local criterion results retain their own native/oracle/compatibility profiles; not every backend or empirical authority."
         },

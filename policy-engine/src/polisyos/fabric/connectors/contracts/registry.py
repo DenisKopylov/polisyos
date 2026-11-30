@@ -11,21 +11,23 @@ Provides:
 from __future__ import annotations
 
 import json
+import re
 import threading
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from polisyos.common.logger import get_logger
+from polisyos.core.artifacts import ensure_directory_durable, fsync_directory, write_bytes_once
 from polisyos.core.errors import ErrorCategory, PolicyOSError
 from polisyos.fabric.connectors.contracts.evolution import EvolutionReport, SchemaEvolution
 from polisyos.fabric.connectors.contracts.governance import SchemaApprovalMetadata
-from polisyos.fabric.connectors.contracts.schema import DataSchema, SchemaVersion
+from polisyos.fabric.connectors.contracts.schema import SCHEMA_ID_PATTERN, DataSchema, SchemaVersion
 from polisyos.fabric.io.atomic import (
     atomic_write_json,
-    cleanup_orphan_tmp_files,
-    fsync_parent,
+    file_lock,
 )
 
 if TYPE_CHECKING:
@@ -35,6 +37,7 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 REGISTRY_SCHEMA_VERSION = "1.0"
+_CANONICAL_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 
 
 class SchemaNotFoundError(PolicyOSError):
@@ -175,38 +178,54 @@ class SchemaRegistry:
         version = schema.version
 
         with self._lock:
-            if schema_id not in self._schemas:
-                self._schemas[schema_id] = {}
-
-            if version in self._schemas[schema_id] and not allow_overwrite:
-                existing = self._schemas[schema_id][version]
-                if existing.content_hash != schema.content_hash:
-                    raise SchemaVersionConflictError(
-                        schema_id,
-                        existing.schema.version,
-                        version,
-                        existing_hash=existing.content_hash,
-                        new_hash=schema.content_hash,
-                    )
-                return existing
-
-            registration = SchemaRegistration.from_schema(
+            versions = self._schemas.setdefault(schema_id, {})
+            existing = versions.get(version)
+            registration = self._registration_for_write(
                 schema,
-                registered_by,
+                existing=existing,
+                registered_by=registered_by,
+                allow_overwrite=allow_overwrite,
                 approval=approval,
             )
-            self._schemas[schema_id][version] = registration
+            if registration is existing:
+                return registration
+            versions[version] = registration
 
+        self._log_registration(registration)
+        return registration
+
+    @staticmethod
+    def _registration_for_write(
+        schema: DataSchema,
+        *,
+        existing: SchemaRegistration | None,
+        registered_by: str,
+        allow_overwrite: bool,
+        approval: SchemaApprovalMetadata | None,
+    ) -> SchemaRegistration:
+        if existing is not None and not allow_overwrite:
+            if existing.content_hash != schema.content_hash:
+                raise SchemaVersionConflictError(
+                    schema.schema_id,
+                    existing.schema.version,
+                    schema.version,
+                    existing_hash=existing.content_hash,
+                    new_hash=schema.content_hash,
+                )
+            return existing
+        return SchemaRegistration.from_schema(schema, registered_by, approval=approval)
+
+    @staticmethod
+    def _log_registration(registration: SchemaRegistration) -> None:
+        schema = registration.registered_schema
         logger.info(
             "Schema registered",
             extra={
-                "schema_id": schema_id,
-                "version": str(version),
+                "schema_id": schema.schema_id,
+                "version": str(schema.version),
                 "content_hash": registration.content_hash,
             },
         )
-
-        return registration
 
     def get(self, schema_id: str, version: SchemaVersion | None = None) -> DataSchema:
         """
@@ -333,80 +352,136 @@ class SchemaRegistry:
 
 class FileBackedSchemaRegistry(SchemaRegistry):
     """
-    Schema registry with file-based persistence.
+    Schema registry with one directory per exact stored identity.
 
-    Stores schemas as JSON files in a directory structure:
+    Stores schemas under ``_by_schema_id/<schema_id>/<version>.json``. Opening
+    an older registry validates its stored records before moving their original
+    bytes out of the former dot-to-underscore directories.
 
-        base_dir/
-            schema.id.name/
-                1.0.0.json
-                1.1.0.json
-                2.0.0.json
+    Conflicting records for the same ID and version stop migration.
     """
 
     def __init__(self, base_dir: Path) -> None:
         super().__init__()
         self._base_dir = base_dir
-        self._base_dir.mkdir(parents=True, exist_ok=True)
-        cleanup_orphan_tmp_files(self._base_dir)
-        self._load_all()
+        self._canonical_root = base_dir / "_by_schema_id"
+        self._lock_path = base_dir / ".schema_registry.lock"
+        ensure_directory_durable(base_dir)
+        with file_lock(self._lock_path):
+            if self._canonical_root.is_symlink():
+                raise ValueError("Schema registry storage root must be a directory")
+            self._recover_temporary_records()
+            self._load_all()
+
+    def _recover_temporary_records(self) -> None:
+        version = _CANONICAL_VERSION
+        writer_name = rf"(?:\.{version}\.json\.[^.]+\.tmp|{version}\.json\.tmp-[0-9a-f]{{32}})"
+        for path in self._canonical_root.glob("*/*"):
+            if (
+                not path.parent.is_symlink()
+                and re.fullmatch(SCHEMA_ID_PATTERN, path.parent.name) is not None
+                and re.fullmatch(writer_name, path.name) is not None
+            ):
+                with suppress(OSError):
+                    path.unlink()
 
     def _schema_dir(self, schema_id: str) -> Path:
-        """Get directory for a schema."""
-        safe_id = schema_id.replace(".", "_")
-        return self._base_dir / safe_id
+        if re.fullmatch(SCHEMA_ID_PATTERN, schema_id) is None:
+            raise ValueError(f"Invalid schema identity: {schema_id!r}")
+        path = self._canonical_root / schema_id
+        if self._canonical_root.is_symlink() or path.is_symlink():
+            raise ValueError(f"Invalid schema registry directory: {path}")
+        return path
 
     def _schema_file(self, schema_id: str, version: SchemaVersion) -> Path:
-        """Get file path for a specific schema version."""
         return self._schema_dir(schema_id) / f"{version}.json"
 
+    def _prepare_schema_directory(self, path: Path) -> None:
+        ensure_directory_durable(path.parent)
+        fsync_directory(self._base_dir)
+        fsync_directory(self._canonical_root)
+
+    def _read_registration(self, path: Path, *, legacy: bool = False) -> SchemaRegistration:
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError(f"Invalid schema registry path: {path}")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Schema registry record must be a JSON object")
+        if data.get("registry_schema_version", REGISTRY_SCHEMA_VERSION) != REGISTRY_SCHEMA_VERSION:
+            raise ValueError("Unsupported schema registry version")
+        schema = DataSchema.model_validate(data.get("schema", data))
+        expected = (
+            (self._base_dir / schema.schema_id.replace(".", "_") / path.name)
+            if legacy
+            else self._schema_file(schema.schema_id, schema.version)
+        )
+        if path != expected or SchemaVersion.parse(path.stem) != schema.version:
+            raise ValueError(
+                f"Schema registry path does not match its stored ID and version: {path}"
+            )
+        registered_at = data.get("registered_at")
+        return SchemaRegistration(
+            registered_schema=schema,
+            content_hash=data.get("content_hash", schema.content_hash),
+            registered_at=datetime.fromisoformat(registered_at)
+            if registered_at
+            else datetime.now(UTC),
+            registered_by=data.get("registered_by", ""),
+            approval=SchemaApprovalMetadata.model_validate(data.get("approval") or {}),
+        )
+
+    def _remember_registration(self, registration: SchemaRegistration) -> None:
+        schema = registration.registered_schema
+        with self._lock:
+            self._schemas.setdefault(schema.schema_id, {})[schema.version] = registration
+
     def _load_all(self) -> None:
-        """Load all schemas from disk."""
-        for schema_dir in self._base_dir.iterdir():
-            if not schema_dir.is_dir():
-                continue
-
-            for version_file in schema_dir.glob("*.json"):
+        records: dict[Path, tuple[Path, SchemaRegistration]] = {}
+        identical_legacy_files: list[tuple[Path, Path]] = []
+        for root in (self._canonical_root, self._base_dir):
+            legacy = root == self._base_dir
+            for path in sorted(root.glob("*/*.json")):
+                if (legacy and path.parent == self._canonical_root) or (
+                    not legacy and re.fullmatch(_CANONICAL_VERSION, path.stem) is None
+                ):
+                    continue
                 try:
-                    with open(version_file) as f:
-                        data = json.load(f)
-
-                    schema_payload = data.get("schema") or data
-                    version_str = version_file.stem
-                    SchemaVersion.parse(version_str)
-
-                    schema = DataSchema.model_validate(schema_payload)
-                    expected_hash = data.get("content_hash")
-                    if expected_hash and expected_hash != schema.content_hash:
-                        raise ValueError(
-                            "schema content_hash mismatch: "
-                            f"{expected_hash} != {schema.content_hash}"
-                        )
-                    registered_by = data.get("registered_by", "")
-                    approval = SchemaApprovalMetadata.model_validate(data.get("approval") or {})
-                    registered_at_raw = data.get("registered_at")
-                    registered_at = (
-                        datetime.fromisoformat(registered_at_raw)
-                        if registered_at_raw
-                        else datetime.now(UTC)
+                    registration = self._read_registration(path, legacy=legacy)
+                except (OSError, TypeError, ValueError) as exc:
+                    logger.warning(f"Failed to load schema from {path}: {exc}")
+                    continue
+                schema = registration.registered_schema
+                target = self._schema_file(schema.schema_id, schema.version)
+                existing = records.get(target)
+                if existing is None:
+                    records[target] = (path, registration)
+                    continue
+                existing_path, existing_registration = existing
+                if (
+                    registration != existing_registration
+                    and path.read_bytes() != existing_path.read_bytes()
+                ):
+                    raise ValueError(
+                        f"Conflicting schema registry records: {existing_path}, {path}"
                     )
-                    SchemaRegistration(
-                        registered_schema=schema,
-                        content_hash=expected_hash or schema.content_hash,
-                        registered_at=registered_at,
-                        registered_by=registered_by,
-                        approval=approval,
-                    )
+                identical_legacy_files.append((path, target))
 
-                    super().register(
-                        schema,
-                        registered_by,
-                        allow_overwrite=True,
-                        approval=approval,
-                    )
-
-                except Exception as exc:
-                    logger.warning(f"Failed to load schema from {version_file}: {exc}")
+        for target, (path, _) in records.items():
+            if path != target and (target.exists() or target.is_symlink()):
+                raise ValueError(f"Conflicting schema registry destination: {target}")
+        for target, (path, registration) in records.items():
+            if path != target:
+                self._prepare_schema_directory(target)
+                if not write_bytes_once(target, path.read_bytes(), durable_parent=True):
+                    raise ValueError(f"Conflicting schema registry destination: {target}")
+                path.unlink()
+                fsync_directory(path.parent)
+            self._remember_registration(registration)
+        for path, target in identical_legacy_files:
+            self._prepare_schema_directory(target)
+            fsync_directory(target.parent)
+            path.unlink()
+            fsync_directory(path.parent)
 
     def register(
         self,
@@ -416,48 +491,55 @@ class FileBackedSchemaRegistry(SchemaRegistry):
         approval: SchemaApprovalMetadata | None = None,
     ) -> SchemaRegistration:
         """Register and persist schema."""
-        registration = super().register(
-            schema,
-            registered_by,
-            allow_overwrite,
-            approval=approval,
-        )
-
-        schema_dir = self._schema_dir(schema.schema_id)
-        schema_dir.mkdir(parents=True, exist_ok=True)
-
-        schema_file = self._schema_file(schema.schema_id, schema.version)
-        payload = {
-            "registry_schema_version": REGISTRY_SCHEMA_VERSION,
-            "schema": schema.model_dump(mode="json"),
-            "content_hash": registration.content_hash,
-            "registered_at": registration.registered_at.isoformat(),
-            "registered_by": registered_by,
-            "approval": registration.approval.model_dump(mode="json"),
-        }
-
-        _atomic_write_json(schema_file, payload)
-
+        with file_lock(self._lock_path):
+            schema_file = self._schema_file(schema.schema_id, schema.version)
+            existing = (
+                self._read_registration(schema_file)
+                if schema_file.exists() or schema_file.is_symlink()
+                else None
+            )
+            registration = self._registration_for_write(
+                schema,
+                existing=existing,
+                registered_by=registered_by,
+                allow_overwrite=allow_overwrite,
+                approval=approval,
+            )
+            if registration is not existing:
+                self._prepare_schema_directory(schema_file)
+                payload = registration.model_dump(mode="json")
+                payload["registry_schema_version"] = REGISTRY_SCHEMA_VERSION
+                _atomic_write_json(schema_file, payload)
+                self._log_registration(registration)
+            self._remember_registration(registration)
         return registration
 
     def unregister(self, schema_id: str, version: SchemaVersion | None = None) -> bool:
         """Remove schema and delete from disk."""
-        result = super().unregister(schema_id, version)
-
-        if result:
+        if re.fullmatch(SCHEMA_ID_PATTERN, schema_id) is None:
+            return False
+        with file_lock(self._lock_path):
+            schema_dir = self._schema_dir(schema_id)
             if version is None:
-                schema_dir = self._schema_dir(schema_id)
-                if schema_dir.exists():
-                    import shutil
-
-                    shutil.rmtree(schema_dir)
+                files = tuple(
+                    path
+                    for path in schema_dir.glob("*.json")
+                    if re.fullmatch(_CANONICAL_VERSION, path.stem) is not None
+                )
             else:
                 schema_file = self._schema_file(schema_id, version)
-                if schema_file.exists():
-                    schema_file.unlink()
-                    fsync_parent(schema_file)
-
-        return result
+                files = (schema_file,) if schema_file.exists() else ()
+            for path in files:
+                self._read_registration(path)
+            for path in files:
+                path.unlink()
+            if files:
+                fsync_directory(schema_dir)
+                if version is None and not any(schema_dir.iterdir()):
+                    schema_dir.rmdir()
+                    fsync_directory(self._canonical_root)
+            super().unregister(schema_id, version)
+            return bool(files)
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -471,4 +553,4 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
             raise ValueError("schema registry content_hash mismatch")
 
     atomic_write_json(path, payload, validate_tmp=_validate_tmp)
-    fsync_parent(path)
+    fsync_directory(path.parent)

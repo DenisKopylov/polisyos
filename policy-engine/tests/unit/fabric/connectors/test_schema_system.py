@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
+import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -29,6 +33,7 @@ from polisyos.fabric.connectors.contracts import (
     SchemaHints,
     SchemaInference,
     SchemaNotFoundError,
+    SchemaRegistration,
     SchemaRegistry,
     SchemaRiskLevel,
     SchemaType,
@@ -40,6 +45,7 @@ from polisyos.fabric.connectors.contracts import (
     infer_schema,
     validate_dataframe_against_schema,
 )
+from polisyos.fabric.connectors.contracts import registry as schema_registry
 
 # =============================================================================
 # Fixtures
@@ -1278,24 +1284,185 @@ class TestFileBackedSchemaRegistry:
             registry = FileBackedSchemaRegistry(base_dir)
             registry.register(sample_schema)
 
-            schema_dir = base_dir / sample_schema.schema_id.replace(".", "_")
-            assert schema_dir.exists()
+            assert FileBackedSchemaRegistry(base_dir).contains(sample_schema.schema_id)
+            schema_dir = base_dir / "_by_schema_id" / sample_schema.schema_id
+            record = schema_dir / "manual-note.json"
+            record.write_bytes(b'{"owner":"another tool"}')
 
-            registry.unregister(sample_schema.schema_id)
+            assert registry.unregister(sample_schema.schema_id)
 
-            assert not schema_dir.exists()
+            assert not FileBackedSchemaRegistry(base_dir).contains(sample_schema.schema_id)
+            assert record.read_bytes() == b'{"owner":"another tool"}'
 
     def test_startup_removes_orphan_tmp_files(self, sample_schema: DataSchema) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             base_dir = Path(tmpdir)
-            orphan = base_dir / ".schema.tmp"
-            orphan.write_text("{not-json", encoding="utf-8")
+            schema_dir = base_dir / "_by_schema_id" / sample_schema.schema_id
+            schema_dir.mkdir(parents=True)
+            normal_write = schema_dir / ".1.0.0.json.abcd1234.tmp"
+            migration_write = schema_dir / f"1.0.0.json.tmp-{'a' * 32}"
+            unrelated = (base_dir / "settings.tmp", schema_dir / "editor.tmp")
+            for path in (normal_write, migration_write, *unrelated):
+                path.write_text("unpublished working data", encoding="utf-8")
 
             registry = FileBackedSchemaRegistry(base_dir)
             registry.register(sample_schema)
 
-            assert not orphan.exists()
+            assert not normal_write.exists() and not migration_write.exists()
+            assert all(path.read_text() == "unpublished working data" for path in unrelated)
             assert registry.get(sample_schema.schema_id).content_hash == sample_schema.content_hash
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_distinct_schema_paths_survive_a_fresh_process_and_scoped_removal(
+        self, sample_schema: DataSchema, tmp_path: Path, reverse: bool
+    ) -> None:
+        dotted = sample_schema.model_copy(update={"schema_id": "provider.shared_metric"})
+        underscored = sample_schema.model_copy(update={"schema_id": "provider_shared.metric"})
+        newer = dotted.model_copy(update={"version": SchemaVersion(2, 0, 0)})
+        matching = [dotted, underscored]
+        if reverse:
+            matching.reverse()
+        registry = FileBackedSchemaRegistry(tmp_path)
+        for schema in (*matching, newer, sample_schema):
+            registry.register(schema)
+
+        reader = """
+from pathlib import Path
+import json
+import sys
+from polisyos.fabric.connectors.contracts import FileBackedSchemaRegistry
+
+registry = FileBackedSchemaRegistry(Path(sys.argv[1]))
+print(json.dumps({name: [str(version) for version in registry.list_versions(name)]
+                  for name in registry.list_schemas()}))
+"""
+        result = subprocess.check_output(
+            [sys.executable, "-B", "-c", reader, str(tmp_path)],
+            text=True,
+        )
+        assert json.loads(result) == {
+            dotted.schema_id: ["1.0.0", "2.0.0"],
+            underscored.schema_id: ["1.0.0"],
+            sample_schema.schema_id: ["1.0.0"],
+        }
+        assert registry.unregister(dotted.schema_id, dotted.version)
+        assert registry.unregister(dotted.schema_id)
+        fresh = FileBackedSchemaRegistry(tmp_path)
+        assert not fresh.contains(dotted.schema_id)
+        assert fresh.get(underscored.schema_id) == underscored
+        assert fresh.get(sample_schema.schema_id) == sample_schema
+
+    def test_migrates_legacy_records_by_their_actual_ids_and_preserves_metadata(
+        self, sample_schema: DataSchema, tmp_path: Path
+    ) -> None:
+        dotted = sample_schema.model_copy(update={"schema_id": "provider.shared_metric"})
+        underscored = sample_schema.model_copy(
+            update={"schema_id": "provider_shared.metric", "version": SchemaVersion(1, 2, 0)}
+        )
+        approval = SchemaApprovalMetadata(owner="fabric-owner", reviewer="fabric-reviewer")
+        registration = SchemaRegistration(
+            registered_schema=dotted,
+            content_hash=dotted.content_hash,
+            registered_at=datetime(2024, 3, 1, tzinfo=UTC),
+            registered_by="legacy-owner",
+            approval=approval,
+        )
+        old_directory = tmp_path / "provider_shared_metric"
+        old_directory.mkdir()
+        wrapped_path = old_directory / "1.0.0.json"
+        payload = registration.model_dump(mode="json")
+        payload["registry_schema_version"] = "1.0"
+        wrapped_path.write_text(json.dumps(payload), encoding="utf-8")
+        bare_path = old_directory / "1.2.json"
+        bare_path.write_text(underscored.model_dump_json(), encoding="utf-8")
+        malformed = old_directory / "4.0.0.json"
+        malformed.write_text(underscored.model_dump_json(), encoding="utf-8")
+        original_wrapped = wrapped_path.read_bytes()
+        original_bare = bare_path.read_bytes()
+
+        registry = FileBackedSchemaRegistry(tmp_path)
+        assert registry.get_registration(dotted.schema_id) == registration
+        assert registry.get(underscored.schema_id) == underscored
+        modern = tmp_path / "_by_schema_id"
+        assert (modern / dotted.schema_id / "1.0.0.json").read_bytes() == original_wrapped
+        assert (modern / underscored.schema_id / "1.2.0.json").read_bytes() == original_bare
+        assert not wrapped_path.exists() and not bare_path.exists()
+        assert malformed.read_bytes() == original_bare
+        assert registry.list_versions(underscored.schema_id) == [SchemaVersion(1, 2, 0)]
+
+        fresh = FileBackedSchemaRegistry(tmp_path)
+        assert fresh.get_registration(dotted.schema_id) == registration
+        assert fresh.get(underscored.schema_id) == underscored
+        assert fresh.unregister(underscored.schema_id)
+        assert FileBackedSchemaRegistry(tmp_path).get_registration(dotted.schema_id) == registration
+
+    def test_refuses_conflicting_legacy_identity_without_overwriting_either_record(
+        self, sample_schema: DataSchema, tmp_path: Path
+    ) -> None:
+        FileBackedSchemaRegistry(tmp_path).register(sample_schema)
+        current = tmp_path / "_by_schema_id" / sample_schema.schema_id / "1.0.0.json"
+        original = current.read_bytes()
+        conflicting = sample_schema.model_copy(update={"required_completeness": 0.25})
+        old_directory = tmp_path / sample_schema.schema_id.replace(".", "_")
+        old_directory.mkdir()
+        legacy = old_directory / current.name
+        legacy.write_text(conflicting.model_dump_json(), encoding="utf-8")
+        competing = legacy.read_bytes()
+        other = sample_schema.model_copy(update={"schema_id": "a.legacy"})
+        untouched = tmp_path / "a_legacy" / "1.0.0.json"
+        untouched.parent.mkdir()
+        untouched.write_text(other.model_dump_json(), encoding="utf-8")
+
+        with pytest.raises(ValueError, match="Conflicting schema registry records"):
+            FileBackedSchemaRegistry(tmp_path)
+
+        assert current.read_bytes() == original
+        assert legacy.read_bytes() == competing
+        assert untouched.exists()
+
+    def test_resumes_migration_after_publishing_the_exact_copy(
+        self, sample_schema: DataSchema, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        expected = SchemaRegistration.from_schema(sample_schema, registered_by="original-owner")
+        current = tmp_path / "_by_schema_id" / sample_schema.schema_id / "1.0.0.json"
+        legacy = tmp_path / sample_schema.schema_id.replace(".", "_") / current.name
+        original = expected.model_dump_json().encode()
+        legacy.parent.mkdir()
+        legacy.write_bytes(original)
+        publish = schema_registry.write_bytes_once
+
+        def publish_then_interrupt(path: Path, data: bytes, *, durable_parent: bool) -> bool:
+            assert path == current and data == original and durable_parent
+            assert publish(path, data, durable_parent=durable_parent)
+            raise OSError("interrupted before legacy retirement")
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(schema_registry, "write_bytes_once", publish_then_interrupt)
+            with pytest.raises(OSError, match="interrupted before legacy retirement"):
+                FileBackedSchemaRegistry(tmp_path)
+        assert current.read_bytes() == legacy.read_bytes() == original
+
+        registry = FileBackedSchemaRegistry(tmp_path)
+
+        assert registry.get_registration(sample_schema.schema_id) == expected
+        assert current.read_bytes() == original
+        assert not legacy.exists()
+
+    def test_register_resolves_current_file_after_another_instance_opens(
+        self, sample_schema: DataSchema, tmp_path: Path
+    ) -> None:
+        first = FileBackedSchemaRegistry(tmp_path)
+        second = FileBackedSchemaRegistry(tmp_path)
+        persisted = first.register(sample_schema, registered_by="original-owner")
+        assert second.register(sample_schema, registered_by="later-reader") == persisted
+        conflicting = sample_schema.model_copy(update={"required_completeness": 0.25})
+
+        with pytest.raises(SchemaVersionConflictError):
+            second.register(conflicting)
+
+        assert FileBackedSchemaRegistry(tmp_path).get_registration(sample_schema.schema_id) == (
+            persisted
+        )
 
 
 # =============================================================================

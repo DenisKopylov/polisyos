@@ -157,6 +157,13 @@ note. Compatible additions should produce a migration plan. The regression
 coverage for this policy lives in `tests/repo_quality/tools/test_fabric_schema_governance.py`
 and `tests/unit/fabric/connectors/test_contract_system.py`.
 
+`FileBackedSchemaRegistry` stores each validated schema identifier and version
+under `_by_schema_id/<schema_id>/<version>.json`. On open it verifies intact
+legacy registrations, publishes their exact bytes to the selected path, and
+only then retires the corresponding legacy file. Registration time and approval
+are preserved. Conflicting records for one identifier and version stop the
+migration. An executable that predates this layout needs a pre-migration copy.
+
 ## Registry Tests
 
 Use these as the documentation-linked registry checks before changing connector

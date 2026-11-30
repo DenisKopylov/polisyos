@@ -4,7 +4,7 @@ import pytest
 
 from polisyos.core.artifacts.graph import NodeStatus, resolve_dependency_graph
 from polisyos.core.artifacts.ids import ArtifactID
-from polisyos.core.artifacts.manifest import ArtifactRef, InputRef
+from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 
 
@@ -14,7 +14,7 @@ def _put_json(
     *,
     kind: str,
     inputs: list[InputRef] | None = None,
-):
+) -> ArtifactRef:
     return store.put_json(
         payload,
         PutOptions(
@@ -22,6 +22,7 @@ def _put_json(
             media_type="application/json",
             inputs=inputs,
         ),
+        return_selected_profile=True,
     )
 
 
@@ -47,6 +48,75 @@ def test_resolve_dependency_graph_traverses_inputs(store: FileSystemCAS) -> None
     assert graph.nodes[root.artifact_id.hex].status == NodeStatus.PRESENT
     assert graph.nodes[mid.artifact_id.hex].status == NodeStatus.PRESENT
     assert graph.nodes[leaf.artifact_id.hex].status == NodeStatus.PRESENT
+
+
+@pytest.mark.parametrize("reverse_inputs", [False, True])
+def test_dependency_graph_expands_shared_inputs_at_their_shortest_depth(
+    store: FileSystemCAS,
+    reverse_inputs: bool,
+) -> None:
+    outside = _put_json(store, {"outside": 1}, kind="test.outside")
+    leaf = _put_json(
+        store,
+        {"leaf": 1},
+        kind="test.leaf",
+        inputs=[input_ref_from_artifact_ref(outside, role="outside")],
+    )
+    shared = _put_json(
+        store,
+        {"shared_bytes": 1},
+        kind="test.shared",
+        inputs=[input_ref_from_artifact_ref(leaf, role="leaf")],
+    )
+    alternate = _put_json(store, {"shared_bytes": 1}, kind="test.alternate")
+    assert alternate.artifact_id == shared.artifact_id
+    assert alternate.manifest_profile_sha256 != shared.manifest_profile_sha256
+    detour = _put_json(
+        store,
+        {"detour": 1},
+        kind="test.detour",
+        inputs=[
+            input_ref_from_artifact_ref(shared, role="indirect"),
+            input_ref_from_artifact_ref(alternate, role="alternate"),
+        ],
+    )
+    root_inputs = [
+        input_ref_from_artifact_ref(shared, role="direct"),
+        input_ref_from_artifact_ref(detour, role="detour"),
+    ]
+    if reverse_inputs:
+        root_inputs.reverse()
+    root = _put_json(store, {"root": 1}, kind="test.root", inputs=root_inputs)
+
+    graph = resolve_dependency_graph(store, root, max_depth=2, max_nodes=6)
+    nodes = {
+        (node.artifact_id.hex, node.manifest_profile_sha256): node for node in graph.nodes.values()
+    }
+    selected_node = nodes[shared.artifact_id.hex, shared.manifest_profile_sha256]
+    assert (selected_node.depth, selected_node.status, selected_node.role) == (
+        1,
+        NodeStatus.PRESENT,
+        "direct",
+    )
+    alternate_node = nodes[alternate.artifact_id.hex, alternate.manifest_profile_sha256]
+    assert (alternate_node.depth, alternate_node.kind) == (2, "test.alternate")
+    leaf_node = nodes[leaf.artifact_id.hex, leaf.manifest_profile_sha256]
+    assert (leaf_node.depth, leaf_node.status) == (2, NodeStatus.PRESENT)
+    boundary_node = nodes[outside.artifact_id.hex, outside.manifest_profile_sha256]
+    assert (boundary_node.depth, boundary_node.status) == (3, NodeStatus.SKIPPED_MAX_DEPTH)
+    assert graph.missing_nodes == [boundary_node]
+    assert not graph.is_complete
+
+    parents_of_shared = {
+        (edge.parent_id.hex, edge.parent_manifest_profile_sha256, edge.role)
+        for edge in graph.edges
+        if edge.child_id == shared.artifact_id
+        and edge.child_manifest_profile_sha256 == shared.manifest_profile_sha256
+    }
+    assert parents_of_shared == {
+        (root.artifact_id.hex, root.manifest_profile_sha256, "direct"),
+        (detour.artifact_id.hex, detour.manifest_profile_sha256, "indirect"),
+    }
 
 
 def test_resolve_dependency_graph_reports_missing_dependency(store: FileSystemCAS) -> None:

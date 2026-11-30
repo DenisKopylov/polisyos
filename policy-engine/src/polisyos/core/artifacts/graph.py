@@ -107,7 +107,7 @@ def resolve_dependency_graph(
     """
     Resolve transitive CAS dependencies through ArtifactManifest.inputs.
 
-    The traversal is iterative (stack-based) to avoid Python recursion limits.
+    Expand each artifact view at its shortest distance from the root.
     """
     root_ref = root_id if isinstance(root_id, ArtifactRef) else None
     root_artifact_id = root_ref.artifact_id if root_ref is not None else root_id
@@ -125,12 +125,12 @@ def resolve_dependency_graph(
     budget_check_interval = max(1, int(batch_size))
     visited_since_budget_check = 0
     expanded: set[str] = set()
-    stack: deque[tuple[ArtifactID, str | None, ArtifactID | None, str | None, str, int]] = deque(
+    pending: deque[tuple[ArtifactID, str | None, ArtifactID | None, str | None, str, int]] = deque(
         [(root_artifact_id, root_profile, None, None, root_role, 0)]
     )
 
-    while stack:
-        artifact_id, profile, parent_id, parent_profile, role, depth = stack.pop()
+    while pending:
+        artifact_id, profile, parent_id, parent_profile, role, depth = pending.popleft()
         hex_id = artifact_id.hex
         node_key = _dependency_node_key(hex_id, profile)
 
@@ -240,9 +240,10 @@ def resolve_dependency_graph(
                 continue
 
         node.status = NodeStatus.PRESENT
-        for input_ref in manifest.inputs:
+        # Keep the existing sibling priority for inputs at the same depth.
+        for input_ref in reversed(manifest.inputs):
             input_profile = input_ref.manifest_profile_sha256 if preserve_profiles else None
-            stack.append(
+            pending.append(
                 (
                     input_ref.artifact_id,
                     input_profile,

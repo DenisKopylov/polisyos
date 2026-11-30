@@ -157,7 +157,9 @@ export function AcquisitionGrowthBacklog({
               <span className="text-muted-foreground block text-xs">
                 {t("pages.cycleBoard.acquisition.backlog.score")}
               </span>
-              <span>{row.ranking_score.toFixed(1)}</span>
+              <span>
+                {row.ranking_score === 0 ? "0.0" : String(row.ranking_score)}
+              </span>
             </div>
             <div>
               <span className="text-muted-foreground block text-xs">

@@ -14,7 +14,7 @@ function row(
 ): AcquisitionBacklogProjection {
   return {
     authority_boundary: "ranking_only_not_voi",
-    binding_confidence: 0,
+    binding_confidence: rankingScore / routeDemand,
     classification_basis: "not_established",
     gap_class: "not_established",
     rank,
@@ -118,6 +118,37 @@ describe("AcquisitionGrowthBacklog", () => {
       );
     },
   );
+
+  it("keeps a small nonzero score and distinct neighboring scores visible in server order", () => {
+    render(
+      <LocaleProvider>
+        <AcquisitionGrowthBacklog
+          backlog={[
+            row("higher.score", 3, 1, 0.24),
+            row("zero.score", 1, 2, 0),
+            row("neighboring.score", 4, 1, 0.21),
+            row("small.score", 2, 1, 0.04),
+          ]}
+        />
+      </LocaleProvider>,
+    );
+
+    const board = screen.getByTestId("acquisition-growth-backlog");
+    expect(board).toHaveAttribute("data-ranking-score-spread", "varies");
+    expect(board).toHaveTextContent(/1 of 4 ranking scores is 0\.0/iu);
+    const rankedRows = within(board).getAllByRole("listitem");
+    expect(rankedRows.map((item) => item.dataset.variableId)).toEqual([
+      "zero.score",
+      "small.score",
+      "higher.score",
+      "neighboring.score",
+    ]);
+    expect(within(rankedRows[0]!).getByText("0.0")).toBeVisible();
+    expect(within(rankedRows[1]!).getByText("0.04")).toBeVisible();
+    expect(within(rankedRows[2]!).getByText("0.24")).toBeVisible();
+    expect(within(rankedRows[3]!).getByText("0.21")).toBeVisible();
+    expect(board).toHaveTextContent("ranking_only_not_voi");
+  });
 
   it("labels local ordering without changing source ordinals", async () => {
     const user = userEvent.setup();

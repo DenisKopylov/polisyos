@@ -3087,7 +3087,7 @@ class FileSystemCAS:
             aid, _profile_sha256, ref = _artifact_reference(artifact_id)
         except ValidationError:
             supplied_id = getattr(artifact_id, "artifact_id", artifact_id)
-            if isinstance(supplied_id, ArtifactID):
+            if type.__subclasscheck__(ArtifactID, type(supplied_id)):
                 supplied_id = supplied_id.root
             result_id = supplied_id if isinstance(supplied_id, str) else "<malformed-artifact-id>"
             message = (
@@ -3905,7 +3905,7 @@ class FileSystemCAS:
         """
         _validate_return_selected_profile(return_selected_profile)
         sha = content_hash(data)
-        aid = ArtifactID.from_sha256_hex(sha)
+        aid = ArtifactID.model_validate("sha256:" + sha)
         self._require_input_owners(opts)
 
         if not self._hpc_enabled or self._tracer is None:

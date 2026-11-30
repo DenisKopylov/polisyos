@@ -7,10 +7,13 @@ import builtins
 import functools
 import importlib.util
 import json
+import subprocess
 import sys
 import types
 import typing
 from contextlib import nullcontext
+from dataclasses import fields
+from datetime import UTC, datetime
 from functools import wraps
 from itertools import pairwise
 from pathlib import Path
@@ -2235,6 +2238,231 @@ from polisyos.dataclass_base_fixture import First as Base
 class Child(Base):
     """A fieldless source-owned extension."""
 '''
+
+
+def test_dataclass_factory_proof_reopens_holders_without_calling_factory(tmp_path: Path) -> None:
+    product = Path(__file__).resolve().parents[4]
+    program = r'''
+from dataclasses import fields
+import hashlib
+import importlib.util
+from pathlib import Path
+import sys
+import types
+
+product, root = (Path(argument).resolve() for argument in sys.argv[1:])
+site = Path(sys.prefix) / "lib/python3.14/site-packages"
+sys.path[:0] = [str(root), str(product / "src"), str(site)]
+plain_imports = sys.meta_path[:]
+
+def load_source(name, relative):
+    spec = importlib.util.spec_from_file_location(name, product / relative)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+ledger = load_source("_factory_fixture_ledger", "src/polisyos/runtime/quality/confidence_ledger.py")
+recorder = load_source("_factory_fixture_recorder", "tools/loaded_execution_capture.py")
+sys.meta_path[:] = plain_imports
+
+provider_name = "tools._factory_witness"
+consumer_name = "tools._factory_consumer"
+sources = {
+    "tools": b"",
+    provider_name: b"""from __future__ import annotations
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+def stamp() -> str:
+    raise AssertionError((UTC, datetime))
+
+def needs_argument(value=1):
+    return value
+
+@dataclass(frozen=True, slots=True)
+class Local:
+    instant: str = field(default_factory=stamp)
+
+@dataclass
+class Inline:
+    instant: str = field(default_factory=lambda: "never accepted")
+
+@dataclass
+class NonzeroArity:
+    instant: str = field(default_factory=needs_argument)
+""",
+    consumer_name: b"""from __future__ import annotations
+from dataclasses import dataclass, field
+from tools._factory_witness import stamp as selected
+
+@dataclass
+class Imported:
+    instant: str = field(default_factory=selected)
+""",
+}
+roster = {}
+for name, data in sources.items():
+    path = Path("tools/__init__.py") if name == "tools" else Path(*name.split(".")).with_suffix(".py")
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_bytes(data)
+    roster[name] = recorder.ExpectedSource(path.as_posix(), hashlib.sha256(data).hexdigest())
+assert "tools" not in sys.modules
+capture = recorder.SourceExecutionCapture(root, roster, exports={provider_name: {"stamp"}})
+capture.install()
+provider, consumer = (importlib.import_module(name) for name in (provider_name, consumer_name))
+assert fields(provider.Local)[0].default_factory is provider.stamp
+assert fields(consumer.Imported)[0].default_factory is provider.stamp
+analysis = ledger._IntegrityAnalysisContext()
+
+def retained():
+    return ledger._N5LockedOptionalImports(root, analysis, capture, lambda _: None)
+
+def route(module, name, recorded):
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        return ledger._source_module_import_route(
+            root, module, name, directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded,
+            ),
+        )
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+def refuse(module, name, recorded):
+    try:
+        route(module, name, recorded)
+    except ledger.ConfidenceLedgerError as exc:
+        assert exc.code == "canonical_loaded_runtime_mismatch"
+        assert "decorated direct source binding is unresolved" in exc.detail
+    else:
+        raise AssertionError("unqualified dataclass factory accepted")
+
+observed = retained()
+refuse(provider_name, "Local", None)
+refuse(provider_name, "Inline", observed)
+refuse(provider_name, "NonzeroArity", observed)
+assert route(provider_name, "Local", observed) == ("symbol", provider_name, "Local")
+assert route(consumer_name, "Imported", observed) == ("symbol", consumer_name, "Imported")
+assert provider.Local(instant="old").instant == consumer.Imported(instant="old").instant == "old"
+
+without_clock = retained()
+without_clock.events.pop((provider_name, "datetime"))
+refuse(provider_name, "Local", without_clock)
+without_import = retained()
+without_import.events.pop((consumer_name, provider_name))
+refuse(consumer_name, "Imported", without_import)
+
+default = fields(provider.Local)[0]
+default.default_factory = list
+refuse(provider_name, "Local", observed)
+default.default_factory = provider.stamp
+code = provider.stamp.__code__
+provider.stamp.__code__ = code.replace()
+refuse(provider_name, "Local", observed)
+provider.stamp.__code__ = code
+assert route(provider_name, "Local", observed) == ("symbol", provider_name, "Local")
+
+replacement = types.FunctionType(code, provider.stamp.__globals__, "stamp")
+provider.stamp = replacement
+refuse(provider_name, "Local", observed)
+assert capture.failure_reason == "retained_export_changed"
+'''
+    result = subprocess.run(  # noqa: S603 - fixed local interpreter and source fixture
+        [sys.executable, "-I", "-S", "-B", "-c", program, str(product), str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=25,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.integration
+def test_retained_environment_fingerprint_default_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the real source-owned timestamp factory and historical field semantics."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    fingerprint = importlib.import_module("polisyos.foundry.runtime.fingerprint")
+    artifacts = importlib.import_module("polisyos.foundry.agent_sim.artifact")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+
+    def route(
+        recorded: ledger._N5LockedOptionalImports | None,
+    ) -> tuple[str, str, str | None] | None:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_module_import_route(
+                root,
+                fingerprint.__name__,
+                "EnvironmentFingerprint",
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {},
+                    {},
+                    n5_recorded_optional_imports=recorded,
+                ),
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+        route(None)
+    expected = ("symbol", fingerprint.__name__, "EnvironmentFingerprint")
+    assert route(observed) == expected
+    assert route(observed) == expected
+    timestamp = observed.capture.completed_binding(fingerprint.__name__, "_utc_now_iso")
+    field = fields(fingerprint.EnvironmentFingerprint)[-1]
+    assert field.name == "captured_at" and field.default_factory is timestamp
+    assert (
+        next(
+            item for item in fields(artifacts.AgentPolicyArtifact) if item.name == "created_at"
+        ).default_factory
+        is timestamp
+    )
+    assert artifacts.EnvironmentFingerprint is fingerprint.EnvironmentFingerprint
+    arguments = {
+        "python_version": "3.14",
+        "platform_system": "test",
+        "platform_machine": "test",
+        "jax_version": "test",
+        "jaxlib_version": "test",
+        "xla_flags": "",
+        "x64_enabled": False,
+        "deterministic_ops": False,
+        "cpu_count": 1,
+        "cuda_version": None,
+        "cudnn_version": None,
+        "device_name": None,
+        "determinism_tier": fingerprint.DeterminismTier.STATISTICAL,
+        "random_seed": 1,
+    }
+    historical = "2021-02-03T04:05:06.123400+00:00"
+    assert (
+        fingerprint.EnvironmentFingerprint(**arguments, captured_at=historical).captured_at
+        == historical
+    )
+    before = datetime.now(UTC)
+    generated = fingerprint.EnvironmentFingerprint(**arguments).captured_at
+    assert generated.endswith("+00:00")
+    assert before <= datetime.fromisoformat(generated) <= datetime.now(UTC)
+
+    without_clock = ledger._n5_locked_optional_imports(root, analysis)
+    assert without_clock is not None
+    without_clock.events.pop((fingerprint.__name__, "datetime"))
+    with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+        route(without_clock)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(field, "default_factory", list)
+        with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+            route(observed)
+    assert route(observed) == expected
 
 
 @pytest.fixture

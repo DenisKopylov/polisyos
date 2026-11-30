@@ -17421,6 +17421,128 @@ def _source_dataclass_named_constant_body(
     return expected
 
 
+def _source_retained_dataclass_factory(
+    node: ast.Name,
+    *,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    repo_root: Path,
+    recorded_imports: _N5LockedOptionalImports,
+) -> object:
+    """Reopen one named factory and its initializer imports without calling it."""
+    analysis = _active_integrity_analysis()
+    if recorded_imports.root != repo_root or recorded_imports.analysis is not analysis:
+        return _SOURCE_DERIVATION_FAILED
+    try:
+        relative = _repository_module_source(repo_root, module_name)
+        if relative is None or not recorded_imports.retains_repository_source(
+            module, module_name, relative
+        ):
+            return _SOURCE_DERIVATION_FAILED
+        sites = _module_scope_direct_binding_sites(tree, node.id)
+        if len(sites) != 1:
+            return _SOURCE_DERIVATION_FAILED
+        kind, statement, alias = sites[0]
+        if statement not in tree.body or statement.lineno >= node.lineno:
+            return _SOURCE_DERIVATION_FAILED
+        provider, provider_name, provider_tree, export = module, module_name, tree, node.id
+        function = _passive_capture_lookup(vars(module), node.id)
+        if type(function) is not types.FunctionType:
+            return _SOURCE_DERIVATION_FAILED
+        if kind == "import_from" and isinstance(statement, ast.ImportFrom) and alias is not None:
+            package = (
+                module_name if relative.name == "__init__.py" else module_name.rpartition(".")[0]
+            )
+            provider_name = _resolve_import_from_base(statement, package)
+            if provider_name is None:
+                return _SOURCE_DERIVATION_FAILED
+            provider_relative = _repository_module_source(repo_root, provider_name)
+            provider = _passive_capture_lookup(sys.modules, provider_name)
+            if (
+                type(provider) is not types.ModuleType
+                or provider_relative is None
+                or not recorded_imports.retains_repository_source(
+                    provider, provider_name, provider_relative
+                )
+            ):
+                return _SOURCE_DERIVATION_FAILED
+            relative = provider_relative
+            provider_tree = recorded_imports.analysis.source_tree(repo_root / relative)
+            export = alias.name
+            recorded_imports._initializer_edge(
+                module_name, provider_name, statement, alias, expected_export=function
+            )
+        elif kind != "local":
+            return _SOURCE_DERIVATION_FAILED
+
+        declarations = _module_scope_direct_binding_sites(provider_tree, export)
+        if len(declarations) != 1:
+            return _SOURCE_DERIVATION_FAILED
+        kind, definition, _alias = declarations[0]
+        code = function.__code__
+        capture = recorded_imports.capture
+        if not (
+            kind == "local"
+            and isinstance(definition, ast.FunctionDef)
+            and definition in provider_tree.body
+            and not definition.decorator_list
+            and not definition.type_params
+            and _source_parameter_nodes(definition) == ()
+            and type(function.__module__) is str
+            and function.__module__ == provider_name
+            and function.__name__ == export
+            and function.__qualname__ == export
+            and function.__globals__ is vars(provider)
+            and function.__builtins__ is vars(_builtins)
+            and function.__closure__ is None
+            and _source_function_defaults_match(function, definition)
+            and code.co_qualname == export
+            and code.co_firstlineno == definition.lineno
+            and not code.co_flags & (_inspect.CO_GENERATOR | _inspect.CO_COROUTINE)
+            and not any(type(value) is types.CodeType for value in code.co_consts)
+            and capture.completed_binding(provider_name, export) is function
+            and capture._code_belongs_to(capture.completed(provider_name).code, code)
+        ):
+            return _SOURCE_DERIVATION_FAILED
+
+        globals_used = {
+            instruction.argval
+            for instruction in dis.get_instructions(code)
+            if instruction.opname == "LOAD_GLOBAL"
+        }
+        package = (
+            provider_name if relative.name == "__init__.py" else provider_name.rpartition(".")[0]
+        )
+        for name in sorted(globals_used):
+            selected = _source_import_binding(
+                name,
+                tree=provider_tree,
+                module=provider,
+                module_name=provider_name,
+                repo_root=repo_root,
+            )
+            if selected is _SOURCE_DERIVATION_FAILED:
+                return _SOURCE_DERIVATION_FAILED
+            if _passive_capture_lookup(vars(provider), name) is _NO_EXECUTION_BINDING:
+                continue
+            sites = _module_scope_direct_binding_sites(provider_tree, name)
+            if len(sites) != 1:
+                return _SOURCE_DERIVATION_FAILED
+            kind, statement, alias = sites[0]
+            if kind != "import_from" or not isinstance(statement, ast.ImportFrom) or alias is None:
+                return _SOURCE_DERIVATION_FAILED
+            base = _resolve_import_from_base(statement, package)
+            if base is None:
+                return _SOURCE_DERIVATION_FAILED
+            recorded_imports._initializer_edge(
+                provider_name, base, statement, alias, expected_export=selected
+            )
+        return function
+    except (AttributeError, ImportError, OSError, RuntimeError, SyntaxError, TypeError, ValueError):
+        return _SOURCE_DERIVATION_FAILED
+
+
 def _source_dataclass_value(
     node: ast.expr,
     *,
@@ -17428,9 +17550,10 @@ def _source_dataclass_value(
     module: types.ModuleType,
     module_name: str,
     repo_root: Path | None = None,
+    recorded_imports: _N5LockedOptionalImports | None = None,
     depth: int = 0,
 ) -> object:
-    """Evaluate only source literals, exact builtins, Enum members, and dataclasses.field."""
+    """Project closed dataclass values and independently held factory references."""
 
     if depth > 40:
         return _SOURCE_DERIVATION_FAILED
@@ -17508,12 +17631,6 @@ def _source_dataclass_value(
                 repo_root=repo_root,
                 depth=depth + 1,
             )
-            if value is _SOURCE_DERIVATION_FAILED:
-                return _SOURCE_DERIVATION_FAILED
-            if keyword.arg in {"init", "repr", "compare", "kw_only"} and type(value) is not bool:
-                return _SOURCE_DERIVATION_FAILED
-            if keyword.arg == "hash" and value is not None and type(value) is not bool:
-                return _SOURCE_DERIVATION_FAILED
             if keyword.arg == "default_factory" and not any(
                 value is candidate
                 for candidate in (
@@ -17524,6 +17641,25 @@ def _source_dataclass_value(
                     _builtins.frozenset,
                 )
             ):
+                if (
+                    not isinstance(keyword.value, ast.Name)
+                    or repo_root is None
+                    or recorded_imports is None
+                ):
+                    return _SOURCE_DERIVATION_FAILED
+                value = _source_retained_dataclass_factory(
+                    keyword.value,
+                    tree=tree,
+                    module=module,
+                    module_name=module_name,
+                    repo_root=repo_root,
+                    recorded_imports=recorded_imports,
+                )
+            if value is _SOURCE_DERIVATION_FAILED:
+                return _SOURCE_DERIVATION_FAILED
+            if keyword.arg in {"init", "repr", "compare", "kw_only"} and type(value) is not bool:
+                return _SOURCE_DERIVATION_FAILED
+            if keyword.arg == "hash" and value is not None and type(value) is not bool:
                 return _SOURCE_DERIVATION_FAILED
             if keyword.arg == "metadata" and type(value) is not dict:
                 return _SOURCE_DERIVATION_FAILED
@@ -18169,6 +18305,7 @@ def _source_python_dataclass_binding_supported(
     statement: ast.ClassDef,
     *,
     expected_source_bytes: bytes | None = None,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Keep one exact source snapshot around the complete dataclass proof."""
 
@@ -18203,6 +18340,7 @@ def _source_python_dataclass_binding_supported(
             relative,
             current_tree,
             declarations[0][1],
+            recorded_imports=recorded_imports,
         )
         if matches and token is not None:
             analysis.assert_sources_unchanged()
@@ -18221,6 +18359,8 @@ def _source_python_dataclass_binding_supported_body(
     relative: Path,
     tree: ast.Module,
     statement: ast.ClassDef,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Admit a dataclass only when its complete safe source projection matches runtime output."""
 
@@ -18330,6 +18470,7 @@ def _source_python_dataclass_binding_supported_body(
                     module=source_module,
                     module_name=module_name,
                     repo_root=repo_root,
+                    recorded_imports=recorded_imports,
                 )
                 if value is _SOURCE_DERIVATION_FAILED:
                     return False
@@ -22387,6 +22528,7 @@ def _source_module_direct_binding_route(
                     tree,
                     statement,
                     expected_source_bytes=source_bytes,
+                    recorded_imports=source_index.n5_recorded_optional_imports,
                 )
             )
         ):

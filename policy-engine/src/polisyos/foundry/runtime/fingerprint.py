@@ -45,6 +45,10 @@ _PACKAGE_METADATA_FAILURES = (
 _PACKAGE_VERSION_FAILURES = (PackageNotFoundError, *_PACKAGE_METADATA_FAILURES)
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
 @dataclass(frozen=True, slots=True)
 class EnvironmentFingerprint:
     """
@@ -75,7 +79,7 @@ class EnvironmentFingerprint:
     determinism_tier: DeterminismTier
     random_seed: int
 
-    captured_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    captured_at: str = field(default_factory=_utc_now_iso)
 
     @classmethod
     def capture(cls, tier: DeterminismTier, seed: int) -> EnvironmentFingerprint:

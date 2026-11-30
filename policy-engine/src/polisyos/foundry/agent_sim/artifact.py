@@ -34,6 +34,7 @@ from polisyos.foundry.agent_sim.distributions import GiniPopulationProfile
 from polisyos.foundry.runtime.fingerprint import (
     DeterminismTier,
     EnvironmentFingerprint,
+    _utc_now_iso,
 )
 
 P = TypeVar("P")
@@ -173,7 +174,7 @@ class AgentPolicyArtifact(Generic[P]):
     io_spec: IOShapeSpec
 
     serialization_format: str = "equinox_v1"
-    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    created_at: str = field(default_factory=_utc_now_iso)
     schema_version: str = "1.0"
     training_profile: TrainingProfileDescriptor | None = None
 

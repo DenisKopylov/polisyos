@@ -4004,7 +4004,7 @@ class FileSystemCAS:
         opts = _validate_prepared_core_json_write(self, prepared)
         data = prepared.data
         sha = content_hash(data)
-        aid = ArtifactID.from_sha256_hex(sha)
+        aid = ArtifactID.model_validate("sha256:" + sha)
         self._require_input_owners(opts)
         _deduplicated, _default, profile, _signature, _signing_error = (
             self._put_blob_and_manifest_once(

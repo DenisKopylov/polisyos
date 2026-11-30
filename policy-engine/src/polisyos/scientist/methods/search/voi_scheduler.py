@@ -1239,7 +1239,9 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
         scheduler._promotion_observations = list(snapshot.promotion_observations)
         scheduler._calibration_state = dict(snapshot.calibration_state)
         for observation in scheduler._observations:
-            scheduler._record_runtime_history(observation)
+            scheduler._record_runtime_history(observation, refit=False)
+        if len(scheduler._runtime_history):
+            scheduler._runtime_predictor.fit(scheduler._runtime_history)
         return scheduler
 
     def model_status(self) -> list[VOIModelStatus]:
@@ -1464,7 +1466,8 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
             cross_domain_weight=self._training_config.cross_domain_weight,
         )
 
-    def _record_runtime_history(self, observation: VOIObservation) -> None:
+    def _record_runtime_history(self, observation: VOIObservation, *, refit: bool = True) -> None:
+        """Append an admitted observation and optionally refresh the runtime predictor."""
         if observation.actual_objective_value is None:
             return
         complexity = (
@@ -1486,7 +1489,8 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
                 failure_type="timeout" if observation.timeout_occurred else None,
             )
         )
-        self._runtime_predictor.fit(self._runtime_history)
+        if refit:
+            self._runtime_predictor.fit(self._runtime_history)
 
     def _predict_duration_seconds(
         self,

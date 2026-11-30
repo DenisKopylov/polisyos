@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from polisyos.foundry.methods.selection.history import RuntimePredictor
 from polisyos.scientist.methods.search.funnel.types import CheapSignalVector, FunnelStageResult
+from polisyos.scientist.methods.search.objective import GDPGrowthObjective
 from polisyos.scientist.methods.search.pareto_registry import (
     CandidateIdentityUnavailableError,
     ParetoRegistry,
@@ -379,6 +381,119 @@ def test_predictive_voi_uses_observations_and_snapshot_round_trip() -> None:
         ),
     )[0]
     assert restored_decision.economics.scheduler_mode == "predictive"
+
+
+def test_predictive_voi_snapshot_fits_runtime_history_once_after_admission(monkeypatch) -> None:
+    scheduler = PredictiveVOIScheduler(
+        stage_costs={4: Decimal("1.0")},
+        training_config=VOITrainingConfig(min_stage_observations=3, min_promotion_observations=2),
+    )
+    objective = GDPGrowthObjective(expected_unit="fixture-unit")
+    fit_sizes: list[int] = []
+    original_fit = RuntimePredictor.fit
+
+    def counted_fit(self: RuntimePredictor, history) -> None:
+        fit_sizes.append(len(history.all_records()))
+        original_fit(self, history)
+
+    monkeypatch.setattr(RuntimePredictor, "fit", counted_fit)
+
+    for index, value in enumerate((0.1, 0.3, 0.6, 0.8, 0.9), start=1):
+        source = {
+            "simulation_results": {"gdp_change": value},
+            "metric_units": {"gdp_change": "fixture-unit"},
+        }
+        score = objective.evaluate(source)
+        assert score.score_assessment is not None
+        scheduler.observe_stage_result(
+            candidate_id=f"restore-{index}",
+            task_family="policy",
+            domain="fiscal",
+            tenant_hash="tenant",
+            stage_level=4,
+            frontier_position="near_frontier",
+            cheap_signal=CheapSignalVector(
+                expected_value_proxy=value,
+                expected_information_gain=0.2 + index / 10,
+                uncertainty_prior=0.15,
+            ),
+            actual_objective_value=score.raw_value,
+            score_assessment=score.score_assessment,
+            objective_source=source,
+            actual_promising=True,
+            duration_seconds=0.2 + index / 10,
+            compute_cost_usd=None,
+            compute_cost_origin="unknown",
+            metadata={"timestamp": float(index)},
+        )
+
+    # This numeric claim has no source-bound assessment and must remain in the
+    # scheduler snapshot without becoming runtime-training evidence.
+    scheduler.observe_stage_result(
+        candidate_id="unbound-runtime-row",
+        task_family="policy",
+        domain="fiscal",
+        tenant_hash="tenant",
+        stage_level=5,
+        actual_objective_value=0.7,
+        actual_promising=False,
+        duration_seconds=0.5,
+        compute_cost_usd=None,
+        compute_cost_origin="unknown",
+    )
+    scheduler.observe_promotion_outcome(
+        candidate_id="restore-5",
+        promoted=True,
+        task_family="policy",
+        domain="fiscal",
+        tenant_hash="tenant",
+        stage_level=4,
+    )
+    scheduler.update_calibration_state({"routing_mode": "normal", "cohort": "fixture"})
+
+    assert fit_sizes == [1, 2, 3, 4, 5]
+    assert len(scheduler.snapshot().observations) == 6
+    assert scheduler.snapshot().observations[-1].actual_objective_value is None
+    assert len(scheduler._runtime_history.all_records()) == 5
+    warm_history = scheduler._runtime_history.all_records()
+    warm_predictions = {
+        level: scheduler._runtime_predictor.predict_ms(
+            f"scientist.funnel.L{level}", n_obs=500, n_features=4
+        )
+        for level in (4, 5, 6)
+    }
+    ticket = _ticket(
+        candidate_hash="restore-future",
+        next_level=4,
+        expected_value_proxy=0.85,
+        expected_information_gain=0.4,
+        context={
+            "transfer_context": type(
+                "Transfer",
+                (),
+                {"task_family": "policy", "domain": "fiscal", "tenant_hash": "tenant"},
+            )()
+        },
+    )
+    frontier = ParetoSnapshot(
+        near_frontier_candidate_hashes=frozenset({"restore-future"}),
+        assessment_status="complete",
+    )
+    warm_decision = scheduler.prioritize([ticket], _budget(), frontier)[0]
+
+    fit_sizes.clear()
+    restored = PredictiveVOIScheduler.from_snapshot(scheduler.snapshot())
+
+    assert fit_sizes == [5]
+    assert restored.snapshot() == scheduler.snapshot()
+    assert restored._runtime_history.all_records() == warm_history
+    assert {
+        level: restored._runtime_predictor.predict_ms(
+            f"scientist.funnel.L{level}", n_obs=500, n_features=4
+        )
+        for level in (4, 5, 6)
+    } == warm_predictions
+    assert restored.prioritize([ticket], _budget(), frontier)[0] == warm_decision
 
 
 def test_predictive_voi_falls_back_under_drift() -> None:

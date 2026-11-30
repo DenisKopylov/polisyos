@@ -120,10 +120,14 @@ def _is_mutation_path(method: str, path: str) -> bool:
     )
 
 
-def _uses_route_owned_idempotency(method: str, path: str) -> bool:
+def _uses_route_owned_idempotency(
+    method: str, path: str, *, has_workflow_intent: bool = False
+) -> bool:
     """Return whether a route owns idempotency in its typed operation store."""
     return method.upper() == "POST" and (
-        path.rstrip("/") == "/api/v1/control/runs/nl" or _is_run_predictive_calibration_path(path)
+        path.rstrip("/") == "/api/v1/control/runs/nl"
+        or _is_run_predictive_calibration_path(path)
+        or (has_workflow_intent and path.rstrip("/") == "/api/v1/control/runs")
     )
 
 
@@ -407,12 +411,11 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
         legacy_idempotency_key = (
             request.headers.get("X-Idempotency-Key") if _is_mutation_path(method, path) else None
         )
-        # NL launches and run-bound predictive calibration have typed owners.
-        # Keep hashing the optional X-key for audit, but never let generic cache
-        # state return before the route validates its own scoped intent.
-        idempotency_key = (
-            legacy_idempotency_key if not _uses_route_owned_idempotency(method, path) else None
+        # Even a rejected route-owned request must reach its scoped validation.
+        route_owned = _uses_route_owned_idempotency(
+            method, path, has_workflow_intent="Idempotency-Key" in request.headers
         )
+        idempotency_key = None if route_owned else legacy_idempotency_key
         request_hash_value: str | None = None
         if legacy_idempotency_key:
             raw_body = await request.body()

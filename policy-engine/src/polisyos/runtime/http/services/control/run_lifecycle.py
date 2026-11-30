@@ -312,6 +312,8 @@ from .._control_contracts import (
 )
 from ..control_plane_store import (
     _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC,
+    _WORKFLOW_LAUNCH_PURPOSE,
+    _WORKFLOW_LAUNCH_SCOPE,
     AcquisitionActionHeadRecord,
     ControlJobExecutionAdmission,
     ControlJobExecutionAdmissionError,
@@ -327,18 +329,21 @@ from ..control_plane_store import (
     HumanDecisionWriteFence,
     PendingAcquisitionActionAuthorizationCAS,
     _PreparedAcquisitionActionHeadPublication,
+    _PreparedWorkflowLaunchPublication,
     _require_native_model_input_use_step_up_fresh,
 )
 from ..control_plane_store import (
     _completed_hte_source_invalidation_dedupe_key as _control_hte_invalidation_dedupe_key,
 )
 from ..control_worker import ControlWorker
+from ..run_operation_idempotency import RuntimeOperationIntentKey
 from .workflow_stress_intent import (
     _STRESS_INTENT_LIVE_STATE_KEY,
     _STRESS_INTENT_PAYLOAD_KEY,
     _STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY,
     _prepare_workflow_stress_selection,
     _read_workflow_stress_admission,
+    _verify_workflow_launch_request,
     _verify_workflow_stress_intent_sources,
 )
 
@@ -17610,6 +17615,115 @@ class ControlPlaneService(
                 materialization.snapshot_ref.model_dump(mode="python")
             )
 
+    def launch_idempotent_workflow_run(
+        self,
+        request: WorkflowRunRequest,
+        *,
+        idempotency_key: str,
+        request_id: str,
+        principal: RuntimePrincipal,
+        authorization_proof: object,
+        authorization_request_body: bytes,
+        authorization_query_bytes: bytes,
+    ) -> tuple[RunLaunchResponse, bool]:
+        """Claim or replay an authorized ordinary data-snapshot workflow launch."""
+        from polisyos.core.run.context import new_run_id
+
+        if (
+            not idempotency_key
+            or len(idempotency_key) > 128
+            or any(ord(character) < 33 or ord(character) > 126 for character in idempotency_key)
+        ):
+            raise unprocessable_entity(
+                "Idempotency-Key must be non-empty printable ASCII with at most 128 characters.",
+                code="workflow_launch_idempotency_key_invalid",
+            )
+        data_source = request.data_source
+        if (
+            request.mode != "workflow"
+            or request.observational_input is not None
+            or request.stress_objective_intent is not None
+            or request.registered_sql_model_input is not None
+            or data_source is None
+            or not data_source.data_snapshot_ref
+            or data_source.input_bindings_ref is not None
+            or data_source.data_view_request_ref is not None
+            or data_source.registered_sql_admission_ref is not None
+        ):
+            raise unprocessable_entity(
+                "This intent profile requires an ordinary workflow with one data snapshot.",
+                code="workflow_launch_intent_profile_unsupported",
+            )
+        policy = self._resolve_execution_policy(
+            requested_profile=request.execution_profile,
+            policy_flags=request.policy_flags,
+            principal=principal,
+        )
+        try:
+            binding = _verify_workflow_launch_request(
+                request=request,
+                scope=self._execution_scope_for_policy(policy),
+                authorization_proof=authorization_proof,
+                request_body=authorization_request_body,
+                request_query=authorization_query_bytes,
+            )
+        except ValueError as exc:
+            raise forbidden(
+                "The current authorization must bind this exact workflow request.",
+                code="workflow_launch_authorization_not_established",
+            ) from exc
+
+        key = RuntimeOperationIntentKey(
+            purpose=_WORKFLOW_LAUNCH_PURPOSE,
+            tenant_id=binding.tenant_id,
+            cell_id=binding.cell_id,
+            actor_subject_sha256=hashlib.sha256(binding.actor_subject.encode("utf-8")).hexdigest(),
+            run_id=new_run_id(),
+            intent_id=hashlib.sha256(idempotency_key.encode("ascii")).hexdigest(),
+            body_sha256=binding.resource_digest.removeprefix("sha256:"),
+            scope_kind="route",
+            scope_id=_WORKFLOW_LAUNCH_SCOPE,
+        )
+        claim = self._control_store.begin_runtime_operation_intent(key)
+        if claim.disposition == "body_conflict":
+            raise conflict(
+                "Idempotency-Key already belongs to a different workflow request.",
+                code="workflow_launch_intent_body_conflict",
+            )
+        if claim.disposition == "completed":
+            try:
+                return self._control_store.resolve_completed_workflow_launch(key), True
+            except (ControlJobExecutionAdmissionError, ControlJobLeaseLostError, ValueError) as exc:
+                raise conflict(
+                    "The original workflow admission cannot be verified.",
+                    code="workflow_launch_intent_unresolved",
+                ) from exc
+        if claim.disposition != "owner" or claim.owner_token is None:
+            raise conflict(
+                "The original workflow admission remains unresolved.",
+                code="workflow_launch_intent_unresolved",
+            )
+
+        result = RunLaunchResponse(
+            meta=_build_api_meta(request_id),
+            status="accepted",
+            run_id=key.run_id,
+            job_id=uuid.uuid4().hex,
+            effective_execution_profile=_typed_execution_profile(policy.effective_profile),
+            message=f"Workflow run {key.run_id} accepted and queued for durable execution.",
+        )
+        response = self.launch_workflow_run(
+            request,
+            request_id=request_id,
+            principal=principal,
+            prepared_workflow_launch=_PreparedWorkflowLaunchPublication(
+                key=key,
+                owner_token=claim.owner_token,
+                result_json=result.model_dump_json(round_trip=True),
+            ),
+        )
+        return response, False
+
     def launch_workflow_run(
         self,
         request: WorkflowRunRequest,
@@ -17619,6 +17733,7 @@ class ControlPlaneService(
         authorization_proof: object = None,
         authorization_request_body: bytes = b"",
         authorization_query_bytes: bytes = b"",
+        prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
     ) -> RunLaunchResponse:
         """Persist a workflow payload/capability manifest and queue a durable `workflow_run` job.
 
@@ -17628,8 +17743,15 @@ class ControlPlaneService(
         """
         from polisyos.core.run.context import new_run_id
 
-        run_id = new_run_id()
-        job_id = uuid.uuid4().hex
+        prepared_response = (
+            prepared_workflow_launch.response() if prepared_workflow_launch is not None else None
+        )
+        if prepared_response is None:
+            run_id = new_run_id()
+            job_id = uuid.uuid4().hex
+        else:
+            run_id = prepared_response.run_id
+            job_id = prepared_response.job_id
         policy = self._resolve_execution_policy(
             requested_profile=request.execution_profile,
             policy_flags=request.policy_flags,
@@ -17792,8 +17914,11 @@ class ControlPlaneService(
             payload=payload,
             policy=policy,
             request_id=request_id,
+            prepared_workflow_launch=prepared_workflow_launch,
         )
 
+        if prepared_response is not None:
+            return prepared_response
         return RunLaunchResponse(
             meta=_build_api_meta(request_id),
             status="accepted",

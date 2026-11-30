@@ -38,6 +38,7 @@ from polisyos.core.contracts.control import (
     ControlQualityGate,
     ExecutionProfile,
     OperatorDiagnostic,
+    RunLaunchResponse,
 )
 from polisyos.core.contracts import (
     CONTROL_PRE_ADMISSION_SETTLEMENT_REQUIRED_PROFILES,
@@ -116,6 +117,9 @@ _NATIVE_MODEL_INPUT_RESULT_CUSTODY_FAILURE = (
     "generic_native_model_input_use_checkpoint_history_not_replayed"
 )
 _CANDIDATE_TERMINAL_CUSTODY_EVENT = "candidate_experiment_terminal_custody_settled"
+_WORKFLOW_LAUNCH_PURPOSE = "control.workflow_launch.v1"
+_WORKFLOW_LAUNCH_SCOPE = "control.runs"
+_WORKFLOW_LAUNCH_BINDING = "workflow_launch_intent"
 _CANDIDATE_REENTRY_CUSTODY_EVENT = "candidate_experiment_reentry_custody_settled"
 _ORDINARY_TERMINAL_CUSTODY_EVENT = "ordinary_acquisition_terminal_custody_settled"
 
@@ -1403,6 +1407,44 @@ class _ControlJobLifecycleSourceEventRecord:
     payload: dict[str, Any]
     created_at: datetime
     payload_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedWorkflowLaunchPublication:
+    """Carry the owned intent and original response into ordinary SQL admission."""
+
+    key: RuntimeOperationIntentKey
+    owner_token: str
+    result_json: str
+
+    def response(self) -> RunLaunchResponse:
+        return RunLaunchResponse.model_validate_json(self.result_json, strict=True)
+
+    def creation_binding(self) -> dict[str, str]:
+        return _workflow_launch_binding(self.key, self.result_json)
+
+
+def _workflow_launch_binding(key: RuntimeOperationIntentKey, result_json: str) -> dict[str, str]:
+    return {
+        "purpose": key.purpose,
+        "intent_id": key.intent_id,
+        "body_sha256": key.body_sha256,
+        "result_sha256": hashlib.sha256(result_json.encode("utf-8")).hexdigest(),
+    }
+
+
+def _workflow_launch_scope_matches(
+    key: RuntimeOperationIntentKey, scope: ControlJobExecutionScope
+) -> bool:
+    return (
+        scope.status == "established"
+        and scope.actor_authenticated is True
+        and scope.tenant_id == key.tenant_id
+        and scope.cell_id == key.cell_id
+        and scope.actor_subject is not None
+        and hashlib.sha256(scope.actor_subject.encode("utf-8")).hexdigest()
+        == key.actor_subject_sha256
+    )
 
 
 @dataclass(frozen=True)
@@ -5158,6 +5200,7 @@ class ControlPlaneStore:
         pre_admission_failure_code: str | None = None,
         prepared_acquisition_action_head: _PreparedAcquisitionActionHeadPublication | None = None,
         native_step_up_expires_at: int | None = None,
+        prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
     ) -> ControlJobRecord:
         """Publish one job and prepared admission diagnostics atomically with SQL only.
 
@@ -5307,6 +5350,31 @@ class ControlPlaneStore:
             )
         if type(diagnostic_preparation_failed) is not bool:
             raise TypeError("control_job_diagnostic_preparation_status_invalid")
+        if prepared_workflow_launch is not None:
+            if type(prepared_workflow_launch) is not _PreparedWorkflowLaunchPublication:
+                raise TypeError("workflow_launch_publication_untyped")
+            launch_key = prepared_workflow_launch.key
+            launch_result = prepared_workflow_launch.response()
+            if (
+                type(launch_key) is not RuntimeOperationIntentKey
+                or type(launch_result) is not RunLaunchResponse
+                or launch_key.purpose != _WORKFLOW_LAUNCH_PURPOSE
+                or launch_key.scope_kind != "route"
+                or launch_key.scope_id != _WORKFLOW_LAUNCH_SCOPE
+                or launch_key.run_id != run_id
+                or launch_result.run_id != run_id
+                or launch_result.job_id != job_id
+                or launch_result.effective_execution_profile != effective_execution_profile
+                or launch_result.status != "accepted"
+                or launch_result.observational_run_intent_ref is not None
+                or kind != "workflow_run"
+                or initial_state != "pending"
+                or creation_basis is None
+                or pre_admission_attempt_id is not None
+                or (creation_event_payload or {}).get(_WORKFLOW_LAUNCH_BINDING)
+                != prepared_workflow_launch.creation_binding()
+            ):
+                raise ValueError("workflow_launch_publication_mismatch")
         if creation_basis is None and (
             prepared_admission_diagnostics or diagnostic_preparation_failed
         ):
@@ -5517,6 +5585,23 @@ class ControlPlaneStore:
                 record = self.get_job(job_id)
                 if record is None:
                     raise RuntimeError(f"Failed to initialize control job {job_id}")
+                if prepared_workflow_launch is not None:
+                    key = prepared_workflow_launch.key
+                    intent = self.get_runtime_operation_intent(key).record
+                    if (
+                        intent is None
+                        or intent.run_id != run_id
+                        or not _workflow_launch_scope_matches(key, scope)
+                    ):
+                        raise ControlJobExecutionAdmissionError(
+                            "workflow_launch_owner_creation_mismatch"
+                        )
+                    self.complete_runtime_operation_intent_with_observation(
+                        key=key,
+                        owner_token=prepared_workflow_launch.owner_token,
+                        result_ref_json=prepared_workflow_launch.result_json,
+                        event_id=str(source.event_id),
+                    )
             if pre_admission_attempt_id is not None and pre_admission_outcome is not None:
                 self.observe_pre_admission_attempt(
                     attempt_id=pre_admission_attempt_id,
@@ -5529,6 +5614,48 @@ class ControlPlaneStore:
                     job_id=job_id,
                 )
         return record
+
+    def resolve_completed_workflow_launch(
+        self, key: RuntimeOperationIntentKey
+    ) -> RunLaunchResponse:
+        """Read the original response bound to the exact job creation and outbox."""
+        if (
+            type(key) is not RuntimeOperationIntentKey
+            or key.purpose != _WORKFLOW_LAUNCH_PURPOSE
+            or key.scope_kind != "route"
+            or key.scope_id != _WORKFLOW_LAUNCH_SCOPE
+        ):
+            raise ValueError("workflow_launch_replay_scope_invalid")
+        intent = self.get_runtime_operation_intent(key).record
+        if (
+            intent is None
+            or intent.status != "completed"
+            or intent.body_sha256 != key.body_sha256
+            or intent.result_ref_json is None
+        ):
+            raise ControlJobExecutionAdmissionError("workflow_launch_result_unresolved")
+        result = RunLaunchResponse.model_validate_json(intent.result_ref_json, strict=True)
+        job = self.get_job(result.job_id)
+        if (
+            job is None
+            or job.kind != "workflow_run"
+            or result.status != "accepted"
+            or result.observational_run_intent_ref is not None
+            or result.run_id != intent.run_id
+            or job.run_id != intent.run_id
+            or result.effective_execution_profile != job.effective_execution_profile
+        ):
+            raise ControlJobExecutionAdmissionError("workflow_launch_result_mismatch")
+        event = self._get_job_created_source_event_record(job.job_id)
+        scope, _ = self._reconcile_control_job_creation_envelope(job)
+        if (
+            intent.event_id != str(event.event_id)
+            or not _workflow_launch_scope_matches(key, scope)
+            or event.payload.get(_WORKFLOW_LAUNCH_BINDING)
+            != _workflow_launch_binding(key, intent.result_ref_json)
+        ):
+            raise ControlJobExecutionAdmissionError("workflow_launch_result_mismatch")
+        return result
 
     def get_job(self, job_id: str) -> ControlJobRecord | None:
         """Return one job record by ID or `None` when absent."""

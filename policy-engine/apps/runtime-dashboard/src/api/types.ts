@@ -31441,7 +31441,10 @@ export interface operations {
   launch_run: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Optional durable intent key for a new ordinary data-snapshot workflow. */
+        "Idempotency-Key"?: string | null;
+      };
       path?: never;
       cookie?: never;
     };

@@ -19,7 +19,8 @@ import polisyos.runtime.http.services.control_worker as control_worker_module
 from polisyos.core.artifacts.manifest import SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
-from polisyos.core.contracts.control import NaturalLanguageRunRequest
+from polisyos.core.contracts.control import NaturalLanguageRunRequest, RunLaunchResponse
+from polisyos.core.contracts.runtime import ApiMeta
 from polisyos.runtime.http.authorization import (
     _BOUND_ACTION_PERMISSION_SEAL,
     ActionPermissionVerification,
@@ -46,6 +47,9 @@ from polisyos.runtime.http.services.control.job_attempt_publication import (
 )
 from polisyos.runtime.http.services.control.run_lifecycle import HumanDecisionAuthoritySink
 from polisyos.runtime.http.services.control_plane_store import (
+    _WORKFLOW_LAUNCH_BINDING,
+    _WORKFLOW_LAUNCH_PURPOSE,
+    _WORKFLOW_LAUNCH_SCOPE,
     ControlJobExecutionAdmission,
     ControlJobExecutionAdmissionError,
     ControlJobLeaseLostError,
@@ -53,6 +57,7 @@ from polisyos.runtime.http.services.control_plane_store import (
     ControlPlaneStore,
     ControlPreAdmissionIdempotencyConflictError,
     _PreparedAcquisitionActionHeadPublication,
+    _PreparedWorkflowLaunchPublication,
 )
 from polisyos.runtime.http.services.control_worker import ControlWorker
 from polisyos.runtime.http.services.run_operation_idempotency import (
@@ -324,6 +329,91 @@ def test_runtime_operation_intent_rolls_back_event_and_row_together(tmp_path) ->
 
     assert store.get_runtime_operation_intent(key).status == "pending"
     assert store.list_diagnostic_events(event_id=event_id, limit=10) == []
+
+
+@pytest.mark.parametrize("fail_before_commit", [False, True])
+def test_workflow_launch_receipt_shares_the_job_creation_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_before_commit: bool
+) -> None:
+    store = _make_store(tmp_path)
+    key = replace(
+        _operation_intent_key(
+            purpose=_WORKFLOW_LAUNCH_PURPOSE,
+            run_id="run_execution_admission",
+            tenant_id="tenant-b",
+            cell_id="cell-b",
+            actor="denis",
+        ),
+        scope_kind="route",
+        scope_id=_WORKFLOW_LAUNCH_SCOPE,
+    )
+    claim = store.begin_runtime_operation_intent(key)
+    assert claim.owner_token is not None
+    result = RunLaunchResponse(
+        meta=ApiMeta(request_id="selected-original-request"),
+        status="accepted",
+        run_id=key.run_id,
+        job_id="job_execution_admission",
+        effective_execution_profile="dev",
+        message="Selected workflow launch.",
+    )
+    original = result.model_copy(deep=True)
+    publication = _PreparedWorkflowLaunchPublication(
+        key, claim.owner_token, result.model_dump_json(round_trip=True)
+    )
+    result.message = "Edited after preparing the original response."
+    event = {
+        **_job_creation_event(execution_scope=_job_execution_scope()),
+        _WORKFLOW_LAUNCH_BINDING: publication.creation_binding(),
+    }
+    basis = store.prepare_job_creation(
+        job_id=result.job_id, initial_state="pending", creation_event_payload=event
+    )
+
+    def create() -> ControlJobRecord:
+        return store.create_job(
+            job_id=result.job_id,
+            kind="workflow_run",
+            run_id=result.run_id,
+            pipeline_id=None,
+            requested_execution_profile=None,
+            effective_execution_profile="dev",
+            policy_flags={"candidate": True},
+            capability_manifest_ref="sha256:manifest-admission",
+            payload_ref="sha256:payload-b",
+            submitted_by="denis",
+            creation_event_payload=event,
+            creation_basis=basis,
+            prepared_workflow_launch=publication,
+        )
+
+    fresh = _make_store(tmp_path)
+    if fail_before_commit:
+        complete = store.complete_runtime_operation_intent_with_observation
+
+        def complete_then_fail(**kwargs: Any) -> None:
+            complete(**kwargs)
+            raise RuntimeError("interrupt before workflow admission commit")
+
+        monkeypatch.setattr(
+            store, "complete_runtime_operation_intent_with_observation", complete_then_fail
+        )
+        with pytest.raises(RuntimeError, match="interrupt before workflow admission commit"):
+            create()
+        assert fresh.get_job(result.job_id) is None
+        with pytest.raises(RuntimeError, match="control_job_created_outbox_count_not_one"):
+            fresh.get_job_created_outbox_event(result.job_id)
+        assert fresh.get_runtime_operation_intent(key).status == "pending"
+        return
+
+    assert create().job_id == result.job_id
+    assert fresh.get_runtime_operation_intent(key).status == "completed"
+    assert fresh.resolve_completed_workflow_launch(key) == original
+    fresh._execute("DELETE FROM control_outbox_events WHERE job_id = ?", (result.job_id,))
+    with pytest.raises(
+        ControlJobExecutionAdmissionError, match="control_job_created_outbox_unavailable"
+    ):
+        fresh.resolve_completed_workflow_launch(key)
 
 
 def test_runtime_operation_intent_abandoned_pending_owner_does_not_take_over(tmp_path) -> None:

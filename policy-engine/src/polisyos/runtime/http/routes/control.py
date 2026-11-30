@@ -77,6 +77,7 @@ from polisyos.runtime.http.errors import (
     forbidden,
     not_found,
     service_unavailable,
+    unprocessable_entity,
 )
 from polisyos.runtime.http.execution_policy import RuntimePrincipal
 from polisyos.runtime.http.permissions import RuntimePermission
@@ -332,7 +333,13 @@ async def _workflow_launch_request_bytes(request: Request) -> tuple[bytes, bytes
 def launch_run(
     body: WorkflowRunRequest,
     request: Request,
+    response: Response,
     request_bytes: tuple[bytes, bytes] = Depends(_workflow_launch_request_bytes),
+    idempotency_key: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+        description="Optional durable intent key for a new ordinary data-snapshot workflow.",
+    ),
 ) -> RunLaunchResponse:
     set_authz_resource(
         request,
@@ -356,11 +363,33 @@ def launch_run(
             )
     control = _get_control_service(request)
     request_id = ensure_request_id(request)
+    principal = _get_principal(request)
+    if idempotency_key is not None:
+        if (
+            len(request.headers.getlist("Idempotency-Key")) != 1
+            or "X-Idempotency-Key" in request.headers
+        ):
+            raise unprocessable_entity(
+                "Use one Idempotency-Key header for this workflow intent.",
+                code="workflow_launch_idempotency_key_ambiguous",
+            )
+        result, replayed = control.launch_idempotent_workflow_run(
+            body,
+            idempotency_key=idempotency_key,
+            request_id=request_id,
+            principal=principal,
+            authorization_proof=getattr(request.state, "action_permission_verification", None),
+            authorization_request_body=request_bytes[0],
+            authorization_query_bytes=request_bytes[1],
+        )
+        if replayed:
+            response.headers["X-Idempotent-Replay"] = "true"
+        return result
     if body.stress_objective_intent is not None:
         return control.launch_workflow_run(
             body,
             request_id=request_id,
-            principal=_get_principal(request),
+            principal=principal,
             authorization_proof=getattr(request.state, "action_permission_verification", None),
             authorization_request_body=request_bytes[0],
             authorization_query_bytes=request_bytes[1],
@@ -368,7 +397,7 @@ def launch_run(
     return control.launch_workflow_run(
         body,
         request_id=request_id,
-        principal=_get_principal(request),
+        principal=principal,
     )
 
 

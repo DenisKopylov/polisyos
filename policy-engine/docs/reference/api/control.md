@@ -37,6 +37,9 @@ All `POST /api/v1/control/*` mutations pass through
 - `X-Idempotency-Key` is the optional middleware replay key on routes that
   document that mechanism; replay is scoped by tenant, method, path, and request hash.
   Reusing it for changed payload returns `409 idempotency_key_reused`.
+- An ordinary snapshot launch through `POST /api/v1/control/runs` can use the
+  route-owned `Idempotency-Key` described below. Requests using this header
+  bypass the middleware completed-response cache.
 - `POST /api/v1/control/runs/nl` bypasses the generic X-key response cache so a
   cached reply cannot precede validation by its route-owned attempt contract. The
   middleware still rate-limits and audits requests reaching its audit path; the
@@ -151,6 +154,15 @@ dependency state.
 ### `POST /api/v1/control/runs`
 
 Launch a workflow run using bound input artifacts or a data view request.
+
+For an ordinary workflow backed by one data snapshot, choose an optional
+`Idempotency-Key` before the first submission. After an ambiguous response,
+reuse the same key with the same request body and query under the same verified
+actor, tenant, and cell. Runtime binds the key to the authorized body, query, and
+selected resource. A completed intent returns the original launch receipt
+with `X-Idempotent-Replay: true`. A changed intent or a still-unresolved
+submission returns HTTP 409. A request with duplicate `Idempotency-Key` headers,
+or both `Idempotency-Key` and `X-Idempotency-Key`, returns HTTP 422.
 
 - Request body: `WorkflowRunRequest`
   - Required: `data_source`

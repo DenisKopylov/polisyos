@@ -44,6 +44,7 @@ from .._control_contracts import (
     _ControlJobAdmissionDiagnosticBinding,
 )
 from ..control_plane_store import (
+    _WORKFLOW_LAUNCH_BINDING,
     ControlDiagnosticEventRecord,
     ControlJobExecutionScope,
     ControlJobLeaseLostError,
@@ -51,6 +52,7 @@ from ..control_plane_store import (
     GenericModelInputEvaluationFrontierCAS,
     _ControlJobExecutionLifecycleProof,
     _PreparedAcquisitionActionHeadPublication,
+    _PreparedWorkflowLaunchPublication,
 )
 from .job_attempt_publication import (
     _EXECUTION_INTENT_BINDING_KEY,
@@ -1866,6 +1868,7 @@ class ControlJobDiagnosticsMixin:
         pre_admission_attempt_id: str | None = None,
         prepared_acquisition_action_head: _PreparedAcquisitionActionHeadPublication | None = None,
         native_step_up_expires_at: int | None = None,
+        prepared_workflow_launch: _PreparedWorkflowLaunchPublication | None = None,
     ) -> ControlJobRecord:
         started = time.perf_counter()
         execution_scope = self._execution_scope_for_policy(policy)
@@ -2042,6 +2045,10 @@ class ControlJobDiagnosticsMixin:
                 creation_event_payload[_STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY] = (
                     selected_stress_payload_ref.model_dump(mode="json")
                 )
+            if prepared_workflow_launch is not None:
+                creation_event_payload[_WORKFLOW_LAUNCH_BINDING] = (
+                    prepared_workflow_launch.creation_binding()
+                )
             creation_basis = self._control_store.prepare_job_creation(
                 job_id=job_id,
                 initial_state="failed" if initially_refused else "pending",
@@ -2193,6 +2200,7 @@ class ControlJobDiagnosticsMixin:
                     ),
                     prepared_acquisition_action_head=prepared_acquisition_action_head,
                     native_step_up_expires_at=native_step_up_expires_at,
+                    prepared_workflow_launch=prepared_workflow_launch,
                 )
             except Exception:
                 if prepared_acquisition_action_head is None:

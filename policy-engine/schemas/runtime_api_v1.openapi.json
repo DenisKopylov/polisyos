@@ -72211,6 +72211,26 @@
     "/api/v1/control/runs": {
       "post": {
         "operationId": "launch_run",
+        "parameters": [
+          {
+            "description": "Optional durable intent key for a new ordinary data-snapshot workflow.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional durable intent key for a new ordinary data-snapshot workflow.",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

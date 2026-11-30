@@ -11298,6 +11298,45 @@ export interface components {
             status: "ok" | "insufficient_coverage" | "error";
         };
         /**
+         * FiniteStressOccurrence
+         * @description One verified scenario occurrence in the order declared by its plan.
+         */
+        FiniteStressOccurrence: {
+            /** Objective Value */
+            objective_value: number;
+            /** Occurrence Index */
+            occurrence_index: number;
+            /** Parameter Values */
+            parameter_values: {
+                [key: string]: number;
+            };
+            /** Scenario Id */
+            scenario_id: string;
+            source_ref: components["schemas"]["ArtifactRef-Output"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "passed" | "failed";
+            warning_code: components["schemas"]["VulnerabilityType"] | null;
+            /** Warning Reason */
+            warning_reason: string | null;
+        };
+        /**
+         * FiniteStressParameterRange
+         * @description The selected range and unit used by the scenario sampler.
+         */
+        FiniteStressParameterRange: {
+            /** Lower Bound */
+            lower_bound: number;
+            /** Name */
+            name: string;
+            /** Unit */
+            unit: string;
+            /** Upper Bound */
+            upper_bound: number;
+        };
+        /**
          * FiveRightsCheck
          * @description Boolean S7 five-rights check attached to a human decision record.
          */
@@ -18391,6 +18430,7 @@ export interface components {
             retirement_commit: string;
             /** Run Id */
             run_id: string;
+            stress_scenarios?: components["schemas"]["RunStressScenarioProjection"] | null;
             /** Values */
             values: (components["schemas"]["RefusedAuthorityValue"] | components["schemas"]["SuppliedAuthorityValue"])[];
         };
@@ -22224,6 +22264,43 @@ export interface components {
             status: "partial";
         };
         /**
+         * RunStressScenarioProjection
+         * @description The selected Level5 finite diagnostic for this run.
+         */
+        RunStressScenarioProjection: {
+            intent_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Passed Count */
+            passed_count: number;
+            /**
+             * Predicate Status
+             * @constant
+             */
+            predicate_status: "recomputed";
+            report_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Robustness Score */
+            robustness_score: number;
+            scenario_evidence: components["schemas"]["SelectedFiniteStressScenarios"];
+            /**
+             * Schema Version
+             * @constant
+             */
+            schema_version: "polisyos.runtime.workflow_stress_refutation_projection.v1";
+            /**
+             * Score Profile
+             * @constant
+             */
+            score_profile: "finite_binary_scenario_v1";
+            /** Score Reason */
+            score_reason: string;
+            /**
+             * Score Status
+             * @constant
+             */
+            score_status: "available";
+            /** Total Scenarios Evaluated */
+            total_scenarios_evaluated: number;
+        };
+        /**
          * RunSummary
          * @description List-view projection of a run with artifact counts, warnings, and decision status.
          */
@@ -23130,6 +23207,47 @@ export interface components {
             manifest_profile_sha256: string;
             /** Media Type */
             media_type: string;
+        };
+        /**
+         * SelectedFiniteStressScenarios
+         * @description Readback of the admitted finite sample and its verified scenario occurrences.
+         */
+        SelectedFiniteStressScenarios: {
+            /** Cases */
+            cases: components["schemas"]["FiniteStressOccurrence"][];
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "maximize" | "minimize";
+            /** Max Iterations */
+            max_iterations: number;
+            /** Metric Id */
+            metric_id: string;
+            outcome_basis_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Parameter Specs */
+            parameter_specs: components["schemas"]["FiniteStressParameterRange"][];
+            plan_ref: components["schemas"]["ArtifactRef-Output"];
+            /** Rule Spec */
+            rule_spec: string;
+            /** Seed */
+            seed: number | null;
+            /**
+             * Stop On First Vulnerability
+             * @constant
+             */
+            stop_on_first_vulnerability: false;
+            /**
+             * Strategy
+             * @enum {string}
+             */
+            strategy: "grid_extreme" | "random_tail";
+            /** Tail Percentile */
+            tail_percentile: number | null;
+            /** Threshold */
+            threshold: number;
+            /** Unit */
+            unit: string;
         };
         /** @enum {string} */
         SessionAuthorityProvenance: "canonical_repo" | "verification";
@@ -24321,6 +24439,12 @@ export interface components {
             /** Verified By */
             verified_by?: string | null;
         };
+        /**
+         * VulnerabilityType
+         * @description Vulnerability type public type.
+         * @enum {string}
+         */
+        VulnerabilityType: "constraint_violation" | "numerical_instability" | "objective_collapse" | "convergence_failure" | "extreme_sensitivity" | "distributional" | "combinatorial" | "temporal";
         /**
          * WelfareBoundReportRef
          * @description Artifact reference for a mechanism-level welfare-loss certificate.

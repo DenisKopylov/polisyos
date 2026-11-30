@@ -4,7 +4,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import {
-  updateIndexStatsAfterPromotion,
   updatePromotionCandidateStatus,
   updateRunEvidencePromotionStatus,
 } from "../optimistic";
@@ -28,7 +27,6 @@ export type PromotionDecisionInput = {
 export type PromotionDecisionCacheSnapshot = {
   candidatesSnapshot: unknown;
   evidenceContextSnapshot?: unknown;
-  indexStatsSnapshot: unknown;
 };
 
 export async function approvePromotionRequest({
@@ -86,7 +84,6 @@ async function snapshotPromotionDecisionCache(
   await queryClient.cancelQueries({
     queryKey: queryKeys.dataPromotionCandidates(),
   });
-  await queryClient.cancelQueries({ queryKey: queryKeys.dataIndexStats() });
   if (runId) {
     await queryClient.cancelQueries({
       queryKey: queryKeys.runEvidenceContext(runId),
@@ -100,7 +97,6 @@ async function snapshotPromotionDecisionCache(
     evidenceContextSnapshot: runId
       ? queryClient.getQueryData(queryKeys.runEvidenceContext(runId))
       : undefined,
-    indexStatsSnapshot: queryClient.getQueryData(queryKeys.dataIndexStats()),
   };
 }
 
@@ -113,9 +109,6 @@ export function applyOptimisticPromotionDecision(
   updatePromotionCandidateStatus(queryClient, promotionId, status);
   if (runId) {
     updateRunEvidencePromotionStatus(queryClient, runId, promotionId, status);
-  }
-  if (status === "approved") {
-    updateIndexStatsAfterPromotion(queryClient);
   }
 }
 
@@ -131,10 +124,6 @@ export function restorePromotionDecisionSnapshot(
   queryClient.setQueryData(
     queryKeys.dataPromotionCandidates(),
     snapshot.candidatesSnapshot,
-  );
-  queryClient.setQueryData(
-    queryKeys.dataIndexStats(),
-    snapshot.indexStatsSnapshot,
   );
   if (runId) {
     queryClient.setQueryData(

@@ -6894,7 +6894,7 @@ validate_source_bound_gcm_spec
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
 | `polisyos.scientist.agent` | `src/polisyos/scientist/agent/__init__.py` | `lazy_facade` | 104 |
-| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 109 |
+| `polisyos.scientist.policy_design` | `src/polisyos/scientist/policy_design/__init__.py` | `lazy_facade` | 110 |
 
 #### `polisyos.scientist`
 
@@ -7600,7 +7600,7 @@ register_worker_tool
 - Facade: `lazy_facade`
 - Summary: Policy design typed schema and objective stack.
 
-<details><summary>Entrypoint exports (109)</summary>
+<details><summary>Entrypoint exports (110)</summary>
 
 ```text
 AdversarialScenarioBundle
@@ -7676,6 +7676,7 @@ RolloutStep
 ScenarioAdversaryConfig
 ScenarioAdversaryWorker
 ScenarioAttackSurface
+SelectedFiniteStressScenarios
 SelectedMethodMetricArtifactRef
 StructureCandidate
 SubgroupImpactReport

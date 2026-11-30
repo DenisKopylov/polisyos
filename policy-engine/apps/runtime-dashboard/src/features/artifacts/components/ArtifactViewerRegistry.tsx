@@ -712,7 +712,7 @@ function CausalEffectReportViewer({ preview }: { preview: unknown }) {
             label: t("pages.artifacts.viewers.effect"),
             value: (
               <PreviewQuantity
-                point={asNumber(report?.effect_estimate)}
+                point={asNumber(report?.point_estimate)}
                 metricId="artifact_causal_effect_estimate"
                 label={t("pages.artifacts.viewers.effect")}
                 precision={4}
@@ -1016,7 +1016,7 @@ function buildSummaryItems(
         label: t("pages.artifacts.viewers.effect"),
         value: (
           <PreviewQuantity
-            point={asNumber(record.effect_estimate)}
+            point={asNumber(record.point_estimate)}
             metricId="artifact_summary_causal_effect_estimate"
             label={t("pages.artifacts.viewers.effect")}
             precision={4}

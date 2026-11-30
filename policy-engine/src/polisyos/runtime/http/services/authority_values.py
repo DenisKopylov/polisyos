@@ -13,9 +13,9 @@ Why the contract is a refusal register
 --------------------------------------
 The eleven retired value families carry scoped refusals in the DS16 projection.
 Causal sensitivity analysis can compute E-values on compatible effect scales, and
-Scientist stress tests can produce reports for configured scenarios. This projection
-has no selected result binding for either diagnostic. The refusal describes the
-availability of a value through this projection.
+Scientist stress tests can produce reports for configured scenarios. An independently
+replayed finite sample can accompany the inventory as a separate diagnostic. The
+stress-ranking refusal describes the availability of an ordering rule.
 
 So the contract does not define value fields that the runtime would populate with
 `null`. That shape is `contract_only` by construction and is exactly what the capability
@@ -43,6 +43,9 @@ from enum import StrEnum
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from polisyos.core.artifacts import ArtifactRef
+from polisyos.scientist.policy_design import SelectedFiniteStressScenarios
 
 INVENTORY_VERSION = "ds16-c05.1"
 
@@ -149,6 +152,43 @@ AuthorityValue = Annotated[
 ]
 
 
+class RunStressScenarioProjection(_StrictModel):
+    """The selected Level5 finite diagnostic for this run."""
+
+    schema_version: Literal["polisyos.runtime.workflow_stress_refutation_projection.v1"]
+    predicate_status: Literal["recomputed"]
+    score_status: Literal["available"]
+    score_profile: Literal["finite_binary_scenario_v1"]
+    score_reason: str = Field(min_length=1)
+    robustness_score: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    total_scenarios_evaluated: int = Field(ge=1)
+    passed_count: int = Field(ge=0)
+    intent_ref: ArtifactRef
+    report_ref: ArtifactRef
+    scenario_evidence: SelectedFiniteStressScenarios
+
+    @model_validator(mode="after")
+    def _verify_owner_read_shape(self) -> Self:
+        if (
+            self.report_ref.kind != "scientist.stress_test_report"
+            or self.intent_ref.kind != "runtime.control_job_payload.workflow_run"
+            or self.scenario_evidence.plan_ref.kind != "scientist.adversarial_plan"
+            or self.scenario_evidence.outcome_basis_ref.kind != "scientist.stress_outcome_basis"
+            or self.total_scenarios_evaluated != len(self.scenario_evidence.cases)
+            or self.passed_count > self.total_scenarios_evaluated
+        ):
+            raise ValueError("selected_stress_projection_binding_invalid")
+        for ref in (
+            self.report_ref,
+            self.intent_ref,
+            self.scenario_evidence.plan_ref,
+            self.scenario_evidence.outcome_basis_ref,
+        ):
+            if ref.manifest_profile_sha256 is None or ref.media_type != "application/json":
+                raise ValueError("selected_stress_projection_profile_missing")
+        return self
+
+
 class RunAuthorityProjection(_StrictModel):
     """The complete disposition of the DS4-C23 inventory for one run.
 
@@ -161,6 +201,9 @@ class RunAuthorityProjection(_StrictModel):
     inventory_version: str = Field(min_length=1)
     retirement_commit: str = Field(min_length=1)
     values: tuple[AuthorityValue, ...]
+    stress_scenarios: RunStressScenarioProjection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _inventory_is_complete_and_unique(self) -> Self:
@@ -288,7 +331,9 @@ def authority_value_dispositions() -> tuple[AuthorityValue, ...]:
     )
 
 
-def build_run_authority_projection(run_id: str) -> RunAuthorityProjection:
+def build_run_authority_projection(
+    run_id: str, *, stress_scenarios: RunStressScenarioProjection | None = None
+) -> RunAuthorityProjection:
     """Produce the complete disposition of the retired inventory for one run.
 
     Every member is dispositioned for every run. The projection's own validator refuses
@@ -300,6 +345,7 @@ def build_run_authority_projection(run_id: str) -> RunAuthorityProjection:
         retirement_commit=RETIREMENT_COMMIT,
         run_id=run_id,
         values=authority_value_dispositions(),
+        stress_scenarios=stress_scenarios,
     )
 
 

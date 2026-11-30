@@ -158,6 +158,7 @@ from polisyos.runtime.http.services.acquisition_n5_projection import (
 )
 from polisyos.runtime.http.services.authority_values import (
     RunAuthorityProjection,
+    RunStressScenarioProjection,
     build_run_authority_projection,
 )
 from polisyos.runtime.http.services.candidate_hte_packet_projection import (
@@ -9951,7 +9952,44 @@ if router is not None:
             tenant_id=run.details.tenant_id,
             kind="runtime.run_authority_values",
         )
-        projection = build_run_authority_projection(run_id)
+        scope = require_access_scope(request)
+        stress_scenarios = None
+        if (
+            run.source_kind == "core_run"
+            and run.summary.run_terminality == RunTerminality.TERMINAL
+            and run.details.control_job_id
+            and scope.cell_id
+            and (scope.tenant_id, scope.cell_id) == (run.details.tenant_id, run.details.cell_id)
+            and any(
+                ref.kind == "scientist.stress_test_report" and ref.manifest_profile_sha256
+                for ref in run.details.root_artifacts
+            )
+        ):
+            control = _control_service_from_request(request)
+            if control is not None:
+                try:
+                    job = control.get_job_status(
+                        run.details.control_job_id, include_stress_scenarios=True
+                    )
+                    if (
+                        job.job_id == run.details.control_job_id
+                        and job.run_id == run_id
+                        and job.kind == "workflow_run"
+                        and job.state == "completed"
+                    ):
+                        selected = RunStressScenarioProjection.model_validate(
+                            job.progress.get("workflow_stress_refutation")
+                        )
+                        selected_report = artifact_ref_identity_key(selected.report_ref)
+                        matches = sum(
+                            artifact_ref_identity_key(ref) == selected_report
+                            for ref in run.details.root_artifacts
+                        )
+                        if matches == 1:
+                            stress_scenarios = selected
+                except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+                    pass
+        projection = build_run_authority_projection(run_id, stress_scenarios=stress_scenarios)
         record_data_access_audit(
             request,
             resource_id=run_id,

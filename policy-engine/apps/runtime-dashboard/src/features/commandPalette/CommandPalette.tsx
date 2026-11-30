@@ -44,6 +44,7 @@ import {
   type SurfaceId,
 } from "@/app/surfaces/surfaceRegistry";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { epochNonreceipt } from "@/shared/lib/domain/epochSemantics";
 import { useGlobalShortcut } from "@/shared/lib/hooks";
 import { WORKSPACES, type WorkspaceKey } from "@/app/workspaces";
 
@@ -69,6 +70,7 @@ const SURFACE_ICONS: Partial<Record<SurfaceId, LucideIcon>> = {
   "workspace.runsDecisions": ListChecks,
   "workspace.scenarioComposer": FlaskConical,
 };
+const capabilityEpoch = epochNonreceipt();
 
 function SurfaceCommandItem({
   label,
@@ -114,6 +116,8 @@ export function CommandPalette() {
   const { resolvedTheme, toggleTheme } = useTheme();
   const { cycleDensity, density } = useDensity();
   const commandPaletteEnabled = flags.enableCommandPalette;
+  const capabilitySearchActive =
+    commandPaletteEnabled && open && capabilityQuery.trim().length > 0;
   const capabilitySearchRequest = useMemo(
     () =>
       createCapabilitySearchRequest(
@@ -125,9 +129,20 @@ export function CommandPalette() {
   const capabilitySearch = useCapabilitySearch(
     capabilitySearchRequest,
     undefined,
-    open && capabilityQuery.trim().length > 0,
+    capabilitySearchActive,
   );
-  const capabilityCandidates = capabilitySearch.data?.response.results ?? [];
+  const capturedResponse = capabilitySearch.data?.response;
+  const capturedRequest = capturedResponse?.request.search;
+  const capabilityResponse =
+    capabilitySearchActive &&
+    !capabilitySearch.isError &&
+    !capabilitySearch.isLoading &&
+    capturedRequest?.query_text === capabilitySearchRequest.search.query_text &&
+    capturedRequest.request_id === capabilitySearchRequest.search.request_id
+      ? capturedResponse
+      : undefined;
+  const capabilityCandidates = capabilityResponse?.results ?? [];
+  const observedAtLabel = t("epochChrome.observedAt");
 
   useGlobalShortcut(
     "command-palette",
@@ -206,7 +221,9 @@ export function CommandPalette() {
         onValueChange={setCapabilityQuery}
       />
       <CommandList>
-        <CommandEmpty>{t("commandPalette.noResults")}</CommandEmpty>
+        {!capabilitySearchActive ? (
+          <CommandEmpty>{t("commandPalette.noResults")}</CommandEmpty>
+        ) : null}
 
         <CommandGroup heading={t("commandPalette.navigation")}>
           {navigationItems.map((surface) => (
@@ -263,12 +280,14 @@ export function CommandPalette() {
           </>
         ) : null}
 
-        {capabilityQuery.trim().length > 0 ? (
+        {capabilitySearchActive ? (
           <>
             <CommandSeparator />
-            <CommandGroup heading={t("capabilityDiscovery.title")}>
+            {/* The capability owner matches indexed fields beyond the display text. */}
+            <CommandGroup forceMount heading={t("capabilityDiscovery.title")}>
               {capabilityCandidates.map((candidate) => (
                 <CommandItem
+                  className="items-start"
                   key={candidate.capability_ref}
                   value={[
                     candidate.label,
@@ -285,30 +304,68 @@ export function CommandPalette() {
                   }
                 >
                   <Database />
-                  <span>
-                    {candidate.label} ·{" "}
-                    {t("capabilityDiscovery.candidateLabel")} ·{" "}
-                    {candidate.resource_kind} ·{" "}
-                    {candidate.discovery_result.state} ·{" "}
-                    {candidate.execution_result.state} ·{" "}
-                    {candidate.authority_result.state}
+                  <span className="min-w-0">
+                    <span className="block font-medium">
+                      {candidate.label} ·{" "}
+                      {t("capabilityDiscovery.candidateLabel")} ·{" "}
+                      {candidate.resource_kind}
+                    </span>
+                    <span className="text-muted-foreground block text-xs">
+                      <span>
+                        {observedAtLabel}: {candidate.time.observed_at}
+                      </span>{" "}
+                      ·{" "}
+                      <span
+                        data-epoch-presentation={capabilityEpoch.kind}
+                        data-epoch-status={capabilityEpoch.status}
+                      >
+                        {t("epochChrome.notEstablished")}
+                      </span>
+                    </span>
+                    {(
+                      [
+                        ["discovery", candidate.discovery_result],
+                        ["execution", candidate.execution_result],
+                        ["authority", candidate.authority_result],
+                      ] as const
+                    ).map(([role, proof]) => (
+                      <span
+                        key={role}
+                        className="text-muted-foreground block text-xs"
+                      >
+                        {role} · {proof.state} · {observedAtLabel}:{" "}
+                        {proof.time.observed_at}
+                      </span>
+                    ))}
                   </span>
                 </CommandItem>
               ))}
-              {capabilitySearch.data && capabilityCandidates.length === 0 ? (
+              {capabilityCandidates.length === 0 ? (
                 <CommandItem disabled>
                   <Database />
-                  <span>
-                    {t("commandPalette.candidateFrontier")} ·{" "}
-                    {
-                      capabilitySearch.data.response.frontier
-                        .completeness_status
-                    }
-                    {capabilitySearch.data.response.frontier
-                      .incompleteness_reasons.length > 0
-                      ? ` · ${capabilitySearch.data.response.frontier.incompleteness_reasons.join(", ")}`
-                      : ""}
-                  </span>
+                  {capabilityResponse ? (
+                    <span className="min-w-0">
+                      <span className="block">
+                        {t("commandPalette.candidateFrontier")} ·{" "}
+                        {capabilityResponse.frontier.completeness_status}
+                        {capabilityResponse.frontier.incompleteness_reasons
+                          .length > 0
+                          ? ` · ${capabilityResponse.frontier.incompleteness_reasons.join(", ")}`
+                          : ""}
+                      </span>
+                      <span className="text-muted-foreground block text-xs">
+                        {observedAtLabel}: {capabilityResponse.time.observed_at}
+                      </span>
+                    </span>
+                  ) : (
+                    <span role="status">
+                      {capabilitySearch.isError
+                        ? t("capabilityDiscovery.unavailable")
+                        : capabilitySearch.isLoading
+                          ? t("common.loading")
+                          : t("common.unknown")}
+                    </span>
+                  )}
                 </CommandItem>
               ) : null}
             </CommandGroup>

@@ -26,6 +26,10 @@ import {
 import { ReadingViewToggle } from "@/features/artifacts/reading-view/ReadingViewToggle";
 import { useFeatureFlag } from "@/app/providers/FeatureFlagProvider";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { Button, Select } from "@polisyos/atlas-ui";
 import { DecisionCard, ProvenanceStrip, chartTheme } from "@/shared/ui";
 import { UncertaintyBand } from "@/shared/charts";
@@ -200,6 +204,12 @@ export default function DecisionCardView({
 
   const printTargetId = `decision-packet-viewer-${card.runId.replace(/[^a-z0-9_-]+/gi, "-")}`;
   const causalReport = card.causalReport;
+  // generatedAt is the packet producer's clock, not an admitted epoch as_of.
+  // This selected artifact has no bound epoch projection, so do not inherit a
+  // potentially unrelated parent run epoch into either screen or print output.
+  const timeSemantics = (
+    <TimeSemanticsLabel className="mt-3" epochSemantics={epochNonreceipt()} />
+  );
 
   const actions = canUseReadingView ? (
     <div className="reading-view-toggle sticky top-4 z-[var(--z-sticky)] ml-auto flex w-fit items-center gap-2 print:hidden">
@@ -239,6 +249,7 @@ export default function DecisionCardView({
         data-testid="decision-packet-print-target"
       >
         {actions}
+        {timeSemantics}
         <MonographLayout document={readingDocument} />
       </div>
     );
@@ -251,6 +262,7 @@ export default function DecisionCardView({
       data-testid="decision-packet-print-target"
     >
       {actions}
+      {timeSemantics}
       <DecisionCard
         title={t("pages.artifacts.decisionCard.runTitle", {
           runId: card.runId,

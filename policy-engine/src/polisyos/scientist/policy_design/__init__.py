@@ -83,6 +83,7 @@ _SYMBOL_TO_MODULE = {
     "ScenarioAdversaryConfig": "polisyos.scientist.policy_design.adversary",
     "ScenarioAdversaryWorker": "polisyos.scientist.policy_design.adversary",
     "ScenarioAttackSurface": "polisyos.scientist.policy_design.adversary",
+    "SelectedFiniteStressScenarios": "polisyos.scientist.methods.doe.stress_report",
     "StructureCandidate": "polisyos.scientist.policy_design.search",
     "SubgroupImpactReport": "polisyos.scientist.policy_design.output",
     "TargetPopulationSpec": "polisyos.scientist.policy_design.schema",

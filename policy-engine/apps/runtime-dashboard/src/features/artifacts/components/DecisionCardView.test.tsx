@@ -2,6 +2,12 @@ import { screen, within } from "@testing-library/react";
 
 import { resolveArtifactPreviewPayload } from "@/features/artifacts/domain/typedPreview";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { formatDate } from "@/shared/lib/utils";
+import {
+  EpochSemanticsProvider,
+  type EpochSemantics,
+  useEpochSemantics,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { renderWithProviders } from "@/test/render";
 import {
   legacyLimitedProjection,
@@ -25,6 +31,23 @@ vi.mock("@/shared/charts", () => ({
 }));
 
 import DecisionCardView from "./DecisionCardView";
+
+const unrelatedCurrentEpoch: EpochSemantics = {
+  asOf: "2026-11-29T10:00:00Z",
+  asOfReason: null,
+  currentEpochRef: `sha256:${"c".repeat(64)}`,
+  epochRefs: [`sha256:${"c".repeat(64)}`],
+  kind: "admitted",
+  projectionSemanticHash: `sha256:${"d".repeat(64)}`,
+  revalidationRequired: false,
+  status: "current",
+  validityStatus: "active",
+};
+
+function ParentEpochStatusProbe() {
+  const epoch = useEpochSemantics();
+  return <span data-testid="parent-epoch-status">{epoch.status}</span>;
+}
 
 function decisionPacketWithHTE(hte: unknown) {
   return {
@@ -393,6 +416,80 @@ describe("DecisionCardView", () => {
     );
     expect(within(printTarget).getByTestId("hte-outcome")).toBeVisible();
   });
+
+  it.each(["default", "reading"] as const)(
+    "keeps the selected packet's %s view clock unestablished despite a parent epoch",
+    (viewMode) => {
+      const producerTimestamp = "2026-11-29T10:15:00Z";
+      const payload = {
+        ...decisionPacketWithHTE(pointSummary()),
+        generated_at: producerTimestamp,
+      };
+      const renderSelectedPacket = (withParentEpoch: boolean) => {
+        const selectedPacket = (
+          <>
+            {withParentEpoch ? <ParentEpochStatusProbe /> : null}
+            <DecisionCardView
+              artifactKind="scientist.decision_packet"
+              payload={payload}
+              viewMode={viewMode}
+            />
+          </>
+        );
+        return withParentEpoch ? (
+          <EpochSemanticsProvider value={unrelatedCurrentEpoch}>
+            {selectedPacket}
+          </EpochSemanticsProvider>
+        ) : (
+          selectedPacket
+        );
+      };
+
+      const { rerender } = renderWithProviders(renderSelectedPacket(true));
+
+      expect(screen.getByTestId("parent-epoch-status")).toHaveTextContent(
+        "current",
+      );
+      const printTarget = screen.getByTestId("decision-packet-print-target");
+      expect(
+        within(printTarget).getByTestId("time-semantics-epoch-status"),
+      ).toHaveTextContent(/not established/i);
+      expect(
+        within(printTarget).getByTestId("time-semantics-as-of"),
+      ).toHaveTextContent("epoch_projection_not_established");
+      expect(
+        within(printTarget).getByTestId("time-semantics-epoch"),
+      ).toHaveTextContent("Epoch not established");
+      expect(
+        within(printTarget).getByTestId("time-semantics-payload-as-of"),
+      ).toHaveTextContent("unknown");
+      expect(
+        within(printTarget).getByTestId("time-semantics-validity"),
+      ).toHaveTextContent("not established");
+      expect(printTarget).toHaveTextContent(formatDate(producerTimestamp));
+
+      // Removing the enclosing run clock cannot change the selected artifact's
+      // nonreceipt, and the producer timestamp remains a separate packet field.
+      rerender(renderSelectedPacket(false));
+      const printTargetWithoutParent = screen.getByTestId(
+        "decision-packet-print-target",
+      );
+      expect(
+        within(printTargetWithoutParent).getByTestId("time-semantics-epoch"),
+      ).toHaveTextContent("Epoch not established");
+      expect(
+        within(printTargetWithoutParent).getByTestId(
+          "time-semantics-payload-as-of",
+        ),
+      ).toHaveTextContent("unknown");
+      expect(printTargetWithoutParent).toHaveTextContent(
+        formatDate(producerTimestamp),
+      );
+      expect(
+        screen.queryByTestId("parent-epoch-status"),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("does not interpret an HTE-shaped payload on a different artifact route", () => {
     renderWithProviders(

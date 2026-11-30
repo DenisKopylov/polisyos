@@ -323,16 +323,18 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
             counts_after_work = _control_counts(db_path)
             assert counts_after_work[0] == 1
 
-        def fresh_projection():
+        def fresh_projections():
             with TestClient(new_app()) as reader:
                 reader_service = reader.app.state._control_service
                 assert reader_service is not service
                 stop_embedded_control_worker(reader_service)
                 response = reader.get(f"/api/v1/control/jobs/{job_id}", headers=headers())
                 assert response.status_code == 200, response.text
-                return response.json()["progress"][_PROJECTION]
+                authority = reader.get(f"/api/v1/runs/{run_id}/authority-values", headers=headers())
+                assert authority.status_code == 200, authority.text
+                return response.json()["progress"][_PROJECTION], authority.json()
 
-        projection = fresh_projection()
+        projection, authority = fresh_projections()
         assert projection["predicate_status"] == "recomputed", projection
         assert projection["score_status"] == "available"
         assert projection["score_profile"] == "finite_binary_scenario_v1"
@@ -341,30 +343,92 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
         assert projection["robustness_score"] == 0.5
         assert ArtifactRef.model_validate(projection["intent_ref"]) == intent_ref
         report_ref = ArtifactRef.model_validate(projection["report_ref"])
+        assert authority["run_id"] == run_id
+        assert len(authority["values"]) == 11
+        ranking = next(
+            value
+            for value in authority["values"]
+            if value["value_id"] == "scientific.stress_ranking"
+        )
+        assert ranking["state"] == "refused"
+        assert ranking["refusal_code"] == "no_runtime_producer"
+        assert "point" not in ranking
+        selected = authority["stress_scenarios"]
+        evidence = selected["scenario_evidence"]
+        assert {key: value for key, value in selected.items() if key != "scenario_evidence"} == (
+            projection
+        )
+        assert ArtifactRef.model_validate(evidence["plan_ref"]) == intent.plan_ref
+        assert evidence["metric_id"] == intent.metric_id == "government_balance"
+        assert evidence["unit"] == intent.unit == "usd"
+        assert evidence["direction"] == intent.direction == "maximize"
+        assert evidence["rule_spec"] == intent.rule_spec
+        assert evidence["threshold"] == intent.threshold == _THRESHOLD
+        assert evidence["strategy"] == "grid_extreme"
+        assert evidence["max_iterations"] == 2
+        assert evidence["stop_on_first_vulnerability"] is False
+        assert evidence["parameter_specs"] == [
+            {
+                "name": "subsidy_rate",
+                "unit": "ratio",
+                "lower_bound": 0.125,
+                "upper_bound": 0.25,
+            }
+        ]
 
         fresh_store = FileSystemCAS(cas_root).for_tenant(TENANT, CELL)
         with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
             _assert_finite_terminal_workflow(fresh_store, runs_root, run_id, job_id, report_ref)
             balances, metrics_ref = _source_balances(fresh_store, report_ref, intent_ref, intent)
+            report = validate_core_model_json_artifact(StressTestReport, fresh_store, report_ref)
+            [component] = report.score_components
+            assert ArtifactRef.model_validate(evidence["outcome_basis_ref"]) == (
+                component.outcome_basis_ref
+            )
+            basis, _ = load_selected_stress_outcome_basis(fresh_store, component.outcome_basis_ref)
+            assert [
+                ArtifactRef.model_validate(case["source_ref"]) for case in evidence["cases"]
+            ] == [outcome.objective_evidence.source_ref for outcome in basis.outcomes]
         expected = {
             float(rate): float(_BALANCE - sum(INCOME_VALUES) * Decimal(rate)) for rate in _RATES
         }
         assert balances == expected == {0.125: 9962.5, 0.25: 9925.0}
         assert sum(balance > _THRESHOLD for balance in balances.values()) == 1
+        [passed_case, failed_case] = evidence["cases"]
+        assert [case["occurrence_index"] for case in evidence["cases"]] == [0, 1]
+        assert [case["parameter_values"] for case in evidence["cases"]] == [
+            {"subsidy_rate": 0.125},
+            {"subsidy_rate": 0.25},
+        ]
+        assert (passed_case["status"], passed_case["objective_value"]) == ("passed", 9962.5)
+        assert passed_case["warning_code"] is passed_case["warning_reason"] is None
+        assert (failed_case["status"], failed_case["objective_value"]) == ("failed", 9925.0)
+        assert failed_case["warning_code"] == "objective_collapse"
+        assert failed_case["warning_reason"] == report.vulnerabilities[0].description
 
-        assert metrics_ref.manifest_profile_sha256 is not None
-        selected_metrics = fresh_store._manifest_path_for_ref(
-            metrics_ref.artifact_id, metrics_ref.manifest_profile_sha256
-        )
-        withheld = selected_metrics.with_suffix(".withheld")
-        selected_metrics.rename(withheld)
-        try:
-            missing_evidence = fresh_projection()
-            assert missing_evidence["predicate_status"] == "not_established", missing_evidence
-            assert missing_evidence.get("robustness_score") is None
-        finally:
-            withheld.rename(selected_metrics)
-        assert fresh_projection() == projection
+        for ref in (metrics_ref, intent.plan_ref):
+            assert ref.manifest_profile_sha256 is not None
+            view = fresh_store._manifest_path_for_ref(ref.artifact_id, ref.manifest_profile_sha256)
+            withheld = view.with_suffix(".withheld")
+            view.rename(withheld)
+            try:
+                missing_evidence, unavailable = fresh_projections()
+                assert missing_evidence["predicate_status"] == "not_established", missing_evidence
+                assert missing_evidence.get("robustness_score") is None
+                assert unavailable["values"] == authority["values"]
+                assert "stress_scenarios" not in unavailable
+            finally:
+                withheld.rename(view)
+        assert fresh_projections() == (projection, authority)
+
+        with TestClient(new_app()) as foreign_reader:
+            stop_embedded_control_worker(foreign_reader.app.state._control_service)
+            denied = foreign_reader.get(
+                f"/api/v1/runs/{run_id}/authority-values",
+                headers={**headers(), "X-Tenant-ID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"},
+            )
+            assert denied.status_code in {401, 403}, denied.text
+            assert "stress_scenarios" not in denied.json()
         assert _control_counts(db_path) == counts_after_work
     finally:
         trust.close()

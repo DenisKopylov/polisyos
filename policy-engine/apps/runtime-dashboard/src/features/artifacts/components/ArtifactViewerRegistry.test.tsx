@@ -377,11 +377,20 @@ describe("ArtifactViewerRegistry", () => {
     view.unmount();
 
     renderViewer("ir.causal_effect_report", {
-      effect_estimate: 0.0314,
+      confidence_interval: [0.02, 0.04],
+      confidence_level: 0.95,
       estimand: "ATT",
-      method: "Synthetic control",
+      inference_method: "bootstrap",
+      method: "synthetic_control",
+      n_control: 50,
+      n_treated: 50,
+      point_estimate: 0.0314,
+      post_periods: 5,
+      pre_periods: 5,
+      sample_size: 100,
+      schema_version: "1.1",
       standard_error: 0.004,
-      status: "ready",
+      status: "success",
       transport_result: {
         assumptions: ["Ignorability"],
         portability_blockers: ["Dataset mismatch"],
@@ -391,6 +400,18 @@ describe("ArtifactViewerRegistry", () => {
 
     expect(screen.getByText("- Ignorability")).toBeInTheDocument();
     expect(screen.getByText("- Dataset mismatch")).toBeInTheDocument();
+    const causalPointQuantities = screen
+      .getAllByTestId("quantity")
+      .filter((quantity) =>
+        [
+          "artifact_summary_causal_effect_estimate",
+          "artifact_causal_effect_estimate",
+        ].includes(quantity.getAttribute("data-quantity-metric-id") ?? ""),
+      );
+    expect(causalPointQuantities).toHaveLength(2);
+    for (const quantity of causalPointQuantities) {
+      expect(quantity).toHaveTextContent("0.0314");
+    }
   });
 
   it("renders mocked lazy viewers for decision, simulation, and trinity kinds", async () => {

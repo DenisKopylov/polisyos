@@ -1,0 +1,51 @@
+id = "2026-11-30-e02-selected-finite-stress-projection"
+title = "Show the selected finite stress scenarios and their outcomes"
+type = "added"
+component = "runtime-api"
+owner = "team-runtime"
+summary = "The run authority response can show admitted finite stress inputs, outcomes, warning reasons and the existing pass fraction."
+evidence = [
+  "src/polisyos/runtime/http/services/authority_values.py",
+  "tests/integration/runtime/http/test_workflow_stress_intent_served.py",
+  "schemas/runtime_api_v1.openapi.json",
+  "docs/reference/public-surface.md",
+]
+compatibility = "The response adds an optional diagnostic with the existing run and authority member fields preserved."
+migration = "Use the regenerated Runtime client and Dashboard API types to read the optional diagnostic."
+api = "GET /api/v1/runs/{run_id}/authority-values returns stress_scenarios for the selected authorized finite evaluation."
+limitations = "The pass fraction describes the declared finite sample. The inventory retains its stress-ranking refusal."
+generated_client_compatibility = "requires_regeneration"
+public_surface_inventory_reviewed = true
+
+[[compatibility_change]]
+id = "runtime-selected-finite-stress-diagnostic"
+change_class = "schema-openapi-abi"
+impact = "additive"
+surface = "public_stable: Runtime API v1 authority values"
+owner = "team-runtime"
+version_owner = "team-runtime"
+deprecation_window = "not_applicable"
+release_note = "The same-run authority response may include the selected finite scenarios and their replayed diagnostic result."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "runtime-selected-stress-diagnostic-client"
+change_class = "js-package-api"
+impact = "additive"
+surface = "public_stable: Runtime client and Dashboard API types"
+owner = "team-frontend"
+version_owner = "team-frontend"
+deprecation_window = "not_applicable"
+release_note = "Generated API types include the optional finite stress diagnostic on the existing authority response."
+generated_client_compatibility = "requires_regeneration"
+
+[[compatibility_change]]
+id = "scientist-selected-finite-stress-evidence"
+change_class = "python-public-api"
+impact = "additive"
+surface = "public_stable: polisyos.scientist.policy_design"
+owner = "team-polisyos"
+version_owner = "team-architecture"
+deprecation_window = "not_applicable"
+release_note = "The Scientist facade exports the typed selected finite scenario evidence used by the Runtime projection."
+generated_client_compatibility = "not_applicable"

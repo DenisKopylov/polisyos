@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { onTestFinished } from "vitest";
 
@@ -8,6 +8,7 @@ import type { components } from "@/api/types";
 import { artifactContentSchema } from "@/api/validators";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { formatDate } from "@/shared/lib/utils";
 import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
@@ -175,6 +176,123 @@ const predictiveCoverageApiResponseFixture = {
   },
 } satisfies components["schemas"]["ArtifactContentResponse"];
 
+const DECISION_QUANTITY_ARTIFACT_ID = "artifact-decision-quantity";
+const DECISION_QUANTITY_CREATED_AT = "2026-02-11T12:00:00Z";
+const CAUSAL_EFFECT_PROFILE = `sha256:${"d".repeat(64)}`;
+const EVALUATOR_REPORT_PROFILE = `sha256:${"e".repeat(64)}`;
+
+const decisionQuantityCases = [
+  {
+    expectedPoint: "0.0314",
+    kind: "ir.causal_effect_report",
+    label: "causal estimate",
+    metricIds: [
+      "artifact_summary_causal_effect_estimate",
+      "artifact_causal_effect_estimate",
+    ],
+    preview: {
+      confidence_interval: [0.02, 0.04],
+      confidence_level: 0.95,
+      estimand: "ATT",
+      inference_method: "bootstrap",
+      method: "synthetic_control",
+      n_control: 50,
+      n_treated: 50,
+      point_estimate: 0.0314,
+      post_periods: 5,
+      pre_periods: 5,
+      sample_size: 100,
+      schema_version: "1.1",
+      standard_error: 0.004,
+      status: "success",
+    },
+    profile: CAUSAL_EFFECT_PROFILE,
+  },
+  {
+    expectedPoint: "0.4",
+    kind: "scientist.evaluator_report",
+    label: "evaluator score",
+    metricIds: [
+      "artifact_summary_evaluator_total_score",
+      "artifact_evaluator_total_score",
+    ],
+    preview: {
+      diagnostics: [],
+      reasons: [],
+      replanning_hints: [],
+      schema_version: "1.0",
+      scores: {
+        budget_score: 0.1,
+        constraints_score: 0.5,
+        data_quality_score: 0.6,
+        kpi_score: 0.6,
+        total_score: 0.4,
+        uncertainty_score: 0.5,
+      },
+      verdict: "APPROVE",
+    },
+    profile: EVALUATOR_REPORT_PROFILE,
+  },
+] as const;
+
+function makeDecisionQuantityContent(
+  kind: string,
+  profile: string,
+  preview: unknown,
+) {
+  return artifactContentSchema.parse({
+    meta: {
+      generated_at: DECISION_QUANTITY_CREATED_AT,
+      request_id: "req_decision_quantity_route",
+      source_kinds: [],
+    },
+    artifact: {
+      artifact_id: DECISION_QUANTITY_ARTIFACT_ID,
+      canon_read_status: "declared_bytes_conformant",
+      kind,
+      manifest_profile_sha256: profile,
+      max_bytes: 4096,
+      media_type: "application/json",
+      mode: "json",
+      preview,
+      size_bytes: 1024,
+      truncated: false,
+    },
+  });
+}
+
+function setDecisionQuantityRouteData(
+  kind: string,
+  preview: unknown,
+  selectedProfile: string,
+  contentProfile = selectedProfile,
+) {
+  useArtifactManifestMock.mockReturnValue({
+    data: {
+      artifact: {
+        artifact_id: DECISION_QUANTITY_ARTIFACT_ID,
+        byte_size: 1024,
+        created_at: DECISION_QUANTITY_CREATED_AT,
+        kind,
+        manifest_profile_sha256: selectedProfile,
+        media_type: "application/json",
+        producer_component: "artifact-inspector",
+        schema_name: kind,
+        schema_version: kind === "ir.causal_effect_report" ? "1.1" : "1.0",
+      },
+    },
+    error: null,
+    isError: false,
+    isLoading: false,
+  });
+  useArtifactContentMock.mockReturnValue({
+    data: makeDecisionQuantityContent(kind, contentProfile, preview),
+    error: null,
+    isError: false,
+    isLoading: false,
+  });
+}
+
 function mutableRecord(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new TypeError("expected mutable fixture record");
@@ -319,6 +437,136 @@ describe("ArtifactInspectorPage", () => {
       isLoading: false,
     });
   });
+
+  it.each(decisionQuantityCases)(
+    "shows the selected $label with its artifact creation time and typed epoch nonreceipt",
+    async ({ expectedPoint, kind, metricIds, preview, profile }) => {
+      const actualRegistry = await vi.importActual<
+        typeof import("@/features/artifacts/components/ArtifactViewerRegistry")
+      >("@/features/artifacts/components/ArtifactViewerRegistry");
+      getArtifactViewerDescriptorMock.mockImplementation((input: unknown) =>
+        actualRegistry.getArtifactViewerDescriptor(
+          input as Parameters<
+            typeof actualRegistry.getArtifactViewerDescriptor
+          >[0],
+        ),
+      );
+      renderArtifactViewerMock.mockImplementation((input: unknown) =>
+        actualRegistry.renderArtifactViewer(
+          input as Parameters<typeof actualRegistry.renderArtifactViewer>[0],
+        ),
+      );
+      setDecisionQuantityRouteData(kind, preview, profile);
+
+      renderArtifactPage(
+        `/artifacts/${DECISION_QUANTITY_ARTIFACT_ID}?tab=content&manifest_profile_sha256=${encodeURIComponent(profile)}`,
+      );
+
+      const binding = screen.getByTestId("artifact-quantity-epoch-nonreceipt");
+      expect(binding).toHaveAttribute(
+        "data-artifact-id",
+        DECISION_QUANTITY_ARTIFACT_ID,
+      );
+      expect(binding).toHaveAttribute("data-manifest-profile-sha256", profile);
+      expect(binding).toHaveTextContent("pages.artifacts.fields.created");
+      expect(binding).toHaveTextContent(
+        formatDate(DECISION_QUANTITY_CREATED_AT),
+      );
+
+      expect(
+        within(binding).getByTestId("time-semantics-epoch"),
+      ).toHaveTextContent("Epoch not established");
+      expect(
+        within(binding).getByTestId("time-semantics-epoch-status"),
+      ).toHaveTextContent(/not established/iu);
+
+      const decisionQuantities = screen
+        .getAllByTestId("quantity")
+        .filter((quantity) =>
+          metricIds.some(
+            (metricId) =>
+              quantity.getAttribute("data-quantity-metric-id") === metricId,
+          ),
+        );
+      expect(decisionQuantities).toHaveLength(2);
+      for (const quantity of decisionQuantities) {
+        expect(quantity).toHaveTextContent(expectedPoint);
+        expect(quantity).toHaveAttribute("data-lineage-status", "untraced");
+      }
+    },
+  );
+
+  it("withholds the quantity time label when the selected manifest profile differs from content", () => {
+    const selectedProfile = CAUSAL_EFFECT_PROFILE;
+    const differentContentProfile = `sha256:${"f".repeat(64)}`;
+    const causalCase = decisionQuantityCases[0];
+    setDecisionQuantityRouteData(
+      causalCase.kind,
+      causalCase.preview,
+      selectedProfile,
+      differentContentProfile,
+    );
+
+    renderArtifactPage(
+      `/artifacts/${DECISION_QUANTITY_ARTIFACT_ID}?tab=content&manifest_profile_sha256=${encodeURIComponent(selectedProfile)}`,
+    );
+
+    expect(
+      screen.getByTestId("artifact-profile-mismatch-content"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("artifact-quantity-epoch-nonreceipt"),
+    ).not.toBeInTheDocument();
+    expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      error: new RuntimeApiRequestError(null, 503, "Content refresh failed"),
+      isError: true,
+      isLoading: false,
+      label: "error",
+      visibleState: "pages.artifacts.loadContentError",
+    },
+    {
+      error: null,
+      isError: false,
+      isLoading: true,
+      label: "loading",
+      visibleState: "pages.artifacts.loadingContent",
+    },
+  ])(
+    "withholds the quantity time label when same-profile cached content is $label",
+    ({ error, isError, isLoading, visibleState }) => {
+      const causalCase = decisionQuantityCases[0];
+      const response = makeDecisionQuantityContent(
+        causalCase.kind,
+        causalCase.profile,
+        causalCase.preview,
+      );
+      setDecisionQuantityRouteData(
+        causalCase.kind,
+        causalCase.preview,
+        causalCase.profile,
+      );
+      useArtifactContentMock.mockReturnValue({
+        data: response,
+        error,
+        isError,
+        isLoading,
+      });
+
+      renderArtifactPage(
+        `/artifacts/${DECISION_QUANTITY_ARTIFACT_ID}?tab=content&manifest_profile_sha256=${encodeURIComponent(causalCase.profile)}`,
+      );
+
+      expect(screen.getByText(visibleState)).toBeVisible();
+      expect(
+        screen.queryByTestId("artifact-quantity-epoch-nonreceipt"),
+      ).not.toBeInTheDocument();
+      expect(renderArtifactViewerMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("updates the kind name on locale change for the same selected manifest", async () => {
     const previousLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);

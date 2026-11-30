@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from math import isclose, isfinite
@@ -306,12 +307,68 @@ class StressScoreComponent(BaseModel):
     outcome_basis_ref: ArtifactRef
 
 
+class FiniteStressParameterRange(BaseModel):
+    """The selected range and unit used by the scenario sampler."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    name: str = Field(min_length=1)
+    unit: str = Field(min_length=1)
+    lower_bound: float
+    upper_bound: float
+
+
+class FiniteStressOccurrence(BaseModel):
+    """One verified scenario occurrence in the order declared by its plan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    occurrence_index: int = Field(ge=0)
+    scenario_id: str = Field(min_length=1)
+    parameter_values: dict[str, float]
+    status: Literal["passed", "failed"]
+    objective_value: float
+    source_ref: ArtifactRef
+    warning_code: VulnerabilityType | None
+    warning_reason: str | None
+
+
+class SelectedFiniteStressScenarios(BaseModel):
+    """Readback of the admitted finite sample and its verified scenario occurrences."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+
+    plan_ref: ArtifactRef
+    outcome_basis_ref: ArtifactRef
+    strategy: Literal["grid_extreme", "random_tail"]
+    metric_id: str = Field(min_length=1)
+    unit: str = Field(min_length=1)
+    rule_spec: str = Field(min_length=1)
+    direction: Literal["maximize", "minimize"]
+    threshold: float
+    parameter_specs: tuple[FiniteStressParameterRange, ...] = Field(min_length=1)
+    max_iterations: int = Field(ge=1)
+    seed: int | None
+    tail_percentile: float | None = Field(gt=0.0, lt=0.5)
+    stop_on_first_vulnerability: Literal[False]
+    cases: tuple[FiniteStressOccurrence, ...] = Field(min_length=1, max_length=200)
+
+
+@dataclass(frozen=True, slots=True)
+class _SelectedFiniteStressReplay:
+    intent: WorkflowStressObjectiveIntent
+    plan: AdversarialPlan
+    basis: StressOutcomeBasis
+    basis_ref: ArtifactRef
+
+
 class StressScoreResolution(BaseModel):
     """Freshly recomputed finite outcome status and score."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     _vulnerability_projection: list[Vulnerability] | None = PrivateAttr(default=None)
+    _selected_finite_replay: _SelectedFiniteStressReplay | None = PrivateAttr(default=None)
 
     status: Literal[
         "available",
@@ -347,6 +404,56 @@ class StressScoreResolution(BaseModel):
         "not_established",
     ] = "not_established"
     case_truth_reason: str | None = None
+
+    def selected_finite_scenarios(self) -> SelectedFiniteStressScenarios | None:
+        """Project scenarios that survived the selected report and objective replay."""
+        replay = self._selected_finite_replay
+        if self.status != "available" or self.predicate_status != "recomputed" or replay is None:
+            return None
+
+        cases = []
+        for row in replay.basis.outcomes:
+            evidence = row.objective_evidence
+            if evidence is None or row.status not in {"passed", "failed"}:
+                return None
+            warning = next(iter(row.vulnerabilities), None)
+            cases.append(
+                FiniteStressOccurrence(
+                    occurrence_index=row.occurrence_index,
+                    scenario_id=row.scenario_id,
+                    parameter_values=row.parameter_values,
+                    status=row.status,
+                    objective_value=evidence.score_assessment["value"],
+                    source_ref=evidence.source_ref,
+                    warning_code=warning.vulnerability_type if warning else None,
+                    warning_reason=warning.description if warning else None,
+                )
+            )
+        intent, plan = replay.intent, replay.plan
+        return SelectedFiniteStressScenarios(
+            plan_ref=intent.plan_ref,
+            outcome_basis_ref=replay.basis_ref,
+            strategy=plan.strategy,
+            metric_id=intent.metric_id,
+            unit=intent.unit,
+            rule_spec=intent.rule_spec,
+            direction=intent.direction,
+            threshold=intent.threshold,
+            parameter_specs=tuple(
+                FiniteStressParameterRange(
+                    name=item.name,
+                    unit=item.unit,
+                    lower_bound=item.lower_bound,
+                    upper_bound=item.upper_bound,
+                )
+                for item in plan.parameter_specs
+            ),
+            max_iterations=plan.max_iterations,
+            seed=plan.seed,
+            tail_percentile=plan.tail_percentile if plan.strategy == "random_tail" else None,
+            stop_on_first_vulnerability=plan.stop_on_first_vulnerability,
+            cases=tuple(cases),
+        )
 
 
 def _same_artifact(left: ArtifactRef | None, right: ArtifactRef | None) -> bool:
@@ -1166,7 +1273,7 @@ def resolve_stress_score_components(
     total = passed = critical = high = medium = 0
     projected_vulnerabilities: list[Vulnerability] = []
     selected_intent_unbound: StressScoreResolution | None = None
-    selected_intent_recomputed = False
+    selected_finite_replay: _SelectedFiniteStressReplay | None = None
     case_truth_required: bool | None = (
         True if expected_phase_d4_roster is not None and expected_phase_d4_roster.suites else None
     )
@@ -1469,11 +1576,20 @@ def resolve_stress_score_components(
             )
             if objective_resolution is not None:
                 if objective_resolution.status == "available":
-                    if selected_intent_recomputed:
+                    if selected_finite_replay is not None:
                         return _resolution(
                             "invalid", component_ids, "multiple_selected_stress_components"
                         )
-                    selected_intent_recomputed = True
+                    if expected_stress_intent is None:
+                        return _resolution(
+                            "unbound", component_ids, "selected_stress_owner_context_mismatch"
+                        )
+                    selected_finite_replay = _SelectedFiniteStressReplay(
+                        intent=expected_stress_intent.intent,
+                        plan=plan,
+                        basis=basis,
+                        basis_ref=component.outcome_basis_ref,
+                    )
                     projected_vulnerabilities.extend(
                         objective_resolution._vulnerability_projection or []
                     )
@@ -1520,7 +1636,7 @@ def resolve_stress_score_components(
             )
     if total == 0:
         return _resolution("not_evaluated", component_ids, "zero_observed_denominator")
-    if expected_stress_intent is not None and not selected_intent_recomputed:
+    if expected_stress_intent is not None and selected_finite_replay is None:
         return _resolution("unbound", component_ids, "selected_stress_component_missing")
     if selected_intent_unbound is not None:
         resolution = _resolution(
@@ -1571,6 +1687,7 @@ def resolve_stress_score_components(
         case_truth_reason=d4_case_truth_reason if case_truth_required else None,
     )
     resolution._vulnerability_projection = projected_vulnerabilities
+    resolution._selected_finite_replay = selected_finite_replay
     return resolution
 
 

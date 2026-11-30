@@ -23262,6 +23262,109 @@
         "title": "FetchPreview",
         "type": "object"
       },
+      "FiniteStressOccurrence": {
+        "additionalProperties": false,
+        "description": "One verified scenario occurrence in the order declared by its plan.",
+        "properties": {
+          "objective_value": {
+            "title": "Objective Value",
+            "type": "number"
+          },
+          "occurrence_index": {
+            "minimum": 0.0,
+            "title": "Occurrence Index",
+            "type": "integer"
+          },
+          "parameter_values": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Parameter Values",
+            "type": "object"
+          },
+          "scenario_id": {
+            "minLength": 1,
+            "title": "Scenario Id",
+            "type": "string"
+          },
+          "source_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "status": {
+            "enum": [
+              "passed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "warning_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VulnerabilityType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "warning_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning Reason"
+          }
+        },
+        "required": [
+          "occurrence_index",
+          "scenario_id",
+          "parameter_values",
+          "status",
+          "objective_value",
+          "source_ref",
+          "warning_code",
+          "warning_reason"
+        ],
+        "title": "FiniteStressOccurrence",
+        "type": "object"
+      },
+      "FiniteStressParameterRange": {
+        "additionalProperties": false,
+        "description": "The selected range and unit used by the scenario sampler.",
+        "properties": {
+          "lower_bound": {
+            "title": "Lower Bound",
+            "type": "number"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "unit": {
+            "minLength": 1,
+            "title": "Unit",
+            "type": "string"
+          },
+          "upper_bound": {
+            "title": "Upper Bound",
+            "type": "number"
+          }
+        },
+        "required": [
+          "name",
+          "unit",
+          "lower_bound",
+          "upper_bound"
+        ],
+        "title": "FiniteStressParameterRange",
+        "type": "object"
+      },
       "FiveRightsCheck": {
         "additionalProperties": false,
         "description": "Boolean S7 five-rights check attached to a human decision record.",
@@ -40232,6 +40335,16 @@
             "title": "Run Id",
             "type": "string"
           },
+          "stress_scenarios": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunStressScenarioProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "values": {
             "items": {
               "discriminator": {
@@ -50490,6 +50603,77 @@
         "title": "RunRecursiveCycleCheckpoint",
         "type": "object"
       },
+      "RunStressScenarioProjection": {
+        "additionalProperties": false,
+        "description": "The selected Level5 finite diagnostic for this run.",
+        "properties": {
+          "intent_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "passed_count": {
+            "minimum": 0.0,
+            "title": "Passed Count",
+            "type": "integer"
+          },
+          "predicate_status": {
+            "const": "recomputed",
+            "title": "Predicate Status",
+            "type": "string"
+          },
+          "report_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "robustness_score": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Robustness Score",
+            "type": "number"
+          },
+          "scenario_evidence": {
+            "$ref": "#/components/schemas/SelectedFiniteStressScenarios"
+          },
+          "schema_version": {
+            "const": "polisyos.runtime.workflow_stress_refutation_projection.v1",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "score_profile": {
+            "const": "finite_binary_scenario_v1",
+            "title": "Score Profile",
+            "type": "string"
+          },
+          "score_reason": {
+            "minLength": 1,
+            "title": "Score Reason",
+            "type": "string"
+          },
+          "score_status": {
+            "const": "available",
+            "title": "Score Status",
+            "type": "string"
+          },
+          "total_scenarios_evaluated": {
+            "minimum": 1.0,
+            "title": "Total Scenarios Evaluated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "schema_version",
+          "predicate_status",
+          "score_status",
+          "score_profile",
+          "score_reason",
+          "robustness_score",
+          "total_scenarios_evaluated",
+          "passed_count",
+          "intent_ref",
+          "report_ref",
+          "scenario_evidence"
+        ],
+        "title": "RunStressScenarioProjection",
+        "type": "object"
+      },
       "RunSummary": {
         "additionalProperties": false,
         "description": "List-view projection of a run with artifact counts, warnings, and decision status.",
@@ -52888,6 +53072,122 @@
           "manifest_profile_sha256"
         ],
         "title": "SelectedArtifactRef",
+        "type": "object"
+      },
+      "SelectedFiniteStressScenarios": {
+        "additionalProperties": false,
+        "description": "Readback of the admitted finite sample and its verified scenario occurrences.",
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/FiniteStressOccurrence"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Cases",
+            "type": "array"
+          },
+          "direction": {
+            "enum": [
+              "maximize",
+              "minimize"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "max_iterations": {
+            "minimum": 1.0,
+            "title": "Max Iterations",
+            "type": "integer"
+          },
+          "metric_id": {
+            "minLength": 1,
+            "title": "Metric Id",
+            "type": "string"
+          },
+          "outcome_basis_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "parameter_specs": {
+            "items": {
+              "$ref": "#/components/schemas/FiniteStressParameterRange"
+            },
+            "minItems": 1,
+            "title": "Parameter Specs",
+            "type": "array"
+          },
+          "plan_ref": {
+            "$ref": "#/components/schemas/ArtifactRef-Output"
+          },
+          "rule_spec": {
+            "minLength": 1,
+            "title": "Rule Spec",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "stop_on_first_vulnerability": {
+            "const": false,
+            "title": "Stop On First Vulnerability",
+            "type": "boolean"
+          },
+          "strategy": {
+            "enum": [
+              "grid_extreme",
+              "random_tail"
+            ],
+            "title": "Strategy",
+            "type": "string"
+          },
+          "tail_percentile": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 0.5,
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tail Percentile"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          },
+          "unit": {
+            "minLength": 1,
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plan_ref",
+          "outcome_basis_ref",
+          "strategy",
+          "metric_id",
+          "unit",
+          "rule_spec",
+          "direction",
+          "threshold",
+          "parameter_specs",
+          "max_iterations",
+          "seed",
+          "tail_percentile",
+          "stop_on_first_vulnerability",
+          "cases"
+        ],
+        "title": "SelectedFiniteStressScenarios",
         "type": "object"
       },
       "SessionAuthorityProvenance": {
@@ -55670,6 +55970,21 @@
         },
         "title": "VerificationMetadata",
         "type": "object"
+      },
+      "VulnerabilityType": {
+        "description": "Vulnerability type public type.",
+        "enum": [
+          "constraint_violation",
+          "numerical_instability",
+          "objective_collapse",
+          "convergence_failure",
+          "extreme_sensitivity",
+          "distributional",
+          "combinatorial",
+          "temporal"
+        ],
+        "title": "VulnerabilityType",
+        "type": "string"
       },
       "WelfareBoundReportRef": {
         "additionalProperties": false,

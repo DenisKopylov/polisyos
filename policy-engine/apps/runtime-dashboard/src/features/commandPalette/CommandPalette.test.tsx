@@ -1,7 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import {
+  createCapabilitySearchRequest,
+  fetchCapabilitySearch,
+  type CapturedCapabilitySearch,
+} from "@/api/hooks/useCapabilitySearch";
 import {
   mockRuntimeGetFailure,
   mockRuntimeGetSuccess,
@@ -69,52 +74,15 @@ vi.mock("@/app/providers/FeatureFlagProvider", () => ({
   useFeatureFlags: () => useFeatureFlagsMock(),
 }));
 
-vi.mock("@polisyos/atlas-ui", () => ({
-  CommandDialog: ({ children }: { children: React.ReactNode }) => (
-    <div>{children}</div>
-  ),
-  CommandInput: ({
-    onValueChange,
-    placeholder,
-    value,
-  }: {
-    onValueChange?: (value: string) => void;
-    placeholder?: string;
-    value?: string;
-  }) => (
-    <input
-      aria-label={placeholder}
-      value={value}
-      onChange={(event) => onValueChange?.(event.target.value)}
-    />
-  ),
-  CommandList: ({ children }: { children: React.ReactNode }) => (
-    <div>{children}</div>
-  ),
-  CommandEmpty: ({ children }: { children: React.ReactNode }) => (
-    <div>{children}</div>
-  ),
-  CommandGroup: ({ children }: { children: React.ReactNode }) => (
-    <div>{children}</div>
-  ),
-  CommandItem: ({
-    children,
-    onSelect,
-    value,
-  }: {
-    children: React.ReactNode;
-    onSelect?: () => void;
-    value?: string;
-  }) => (
-    <button type="button" data-value={value} onClick={onSelect}>
-      {children}
-    </button>
-  ),
-  CommandSeparator: () => <hr />,
-  CommandShortcut: ({ children }: { children: React.ReactNode }) => (
-    <span>{children}</span>
-  ),
-}));
+vi.mock("@polisyos/atlas-ui", async (importOriginal) => {
+  const atlas = await importOriginal<typeof import("@polisyos/atlas-ui")>();
+  return {
+    ...atlas,
+    CommandDialog: ({ children }: { children: React.ReactNode }) => (
+      <atlas.Command>{children}</atlas.Command>
+    ),
+  };
+});
 
 vi.mock("@/app/providers/ThemeProvider", () => ({
   useTheme: () => ({
@@ -194,15 +162,178 @@ const ownerCapabilityManifest = {
   constraints: {},
 };
 
+const observedAt = {
+  response: "2026-08-26T15:00:00Z",
+  item: "2026-08-26T01:00:00Z",
+  discovery: "2026-08-24T04:00:00Z",
+  execution: "2026-08-26T07:00:00Z",
+  authority: "2026-08-26T10:00:00Z",
+};
+
+type CapabilityFixture = Pick<
+  CapturedCapabilitySearch["response"]["results"][number],
+  "capability_ref" | "description" | "label" | "resource_kind"
+>;
+const generatedCandidate: CapabilityFixture = {
+  capability_ref: "capability:generated:owner-row",
+  description: "Generated owner-index candidate",
+  label: "Generated owner row",
+  resource_kind: "legal_norm",
+};
+// The stock HTTP case index matches "subsidy" by instrument_families. Its
+// returned display fields do not contain the matched search term.
+const caseCandidate: CapabilityFixture = {
+  capability_ref: `case-binding:sha256:${"b".repeat(64)}`,
+  description: "Persisted S2 candidate for run R_case_index_producer",
+  label: "case:missing-producers",
+  resource_kind: "case",
+};
+
+async function captureCapabilityResponse(
+  query: string,
+  candidate: CapabilityFixture | null,
+  requestId = "command-palette-capability-discovery",
+) {
+  const request = createCapabilitySearchRequest(query, requestId);
+  const { authority_purpose, request_id, rule_version } = request.search;
+  const digest = "sha256:" + "a".repeat(64);
+  const isCase = candidate?.resource_kind === "case";
+  function observation(
+    observed_at: string,
+    freshness: CapturedCapabilitySearch["response"]["time"]["freshness"] = "current",
+  ): CapturedCapabilitySearch["response"]["time"] {
+    return {
+      freshness,
+      observed_at,
+      valid_from: observed_at,
+      valid_until: null,
+    };
+  }
+  const response = {
+    audience: request.audience,
+    authority_purpose,
+    frontier: {
+      candidates: candidate
+        ? [
+            {
+              candidate_ref: candidate.capability_ref,
+              evidence_refs: [],
+              limitation_refs: [],
+              match_mode: "lexical",
+              may_not_use_for: ["authority"],
+              score: 1,
+              source_layer: isCase ? "GlobalCaseIndex" : "capability_discovery",
+            },
+          ]
+        : [],
+      completeness_status: isCase
+        ? "recall_unmeasured"
+        : candidate
+          ? "complete"
+          : "complete_no_match",
+      corpus_kind: "fixture",
+      corpus_path: "fixture://capabilities",
+      corpus_ref: "fixture-capabilities",
+      corpus_snapshot_hash: digest,
+      evaluated_count: 1,
+      incompleteness_reasons: [],
+      index_version_refs: [],
+      indexes_used: ["owner-index"],
+      no_hit_frontier: candidate ? [] : [query],
+      query_expansion_traces: [],
+      rejected_candidates: [],
+      replay_command: "replay command palette test",
+      replay_expected_output_hash: digest,
+      replay_key: "command-palette-replay",
+      request_ref: request_id,
+      requested_count: 1,
+      returned_count: candidate ? 1 : 0,
+      schema_version: "policyos.core.contracts.search.v1",
+    },
+    meta: {
+      generated_at: "2026-08-26T18:00:00Z",
+      request_id,
+      source_kinds: ["core_run"],
+    },
+    provenance_refs: ["owner-index"],
+    request,
+    request_digest: digest,
+    results: candidate
+      ? [
+          {
+            ...candidate,
+            authoritative_for: [],
+            authority_purpose,
+            authority_result: {
+              authority_purpose,
+              producer_ref: "authority-owner",
+              provenance_refs: ["authority-receipt"],
+              reason_codes: ["not_established"],
+              state: "bridge_missing",
+              time: observation(
+                isCase ? observedAt.response : observedAt.authority,
+                "unknown",
+              ),
+            },
+            content_digest: digest,
+            discovery_result: {
+              producer_ref: "index-owner",
+              provenance_refs: ["index-receipt"],
+              reason_codes: [],
+              state: isCase ? "recall_unmeasured" : "discoverable",
+              time: observation(
+                isCase ? observedAt.item : observedAt.discovery,
+              ),
+            },
+            execution_result: {
+              producer_ref: "execution-owner",
+              provenance_refs: ["execution-receipt"],
+              reason_codes: ["not_established"],
+              state: isCase ? "operation_missing" : "not_established",
+              time: observation(
+                isCase ? observedAt.response : observedAt.execution,
+              ),
+            },
+            may_not_use_for: ["authority"],
+            provenance_refs: ["index-receipt", "execution-receipt"],
+            rule_version,
+            schema_version: "policyos.capability_discovery.v1",
+            time: observation(observedAt.item),
+          },
+        ]
+      : [],
+    rule_version,
+    schema_version: "policyos.capability_discovery.v1",
+    time: observation(observedAt.response),
+  } satisfies CapturedCapabilitySearch["response"];
+  return fetchCapabilitySearch(
+    request,
+    async () =>
+      new Response(JSON.stringify(response), {
+        headers: { "Content-Type": "application/json" },
+      }),
+    "http://runtime.test",
+  );
+}
+
 function renderCommandPalette() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <CommandPalette />
-    </QueryClientProvider>,
-  );
+  return render(<CommandPalette />, {
+    wrapper: ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+}
+
+function openCommandPalette() {
+  act(() => {
+    const open = useGlobalShortcutMock.mock.calls[0]?.[3] as
+      | (() => void)
+      | undefined;
+    open?.();
+  });
 }
 
 describe("CommandPalette", () => {
@@ -242,7 +373,7 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     await user.click(
-      screen.getByRole("button", { name: /commandPalette\.toggleTheme/i }),
+      screen.getByRole("option", { name: /commandPalette\.toggleTheme/i }),
     );
 
     expect(toggleThemeMock).toHaveBeenCalledTimes(1);
@@ -253,7 +384,7 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     await user.click(
-      screen.getByRole("button", { name: /commandPalette\.cycleDensity/i }),
+      screen.getByRole("option", { name: /commandPalette\.cycleDensity/i }),
     );
 
     expect(cycleDensityMock).toHaveBeenCalledTimes(1);
@@ -264,7 +395,7 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     await user.click(
-      screen.getByRole("button", { name: /pages\.runs\.tabs\.causal/i }),
+      screen.getByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
     );
 
     expect(navigateMock).toHaveBeenCalledWith("/runs/run-1/causal");
@@ -277,11 +408,11 @@ describe("CommandPalette", () => {
 
     for (const surface of RUN_DETAIL_SURFACES) {
       expect(
-        screen.queryByRole("button", { name: surface.labelKey }),
+        screen.queryByRole("option", { name: surface.labelKey }),
       ).not.toBeInTheDocument();
     }
     expect(
-      screen.getByRole("button", {
+      screen.getByRole("option", {
         name: /surfaceRegistry\.run\.cycleBoard\.label/i,
       }),
     ).toBeInTheDocument();
@@ -294,7 +425,7 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     expect(
-      screen.queryByRole("button", {
+      screen.queryByRole("option", {
         name: /surfaceRegistry\.run\.cycleBoard\.label/i,
       }),
     ).not.toBeInTheDocument();
@@ -315,7 +446,7 @@ describe("CommandPalette", () => {
       { enabled: false, group: "Global" },
     );
     expect(
-      screen.queryByRole("button", { name: /pages\.runs\.tabs\.causal/i }),
+      screen.queryByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
     ).not.toBeInTheDocument();
   });
 
@@ -331,10 +462,10 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     expect(
-      screen.queryByRole("button", { name: /pages\.runs\.tabs\.causal/i }),
+      screen.queryByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", {
+      screen.queryByRole("option", {
         name: /surfaceRegistry\.panels\.causalAtlas\.label/i,
       }),
     ).not.toBeInTheDocument();
@@ -355,10 +486,10 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     expect(
-      screen.queryByRole("button", { name: /pages\.runs\.tabs\.governance/i }),
+      screen.queryByRole("option", { name: /pages\.runs\.tabs\.governance/i }),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /pages\.runs\.tabs\.causal/i }),
+      screen.getByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
     ).toBeInTheDocument();
   });
 
@@ -367,7 +498,7 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     await user.click(
-      await screen.findByRole("button", {
+      await screen.findByRole("option", {
         name: /surfaceRegistry\.panels\.freshnessBraid\.label/i,
       }),
     );
@@ -381,7 +512,7 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     expect(
-      await screen.findByRole("button", {
+      await screen.findByRole("option", {
         name: /surfaceRegistry\.panels\.freshnessBraid\.label/i,
       }),
     ).toHaveAttribute("data-value", expect.stringContaining("source lag"));
@@ -393,7 +524,7 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     expect(
-      screen.queryByRole("button", { name: /pages\.runs\.tabs\.causal/i }),
+      screen.queryByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
     ).not.toBeInTheDocument();
   });
 
@@ -407,10 +538,10 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     expect(
-      screen.getByRole("button", { name: /pages\.runs\.tabs\.causal/i }),
+      screen.getByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /pages\.runs\.tabs\.governance/i }),
+      screen.getByRole("option", { name: /pages\.runs\.tabs\.governance/i }),
     ).toBeInTheDocument();
   });
 
@@ -418,50 +549,24 @@ describe("CommandPalette", () => {
     renderCommandPalette();
 
     expect(
-      await screen.findByRole("button", {
+      await screen.findByRole("option", {
         name: /pages\.runs\.tabs\.governance/i,
       }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /pages\.runs\.tabs\.evidence/i }),
+      screen.getByRole("option", { name: /pages\.runs\.tabs\.evidence/i }),
     ).toBeInTheDocument();
   });
 
   it("renders open capability candidates only from the generic search hook", async () => {
     const user = userEvent.setup();
     useCapabilitySearchMock.mockReturnValue({
-      data: {
-        response: {
-          frontier: {
-            completeness_status: "complete",
-            incompleteness_reasons: [],
-          },
-          results: [
-            {
-              authority_result: { state: "bridge_missing" },
-              capability_ref: "capability:generated:owner-row",
-              description: "Generated owner-index candidate",
-              discovery_result: { state: "discoverable" },
-              execution_result: { state: "not_established" },
-              label: "Generated owner row",
-              resource_kind: "legal_norm",
-            },
-          ],
-        },
-      },
+      data: await captureCapabilityResponse("generated", generatedCandidate),
     });
     renderCommandPalette();
 
-    act(() => {
-      const openPalette = useGlobalShortcutMock.mock.calls[0]?.[3] as
-        | (() => void)
-        | undefined;
-      openPalette?.();
-    });
-    await user.type(
-      screen.getByLabelText("commandPalette.placeholder"),
-      "generated",
-    );
+    openCommandPalette();
+    await user.type(screen.getByRole("combobox"), "generated");
 
     expect(useCapabilitySearchMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -481,12 +586,131 @@ describe("CommandPalette", () => {
       undefined,
       true,
     );
-    const candidate = screen.getByRole("button", {
-      name: /Generated owner row · Candidate · legal_norm · discoverable · not_established · bridge_missing/i,
+    const candidate = screen.getByRole("option", {
+      name: /Generated owner row · Candidate · legal_norm/i,
     });
+    const result = within(candidate);
+    expect(
+      result.getByText(`epochChrome.observedAt: ${observedAt.item}`),
+    ).toBeVisible();
+    for (const [name, state] of [
+      ["discovery", "discoverable"],
+      ["execution", "not_established"],
+      ["authority", "bridge_missing"],
+    ] as const) {
+      expect(
+        result.getByText(
+          `${name} · ${state} · epochChrome.observedAt: ${observedAt[name]}`,
+        ),
+      ).toBeVisible();
+    }
+    expect(result.getByText("epochChrome.notEstablished")).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
     await user.click(candidate);
     expect(navigateMock).toHaveBeenCalledWith(
       "/evidence?capability=capability%3Agenerated%3Aowner-row",
+    );
+  });
+
+  it("withholds a foreign or failed capture and distinguishes pending from an observed empty frontier", async () => {
+    const user = userEvent.setup();
+    const captured = await captureCapabilityResponse(
+      "generated",
+      generatedCandidate,
+    );
+    const otherRequest = await captureCapabilityResponse(
+      "generated",
+      generatedCandidate,
+      "header-capability-discovery",
+    );
+    const confirmedEmpty = await captureCapabilityResponse("different", null);
+    useCapabilitySearchMock.mockReturnValue({ data: captured });
+    const { rerender } = renderCommandPalette();
+    openCommandPalette();
+    const input = screen.getByRole("combobox");
+    await user.type(input, "generated");
+    expect(screen.getByText(/Generated owner row · Candidate/)).toBeVisible();
+
+    useCapabilitySearchMock.mockReturnValue({ data: otherRequest });
+    rerender(<CommandPalette />);
+    expect(
+      screen.queryByRole("option", { name: /Generated owner row/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("common.unknown")).toBeVisible();
+
+    useCapabilitySearchMock.mockReturnValue({ data: captured, isError: true });
+    rerender(<CommandPalette />);
+    expect(
+      screen.queryByText(/Generated owner row · Candidate/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("capabilityDiscovery.unavailable")).toBeVisible();
+    expect(
+      screen.queryByText("commandPalette.noResults"),
+    ).not.toBeInTheDocument();
+
+    useCapabilitySearchMock.mockReturnValue({ data: captured });
+    await user.clear(input);
+    await user.type(input, "different");
+    expect(
+      screen.queryByText(/Generated owner row · Candidate/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("common.unknown")).toBeVisible();
+
+    useCapabilitySearchMock.mockReturnValue({ isLoading: true });
+    rerender(<CommandPalette />);
+    expect(screen.getByText("common.loading")).toBeVisible();
+    expect(
+      screen.queryByText(/commandPalette.candidateFrontier/),
+    ).not.toBeInTheDocument();
+
+    useCapabilitySearchMock.mockReturnValue({ data: confirmedEmpty });
+    rerender(<CommandPalette />);
+    const frontier = screen.getByRole("option", {
+      name: /commandPalette.candidateFrontier · complete_no_match/,
+    });
+    expect(frontier).toHaveAttribute("aria-disabled", "true");
+    expect(frontier).toHaveTextContent(
+      `epochChrome.observedAt: ${observedAt.response}`,
+    );
+  });
+
+  it("keeps an owner vocabulary hit selectable with the real command keyboard", async () => {
+    const user = userEvent.setup();
+    const captured = await captureCapabilityResponse("subsidy", caseCandidate);
+    useCapabilitySearchMock.mockReturnValue({ data: captured });
+    renderCommandPalette();
+    openCommandPalette();
+    expect(
+      screen.getByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
+    ).toBeVisible();
+
+    await user.type(screen.getByRole("combobox"), "subsidy");
+    const candidate = screen.getByRole("option", {
+      name: /case:missing-producers · Candidate · case/,
+    });
+    expect(candidate).toHaveAttribute(
+      "data-value",
+      `${caseCandidate.label} ${caseCandidate.description} ${caseCandidate.capability_ref} case`,
+    );
+    expect(candidate).toHaveTextContent(
+      `discovery · recall_unmeasured · epochChrome.observedAt: ${observedAt.item}`,
+    );
+    expect(
+      screen.queryByRole("option", { name: /pages\.runs\.tabs\.causal/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("commandPalette.noResults"),
+    ).not.toBeInTheDocument();
+
+    const precedingOptions = screen.getAllByRole("option").indexOf(candidate);
+    expect(precedingOptions).toBeGreaterThan(0);
+    await user.keyboard("{Home}" + "{ArrowDown}".repeat(precedingOptions));
+    expect(candidate).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Enter}");
+    expect(navigateMock).toHaveBeenCalledExactlyOnceWith(
+      `/evidence?capability=${encodeURIComponent(caseCandidate.capability_ref)}`,
     );
   });
 });

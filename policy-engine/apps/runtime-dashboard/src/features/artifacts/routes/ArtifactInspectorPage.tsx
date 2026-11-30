@@ -27,6 +27,10 @@ import {
   sameResolvedArtifactView,
 } from "@/shared/lib/domain/evidence";
 import { formatBytes, formatDate } from "@/shared/lib/utils";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { Card, EmptyState } from "@polisyos/atlas-ui";
 import { ApiErrorAlert, LineageGraph } from "@/shared/ui";
 
@@ -150,6 +154,14 @@ export default function ArtifactInspector() {
     contentIntakeMatches,
   );
   const content = contentReferenceMatches ? contentResponse : undefined;
+  const contentHasDecisionQuantity = Boolean(
+    activeTab === "content" &&
+    !contentQuery.isLoading &&
+    !contentQuery.isError &&
+    content &&
+    (content.kind === "ir.causal_effect_report" ||
+      content.kind === "scientist.evaluator_report"),
+  );
   const schemaResponse = schemaQuery.data?.schema;
   const schemaIntakeMatches = Boolean(
     schemaResponse &&
@@ -251,11 +263,33 @@ export default function ArtifactInspector() {
                 {label("artifactKinds", manifest.kind, manifest.kind || "-")}
               </dd>
             </div>
-            <div>
+            <div
+              data-testid={
+                contentHasDecisionQuantity
+                  ? "artifact-quantity-epoch-nonreceipt"
+                  : undefined
+              }
+              data-artifact-id={
+                contentHasDecisionQuantity ? manifest.artifact_id : undefined
+              }
+              data-manifest-profile-sha256={
+                contentHasDecisionQuantity
+                  ? (manifest.manifest_profile_sha256 ?? undefined)
+                  : undefined
+              }
+            >
               <dt className="text-muted">
                 {t("pages.artifacts.fields.created")}
               </dt>
-              <dd>{manifestSummary.created}</dd>
+              <dd>
+                {manifestSummary.created}
+                {contentHasDecisionQuantity ? (
+                  <TimeSemanticsLabel
+                    className="mt-2"
+                    epochSemantics={epochNonreceipt()}
+                  />
+                ) : null}
+              </dd>
             </div>
             <div>
               <dt className="text-muted">{t("pages.artifacts.fields.size")}</dt>

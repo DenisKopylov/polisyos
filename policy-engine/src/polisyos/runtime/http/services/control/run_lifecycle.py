@@ -14796,6 +14796,7 @@ class ControlPlaneService(
         job_id: str,
         *,
         request_id: str | None = None,
+        include_stress_scenarios: bool = False,
     ) -> ControlJobResponse:
         """Return durable job state or raise `KeyError` so the route renders a 404 problem."""
         record = self._control_store.get_job(job_id)
@@ -14804,10 +14805,14 @@ class ControlPlaneService(
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
         record = self._current_normative_job_record(record)
-        record = self._current_workflow_stress_job_record(record)
+        record = self._current_workflow_stress_job_record(
+            record, include_scenario_evidence=include_stress_scenarios
+        )
         return self._current_producer_cost_job_record(record).to_response(request_id=request_id)
 
-    def _current_workflow_stress_job_record(self, record: ControlJobRecord) -> ControlJobRecord:
+    def _current_workflow_stress_job_record(
+        self, record: ControlJobRecord, *, include_scenario_evidence: bool = False
+    ) -> ControlJobRecord:
         """Project a protected stress result from the owning terminal state on each read."""
         from polisyos.core.artifacts import validate_core_model_json_artifact
         from polisyos.core.security import get_current_access_scope_or_none
@@ -14882,6 +14887,7 @@ class ControlPlaneService(
                 candidate_ref=candidate_ref,
                 report_ref=report_ref,
                 intent_owner=self,
+                include_scenario_evidence=include_scenario_evidence,
             )
             projection.update(
                 **result,

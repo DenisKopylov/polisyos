@@ -670,6 +670,7 @@ def evaluate_runtime_stress_refutation(
     candidate_ref: ArtifactRef,
     report_ref: ArtifactRef,
     intent_owner: StressIntentOwnerPort,
+    include_scenario_evidence: bool = False,
 ) -> dict[str, Any]:
     """Freshly read the Level5 finite score without writing workflow effects.
 
@@ -684,7 +685,7 @@ def evaluate_runtime_stress_refutation(
         intent_owner=intent_owner,
         scope=(tenant_id, cell_id),
     )
-    return {
+    projection: dict[str, Any] = {
         "score_status": resolution.status,
         "score_profile": resolution.score_profile,
         "score_reason": resolution.reason_code,
@@ -693,6 +694,11 @@ def evaluate_runtime_stress_refutation(
         "total_scenarios_evaluated": resolution.total_scenarios_evaluated,
         "passed_count": resolution.passed_count,
     }
+    if include_scenario_evidence:
+        evidence = resolution.selected_finite_scenarios()
+        if evidence is not None:
+            projection["scenario_evidence"] = evidence.model_dump(mode="json")
+    return projection
 
 
 def _stress_score_source_reports(report: StressTestReport) -> list[dict[str, Any]]:

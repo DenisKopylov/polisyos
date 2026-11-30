@@ -17092,8 +17092,8 @@
         {
           "module": "polisyos.scientist.policy_design",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 109,
-          "known_export_count": 109,
+          "export_count": 110,
+          "known_export_count": 110,
           "exports": [
             "AdversarialScenarioBundle",
             "AdversarialScenarioProposal",
@@ -17168,6 +17168,7 @@
             "ScenarioAdversaryConfig",
             "ScenarioAdversaryWorker",
             "ScenarioAttackSurface",
+            "SelectedFiniteStressScenarios",
             "SelectedMethodMetricArtifactRef",
             "StructureCandidate",
             "SubgroupImpactReport",
@@ -17229,8 +17230,8 @@
                 "path": "src/polisyos/scientist/policy_design/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 9285,
-                "sha256": "ba45184ed47954bffb3169440ea93aae174b8cd598ad54c4bb011d76dad38a5a"
+                "bytes": 9370,
+                "sha256": "2897d5c4dfecddf0663131d3396d53eea4f3ab77be7fa0c31408d689f2d6ee84"
               },
               {
                 "path": "src/polisyos/scientist/policy_design",
@@ -20558,6 +20559,12 @@
                 "result": true
               },
               {
+                "path": "src/polisyos/runtime/quality/native_program_graph_research.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
                 "path": "src/polisyos/runtime/quality/native_settled_draft.py",
                 "operation": "is_file",
                 "status": "present",
@@ -22378,8 +22385,8 @@
                 "path": "src/polisyos/data_forge/read_api/catalog.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 53960,
-                "sha256": "e2fd330d46a3fa6b3cada35eb38916741b443fd206696e79f84b0786e8b93e65"
+                "bytes": 53870,
+                "sha256": "bf08b4dd27a89c9fc71df161074bb4074f216925ed6bf8ed375feef7373c3890"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",

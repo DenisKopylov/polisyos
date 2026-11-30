@@ -966,6 +966,12 @@ export type FetchPlanFallback =
 
 export type FetchPreview = RuntimeApiComponents["schemas"]["FetchPreview"];
 
+export type FiniteStressOccurrence =
+  RuntimeApiComponents["schemas"]["FiniteStressOccurrence"];
+
+export type FiniteStressParameterRange =
+  RuntimeApiComponents["schemas"]["FiniteStressParameterRange"];
+
 export type FiveRightsCheck =
   RuntimeApiComponents["schemas"]["FiveRightsCheck"];
 
@@ -1919,6 +1925,9 @@ export type RunRecursiveCycleBranchFailure =
 export type RunRecursiveCycleCheckpoint =
   RuntimeApiComponents["schemas"]["RunRecursiveCycleCheckpoint"];
 
+export type RunStressScenarioProjection =
+  RuntimeApiComponents["schemas"]["RunStressScenarioProjection"];
+
 export type RunSummary = RuntimeApiComponents["schemas"]["RunSummary"];
 
 export type RunTerminality = RuntimeApiComponents["schemas"]["RunTerminality"];
@@ -2017,6 +2026,9 @@ export type SearchRequest = RuntimeApiComponents["schemas"]["SearchRequest"];
 
 export type SelectedArtifactRef =
   RuntimeApiComponents["schemas"]["SelectedArtifactRef"];
+
+export type SelectedFiniteStressScenarios =
+  RuntimeApiComponents["schemas"]["SelectedFiniteStressScenarios"];
 
 export type SessionAuthorityProvenance =
   RuntimeApiComponents["schemas"]["SessionAuthorityProvenance"];
@@ -2144,6 +2156,9 @@ export type VariableSemanticDefinitionRef =
 
 export type VerificationMetadata =
   RuntimeApiComponents["schemas"]["VerificationMetadata"];
+
+export type VulnerabilityType =
+  RuntimeApiComponents["schemas"]["VulnerabilityType"];
 
 export type WelfareBoundReportRef =
   RuntimeApiComponents["schemas"]["WelfareBoundReportRef"];

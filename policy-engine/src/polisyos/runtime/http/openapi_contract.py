@@ -1676,9 +1676,9 @@ def _predictive_coverage_diagnostic_success_examples() -> dict[str, Any]:
         ],
     }
     fixture_payload_bytes = to_canonical_bytes(fixture_payload, fixture_canon_spec)
-    fixture_digest = content_hash(fixture_payload_bytes)
+    fixture_digest = content_hash(fixture_payload_bytes, prefix=True)
     fixture_manifest = expected_artifact_manifest_for_write(
-        artifact_id=ArtifactID.from_sha256_hex(fixture_digest),
+        artifact_id=ArtifactID.model_validate(fixture_digest),
         data=fixture_payload_bytes,
         opts=ArtifactWriteOptions(
             kind="ir.backtest_report",

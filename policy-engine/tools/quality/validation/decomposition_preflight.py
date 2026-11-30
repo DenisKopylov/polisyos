@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import math
 import os
 import pickle
 import shutil
@@ -19017,29 +19018,35 @@ def measure_import_time(runs: int = 10) -> dict[str, Any]:
                 text=True,
             )
             elapsed_ms = (time.perf_counter() - started) * 1000.0
-            samples_ms.append(round(elapsed_ms, 3))
+            if completed.returncode != 0:
+                raise RuntimeError(f"{package}: import exited with code {completed.returncode}")
             cumulative = _parse_importtime_cumulative_us(completed.stderr, package)
-            if cumulative is not None:
-                cumulative_us.append(cumulative)
+            if cumulative is None:
+                raise RuntimeError(f"{package}: exact importtime timing row missing")
+            samples_ms.append(round(elapsed_ms, 3))
+            cumulative_us.append(cumulative)
         sorted_samples = sorted(samples_ms)
         p95_index = min(len(sorted_samples) - 1, round((len(sorted_samples) - 1) * 0.95))
         results[package] = {
             "samples_wall_ms": samples_ms,
             "median_wall_ms": round(median(samples_ms), 3),
             "p95_wall_ms": sorted_samples[p95_index],
-            "median_importtime_cumulative_us": int(median(cumulative_us))
-            if cumulative_us
-            else None,
+            "median_importtime_cumulative_us": int(median(cumulative_us)),
         }
     return results
 
 
 def _parse_importtime_cumulative_us(stderr: str, package: str) -> int | None:
     for line in reversed(stderr.splitlines()):
-        if not line.rstrip().endswith(package):
+        if not line.startswith("import time:"):
             continue
-        parts = [part.strip() for part in line.split("|")]
-        if len(parts) >= 3 and parts[1].isdigit():
+        parts = [part.strip() for part in line.removeprefix("import time:").split("|")]
+        if (
+            len(parts) == 3
+            and parts[2] == package
+            and parts[0].isdecimal()
+            and parts[1].isdecimal()
+        ):
             return int(parts[1])
     return None
 
@@ -19696,16 +19703,41 @@ def validate_import_time_regression(
 ) -> list[Finding]:
     if not live:
         return []
-    baseline = json.loads(IMPORT_TIME_BASELINE_PATH.read_text(encoding="utf-8"))
-    current = measure_import_time(runs=3)
+
+    gate = "import_time_regression_gate"
+    limits: dict[str, tuple[float, float]] = {}
+    try:
+        if type(threshold) not in (int, float) or not math.isfinite(threshold) or threshold < 0:
+            raise ValueError("regression threshold must be finite and nonnegative")
+        baseline = json.loads(IMPORT_TIME_BASELINE_PATH.read_text(encoding="utf-8"))
+        for package in ("polisyos.scientist", "polisyos.foundry"):
+            median_wall_ms = baseline[package]["median_wall_ms"]
+            if (
+                type(median_wall_ms) not in (int, float)
+                or not math.isfinite(median_wall_ms)
+                or median_wall_ms <= 0
+            ):
+                raise ValueError(f"{package}: baseline median must be finite and positive")
+            old = float(median_wall_ms)
+            limit = old * (1.0 + threshold)
+            if not math.isfinite(limit):
+                raise ValueError(f"{package}: import-time limit must be finite")
+            limits[package] = (old, limit)
+    except (KeyError, OSError, OverflowError, TypeError, ValueError) as error:
+        return [Finding(gate, "import-time budget is invalid", str(error))]
+
+    try:
+        current = measure_import_time(runs=3)
+    except (OSError, RuntimeError) as error:
+        return [Finding(gate, "import-time measurement unavailable", str(error))]
+
     findings: list[Finding] = []
-    for package in ("polisyos.scientist", "polisyos.foundry"):
-        old = float(baseline[package]["median_wall_ms"])
+    for package, (old, limit) in limits.items():
         new = float(current[package]["median_wall_ms"])
-        if old > 0 and new > old * (1.0 + threshold):
+        if new > limit:
             findings.append(
                 Finding(
-                    "import_time_regression_gate",
+                    gate,
                     "import-time median regressed",
                     f"{package}: baseline={old:.3f}ms current={new:.3f}ms",
                 )

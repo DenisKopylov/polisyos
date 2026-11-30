@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -2000,6 +2001,99 @@ def test_import_time_regression_gate_has_phase3a_baseline() -> None:
     if os.environ.get("POLISYOS_RUN_IMPORT_TIME_GATE") == "1":
         findings = validate_import_time_regression(live=True)
         assert findings == [], "\n".join(finding.render() for finding in findings)
+
+
+@pytest.mark.parametrize("successful", [True, False])
+def test_import_time_gate_requires_successful_child_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, successful: bool
+) -> None:
+    package = tmp_path / "polisyos"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "scientist.py").write_text(
+        "VALUE = 1\n" if successful else "raise RuntimeError('fixture import failed')\n",
+        encoding="utf-8",
+    )
+    (package / "foundry.py").write_text("VALUE = 2\n", encoding="utf-8")
+    monkeypatch.setattr(preflight, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(preflight, "SRC_ROOT", tmp_path)
+    clock = iter(index / 100.0 for index in range(12))
+    monkeypatch.setattr(preflight, "time", SimpleNamespace(perf_counter=clock.__next__))
+
+    findings = validate_import_time_regression(live=True)
+
+    if successful:
+        assert findings == []
+    else:
+        assert [(finding.gate, finding.message) for finding in findings] == [
+            ("import_time_regression_gate", "import-time measurement unavailable")
+        ]
+        assert "polisyos.scientist: import exited with code 1" in findings[0].detail
+
+
+@pytest.mark.parametrize(
+    ("trace_owner", "output_prefix"),
+    [("foreign.polisyos.scientist", "import time:"), ("polisyos.scientist", "unrelated:")],
+)
+def test_import_time_gate_requires_exact_timing_trace(
+    monkeypatch: pytest.MonkeyPatch, trace_owner: str, output_prefix: str
+) -> None:
+    def run_child(args, **_options):
+        return subprocess.CompletedProcess(
+            args, 0, stderr=f"{output_prefix} 100 | 200 | {trace_owner}\n"
+        )
+
+    monkeypatch.setattr(preflight, "subprocess", SimpleNamespace(run=run_child))
+
+    findings = validate_import_time_regression(live=True)
+
+    assert [(finding.gate, finding.message) for finding in findings] == [
+        ("import_time_regression_gate", "import-time measurement unavailable")
+    ]
+    assert "polisyos.scientist: exact importtime timing row missing" in findings[0].detail
+
+
+@pytest.mark.parametrize(
+    ("scientist_baseline", "threshold"),
+    [
+        (None, 0.15),
+        (False, 0.15),
+        (0.0, 0.15),
+        (float("nan"), 0.15),
+        (float("inf"), 0.15),
+        (1.0, float("nan")),
+        (1.0, float("inf")),
+        (1.0, -0.1),
+        (1e308, 1e308),
+    ],
+)
+def test_import_time_gate_rejects_invalid_budget_before_sampling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scientist_baseline: float | None,
+    threshold: float,
+) -> None:
+    baseline = tmp_path / "import-time.json"
+    if scientist_baseline is not None:
+        baseline.write_text(
+            json.dumps(
+                {
+                    "polisyos.scientist": {"median_wall_ms": scientist_baseline},
+                    "polisyos.foundry": {"median_wall_ms": 1.0},
+                }
+            ),
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(preflight, "IMPORT_TIME_BASELINE_PATH", baseline)
+    monkeypatch.setattr(
+        preflight, "measure_import_time", lambda **_: pytest.fail("invalid budget measured")
+    )
+
+    findings = validate_import_time_regression(threshold=threshold, live=True)
+
+    assert [(finding.gate, finding.message) for finding in findings] == [
+        ("import_time_regression_gate", "import-time budget is invalid")
+    ]
 
 
 def test_phase5_scientist_root_facade_has_no_loose_python_modules() -> None:

@@ -1,7 +1,16 @@
 import { http, HttpResponse } from "msw";
-import { screen, waitFor } from "@testing-library/react";
+import type { RunAuthorityProjection } from "@polisyos/runtime-api-client";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { queryKeys } from "@/api/queryKeys";
+import {
+  authAwareRuntimeFetch,
+  readAuthSessionGeneration,
+  readAuthSessionState,
+  setAuthAccessToken,
+} from "@/app/auth/authSession";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 
@@ -29,6 +38,115 @@ import { ScientificDepthPanel } from "./ScientificDepthPanel";
 
 const RUN_ID = "run-ds16-c05";
 const ENDPOINT = "*/api/v1/runs/:runId/authority-values";
+
+type StressScenarios = NonNullable<RunAuthorityProjection["stress_scenarios"]>;
+
+const R6_RUN_ID = "R_133e994dcaaa28a8";
+// Retained secured R6 response, SHA-256 0b350f201accf453fabc34a06c329bc0e0cffe3273fb354fb44720485542380b.
+const R6_STRESS_SCENARIOS = {
+  intent_ref: {
+    artifact_id:
+      "sha256:e7da445fa89a9145035a247bf2d2029f36dcb9529f4015d8ea61e1a927c3ad49",
+    kind: "runtime.control_job_payload.workflow_run",
+    manifest_profile_sha256:
+      "sha256:38d0f17ad33b80b904b20368c01628f3051e86b6c1291a36176e431e0eb77f0b",
+    media_type: "application/json",
+  },
+  passed_count: 1,
+  predicate_status: "recomputed",
+  report_ref: {
+    artifact_id:
+      "sha256:4b617b43c4a56ba26aad3dd0a86f97eb3e5033b218f9f491f48a444281ef1214",
+    kind: "scientist.stress_test_report",
+    manifest_profile_sha256:
+      "sha256:380da717fe3771f44b302da298b23d1d4bd4845ffdad5bfbc10c434e06a656ad",
+    media_type: "application/json",
+  },
+  robustness_score: 0.5,
+  scenario_evidence: {
+    cases: [
+      {
+        objective_value: 9962.5,
+        occurrence_index: 0,
+        parameter_values: {
+          subsidy_rate: 0.125,
+        },
+        scenario_id: "initial:0",
+        source_ref: {
+          artifact_id:
+            "sha256:bf93efbed4b77d6ae138cd358cae026c25aa36fd3e09dd2570ed5da7bbe85198",
+          kind: "scientist.stress_objective_source",
+          manifest_profile_sha256:
+            "sha256:d78160b44b1b1d90b3b17e4d6ab93a9bdccbf7a9dce26d97051bcd318806d223",
+          media_type: "application/json",
+        },
+        status: "passed",
+        warning_code: null,
+        warning_reason: null,
+      },
+      {
+        objective_value: 9925.0,
+        occurrence_index: 1,
+        parameter_values: {
+          subsidy_rate: 0.25,
+        },
+        scenario_id: "initial:1",
+        source_ref: {
+          artifact_id:
+            "sha256:fec87c91cb6b3e3b6181f7333a94d1e61003a02fb8dcf09abe555a7d1aaf576b",
+          kind: "scientist.stress_objective_source",
+          manifest_profile_sha256:
+            "sha256:c6b3e1ce258f9707fe02c95887befecb01fb6d4423280186bddb11d2fdaacf56",
+          media_type: "application/json",
+        },
+        status: "failed",
+        warning_code: "objective_collapse",
+        warning_reason:
+          "Objective 9925.000000 violates threshold 9950.000000 (badness -9925.000000 >= -9950.000000; direction maximize)",
+      },
+    ],
+    direction: "maximize",
+    max_iterations: 2,
+    metric_id: "government_balance",
+    outcome_basis_ref: {
+      artifact_id:
+        "sha256:4de3876f493bd443d1b1d6100828b36c1f7bbf1433b0484535f5017788e091d1",
+      kind: "scientist.stress_outcome_basis",
+      manifest_profile_sha256:
+        "sha256:d6c1675c8a1cf960a8700b047acd9d741ad384cb9a0879b2194cc113384e12e5",
+      media_type: "application/json",
+    },
+    parameter_specs: [
+      {
+        lower_bound: 0.125,
+        name: "subsidy_rate",
+        unit: "ratio",
+        upper_bound: 0.25,
+      },
+    ],
+    plan_ref: {
+      artifact_id:
+        "sha256:1ba7ad88ed3226246ef765e2e322435a4a1043e9e75a7f563ecdfa6dde1c6774",
+      kind: "scientist.adversarial_plan",
+      manifest_profile_sha256:
+        "sha256:1b95d4b90c84ed038d59ddc17109a09ef2aec02942bf3b6eea48c663375a1c3b",
+      media_type: "application/json",
+    },
+    rule_spec:
+      '{"direction":"maximize","expected_unit":"usd","kind":"raw_metric","metric_name":"government_balance","rule_version":"1.0"}',
+    seed: null,
+    stop_on_first_vulnerability: false,
+    strategy: "grid_extreme",
+    tail_percentile: null,
+    threshold: 9950.0,
+    unit: "usd",
+  },
+  schema_version: "polisyos.runtime.workflow_stress_refutation_projection.v1",
+  score_profile: "finite_binary_scenario_v1",
+  score_reason: "source_bound_occurrences_recomputed",
+  score_status: "available",
+  total_scenarios_evaluated: 2,
+} satisfies StressScenarios;
 
 type Refusal = {
   owner_surface: string | null;
@@ -59,17 +177,33 @@ function rowFor(valueId: string) {
     .find((row) => row.getAttribute("data-value-id") === valueId);
 }
 
-function serve(values: readonly Refusal[]) {
+function serve(
+  values: readonly Refusal[],
+  {
+    beforeResponse,
+    responseRunId = RUN_ID,
+    stressScenarios,
+  }: {
+    beforeResponse?: Promise<void>;
+    responseRunId?: string;
+    stressScenarios?: StressScenarios;
+  } = {},
+) {
+  const requestedRuns: string[] = [];
   server.use(
-    http.get(ENDPOINT, () =>
-      HttpResponse.json({
+    http.get(ENDPOINT, async ({ params }) => {
+      requestedRuns.push(String(params.runId));
+      await beforeResponse;
+      return HttpResponse.json({
         inventory_version: "ds16-c05.1",
         retirement_commit: "bc1d01001",
-        run_id: RUN_ID,
+        run_id: responseRunId,
+        stress_scenarios: stressScenarios,
         values,
-      }),
-    ),
+      });
+    }),
   );
+  return requestedRuns;
 }
 
 describe("DS16-C05 bound panel behaviour", () => {
@@ -192,6 +326,400 @@ describe("DS16-C05 bound panel behaviour", () => {
       expect(rowFor("scientific.stress_ranking")).toBeDefined(),
     );
     expect(rowFor("readiness.slow_review")).toBeUndefined();
+  });
+
+  it("shares one historical read and keeps absent scientific diagnostics withheld", async () => {
+    const requestedRuns = serve([
+      refusal({ surface: "readiness", value_id: "readiness.slow_review" }),
+      refusal({ surface: "scientific", value_id: "scientific.stress_ranking" }),
+    ]);
+
+    renderWithProviders(
+      <>
+        <PublicSectorReadinessPanel runId={RUN_ID} />
+        <ScientificDepthPanel runId={RUN_ID} />
+      </>,
+    );
+
+    const ranking = await screen.findByText(
+      "reason for scientific.stress_ranking",
+    );
+    expect(ranking).toHaveAttribute("data-state", "refused");
+    expect(
+      await screen.findByText("reason for readiness.slow_review"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("stress-scenario-diagnostics"),
+    ).not.toBeInTheDocument();
+    expect(requestedRuns).toEqual([RUN_ID]);
+  });
+
+  it("renders the ordered R6 scenarios while stress ranking remains refused", async () => {
+    const ranking = refusal({
+      surface: "scientific",
+      value_id: "scientific.stress_ranking",
+      reason:
+        "This projection has no selected stress ranking for the run. Scientist stress tests can produce reports for configured scenarios.",
+    });
+    const requestedRuns = serve([ranking], {
+      responseRunId: R6_RUN_ID,
+      stressScenarios: R6_STRESS_SCENARIOS,
+    });
+    const { queryClient } = renderWithProviders(
+      <ScientificDepthPanel runId={R6_RUN_ID} />,
+    );
+    const panel = within(
+      await screen.findByTestId("stress-scenario-diagnostics"),
+    );
+    expect(panel.getByText("Level 5 scenario pass fraction")).toBeVisible();
+    expect(panel.getByText(R6_STRESS_SCENARIOS.score_reason)).toBeVisible();
+    expect(
+      panel.getByTestId("stress-scenario-pass-fraction"),
+    ).toHaveTextContent("0.5");
+    expect(panel.getByTestId("stress-scenario-threshold")).toHaveTextContent(
+      /9950\s*usd/iu,
+    );
+    expect(panel.getByText("government_balance")).toBeVisible();
+    expect(panel.getByText("maximize")).toBeVisible();
+
+    const bounds = within(
+      panel.getByRole("table", { name: "Parameter ranges" }),
+    );
+    expect(bounds.getByText("subsidy_rate")).toBeVisible();
+    expect(bounds.getByText("0.125")).toBeVisible();
+    expect(bounds.getByText("0.25")).toBeVisible();
+
+    const rows = panel.getAllByTestId("stress-scenario-row");
+    expect(rows.map((row) => row.getAttribute("data-scenario-id"))).toEqual([
+      "initial:0",
+      "initial:1",
+    ]);
+    expect(rows.map((row) => row.getAttribute("data-source-artifact"))).toEqual(
+      R6_STRESS_SCENARIOS.scenario_evidence.cases.map(
+        (scenario) => scenario.source_ref.artifact_id,
+      ),
+    );
+
+    const first = within(panel.getByRole("row", { name: /initial:0/u }));
+    expect(first.getByText("0.125")).toBeVisible();
+    expect(first.getByText("9962.5")).toBeVisible();
+    expect(first.getByText("passed")).toBeVisible();
+    const second = within(panel.getByRole("row", { name: /initial:1/u }));
+    expect(second.getByText("0.25")).toBeVisible();
+    expect(second.getByText("9925")).toBeVisible();
+    expect(second.getByText("failed")).toBeVisible();
+    expect(second.getByText("objective_collapse")).toBeVisible();
+    expect(
+      second.getByText(
+        /Objective 9925\.000000 violates threshold 9950\.000000/u,
+      ),
+    ).toBeVisible();
+
+    expect(rowFor("scientific.stress_ranking")).toHaveAttribute(
+      "data-state",
+      "refused",
+    );
+    expect(rowFor("scientific.stress_ranking")).toHaveAttribute(
+      "data-refusal-code",
+      "no_runtime_producer",
+    );
+    expect(requestedRuns).toEqual([R6_RUN_ID]);
+
+    let finishWithdrawal!: () => void;
+    const withdrawal = new Promise<void>((resolve) => {
+      finishWithdrawal = resolve;
+    });
+    const withdrawnRanking = {
+      ...ranking,
+      reason: "Ranking remains unavailable after withdrawal.",
+    };
+    const withdrawnRequests = serve([withdrawnRanking], {
+      beforeResponse: withdrawal,
+      responseRunId: R6_RUN_ID,
+    });
+    const revalidation = queryClient.refetchQueries({
+      queryKey: ["runs", R6_RUN_ID, "authority-values"],
+    });
+    try {
+      await waitFor(() => expect(withdrawnRequests).toEqual([R6_RUN_ID]));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("stress-scenario-diagnostics"),
+        ).not.toBeInTheDocument(),
+      );
+    } finally {
+      finishWithdrawal();
+      await act(() => revalidation);
+    }
+    expect(await screen.findByText(withdrawnRanking.reason)).toBeVisible();
+    expect(
+      screen.queryByTestId("stress-scenario-diagnostics"),
+    ).not.toBeInTheDocument();
+    expect(rowFor("scientific.stress_ranking")).toHaveAttribute(
+      "data-state",
+      "refused",
+    );
+  });
+
+  it("requires a fresh diagnostic read for a different cell in the same tenant", async () => {
+    const ranking = refusal({
+      surface: "scientific",
+      value_id: "scientific.stress_ranking",
+    });
+    serve([ranking], {
+      responseRunId: R6_RUN_ID,
+      stressScenarios: R6_STRESS_SCENARIOS,
+    });
+
+    const { queryClient } = renderWithProviders(
+      <ScientificDepthPanel runId={R6_RUN_ID} />,
+    );
+    expect(
+      await screen.findByTestId("stress-scenario-diagnostics"),
+    ).toBeVisible();
+
+    const otherCellRanking = {
+      ...ranking,
+      reason: "Ranking remains unavailable in the new cell.",
+    };
+    const newScopeRequests = serve([otherCellRanking], {
+      responseRunId: R6_RUN_ID,
+    });
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        await currentAuth;
+        return HttpResponse.json({
+          ...TEST_AUTH_ME_RESPONSE,
+          cell_id: "cell-b",
+        });
+      }),
+    );
+    const authRead = queryClient.refetchQueries({
+      queryKey: queryKeys.authMe(),
+    });
+    try {
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("stress-scenario-diagnostics"),
+        ).not.toBeInTheDocument(),
+      );
+      expect(newScopeRequests).toHaveLength(0);
+    } finally {
+      finishAuthRead();
+      await act(() => authRead);
+    }
+
+    expect(await screen.findByText(otherCellRanking.reason)).toBeVisible();
+    expect(
+      screen.queryByTestId("stress-scenario-diagnostics"),
+    ).not.toBeInTheDocument();
+    expect(newScopeRequests).toEqual([R6_RUN_ID]);
+  });
+
+  it("waits for the replacement session's own principal before reading diagnostics", async () => {
+    const ranking = refusal({
+      surface: "scientific",
+      value_id: "scientific.stress_ranking",
+    });
+    serve([ranking], {
+      responseRunId: R6_RUN_ID,
+      stressScenarios: R6_STRESS_SCENARIOS,
+    });
+
+    const { queryClient, unmount } = renderWithProviders(
+      <ScientificDepthPanel runId={R6_RUN_ID} />,
+    );
+    expect(
+      await screen.findByTestId("stress-scenario-diagnostics"),
+    ).toBeVisible();
+
+    const replacement = {
+      ...TEST_AUTH_ME_RESPONSE,
+      tenant_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      user_id: "replacement-analyst",
+      cell_id: "cell-b",
+    };
+    const authReads: (string | null)[] = [];
+    const replacementRunReads: (string | null)[] = [];
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async ({ request }) => {
+        authReads.push(request.headers.get("authorization"));
+        await currentAuth;
+        return HttpResponse.json(replacement);
+      }),
+      http.get(ENDPOINT, ({ request }) => {
+        replacementRunReads.push(request.headers.get("authorization"));
+        return new HttpResponse(null, { status: 403 });
+      }),
+    );
+
+    try {
+      act(() => setAuthAccessToken("replacement-run-view-session"));
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("stress-scenario-diagnostics"),
+        ).not.toBeInTheDocument(),
+      );
+      await waitFor(() =>
+        expect(authReads.length + replacementRunReads.length).toBeGreaterThan(
+          0,
+        ),
+      );
+      expect(replacementRunReads).toHaveLength(0);
+      expect(authReads).toEqual(["Bearer replacement-run-view-session"]);
+
+      finishAuthRead();
+      await waitFor(() =>
+        expect(replacementRunReads).toEqual([
+          "Bearer replacement-run-view-session",
+        ]),
+      );
+      expect(queryClient.getQueryData(queryKeys.authMe())).toEqual(replacement);
+      expect(
+        screen.queryByTestId("stress-scenario-diagnostics"),
+      ).not.toBeInTheDocument();
+    } finally {
+      finishAuthRead();
+      unmount();
+      setAuthAccessToken(null);
+    }
+  });
+
+  it("accepts a byte-identical principal reply freshly received for a replacement session", async () => {
+    const ranking = refusal({
+      surface: "scientific",
+      value_id: "scientific.stress_ranking",
+    });
+    const runReads = serve([ranking], {
+      responseRunId: R6_RUN_ID,
+      stressScenarios: R6_STRESS_SCENARIOS,
+    });
+    const authReads: (string | null)[] = [];
+    server.use(
+      http.get("*/api/v1/auth/me", ({ request }) => {
+        authReads.push(request.headers.get("authorization"));
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+
+    const { queryClient, unmount } = renderWithProviders(
+      <ScientificDepthPanel runId={R6_RUN_ID} />,
+    );
+    try {
+      expect(
+        await screen.findByTestId("stress-scenario-diagnostics"),
+      ).toBeVisible();
+      expect(authReads).toEqual([null]);
+      expect(runReads).toEqual([R6_RUN_ID]);
+
+      act(() => setAuthAccessToken("replacement-same-principal"));
+      await waitFor(() => expect(runReads).toEqual([R6_RUN_ID, R6_RUN_ID]));
+      expect(
+        await screen.findByTestId("stress-scenario-diagnostics"),
+      ).toBeVisible();
+      expect(authReads).toEqual([null, "Bearer replacement-same-principal"]);
+      expect(queryClient.getQueryData(queryKeys.authMe())).toEqual(
+        TEST_AUTH_ME_RESPONSE,
+      );
+    } finally {
+      unmount();
+      setAuthAccessToken(null);
+    }
+  });
+
+  it("withholds diagnostics when an unrelated 401 expires the same session generation", async () => {
+    const ranking = refusal({
+      surface: "scientific",
+      value_id: "scientific.stress_ranking",
+    });
+    const runReads = serve([ranking], {
+      responseRunId: R6_RUN_ID,
+      stressScenarios: R6_STRESS_SCENARIOS,
+    });
+    const location = globalThis.location.origin;
+    const unrelatedUrl = new URL("/api/v1/control/connectors", location);
+    const refreshUrl = import.meta.env.VITE_AUTH_REFRESH_URL?.trim();
+    server.use(
+      http.get(
+        unrelatedUrl.href,
+        () => new HttpResponse(null, { status: 401 }),
+      ),
+    );
+    if (refreshUrl) {
+      server.use(
+        http.post(
+          new URL(refreshUrl, location).href,
+          () => new HttpResponse(null, { status: 401 }),
+        ),
+      );
+    }
+
+    setAuthAccessToken("expiring-run-view-session");
+    const generation = readAuthSessionGeneration();
+    const { queryClient, unmount } = renderWithProviders(
+      <ScientificDepthPanel runId={R6_RUN_ID} />,
+    );
+    try {
+      expect(
+        await screen.findByTestId("stress-scenario-diagnostics"),
+      ).toBeVisible();
+      let otherStatus: number | undefined;
+      await act(async () => {
+        const otherResponse = await authAwareRuntimeFetch(
+          new Request(unrelatedUrl),
+        );
+        otherStatus = otherResponse.status;
+      });
+      expect(otherStatus).toBe(401);
+      expect(readAuthSessionGeneration()).toBe(generation);
+      expect(readAuthSessionState().status).toBe("expired");
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("stress-scenario-diagnostics"),
+        ).not.toBeInTheDocument(),
+      );
+      await act(() =>
+        queryClient.refetchQueries({
+          queryKey: ["runs", R6_RUN_ID, "authority-values"],
+        }),
+      );
+      expect(runReads).toEqual([R6_RUN_ID]);
+    } finally {
+      unmount();
+      setAuthAccessToken(null);
+    }
+  });
+
+  it("withholds stress diagnostics for a different returned run", async () => {
+    const requestedRuns = serve(
+      [
+        refusal({
+          surface: "scientific",
+          value_id: "scientific.stress_ranking",
+        }),
+      ],
+      {
+        responseRunId: "foreign-run",
+        stressScenarios: R6_STRESS_SCENARIOS,
+      },
+    );
+
+    renderWithProviders(<ScientificDepthPanel runId={R6_RUN_ID} />);
+    expect(
+      await screen.findByText("reason for scientific.stress_ranking"),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("stress-scenario-diagnostics"),
+    ).not.toBeInTheDocument();
+    expect(requestedRuns).toEqual([R6_RUN_ID]);
   });
 
   it("composes no summary over the refusals", async () => {

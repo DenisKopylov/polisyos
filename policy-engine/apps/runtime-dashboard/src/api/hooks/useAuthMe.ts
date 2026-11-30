@@ -1,12 +1,17 @@
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   queryOptions,
   useQuery,
+  useQueryClient,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 
 import {
   authAwareRuntimeFetch,
   captureAuthSessionGuard,
+  readAuthSessionGeneration,
+  readAuthSessionState,
+  subscribeAuthSession,
 } from "@/app/auth/authSession";
 import { buildRuntimeApiUrl } from "@/api/url";
 import { createRuntimeApiError } from "@/api/http";
@@ -44,11 +49,32 @@ export const FALLBACK_AUTH_ME: AuthMePayload = {
   },
 };
 
+const observedSessionGenerations = new WeakMap<AuthMePayload, number>();
+
+/** The local session which observed this exact Runtime identity reply. */
+export function readAuthMeSessionGeneration(
+  identity: AuthMePayload | undefined,
+): number | null {
+  return identity ? (observedSessionGenerations.get(identity) ?? null) : null;
+}
+
+function readUsableSessionGeneration() {
+  return readAuthSessionState().status === "expired"
+    ? null
+    : readAuthSessionGeneration();
+}
+
 async function fetchAuthMe(): Promise<AuthMePayload> {
+  const generation = readAuthSessionGeneration();
   const requireCurrentSession = captureAuthSessionGuard();
   try {
+    const url = new URL(
+      buildRuntimeApiUrl("/api/v1/auth/me"),
+      globalThis.location?.href,
+    );
     const response = await authAwareRuntimeFetch(
-      new Request(buildRuntimeApiUrl("/api/v1/auth/me"), {
+      new Request(url, {
+        cache: "no-store",
         headers: {
           accept: "application/json",
         },
@@ -69,7 +95,11 @@ async function fetchAuthMe(): Promise<AuthMePayload> {
       );
     }
 
-    return authMeSchema.parse(payload);
+    const identity = authMeSchema.parse(payload);
+    if (readUsableSessionGeneration() === generation) {
+      observedSessionGenerations.set(identity, generation);
+    }
+    return identity;
   } catch (error) {
     requireCurrentSession();
     throw error;
@@ -83,11 +113,58 @@ export function authMeQueryOptions() {
     staleTime: 0,
     retry: false,
     refetchOnMount: "always",
+    // A freshly verified identical payload still belongs to its own local session.
+    structuralSharing: false,
   });
 }
 
-export function useAuthMe() {
-  return useQuery(authMeQueryOptions());
+export function useAuthMe(watchSession = false) {
+  const generation = useSyncExternalStore(
+    subscribeAuthSession,
+    readUsableSessionGeneration,
+    readUsableSessionGeneration,
+  );
+  const previousGeneration = useRef(generation);
+  const queryClient = useQueryClient();
+  const select = useCallback(
+    (identity: AuthMePayload) =>
+      generation !== null &&
+      readAuthMeSessionGeneration(identity) === generation
+        ? identity
+        : undefined,
+    [generation],
+  );
+
+  useEffect(() => {
+    const previous = previousGeneration.current;
+    previousGeneration.current = generation;
+    if (!watchSession || previous === generation || previous === null) return;
+
+    // Only the Authz owner revalidates. The shared key must survive this local
+    // observation boundary so all readers wait on the same Runtime response.
+    const selection = { exact: true, queryKey: queryKeys.authMe() };
+    const cancelled = queryClient.cancelQueries(selection);
+    if (generation === null) {
+      const priorIdentity = queryClient.getQueryData<AuthMePayload>(
+        selection.queryKey,
+      );
+      if (priorIdentity) observedSessionGenerations.delete(priorIdentity);
+      return;
+    }
+    void cancelled.then(async () => {
+      if (readUsableSessionGeneration() === generation) {
+        await queryClient.invalidateQueries(selection, {
+          cancelRefetch: false,
+        });
+      }
+    });
+  }, [generation, queryClient, watchSession]);
+
+  return useQuery({
+    ...authMeQueryOptions(),
+    enabled: generation !== null,
+    select,
+  });
 }
 
 export function useSuspenseAuthMe() {

@@ -255,6 +255,11 @@ export function readAuthSessionState() {
   return state;
 }
 
+/** Return the non-credential generation for caches scoped to the active session. */
+export function readAuthSessionGeneration() {
+  return sessionGeneration;
+}
+
 export function subscribeAuthSession(listener: AuthSessionListener) {
   listeners.add(listener);
   return () => {

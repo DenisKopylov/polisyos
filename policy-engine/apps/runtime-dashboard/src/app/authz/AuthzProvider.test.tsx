@@ -1,11 +1,14 @@
 import { render, screen } from "@testing-library/react";
 import { RuntimeApiRequestError } from "@/api/http";
+import { readAuthSessionGeneration } from "@/app/auth/authSession";
 
 const { useAuthMeMock } = vi.hoisted(() => ({
   useAuthMeMock: vi.fn(),
 }));
 
 vi.mock("@/api/hooks/useAuthMe", () => ({
+  readAuthMeSessionGeneration: (identity: unknown) =>
+    identity ? readAuthSessionGeneration() : null,
   useAuthMe: () => useAuthMeMock(),
 }));
 

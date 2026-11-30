@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import { readAuthSessionGeneration } from "@/app/auth/authSession";
 
 import {
   FeatureFlagProvider,
@@ -27,6 +28,8 @@ vi.mock("@/app/providers/TelemetryProvider", () => ({
 }));
 
 vi.mock("@/api/hooks/useAuthMe", () => ({
+  readAuthMeSessionGeneration: (identity: unknown) =>
+    identity ? readAuthSessionGeneration() : null,
   useAuthMe: () => useAuthMeMock(),
 }));
 

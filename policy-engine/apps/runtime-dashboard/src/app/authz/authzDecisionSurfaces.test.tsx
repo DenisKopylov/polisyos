@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { readAuthSessionGeneration } from "@/app/auth/authSession";
 
 const {
   isDiscoveryCapabilityEnabledMock,
@@ -27,6 +28,8 @@ const {
 }));
 
 vi.mock("@/api/hooks/useAuthMe", () => ({
+  readAuthMeSessionGeneration: (identity: unknown) =>
+    identity ? readAuthSessionGeneration() : null,
   useAuthMe: () => useAuthMeMock(),
 }));
 

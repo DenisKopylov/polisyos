@@ -187,12 +187,41 @@ export function PublicSectorReadinessPanel() {
   });
 
   it("pins the label-key inventory so a value-bearing key cannot arrive silently", () => {
-    // GAP 2's mitigation. Both panels render exactly one key today.
+    // The refusal labels remain pinned alongside the separate diagnostic headings.
     expect(
       renderedLabelKeys(readinessSource, "PublicSectorReadinessPanel"),
     ).toEqual([SANCTIONED_REFUSAL_KEY]);
     expect(renderedLabelKeys(scientificSource, "ScientificDepthPanel")).toEqual(
-      [SANCTIONED_REFUSAL_KEY],
+      [
+        "common.no",
+        "common.output",
+        SANCTIONED_REFUSAL_KEY,
+        "runStress.authorityValues",
+        "runStress.direction",
+        "runStress.evaluatedCount",
+        "runStress.iterationLimit",
+        "runStress.lowerBound",
+        "runStress.metric",
+        "runStress.parameter",
+        "runStress.parameterRanges",
+        "runStress.passFraction",
+        "runStress.passedCount",
+        "runStress.report",
+        "runStress.results",
+        "runStress.ruleSpecification",
+        "runStress.scenario",
+        "runStress.seed",
+        "runStress.source",
+        "runStress.status",
+        "runStress.stopOnFirstVulnerability",
+        "runStress.strategy",
+        "runStress.tailPercentile",
+        "runStress.threshold",
+        "runStress.title",
+        "runStress.unit",
+        "runStress.upperBound",
+        "runStress.warning",
+      ],
     );
 
     // A key whose IDENTITY asserts a value changes the inventory, so it cannot

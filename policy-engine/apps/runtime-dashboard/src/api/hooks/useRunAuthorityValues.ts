@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -6,7 +7,15 @@ import {
   type RunAuthorityProjection,
 } from "@polisyos/runtime-api-client";
 
-import { authAwareRuntimeFetch } from "@/app/auth/authSession";
+import {
+  AuthSessionChangedError,
+  authAwareRuntimeFetch,
+  captureAuthSessionGuard,
+  readAuthSessionGeneration,
+  readAuthSessionState,
+  subscribeAuthSession,
+} from "@/app/auth/authSession";
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import { API_BASE_URL } from "@/shared/lib/constants";
 
 export type AuthorityValue = RunAuthorityProjection["values"][number];
@@ -74,7 +83,10 @@ const authorityValuesClient = new RuntimeApiClient({
   // behaviour every other hook gets.
   fetchImpl: (input, init) =>
     authAwareRuntimeFetch(
-      new Request(new URL(String(input), globalThis.location.origin), init),
+      new Request(new URL(String(input), globalThis.location.origin), {
+        ...init,
+        cache: "no-store",
+      }),
     ),
 });
 
@@ -82,15 +94,76 @@ export function useRunAuthorityValues(
   runId: string,
   surface: AuthoritySurface,
 ) {
+  const authz = useMaybeAuthz();
+  const session = useSyncExternalStore(
+    subscribeAuthSession,
+    readAuthSessionState,
+    readAuthSessionState,
+  );
+  const generation = readAuthSessionGeneration();
+  const user =
+    authz?.status === "ready" &&
+    authz.sessionGeneration === generation &&
+    authz.can("runs.view")
+      ? authz.user
+      : undefined;
+  const scope =
+    user?.tenant_id && user.user_id && session.status !== "expired"
+      ? {
+          cellId: user.cell_id ?? null,
+          tenantId: user.tenant_id,
+          userId: user.user_id,
+        }
+      : null;
   const query = useQuery({
-    queryFn: () =>
-      authorityValuesClient.getRunAuthorityValues({ run_id: runId }),
-    queryKey: ["runs", runId, "authority-values"],
+    enabled: scope !== null,
+    queryFn: () => {
+      if (
+        scope === null ||
+        readAuthSessionState().status === "expired" ||
+        readAuthSessionGeneration() !== generation
+      ) {
+        throw new AuthSessionChangedError();
+      }
+      const requireCurrentSession = captureAuthSessionGuard();
+      return authorityValuesClient
+        .getRunAuthorityValues({ run_id: runId })
+        .finally(requireCurrentSession);
+    },
+    queryKey: ["runs", runId, "authority-values", generation, scope],
+    staleTime: 0,
   });
 
   const values = (query.data?.values ?? [])
     .filter((value) => value.surface === surface)
     .map(toMember);
 
-  return { values };
+  const stress = query.data?.stress_scenarios;
+  const evidence = stress?.scenario_evidence;
+  const stressScenarios =
+    surface === "scientific" &&
+    scope?.cellId &&
+    query.isSuccess &&
+    !query.isFetching &&
+    !query.isPaused &&
+    query.data.run_id === runId &&
+    stress?.schema_version ===
+      "polisyos.runtime.workflow_stress_refutation_projection.v1" &&
+    stress.predicate_status === "recomputed" &&
+    stress.score_status === "available" &&
+    stress.score_profile === "finite_binary_scenario_v1" &&
+    evidence?.stop_on_first_vulnerability === false
+      ? [
+          {
+            ...stress,
+            seeds: evidence.seed === null ? [] : [evidence.seed],
+            tailPercentiles:
+              evidence.tail_percentile === null
+                ? []
+                : [evidence.tail_percentile],
+          },
+        ]
+      : [];
+
+  return { values, stressScenarios };
 }

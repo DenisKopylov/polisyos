@@ -7,7 +7,7 @@ import {
 import type { RuntimePermission } from "@polisyos/runtime-api-client";
 
 import { classifyRuntimeApiError, type RuntimeApiErrorKind } from "@/api/http";
-import { useAuthMe } from "@/api/hooks/useAuthMe";
+import { readAuthMeSessionGeneration, useAuthMe } from "@/api/hooks/useAuthMe";
 import type { WorkspaceKey } from "@/app/workspaces";
 
 export type PermissionKey = RuntimePermission;
@@ -35,6 +35,7 @@ type AuthzContextValue = {
   permissions: Set<string>;
   roles: Set<string>;
   status: "error" | "loading" | "ready";
+  sessionGeneration: number | null;
   errorKind: RuntimeApiErrorKind | null;
   user: ReturnType<typeof useAuthMe>["data"];
 };
@@ -75,9 +76,13 @@ function issueVerifiedAuthzDecision(
 const AuthzContext = createContext<AuthzContextValue | null>(null);
 
 export function AuthzProvider({ children }: PropsWithChildren) {
-  const authMeQuery = useAuthMe();
+  const authMeQuery = useAuthMe(true);
+  const observedGeneration = readAuthMeSessionGeneration(authMeQuery.data);
   const identityReady =
-    authMeQuery.isSuccess && !authMeQuery.isFetching && !!authMeQuery.data;
+    authMeQuery.isSuccess &&
+    !authMeQuery.isFetching &&
+    !authMeQuery.isPaused &&
+    observedGeneration !== null;
   const identityStatus: AuthzContextValue["status"] = authMeQuery.isError
     ? "error"
     : identityReady
@@ -116,10 +121,19 @@ export function AuthzProvider({ children }: PropsWithChildren) {
       permissions,
       roles,
       status: identityStatus,
+      sessionGeneration: identityReady ? observedGeneration : null,
       errorKind,
       user,
     };
-  }, [errorKind, identityStatus, permissions, roles, user]);
+  }, [
+    errorKind,
+    identityReady,
+    identityStatus,
+    observedGeneration,
+    permissions,
+    roles,
+    user,
+  ]);
 
   return (
     <AuthzContext.Provider value={value}>{children}</AuthzContext.Provider>

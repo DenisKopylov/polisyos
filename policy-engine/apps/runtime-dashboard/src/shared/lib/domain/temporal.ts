@@ -28,6 +28,11 @@ export type TemporalRange = {
   latest: RuntimeTemporalRange["latest"];
 };
 
+export const UNKNOWN_TEMPORAL_RANGE: TemporalRange = {
+  earliest: null,
+  latest: null,
+};
+
 export type TemporalEventPoint = {
   id: RuntimeTemporalEventPoint["id"];
   timestamp: RuntimeTemporalEventPoint["timestamp"];
@@ -215,9 +220,10 @@ export function formatTemporalAnnouncement(
   scope: TemporalScope,
   locale = "en",
 ) {
-  const valid = formatTemporalDate(scope.validAt, locale);
-  const tx = formatTemporalDate(scope.txAt, locale);
-  return `Policy time moved to ${valid}; knowledge as of ${tx}`;
+  const policyTime = `Policy time moved to ${formatTemporalDate(scope.validAt, locale)}`;
+  return scope.txAt
+    ? `${policyTime}; knowledge as of ${formatTemporalDate(scope.txAt, locale)}`
+    : policyTime;
 }
 
 export function formatTemporalDate(

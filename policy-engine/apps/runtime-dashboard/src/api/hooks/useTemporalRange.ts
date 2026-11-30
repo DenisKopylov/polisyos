@@ -27,6 +27,7 @@ async function fetchTemporalCapabilities(
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/temporal/capabilities",
     {
+      cache: "no-store",
       params: {
         query: runId ? { run_id: runId } : undefined,
       },
@@ -60,6 +61,7 @@ export function temporalCapabilitiesQueryOptions(
   return queryOptions({
     queryKey: queryKeys.temporalCapabilities(runId),
     queryFn: () => fetchTemporalCapabilities(runId),
+    staleTime: 0,
   });
 }
 

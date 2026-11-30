@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 
 import { useTemporalRange } from "@/api/hooks/useTemporalRange";
 import { TemporalScrubber, useMaybeTemporalCursor } from "@/shared/ui/temporal";
@@ -33,12 +33,22 @@ function ConnectedTemporalScrubberInner({
   cursor: NonNullable<ReturnType<typeof useMaybeTemporalCursor>>;
 }) {
   const query = useTemporalRange(runId, Boolean(runId));
+  const capabilities =
+    runId &&
+    query.isSuccess &&
+    !query.isFetching &&
+    !query.isPaused &&
+    query.data.runId === runId
+      ? query.data
+      : null;
+  const { setTemporalCapabilities } = cursor;
+  const pathname = globalThis.location?.pathname;
 
-  useEffect(() => {
-    if (query.data) {
-      cursor.setTemporalCapabilities(query.data);
-    }
-  }, [cursor, query.data]);
+  useLayoutEffect(() => {
+    setTemporalCapabilities(capabilities);
+  }, [capabilities, pathname, runId, setTemporalCapabilities]);
 
-  return <TemporalScrubber className={className} />;
+  return capabilities && cursor.capabilities === capabilities ? (
+    <TemporalScrubber className={className} />
+  ) : null;
 }

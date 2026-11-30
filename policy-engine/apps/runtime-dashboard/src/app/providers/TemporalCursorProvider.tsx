@@ -11,6 +11,7 @@ import {
   compareTemporalScopes,
   normalizeTemporalScope,
   stepTemporalInstant,
+  UNKNOWN_TEMPORAL_RANGE,
   type TemporalCapabilities,
   type TemporalRange,
   type TemporalScope,
@@ -25,12 +26,8 @@ import {
 } from "./temporal-url";
 
 export function TemporalCursorProvider({ children }: PropsWithChildren) {
-  const [committedScope, setCommittedScope] = useState<TemporalScope | null>(
-    () => readInitialScope(),
-  );
-  const [previewScope, setPreviewScopeState] = useState<TemporalScope | null>(
-    committedScope,
-  );
+  const [selection, setSelection] = useState(readLocationSelection);
+  const { committedScope, previewScope } = selection;
   const [capabilities, setCapabilities] = useState<TemporalCapabilities | null>(
     null,
   );
@@ -39,23 +36,22 @@ export function TemporalCursorProvider({ children }: PropsWithChildren) {
     if (typeof window === "undefined") {
       return;
     }
-    const syncFromUrl = () => {
-      const nextScope = readTemporalScopeFromLocation(window.location);
-      setCommittedScope(nextScope);
-      setPreviewScopeState(nextScope);
-    };
+    const syncFromUrl = () => setSelection(readLocationSelection());
     window.addEventListener("popstate", syncFromUrl);
     return () => window.removeEventListener("popstate", syncFromUrl);
   }, []);
 
-  const range = capabilities?.validRange ?? defaultTemporalRange();
-  const txRange = capabilities?.txRange ?? range;
+  const range = capabilities?.validRange ?? UNKNOWN_TEMPORAL_RANGE;
+  const txRange = capabilities?.txRange ?? UNKNOWN_TEMPORAL_RANGE;
   const effectiveScope =
     previewScope ?? committedScope ?? capabilities?.defaultScope ?? null;
 
   const setPreviewScope = useCallback(
     (scope: TemporalScope | null) => {
-      setPreviewScopeState(clampScopeToRange(scope, range, txRange));
+      setSelection((current) => ({
+        ...current,
+        previewScope: clampScopeToRange(scope, range, txRange),
+      }));
     },
     [range, txRange],
   );
@@ -63,10 +59,16 @@ export function TemporalCursorProvider({ children }: PropsWithChildren) {
   const commitScope = useCallback(
     (scope: TemporalScope | null, options: { replaceUrl?: boolean } = {}) => {
       const nextScope = clampScopeToRange(scope, range, txRange);
-      setCommittedScope((current) =>
-        compareTemporalScopes(current, nextScope) ? current : nextScope,
-      );
-      setPreviewScopeState(nextScope);
+      const pathname = globalThis.location?.pathname ?? null;
+      setSelection((current) => ({
+        pathname,
+        committedScope:
+          current.pathname === pathname &&
+          compareTemporalScopes(current.committedScope, nextScope)
+            ? current.committedScope
+            : nextScope,
+        previewScope: nextScope,
+      }));
       if (options.replaceUrl ?? true) {
         replaceTemporalScopeInCurrentUrl(nextScope);
       }
@@ -91,22 +93,35 @@ export function TemporalCursorProvider({ children }: PropsWithChildren) {
   const stepValidTime = useCallback(
     (amountMs: number, options: { commit?: boolean } = {}) => {
       const base = effectiveScope?.validAt ?? range.latest;
+      if (!base) return;
       const nextValidAt = stepTemporalInstant(base, amountMs, range);
       const nextScope = normalizeTemporalScope({
         ...(effectiveScope ?? {}),
         validAt: nextValidAt,
-        txAt: effectiveScope?.txAt ?? txRange.latest,
       });
-      setPreviewScopeState(nextScope);
       if (options.commit ?? true) {
         commitScope(nextScope);
+      } else {
+        setSelection((current) => ({ ...current, previewScope: nextScope }));
       }
     },
-    [commitScope, effectiveScope, range, txRange],
+    [commitScope, effectiveScope, range],
+  );
+
+  const readPendingRouteScope = useCallback(
+    () =>
+      (globalThis.location?.pathname ?? null) === selection.pathname
+        ? undefined
+        : readLocationSelection().committedScope,
+    [selection.pathname],
   );
 
   const setTemporalCapabilities = useCallback(
     (nextCapabilities: TemporalCapabilities | null) => {
+      const nextSelection = readLocationSelection();
+      setSelection((current) =>
+        current.pathname === nextSelection.pathname ? current : nextSelection,
+      );
       setCapabilities(nextCapabilities);
     },
     [],
@@ -121,6 +136,7 @@ export function TemporalCursorProvider({ children }: PropsWithChildren) {
       effectiveScope,
       eventPoints: capabilities?.eventPoints ?? [],
       previewScope,
+      readPendingRouteScope,
       range,
       resetScope,
       setPreviewScope,
@@ -136,6 +152,7 @@ export function TemporalCursorProvider({ children }: PropsWithChildren) {
       effectiveScope,
       previewScope,
       range,
+      readPendingRouteScope,
       resetScope,
       setPreviewScope,
       setTemporalCapabilities,
@@ -151,19 +168,13 @@ export function TemporalCursorProvider({ children }: PropsWithChildren) {
   );
 }
 
-function readInitialScope() {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  return readTemporalScopeFromLocation(window.location);
-}
-
-function defaultTemporalRange(): TemporalRange {
-  const latest = new Date();
-  const earliest = new Date(latest.getTime() - 30 * 24 * 60 * 60 * 1000);
+function readLocationSelection() {
+  const location = globalThis.location;
+  const scope = location ? readTemporalScopeFromLocation(location) : null;
   return {
-    earliest: earliest.toISOString(),
-    latest: latest.toISOString(),
+    pathname: location?.pathname ?? null,
+    committedScope: scope,
+    previewScope: scope,
   };
 }
 

@@ -1,10 +1,11 @@
 import { createContext, useContext, type PropsWithChildren } from "react";
 
-import type {
-  TemporalCapabilities,
-  TemporalEventPoint,
-  TemporalRange,
-  TemporalScope,
+import {
+  UNKNOWN_TEMPORAL_RANGE,
+  type TemporalCapabilities,
+  type TemporalEventPoint,
+  type TemporalRange,
+  type TemporalScope,
 } from "@/shared/lib/domain/temporal";
 
 export type TemporalRuntimeBridgeValue = {
@@ -20,6 +21,7 @@ export type TemporalRuntimeBridgeValue = {
     scope: TemporalScope | null,
     options?: { replaceUrl?: boolean },
   ) => void;
+  readPendingRouteScope?: () => TemporalScope | null | undefined;
   resetScope: (options?: { replaceUrl?: boolean }) => void;
   setPreviewScope: (scope: TemporalScope | null) => void;
   setTemporalCapabilities: (capabilities: TemporalCapabilities | null) => void;
@@ -41,7 +43,7 @@ export function TemporalRuntimeBridgeProvider({
 }
 
 export function useTemporalCursor() {
-  const context = useContext(TemporalRuntimeBridgeContext);
+  const context = useMaybeTemporalCursor();
   if (!context) {
     throw new Error(
       "useTemporalCursor must be used within TemporalRuntimeBridgeProvider",
@@ -51,5 +53,19 @@ export function useTemporalCursor() {
 }
 
 export function useMaybeTemporalCursor() {
-  return useContext(TemporalRuntimeBridgeContext);
+  const cursor = useContext(TemporalRuntimeBridgeContext);
+  const pending = cursor?.readPendingRouteScope?.();
+  if (!cursor || pending === undefined) return cursor;
+
+  // Route consumers render before the connected scrubber can update the provider.
+  return {
+    ...cursor,
+    capabilities: null,
+    committedScope: pending,
+    effectiveScope: pending,
+    eventPoints: [],
+    previewScope: pending,
+    range: UNKNOWN_TEMPORAL_RANGE,
+    txRange: UNKNOWN_TEMPORAL_RANGE,
+  };
 }

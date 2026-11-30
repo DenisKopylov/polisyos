@@ -161,6 +161,12 @@ parsers. `pnpm check:architecture` checks this boundary in both runtime imports
 and TypeScript type references. Colocated API unit tests can mount feature
 consumers through the project's configured test scope.
 
+Run-scoped temporal controls read capabilities for the selected run. The
+timeline displays recorded event occurrences. Selecting a source-valid marker
+uses its explicit validity coordinate and preserves the independently selected
+transaction coordinate. The first request after navigation uses the new URL
+scope, including an absent transaction coordinate when the URL omits it.
+
 Before a billable natural-language launch, the dashboard records the caller
 scope, request-body digest, and idempotency key in IndexedDB. An unresolved
 launch can reuse that key only for the same request. After a lost response,

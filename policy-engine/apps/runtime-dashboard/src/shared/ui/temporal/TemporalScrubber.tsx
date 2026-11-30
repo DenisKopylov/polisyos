@@ -6,12 +6,10 @@ import { toIntlLocale } from "@/shared/i18n/locale";
 import {
   formatTemporalAnnouncement,
   formatTemporalDate,
-  normalizeTemporalInstant,
   type TemporalEventPoint,
   type TemporalScope,
 } from "@/shared/lib/domain/temporal";
 import { useMaybeTemporalCursor } from "./TemporalRuntimeBridge";
-import { useMaybeReducedMotionPreference } from "@/shared/a11y";
 import { Button } from "@polisyos/atlas-ui";
 import { cn } from "@/shared/lib/utils";
 import { TemporalCursorMarker } from "./TemporalCursorMarker";
@@ -52,7 +50,6 @@ function TemporalScrubberInner({
   labels,
 }: TemporalScrubberProps & { cursor: TemporalCursor }) {
   const mergedLabels = { ...DEFAULT_LABELS, ...labels };
-  const { prefersReducedMotion } = useMaybeReducedMotionPreference();
   const { locale } = useOptionalI18n();
   const intlLocale = toIntlLocale(locale);
   const [announcedScope, setAnnouncedScope] = useState<Pick<
@@ -69,6 +66,7 @@ function TemporalScrubberInner({
   const announceTimerRef = useRef<number | null>(null);
   const commitTimerRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
+  const pathname = globalThis.location?.pathname;
 
   useEffect(
     () => () => {
@@ -82,26 +80,21 @@ function TemporalScrubberInner({
         window.cancelAnimationFrame(frameRef.current);
       }
     },
-    [],
+    [pathname],
   );
 
   const range = cursor?.range;
-  const txRange = cursor?.txRange;
   const earliest = range?.earliest ? new Date(range.earliest).getTime() : null;
   const latest = range?.latest ? new Date(range.latest).getTime() : null;
   const effectiveValidAt =
-    cursor?.effectiveScope?.validAt ??
-    range?.latest ??
-    new Date().toISOString();
-  const effectiveTxAt =
-    cursor?.effectiveScope?.txAt ?? txRange?.latest ?? effectiveValidAt;
-  const value = new Date(
-    normalizeTemporalInstant(effectiveValidAt) ?? effectiveValidAt,
-  ).getTime();
+    cursor.effectiveScope?.validAt ?? range.latest ?? null;
+  const effectiveTxAt = cursor.effectiveScope?.txAt ?? null;
+  const value = Date.parse(effectiveValidAt ?? "");
   const hasUsableRange =
     cursor !== null &&
     earliest !== null &&
     latest !== null &&
+    Number.isFinite(value) &&
     Number.isFinite(earliest) &&
     Number.isFinite(latest) &&
     latest > earliest;
@@ -127,17 +120,23 @@ function TemporalScrubberInner({
 
   const commitValue = useCallback(
     (nextValue: number) => {
-      if (!cursor || !range) {
+      if (
+        !hasUsableRange ||
+        earliest === null ||
+        latest === null ||
+        globalThis.location?.pathname !== pathname
+      ) {
         return;
       }
-      const validAt = snapIfNeeded(
-        new Date(nextValue).toISOString(),
+      const validAt = nearestValidTime(
+        Math.min(Math.max(nextValue, earliest), latest),
         cursor.eventPoints,
-        prefersReducedMotion,
+        earliest,
+        latest,
       );
       const nextScope = {
         ...(cursor.effectiveScope ?? {}),
-        txAt: cursor.effectiveScope?.txAt ?? txRange?.latest ?? validAt,
+        txAt: effectiveTxAt,
         validAt,
       };
       cursor.setPreviewScope(nextScope);
@@ -145,11 +144,20 @@ function TemporalScrubberInner({
         window.clearTimeout(commitTimerRef.current);
       }
       commitTimerRef.current = window.setTimeout(() => {
+        if (globalThis.location?.pathname !== pathname) return;
         cursor.commitScope(nextScope);
         announce(validAt, nextScope.txAt);
       }, COMMIT_DELAY_MS);
     },
-    [announce, cursor, prefersReducedMotion, range, txRange?.latest],
+    [
+      announce,
+      cursor,
+      earliest,
+      effectiveTxAt,
+      hasUsableRange,
+      latest,
+      pathname,
+    ],
   );
 
   const schedulePreview = useCallback(
@@ -279,29 +287,30 @@ function eventPosition(
   earliest: number,
   latest: number,
 ) {
-  const timestamp = new Date(point.timestamp).getTime();
+  const timestamp = Date.parse(point.validAt ?? point.timestamp);
   if (!Number.isFinite(timestamp) || latest <= earliest) {
     return 0;
   }
   return Math.min(Math.max((timestamp - earliest) / (latest - earliest), 0), 1);
 }
 
-function snapIfNeeded(
-  value: string,
+function nearestValidTime(
+  target: number,
   points: TemporalEventPoint[],
-  reducedMotion: boolean,
+  earliest: number,
+  latest: number,
 ) {
-  if (!reducedMotion || points.length === 0) {
-    return value;
+  let selected = target;
+  let smallestDistance = Infinity;
+  for (const point of points) {
+    const validTime = Date.parse(point.validAt ?? "");
+    if (validTime >= earliest && validTime <= latest) {
+      const distance = Math.abs(validTime - target);
+      if (distance < smallestDistance) {
+        selected = validTime;
+        smallestDistance = distance;
+      }
+    }
   }
-  const target = new Date(value).getTime();
-  return (
-    points
-      .map((point) => ({
-        distance: Math.abs(new Date(point.timestamp).getTime() - target),
-        timestamp: point.timestamp,
-      }))
-      .sort((left, right) => left.distance - right.distance)[0]?.timestamp ??
-    value
-  );
+  return new Date(selected).toISOString();
 }

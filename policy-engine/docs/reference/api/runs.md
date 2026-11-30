@@ -548,6 +548,10 @@ These are current runtime routes, but they are deliberately excluded from the
 committed OpenAPI snapshot and generated clients with `include_in_schema=False`.
 They are operator affordances, not a versioned SDK contract.
 
+An admitted HTTP live stream holds one concurrency slot in its tenant and
+endpoint bucket for the full request. Normal completion, task cancellation
+before or during delivery, and stream-open failure each release the slot.
+
 ### `GET /api/v1/runs/live`
 
 Global live stream of run status snapshots.

@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from starlette.middleware.base import BaseHTTPMiddleware as _BaseHTTPMiddleware
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
+    from starlette.types import Receive, Scope, Send
 else:  # pragma: no cover - optional runtime dependency
     try:
         from starlette.middleware.base import BaseHTTPMiddleware as _BaseHTTPMiddleware
@@ -383,6 +384,17 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
         self._idempotency_store = idempotency_store
         self._audit_trail = audit_trail
         self._json_response_cls = cast("Any", JSONResponse)
+        self._live_stream_slot_key = f"polisyos.runtime.http.live_stream_slot.{id(self)}"
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Keep the live reservation until the ASGI request exits."""
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            slot = scope.pop(self._live_stream_slot_key, None)
+            if slot is not None:
+                tenant_id, path = slot
+                self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
 
     async def dispatch(self, request: Request, call_next: Any) -> Any:
         method = request.method.upper()
@@ -392,7 +404,6 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
 
         tenant_id = _normalize_tenant_id(request)
         request_id = getattr(getattr(request, "state", object()), "request_id", None)
-        live_stream_acquired = False
         legacy_idempotency_key = (
             request.headers.get("X-Idempotency-Key") if _is_mutation_path(method, path) else None
         )
@@ -421,12 +432,8 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                         media_type=replay.media_type,
                     )
                     response.headers["X-Idempotent-Replay"] = "true"
-                    if live_stream_acquired:
-                        self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
                     return response
                 if state == "mismatch":
-                    if live_stream_acquired:
-                        self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
                     return problem_response(
                         status_code=409,
                         code="idempotency_key_reused",
@@ -438,8 +445,6 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                         error="idempotency_key_reused",
                     )
                 if state == "pending":
-                    if live_stream_acquired:
-                        self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
                     return problem_response(
                         status_code=409,
                         code="idempotency_request_in_progress",
@@ -473,18 +478,11 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
             )
 
         if _is_live_stream_path(path):
-            live_stream_acquired, _ = self._rate_limiter.acquire_live_stream(
+            acquired, _ = self._rate_limiter.acquire_live_stream(
                 tenant_id=tenant_id,
                 path=path,
             )
-            if not live_stream_acquired:
-                if idempotency_key and request_hash_value is not None:
-                    self._idempotency_store.fail(
-                        tenant_id=tenant_id,
-                        method=method,
-                        path=path,
-                        idempotency_key=idempotency_key,
-                    )
+            if not acquired:
                 return problem_response(
                     status_code=429,
                     code="live_stream_limit_exceeded",
@@ -493,6 +491,7 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                     instance=path,
                     error="live_stream_limit_exceeded",
                 )
+            request.scope[self._live_stream_slot_key] = (tenant_id, path)
 
         try:
             response = await call_next(request)
@@ -514,17 +513,21 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
                     path=path,
                     idempotency_key=idempotency_key,
                 )
-            if live_stream_acquired:
-                self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
             raise
 
         if _is_live_stream_path(path):
-            return self._wrap_live_stream_response(
-                request=request,
-                response=response,
-                tenant_id=tenant_id,
-                path=path,
-            )
+            if getattr(response, "body_iterator", None) is not None:
+                self._append_audit_entry(
+                    request=request,
+                    tenant_id=tenant_id,
+                    path=path,
+                    outcome="stream_opened",
+                    status_code=int(getattr(response, "status_code", 200)),
+                    resource_ids=[],
+                    request_hash_value=None,
+                    response_hash=None,
+                )
+            return response
 
         payload = None
         response_hash = None
@@ -572,8 +575,6 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
             request_hash_value=request_hash_value,
             response_hash=response_hash,
         )
-        if live_stream_acquired:
-            self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
         return response
 
     async def _capture_response_body(self, response: Response) -> bytes:
@@ -599,40 +600,6 @@ class MutationProtectionMiddleware(_BaseHTTPMiddleware):
 
         body = getattr(response, "body", b"")
         return body if isinstance(body, bytes) else bytes(body)
-
-    def _wrap_live_stream_response(
-        self,
-        *,
-        request: Request,
-        response: Response,
-        tenant_id: str,
-        path: str,
-    ) -> Response:
-        response_any = cast("Any", response)
-        original_iterator = getattr(response_any, "body_iterator", None)
-        if original_iterator is None:
-            self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
-            return response
-
-        async def _managed_iterator() -> AsyncIterator[Any]:
-            try:
-                async for chunk in original_iterator:
-                    yield chunk
-            finally:
-                self._rate_limiter.release_live_stream(tenant_id=tenant_id, path=path)
-
-        response_any.body_iterator = _managed_iterator()
-        self._append_audit_entry(
-            request=request,
-            tenant_id=tenant_id,
-            path=path,
-            outcome="stream_opened",
-            status_code=int(getattr(response, "status_code", 200)),
-            resource_ids=[],
-            request_hash_value=None,
-            response_hash=None,
-        )
-        return response
 
     def _append_audit_entry(
         self,

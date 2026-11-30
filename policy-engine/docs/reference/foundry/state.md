@@ -10,7 +10,7 @@ Historical freshness receipt: 2026-10-07 (an earlier documentation pass; not a
 current verification receipt).
 Owner: @foundry-owners
 Historical planning context: `docs/plans/active/FOUNDRY_REMEDIATION_PLAN.md` and the D1-L3 section of `docs/plans/active/DOCUMENTATION_SOTA_PLAN.md`.
-Source of truth: `src/polisyos/foundry/contracts/state.py`, `src/polisyos/ir/kernel/slots.py`, `src/polisyos/foundry/execute/_internal/snapshots/__init__.py`, and `src/polisyos/foundry/execute/executor.py`.
+Source of truth: `src/polisyos/foundry/contracts/state.py`, `src/polisyos/ir/kernel/slots.py`, `src/polisyos/foundry/execute/_internal/snapshots.py`, and `src/polisyos/foundry/execute/executor.py`.
 Source inspection pin: `c35222b3dcf103338175cf300c5fe9487e6416f3`.
 Evidence level: implementation sources inspected at this pin; linked tests were not run for this docs-only review.
 

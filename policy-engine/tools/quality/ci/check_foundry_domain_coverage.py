@@ -38,7 +38,7 @@ FOUNDRY_DOMAIN_TARGETS: tuple[DomainTarget, ...] = (
             "**/src/polisyos/foundry/execute/_internal/ops/__init__.py",
             "**/src/polisyos/foundry/execute/_internal/patching/__init__.py",
             "**/src/polisyos/foundry/execute/_internal/posture/__init__.py",
-            "**/src/polisyos/foundry/execute/_internal/snapshots/__init__.py",
+            "**/src/polisyos/foundry/execute/_internal/snapshots.py",
         ),
     ),
     DomainTarget(

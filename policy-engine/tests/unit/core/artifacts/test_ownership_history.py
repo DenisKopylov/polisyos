@@ -11,12 +11,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from polisyos.core.artifacts import _atomic_write as atomic_write_module
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.ownership import (
     ArtifactOwnershipError,
     ArtifactOwnershipIndex,
+    _coerce_artifact_id,
     _OwnershipSnapshot,
 )
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
@@ -1093,6 +1095,45 @@ def test_final_cas_parent_sync_failure_prevents_owner_generation_commit(
     assert json.loads(intent_path.read_bytes())["status"] == "pending"
     with pytest.raises(ArtifactOwnershipError):
         store.with_ambient_ownership_enforcement().get_bytes(artifact_id)
+
+
+def test_persisted_view_owner_preserves_native_artifact_id_selectors(tmp_path: Path) -> None:
+    class NativeArtifactID(ArtifactID):
+        pass
+
+    class WireText(str):
+        pass
+
+    store = FileSystemCAS(tmp_path, ownership_enforced=False)
+    payload = b"same bytes under two ownership profiles"
+    claimed, sibling = (
+        store.put_bytes(
+            payload,
+            PutOptions(kind=kind, media_type="application/octet-stream"),
+            return_selected_profile=True,
+        )
+        for kind in ("ownership.claimed", "ownership.sibling")
+    )
+    assert claimed.artifact_id == sibling.artifact_id
+    profile = claimed.manifest_profile_sha256
+    sibling_profile = sibling.manifest_profile_sha256
+    assert profile is not None and sibling_profile is not None and profile != sibling_profile
+
+    native = NativeArtifactID.model_validate(claimed.artifact_id.root)
+    wire = WireText("sha256:" + claimed.artifact_id.hex.upper())
+    assert _coerce_artifact_id(native) is native
+    index = ArtifactOwnershipIndex(tmp_path)
+    index.record_view_owner(native, profile, tenant_id="tenant-a", cell_id="cell-a")
+    pointer = index.path.read_bytes()
+
+    fresh = ArtifactOwnershipIndex(tmp_path)
+    fresh.require_view_owner(wire, profile, tenant_id="tenant-a", cell_id="cell-a")
+    with pytest.raises(ArtifactOwnershipError):
+        fresh.require_view_owner(wire, sibling_profile, tenant_id="tenant-a", cell_id="cell-a")
+    with pytest.raises(ValidationError, match="64 lowercase characters"):
+        fresh.record_view_owner("sha256:" + "g" * 64, profile, tenant_id="tenant-a")
+    fresh.record_view_owner(wire, profile, tenant_id="tenant-a", cell_id="cell-a")
+    assert fresh.path.read_bytes() == pointer
 
 
 def test_generation_snapshot_cache_is_detached_and_keeps_owner_profile_scopes(

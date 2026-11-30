@@ -2478,8 +2478,8 @@ class ArtifactOwnershipIndex:
 
 
 def _coerce_artifact_id(value: ArtifactID | str) -> ArtifactID:
-    if isinstance(value, ArtifactID):
-        return value
+    if type.__subclasscheck__(ArtifactID, type(value)):
+        return cast("ArtifactID", value)
     return ArtifactID.model_validate(value)
 
 

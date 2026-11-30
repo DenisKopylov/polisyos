@@ -118,7 +118,8 @@ jobs:
   quality-and-unit:
     name: Fast PR / Python quality and unit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Diagnostic ceiling for the full job while package and unit durations are measured.
+    timeout-minutes: 150
     defaults:
       run:
         working-directory: policy-engine
@@ -183,7 +184,7 @@ jobs:
         run: uv run polisyos-tools workspace benchmark-surfaces
 
       - name: Run fast unit suite
-        run: uv run pytest -m "not integration and not benchmark" --ignore=tests/unit/runtime/http
+        run: uv run pytest -vv -m "not integration and not benchmark" --ignore=tests/unit/runtime/http
 
   docs-quality:
     name: Fast PR / Docs quality

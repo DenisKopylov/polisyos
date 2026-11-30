@@ -2,14 +2,15 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-BENCH_ROOT="${REPO_ROOT}/benchmarks"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PRODUCT_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+BENCH_ROOT="${PRODUCT_ROOT}/benchmarks"
 PYTHON="${PYTHON:-python3}"
 MODE="${BENCH_MODE:-smoke}"
 JSON_ROOT="${BENCH_JSON_ROOT:-${BENCH_ROOT}/_reports/contours-$(date -u +%Y%m%dT%H%M%SZ)}"
 
-mkdir -p "${JSON_ROOT}"
+mkdir -p -- "${JSON_ROOT}"
+JSON_ROOT="$(CDPATH='' cd -- "${JSON_ROOT}" && pwd -P)"
 
 run_lane() {
   local lane_name="$1"
@@ -18,7 +19,7 @@ run_lane() {
   mkdir -p "${lane_dir}"
   echo "==> Running ${lane_name}"
   (
-    cd "${REPO_ROOT}"
+    cd "${PRODUCT_ROOT}"
     uv run polisyos-tools benchmarks run-all \
       --mode "${MODE}" \
       --json-dir "${lane_dir}" \

@@ -1303,6 +1303,224 @@ class TestCausalEngineAudit:
         bundle = engine.audit(result, None, run_id="test-run-1")
         assert isinstance(bundle, EvidenceBundle)
 
+    @pytest.mark.parametrize(
+        ("carrier", "conversion_method", "expected_robustness"),
+        [
+            ("live", "auto", None),
+            ("retained", "auto", None),
+            ("live", "omit_e_value", True),
+            ("live", "omit_e_value", False),
+        ],
+    )
+    def test_audit_causal_sensitivity_requires_selected_effect_scale(
+        self, tmp_path, carrier, conversion_method, expected_robustness
+    ):
+        from polisyos.foundry.methods.registry import MethodRegistry
+        from polisyos.ir.analytics.sensitivity import (
+            load_sensitivity_result,
+            persist_sensitivity_result,
+        )
+
+        root = tmp_path / "cas"
+        store = FileSystemCAS(root)
+        ir_store = _ensure_ir_artifact_store(store)
+        engine = CausalEngine(registry=MethodRegistry.get_instance(), artifact_store=store)
+        identified = engine.identify("X", "Y", self.graph)
+        assert isinstance(identified, IdentificationResult)
+        executor_graph = ExecutorGraph(
+            nodes=(
+                ExecutorNode(
+                    node_id="sensitivity",
+                    method_fqn="causal.sensitivity.sensitivity_metrics",
+                    method_version="1.0.0",
+                    params={
+                        "point_estimate": 2.0,
+                        "confidence_interval": (1.2, 2.8),
+                        "standard_error": 0.2,
+                        "conversion_method": conversion_method,
+                        "rosenbaum_gamma_threshold": 5.0 if expected_robustness is False else 1.25,
+                    },
+                    depends_on=(),
+                    reads_slots=(),
+                    writes_slots=(),
+                ),
+            ),
+            edges=(),
+            nuisance_schedule=(),
+        )
+        treatment = np.tile([0.0, 1.0], 40)
+        covariate = np.repeat(np.linspace(0.0, 1.0, 40), 2)
+        outcome = 2.0 * treatment + covariate
+        report, node_outputs = engine.estimate(
+            executor_graph,
+            {
+                "data": np.column_stack([treatment, outcome, covariate]),
+                "column_names": ["X", "Y", "Z"],
+                "treatment": "X",
+                "outcome": "Y",
+                "graph_dot": self.graph.to_dot(),
+                "covariates": ["Z"],
+            },
+        )
+        sensitivity_output = node_outputs["sensitivity"]
+        result = sensitivity_output["sensitivity_result"]
+        if conversion_method == "auto":
+            assert result.e_value > 10.0
+            assert result.is_robust is True
+        else:
+            assert result.e_value is None
+            assert result.is_robust is expected_robustness
+        assert result.rosenbaum_gamma >= 1.25
+        ref = persist_sensitivity_result(ir_store, result)
+        raw_before = store.get_bytes(ref.artifact_id)
+        if carrier == "retained":
+            loaded = load_sensitivity_result(_ensure_ir_artifact_store(FileSystemCAS(root)), ref)
+            sensitivity_output["sensitivity_result"] = loaded.model_dump(mode="json")
+
+        bundle = engine.audit(
+            identified,
+            report,
+            run_id="causal-sensitivity-with-unbound-scale",
+            graph=self.graph,
+            executor_graph=executor_graph,
+            node_outputs=node_outputs,
+        )
+        assert bundle.proof_bundle_ref is not None
+        fresh = _ensure_ir_artifact_store(FileSystemCAS(root))
+        proof = load_proof_bundle(fresh, bundle.proof_bundle_ref)
+        assert proof.proof_trace_ref is not None
+        trace = load_causal_evidence_bundle(fresh, proof.proof_trace_ref)
+        assert trace.diagnostic_scores == bundle.diagnostic_scores
+        assert trace.diagnostic_dashboard == bundle.diagnostic_dashboard
+        assert trace.quality_report == bundle.quality_report
+
+        assert "e_value" not in trace.diagnostic_scores
+        assert trace.diagnostic_scores["rosenbaum_gamma"] == result.rosenbaum_gamma
+        dashboard = trace.diagnostic_dashboard
+        assert dashboard is not None
+        assert dashboard["sensitivity"]["e_value_status"] == "not_established"
+        assert "e_value_result" not in dashboard["sensitivity"]
+        assert "e_value" not in dashboard["sensitivity"]["metadata"]["metric_checks"]
+        assert dashboard["sensitivity"]["rosenbaum_gamma"] == result.rosenbaum_gamma
+        assert dashboard["sensitivity"]["is_robust"] is expected_robustness
+        assert dashboard["n_passed"] == int(expected_robustness is True)
+        assert dashboard["n_failed"] == 0
+        assert dashboard["has_robustness_concerns"] is (expected_robustness is False)
+        quality = trace.quality_report
+        assert quality is not None
+        robustness = quality["robustness"]
+        assert "e_value_signal" not in robustness["components"]
+        if expected_robustness is None:
+            assert "sensitivity_robust" not in robustness["components"]
+            assert "Sensitivity robustness is unavailable." in robustness["warnings"]
+            assert robustness["score"] is None
+            assert quality["composite_score"] is None
+            assert quality["composite_grade"] is None
+            assert quality["is_publication_ready"] is False
+        else:
+            expected_component = 1.0 if expected_robustness else 0.3
+            assert robustness["components"]["sensitivity_robust"] == expected_component
+            assert quality["composite_score"] is not None
+        assert store.get_bytes(ref.artifact_id) == raw_before
+        assert load_sensitivity_result(fresh, ref) == result
+
+    @pytest.mark.parametrize("carrier", ["raw_benchmark", "retained_warning"])
+    def test_audit_publishes_only_supported_nested_sensitivity_fields(self, tmp_path, carrier):
+        from polisyos.ir.analytics.sensitivity import (
+            BenchmarkResult,
+            SensitivityResult,
+            load_sensitivity_result,
+            persist_sensitivity_result,
+        )
+
+        root = tmp_path / "cas"
+        store = FileSystemCAS(root)
+        ir_store = _ensure_ir_artifact_store(store)
+        engine = CausalEngine(artifact_store=store)
+        identified = self._get_result(engine)
+        assert isinstance(identified, IdentificationResult)
+        benchmark = BenchmarkResult(
+            covariate_name="Z", r2yd_x=0.3, bias_scale=1.25, interpretation="Benchmark for Z."
+        )
+        result = SensitivityResult(
+            e_value=1.8,
+            e_value_ci_lower=1.3,
+            conversion_method="ate_to_rr_log",
+            rosenbaum_gamma=1.4,
+            is_robust=True,
+            benchmark_results=[benchmark],
+            benchmark_covariates=["Z"],
+            metadata={
+                "sample_size": 80,
+                "alpha": 0.05,
+                "covariates_used": ["Z"],
+                "warnings": ["Benchmark computed for Z."],
+                "thresholds": {"e_value": 1.25, "rosenbaum_gamma": 1.25},
+                "metric_checks": {"e_value": True, "rosenbaum_gamma": True},
+            },
+        )
+        archived = []
+        if carrier == "raw_benchmark":
+            control = result.model_dump(mode="json")
+            contaminated = {
+                **control,
+                "benchmark_results": [
+                    {**control["benchmark_results"][0], "e_value": 1.8, "unknown_label": "raw"}
+                ],
+                "benchmark_covariates": ["Z", {"unexpected": {"estimate": 1.8}}],
+            }
+        else:
+            structured = result.model_copy(
+                update={
+                    "metadata": {
+                        **result.metadata,
+                        "warnings": ["Benchmark computed for Z.", {"e_value": 1.8}],
+                        "covariates_used": ["Z", {"other_metric": 1.8}],
+                        "ess_fraction": {"estimate": 1.8},
+                    }
+                }
+            )
+            refs = [persist_sensitivity_result(ir_store, value) for value in (result, structured)]
+            archived = [(ref.artifact_id, store.get_bytes(ref.artifact_id)) for ref in refs]
+            fresh = _ensure_ir_artifact_store(FileSystemCAS(root))
+            control, contaminated = [
+                load_sensitivity_result(fresh, ref).model_dump(mode="json") for ref in refs
+            ]
+        input_before = json.dumps(contaminated, sort_keys=True)
+
+        sensitivities = []
+        for run_id, payload in (("control", control), ("with-unsupported-fields", contaminated)):
+            bundle = engine.audit(
+                identified,
+                None,
+                run_id=run_id,
+                graph=self.graph,
+                node_outputs={"sensitivity": {"sensitivity_result": payload}},
+            )
+            assert bundle.proof_bundle_ref is not None
+            fresh = _ensure_ir_artifact_store(FileSystemCAS(root))
+            proof = load_proof_bundle(fresh, bundle.proof_bundle_ref)
+            assert proof.proof_trace_ref is not None
+            trace = load_causal_evidence_bundle(fresh, proof.proof_trace_ref)
+            assert trace.diagnostic_scores == {"rosenbaum_gamma": 1.4}
+            assert trace.diagnostic_dashboard is not None
+            assert trace.quality_report is not None
+            assert trace.quality_report["is_publication_ready"] is False
+            assert trace.quality_report["robustness"]["score"] is None
+            sensitivities.append(trace.diagnostic_dashboard["sensitivity"])
+
+        assert sensitivities[0] == sensitivities[1]
+        published = sensitivities[1]
+        assert published["benchmark_results"] == [benchmark.model_dump(mode="json")]
+        assert published["benchmark_covariates"] == ["Z"]
+        assert published["metadata"]["warnings"] == ["Benchmark computed for Z."]
+        assert published["metadata"]["covariates_used"] == ["Z"]
+        assert published["metadata"]["sample_size"] == 80
+        assert published["metadata"]["alpha"] == 0.05
+        assert published["e_value_status"] == "not_established"
+        assert json.dumps(contaminated, sort_keys=True) == input_before
+        assert all(store.get_bytes(artifact_id) == raw for artifact_id, raw in archived)
+
     def test_audit_run_id_preserved(self, tmp_path):
         engine = CausalEngine(registry=None, artifact_store=FileSystemCAS(tmp_path / "cas"))
         result = self._get_result(engine)

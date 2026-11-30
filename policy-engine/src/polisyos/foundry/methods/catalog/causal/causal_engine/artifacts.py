@@ -3432,14 +3432,8 @@ class CausalEngineArtifactsMixin:
                 continue
             sr = outputs.get("sensitivity_result")
             if sr is not None:
-                e_val = (
-                    getattr(sr, "e_value", None) if not isinstance(sr, dict) else sr.get("e_value")
-                )
-                if e_val is not None:
-                    try:
-                        diag["e_value"] = float(e_val)
-                    except (TypeError, ValueError):
-                        pass
+                # Node output carries no binding to the selected effect scale.
+                # The dashboard exposes that limitation without promoting the raw E-value.
                 rb = (
                     getattr(sr, "rosenbaum_gamma", None)
                     if not isinstance(sr, dict)

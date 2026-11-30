@@ -317,11 +317,14 @@ class TestDiagnosticDashboardData:
         assert dashboard.has_overlap_issues is True
         assert dashboard.overall_passed is False
 
-    def test_from_node_outputs_preserves_parse_warnings(self):
+    @pytest.mark.parametrize("returns_invalid_shape", [False, True])
+    def test_from_node_outputs_preserves_parse_warnings(self, returns_invalid_shape):
         from polisyos.ir.analytics.diagnostic_dashboard import DiagnosticDashboardData
 
         class BrokenSensitivity:
-            def model_dump(self, *, mode: str) -> dict[str, object]:
+            def model_dump(self, *, mode: str) -> object:
+                if returns_invalid_shape:
+                    return [{"e_value": 8.0}]
                 raise ValueError("boom")
 
         dashboard = DiagnosticDashboardData.from_node_outputs(
@@ -343,6 +346,9 @@ class TestDiagnosticDashboardData:
             warning.startswith("covariate_balance_parse_failed:diag")
             for warning in dashboard.warnings
         )
+        assert dashboard.sensitivity is not None
+        assert dashboard.sensitivity["is_robust"] is None
+        assert dashboard.n_passed == 0
 
 
 # ===========================================================================
@@ -492,6 +498,19 @@ class TestCausalQualityReport:
         assert "r1" in report.to_summary()
 
 
+@pytest.fixture
+def rosenbaum_output() -> dict[str, object]:
+    return {
+        "sensitivity_result": {
+            "rosenbaum_gamma": 2.0,
+            "metadata": {
+                "thresholds": {"rosenbaum_gamma": 1.25},
+                "metric_checks": {"rosenbaum_gamma": True},
+            },
+        }
+    }
+
+
 class TestQualityScoreAggregator:
     def test_no_data(self):
         from polisyos.foundry.methods.catalog.causal.quality_aggregator import (
@@ -500,10 +519,58 @@ class TestQualityScoreAggregator:
 
         agg = QualityScoreAggregator()
         report = agg.score(run_id="test", query_str="P(Y|do(X))")
-        assert 0.0 <= report.composite_score <= 1.0
-        assert report.composite_grade in ("A", "B", "C", "D", "F")
+        assert report.robustness.score is None
+        assert report.robustness.components == {}
+        assert report.composite_score is None
+        assert report.composite_grade is None
+        assert report.is_publication_ready is False
+        assert "robustness=unavailable" in report.to_summary()
 
-    def test_good_diagnostics_high_score(self):
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            {"thresholds": ["invalid"], "metric_checks": ["invalid"]},
+            {
+                "thresholds": {"rosenbaum_gamma": 1.25},
+                "metric_checks": {"rosenbaum_gamma": "true"},
+            },
+            {
+                "thresholds": {"rosenbaum_gamma": 1.25},
+                "metric_checks": {"rosenbaum_gamma": True, "e_value": True},
+            },
+        ],
+    )
+    def test_unavailable_sensitivity_preserves_falsification(self, metadata):
+        from polisyos.foundry.methods.catalog.causal.quality_aggregator import (
+            QualityScoreAggregator,
+        )
+        from polisyos.ir.analytics.evidence_bundle import EstimationStep
+
+        report = QualityScoreAggregator().score(
+            run_id="partial",
+            estimation_steps=(EstimationStep(node_id="n0", method_fqn="causal.aipw"),),
+            node_outputs={
+                "sensitivity": {
+                    "sensitivity_result": {
+                        "is_robust": True,
+                        "rosenbaum_gamma": 2.0,
+                        "metadata": metadata,
+                    },
+                },
+                "placebo": {
+                    "refutation_result": {"test_name": "placebo", "passed": True},
+                },
+            },
+        )
+        assert report.robustness.components == {
+            "falsification_passed": 1.0,
+            "no_critical_failures": 1.0,
+        }
+        assert report.robustness.score is None
+        assert report.composite_score is None
+        assert report.is_publication_ready is False
+
+    def test_good_diagnostics_high_score(self, rosenbaum_output):
         from polisyos.foundry.methods.catalog.causal.quality_aggregator import (
             QualityScoreAggregator,
         )
@@ -525,7 +592,8 @@ class TestQualityScoreAggregator:
                     "ess_fraction": 0.85,
                     "overlap_score": 0.90,
                 }
-            }
+            },
+            "sensitivity": rosenbaum_output,
         }
         report = agg.score(
             run_id="good",
@@ -533,10 +601,12 @@ class TestQualityScoreAggregator:
             estimation_steps=steps,
             node_outputs=node_outputs,
         )
+        assert report.composite_score is not None
         assert report.composite_score > 0.70
         assert report.composite_grade in ("A", "B")
+        assert report.is_publication_ready is True
 
-    def test_poor_diagnostics_low_score(self):
+    def test_poor_diagnostics_low_score(self, rosenbaum_output):
         from polisyos.foundry.methods.catalog.causal.quality_aggregator import (
             QualityScoreAggregator,
         )
@@ -551,16 +621,18 @@ class TestQualityScoreAggregator:
                     "ess_fraction": 0.05,
                     "overlap_score": 0.10,
                 }
-            }
+            },
+            "sensitivity": rosenbaum_output,
         }
         report = agg.score(
             run_id="poor",
             data_provenance=prov,
             node_outputs=node_outputs,
         )
+        assert report.composite_score is not None
         assert report.composite_score < 0.70
 
-    def test_blocking_dimension_caps_composite(self):
+    def test_blocking_dimension_caps_composite(self, rosenbaum_output):
         from polisyos.foundry.methods.catalog.causal.quality_aggregator import (
             QualityScoreAggregator,
         )
@@ -575,10 +647,12 @@ class TestQualityScoreAggregator:
                     "ess_fraction": 0.01,
                     "overlap_score": 0.01,
                 }
-            }
+            },
+            "sensitivity": rosenbaum_output,
         }
         report = agg.score(run_id="block", data_provenance=prov, node_outputs=node_outputs)
         if report.data_quality.is_blocking:
+            assert report.composite_score is not None
             assert report.composite_score <= 0.39
 
     def test_aggregate_weights_stored(self):

@@ -8,7 +8,7 @@ object intended for the audit UI and downstream quality scoring.
 from __future__ import annotations
 
 import logging
-from typing import Any, Protocol, TypeGuard
+from typing import Any, TypeGuard
 
 from pydantic import BaseModel, ConfigDict
 
@@ -18,17 +18,9 @@ from polisyos.ir.analytics.falsification_report import (
     FalsificationTest,
     FalsificationTestKind,
 )
+from polisyos.ir.analytics.quality_report import project_sensitivity_diagnostic
 
 logger = logging.getLogger(__name__)
-
-
-class _JsonModelDump(Protocol):
-    def __call__(self, *, mode: str) -> dict[str, Any]: ...
-
-
-def _model_dump_json(value: object) -> _JsonModelDump:
-    attribute_name = "model_dump"
-    return getattr(value, attribute_name)
 
 
 class DiagnosticDashboardData(BaseModel):
@@ -61,7 +53,7 @@ class DiagnosticDashboardData(BaseModel):
     """Single parallel trends check (for DiD estimands)."""
 
     sensitivity: dict[str, Any] | None = None
-    """SensitivityResult serialised as dict."""
+    """Published sensitivity diagnostics with nullable aggregate robustness."""
 
     falsification: FalsificationReport | None = None
     """All falsification / refutation tests aggregated."""
@@ -145,9 +137,11 @@ class DiagnosticDashboardData(BaseModel):
             # SensitivityResult object
             sr = outputs.get("sensitivity_result")
             if sr is not None and sensitivity_result is None:
-                sensitivity_result, warning = _serialize_sensitivity(sr)
+                sensitivity_result, warning = project_sensitivity_diagnostic(sr)
                 if warning is not None:
                     warnings.setdefault(f"{warning}:{node_id}", None)
+                if sensitivity_result["is_robust"] is None:
+                    warnings.setdefault(f"sensitivity_robustness_not_established:{node_id}", None)
 
             # CovariateBalanceReport — from estimators that compute SMDs after weighting
             if balance_report is None:
@@ -238,10 +232,10 @@ class DiagnosticDashboardData(BaseModel):
 
         if sensitivity_result is not None:
             n_run += 1
-            robust = bool(sensitivity_result.get("is_robust", True))
-            if robust:
+            robust = sensitivity_result["is_robust"]
+            if robust is True:
                 n_pass += 1
-            else:
+            elif robust is False:
                 n_warn += 1
                 has_robustness = True
 
@@ -299,25 +293,6 @@ class DiagnosticDashboardData(BaseModel):
             has_weighting_issues=has_weighting,
             warnings=tuple(warnings),
         )
-
-
-def _serialize_sensitivity(sr: object) -> tuple[dict[str, Any], str | None]:
-    """Convert a SensitivityResult (or dict) to a plain dict."""
-    if isinstance(sr, dict):
-        return sr, None
-    try:
-        return _model_dump_json(sr)(mode="json"), None
-    except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
-        logger.warning(
-            "Diagnostic dashboard fell back to attribute-based sensitivity serialization: %s",
-            exc,
-        )
-        return {
-            "e_value": getattr(sr, "e_value", None),
-            "robustness_value": getattr(sr, "robustness_value", None),
-            "rosenbaum_gamma": getattr(sr, "rosenbaum_gamma", None),
-            "is_robust": getattr(sr, "is_robust", False),
-        }, "sensitivity_serialize_fallback"
 
 
 def _serialize_raking(value: object) -> dict[str, Any] | None:

@@ -22,6 +22,7 @@ from polisyos.ir.analytics.quality_report import (
     CausalQualityReport,
     QualityDimension,
     _score_to_grade,
+    project_sensitivity_diagnostic,
 )
 
 # ---------------------------------------------------------------------------
@@ -220,41 +221,36 @@ class QualityScoreAggregator:
         """Score the robustness dimension.
 
         Components:
-        - ``sensitivity_robust``:    1.0 if SensitivityResult.is_robust, else 0.3
+        - ``sensitivity_robust``:    1.0 for a verified pass, 0.3 for a verified concern
         - ``falsification_passed``:  n_passed / n_total from FalsificationReport
         - ``no_critical_failures``:  1.0 if no critical falsification failures
 
-        When no robustness checks were run, all components default to 0.7
-        (modest neutral — we don't reward or penalise for skipping).
+        An established sensitivity verdict is required to grade robustness.
+        Independent falsification results remain available when the
+        sensitivity verdict is unavailable.
         """
         components: dict[str, float] = {}
         warnings: list[str] = []
         outputs = node_outputs or {}
 
         # Sensitivity
-        is_robust: bool | None = None
         for out in outputs.values():
             if not isinstance(out, dict):
                 continue
             sr = out.get("sensitivity_result")
-            if sr is not None:
-                is_robust = bool(
-                    getattr(sr, "is_robust", None)
-                    or (isinstance(sr, dict) and sr.get("is_robust", False))
-                )
-                e_val = getattr(sr, "e_value", None) or (isinstance(sr, dict) and sr.get("e_value"))
-                if e_val is not None:
-                    components["e_value_signal"] = min(float(e_val) / 3.0, 1.0)
-                break
-
-        if is_robust is None:
-            # No sensitivity check was run
-            components["sensitivity_robust"] = 0.7
-        elif is_robust:
-            components["sensitivity_robust"] = 1.0
-        else:
-            components["sensitivity_robust"] = 0.3
-            warnings.append("Sensitivity analysis indicates the estimate is not robust.")
+            if sr is None:
+                continue
+            sensitivity, _ = project_sensitivity_diagnostic(sr)
+            is_robust = sensitivity["is_robust"]
+            if is_robust is True:
+                components["sensitivity_robust"] = 1.0
+            elif is_robust is False:
+                components["sensitivity_robust"] = 0.3
+                warnings.append("Sensitivity analysis indicates the estimate is not robust.")
+            break
+        sensitivity_score = components.get("sensitivity_robust")
+        if sensitivity_score is None:
+            warnings.append("Sensitivity robustness is unavailable.")
 
         # Falsification
         n_total = 0
@@ -274,10 +270,7 @@ class QualityScoreAggregator:
                         f"Critical falsification failure: {refute.get('test_name', 'unknown')}"
                     )
 
-        if n_total == 0:
-            components["falsification_passed"] = 0.7
-            components["no_critical_failures"] = 1.0
-        else:
+        if n_total:
             components["falsification_passed"] = n_passed_fals / n_total
             components["no_critical_failures"] = 0.0 if has_critical_failure else 1.0
             if n_passed_fals < n_total:
@@ -285,8 +278,17 @@ class QualityScoreAggregator:
                     f"{n_total - n_passed_fals}/{n_total} falsification test(s) failed."
                 )
 
+        if sensitivity_score is None:
+            return QualityDimension(
+                score=None,
+                grade=None,
+                components=components,
+                warnings=tuple(warnings),
+                is_blocking=has_critical_failure,
+            )
+
         score = (
-            0.50 * components["sensitivity_robust"]
+            0.50 * sensitivity_score
             + 0.30 * components.get("falsification_passed", 0.7)
             + 0.20 * components.get("no_critical_failures", 1.0)
         )
@@ -314,20 +316,26 @@ class QualityScoreAggregator:
     ) -> CausalQualityReport:
         """Combine three QualityDimension objects into a CausalQualityReport."""
         w = self._weights
-        composite = (
-            w["data"] * data_q.score
-            + w["method"] * method_q.score
-            + w["robustness"] * robustness_q.score
-        )
-        composite = max(0.0, min(1.0, composite))
-
-        # A blocking dimension forces the composite to F (< 0.40)
         any_blocking = data_q.is_blocking or method_q.is_blocking or robustness_q.is_blocking
-        if any_blocking:
-            composite = min(composite, 0.39)
-
-        grade = _score_to_grade(composite)
-        pub_ready = composite >= 0.70 and not any_blocking
+        data_score, method_score, robustness_score = (
+            data_q.score,
+            method_q.score,
+            robustness_q.score,
+        )
+        composite = None
+        grade = None
+        pub_ready = False
+        if data_score is not None and method_score is not None and robustness_score is not None:
+            score = (
+                w["data"] * data_score
+                + w["method"] * method_score
+                + w["robustness"] * robustness_score
+            )
+            # A blocking dimension forces an available composite to grade F.
+            score = max(0.0, min(0.39 if any_blocking else 1.0, score))
+            composite = round(score, 4)
+            grade = _score_to_grade(score)
+            pub_ready = score >= 0.70 and not any_blocking
 
         # Collect caveats from all dimension warnings
         caveats: list[str] = []
@@ -340,7 +348,7 @@ class QualityScoreAggregator:
             data_quality=data_q,
             method_quality=method_q,
             robustness=robustness_q,
-            composite_score=round(composite, 4),
+            composite_score=composite,
             composite_grade=grade,
             is_publication_ready=pub_ready,
             caveats=tuple(caveats),

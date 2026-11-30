@@ -17367,8 +17367,8 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
 | `caveats` | `tuple[str]` | `no` | `()` | — |
-| `composite_grade` | `str` | `yes` | `—` | — |
-| `composite_score` | `float` | `yes` | `—` | — |
+| `composite_grade` | `str \| NoneType` | `yes` | `—` | — |
+| `composite_score` | `float \| NoneType` | `yes` | `—` | — |
 | `created_at` | `str` | `no` | `''` | — |
 | `data_quality` | `polisyos.ir.analytics.quality_report.QualityDimension` | `yes` | `—` | `polisyos.ir.analytics.quality_report.QualityDimension` |
 | `is_publication_ready` | `bool` | `yes` | `—` | — |
@@ -17392,9 +17392,9 @@ uv run --extra ml polisyos-tools diagnostics gen-schema
 | Field | Type | Required | Default | IR refs |
 | ----- | ---- | -------- | ------- | ------- |
 | `components` | `dict[str, float]` | `no` | `—` | — |
-| `grade` | `str` | `yes` | `—` | — |
+| `grade` | `str \| NoneType` | `yes` | `—` | — |
 | `is_blocking` | `bool` | `no` | `False` | — |
-| `score` | `float` | `yes` | `—` | — |
+| `score` | `float \| NoneType` | `yes` | `—` | — |
 | `warnings` | `tuple[str]` | `no` | `()` | — |
 
 ### `polisyos.ir.analytics.query_validation_report.QueryValidationReport` { #polisyos-ir-analytics-query-validation-report-queryvalidationreport }

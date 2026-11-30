@@ -81,6 +81,8 @@
 
 - **W1 tracked helper topology passes the current ratchet.** The unchanged stock gate compares its full tracked census with a refreshed active inventory under `ratchet_update_required`. All 86 helpers have direct consumers. The 27 layer-local conftests match the old exact path set after localizing one engine fixture. Two CAS factory copies now share one owner with their prior local scope. Duplicates, unused helpers and reverse imports are all zero. The three stock topology contracts pass from isolated tracked source and four functional checks pass on macOS. The eight Linux-only cases bind the same original fixture in collection and still need Linux for their execution. Two unordered Native overlay helpers are outside the tracked denominator. Outputs `/private/tmp/policyos-w1-retained-issuer.bQ7yHJQU/` and `Primary:policy-engine/_cache/e02/remaining-test-topology-tracked-20261130/ratchet-r2/`.
 
+- **FG-35 current CausalEngine audit withholds unqualified ratios.** A real continuous method used to put E-value 14.25994 on the fresh proof reader. Current output withholds it and leaves unavailable robustness and composite grades null with false publication readiness. The fresh reader excludes both arbitrary nested numeric carriers while safe benchmark, covariate and warning fields remain. Rosenbaum gamma 4.1 still passes 1.25 and fails 5.0. The prior raw CAS bytes and cross-layer import set are unchanged. Ninety-four tests and an independent selected CAS replay pass. Same-run ratio-scale admission for the intended DS16 profile is still open. Output `Primary:policy-engine/_cache/e02/fg35-causal-engine-20261130/nested-verification/`.
+
 ## Actionable seams
 
 | ID | Owner and files | Work and deciding result |

@@ -163,9 +163,9 @@ def _produce(root: Path, *, late_fault: bool = False) -> dict[str, Any]:
         synthetic_controlled_candidate_provider_profile,
     )
     from tests._helpers.generic_n4_served_replay import _declared_generic_component_knobs
-    from tests.unit.runtime.http.test_control_job_execution_intent import _valid_intake_for_mode
-    from tests.unit.runtime.http.test_nl_pipeline_materialization import (
+    from tests._helpers.runtime_http import (
         _DeterministicSpanSupportClient,
+        _valid_intake_for_mode,
     )
     from tools.quality.validation import check_layer3_gy_design_generation_contract as n4_contract
 

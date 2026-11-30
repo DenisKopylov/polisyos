@@ -469,7 +469,7 @@ def _callable_source(value: object) -> tuple[ModuleType, Path]:
         call = inspect.getattr_static(type(target), "__call__", None)
         if isinstance(call, FunctionType):
             function = call
-    if function is None:
+    if type(function) is not FunctionType:
         raise _OriginError("callable_code_origin_unsupported", "not_established")
     module = _module_for_globals(function.__globals__)
     try:
@@ -481,12 +481,16 @@ def _callable_source(value: object) -> tuple[ModuleType, Path]:
     try:
         with tokenize.open(code_path) as source_file:
             module_source = source_file.read()
+        source_filename = str(code_path)
+        if type(module_source) is not str:
+            raise _OriginError("callable_module_source_unavailable", "not_established")
+        if type(source_filename) is not str:
+            raise _OriginError("callable_module_source_unavailable", "not_established")
         source_code = compile(
             module_source,
-            str(code_path),
+            source_filename,
             "exec",
             dont_inherit=True,
-            optimize=sys.flags.optimize,
         )
     except (OSError, SyntaxError, UnicodeError, ValueError) as exc:
         raise _OriginError("callable_module_source_unavailable", "not_established") from exc

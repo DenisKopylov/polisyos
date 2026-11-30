@@ -485,6 +485,121 @@ def collect_case(root: Path, source: str) -> list[dict]:
         return preflight.collect_dynamic_imports()
 
 
+PASSIVE_OBSERVER = """\
+from types import CodeType, FunctionType
+
+def contains(parent, target):
+    if parent == target:
+        return True
+    return any(
+        contains(child, target)
+        for child in parent.co_consts
+        if isinstance(child, CodeType)
+    )
+
+def observe(candidate, source):
+    function = candidate
+    if type(function) is not FunctionType:
+        return False
+    filename = function.__code__.co_filename
+    module_source = source
+    if type(module_source) is not str:
+        return False
+    if type(filename) is not str:
+        return False
+    try:
+        compiled = compile(module_source, filename, "exec", dont_inherit=True)
+    except SyntaxError:
+        return False
+    return contains(compiled, function.__code__)
+"""
+
+
+def test_dynamic_code_passive_origin_reports_no_execution(tmp_path: Path) -> None:
+    assert collect_case(tmp_path, PASSIVE_OBSERVER) == []
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement", "refusal"),
+    [
+        ("__code__.co_filename", "__code__.co_name", "code capture lacks"),
+        (
+            "contains(compiled, function.__code__)",
+            "publish(compiled, function.__code__)",
+            "outside its comparison",
+        ),
+        (
+            "compile(module_source, filename",
+            "other_compile(module_source, filename",
+            "code capture lacks",
+        ),
+        ("type(module_source) is not str", "module_source is None", "code capture lacks"),
+        ("dont_inherit=True", "dont_inherit=source", "code capture lacks"),
+        ("if parent == target:", "if compare(parent, target):", "outside its comparison"),
+        (
+            "    filename = ",
+            "    if source is None:\n        function = candidate\n    filename = ",
+            "code capture lacks",
+        ),
+        (
+            "def observe(candidate, source):",
+            "def observe(candidate, source, type):",
+            "code capture lacks",
+        ),
+        (
+            "    filename = ",
+            "    def select(value):\n        nonlocal function\n        function = value\n    filename = ",
+            "code capture lacks",
+        ),
+        (
+            "except SyntaxError:\n        return False",
+            "except SyntaxError:\n        compiled = None",
+            "outside its comparison",
+        ),
+        (
+            "def observe(candidate, source):",
+            "def configure(predicate):\n    global contains\n    contains = predicate\n\n"
+            "def observe(candidate, source):",
+            "outside its comparison",
+        ),
+    ],
+    ids=(
+        "other-field",
+        "opaque-consumer",
+        "foreign-compiler",
+        "unknown-source",
+        "unknown-compiler-option",
+        "opaque-branch",
+        "rebind",
+        "type-shadow",
+        "mutable-cell",
+        "continuing-handler",
+        "global-predicate-rebind",
+    ),
+)
+def test_dynamic_code_passive_origin_refuses_unproved_operation(
+    tmp_path: Path, original: str, replacement: str, refusal: str
+) -> None:
+    with pytest.raises(preflight.DynamicImportCollectionError, match=refusal):
+        collect_case(tmp_path, PASSIVE_OBSERVER.replace(original, replacement))
+
+
+def test_dynamic_code_passive_origin_refuses_compiler_output_escape(tmp_path: Path) -> None:
+    source = PASSIVE_OBSERVER.replace(
+        "return contains(compiled, function.__code__)", "return publish(compiled)"
+    )
+    with pytest.raises(preflight.DynamicImportCollectionError, match="outside its comparison"):
+        collect_case(tmp_path, source)
+
+
+def test_dynamic_code_passive_origin_refuses_nonlocal_compiler_storage(tmp_path: Path) -> None:
+    source = PASSIVE_OBSERVER.replace(
+        "    function = candidate", "    global compiled\n    function = candidate"
+    )
+    with pytest.raises(preflight.DynamicImportCollectionError, match="compiler result storage"):
+        collect_case(tmp_path, source)
+
+
 @pytest.mark.parametrize("name", CASES)
 def test_dynamic_code_reconstitution(name: str, tmp_path: Path) -> None:
     """Observe source-body effects or require the declared bounded refusal."""

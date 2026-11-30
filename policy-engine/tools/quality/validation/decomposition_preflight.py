@@ -759,6 +759,7 @@ class _DynamicImportBinding:
     callable_result_unresolved: bool = False
     grouped_string_map: _DynamicGroupedStringMap | None = None
     mapping_allocation: _DynamicSourceNodeLocator | int | None = None
+    passive_native_type: Literal["function", "text", "compiled_code"] | None = None
 
     def __post_init__(self) -> None:
         self._normalize_negative_execution()
@@ -973,6 +974,12 @@ _DYNAMIC_BUILTIN_INT = _DynamicImportBinding("builtin_int")
 _DYNAMIC_BUILTIN_FLOAT = _DynamicImportBinding("builtin_float")
 _DYNAMIC_BUILTIN_BYTES = _DynamicImportBinding("builtin_bytes")
 _DYNAMIC_BUILTIN_STR = _DynamicImportBinding("builtin_str")
+_DYNAMIC_PASSIVE_COMPILER_ORIGIN = "passive_compiled_code"
+_DYNAMIC_PASSIVE_COMPILED_CODE = _DynamicImportBinding(
+    "other",
+    passive_native_type="compiled_code",
+    source_execution_origins=(_DYNAMIC_PASSIVE_COMPILER_ORIGIN,),
+)
 _DYNAMIC_STAT_RESULT = _DynamicImportBinding("os_stat_result", "os.stat_result")
 _DYNAMIC_PATH_METHOD_RESULTS: Mapping[str, _DynamicImportBinding] = {
     "absolute": _DYNAMIC_PATH,
@@ -1247,6 +1254,8 @@ def _dynamic_binding_for_import(module: str, name: str | None = None) -> _Dynami
         return _DynamicImportBinding(
             "callable", "types.FunctionType", temporal_callable_origins=("types.FunctionType",)
         )
+    if module == "types" and name == "CodeType":
+        return _DynamicImportBinding("type", "types.CodeType")
     if module == "types" and name == "MappingProxyType":
         return _DynamicImportBinding("callable", "types.MappingProxyType")
     if module == "types" and name is None:
@@ -8655,8 +8664,17 @@ class _DynamicImportSourceScanner:
                 return _DYNAMIC_UNKNOWN
             return self._unmodeled_operator_result(node, operands)
         if isinstance(node, ast.Name):
-            return self._lookup(node.id, environment)
+            value = self._lookup(node.id, environment)
+            if _DYNAMIC_PASSIVE_COMPILER_ORIGIN in value.source_execution_origins:
+                self._reject_guarded_escape(value, node, "a compiler result outside its comparison")
+            return value
         if isinstance(node, ast.Attribute):
+            if node.attr == "co_filename" and self._is_passive_function_code(
+                node.value, environment, scope_info
+            ):
+                # The filename is descriptive input, with no selected source identity.
+                self._source_code_opaque_effect = True
+                return _DYNAMIC_OTHER
             lookups = (
                 self._ordinary_importer_member_lookups.get(id(scope_info))
                 if node.attr == "import_module"
@@ -9025,6 +9043,16 @@ class _DynamicImportSourceScanner:
                     f"{self.relative_path}:{node.lineno}: dynamic importer binding is "
                     "ambiguous or unresolved through a call target"
                 )
+            if (
+                len(node.args) == 2
+                and not node.keywords
+                and isinstance(node.func, ast.Name)
+                and self._is_passive_function_code(node.args[1], environment, scope_info)
+                and self._compares_compiled_code_tree(node.args[0], callee, environment, scope_info)
+            ):
+                # The original function body is never invoked or retained by the predicate.
+                self._source_code_opaque_effect = True
+                return _DynamicImportBinding("boolean")
             argument_bindings = [
                 self._expression_binding(
                     argument,
@@ -10990,6 +11018,244 @@ class _DynamicImportSourceScanner:
         refined[name] = _dynamic_union_binding(selected)
         return refined
 
+    def _refine_passive_code_branch(
+        self,
+        test: ast.expr,
+        environment: dict[str, _DynamicImportBinding],
+        local_names: set[str],
+        scope_info: Mapping[str, set[str]],
+        *,
+        truthy: bool,
+    ) -> dict[str, _DynamicImportBinding]:
+        """Retain exact native function and compiler text facts on reached local branches."""
+        if not self._is_deferred_passive_scope():
+            return environment
+        match test:
+            case ast.Compare(
+                left=ast.Call(func=ast.Name(id=type_name), args=[ast.Name(id=name)], keywords=[]),
+                ops=[(ast.Is() | ast.IsNot()) as relation],
+                comparators=[ast.Name(id=expected_name)],
+            ):
+                candidate = self._lookup(name, environment)
+                expected = self._lookup(expected_name, environment)
+                if (
+                    truthy == isinstance(relation, ast.Is)
+                    and name in local_names
+                    and not _is_guarded_importer_binding(candidate)
+                    and not _dynamic_has_guarded_payload(candidate)
+                    and self._lookup(type_name, environment) == _dynamic_builtin_binding("type")
+                    and self._passive_native_names_unchanged("builtins", "type")
+                    and self.module_name is not None
+                    and self._passive_native_names_unchanged(
+                        self.module_name, type_name, expected_name
+                    )
+                ):
+                    passive_locals = scope_info.get("_passive_code_locals")
+                    if passive_locals is None:
+                        return environment
+                    if (
+                        expected == _dynamic_builtin_binding("str")
+                        and name in passive_locals
+                        and self._passive_native_names_unchanged("builtins", "str")
+                    ):
+                        environment[name] = replace(candidate, passive_native_type="text")
+                    elif (
+                        expected.kind == "callable"
+                        and expected.name == "types.FunctionType"
+                        and not expected.guarded
+                        and candidate.kind in {"unknown", "other"}
+                        and self._passive_native_names_unchanged("types", "FunctionType")
+                    ):
+                        identity = next(iter(scope_info.get("_source_definition", ())), "")
+                        summary = self._module_function_summaries.get(identity)
+                        definition = self._summary_node(summary)
+                        if (
+                            not isinstance(definition, ast.FunctionDef)
+                            or summary is None
+                            or summary.node_locator is None
+                        ):
+                            return environment
+                        _, nonlocal_writes = _dynamic_scope_cross_writes(definition)
+                        if name not in nonlocal_writes:
+                            passive_locals.update(local_names - nonlocal_writes)
+                            environment[name] = replace(candidate, passive_native_type="function")
+        return environment
+
+    def _is_passive_function_code(
+        self,
+        node: ast.expr,
+        environment: Mapping[str, _DynamicImportBinding],
+        scope_info: Mapping[str, set[str]],
+    ) -> bool:
+        """Identify a native descriptor read without creating a code binding."""
+        match node:
+            case ast.Attribute(value=ast.Name(id=name), attr="__code__", ctx=ast.Load()):
+                function = self._lookup(name, environment)
+                return (
+                    self._is_deferred_passive_scope()
+                    and name in scope_info.get("_passive_code_locals", ())
+                    and function.passive_native_type == "function"
+                    and not _is_guarded_importer_binding(function)
+                    and not _dynamic_has_guarded_payload(function)
+                )
+        return False
+
+    def _is_deferred_passive_scope(self) -> bool:
+        return (
+            self._active_tree_is_selected
+            and not self._source_code_depth
+            and not self._module_execution_active
+            and not self._active_module_function_stack
+        )
+
+    def _passive_native_names_unchanged(self, module: str, *names: str) -> bool:
+        """Consult the selected source scan's namespace effects for native proofs."""
+        if (
+            self.source_context is None
+            or not self._module_namespace_complete
+            or "__builtins__" in self._module_environment
+        ):
+            return False
+        if module == self.module_name and not self._module_possible_rebindings.isdisjoint(
+            (*names, "__builtins__")
+        ):
+            return False
+        for owner, changed in self.source_context.module_namespace_effects or ():
+            if owner == module:
+                if changed is None or set(names).intersection(changed):
+                    return False
+            if owner == self.module_name and (changed is None or "__builtins__" in changed):
+                return False
+        return True
+
+    def _is_passive_compile_call(
+        self,
+        node: ast.expr,
+        environment: Mapping[str, _DynamicImportBinding],
+        scope_info: Mapping[str, set[str]],
+    ) -> bool:
+        """Guard native compiler output only for checked passive source observation."""
+        match node:
+            case ast.Call(
+                func=ast.Name(id="compile"),
+                args=[ast.Name(id=source), ast.Name(id=filename), ast.Constant(value="exec")],
+                keywords=[ast.keyword(arg="dont_inherit", value=ast.Constant(value=True))],
+            ):
+                passive_locals = scope_info.get("_passive_code_locals", ())
+                return (
+                    self._is_deferred_passive_scope()
+                    and source in passive_locals
+                    and filename in passive_locals
+                    and self._lookup(source, environment).passive_native_type == "text"
+                    and self._lookup(filename, environment).passive_native_type == "text"
+                    and "compile" not in environment
+                    and self.module_name is not None
+                    and self._passive_native_names_unchanged(self.module_name, "compile")
+                    and self._passive_native_names_unchanged("builtins", "compile")
+                )
+        return False
+
+    def _compares_compiled_code_tree(
+        self,
+        compiler_output: ast.expr,
+        callee: _DynamicImportBinding,
+        environment: Mapping[str, _DynamicImportBinding],
+        scope_info: Mapping[str, set[str]],
+    ) -> bool:
+        """Prove the only consumed code capability is native tree equality."""
+        if (
+            not isinstance(compiler_output, ast.Name)
+            or compiler_output.id not in scope_info.get("_passive_code_locals", ())
+            or callee.kind != "source_function"
+            or callee.origin_name in self._invalidated_function_code
+            or self.module_name is None
+            or not self._module_namespace_complete
+        ):
+            return False
+        if self._lookup(compiler_output.id, environment) != _DYNAMIC_PASSIVE_COMPILED_CODE:
+            return False
+        summary = self._module_function_summaries.get(callee.origin_name or "")
+        definition = self._summary_node(summary)
+        if (
+            not isinstance(definition, ast.FunctionDef)
+            or summary is None
+            or summary.node_locator is None
+            or definition.decorator_list
+            or definition.type_params
+        ):
+            return False
+        match definition.args:
+            case ast.arguments(
+                posonlyargs=[],
+                args=[ast.arg(arg=parent), ast.arg(arg=target)],
+                vararg=None,
+                kwonlyargs=[],
+                kwarg=None,
+                defaults=[],
+            ):
+                pass
+            case _:
+                return False
+        match definition.body:
+            case [
+                ast.If(
+                    test=ast.Compare(
+                        left=ast.Name(id=left), ops=[ast.Eq()], comparators=[ast.Name(id=right)]
+                    ),
+                    body=[ast.Return(value=ast.Constant(value=True))],
+                    orelse=[],
+                ),
+                ast.Return(
+                    value=ast.Call(
+                        func=ast.Name(id="any"),
+                        args=[
+                            ast.GeneratorExp(
+                                elt=ast.Call(
+                                    func=ast.Name(id=recur),
+                                    args=[ast.Name(id=item), ast.Name(id=needle)],
+                                    keywords=[],
+                                ),
+                                generators=[
+                                    ast.comprehension(
+                                        target=ast.Name(id=child),
+                                        iter=ast.Attribute(
+                                            value=ast.Name(id=tree), attr="co_consts"
+                                        ),
+                                        ifs=[
+                                            ast.Call(
+                                                func=ast.Name(id="isinstance"),
+                                                args=[ast.Name(id=checked), ast.Name(id=code_type)],
+                                                keywords=[],
+                                            )
+                                        ],
+                                        is_async=0,
+                                    )
+                                ],
+                            )
+                        ],
+                        keywords=[],
+                    )
+                ),
+            ] if left == tree == parent and right == needle == target and item == child == checked:
+                return (
+                    recur == definition.name
+                    and not {parent, target, child}.intersection(
+                        {recur, "any", "isinstance", code_type}
+                    )
+                    and len({parent, target, child}) == 3
+                    and self._lookup(recur, self._module_environment) == callee
+                    and "any" not in self._module_environment
+                    and "isinstance" not in self._module_environment
+                    and self._lookup(code_type, self._module_environment)
+                    == _DynamicImportBinding("type", "types.CodeType")
+                    and self._passive_native_names_unchanged("builtins", "any", "isinstance")
+                    and self._passive_native_names_unchanged("types", "CodeType")
+                    and self._passive_native_names_unchanged(
+                        self.module_name, recur, "any", "isinstance", code_type
+                    )
+                )
+        return False
+
     def _refine_mapping_membership_branch(
         self,
         test: ast.expr,
@@ -12886,6 +13152,15 @@ class _DynamicImportSourceScanner:
             ):
                 return environment
             value = self._expression_binding(node.value, environment, pending, scope_info)
+            if self._is_passive_compile_call(node.value, environment, scope_info):
+                value = _DYNAMIC_PASSIVE_COMPILED_CODE
+                passive_locals = scope_info.get("_passive_code_locals", ())
+                if (
+                    len(node.targets) != 1
+                    or not isinstance(node.targets[0], ast.Name)
+                    or node.targets[0].id not in passive_locals
+                ):
+                    self._reject_guarded_escape(value, node, "compiler result storage")
             if id(node) == self._module_literal_export_list_declaration:
                 value = replace(value, origin_name=f"{self.module_name}.__all__")
             if (
@@ -13116,6 +13391,9 @@ class _DynamicImportSourceScanner:
             body_environment = self._refine_mapping_membership_branch(
                 node.test, body_environment, truthy=True
             )
+            body_environment = self._refine_passive_code_branch(
+                node.test, body_environment, local_names, scope_info, truthy=True
+            )
             body = self._scan_statements(
                 node.body,
                 body_environment,
@@ -13127,6 +13405,9 @@ class _DynamicImportSourceScanner:
             else_environment = self._refine_none_check_branch(node.test, environment, truthy=False)
             else_environment = self._refine_mapping_membership_branch(
                 node.test, else_environment, truthy=False
+            )
+            else_environment = self._refine_passive_code_branch(
+                node.test, else_environment, local_names, scope_info, truthy=False
             )
             otherwise = self._scan_statements(
                 node.orelse,
@@ -13216,6 +13497,18 @@ class _DynamicImportSourceScanner:
                     )
                 )
             joined = self._join_environments(branches, local_names)
+            if (
+                isinstance(node, ast.Try)
+                and not node.finalbody
+                and all(
+                    isinstance(handler.body[-1], (ast.Raise, ast.Return))
+                    for handler in node.handlers
+                )
+            ):
+                # A raised source read/compile cannot reach the later code observation.
+                for name, binding in branches[0].items():
+                    if binding.passive_native_type == "compiled_code":
+                        joined[name] = binding
             joined = self._scan_statements(
                 node.orelse, joined, local_names, scope_info, pending, closure_env
             )
@@ -13517,6 +13810,8 @@ class _DynamicImportSourceScanner:
             "globals": global_names,
             "nonlocals": nonlocal_names,
             "_effectful": set(),
+            "_source_definition": {f"{self.relative_path}:{node.lineno}:{node.col_offset}"},
+            "_passive_code_locals": set(),
         }
         if self._source_code_depth:
             parameter_names = {

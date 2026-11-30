@@ -60,24 +60,64 @@ def test_temporal_capabilities_expose_supported_surfaces_and_ranges(runtime_api_
 def test_run_temporal_scope_is_echoed_in_supported_surfaces(runtime_api_env) -> None:
     client = runtime_api_env["client"]
     run_id = runtime_api_env["core_run_id"]
-    capabilities = client.get(
-        "/api/v1/temporal/capabilities",
-        params={"run_id": run_id},
-    ).json()["capabilities"]
-    valid_at = capabilities["valid_range"]["latest"]
-    tx_at = capabilities["tx_range"]["latest"]
-    params = {"valid_at": valid_at, "tx_at": tx_at, "branch": "main"}
+    secondary_id = runtime_api_env["core_run_id_secondary"]
 
-    for suffix in ("", "/timeline", "/lineage", "/quantities"):
-        response = client.get(f"/api/v1/runs/{run_id}{suffix}", params=params)
+    def latest_cursor(source_run_id: str) -> dict[str, str]:
+        capabilities = client.get(
+            "/api/v1/temporal/capabilities", params={"run_id": source_run_id}
+        ).json()["capabilities"]
+        return {
+            "valid_at": capabilities["valid_range"]["latest"],
+            "tx_at": capabilities["tx_range"]["latest"],
+            "branch": "main",
+        }
 
-        assert response.status_code == 200
+    primary = f"/api/v1/runs/{run_id}"
+    secondary_lineage = f"/api/v1/runs/{secondary_id}/lineage"
+    primary_cursor = latest_cursor(run_id)
+    for path, cursor in (
+        (primary, primary_cursor),
+        (f"{primary}/timeline", primary_cursor),
+        (secondary_lineage, latest_cursor(secondary_id)),
+    ):
+        response = client.get(path, params=cursor)
+        assert response.status_code == 200, response.text
         assert response.headers["x-temporal-scope"] != "current"
         assert response.headers["etag"].startswith('W/"temporal-')
-        payload = response.json()
-        assert payload["temporal_scope"]["branch"] == "main"
-        assert _parse_iso(payload["temporal_scope"]["valid_at"]) == _parse_iso(valid_at)
-        assert _parse_iso(payload["temporal_scope"]["tx_at"]) == _parse_iso(tx_at)
+        scope = response.json()["temporal_scope"]
+        assert scope["branch"] == "main"
+        assert _parse_iso(scope["valid_at"]) == _parse_iso(cursor["valid_at"])
+        assert _parse_iso(scope["tx_at"]) == _parse_iso(cursor["tx_at"])
+
+    branch_selector = {"branch": "main"}
+    for path in (
+        primary,
+        f"{primary}/timeline",
+        secondary_lineage,
+        f"{primary}/quantities",
+        f"{primary}/fabric-decision-data",
+    ):
+        branch = client.get(path, params=branch_selector)
+        assert branch.status_code == 200, branch.text
+        scope = branch.json()["temporal_scope"]
+        assert scope["branch"] == "main"
+        assert scope["valid_at"] is None
+        assert scope["tx_at"] is None
+
+    for cursor in (primary_cursor, branch_selector):
+        denied = client.get(f"{primary}/lineage", params=cursor)
+        assert denied.status_code == 409, denied.text
+        assert denied.json()["code"] == "authority_surface_admission_blocked"
+        decision = denied.json()["extensions"]["authority_surface_decision"]
+        assert decision["authority_boundary_ref"] == "boundary-runtime-api-secret-lineage-refusal"
+
+    quantities = client.get(f"{primary}/quantities", params=primary_cursor)
+    assert quantities.status_code == 409, quantities.text
+    assert quantities.json()["code"] == "temporal_surface_unsupported"
+    assert quantities.json()["extensions"] == {
+        "reason_code": "decision_quantity_source_time_not_established",
+        "missing_time_roles": ["tx_at", "valid_at"],
+    }
 
 
 def test_run_temporal_shorthand_maps_to_valid_at(runtime_api_env) -> None:
@@ -97,6 +137,13 @@ def test_run_temporal_shorthand_maps_to_valid_at(runtime_api_env) -> None:
     assert _parse_iso(temporal_scope["valid_at"]) == _parse_iso(valid_at)
     assert temporal_scope["tx_at"]
     assert _parse_iso(temporal_scope["tx_at"]) >= _parse_iso(latest_tx_at)
+
+    snapshot = client.get(f"/api/v1/runs/{run_id}", params={"snapshot_id": "run-fixture-snapshot"})
+    assert snapshot.status_code == 200, snapshot.text
+    snapshot_scope = snapshot.json()["temporal_scope"]
+    assert snapshot_scope["snapshot_id"] == "run-fixture-snapshot"
+    assert _parse_iso(snapshot_scope["valid_at"]) >= _parse_iso(valid_at)
+    assert _parse_iso(snapshot_scope["tx_at"]) >= _parse_iso(latest_tx_at)
 
 
 def test_temporal_scope_projects_runtime_state_without_naked_echo() -> None:

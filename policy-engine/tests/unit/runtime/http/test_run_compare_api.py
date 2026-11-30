@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from polisyos.core.contracts.runtime import (
     LineageRef,
@@ -18,24 +18,17 @@ def test_compare_runs_returns_comparison_frame_and_quantity_deltas(runtime_api_e
     client = runtime_api_env["client"]
     run_a = runtime_api_env["core_run_id"]
     run_b = runtime_api_env["core_run_id_secondary"]
-    run_a_details = client.get(f"/api/v1/runs/{run_a}").json()["run"]
-
     response = client.get(
         "/api/v1/runs/compare",
-        params={
-            "a": run_a,
-            "b": run_b,
-            "valid_at": run_a_details["started_at"],
-        },
+        params={"a": run_a, "b": run_b},
     )
 
     assert response.status_code == 200
     payload = response.json()
-    assert response.headers["X-Temporal-Scope"] != "current"
-    assert response.headers["ETag"].startswith('W/"temporal-')
+    assert response.headers["X-Temporal-Scope"] == "current"
     assert payload["comparison_frame"]["run_a"] == run_a
     assert payload["comparison_frame"]["run_b"] == run_b
-    assert payload["comparison_frame"]["temporal_scope"]["valid_at"] is not None
+    assert payload["comparison_frame"]["temporal_scope"] is None
     assert payload["comparability"]["status"] in {"compatible", "warning"}
     assert payload["deltas"]
 
@@ -47,6 +40,18 @@ def test_compare_runs_returns_comparison_frame_and_quantity_deltas(runtime_api_e
     assert policy_cost["delta_absolute"]["quantity_class"] == "decision"
     assert policy_cost["delta_absolute"]["lineage"]["summary"]["method"] == "QuantityValue delta"
     assert policy_cost["lineage_delta"]["source_changed"] is True
+
+    by_branch = client.get(
+        "/api/v1/runs/compare",
+        params={"a": run_a, "b": run_b, "branch": "main"},
+    )
+    assert by_branch.status_code == 200, by_branch.text
+    branch_payload = by_branch.json()
+    assert branch_payload["temporal_scope"]["branch"] == "main"
+    assert branch_payload["temporal_scope"]["valid_at"] is None
+    assert branch_payload["temporal_scope"]["tx_at"] is None
+    assert branch_payload["deltas"][0]["a"] == payload["deltas"][0]["a"]
+    assert branch_payload["deltas"][0]["b"] == payload["deltas"][0]["b"]
 
 
 def test_compare_runs_blocks_same_run_without_misleading_deltas(runtime_api_env) -> None:
@@ -234,71 +239,65 @@ def test_compare_runs_respects_tx_at_for_late_arriving_quantity(
     )
     assert early_tx_at < late_tx_at
 
-    def fake_inventory(run):
-        point = 10.0 if run.run_id == run_a_id else 12.0
-        quantity = QuantityValue(
-            point=point,
-            unit=UnitRef(code="[USD]", system="ucum", display="USD"),
-            metric_id="late_policy_cost",
-            label="Late policy cost",
-            lineage=LineageRef(
-                id=f"lin_{run.run_id}_late_policy_cost",
-                status="verified",
-                freshness="current",
-                summary={"source": run.run_id, "method": "late-evidence-fixture"},
-            ),
-            uncertainty=QuantityUncertainty(
-                ci_95=(point - 1.0, point + 1.0),
-                method="bootstrap",
-                identifiability="estimated",
-            ),
-            time=TemporalRef(valid_at=valid_at, tx_at=late_tx_at),
-            quantity_class="decision",
+    compare_path = "/api/v1/runs/compare"
+    cursor = {
+        "a": run_a_id,
+        "b": run_b_id,
+        "valid_at": valid_at.isoformat(),
+        "tx_at": late_tx_at.isoformat(),
+    }
+    unknown = client.get(compare_path, params=cursor)
+    assert unknown.status_code == 409, unknown.text
+    assert unknown.json()["extensions"] == {
+        "reason_code": "decision_quantity_source_time_not_established",
+        "missing_time_roles": ["tx_at", "valid_at"],
+    }
+    unknown_candidates = client.get(
+        f"/api/v1/runs/{run_a_id}/compare-candidates",
+        params={"valid_at": cursor["valid_at"], "tx_at": cursor["tx_at"]},
+    )
+    assert unknown_candidates.status_code == 409, unknown_candidates.text
+    assert unknown_candidates.json()["code"] == "temporal_surface_unsupported"
+
+    read_inventory = ctx.lineage.build_quantity_inventory_for_run
+    source_time = TemporalRef(valid_at=valid_at - timedelta(days=1), tx_at=late_tx_at)
+
+    def inventory_with_fixture_source_time(run):
+        quantities, coverage, entries = read_inventory(run)
+        return (
+            [
+                quantity.model_copy(update={"time": source_time})
+                if quantity.quantity_class == "decision"
+                else quantity
+                for quantity in quantities
+            ],
+            coverage,
+            entries,
         )
-        entry = QuantityCoverageEntry(
-            path="fixture.late_policy_cost",
-            quantity_class="decision",
-            status="verified",
-            lineage_id=quantity.lineage.id,
-            metric_id=quantity.metric_id,
-        )
-        coverage = QuantityCoverageSummary(
-            total=1,
-            decision=1,
-            traced=1,
-        )
-        return [quantity], coverage, [entry]
 
     monkeypatch.setattr(
-        ctx.compare._lineage,
+        ctx.lineage,
         "build_quantity_inventory_for_run",
-        fake_inventory,
+        inventory_with_fixture_source_time,
     )
 
     early_response = client.get(
-        "/api/v1/runs/compare",
-        params={
-            "a": run_a_id,
-            "b": run_b_id,
-            "valid_at": valid_at.isoformat(),
-            "tx_at": early_tx_at.isoformat(),
-        },
+        compare_path,
+        params={**cursor, "tx_at": early_tx_at.isoformat()},
     )
-    late_response = client.get(
-        "/api/v1/runs/compare",
-        params={
-            "a": run_a_id,
-            "b": run_b_id,
-            "valid_at": valid_at.isoformat(),
-            "tx_at": late_tx_at.isoformat(),
-        },
-    )
+    late_response = client.get(compare_path, params=cursor)
 
-    assert early_response.status_code == 200
-    assert late_response.status_code == 200
+    assert early_response.status_code == 200, early_response.text
+    assert late_response.status_code == 200, late_response.text
     assert early_response.json()["deltas"] == []
     by_metric = {item["metric_id"]: item for item in late_response.json()["deltas"]}
-    assert by_metric["late_policy_cost"]["delta_absolute"]["point"] == 2.0
+    policy_cost = by_metric["policy_cost"]
+    assert policy_cost["a"]["point"] == policy_cost["b"]["point"] == 100
+    assert policy_cost["delta_absolute"]["point"] == 0
+    assert (
+        policy_cost["a"]["time"] == policy_cost["b"]["time"] == source_time.model_dump(mode="json")
+    )
+    assert policy_cost["a"]["lineage"]["artifact_ref"]["kind"] == "scientist.decision_packet"
 
 
 def _parse_dt(value: str) -> datetime:

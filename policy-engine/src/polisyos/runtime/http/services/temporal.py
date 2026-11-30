@@ -211,9 +211,9 @@ class TemporalService:
         run: IndexedRunRecord,
         scope: TemporalScope | None,
     ) -> TemporalScope | None:
-        """Fill default valid/transaction time for an explicit temporal request."""
-        if scope is None:
-            return None
+        """Fill defaults for dated and named-snapshot cursors."""
+        if scope is None or not any((scope.valid_at, scope.tx_at, scope.snapshot_id)):
+            return scope
         capabilities = self.build_capabilities(run=run, active_scope=scope)
         return TemporalScope(
             valid_at=scope.valid_at or capabilities.valid_range.latest,
@@ -306,13 +306,13 @@ class TemporalService:
             notes=notes,
         )
 
+    @staticmethod
     def project_quantities(
-        self,
         quantities: list[QuantityValue],
         entries: list[QuantityCoverageEntry],
         scope: TemporalScope | None,
     ) -> tuple[list[QuantityValue], QuantityCoverageSummary, list[QuantityCoverageEntry]]:
-        """Filter quantity inventory to values known at the temporal cursor."""
+        """Filter the inventory and require source time for decision-packet history."""
         if scope is None:
             return quantities, _coverage_summary(entries), entries
         visible_pairs = [
@@ -320,6 +320,29 @@ class TemporalService:
             for quantity, entry in zip(quantities, entries, strict=False)
             if _quantity_visible(quantity, scope)
         ]
+        missing_roles: set[str] = set()
+        for quantity, _entry in visible_pairs:
+            ref = quantity.lineage.artifact_ref
+            if (
+                quantity.quantity_class != "decision"
+                or ref is None
+                or ref.kind != "scientist.decision_packet"
+            ):
+                continue
+            time = quantity.time
+            if scope.valid_at is not None and (time is None or time.valid_at is None):
+                missing_roles.add("valid_at")
+            if scope.tx_at is not None and (time is None or time.tx_at is None):
+                missing_roles.add("tx_at")
+        if missing_roles:
+            raise conflict(
+                "Selected decision quantities lack time evidence for the requested cursor",
+                code="temporal_surface_unsupported",
+                extensions={
+                    "reason_code": "decision_quantity_source_time_not_established",
+                    "missing_time_roles": sorted(missing_roles),
+                },
+            )
         visible_quantities = [quantity for quantity, _entry in visible_pairs]
         visible_entries = [entry for _quantity, entry in visible_pairs]
         return visible_quantities, _coverage_summary(visible_entries), visible_entries

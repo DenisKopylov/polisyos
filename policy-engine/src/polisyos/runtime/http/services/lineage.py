@@ -43,6 +43,7 @@ from polisyos.fabric.evidence.decision_data import (
     coverage_from_decision_data,
     from_runtime_quantities,
 )
+from polisyos.runtime.http.services.temporal import TemporalService
 from polisyos.runtime.quality.authority import (
     AuthoritySurfaceDecision,
     authority_surface_decision,
@@ -530,8 +531,6 @@ class LineageService:
                         selected_artifact_ref=selected_ref,
                         artifact_ref_provenance=artifact_ref_provenance,
                         source_run_id=str(run.run_id),
-                        run_started_at=run.details.started_at,
-                        run_finished_at=run.details.finished_at,
                         canon_read_status=profiled.status,
                     )
                 )
@@ -577,7 +576,11 @@ class LineageService:
         temporal_scope: TemporalScope | None = None,
     ) -> tuple[list[FabricDecisionData], FabricDecisionDataCoverage]:
         """Build Fabric trust envelopes for decision quantities in one run."""
-        quantities, coverage, _entries = self.build_quantity_inventory_for_run(run)
+        quantities, coverage, entries = self.build_quantity_inventory_for_run(run)
+        if temporal_scope is not None:
+            quantities, coverage, _entries = TemporalService.project_quantities(
+                quantities, entries, temporal_scope
+            )
         return self.build_fabric_decision_data_for_quantities(
             quantities,
             coverage,
@@ -1062,12 +1065,10 @@ def _decision_packet_quantities(
     selected_artifact_ref: ArtifactRef,
     artifact_ref_provenance: Literal["run_output_ref", "reader_materialized"],
     source_run_id: str,
-    run_started_at: datetime | None,
-    run_finished_at: datetime | None,
     canon_read_status: str,
 ) -> list[QuantityValue]:
+    # The packet fields supply numeric evidence. Run lifecycle clocks stay in RunDetails.
     quantities: list[QuantityValue] = []
-    temporal = _temporal_ref(run_started_at, run_finished_at)
 
     simulation_results = payload.get("simulation_results")
     if isinstance(simulation_results, dict):
@@ -1084,7 +1085,6 @@ def _decision_packet_quantities(
                         selected_artifact_ref=selected_artifact_ref,
                         artifact_ref_provenance=artifact_ref_provenance,
                         source_run_id=source_run_id,
-                        time=temporal,
                         canon_read_status=canon_read_status,
                     )
                 )
@@ -1103,7 +1103,6 @@ def _decision_packet_quantities(
                     selected_artifact_ref=selected_artifact_ref,
                     artifact_ref_provenance=artifact_ref_provenance,
                     source_run_id=source_run_id,
-                    time=temporal,
                     canon_read_status=canon_read_status,
                 )
             )
@@ -1120,7 +1119,6 @@ def _decision_packet_quantities(
                         selected_artifact_ref=selected_artifact_ref,
                         artifact_ref_provenance=artifact_ref_provenance,
                         source_run_id=source_run_id,
-                        time=temporal,
                         canon_read_status=canon_read_status,
                     )
                 )
@@ -1136,7 +1134,6 @@ def _metric_comparison_quantities(
     selected_artifact_ref: ArtifactRef,
     artifact_ref_provenance: Literal["run_output_ref", "reader_materialized"],
     source_run_id: str,
-    time: TemporalRef | None,
     canon_read_status: str,
 ) -> list[QuantityValue]:
     metric_id = str(row.get("metric_id") or f"metric_{index}")
@@ -1165,7 +1162,6 @@ def _metric_comparison_quantities(
                 selected_artifact_ref=selected_artifact_ref,
                 artifact_ref_provenance=artifact_ref_provenance,
                 source_run_id=source_run_id,
-                time=time,
                 canon_read_status=canon_read_status,
             )
         )
@@ -1182,7 +1178,6 @@ def _quantity(
     selected_artifact_ref: ArtifactRef | None = None,
     artifact_ref_provenance: Literal["run_output_ref", "reader_materialized"] | None = None,
     source_run_id: str | None = None,
-    time: TemporalRef | None,
     canon_read_status: str | None = None,
 ) -> QuantityValue:
     return QuantityValue(
@@ -1198,7 +1193,6 @@ def _quantity(
             artifact_ref_provenance=artifact_ref_provenance,
             source_run_id=source_run_id,
         ),
-        time=time,
         quantity_class="decision",
     )
 

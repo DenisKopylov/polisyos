@@ -12,7 +12,14 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.decision_validity import EpochValidityGateNonReceipt
-from polisyos.core.contracts.runtime import TemporalScope
+from polisyos.core.contracts.runtime import (
+    LineageRef,
+    QuantityCoverageEntry,
+    QuantityValue,
+    TemporalRef,
+    TemporalScope,
+    UnitRef,
+)
 from polisyos.core.security.identity import PolicyOSRole
 from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.services import temporal as temporal_runtime
@@ -187,27 +194,16 @@ def _temporal_recompute_setup(
     )
 
 
-def test_fabric_decision_data_route_wraps_decision_values_and_echoes_temporal_scope(
-    runtime_api_env,
-) -> None:
+def test_fabric_decision_data_route_wraps_unscoped_decision_values(runtime_api_env) -> None:
     client = runtime_api_env["client"]
     run_id = runtime_api_env["core_run_id"]
-    capabilities = client.get(
-        "/api/v1/temporal/capabilities",
-        params={"run_id": run_id},
-    ).json()["capabilities"]
-    params = {
-        "valid_at": capabilities["valid_range"]["latest"],
-        "tx_at": capabilities["tx_range"]["latest"],
-        "branch": "main",
-    }
 
-    response = client.get(f"/api/v1/runs/{run_id}/fabric-decision-data", params=params)
+    response = client.get(f"/api/v1/runs/{run_id}/fabric-decision-data")
 
     assert response.status_code == 200
-    assert response.headers["x-temporal-scope"] != "current"
+    assert response.headers["x-temporal-scope"] == "current"
     payload = response.json()
-    assert payload["temporal_scope"]["branch"] == "main"
+    assert payload["temporal_scope"] is None
     assert payload["coverage"]["naked_decision_values"] == 0
     assert payload["coverage"]["decision"] >= 1
     assert payload["decision_data"]
@@ -223,7 +219,8 @@ def test_fabric_decision_data_route_wraps_decision_values_and_echoes_temporal_sc
             "replay",
             "gaps",
         }
-        assert item["time"]["branch"] == "main"
+        assert item["time"]["valid_at"] is None
+        assert item["time"]["tx_at"] is None
         assert item["source_contract"] == {
             "id": "worldbank.wdi.generic",
             "version": "1.1.0",
@@ -235,18 +232,18 @@ def test_fabric_decision_data_route_wraps_decision_values_and_echoes_temporal_sc
         assert set(item["lineage"]["export_links"]) == {"openlineage", "prov"}
 
 
-def test_fabric_decision_data_route_preserves_missing_run_time(
+def test_decision_packet_quantities_keep_lifecycle_time_out_of_source_roles(
     runtime_api_env,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Read the same selected packet after removing its indexed run timestamps."""
+    """The selected packet retains its numbers independently of its run lifetime."""
     client, bearer, cell = _review_client(
         runtime_api_env,
         bearer_suffix="fabric-decision-data-unscoped-time",
         raise_server_exceptions=True,
     )
     run_id = runtime_api_env["core_run_id"]
-    endpoint = f"/api/v1/runs/{run_id}/fabric-decision-data"
+    run_path = f"/api/v1/runs/{run_id}"
     headers = {
         "Authorization": f"Bearer {bearer}",
         "X-Tenant-ID": runtime_api_env["tenant_a"],
@@ -266,8 +263,39 @@ def test_fabric_decision_data_route_preserves_missing_run_time(
     )
 
     with client:
-        original = client.get(endpoint, headers=headers)
+        details = client.get(run_path, headers=headers)
+        timeline = client.get(f"{run_path}/timeline", headers=headers)
+        quantities = client.get(f"{run_path}/quantities", headers=headers)
+        original = client.get(f"{run_path}/fabric-decision-data", headers=headers)
+        assert details.status_code == 200, details.text
+        assert timeline.status_code == 200, timeline.text
+        assert quantities.status_code == 200, quantities.text
         assert original.status_code == 200, original.text
+        run = details.json()["run"]
+        event_times = {
+            event["event"]: event["timestamp"]
+            for event in timeline.json()["timeline"]["events"]
+            if event["event"] in {"RUN_STARTED", "RUN_FINALIZED"}
+        }
+        assert event_times == {
+            "RUN_STARTED": run["started_at"],
+            "RUN_FINALIZED": run["finished_at"],
+        }
+        cursor = {
+            "valid_at": run["started_at"],
+            "tx_at": run["finished_at"],
+            "branch": "main",
+        }
+        for suffix in ("quantities", "fabric-decision-data"):
+            historical = client.get(f"{run_path}/{suffix}", headers=headers, params=cursor)
+            assert historical.status_code == 409, historical.text
+            problem = historical.json()
+            assert problem["code"] == "temporal_surface_unsupported"
+            assert problem["extensions"]["reason_code"] == (
+                "decision_quantity_source_time_not_established"
+            )
+            assert problem["extensions"]["missing_time_roles"] == ["tx_at", "valid_at"]
+
         context = client.app.state.runtime_container.runtime_api_context
         get_run = context.run_index.get_run
         indexed = get_run(run_id)
@@ -283,25 +311,96 @@ def test_fabric_decision_data_route_preserves_missing_run_time(
             "get_run",
             lambda selected_id: without_run_time if selected_id == run_id else get_run(selected_id),
         )
-        missing = client.get(endpoint, headers=headers)
+        missing = client.get(f"{run_path}/fabric-decision-data", headers=headers)
 
     assert missing.status_code == 200, missing.text
     original_payload = original.json()
     missing_payload = missing.json()
+    inventory = quantities.json()
+    assert inventory["temporal_scope"] is None
     assert original_payload["temporal_scope"] is None
     assert missing_payload["temporal_scope"] is None
+    assert inventory["meta"]["generated_at"]
     assert missing_payload["meta"]["generated_at"]
-    assert missing_payload["decision_data"]
-    for before, after in zip(
-        original_payload["decision_data"], missing_payload["decision_data"], strict=True
-    ):
-        assert before["lineage"]["artifact_ref"] == selected_ref.model_dump(mode="json")
-        assert before["time"]["valid_at"]
-        assert before["time"]["tx_at"]
-        assert after["time"]["valid_at"] is None
-        assert after["time"]["tx_at"] is None
-        assert {key: value for key, value in after.items() if key != "time"} == {
-            key: value for key, value in before.items() if key != "time"
+    decisions = {
+        row["metric_id"]: row
+        for row in inventory["quantities"]
+        if row["quantity_class"] == "decision"
+    }
+    assert decisions
+    assert original_payload["decision_data"] == missing_payload["decision_data"]
+    assert len(decisions) == len(original_payload["decision_data"])
+    for wrapped in original_payload["decision_data"]:
+        quantity = decisions[wrapped["value"]["metric_id"]]
+        assert wrapped["value"]["point"] == quantity["point"]
+        assert wrapped["lineage"]["id"] == quantity["lineage"]["id"]
+        assert wrapped["lineage"]["artifact_ref"] == quantity["lineage"]["artifact_ref"]
+        assert quantity["lineage"]["artifact_ref"] == selected_ref.model_dump(mode="json")
+        assert quantity["time"] is None
+        assert wrapped["time"]["valid_at"] is None
+        assert wrapped["time"]["tx_at"] is None
+
+
+def test_historical_quantity_projection_requires_each_selected_packet_time_role() -> None:
+    temporal = TemporalService()
+    packet = ArtifactRef(
+        artifact_id=_digest("decision-packet"),
+        kind="scientist.decision_packet",
+        media_type="application/json",
+        manifest_profile_sha256=_digest("decision-packet-profile"),
+    )
+    bound_time = TemporalRef(
+        valid_at=datetime(2026, 4, 15, 12, tzinfo=UTC),
+        tx_at=datetime(2026, 4, 16, 9, 20, tzinfo=UTC),
+    )
+    decision = QuantityValue(
+        point=17,
+        unit=UnitRef(code="1"),
+        lineage=LineageRef(id="decision", status="verified", artifact_ref=packet),
+        time=bound_time,
+    )
+    telemetry = decision.model_copy(update={"quantity_class": "telemetry", "time": None})
+    timeless = decision.model_copy(
+        update={
+            "lineage": decision.lineage.model_copy(
+                update={"artifact_ref": packet.model_copy(update={"kind": "fabric.fact"})}
+            ),
+            "time": None,
+        }
+    )
+    entries = [
+        QuantityCoverageEntry(path="decision", quantity_class="decision", status="verified"),
+        QuantityCoverageEntry(path="telemetry", quantity_class="telemetry", status="verified"),
+        QuantityCoverageEntry(path="timeless", quantity_class="decision", status="verified"),
+    ]
+    cursor = TemporalScope(valid_at=bound_time.valid_at, tx_at=bound_time.tx_at)
+
+    visible, summary, selected = temporal.project_quantities(
+        [decision, telemetry, timeless], entries, cursor
+    )
+    assert visible == [decision, telemetry, timeless]
+    assert selected == entries
+    assert summary.decision == 2
+
+    early_cutoff = datetime(2026, 4, 14, 12, tzinfo=UTC)
+    for clock in ("valid_at", "tx_at"):
+        earlier = cursor.model_copy(update={clock: early_cutoff})
+        visible, summary, selected = temporal.project_quantities(
+            [decision, telemetry, timeless], entries, earlier
+        )
+        assert visible == [telemetry, timeless]
+        assert selected == entries[1:]
+        assert summary.decision == 1
+
+        missing_time = bound_time.model_copy(update={clock: None})
+        missing_decision = decision.model_copy(update={"time": missing_time})
+        with pytest.raises(RuntimeHTTPError) as error:
+            temporal.project_quantities([missing_decision], entries[:1], cursor)
+        assert error.value.status_code == 409
+        assert error.value.code == "temporal_surface_unsupported"
+        assert error.value.extensions == {
+            "reason_code": "decision_quantity_source_time_not_established",
+            "missing_time_roles": [clock],
         }
 
 
@@ -327,6 +426,7 @@ def test_runtime_batches_quality_and_trust_refs_without_n_plus_one(runtime_api_e
 
 def test_fabric_trust_metadata_is_stable_for_same_valid_time_and_different_tx_time(
     runtime_api_env,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     container = runtime_api_env["app"].state.runtime_container
     ctx = container.runtime_api_context
@@ -341,6 +441,28 @@ def test_fabric_trust_metadata_is_stable_for_same_valid_time_and_different_tx_ti
         valid_at=valid_at,
         tx_at=datetime(2026, 4, 26, 10, tzinfo=UTC),
         branch="main",
+    )
+    source_time = TemporalRef(
+        valid_at=datetime(2026, 4, 14, 8, tzinfo=UTC),
+        tx_at=datetime(2026, 4, 16, 8, tzinfo=UTC),
+    )
+    read_inventory = ctx.lineage.build_quantity_inventory_for_run
+
+    def inventory_with_fixture_source_time(run):
+        quantities, coverage, entries = read_inventory(run)
+        return (
+            [
+                quantity.model_copy(update={"time": source_time})
+                if quantity.quantity_class == "decision"
+                else quantity
+                for quantity in quantities
+            ],
+            coverage,
+            entries,
+        )
+
+    monkeypatch.setattr(
+        ctx.lineage, "build_quantity_inventory_for_run", inventory_with_fixture_source_time
     )
 
     with _runtime_api_tenant_scope(runtime_api_env):
@@ -359,6 +481,10 @@ def test_fabric_trust_metadata_is_stable_for_same_valid_time_and_different_tx_ti
     assert {item.id for item in early_data} == {item.id for item in late_data}
     for item_id in early_trust:
         assert early_trust[item_id]["time"]["valid_at"] == late_trust[item_id]["time"]["valid_at"]
+        assert (
+            early_trust[item_id]["time"]["valid_at"]
+            == early_scope.model_dump(mode="json")["valid_at"]
+        )
         assert early_trust[item_id]["time"]["tx_at"] != late_trust[item_id]["time"]["tx_at"]
         assert early_trust[item_id]["quality"]["status"] == late_trust[item_id]["quality"]["status"]
         assert early_trust[item_id]["lineage"]["id"] == late_trust[item_id]["lineage"]["id"]

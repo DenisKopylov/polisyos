@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -44,18 +44,13 @@ from polisyos.runtime.http.services.scenarios import _enforce_phase4_scenario_ga
 def test_run_scenarios_return_manifest_with_assumptions_and_lineage(runtime_api_env) -> None:
     client = runtime_api_env["client"]
     run_id = runtime_api_env["core_run_id"]
-    run_details = client.get(f"/api/v1/runs/{run_id}").json()["run"]
 
-    response = client.get(
-        f"/api/v1/runs/{run_id}/scenarios",
-        params={"valid_at": run_details["started_at"]},
-    )
+    response = client.get(f"/api/v1/runs/{run_id}/scenarios")
 
     assert response.status_code == 200
     payload = response.json()
-    assert response.headers["X-Temporal-Scope"] != "current"
     assert payload["run_id"] == run_id
-    assert payload["temporal_scope"]["valid_at"] is not None
+    assert payload["temporal_scope"] is None
     assert payload["scenarios"]
 
     scenario = payload["scenarios"][0]
@@ -72,6 +67,19 @@ def test_run_scenarios_return_manifest_with_assumptions_and_lineage(runtime_api_
     manifest_response = client.get(f"/api/v1/scenarios/{scenario['id']}")
     assert manifest_response.status_code == 200
     assert manifest_response.json()["scenario"]["id"] == scenario["id"]
+
+    by_branch = client.get(f"/api/v1/runs/{run_id}/scenarios", params={"branch": "main"})
+    assert by_branch.status_code == 200, by_branch.text
+    branch_payload = by_branch.json()
+    assert branch_payload["temporal_scope"]["branch"] == "main"
+    assert branch_payload["temporal_scope"]["valid_at"] is None
+    assert branch_payload["temporal_scope"]["tx_at"] is None
+    branch_scenario = branch_payload["scenarios"][0]
+    assert branch_scenario["id"] == scenario["id"]
+    assert (
+        branch_scenario["interventions"][0]["baseline_value"]
+        == (scenario["interventions"][0]["baseline_value"])
+    )
 
 
 def test_runtime_scenario_gate_rejects_long_uncalibrated_temporal_window() -> None:
@@ -159,13 +167,16 @@ def test_scenario_capabilities_list_supported_and_unsupported_surfaces(runtime_a
     )
 
 
-def test_counterfactual_metrics_are_single_payload_with_scenario_ref(runtime_api_env) -> None:
+def test_counterfactual_metrics_are_single_payload_with_scenario_ref(
+    runtime_api_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     client = runtime_api_env["client"]
     run_id = runtime_api_env["core_run_id"]
-    scenario = client.get(f"/api/v1/runs/{run_id}/scenarios").json()["scenarios"][0]
+    run_path = f"/api/v1/runs/{run_id}"
+    scenario = client.get(f"{run_path}/scenarios").json()["scenarios"][0]
 
     response = client.get(
-        f"/api/v1/runs/{run_id}/metrics",
+        f"{run_path}/metrics",
         params={"scenario_id": scenario["id"]},
     )
 
@@ -174,6 +185,7 @@ def test_counterfactual_metrics_are_single_payload_with_scenario_ref(runtime_api
     assert payload["scenario"]["id"] == scenario["id"]
     metric = payload["metrics"]["policy_cost"]
     assert metric["actual"]["quantity_class"] == "decision"
+    assert metric["actual"]["time"] is None
     assert metric["counterfactual"]["quantity_class"] == "decision"
     assert metric["delta"]["quantity_class"] == "decision"
     assert metric["counterfactual"]["time"]["scenario_id"] == scenario["id"]
@@ -181,6 +193,63 @@ def test_counterfactual_metrics_are_single_payload_with_scenario_ref(runtime_api
     assert metric["scenario_ref"]["id"] == scenario["id"]
     assert metric["scenario_ref"]["assumption_ids"]
     assert metric["counterfactual"]["lineage"]["summary"]["assumptions"]
+
+    capabilities = client.get("/api/v1/temporal/capabilities", params={"run_id": run_id}).json()[
+        "capabilities"
+    ]
+    cursor = {
+        "valid_at": capabilities["valid_range"]["latest"],
+        "tx_at": capabilities["tx_range"]["latest"],
+    }
+    metric_params = {**cursor, "scenario_id": scenario["id"]}
+    for suffix, params in (("scenarios", cursor), ("metrics", metric_params)):
+        unknown = client.get(f"{run_path}/{suffix}", params=params)
+        assert unknown.status_code == 409, unknown.text
+        assert unknown.json()["code"] == "temporal_surface_unsupported"
+        assert unknown.json()["extensions"] == {
+            "reason_code": "decision_quantity_source_time_not_established",
+            "missing_time_roles": ["tx_at", "valid_at"],
+        }
+
+    context = runtime_api_env["app"].state.runtime_api_ctx
+    read_inventory = context.lineage.build_quantity_inventory_for_run
+    source_time = TemporalRef(
+        valid_at=datetime.fromisoformat(cursor["valid_at"]) - timedelta(days=1),
+        tx_at=datetime.fromisoformat(cursor["tx_at"]) - timedelta(hours=1),
+    )
+
+    def inventory_with_fixture_source_time(run):
+        quantities, coverage, entries = read_inventory(run)
+        return (
+            [
+                quantity.model_copy(update={"time": source_time})
+                if quantity.quantity_class == "decision"
+                else quantity
+                for quantity in quantities
+            ],
+            coverage,
+            entries,
+        )
+
+    monkeypatch.setattr(
+        context.lineage, "build_quantity_inventory_for_run", inventory_with_fixture_source_time
+    )
+    selected = client.get(f"{run_path}/scenarios", params=cursor)
+    assert selected.status_code == 200, selected.text
+    selected_scenario = selected.json()["scenarios"][0]
+    baseline = selected_scenario["interventions"][0]["baseline_value"]
+    assert baseline["time"] == source_time.model_dump(mode="json")
+
+    scoped = client.get(f"{run_path}/metrics", params=metric_params)
+    assert scoped.status_code == 200, scoped.text
+    scoped_metric = scoped.json()["metrics"]["policy_cost"]
+    assert scoped_metric["actual"] == {
+        **metric["actual"],
+        "time": source_time.model_dump(mode="json"),
+    }
+    assert scoped_metric["counterfactual"]["point"] == metric["counterfactual"]["point"]
+    assert scoped_metric["counterfactual"]["lineage"]["status"] == "pending"
+    assert scoped_metric["counterfactual"]["time"]["valid_at"] == cursor["valid_at"]
 
 
 def test_scenario_lineage_deep_dive_contains_assumptions_and_exports(runtime_api_env) -> None:
@@ -324,19 +393,50 @@ def test_created_scenario_survives_fresh_runtime_context(tmp_path) -> None:
 def test_scenario_manifest_rejects_conflicting_temporal_scope(runtime_api_env) -> None:
     client = runtime_api_env["client"]
     run_id = runtime_api_env["core_run_id"]
-    run_details = client.get(f"/api/v1/runs/{run_id}").json()["run"]
-    scenario = client.get(
+    scenario_id = "scn_scoped_draft"
+    operator_value = _quantity(metric_id="policy_cost", scenario_id=scenario_id)
+    draft = client.post(
         f"/api/v1/runs/{run_id}/scenarios",
-        params={"valid_at": run_details["started_at"]},
-    ).json()["scenarios"][0]
-
-    response = client.get(
-        f"/api/v1/scenarios/{scenario['id']}",
-        params={"valid_at": run_details["finished_at"]},
+        params={"branch": "main", "scenario_id": scenario_id},
+        json={
+            "id": scenario_id,
+            "policy_question": "What if policy cost is capped?",
+            "interventions": [
+                {
+                    "field": "policy_cost",
+                    "operator": "set",
+                    "value": operator_value.model_dump(mode="json"),
+                }
+            ],
+            "assumptions": [
+                {
+                    "id": "asm_operator_scope",
+                    "label": "Demand remains stable",
+                    "status": "operator_assumption",
+                    "lineage": {"id": "scenario:operator_scope:assumption", "status": "pending"},
+                }
+            ],
+        },
     )
+    assert draft.status_code == 200, draft.text
+    manifest = draft.json()["scenario"]
+    assert manifest["status"] == "draft"
+    assert manifest["temporal_scope"]["branch"] == "main"
+    assert manifest["temporal_scope"]["valid_at"] is None
+    assert manifest["interventions"][0]["baseline_value"] is None
+    manifest_path = f"/api/v1/scenarios/{scenario_id}"
 
-    assert response.status_code == 409
+    fetched = client.get(manifest_path, params={"branch": "main"})
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["scenario"] == manifest
+
+    response = client.get(manifest_path, params={"branch": "policy-draft"})
+
+    assert response.status_code == 409, response.text
     assert response.json()["code"] == "scenario_temporal_scope_mismatch"
+    assert response.json()["extensions"]["mismatches"] == {
+        "branch": {"manifest": "main", "requested": "policy-draft"}
+    }
 
 
 def test_counterfactual_metric_rejects_anonymous_scenario_values() -> None:

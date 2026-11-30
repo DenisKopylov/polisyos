@@ -20,6 +20,10 @@ def test_fabric_quality_and_trust_batch_routes_share_decision_data_ids(runtime_a
     client = runtime_api_env["client"]
     run_id = runtime_api_env["core_run_id"]
     body = {"run_id": run_id}
+    current = client.get(f"/api/v1/runs/{run_id}/fabric-decision-data")
+    assert current.status_code == 200, current.text
+    decision_ids = {row["id"] for row in current.json()["decision_data"]}
+    assert decision_ids
 
     quality_response = client.post(
         "/api/v1/fabric/quality/batch",
@@ -38,13 +42,40 @@ def test_fabric_quality_and_trust_batch_routes_share_decision_data_ids(runtime_a
     trust_payload = trust_response.json()
     assert quality_payload["temporal_scope"]["branch"] == "main"
     assert trust_payload["temporal_scope"]["branch"] == "main"
+    assert trust_payload["temporal_scope"]["valid_at"] is None
+    assert trust_payload["temporal_scope"]["tx_at"] is None
     assert quality_payload["quality_refs"]
-    assert set(quality_payload["quality_refs"]) == set(trust_payload["trust_refs"])
+    assert set(quality_payload["quality_refs"]) == set(trust_payload["trust_refs"]) == decision_ids
     assert all(ref["status"] == "passed" for ref in quality_payload["quality_refs"].values())
     assert all(
         {"quality", "access", "lineage", "replay", "time", "gaps"} <= set(row)
         for row in trust_payload["trust_refs"].values()
     )
+    assert all(
+        row["time"]["branch"] == "main"
+        and row["time"]["valid_at"] is None
+        and row["time"]["tx_at"] is None
+        for row in trust_payload["trust_refs"].values()
+    )
+
+    capabilities = client.get("/api/v1/temporal/capabilities", params=body).json()["capabilities"]
+    cursor = {
+        "valid_at": capabilities["valid_range"]["latest"],
+        "tx_at": capabilities["tx_range"]["latest"],
+    }
+    scoped_responses = [
+        client.post("/api/v1/fabric/quality/batch", json={**body, "temporal_scope": cursor}),
+        client.post("/api/v1/fabric/trust/batch", params=cursor, json=body),
+        client.get(f"/api/v1/fabric/runs/{run_id}/replay", params=cursor),
+        client.post("/api/v1/fabric/impact", params=cursor, json=body),
+    ]
+    for scoped in scoped_responses:
+        assert scoped.status_code == 409, scoped.text
+        assert scoped.json()["code"] == "temporal_surface_unsupported"
+        assert scoped.json()["extensions"] == {
+            "reason_code": "decision_quantity_source_time_not_established",
+            "missing_time_roles": ["tx_at", "valid_at"],
+        }
 
 
 def test_fabric_replay_route_exposes_run_replay_refs(runtime_api_env) -> None:

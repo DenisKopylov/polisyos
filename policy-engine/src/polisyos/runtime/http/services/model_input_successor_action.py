@@ -1162,7 +1162,7 @@ def _persist_semantic_successor_selection(
     foundry_ref: ArtifactRef,
     routing_use_decision_ref: ArtifactRef | None = None,
 ) -> ArtifactRef:
-    from polisyos.core.contracts.foundry import FoundryInputBindingsRef
+    from polisyos.core.contracts import FoundryInputBindingsRef
 
     origin = selection.origin
     worker_id = admission.job.lease_owner

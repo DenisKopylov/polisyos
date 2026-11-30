@@ -381,8 +381,8 @@ def _reopen_native_source_row(
     occurrence_ref: artifacts.ArtifactRef,
 ) -> NativeModelInputUseWorldSourceRowV1:
     """Reconcile one retained occurrence with its exact currently active row."""
+    from polisyos.core.contracts import ScopedMeasurementOccurrence
     from polisyos.core.contracts import epoch as epoch_contract
-    from polisyos.core.contracts.variable_binding import ScopedMeasurementOccurrence
     from polisyos.runtime.quality.acquisition_executor import AdmissionPassport
     from polisyos.runtime.quality.generic_simulation_admission import (
         NativeModelInputUseWorldSourceRowV1,

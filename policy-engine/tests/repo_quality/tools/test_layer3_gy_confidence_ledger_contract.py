@@ -5,12 +5,15 @@ import faulthandler
 import json
 import os
 import signal
+import socket
+import struct
 import sys
 import time
 import types
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import asdict, replace
+from functools import partial
 from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,6 +57,7 @@ def _send_stage_result(
     result_role: str,
     ordinal_start: int,
     contract_bytes: bytes,
+    cache_after_hits: int = 0,
 ) -> int:
     """Emit one exact objective stage followed by its result."""
 
@@ -79,7 +83,7 @@ def _send_stage_result(
             "cache_before": cache,
             "cache_after_warmup": None,
             "cache_after_first": cache,
-            "cache_after": cache,
+            "cache_after": {**cache, "hits": cache_after_hits},
         }
     )
     return ordinal_start + len(milestones)
@@ -2074,6 +2078,181 @@ def test_queued_worker_complete_before_eof_succeeds(
     assert result["profiling_stop"] is False
     assert result["worker_error"] is None
     assert result["first_bytes"] == result["second_bytes"] == b"stable"
+
+
+def _spawn_worker_with_terminal_outcome(
+    connection: Connection,
+    *,
+    payload: bytes,
+    outcome: str,
+    finalization_path: Path,
+    **_kwargs: object,
+) -> None:
+    pid = os.getpid()
+    connection.send({"kind": "worker_ready", "pid": pid})
+    next_ordinal = _send_stage_result(
+        connection,
+        stage="cold_owner_derivation",
+        result_role="first",
+        ordinal_start=1,
+        contract_bytes=payload,
+    )
+    assert connection.recv() == {"command": "run_second_pass"}
+    _send_stage_result(
+        connection,
+        stage="cache_hit_derivation",
+        result_role="second",
+        ordinal_start=next_ordinal,
+        contract_bytes=payload,
+        cache_after_hits=0 if outcome == "cache_miss" else 1,
+    )
+    if outcome == "missing_completion":
+        return
+    connection.send({"kind": "worker_complete", "pid": pid})
+    if outcome == "reported_error":
+        raise RuntimeError("worker finalization failed")
+    if outcome == "large_reported_error":
+        with socket.socket(fileno=os.dup(connection.fileno())) as channel:
+            channel.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+        raise RuntimeError("x" * 32768)
+    if outcome == "empty_frame":
+        connection.send_bytes(b"")
+        return
+    if outcome in {"truncated_frame", "partial_stall"}:
+        header = struct.pack("!i", 32768)
+        assert os.write(connection.fileno(), header) == len(header)
+        if outcome == "partial_stall":
+            time.sleep(6.0)
+        return
+    if outcome == "nonzero_exit":
+        os._exit(7)
+    if outcome == "stalled_exit":
+        while True:
+            signal.pause()
+    time.sleep(0.08)
+    finalization_path.write_text(str(pid), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("mode", "outcome", "expected_issue"),
+    [
+        ("--write", "clean_exit", None),
+        ("--write", "missing_completion", "closeout_worker_exited_early"),
+        ("--write", "reported_error", "closeout_worker_error"),
+        ("--write", "large_reported_error", "closeout_worker_error"),
+        ("--write", "empty_frame", "closeout_worker_wire_invalid"),
+        ("--write", "truncated_frame", "closeout_worker_wire_invalid"),
+        ("--write", "partial_stall", "closeout_worker_exit_timeout"),
+        ("--write", "nonzero_exit", "closeout_worker_exit_failed"),
+        ("--write", "stalled_exit", "closeout_worker_exit_timeout"),
+        ("--write", "cache_miss", "owner_bundle_cache_hit_missing"),
+        ("--write", "semantic_failure", "fixture_semantic_check_failed"),
+        ("--write", "corruption_failure", "fixture_corruption_check_failed"),
+        ("--check", "reported_error", "closeout_worker_error"),
+        ("--check", "stored_drift", "confidence_ledger_contract_drift"),
+    ],
+)
+def test_closeout_cli_requires_clean_worker_completion(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    outcome: str,
+    expected_issue: str | None,
+) -> None:
+    """Use the actual supervisor and writer with a small, typed spawned worker."""
+
+    payload = (POLICY_ENGINE_ROOT / checker.OUTPUT_PATH).read_bytes()
+    output = tmp_path / "confidence-ledger.json"
+    previous_bytes = payload + b"\n" if mode == "--write" or outcome == "stored_drift" else payload
+    if outcome != "nonzero_exit":
+        output.write_bytes(previous_bytes)
+    inputs = tmp_path / "unused-owner-input"
+    inputs.write_bytes(b"worker lifecycle fixture")
+    finalization = tmp_path / "finalized-pid"
+    worker_target = partial(
+        _spawn_worker_with_terminal_outcome,
+        payload=payload,
+        outcome=outcome,
+        finalization_path=finalization,
+    )
+    monkeypatch.setattr(
+        checker,
+        "_run_closeout_worker",
+        partial(checker._run_closeout_worker, worker_target=worker_target),
+    )
+
+    # Scope this check to process finalization and actual artifact publication.
+    def validate_candidate(
+        candidate: object, *, expected: checker.FrozenConfidenceLedgerContract
+    ) -> dict[str, object]:
+        assert candidate == expected
+        assert checker.contract_bytes(expected) == payload
+        if outcome == "nonzero_exit":
+            assert not output.exists()
+        else:
+            assert output.read_bytes() == previous_bytes
+        issues = (
+            [{"code": "fixture_semantic_check_failed"}] if outcome == "semantic_failure" else []
+        )
+        return {"issues": issues}
+
+    monkeypatch.setattr(checker, "validate_payload", validate_candidate)
+    corruption_issues = (
+        [{"code": "fixture_corruption_check_failed"}] if outcome == "corruption_failure" else []
+    )
+    monkeypatch.setattr(
+        checker,
+        "corrupt_field_drift_check",
+        lambda _contract: {"issues": corruption_issues},
+    )
+
+    exit_code = checker.main(
+        [
+            mode,
+            "--repo-root",
+            str(POLICY_ENGINE_ROOT),
+            "--catalog-path",
+            str(inputs),
+            "--l5-path",
+            str(inputs),
+            "--output",
+            str(output),
+            "--output-format",
+            "json",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+
+    if mode == "--write":
+        assert report["process_group_clean"] is True
+        assert report["worker_pid"] == report["verified_pgid"]
+        assert any(
+            row["progress"] == "two_pass_worker_complete" for row in report["stage_heartbeats"]
+        ) == (outcome in {"clean_exit", "cache_miss", "semantic_failure", "corruption_failure"})
+    if expected_issue is None:
+        assert exit_code == 0, report["issues"]
+        assert output.read_bytes() == payload
+        assert int(finalization.read_text(encoding="utf-8")) == report["worker_pid"]
+    else:
+        if outcome == "nonzero_exit":
+            assert not output.exists()
+        else:
+            assert output.read_bytes() == previous_bytes
+        assert exit_code == 1
+        issues = {issue["code"]: issue for issue in report["issues"]}
+        assert expected_issue in issues
+        if outcome == "reported_error" and mode == "--write":
+            assert issues[expected_issue]["detail"] == "worker finalization failed"
+            assert "RuntimeError: worker finalization failed" in issues[expected_issue]["traceback"]
+        if outcome == "large_reported_error":
+            assert issues[expected_issue]["detail"] == "x" * 32768
+            assert "RuntimeError: " + "x" * 32768 in issues[expected_issue]["traceback"]
+        if outcome == "nonzero_exit":
+            assert issues[expected_issue]["exit_code"] == 7
+        if outcome in {"stalled_exit", "partial_stall"}:
+            assert report["worker_terminated"] is True
+            assert report["worker_profile"]["captured"] is True
 
 
 @pytest.mark.parametrize(

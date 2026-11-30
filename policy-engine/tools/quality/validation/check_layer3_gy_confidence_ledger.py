@@ -14,6 +14,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import pickle
 import signal
 import subprocess
 import sys
@@ -25,7 +26,8 @@ from contextlib import AbstractContextManager, suppress
 from dataclasses import asdict, dataclass
 from decimal import ROUND_FLOOR, Decimal, localcontext
 from fractions import Fraction
-from multiprocessing.connection import Connection
+from io import BytesIO
+from multiprocessing.connection import Connection, wait
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
@@ -255,6 +257,8 @@ _HISTORICAL_STAGE_SECONDS: dict[str, float] = {
 }
 _HEARTBEAT_INTERVAL_SECONDS = 30.0
 _PROFILE_SIGNAL_GRACE_SECONDS = 0.1
+_WORKER_EXIT_GRACE_SECONDS = 2.0
+_WORKER_TERMINAL_FRAME_LIMIT_BYTES = 1024 * 1024
 _COLD_OWNER_PROGRESS_MILESTONES: tuple[str, ...] = (
     "n10_owner_recomputation_started",
     "n10_owner_recomputation_complete",
@@ -4043,6 +4047,103 @@ def _stop_worker(
     return not process.is_alive()
 
 
+def _reported_worker_error(message: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "code": "closeout_worker_error",
+        "error_type": message["error_type"],
+        "detail": message["detail"],
+        "traceback": message["traceback"],
+    }
+
+
+class _TerminalWorkerConnection(Connection):
+    """Read the existing CPython Connection frame under one POSIX deadline."""
+
+    def __init__(self, fd: int, *, deadline: float) -> None:
+        super().__init__(os.dup(fd), writable=False)
+        self._deadline = deadline
+        self._received_bytes = False
+
+    def _recv(self, size: int) -> BytesIO:
+        # Reuse CPython's frame handling with a bounded read for every chunk.
+        return super()._recv(size, read=self._read_chunk)  # pyright: ignore[reportAttributeAccessIssue]
+
+    def _read_chunk(self, fd: int, size: int) -> bytes:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0 or not self.poll(remaining):
+            raise TimeoutError("closeout_worker_terminal_frame_timeout")
+        chunk = os.read(fd, size)
+        if not chunk and self._received_bytes:
+            raise OSError("closeout_worker_terminal_frame_truncated")
+        self._received_bytes = bool(chunk)
+        return chunk
+
+
+def _read_worker_terminal_frame(
+    process: multiprocessing.Process,
+    connection: Connection,
+    *,
+    deadline: float,
+) -> bytes | None:
+    ready = wait((connection, process.sentinel), timeout=max(0.0, deadline - time.monotonic()))
+    if not ready:
+        raise TimeoutError("closeout_worker_terminal_wait_timeout")
+    if connection not in ready and not connection.poll(0.0):
+        return None
+    with _TerminalWorkerConnection(connection.fileno(), deadline=deadline) as reader:
+        os.set_blocking(reader.fileno(), False)
+        try:
+            return reader.recv_bytes(_WORKER_TERMINAL_FRAME_LIMIT_BYTES)
+        except EOFError:
+            return None
+
+
+def _confirm_worker_exit(
+    process: multiprocessing.Process,
+    connection: Connection,
+) -> dict[str, Any] | None:
+    """Require a clean process exit and honor an error sent during finalization."""
+
+    deadline = time.monotonic() + _WORKER_EXIT_GRACE_SECONDS
+    try:
+        payload = _read_worker_terminal_frame(process, connection, deadline=deadline)
+    except TimeoutError:
+        return {"code": "closeout_worker_exit_timeout"}
+    except OSError as exc:
+        return {"code": "closeout_worker_wire_invalid", "error": str(exc)}
+    terminal_error: dict[str, Any] | None = None
+    if payload is not None:
+        try:
+            # This is the same private child channel as Connection.recv().
+            message = _validated_worker_message(pickle.loads(payload))  # noqa: S301
+        except (
+            AttributeError,
+            EOFError,
+            ImportError,
+            IndexError,
+            ValueError,
+            pickle.UnpicklingError,
+        ) as exc:
+            terminal_error = {"code": "closeout_worker_wire_invalid", "error": str(exc)}
+        else:
+            if message["kind"] == "worker_error":
+                terminal_error = _reported_worker_error(message)
+            else:
+                terminal_error = {
+                    "code": "closeout_worker_completion_protocol_error",
+                    "observed_kind": message["kind"],
+                }
+    process.join(timeout=max(0.0, deadline - time.monotonic()))
+    if terminal_error is not None:
+        return terminal_error
+    exit_code = process.exitcode
+    if exit_code is None:
+        return {"code": "closeout_worker_exit_timeout"}
+    if exit_code != 0:
+        return {"code": "closeout_worker_exit_failed", "exit_code": exit_code}
+    return None
+
+
 def _run_closeout_worker(
     repo_root: Path,
     *,
@@ -4168,12 +4269,7 @@ def _run_closeout_worker(
                 else:
                     kind = message["kind"]
                     if kind == "worker_error":
-                        worker_error = {
-                            "code": "closeout_worker_error",
-                            "error_type": message["error_type"],
-                            "detail": message["detail"],
-                            "traceback": message["traceback"],
-                        }
+                        worker_error = _reported_worker_error(message)
                         stop_stage = current_stage
                     elif not bootstrap_verified:
                         if kind != "worker_bootstrap":
@@ -4354,15 +4450,6 @@ def _run_closeout_worker(
                                 second_bytes = message["contract_bytes"]
                                 second_wall = stage_wall
                                 cache_after_second = message["cache_after"].copy()
-                                _stage_heartbeat(
-                                    heartbeats,
-                                    stage=current_stage,
-                                    event="complete",
-                                    elapsed_seconds=now - closeout_started,
-                                    progress="two_pass_worker_complete",
-                                    process_cpu_seconds=_read_process_cpu_seconds(worker_pid),
-                                    objective_progress_ordinal=None,
-                                )
                             if stop_stage is None:
                                 stage_plan_index += 1
                                 if stage_plan_index < len(stage_plan):
@@ -4419,6 +4506,18 @@ def _run_closeout_worker(
                     }
                     stop_stage = current_stage
                     break
+            if completed:
+                worker_error = _confirm_worker_exit(process, parent_connection)
+                if worker_error is not None:
+                    stop_stage = current_stage
+                    if process.is_alive():
+                        worker_terminated = True
+                        worker_profile = _terminate_and_profile_worker(
+                            process,
+                            profile_path=profile_path,
+                            verified_pgid=verified_pgid,
+                            profiling_ready=profiling_ready,
+                        )
         finally:
             process_group_clean = _stop_worker(process, verified_pgid=verified_pgid)
             parent_connection.close()
@@ -4430,6 +4529,16 @@ def _run_closeout_worker(
         if not process_group_clean:
             worker_error = worker_error or {"code": "closeout_worker_process_group_leak"}
             stop_stage = stop_stage or current_stage
+        elif completed and worker_error is None and not profiling_stop:
+            _stage_heartbeat(
+                heartbeats,
+                stage=current_stage,
+                event="complete",
+                elapsed_seconds=time.monotonic() - closeout_started,
+                progress="two_pass_worker_complete",
+                process_cpu_seconds=None,
+                objective_progress_ordinal=None,
+            )
         if not worker_terminated:
             try:
                 stack_trace = profile_path.read_text(encoding="utf-8")
@@ -4617,11 +4726,8 @@ def _run_one_process_closeout(
     if second is not None:
         second = _reconcile_confidence_contracts(first, second)
         second_bytes = contract_bytes(second)
-    if write_output:
-        if second is None or first_bytes != second_bytes:
-            issues.append({"code": "writer_not_byte_stable"})
-        else:
-            _write_atomic(output, first_bytes)
+    if write_output and (second is None or first_bytes != second_bytes):
+        issues.append({"code": "writer_not_byte_stable"})
     comparisons = []
     startup_wall = worker["stage_wall_times"].get("worker_startup")
     if startup_wall is not None:
@@ -4674,12 +4780,19 @@ def _run_one_process_closeout(
         issues.append({"code": "jax_platform_not_cpu"})
     if second is None or first_bytes != second_bytes:
         issues.append({"code": "cold_warm_contract_bytes_differ"})
-    try:
-        _check_exact(output, first_bytes, "confidence_ledger_contract_drift")
-    except RuntimeError as exc:
-        issues.append({"code": str(exc)})
-    stored_report = validate_payload(_read_contract(output), expected=first)
-    issues.extend(stored_report["issues"])
+    if write_output:
+        issues.extend(validate_payload(first, expected=first)["issues"])
+    else:
+        try:
+            _check_exact(output, first_bytes, "confidence_ledger_contract_drift")
+        except RuntimeError as exc:
+            issues.append({"code": str(exc)})
+        try:
+            stored = _read_contract(output)
+        except RuntimeError as exc:
+            issues.append({"code": str(exc)})
+        else:
+            issues.extend(validate_payload(stored, expected=first)["issues"])
     corrupt_report = corrupt_field_drift_check(first)
     issues.extend(corrupt_report["issues"])
     cache_after_first = worker["cache_after_first"]
@@ -4695,6 +4808,8 @@ def _run_one_process_closeout(
                 "wall_time_seconds": round(second_wall, 6),
             }
         )
+    if write_output and not issues:
+        _write_atomic(output, first_bytes)
     return {
         "status": "pass" if not issues else "fail",
         "issues": issues,

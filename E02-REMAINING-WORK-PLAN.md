@@ -83,6 +83,8 @@
 
 - **FG-35 current CausalEngine audit withholds unqualified ratios.** A real continuous method used to put E-value 14.25994 on the fresh proof reader. Current output withholds it and leaves unavailable robustness and composite grades null with false publication readiness. The fresh reader excludes both arbitrary nested numeric carriers while safe benchmark, covariate and warning fields remain. Rosenbaum gamma 4.1 still passes 1.25 and fails 5.0. The prior raw CAS bytes and cross-layer import set are unchanged. Ninety-four tests and an independent selected CAS replay pass. Same-run ratio-scale admission for the intended DS16 profile is still open. Output `Primary:policy-engine/_cache/e02/fg35-causal-engine-20261130/nested-verification/`.
 
+- **FG-35 Phase5 required sensitivity evidence is classified from the selected target.** The current preflight blocks unqualified E-values in historical nested sources, typed and raw inline targets, typed references and digest-only CAS references. Forty maintained checks and nine independent cases pass. Raw historical bytes, independent non-E controls and separate standalone audit diagnostics preserve their original scope. Two adjacent DecisionPacket integration failures reproduce before the Phase5 call because their stored GovernanceReport v1 lacks invocation binding. Output `Primary:policy-engine/_cache/e02/fg35-phase5.9zEKHt/target-final/`.
+
 ## Actionable seams
 
 | ID | Owner and files | Work and deciding result |

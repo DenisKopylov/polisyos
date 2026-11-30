@@ -1,18 +1,33 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts import ensure_ir_artifact_store
+from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
-from polisyos.ir.analytics.sensitivity import SensitivityAnalysisBundle
-from polisyos.ir.governance.validation import Phase5GateComponent, ValidationReport
+from polisyos.ir.analytics.sensitivity import (
+    EValueResult,
+    SensitivityAnalysisBundle,
+    SensitivityAnalysisIndex,
+    SensitivityResult,
+    persist_sensitivity_analysis_bundle,
+    persist_sensitivity_result,
+)
+from polisyos.ir.governance.validation import (
+    Phase5GateComponent,
+    ValidationReport,
+    load_validation_report,
+)
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_EXPLANATION_BUNDLE_REF,
     ARTIFACT_FAIRNESS_AUDIT_REPORT_REF,
+    ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF,
+    ARTIFACT_SENSITIVITY_RESULT_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
@@ -168,6 +183,178 @@ def test_preflight_blocks_canonical_sensitivity_bundle_without_indices() -> None
 
     assert report.verdict == "blocked"
     assert any("no normalized index list" in failure for failure in report.gate_failures)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["historical_bundle", "asserted_scale_index", "legacy_result", "nested_legacy_bundle"],
+)
+def test_analyst_publication_blocks_selected_unbound_e_value(tmp_path: Path, source: str) -> None:
+    writer = FileSystemCAS(tmp_path)
+    ir_store = ensure_ir_artifact_store(writer)
+    if source == "legacy_result":
+        key = ARTIFACT_SENSITIVITY_RESULT_REF
+        saved_ref = persist_sensitivity_result(
+            ir_store,
+            SensitivityResult(
+                e_value=1.8,
+                e_value_ci_lower=1.3,
+                conversion_method="risk_ratio",
+                e_value_result=EValueResult(
+                    raw_effect=1.25,
+                    rr_equivalent=1.25,
+                    method="risk_ratio",
+                    ci_rr=(1.08, 1.52),
+                ),
+                rosenbaum_gamma=1.4,
+            ),
+        )
+    else:
+        key = ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF
+        source_payloads = {}
+        if source == "historical_bundle":
+            index = SensitivityAnalysisIndex(name="e_value", estimate=1.8, ci=(1.3, 1.8))
+        elif source == "asserted_scale_index":
+            index = SensitivityAnalysisIndex(
+                name="sensitivity",
+                parameter="E-Value",
+                estimate=1.8,
+                standard_error=0.1,
+                metadata={"effect_scale": "risk_ratio", "run_id": "phase5-test"},
+            )
+        else:
+            index = SensitivityAnalysisIndex(
+                name="rosenbaum_gamma", estimate=1.4, standard_error=0.1
+            )
+            source_payloads = {
+                "legacy": {"sensitivity_auto": {"e_value": 1.8, "conversion_method": "risk_ratio"}}
+            }
+        saved_ref = persist_sensitivity_analysis_bundle(
+            ir_store,
+            SensitivityAnalysisBundle(
+                bundle_id=source, indices=[index], source_payloads=source_payloads
+            ),
+        )
+    ref = ArtifactRef.model_validate(saved_ref.model_dump(mode="json"))
+    historical_bytes = writer.get_bytes(ref)
+    state = ExperimentState(
+        run_id="phase5-test",
+        params={"judge_verdict": _passing_judge_verdict()},
+        artifacts_index={key: ref},
+    )
+    reader = FileSystemCAS(tmp_path)
+    ctx = cast("ExecutionContext", SimpleNamespace(store=reader))
+
+    result = run_phase5_artifact_preflight(
+        ctx, state, Phase5ArtifactPreflightInput(artifact_kind="scientist.decision_packet")
+    )
+
+    reopened = FileSystemCAS.open_existing_read_only(tmp_path)
+    report = load_validation_report(ensure_ir_artifact_store(reopened), result.validation_ref)
+    sensitivity = next(c for c in report.phase5_components if c.name == "sensitivity")
+    assert not result.publishable
+    assert report.verdict == sensitivity.status == "blocked"
+    assert str(ref.artifact_id) in sensitivity.evidence_refs
+    assert report.gate_failures == sensitivity.blockers
+    assert any("selected_effect_scale_not_established" in item for item in sensitivity.blockers)
+    assert reopened.get_bytes(ref) == historical_bytes
+
+
+@pytest.mark.parametrize("source", ["inline_raw", "inline_typed", "typed_ref", "hash_ref"])
+def test_analyst_publication_blocks_e_value_in_sensitivity_target(
+    tmp_path: Path, source: str
+) -> None:
+    store = FileSystemCAS(tmp_path)
+    candidate = SensitivityResult(e_value=1.8, e_value_ci_lower=1.3, conversion_method="risk_ratio")
+    artifact_payload: object = None
+    artifact_ref: ArtifactRef | str | None = None
+    artifact_kind: str | None = "ir.sensitivity_result"
+    if source == "inline_raw":
+        artifact_payload = candidate.model_dump(mode="json")
+    elif source == "inline_typed":
+        artifact_payload = candidate
+    else:
+        saved_ref = persist_sensitivity_result(ensure_ir_artifact_store(store), candidate)
+        artifact_ref = ArtifactRef.model_validate(saved_ref.model_dump(mode="json"))
+        if source == "hash_ref":
+            artifact_ref = str(artifact_ref.artifact_id)
+            artifact_kind = None
+    ctx = cast("ExecutionContext", SimpleNamespace(store=FileSystemCAS(tmp_path)))
+
+    result = run_phase5_artifact_preflight(
+        ctx,
+        _state(judge_verdict=_passing_judge_verdict()),
+        Phase5ArtifactPreflightInput(
+            artifact_payload=artifact_payload,
+            artifact_ref=artifact_ref,
+            artifact_kind=artifact_kind,
+        ),
+    )
+
+    reopened = FileSystemCAS.open_existing_read_only(tmp_path)
+    report = load_validation_report(ensure_ir_artifact_store(reopened), result.validation_ref)
+    sensitivity = next(c for c in report.phase5_components if c.name == "sensitivity")
+    assert not result.publishable
+    assert report.verdict == sensitivity.status == "blocked"
+    assert report.gate_failures == sensitivity.blockers
+    assert any("selected_effect_scale_not_established" in item for item in sensitivity.blockers)
+
+
+def test_analyst_publication_preserves_independent_sensitivity_indices(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path)
+    ctx = cast("ExecutionContext", SimpleNamespace(store=store))
+    bundle = SensitivityAnalysisBundle(
+        bundle_id="non-e-indices",
+        indices=[
+            SensitivityAnalysisIndex(
+                name="sobol_total", estimate=0.42, ci=(0.2, 0.6), parameter="dose"
+            ),
+            SensitivityAnalysisIndex(name="rosenbaum_gamma", estimate=1.4, standard_error=0.1),
+        ],
+        diagnostics={"e_value_status": "not_established", "e_value": None},
+        source_payloads={
+            "legacy": {
+                "sensitivity_auto": {"e_value": None},
+                "metadata": {
+                    "thresholds": {"e_value": 2.0},
+                    "audit_note": "The prior E-value was 1.8",
+                },
+            }
+        },
+    )
+    saved_ref = persist_sensitivity_analysis_bundle(ensure_ir_artifact_store(store), bundle)
+    ref = ArtifactRef.model_validate(saved_ref.model_dump(mode="json"))
+    state = ExperimentState(
+        run_id="phase5-test",
+        params={"judge_verdict": _passing_judge_verdict()},
+        artifacts_index={ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF: ref},
+    )
+
+    result = run_phase5_artifact_preflight(
+        ctx,
+        state,
+        Phase5ArtifactPreflightInput(
+            artifact_kind="scientist.decision_packet",
+            artifact_payload={
+                "sensitivity_indices": [bundle.indices[0].model_dump(mode="json")],
+                "audit": {
+                    "standalone_candidate": {
+                        "kind": "ir.sensitivity_result",
+                        "e_value": 1.8,
+                        "conversion_method": "risk_ratio",
+                    }
+                },
+            },
+        ),
+    )
+
+    sensitivity = next(
+        c for c in result.validation_report.phase5_components if c.name == "sensitivity"
+    )
+    assert result.publishable
+    assert sensitivity.status == "pass"
+    assert str(ref.artifact_id) in sensitivity.evidence_refs
+    assert not sensitivity.blockers
 
 
 def test_sensitivity_bundle_requires_uncertainty_or_explicit_blocking_reason() -> None:

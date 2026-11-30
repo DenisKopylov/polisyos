@@ -45,6 +45,14 @@ _JUDGES = {
     "reproducibility",
     "compute",
 }
+_SENSITIVITY_BUNDLE_KIND = "scientist.sensitivity_analysis_bundle"
+_SENSITIVITY_RESULT_KIND = "ir.sensitivity_result"
+_SENSITIVITY_KINDS = (_SENSITIVITY_BUNDLE_KIND, _SENSITIVITY_RESULT_KIND)
+_SENSITIVITY_KIND_BY_ROLE = {
+    ARTIFACT_SENSITIVITY_ANALYSIS_BUNDLE_REF: _SENSITIVITY_BUNDLE_KIND,
+    ARTIFACT_SENSITIVITY_RESULT_REF: _SENSITIVITY_RESULT_KIND,
+}
+_E_VALUE_RESULT_FIELDS = {"evalue", "evaluecilower", "evalueresult"}
 _PHASE5_REF_KEYS = {
     ARTIFACT_FAIRNESS_AUDIT_REPORT_REF,
     ARTIFACT_SHIFT_DIAGNOSTIC_REPORT_REF,
@@ -117,7 +125,7 @@ class Phase5EvidenceBundle:
 
 @dataclass(frozen=True)
 class _Phase5RefCandidate:
-    """Keep BERL's selected reference intact until its strict reader resolves it."""
+    """Keep the selected reference intact until its artifact reader resolves it."""
 
     reference: Any
     ref_text: str
@@ -233,6 +241,11 @@ def collect_phase5_evidence(
         else _expected_phase5_ref_kind("target_artifact", artifact_ref)
     )
 
+    target_record = _phase5_source_record(
+        "target_artifact", payload, artifact_kind or _reference_kind(artifact_ref)
+    )
+    if payload and target_record.get("artifact_kind") in _SENSITIVITY_KINDS:
+        evidence_records.append(target_record)
     _add_ref_candidate(
         candidates, "target_artifact", artifact_ref, expected_kind=expected_target_kind
     )
@@ -288,6 +301,7 @@ def collect_phase5_evidence(
         )
 
     for role, candidate in sorted(candidates.items()):
+        loaded_kind = None
         if candidate.expected_kind == "scientist.explanation_bundle":
             try:
                 loaded = _load_explanation_bundle_payload(ctx, candidate.reference)
@@ -295,18 +309,23 @@ def collect_phase5_evidence(
                 failed_refs.append(f"{candidate.ref_text} ({exc})")
                 continue
         else:
-            loaded = _load_ref_payload(ctx, candidate.ref_text)
-            if loaded is None:
+            loaded_source = _load_ref_payload(
+                ctx, candidate, identify_target=role == "target_artifact"
+            )
+            if loaded_source is None:
                 if _ctx_store(ctx) is not None:
                     failed_refs.append(candidate.ref_text)
                 continue
+            loaded, loaded_kind = loaded_source
         loaded_refs.append(candidate.ref_text)
-        record = {
-            "kind": "phase5.loaded_evidence",
-            "role": role,
-            "artifact_ref": candidate.ref_text,
-            "payload": loaded,
-        }
+        record = _phase5_source_record(
+            role,
+            loaded,
+            loaded_kind,
+            _reference_kind(candidate.reference),
+            artifact_kind if role == "target_artifact" else None,
+            ref_text=candidate.ref_text,
+        )
         if candidate.expected_kind == "scientist.explanation_bundle":
             record["selected_artifact_ref"] = _reference_payload(candidate.reference)
         evidence_records.append(record)
@@ -319,6 +338,23 @@ def collect_phase5_evidence(
         loaded_refs=tuple(dict.fromkeys(loaded_refs)),
         failed_refs=tuple(dict.fromkeys(failed_refs)),
     )
+
+
+def _phase5_source_record(
+    role: str, payload: Any, *known_kinds: str | None, ref_text: str | None = None
+) -> dict[str, Any]:
+    record = {
+        "kind": "phase5.loaded_evidence" if ref_text is not None else "phase5.inline_evidence",
+        "role": role,
+        "payload": payload,
+    }
+    if ref_text is not None:
+        record["artifact_ref"] = ref_text
+    for kind in (*known_kinds, _reference_kind(payload), _SENSITIVITY_KIND_BY_ROLE.get(role)):
+        if kind in _SENSITIVITY_KINDS:
+            record["artifact_kind"] = kind
+            break
+    return record
 
 
 def run_phase5_artifact_preflight(
@@ -706,35 +742,62 @@ def _fairness_component(
     )
 
 
+def _sensitivity_key(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "".join(char for char in value.casefold() if char.isalnum())
+
+
+def _has_e_value_result(payload: Mapping[str, Any], *, descend: bool = True) -> bool:
+    # Legacy sensitivity payloads may retain computed results at any depth.
+    # The configured thresholds describe the criterion before any calculation.
+    records = _walk_mappings(payload, skip_keys=("thresholds",)) if descend else (payload,)
+    return any(
+        value is not None and _sensitivity_key(key) in _E_VALUE_RESULT_FIELDS
+        for record in records
+        for key, value in record.items()
+    )
+
+
 def _sensitivity_component(mappings: Iterable[Mapping[str, Any]]) -> Phase5GateComponent:
-    records = [
-        record
-        for record in mappings
-        if record.get("kind") == "scientist.sensitivity_analysis_bundle"
-        or "sensitivity_analysis_bundle" in record
-        or "sensitivity_indices" in record
-        or "sensitivity" in record
-    ]
-    if not records:
-        return _component(
-            "sensitivity",
-            "not_applicable",
-            required=False,
-            summary="No sensitivity artifact found.",
-        )
     blockers: list[str] = []
     warnings: list[str] = []
     evidence_refs: list[str] = []
-    for record in records:
-        bundle = _as_mapping(
-            record.get("sensitivity_analysis_bundle") or record.get("sensitivity") or record
-        )
+    has_index_record = False
+    has_e_value = False
+    for record in mappings:
+        kind = record.get("kind")
+        if kind in ("phase5.loaded_evidence", "phase5.inline_evidence"):
+            kind = record.get("artifact_kind")
+            if kind not in _SENSITIVITY_KINDS:
+                continue
+            evidence_refs.extend(_collect_ref_strings(record))
+            record = _as_mapping(record.get("payload"))
+            if kind == record.get("kind") == _SENSITIVITY_BUNDLE_KIND:
+                continue  # The typed bundle is also visited directly.
+        elif not (
+            kind == _SENSITIVITY_BUNDLE_KIND
+            or "sensitivity_analysis_bundle" in record
+            or "sensitivity_indices" in record
+            or "sensitivity" in record
+        ):
+            continue
+        nested_bundle = record.get("sensitivity_analysis_bundle") or record.get("sensitivity")
+        bundle = _as_mapping(nested_bundle or record)
         canonical_bundle = (
-            bundle.get("kind") == "scientist.sensitivity_analysis_bundle"
-            or record.get("kind") == "scientist.sensitivity_analysis_bundle"
+            bundle.get("kind") == _SENSITIVITY_BUNDLE_KIND
+            or kind == _SENSITIVITY_BUNDLE_KIND
             or "sensitivity_analysis_bundle" in record
         )
+        scoped_source = kind in _SENSITIVITY_KINDS
         evidence_refs.extend(_collect_ref_strings(bundle))
+        has_e_value = has_e_value or _has_e_value_result(
+            record if scoped_source else bundle,
+            descend=scoped_source or canonical_bundle or bool(nested_bundle),
+        )
+        if kind == _SENSITIVITY_RESULT_KIND:
+            continue
+        has_index_record = True
         indices = (
             bundle.get("indices") or bundle.get("sensitivity_indices") or bundle.get("first_order")
         )
@@ -747,6 +810,12 @@ def _sensitivity_component(mappings: Iterable[Mapping[str, Any]]) -> Phase5GateC
             continue
         for index in indices:
             index_payload = _as_mapping(index)
+            if any(
+                _sensitivity_key(index_payload.get(key)).startswith("evalue")
+                for key in ("name", "parameter")
+            ):
+                has_e_value = True
+                continue
             has_ci = bool(index_payload.get("ci") or index_payload.get("confidence_interval"))
             has_se = index_payload.get("standard_error") is not None
             has_blocking_reason = bool(index_payload.get("blocking_reason"))
@@ -758,6 +827,19 @@ def _sensitivity_component(mappings: Iterable[Mapping[str, Any]]) -> Phase5GateC
                 blockers.append(
                     f"Sensitivity index {index_payload.get('name') or '<unknown>'} lacks uncertainty evidence."
                 )
+    if has_e_value:
+        # This reader has no admitted same-run effect-scale evidence for E-values.
+        blockers.append(
+            "E-value requires verified effect-scale evidence for the selected run "
+            "(selected_effect_scale_not_established)."
+        )
+    elif not has_index_record:
+        return _component(
+            "sensitivity",
+            "not_applicable",
+            required=False,
+            summary="No sensitivity artifact found.",
+        )
     return _component(
         "sensitivity",
         "blocked" if blockers else ("warn" if warnings else "pass"),
@@ -950,18 +1032,19 @@ def _as_mapping(value: Any) -> dict[str, Any]:
     return {}
 
 
-def _walk_mappings(value: Any) -> Iterable[Mapping[str, Any]]:
+def _walk_mappings(value: Any, *, skip_keys: tuple[str, ...] = ()) -> Iterable[Mapping[str, Any]]:
     if isinstance(value, BaseModel):
         value = value.model_dump(mode="json", exclude_none=False)
     elif is_dataclass(value) and not isinstance(value, type):
         value = asdict(value)
     if isinstance(value, Mapping):
         yield value
-        for child in value.values():
-            yield from _walk_mappings(child)
+        for key, child in value.items():
+            if key not in skip_keys:
+                yield from _walk_mappings(child, skip_keys=skip_keys)
     elif isinstance(value, list | tuple):
         for child in value:
-            yield from _walk_mappings(child)
+            yield from _walk_mappings(child, skip_keys=skip_keys)
 
 
 def _ctx_store(ctx: ExecutionContext) -> Any | None:
@@ -1054,15 +1137,31 @@ def _ref_to_artifact_id(value: Any) -> str | None:
     return None
 
 
-def _load_ref_payload(ctx: ExecutionContext, ref_text: str) -> Any | None:
-    from polisyos.core.artifacts import load_core_json_artifact
+def _load_ref_payload(
+    ctx: ExecutionContext, candidate: _Phase5RefCandidate, *, identify_target: bool
+) -> tuple[Any, str | None] | None:
+    from polisyos.core.artifacts import (
+        artifact_ref_for_manifest,
+        load_core_json_artifact,
+        read_core_manifest_profile,
+    )
 
     store = _ctx_store(ctx)
     if store is None:
         return None
     try:
-        artifact_id = ArtifactID.model_validate(str(ref_text))
-        return load_core_json_artifact(store, artifact_id)
+        selector: ArtifactID | ArtifactRef = ArtifactID.model_validate(candidate.ref_text)
+        reference_kind = _reference_kind(candidate.reference)
+        loaded_kind = None
+        if reference_kind in _SENSITIVITY_KINDS:
+            selector = ArtifactRef.model_validate(_reference_payload(candidate.reference))
+        elif identify_target:
+            manifest, _ = read_core_manifest_profile(store, selector)
+            if manifest.kind in _SENSITIVITY_KINDS:
+                selector = artifact_ref_for_manifest(manifest)
+                loaded_kind = manifest.kind
+        payload = load_core_json_artifact(store, selector)
+        return (payload, loaded_kind) if payload is not None else None
     except (OSError, RuntimeError, TypeError, ValueError):
         return None
 

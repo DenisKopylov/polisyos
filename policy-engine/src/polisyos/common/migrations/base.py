@@ -103,7 +103,7 @@ def migrate_artifact(
             override the registry in a per-call snapshot and never register
             their callbacks globally.
     """
-    edge_lookup = _lookup_common_edge
+    edge_lookup: Callable[[str, str], tuple[str, MigrationFn] | None] = _lookup_common_edge
     if selected_edges is not None:
         edges = dict(_MIGRATIONS.get(artifact, {}))
         edges.update(selected_edges)

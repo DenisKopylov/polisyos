@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ from polisyos.runtime.quality.design_axes.coupling_composition import (
 from polisyos.runtime.quality.generation_cycle import (
     GenerationCycleError,
     N4GenerationPort,
+    generation_cycle_terminal_state,
     load_joint_simulation_result,
 )
 from polisyos.runtime.quality.open_world_risk import PromotionRuntime
@@ -24,8 +27,121 @@ from polisyos.runtime.quality.recursive_generation_cycle import (
     RecursiveCyclePendingNode,
     RecursiveGenerationCyclePartialRunV2,
     RecursiveGenerationCyclePartialRunV3,
+    RecursiveGenerationCycleRun,
+    _matches_legacy_acquisition_terminal,
     build_default_recursive_generation_cycle_controller,
 )
+
+
+@pytest.fixture(scope="module")
+def retained_depth_recordings() -> dict[str, Any]:
+    source = (
+        Path(__file__).resolve().parents[4]
+        / "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json"
+    )
+    return json.loads(source.read_bytes())["proof_recordings"]
+
+
+@pytest.mark.parametrize("role", ["first_vertical", "education", "unseen"])
+def test_retained_recursive_terminal_admits_exact_legacy_omission(
+    retained_depth_recordings: dict[str, Any], role: str
+) -> None:
+    from polisyos.runtime.http.services.control.generation_cycle import (
+        CompiledRecursiveGenerationCycleRun,
+    )
+
+    recorded = retained_depth_recordings[role]["compiled_run"]
+    compiled = CompiledRecursiveGenerationCycleRun.model_validate(recorded)
+    node = compiled.recursive_run.nodes[0]
+    assert compiled.content_hash == recorded["content_hash"]
+    assert compiled.recursive_run.content_hash == recorded["recursive_run"]["content_hash"]
+    assert node.cycle_run is not None
+    assert set(node.terminal.costed_plan) == {"canonical_planner_report"}
+    current = generation_cycle_terminal_state(node.cycle_run)
+    assert current.costed_plan["acquisition_cost_basis_record"] is None
+    assert current.costed_plan["acquisition_cost_basis_hash"] is None
+
+
+def test_current_recursive_terminal_with_explicit_null_basis_is_retained(
+    retained_depth_recordings: dict[str, Any],
+) -> None:
+    raw = deepcopy(retained_depth_recordings["education"]["compiled_run"]["recursive_run"])
+    historical = RecursiveGenerationCycleRun.model_validate(raw)
+    node = historical.nodes[0]
+    assert node.cycle_run is not None
+    terminal = generation_cycle_terminal_state(node.cycle_run)
+    current_node = RecursiveCycleNode.model_validate(
+        {**raw["nodes"][0], "terminal": terminal.model_dump(mode="json")}
+    )
+    raw["nodes"] = [current_node.model_dump(mode="json")]
+    raw["terminal"] = raw["nodes"][0]["terminal"]
+    raw["content_hash"] = gy_content_hash(
+        {key: value for key, value in raw.items() if key != "content_hash"}
+    )
+
+    current = RecursiveGenerationCycleRun.model_validate(raw)
+
+    assert current.terminal == terminal
+    assert set(current.terminal.costed_plan) == {
+        "canonical_planner_report",
+        "acquisition_cost_basis_record",
+        "acquisition_cost_basis_hash",
+    }
+
+
+def test_legacy_terminal_comparator_rejects_partial_or_present_basis(
+    retained_depth_recordings: dict[str, Any],
+) -> None:
+    raw = retained_depth_recordings["education"]["compiled_run"]["recursive_run"]
+    node = RecursiveGenerationCycleRun.model_validate(raw).nodes[0]
+    assert node.cycle_run is not None
+    expected = generation_cycle_terminal_state(node.cycle_run)
+    partial = node.terminal.model_copy(
+        update={"costed_plan": {**node.terminal.costed_plan, "acquisition_cost_basis_hash": None}}
+    )
+    present = expected.model_copy(
+        update={
+            "costed_plan": {
+                **expected.costed_plan,
+                "acquisition_cost_basis_hash": "sha256:" + "1" * 64,
+            }
+        }
+    )
+    assert not _matches_legacy_acquisition_terminal(
+        node.model_copy(update={"terminal": partial}), expected
+    )
+    assert not _matches_legacy_acquisition_terminal(node, present)
+
+
+@pytest.mark.parametrize("rehash", [False, True])
+def test_legacy_terminal_rejects_planner_report_removal(
+    retained_depth_recordings: dict[str, Any], rehash: bool
+) -> None:
+    raw = deepcopy(retained_depth_recordings["education"]["compiled_run"]["recursive_run"])
+    del raw["nodes"][0]["terminal"]["costed_plan"]["canonical_planner_report"]
+    raw["terminal"] = raw["nodes"][0]["terminal"]
+    if rehash:
+        raw["content_hash"] = gy_content_hash(
+            {key: value for key, value in raw.items() if key != "content_hash"}
+        )
+
+    with pytest.raises(ValidationError, match="recursive_run_leaf_terminal_not_owner_derived"):
+        RecursiveGenerationCycleRun.model_validate(raw)
+
+
+def test_legacy_terminal_cannot_transfer_authenticated_node_to_other_run(
+    retained_depth_recordings: dict[str, Any],
+) -> None:
+    raw = deepcopy(retained_depth_recordings["education"]["compiled_run"]["recursive_run"])
+    node = RecursiveGenerationCycleRun.model_validate(raw).nodes[0]
+    raw["run_id"] += "-transplanted"
+    raw["content_hash"] = gy_content_hash(
+        {key: value for key, value in raw.items() if key != "content_hash"}
+    )
+    raw["nodes"] = [node]
+
+    with pytest.raises(ValidationError, match="recursive_run_leaf_terminal_not_owner_derived"):
+        RecursiveGenerationCycleRun.model_validate(raw)
 
 
 @pytest.mark.asyncio

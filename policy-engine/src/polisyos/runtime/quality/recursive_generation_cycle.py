@@ -2789,6 +2789,35 @@ class RecursiveCycleNode(_StrictModel):
         return payload
 
 
+def _matches_legacy_acquisition_terminal(
+    node: RecursiveCycleNode, recomputed: SearchTerminalState
+) -> bool:
+    """Compare a historical terminal with its recomputed leaf owner projection."""
+    recorded_plan = node.terminal.costed_plan
+    recomputed_plan = recomputed.costed_plan
+    if (
+        not node._legacy_v1_missing_joint_simulation_ref
+        or recorded_plan is None
+        or recomputed_plan is None
+        or set(recorded_plan) != {"canonical_planner_report"}
+        or set(recomputed_plan)
+        != {
+            "canonical_planner_report",
+            "acquisition_cost_basis_record",
+            "acquisition_cost_basis_hash",
+        }
+        or recomputed_plan["acquisition_cost_basis_record"] is not None
+        or recomputed_plan["acquisition_cost_basis_hash"] is not None
+    ):
+        return False
+    legacy = recomputed.model_copy(
+        update={
+            "costed_plan": {"canonical_planner_report": recomputed_plan["canonical_planner_report"]}
+        }
+    )
+    return node.terminal == legacy
+
+
 class RecursiveGenerationCycleRun(_StrictModel):
     """Content-bound depth-N run emitted by the thin recursive router."""
 
@@ -2891,7 +2920,11 @@ class RecursiveGenerationCycleRun(_StrictModel):
             ):
                 raise ValueError("recursive_run_leaf_problem_mismatch")
             if node.cycle_run is not None:
-                if node.terminal != generation_cycle_terminal_state(node.cycle_run):
+                expected = generation_cycle_terminal_state(node.cycle_run)
+                if node.terminal != expected and not (
+                    self.content_hash in _AUTHENTIC_LEGACY_RECURSIVE_V1_CONTENT_HASHES
+                    and _matches_legacy_acquisition_terminal(node, expected)
+                ):
                     raise ValueError("recursive_run_leaf_terminal_not_owner_derived")
                 continue
             routed_children = tuple(by_ref[child_ref] for child_ref in node.child_refs)

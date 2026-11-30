@@ -145,8 +145,8 @@ export type PreflightDiagnosticModel = {
 };
 
 export type PreflightModel = {
-  readyToRun: boolean;
-  diagnostics: PreflightDiagnosticModel[];
+  readyToRun: boolean | null;
+  diagnostics: PreflightDiagnosticModel[] | null;
   notes: string[];
 };
 
@@ -775,21 +775,24 @@ function normalizePreflight(raw: unknown): PreflightModel | null {
     return null;
   }
   return {
-    readyToRun: Boolean(payload.ready_to_run),
-    diagnostics: asArray(payload.diagnostics)
-      .map((item) => asRecord(item))
-      .filter((item): item is Record<string, unknown> => item !== null)
-      .map((item) => ({
-        code: asString(item.code) ?? "unknown",
-        severity: asString(item.severity) ?? "error",
-        message: asString(item.message) ?? "",
-        path: asArray(item.path)
-          .map((entry) => asString(entry))
-          .filter((entry): entry is string => entry !== null),
-        replanningHints: asArray(item.replanning_hints)
-          .map((entry) => asString(entry))
-          .filter((entry): entry is string => entry !== null),
-      })),
+    readyToRun:
+      typeof payload.ready_to_run === "boolean" ? payload.ready_to_run : null,
+    diagnostics: Array.isArray(payload.diagnostics)
+      ? payload.diagnostics
+          .map((item) => asRecord(item))
+          .filter((item): item is Record<string, unknown> => item !== null)
+          .map((item) => ({
+            code: asString(item.code) ?? "unknown",
+            severity: asString(item.severity) ?? "error",
+            message: asString(item.message) ?? "",
+            path: asArray(item.path)
+              .map((entry) => asString(entry))
+              .filter((entry): entry is string => entry !== null),
+            replanningHints: asArray(item.replanning_hints)
+              .map((entry) => asString(entry))
+              .filter((entry): entry is string => entry !== null),
+          }))
+      : null,
     notes: asArray(payload.notes)
       .map((item) => asString(item))
       .filter((item): item is string => item !== null),

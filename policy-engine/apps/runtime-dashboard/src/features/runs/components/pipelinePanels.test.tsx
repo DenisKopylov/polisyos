@@ -75,6 +75,73 @@ describe("pipeline surfaces", () => {
       name: "panels.agentPipeline.cost",
     });
 
+  it.each([
+    {
+      name: "an absent preflight report",
+      preflight: null,
+      status: "common.unknown",
+      diagnosticCount: null,
+    },
+    {
+      name: "missing readiness with received empty diagnostics",
+      preflight: { diagnostics: [] },
+      status: "common.unknown",
+      diagnosticCount: 0,
+    },
+    {
+      name: "reported blocked readiness with received empty diagnostics",
+      preflight: { diagnostics: [], ready_to_run: false },
+      status: "common.blocked",
+      diagnosticCount: 0,
+    },
+    {
+      name: "reported ready readiness with received empty diagnostics",
+      preflight: { diagnostics: [], ready_to_run: true },
+      status: "common.ready",
+      diagnosticCount: 0,
+    },
+    {
+      name: "missing diagnostics on a reported blocked result",
+      preflight: { ready_to_run: false },
+      status: "common.blocked",
+      diagnosticCount: null,
+    },
+  ])(
+    "renders $name without filling missing fields",
+    async ({ preflight, status, diagnosticCount }) => {
+      const actual = await vi.importActual<
+        typeof import("@/shared/lib/domain/agents")
+      >("@/shared/lib/domain/agents");
+      normalizeAgentPipelineMock.mockImplementation(
+        actual.normalizeAgentPipeline,
+      );
+
+      renderWithProviders(
+        <AgentPipelinePanel
+          payload={{
+            attempts: [{ attempt: 1 }],
+            preflight,
+          }}
+        />,
+      );
+
+      expect(screen.getByTestId("agent-preflight-status")).toHaveTextContent(
+        status,
+      );
+      const diagnosticCountView = screen.getByTestId(
+        "agent-preflight-diagnostic-count",
+      );
+      const expectedCount =
+        diagnosticCount === null ? "unknown" : String(diagnosticCount);
+      const expectedText =
+        diagnosticCount === null
+          ? "common.unknown"
+          : `panels.agentPipeline.diagnostics:{"count":"${diagnosticCount}"}`;
+      expect(diagnosticCountView).toHaveAttribute("data-count", expectedCount);
+      expect(diagnosticCountView).toHaveTextContent(expectedText);
+    },
+  );
+
   beforeEach(() => {
     normalizeAgentPipelineMock.mockReset();
     normalizeWorkflowMock.mockReset();

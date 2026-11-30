@@ -4,6 +4,28 @@ import {
 } from "@/shared/lib/domain/agents";
 
 describe("agents domain", () => {
+  it("preserves missing preflight status and diagnostics separately from reported empty values", () => {
+    const missingReportFields = normalizeAgentPipeline({
+      preflight: {},
+    }).preflight;
+    const receivedEmptyDiagnostics = normalizeAgentPipeline({
+      preflight: { diagnostics: [], ready_to_run: false },
+    }).preflight;
+    const absentReport = normalizeAgentPipeline({}).preflight;
+
+    expect(missingReportFields).toEqual({
+      diagnostics: null,
+      notes: [],
+      readyToRun: null,
+    });
+    expect(receivedEmptyDiagnostics).toEqual({
+      diagnostics: [],
+      notes: [],
+      readyToRun: false,
+    });
+    expect(absentReport).toBeNull();
+  });
+
   it("classifies performance budget labels as diagnostic interaction state", () => {
     const model = normalizeAgentPipeline({
       performance_summary: {
@@ -139,7 +161,7 @@ describe("agents domain", () => {
           null,
         ],
         notes: ["preflight", 1],
-        ready_to_run: 1,
+        ready_to_run: true,
       },
       reproducibility: {
         data_snapshot_hash: "data-hash",

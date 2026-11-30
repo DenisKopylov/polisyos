@@ -334,7 +334,9 @@ function PreflightReportViewer({ preview }: { preview: unknown }) {
           },
           {
             label: t("pages.artifacts.viewers.diagnostics"),
-            value: formatNumber(diagnostics.length),
+            value: Array.isArray(report?.diagnostics)
+              ? formatNumber(diagnostics.length)
+              : t("common.unavailable"),
           },
           {
             label: t("pages.artifacts.viewers.severitySplit"),
@@ -879,7 +881,9 @@ function buildSummaryItems(
       },
       {
         label: t("pages.artifacts.viewers.diagnostics"),
-        value: formatNumber(asArray(record.diagnostics).length),
+        value: Array.isArray(record.diagnostics)
+          ? formatNumber(record.diagnostics.length)
+          : t("common.unavailable"),
       },
       {
         label: t("pages.artifacts.viewers.notes"),

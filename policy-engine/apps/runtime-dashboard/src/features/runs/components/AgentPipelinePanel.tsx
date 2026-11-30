@@ -281,7 +281,8 @@ export default function AgentPipelinePanel({
   if (
     !pipeline.attempts.length &&
     !pipeline.unattributedCostEvents.length &&
-    !pipeline.unattributedCostScalars.length
+    !pipeline.unattributedCostScalars.length &&
+    !pipeline.preflight
   ) {
     return (
       <EmptyState
@@ -613,48 +614,67 @@ export default function AgentPipelinePanel({
         </section>
       ) : null}
 
-      {pipeline.preflight ? (
-        <section className="bg-panel/65 border-line rounded-xl border p-3">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h4 className="text-sm font-semibold">
-              {t("panels.agentPipeline.preflightDiagnostics")}
-            </h4>
-            <Badge kind={pipeline.preflight.readyToRun ? "ok" : "warn"}>
-              {pipeline.preflight.readyToRun
+      <section className="bg-panel/65 border-line rounded-xl border p-3">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold">
+            {t("panels.agentPipeline.preflightDiagnostics")}
+          </h4>
+          <Badge
+            kind={
+              pipeline.preflight?.readyToRun === true
+                ? "ok"
+                : pipeline.preflight?.readyToRun === false
+                  ? "warn"
+                  : "neutral"
+            }
+          >
+            <span data-testid="agent-preflight-status">
+              {pipeline.preflight?.readyToRun === true
                 ? t("common.ready")
-                : t("common.blocked")}
-            </Badge>
-          </div>
-          <p className="text-muted text-xs">
-            {t("panels.agentPipeline.diagnostics", {
-              count: formatNumber(pipeline.preflight.diagnostics.length),
-            })}
-          </p>
-          {pipeline.preflight.diagnostics.length > 0 ? (
-            <div className="mt-2 space-y-2">
-              {pipeline.preflight.diagnostics.map((diag, idx) => (
-                <div
-                  key={`${diag.code}:${idx}`}
-                  className="bg-canvas/30 border-line rounded-lg border p-2 text-xs"
-                >
-                  <p className="font-semibold">
-                    {diag.code} (
-                    {label("governanceSeverity", diag.severity, diag.severity)})
+                : pipeline.preflight?.readyToRun === false
+                  ? t("common.blocked")
+                  : t("common.unknown")}
+            </span>
+          </Badge>
+        </div>
+        <p
+          className="text-muted text-xs"
+          data-testid="agent-preflight-diagnostic-count"
+          data-count={pipeline.preflight?.diagnostics?.length ?? "unknown"}
+        >
+          {t("panels.agentPipeline.diagnostics", {
+            count:
+              pipeline.preflight?.diagnostics === null ||
+              pipeline.preflight === null
+                ? t("common.unknown")
+                : formatNumber(pipeline.preflight.diagnostics.length),
+          })}
+        </p>
+        {pipeline.preflight?.diagnostics &&
+        pipeline.preflight.diagnostics.length > 0 ? (
+          <div className="mt-2 space-y-2">
+            {pipeline.preflight.diagnostics.map((diag, idx) => (
+              <div
+                key={`${diag.code}:${idx}`}
+                className="bg-canvas/30 border-line rounded-lg border p-2 text-xs"
+              >
+                <p className="font-semibold">
+                  {diag.code} (
+                  {label("governanceSeverity", diag.severity, diag.severity)})
+                </p>
+                <p>{diag.message}</p>
+                {diag.replanningHints.length > 0 ? (
+                  <p className="text-muted mt-1">
+                    {t("panels.agentPipeline.hints", {
+                      hints: diag.replanningHints.join(" · "),
+                    })}
                   </p>
-                  <p>{diag.message}</p>
-                  {diag.replanningHints.length > 0 ? (
-                    <p className="text-muted mt-1">
-                      {t("panels.agentPipeline.hints", {
-                        hints: diag.replanningHints.join(" · "),
-                      })}
-                    </p>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </section>
-      ) : null}
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </section>
 
       {pipeline.evaluator ? (
         <section className="bg-panel/65 border-line rounded-xl border p-3">

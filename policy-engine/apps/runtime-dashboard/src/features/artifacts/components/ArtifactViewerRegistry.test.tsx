@@ -281,11 +281,25 @@ describe("ArtifactViewerRegistry", () => {
     );
 
     view.unmount();
-    renderViewer("scientist.preflight_report", {});
+    renderViewer("scientist.preflight_report", { diagnostics: [] });
     expect(screen.getByText("common.unavailable")).toHaveAttribute(
       "data-kind",
       "neutral",
     );
+  });
+
+  it("reports zero preflight diagnostics only when an empty list was received", () => {
+    const reported = { ready_to_run: true, notes: ["Review complete"] };
+    const view = renderViewer("scientist.preflight_report", {
+      ...reported,
+      diagnostics: [],
+    });
+    expect(screen.getAllByText("0")).toHaveLength(2);
+
+    view.unmount();
+    renderViewer("scientist.preflight_report", reported);
+    expect(screen.queryByText("0")).not.toBeInTheDocument();
+    expect(screen.getAllByText("common.unavailable")).toHaveLength(2);
   });
 
   it("renders evaluator and reproducibility typed viewers", () => {

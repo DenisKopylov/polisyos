@@ -111,12 +111,15 @@ vi.mock("@/shared/i18n/LocaleProvider", async (importOriginal) => {
       return {
         label,
         t: (...args: Parameters<typeof t>) => {
-          const [key] = args;
+          const [key, interpolation] = args;
           if (
             key.startsWith("shared.charts.uncertaintyBand.") ||
             key === "shared.charts.common.confidenceIntervalShort"
           ) {
             return t(...args);
+          }
+          if (key === "pages.runs.diagnosticsCount") {
+            return `${key}:${JSON.stringify(interpolation)}`;
           }
           return key === "pages.cycleBoard.globalCohortLink"
             ? "Cycle Board global cohort — not this run"
@@ -1077,6 +1080,65 @@ describe("run detail surfaces", () => {
 
     expect(await screen.findByTestId("run-replan-link")).toBeInTheDocument();
   });
+
+  it.each([
+    {
+      name: "reported ready with an empty diagnostic list",
+      preflight: { diagnostics: [], ready_to_run: true },
+      status: "common.ready",
+      diagnosticCount: "0",
+    },
+    {
+      name: "reported blocked with an empty diagnostic list",
+      preflight: { diagnostics: [], ready_to_run: false },
+      status: "common.blocked",
+      diagnosticCount: "0",
+    },
+    {
+      name: "missing readiness with a received empty diagnostic list",
+      preflight: { diagnostics: [] },
+      status: "common.unknown",
+      diagnosticCount: "0",
+    },
+    {
+      name: "a missing preflight report",
+      preflight: undefined,
+      status: "common.unknown",
+      diagnosticCount: "unknown",
+    },
+    {
+      name: "missing diagnostics on a reported blocked result",
+      preflight: { ready_to_run: false },
+      status: "common.blocked",
+      diagnosticCount: "unknown",
+    },
+  ])(
+    "renders $name without inferring missing values",
+    async ({ preflight, status, diagnosticCount }) => {
+      const summary = createSummary();
+      useRunInspectorMock.mockReturnValue(
+        createSummary({
+          pipeline: { ...summary.pipeline, preflight },
+        }),
+      );
+
+      renderNestedRunDetail("/runs/run-1/overview");
+
+      expect(
+        await screen.findByTestId("run-preflight-status"),
+      ).toHaveTextContent(status);
+      expect(
+        screen.getByTestId("run-preflight-diagnostic-count"),
+      ).toHaveAttribute("data-count", diagnosticCount);
+      expect(
+        screen.getByTestId("run-preflight-diagnostic-count"),
+      ).toHaveTextContent(
+        diagnosticCount === "unknown"
+          ? "common.unknown"
+          : `pages.runs.diagnosticsCount:{"count":"${diagnosticCount}"}`,
+      );
+    },
+  );
 
   it("denies protected run controls while keeping permission-free run chrome", async () => {
     useAuthzMock.mockReturnValue(null);

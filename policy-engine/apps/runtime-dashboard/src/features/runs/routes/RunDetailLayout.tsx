@@ -190,6 +190,8 @@ function RunInspectorContent() {
   const authzDecision = useAuthzDecision(),
     { flags } = useFeatureFlags();
   const summary = useRunInspector();
+  const preflightReadyToRun = summary.pipeline?.preflight?.ready_to_run;
+  const preflightDiagnostics = summary.pipeline?.preflight?.diagnostics;
   const temporalCursor = useMaybeTemporalCursor();
   const epochQuery = useEpochStaleness({
     runId: runId ?? "__unresolved_run__",
@@ -698,15 +700,26 @@ function RunInspectorContent() {
                   <MetricCard
                     label={t("pages.runs.preflight")}
                     value={
-                      summary.pipeline?.preflight?.ready_to_run
-                        ? t("common.ready")
-                        : t("common.blocked")
+                      <span data-testid="run-preflight-status">
+                        {preflightReadyToRun === true
+                          ? t("common.ready")
+                          : preflightReadyToRun === false
+                            ? t("common.blocked")
+                            : t("common.unknown")}
+                      </span>
                     }
-                    meta={t("pages.runs.diagnosticsCount", {
-                      count: formatNumber(
-                        summary.pipeline?.preflight?.diagnostics?.length ?? 0,
-                      ),
-                    })}
+                    meta={
+                      <span
+                        data-testid="run-preflight-diagnostic-count"
+                        data-count={preflightDiagnostics?.length ?? "unknown"}
+                      >
+                        {preflightDiagnostics
+                          ? t("pages.runs.diagnosticsCount", {
+                              count: formatNumber(preflightDiagnostics.length),
+                            })
+                          : t("common.unknown")}
+                      </span>
+                    }
                   />
                   <MetricCard
                     label={t("pages.runs.evaluator")}

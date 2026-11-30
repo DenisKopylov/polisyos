@@ -94,9 +94,11 @@ describe("DS16-C06 authority value MACHINE twin", () => {
       codeMismatches: [],
       missingFromSurface: [],
       missingFromTwin: [],
+      ownerMismatches: [],
       orderMismatch: false,
       passed: true,
       reasonMismatches: [],
+      stateMismatches: [],
     });
   });
 
@@ -179,6 +181,34 @@ describe("DS16-C06 authority value MACHINE twin", () => {
       checkAuthorityValueTwinParity(view.container, softenedReason)
         .reasonMismatches,
     ).toEqual(["readiness.composite_verdict"]);
+  });
+
+  it("fails when a refused value is reclassified as supplied", async () => {
+    const view = await renderSurface();
+    const twin = buildAuthorityValueTwin({
+      runId: RUN_ID,
+      surface: "readiness",
+      values: MEMBERS,
+    });
+    twin.members[0]!.state = "supplied";
+
+    const parity = checkAuthorityValueTwinParity(view.container, twin);
+    expect(parity.passed).toBe(false);
+    expect(parity.stateMismatches).toEqual(["readiness.composite_verdict"]);
+  });
+
+  it("fails when the selected owner surface changes", async () => {
+    const view = await renderSurface();
+    const twin = buildAuthorityValueTwin({
+      runId: RUN_ID,
+      surface: "readiness",
+      values: MEMBERS,
+    });
+    twin.members[1]!.owner_surface = "another owner surface";
+
+    const parity = checkAuthorityValueTwinParity(view.container, twin);
+    expect(parity.passed).toBe(false);
+    expect(parity.ownerMismatches).toEqual(["readiness.lens_projection"]);
   });
 
   it("carries no aggregate of any kind", async () => {

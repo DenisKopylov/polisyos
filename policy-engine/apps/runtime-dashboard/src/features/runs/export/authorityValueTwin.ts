@@ -54,9 +54,11 @@ export type TwinParityReport = {
   codeMismatches: string[];
   missingFromSurface: string[];
   missingFromTwin: string[];
+  ownerMismatches: string[];
   orderMismatch: boolean;
   passed: boolean;
   reasonMismatches: string[];
+  stateMismatches: string[];
 };
 
 /**
@@ -92,15 +94,23 @@ export function checkAuthorityValueTwinParity(
     .sort();
 
   const codeMismatches: string[] = [];
+  const ownerMismatches: string[] = [];
   const reasonMismatches: string[] = [];
+  const stateMismatches: string[] = [];
   for (const member of twin.members) {
     const match = renderedById.get(member.value_id);
     if (!match) continue;
     if (match.refusal_code !== member.refusal_code) {
       codeMismatches.push(member.value_id);
     }
+    if (match.owner_surface !== member.owner_surface) {
+      ownerMismatches.push(member.value_id);
+    }
     if (match.reason !== member.reason) {
       reasonMismatches.push(member.value_id);
+    }
+    if (match.state !== member.state) {
+      stateMismatches.push(member.value_id);
     }
   }
 
@@ -115,13 +125,17 @@ export function checkAuthorityValueTwinParity(
     codeMismatches: codeMismatches.sort(),
     missingFromSurface,
     missingFromTwin,
+    ownerMismatches: ownerMismatches.sort(),
     orderMismatch,
     passed:
       missingFromTwin.length === 0 &&
       missingFromSurface.length === 0 &&
       codeMismatches.length === 0 &&
+      ownerMismatches.length === 0 &&
       reasonMismatches.length === 0 &&
+      stateMismatches.length === 0 &&
       !orderMismatch,
     reasonMismatches: reasonMismatches.sort(),
+    stateMismatches: stateMismatches.sort(),
   };
 }

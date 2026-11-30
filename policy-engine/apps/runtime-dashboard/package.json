@@ -64,7 +64,7 @@
     "lint:fix": "mkdir -p ../../_cache/apps/runtime-dashboard/eslint && eslint src .storybook e2e scripts eslint.config.mjs vite.config.ts vitest.config.ts vitest.a11y.config.ts vitest.storybook.config.ts playwright.config.ts playwright.visual.config.ts tailwind.config.ts --cache --cache-location ../../_cache/apps/runtime-dashboard/eslint/.eslintcache --fix",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
-    "check:architecture": "node ./scripts/check-architecture.mjs && depcruise --config .dependency-cruiser.mjs src",
+    "check:architecture": "node --test ./scripts/check-architecture.test.mjs && node ./scripts/check-architecture.mjs && depcruise --config .dependency-cruiser.mjs src",
     "analyze:bundle": "ANALYZE_BUNDLE=true corepack pnpm run build",
     "check:bundle": "node ./scripts/check-bundle-budgets.mjs",
     "bundle:stats": "node ./scripts/emit-bundle-stats.mjs",

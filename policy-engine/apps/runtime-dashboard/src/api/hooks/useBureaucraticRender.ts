@@ -9,15 +9,15 @@ import {
   artifactRefMatchesResolvedView,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
-import type { BureaucraticGenre } from "@/features/artifacts/bureaucratic/ast/bureaucratic-document-ast";
 
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
+import type { components } from "../types";
 import { bureaucraticRenderSchema } from "../validators";
 
 export type BureaucraticRenderRequest = {
-  genre: BureaucraticGenre;
+  genre: components["schemas"]["BureaucraticRenderRequest"]["genre"];
   jurisdiction?: string;
   templateVersion?: string | null;
   temporalScope?: TemporalScope | null;

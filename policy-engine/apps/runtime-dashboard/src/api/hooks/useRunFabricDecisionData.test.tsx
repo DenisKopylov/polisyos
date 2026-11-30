@@ -1,9 +1,16 @@
-import { renderHook, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { queryKeys } from "@/api/queryKeys";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { RunOverviewProfileLineage } from "@/features/runs/routes/tabs/RunOverviewProfileLineage";
 import {
   boundLineageQueryKey,
@@ -120,6 +127,21 @@ const payload = {
 
 const requestUrl =
   "/runs/R_core_api_001?trust=expanded&valid_at=2026-02-11T12%3A00%3A00.000Z&tx_at=2026-02-11T12%3A01%3A00.000Z&branch=main&snapshot_id=snapshot-a&scenario_id=scenario-a";
+const scopedLineageBatchCall = [
+  "/api/v1/lineage/batch",
+  {
+    body: {
+      lineage_ids: [selector.lineageId],
+      selected_artifact_refs: [selectedArtifactRef],
+      run_id: runId,
+    },
+    params: { query: temporalScope },
+  },
+] as const;
+const fabricDecisionDataCall = [
+  "/api/v1/runs/{run_id}/fabric-decision-data",
+  { params: { path: { run_id: runId }, query: {} } },
+] as const;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -195,7 +217,6 @@ describe("useRunFabricDecisionData", () => {
 
   it("joins displayed Fabric quantity to its exact run/profile/time batch graph", async () => {
     const user = userEvent.setup();
-    window.history.replaceState(null, "", requestUrl);
     const getSpy = mockRuntimeGetSuccess(payload);
     const postSpy = mockRuntimePostSuccess(
       batchPayload(
@@ -207,13 +228,14 @@ describe("useRunFabricDecisionData", () => {
       ),
     );
 
-    const { queryClient } = renderWithProviders(
-      <RunOverviewProfileLineage runId={runId} />,
-    );
-    const row = await screen.findByTestId("overview-decision-quantity");
+    const { queryClient } = renderRunOverview();
     await waitFor(() =>
-      expect(row).toHaveAttribute("data-profile-binding-status", "verified"),
+      expect(screen.getByTestId("overview-decision-quantity")).toHaveAttribute(
+        "data-profile-binding-status",
+        "verified",
+      ),
     );
+    const row = screen.getByTestId("overview-decision-quantity");
     expect(row).toHaveAttribute(
       "data-selected-artifact-profile",
       selectedArtifactRef.manifest_profile_sha256,
@@ -224,20 +246,8 @@ describe("useRunFabricDecisionData", () => {
       "data-profile-temporal-scope",
       JSON.stringify(temporalScope),
     );
-    expect(getSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledWith(
-      "/api/v1/runs/{run_id}/fabric-decision-data",
-      expect.any(Object),
-    );
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/lineage/batch", {
-      body: {
-        lineage_ids: [selector.lineageId],
-        selected_artifact_refs: [selectedArtifactRef],
-        run_id: runId,
-      },
-      params: { query: temporalScope },
-    });
-    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(getSpy.mock.calls).toEqual([fabricDecisionDataCall]);
+    expect(postSpy.mock.calls).toEqual([scopedLineageBatchCall]);
     expect(
       queryClient.getQueryData(
         boundLineageQueryKey(selector, runId, temporalScope),
@@ -262,10 +272,62 @@ describe("useRunFabricDecisionData", () => {
     expect(
       await screen.findByTestId("trust-verification-status"),
     ).toHaveTextContent("verified");
+    expect(postSpy.mock.calls).toEqual([scopedLineageBatchCall]);
+
+    const foreign = batchPayload(
+      profileGraph({
+        status: "verified",
+        selectedArtifactRef: siblingArtifactRef,
+        trustMetadata: declaredTrustMetadata,
+      }),
+      selector.lineageId,
+    );
+    postSpy.mockResolvedValueOnce({
+      data: foreign,
+      error: undefined,
+      response: new Response(JSON.stringify(foreign), {
+        headers: { "Content-Type": "application/json" },
+      }),
+    } as never);
+    const boundQueryKey = boundLineageQueryKey(selector, runId, temporalScope);
+    await act(async () => {
+      await queryClient.refetchQueries({
+        queryKey: boundQueryKey,
+        exact: true,
+      });
+    });
+    expect(getSpy.mock.calls).toEqual([fabricDecisionDataCall]);
+    expect(postSpy.mock.calls).toEqual([
+      scopedLineageBatchCall,
+      scopedLineageBatchCall,
+    ]);
+    expect(queryClient.getQueryState(boundQueryKey)).toMatchObject({
+      status: "error",
+      error: {
+        message:
+          "Lineage batch response contains an unrequested or unbound item",
+      },
+    });
+    expect(
+      queryClient.getQueryData(
+        profileBindingAdmissionQueryKey(selector, runId, temporalScope),
+      ),
+    ).toMatchObject({ outcome: "rejected", generation: 2 });
+    await waitFor(() =>
+      expect(screen.getByTestId("overview-decision-quantity")).toHaveAttribute(
+        "data-profile-binding-status",
+        "not_established",
+      ),
+    );
+    expect(
+      screen.getByTestId("popover-profile-binding-status"),
+    ).toHaveTextContent("Profile binding not established");
+    expect(
+      screen.queryByTestId("trust-verification-status"),
+    ).not.toBeInTheDocument();
   });
 
   it("does not cache a batch graph for a different lineage ID", async () => {
-    window.history.replaceState(null, "", requestUrl);
     const getSpy = mockRuntimeGetSuccess(payload);
     const postSpy = mockRuntimePostSuccess(
       batchPayload(
@@ -274,29 +336,13 @@ describe("useRunFabricDecisionData", () => {
       ),
     );
 
-    const { queryClient } = renderWithProviders(
-      <RunOverviewProfileLineage runId={runId} />,
-    );
+    const { queryClient } = renderRunOverview();
 
-    await expectSelectedProfileRefusal(queryClient);
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/lineage/batch", {
-      body: {
-        lineage_ids: [selector.lineageId],
-        selected_artifact_refs: [selectedArtifactRef],
-        run_id: runId,
-      },
-      params: { query: temporalScope },
-    });
-    expect(postSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledWith(
-      "/api/v1/runs/{run_id}/fabric-decision-data",
-      expect.any(Object),
-    );
+    await expectSelectedProfileRefusal(queryClient, postSpy);
+    expect(getSpy.mock.calls).toEqual([fabricDecisionDataCall]);
   });
 
   it("does not cache trust for a same-ID graph carrying a sibling profile", async () => {
-    window.history.replaceState(null, "", requestUrl);
     const getSpy = mockRuntimeGetSuccess(payload);
     const siblingGraph = profileGraph({
       status: "verified",
@@ -306,29 +352,13 @@ describe("useRunFabricDecisionData", () => {
       batchPayload(siblingGraph, selector.lineageId),
     );
 
-    const { queryClient } = renderWithProviders(
-      <RunOverviewProfileLineage runId={runId} />,
-    );
+    const { queryClient } = renderRunOverview();
 
-    await expectSelectedProfileRefusal(queryClient);
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/lineage/batch", {
-      body: {
-        lineage_ids: [selector.lineageId],
-        selected_artifact_refs: [selectedArtifactRef],
-        run_id: runId,
-      },
-      params: { query: temporalScope },
-    });
-    expect(postSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledWith(
-      "/api/v1/runs/{run_id}/fabric-decision-data",
-      expect.any(Object),
-    );
+    await expectSelectedProfileRefusal(queryClient, postSpy);
+    expect(getSpy.mock.calls).toEqual([fabricDecisionDataCall]);
   });
 
   it("does not cache a profile-bound trust grade when the response omits its declaration", async () => {
-    window.history.replaceState(null, "", requestUrl);
     const getSpy = mockRuntimeGetSuccess(payload);
     const undeclaredGraph = lineageGraphFixture({
       lineageId: selector.lineageId,
@@ -344,40 +374,27 @@ describe("useRunFabricDecisionData", () => {
       batchPayload(undeclaredGraph, selector.lineageId),
     );
 
-    const { queryClient } = renderWithProviders(
-      <RunOverviewProfileLineage runId={runId} />,
-    );
+    const { queryClient } = renderRunOverview();
 
-    await expectSelectedProfileRefusal(queryClient);
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/lineage/batch", {
-      body: {
-        lineage_ids: [selector.lineageId],
-        selected_artifact_refs: [selectedArtifactRef],
-        run_id: runId,
-      },
-      params: { query: temporalScope },
-    });
-    expect(postSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledWith(
-      "/api/v1/runs/{run_id}/fabric-decision-data",
-      expect.any(Object),
-    );
+    await expectSelectedProfileRefusal(queryClient, postSpy);
+    expect(getSpy.mock.calls).toEqual([fabricDecisionDataCall]);
   });
 
   it("keeps trust absent when the exact profile response has no verification metadata", async () => {
     const user = userEvent.setup();
-    window.history.replaceState(null, "", requestUrl);
     const getSpy = mockRuntimeGetSuccess(payload);
     const postSpy = mockRuntimePostSuccess(
       batchPayload(profileGraph({ status: "verified" }), selector.lineageId),
     );
 
-    renderWithProviders(<RunOverviewProfileLineage runId={runId} />);
-    const row = await screen.findByTestId("overview-decision-quantity");
+    renderRunOverview();
     await waitFor(() =>
-      expect(row).toHaveAttribute("data-profile-binding-status", "verified"),
+      expect(screen.getByTestId("overview-decision-quantity")).toHaveAttribute(
+        "data-profile-binding-status",
+        "verified",
+      ),
     );
+    const row = screen.getByTestId("overview-decision-quantity");
     const quantity = within(row).getByTestId("quantity");
     expect(quantity).toHaveAttribute("data-lineage-status", "verified");
     expect(quantity).toHaveAttribute("data-profile-binding-status", "verified");
@@ -389,20 +406,8 @@ describe("useRunFabricDecisionData", () => {
     expect(
       screen.queryByTestId("trust-verification-status"),
     ).not.toBeInTheDocument();
-    expect(getSpy).toHaveBeenCalledTimes(1);
-    expect(getSpy).toHaveBeenCalledWith(
-      "/api/v1/runs/{run_id}/fabric-decision-data",
-      expect.any(Object),
-    );
-    expect(postSpy).toHaveBeenCalledWith("/api/v1/lineage/batch", {
-      body: {
-        lineage_ids: [selector.lineageId],
-        selected_artifact_refs: [selectedArtifactRef],
-        run_id: runId,
-      },
-      params: { query: temporalScope },
-    });
-    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(getSpy.mock.calls).toEqual([fabricDecisionDataCall]);
+    expect(postSpy.mock.calls).toEqual([scopedLineageBatchCall]);
   });
 
   it("uses all temporal dimensions in the Fabric decision data cache key", () => {
@@ -426,35 +431,50 @@ describe("useRunFabricDecisionData", () => {
   });
 });
 
-async function expectSelectedProfileRefusal(queryClient: QueryClient) {
+function renderRunOverview() {
+  window.history.replaceState(null, "", requestUrl);
+  return renderWithProviders(
+    <WorkspaceBoundary workspaceKey="runsDecisions">
+      <RunOverviewProfileLineage runId={runId} />
+    </WorkspaceBoundary>,
+    { initialEntries: [requestUrl] },
+  );
+}
+
+async function expectSelectedProfileRefusal(
+  queryClient: QueryClient,
+  postSpy: ReturnType<typeof mockRuntimePostSuccess>,
+) {
   const batchQueryKey = [
     "quantity-lineage-batch",
     [profileBindingIdentityKey(selector, runId, temporalScope)],
   ] as const;
+  const admissionKey = profileBindingAdmissionQueryKey(
+    selector,
+    runId,
+    temporalScope,
+  );
+  const boundQueryKey = boundLineageQueryKey(selector, runId, temporalScope);
   await waitFor(() => {
     expect(queryClient.getQueryState(batchQueryKey)?.status).toBe("error");
   });
   expect(queryClient.getQueryState(batchQueryKey)?.error).toMatchObject({
     message: "Lineage batch response contains an unrequested or unbound item",
   });
-  expect(
-    queryClient.getQueryData(
-      profileBindingAdmissionQueryKey(selector, runId, temporalScope),
-    ),
-  ).toMatchObject({ outcome: "rejected" });
-  expect(
-    queryClient.getQueryData(
-      boundLineageQueryKey(selector, runId, temporalScope),
-    ),
-  ).toBeUndefined();
+  expect(postSpy.mock.calls).toEqual([scopedLineageBatchCall]);
+  expect(queryClient.getQueryData(admissionKey)).toMatchObject({
+    outcome: "rejected",
+    generation: 1,
+  });
+  expect(queryClient.getQueryData(boundQueryKey)).toBeUndefined();
 
-  const row = screen.getByTestId("overview-decision-quantity");
   await waitFor(() =>
-    expect(row).toHaveAttribute(
+    expect(screen.getByTestId("overview-decision-quantity")).toHaveAttribute(
       "data-profile-binding-status",
       "not_established",
     ),
   );
+  const row = screen.getByTestId("overview-decision-quantity");
   const quantity = within(row).getByTestId("quantity");
   expect(quantity).toHaveAttribute("data-lineage-status", "verified");
   expect(quantity).toHaveAttribute(
@@ -469,6 +489,12 @@ async function expectSelectedProfileRefusal(queryClient: QueryClient) {
   expect(
     screen.queryByTestId("trust-verification-status"),
   ).not.toBeInTheDocument();
+  expect(postSpy.mock.calls).toEqual([scopedLineageBatchCall]);
+  expect(queryClient.getQueryData(admissionKey)).toMatchObject({
+    outcome: "rejected",
+    generation: 1,
+  });
+  expect(queryClient.getQueryData(boundQueryKey)).toBeUndefined();
 }
 
 function profileGraph(options: {

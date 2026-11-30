@@ -140,7 +140,7 @@ def replay_under_original_rules(
     """
 
     closed_registry = _closed_registry(closed_pdc, rule_change_record)
-    current_registry = _current_registry(rule_change_record, fallback=closed_registry)
+    current_registry = _current_registry(rule_change_record)
     context = _rule_replay_context(
         closed_pdc=closed_pdc,
         rule_change_record=rule_change_record,
@@ -180,7 +180,7 @@ def replay_under_new_rules(
     """
 
     closed_registry = _closed_registry(closed_pdc, rule_change_record)
-    current_registry = _current_registry(rule_change_record, fallback=closed_registry)
+    current_registry = _current_registry(rule_change_record)
     context = _rule_replay_context(
         closed_pdc=closed_pdc,
         rule_change_record=rule_change_record,
@@ -195,7 +195,7 @@ def replay_under_new_rules(
         replay_context=context,
         replay_mode="new_rules",
         replay_time=replay_time,
-        alias_map=_alias_map(current_registry),
+        alias_map=_alias_map(current_registry or {}),
     )
 
 
@@ -323,7 +323,7 @@ def _replay_with_registry(
     *,
     closed_pdc: Mapping[str, Any],
     rule_change_record: Mapping[str, Any],
-    registry: Mapping[str, Any],
+    registry: Mapping[str, Any] | None,
     replay_context: Mapping[str, Any],
     replay_mode: str,
     replay_time: str | datetime | None,
@@ -331,10 +331,12 @@ def _replay_with_registry(
 ) -> dict[str, Any]:
     generated = _iso_time(replay_time)
     claims = _claim_rows(closed_pdc)
-    rule_index = _rules_by_requirement(registry)
+    selected_registry = registry or {}
+    rule_index = _rules_by_requirement(selected_registry)
     semantic_outputs: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
-    for claim in claims:
+    claims_to_replay = claims if registry is not None else []
+    for claim in claims_to_replay:
         claim_id = _claim_id(claim)
         for requirement_id in _claim_requirement_refs(claim):
             current_requirement_id = alias_map.get(requirement_id, requirement_id)
@@ -379,11 +381,23 @@ def _replay_with_registry(
         key=lambda row: (str(row["claim_id"]), str(row["requirement_id"])),
     )
     closed_outputs = _closed_semantic_outputs(closed_pdc)
-    replay_status, reproduces_closed_outputs = _semantic_replay_status(
-        replay_mode=replay_mode,
-        semantic_outputs=semantic_outputs,
-        closed_outputs=closed_outputs,
-    )
+    if registry is None:
+        issues.append(
+            _issue(
+                "rule_replay_current_registry_not_established",
+                "Current-rule replay requires its selected rule registry.",
+                severity="fail",
+            )
+        )
+    replay_available = registry is not None and (replay_mode != "new_rules" or not issues)
+    if replay_available:
+        replay_status, reproduces_closed_outputs = _semantic_replay_status(
+            replay_mode=replay_mode,
+            semantic_outputs=semantic_outputs,
+            closed_outputs=closed_outputs,
+        )
+    else:
+        replay_status, reproduces_closed_outputs = "not_established", False
     if replay_mode == "original_rules" and replay_status == "mismatch":
         issues.append(
             _issue(
@@ -403,18 +417,18 @@ def _replay_with_registry(
         "semantic_replay_status": replay_status,
         "reproduces_closed_outputs": reproduces_closed_outputs,
         "closed_case_historical_meaning": "preserved",
-        "rule_registry_ref": _registry_ref(registry),
-        "rule_registry_version": _text(registry.get("version")),
+        "rule_registry_ref": _registry_ref(selected_registry),
+        "rule_registry_version": _text(selected_registry.get("version")),
         "rule_evolution_replay_context": dict(replay_context),
         "research_replay": research_replay,
         "research_replay_status": _text(research_replay.get("replay_status"))
         if isinstance(research_replay, Mapping)
         else "legacy_missing",
-        "semantic_outputs": semantic_outputs,
+        "semantic_outputs": semantic_outputs if replay_available else None,
         "closed_semantic_outputs_ref": _closed_outputs_ref(closed_pdc, closed_outputs),
         "summary": {
             "claim_count": len(claims),
-            "semantic_output_count": len(semantic_outputs),
+            "semantic_output_count": len(semantic_outputs) if replay_available else None,
             "issue_count": len(issues),
         },
         "issues": issues,
@@ -487,7 +501,7 @@ def _rule_replay_context(
     closed_pdc: Mapping[str, Any],
     rule_change_record: Mapping[str, Any],
     closed_registry: Mapping[str, Any],
-    current_registry: Mapping[str, Any],
+    current_registry: Mapping[str, Any] | None,
     replay_time: str | datetime | None,
 ) -> dict[str, Any]:
     context = build_rule_evolution_replay_context(
@@ -523,6 +537,19 @@ def _compare_semantic_outputs(
     original_outputs: object,
     new_outputs: object,
 ) -> dict[str, Any]:
+    if new_outputs is None:
+        return {
+            "status": "not_established",
+            "changed_claim_ids": [],
+            "changed_requirement_ids": [],
+            "diffs": [],
+            "summary": {
+                "difference_count": None,
+                "changed_claim_count": None,
+                "changed_requirement_count": None,
+            },
+        }
+
     original_by_key = _outputs_by_key(original_outputs)
     new_by_key = _outputs_by_key(new_outputs)
     diffs: list[dict[str, Any]] = []
@@ -617,6 +644,7 @@ def _public_comparison_report(
     trigger: Mapping[str, Any],
     generated_at: str,
 ) -> dict[str, Any]:
+    comparison_available = comparison.get("status") != "not_established"
     return {
         "schema_version": RULE_REPLAY_PUBLIC_REPORT_SCHEMA_VERSION,
         "case_id": _case_id(closed_pdc),
@@ -632,10 +660,12 @@ def _public_comparison_report(
             else "review_required"
             if trigger["lifecycle_action"] == "review_required"
             else "current"
+            if comparison_available
+            else "not_established"
         ),
         "changed_claim_ids": list(comparison.get("changed_claim_ids") or []),
         "changed_requirement_ids": list(comparison.get("changed_requirement_ids") or []),
-        "public_diff_required": bool(comparison.get("diffs")),
+        "public_diff_required": bool(comparison.get("diffs")) if comparison_available else None,
         "silent_upgrade_allowed": False,
         "authoritative_for": ["public_rule_replay_comparison"],
         "may_not_use_for": [
@@ -809,6 +839,8 @@ def _comparison_status(
         return "mandatory_revalidation_required"
     if trigger.get("triggered"):
         return "review_required"
+    if comparison.get("status") == "not_established":
+        return "not_established"
     if comparison.get("status") == "changed":
         return "changed_no_mandatory_revalidation"
     return "compatible"
@@ -843,17 +875,31 @@ def _closed_registry(
     return registry
 
 
-def _current_registry(
-    rule_change_record: Mapping[str, Any],
-    *,
-    fallback: Mapping[str, Any],
-) -> Mapping[str, Any]:
-    registry = (
-        rule_change_record.get("to_rule_registry")
-        or rule_change_record.get("current_rule_registry")
-        or rule_change_record.get("rule_evolution_registry")
+def _current_registry(rule_change_record: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    registry = next(
+        (
+            rule_change_record[field]
+            for field in ("to_rule_registry", "current_rule_registry", "rule_evolution_registry")
+            if rule_change_record.get(field) is not None
+        ),
+        None,
     )
-    return registry if isinstance(registry, Mapping) else fallback
+    if (
+        not isinstance(registry, Mapping)
+        or _registry_ref(registry) is None
+        or _text(registry.get("version")) is None
+    ):
+        return None
+    rules = registry.get("rule_refs")
+    if (
+        not isinstance(rules, Sequence)
+        or isinstance(rules, (str, bytes, bytearray))
+        or any(
+            not isinstance(rule, Mapping) or not _text(rule.get("requirement_id")) for rule in rules
+        )
+    ):
+        return None
+    return registry
 
 
 def _claim_rows(closed_pdc: Mapping[str, Any]) -> list[Mapping[str, Any]]:

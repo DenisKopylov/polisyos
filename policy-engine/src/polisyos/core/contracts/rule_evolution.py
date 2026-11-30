@@ -214,49 +214,64 @@ def build_rule_evolution_replay_context(
     *,
     case_id: str,
     closed_case_rule_registry: Mapping[str, Any],
-    current_rule_registry: Mapping[str, Any],
+    current_rule_registry: Mapping[str, Any] | None,
     closure_time: str,
     replay_time: str,
 ) -> dict[str, Any]:
-    """Build the replay context that preserves closed-case rule semantics."""
+    """Build the replay context that preserves closed-case rule semantics.
+
+    An absent current registry leaves its compatibility and effective time unknown.
+    """
 
     original_hashes = _logic_hashes_by_requirement(closed_case_rule_registry)
-    current_hashes = _logic_hashes_by_requirement(current_rule_registry)
-    alias_map = {
-        str(row["from_requirement_id"]): str(row["to_requirement_id"])
-        for row in _mapping_rows(current_rule_registry.get("alias_remaps"))
-        if _text(row.get("from_requirement_id")) and _text(row.get("to_requirement_id"))
-    }
-    mismatches = []
-    for requirement_id, original_hash in original_hashes.items():
-        current_requirement_id = alias_map.get(requirement_id, requirement_id)
-        current_hash = current_hashes.get(current_requirement_id)
-        if current_hash != original_hash:
-            mismatches.append(
-                {
-                    "requirement_id": requirement_id,
-                    "current_requirement_id": current_requirement_id,
-                    "original_logic_hash": original_hash,
-                    "current_logic_hash": current_hash,
-                }
-            )
-    current_semantic_change = bool(current_rule_registry.get("semantic_changes") or mismatches)
-    replay_mode = "original_logic" if current_semantic_change else "current_logic_compatible"
-    annotation = public_rule_evolution_annotation(current_rule_registry)
-    annotation["legacy_case_annotation"] = (
-        "replayed_under_original_logic"
-        if current_semantic_change
-        else "current_logic_compatible_with_closure"
+    current_hashes: dict[str, str] = {}
+    mismatches: list[dict[str, str | None]] = []
+    current_semantic_change: bool | None = None
+    annotation: dict[str, Any] = {}
+    if current_rule_registry is not None:
+        current_hashes = _logic_hashes_by_requirement(current_rule_registry)
+        alias_map = {
+            str(row["from_requirement_id"]): str(row["to_requirement_id"])
+            for row in _mapping_rows(current_rule_registry.get("alias_remaps"))
+            if _text(row.get("from_requirement_id")) and _text(row.get("to_requirement_id"))
+        }
+        for requirement_id, original_hash in original_hashes.items():
+            current_requirement_id = alias_map.get(requirement_id, requirement_id)
+            current_hash = current_hashes.get(current_requirement_id)
+            if current_hash != original_hash:
+                mismatches.append(
+                    {
+                        "requirement_id": requirement_id,
+                        "current_requirement_id": current_requirement_id,
+                        "original_logic_hash": original_hash,
+                        "current_logic_hash": current_hash,
+                    }
+                )
+        current_semantic_change = bool(current_rule_registry.get("semantic_changes") or mismatches)
+        annotation = public_rule_evolution_annotation(current_rule_registry)
+        annotation["legacy_case_annotation"] = (
+            "replayed_under_original_logic"
+            if current_semantic_change
+            else "current_logic_compatible_with_closure"
+        )
+
+    selected_current = current_rule_registry or {}
+    replay_mode = (
+        "current_logic_compatible" if current_semantic_change is False else "original_logic"
     )
+    if current_semantic_change is None:
+        revalidation_state = "not_established"
+    else:
+        revalidation_state = "legacy_replay_only" if current_semantic_change else "not_required"
     return {
         "schema_version": RULE_EVOLUTION_REPLAY_SCHEMA_VERSION,
         "case_id": _required_text(case_id, "case_id"),
         "replay_mode": replay_mode,
         "semantic_change_detected": current_semantic_change,
         "original_rule_registry_ref": _registry_ref(closed_case_rule_registry),
-        "current_rule_registry_ref": _registry_ref(current_rule_registry),
+        "current_rule_registry_ref": _registry_ref(selected_current),
         "original_rule_registry_version": _text(closed_case_rule_registry.get("version")),
-        "current_rule_registry_version": _text(current_rule_registry.get("version")),
+        "current_rule_registry_version": _text(selected_current.get("version")),
         "original_logic_hashes": original_hashes,
         "current_logic_hashes": current_hashes,
         "logic_hash_mismatches": mismatches,
@@ -265,14 +280,14 @@ def build_rule_evolution_replay_context(
             "closure_time": _required_text(closure_time, "closure_time"),
             "replay_time": _required_text(replay_time, "replay_time"),
             "closed_registry_effective_at": _text(closed_case_rule_registry.get("effective_at")),
-            "current_registry_effective_at": _text(current_rule_registry.get("effective_at")),
+            "current_registry_effective_at": _text(selected_current.get("effective_at")),
         },
         "revalidation_state": {
-            "state": "legacy_replay_only" if current_semantic_change else "not_required",
+            "state": revalidation_state,
             "affected_requirement_ids": [
                 str(row["requirement_id"]) for row in mismatches if _text(row.get("requirement_id"))
             ],
-            "closed_cases_replay_under_original_logic": current_semantic_change,
+            "closed_cases_replay_under_original_logic": replay_mode == "original_logic",
         },
         "public_annotation": annotation,
         "may_not_use_for": [

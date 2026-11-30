@@ -3,6 +3,8 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -195,9 +197,13 @@ def test_original_replay_fails_closed_when_closed_outputs_do_not_match() -> None
     assert {issue["code"] for issue in replay["issues"]} == {"closed_rule_replay_output_mismatch"}
 
 
-def test_replay_under_new_rules_exposes_changed_admissibility() -> None:
+@pytest.mark.parametrize(
+    "registry_field", ["to_rule_registry", "current_rule_registry", "rule_evolution_registry"]
+)
+def test_replay_under_new_rules_exposes_changed_admissibility(registry_field: str) -> None:
     closed_case = _closed_case()
     change_record = _stricter_change_record(closed_case["rule_evolution_registry"])
+    change_record[registry_field] = change_record.pop("to_rule_registry")
 
     replay = replay_under_new_rules(
         closed_case,
@@ -244,9 +250,115 @@ def test_comparison_report_triggers_mandatory_revalidation_and_claim_lifecycle(
         "revalidation_required"
     )
 
-    store = FileSystemCAS(tmp_path / "cas")
-    ref = persist_rule_replay_comparison_report(report, store=store)
-    assert from_canonical_bytes(store.get_bytes(ref.artifact_id)) == report
+    cas_root = tmp_path / "cas"
+    ref = persist_rule_replay_comparison_report(report, store=FileSystemCAS(cas_root))
+    assert from_canonical_bytes(FileSystemCAS(cas_root).get_bytes(ref.artifact_id)) == report
+
+
+@pytest.mark.parametrize(
+    ("missing", "change_class"),
+    [
+        pytest.param("registry", "stricter_admissibility", id="selected-current-withdrawn"),
+        pytest.param("registry_type", "editorial", id="malformed-current-under-editorial"),
+        pytest.param("rule_refs", "stricter_admissibility", id="registry-body-missing"),
+    ],
+)
+def test_current_registry_nonreceipt_does_not_erase_original_replay(
+    tmp_path: Path, missing: str, change_class: str
+) -> None:
+    closed_case = _closed_case()
+    original_registry = closed_case["rule_evolution_registry"]
+    change = _stricter_change_record(original_registry)
+    change["change_class"] = change_class
+    if missing == "registry":
+        del change["to_rule_registry"]
+    elif missing == "registry_type":
+        change["to_rule_registry"] = "not a registry"
+    else:
+        del change["to_rule_registry"]["rule_refs"]
+
+    report = build_rule_replay_comparison_report(
+        closed_case, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    original = report["original_replay"]
+    assert original["semantic_replay_status"] == "match"
+    assert original["semantic_outputs"] == closed_case["closed_semantic_outputs"]
+    assert original["rule_registry_ref"] == original_registry["rule_registry_ref"]
+    context = original["rule_evolution_replay_context"]
+    assert context["replay_mode"] == "original_logic"
+    assert context["original_rule_registry_ref"] == original_registry["rule_registry_ref"]
+    assert context["current_rule_registry_ref"] is None
+    assert context["semantic_change_detected"] is None
+    assert context["time_roles"]["current_registry_effective_at"] is None
+    assert context["public_annotation"] == {}
+
+    new = report["new_replay"]
+    assert new["semantic_replay_status"] == "not_established"
+    assert new["semantic_outputs"] is None
+    assert new["rule_registry_ref"] is None
+    assert new["rule_registry_version"] is None
+    assert {issue["code"] for issue in new["issues"]} == {
+        "rule_replay_current_registry_not_established",
+    }
+    assert report["comparison"]["status"] == "not_established"
+    assert report["comparison"]["diffs"] == []
+    assert report["comparison"]["summary"]["difference_count"] is None
+
+    public = report["public_comparison_report"]
+    assert public["public_diff_required"] is None
+    assert public["closed_case_historical_meaning"] == "preserved"
+    assert public["silent_upgrade_allowed"] is False
+    if change_class == "stricter_admissibility":
+        assert report["status"] == "mandatory_revalidation_required"
+        assert report["revalidation_trigger"]["mandatory_revalidation"] is True
+        assert report["revalidation_trigger"]["triggered"] is True
+        assert public["current_guidance_publishability"] == "revalidation_required"
+        lifecycle = report["lifecycle_reissue_report"]["public_revision_state"]
+        assert lifecycle["affected_claim_ids"] == ["claim_credit_gap"]
+        assert lifecycle["rule_evolution_public_annotation"] == {}
+    else:
+        assert report["status"] == "not_established"
+        assert report["revalidation_trigger"]["triggered"] is False
+        assert public["current_guidance_publishability"] == "not_established"
+        assert report["lifecycle_reissue_report"] is None
+
+    cas_root = tmp_path / "cas"
+    ref = persist_rule_replay_comparison_report(report, store=FileSystemCAS(cas_root))
+    assert from_canonical_bytes(FileSystemCAS(cas_root).get_bytes(ref.artifact_id)) == report
+
+
+@pytest.mark.parametrize(
+    ("missing", "issue_code"),
+    [("logic", "rule_replay_logic_unexecutable"), ("rule", "rule_replay_rule_missing")],
+)
+def test_selected_current_registry_without_executable_rule_cannot_establish_comparison(
+    missing: str, issue_code: str
+) -> None:
+    closed_case = _closed_case()
+    change = _stricter_change_record(closed_case["rule_evolution_registry"])
+    change["change_class"] = "editorial"
+    current_registry = change["to_rule_registry"]
+    if missing == "logic":
+        del current_registry["rule_refs"][0]["logic"]
+    else:
+        current_registry["rule_refs"].clear()
+
+    report = build_rule_replay_comparison_report(
+        closed_case, change, replay_time="2026-07-02T00:00:00+00:00"
+    )
+    assert report["original_replay"]["semantic_outputs"] == closed_case["closed_semantic_outputs"]
+    new = report["new_replay"]
+    assert new["rule_registry_ref"] == current_registry["rule_registry_ref"]
+    assert new["semantic_replay_status"] == "not_established"
+    assert new["semantic_outputs"] is None
+    assert {issue["code"] for issue in new["issues"]} == {issue_code}
+    assert report["comparison"]["status"] == "not_established"
+    assert report["comparison"]["summary"]["difference_count"] is None
+    assert (
+        report["public_comparison_report"]["current_guidance_publishability"] == "not_established"
+    )
+    assert report["public_comparison_report"]["public_diff_required"] is None
+    assert report["lifecycle_reissue_report"] is None
 
 
 def test_c33_change_class_table_distinguishes_notice_from_mandatory_revalidation() -> None:

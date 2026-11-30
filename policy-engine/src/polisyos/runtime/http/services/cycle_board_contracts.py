@@ -16,11 +16,11 @@ from polisyos.runtime.http.services.governed_projections import (
     ProjectionId,
     SurfaceReadinessPayload,
 )
+from polisyos.runtime.quality import DesignProblem
 from polisyos.runtime.quality.acquisition_movement import (  # Pydantic resolves nested DTOs.
     MovementRecord,
     MovementRowProjection,
 )
-from polisyos.runtime.quality.design_problem import DesignProblem
 
 CYCLE_BOARD_PACKET_SCHEMA_VERSION = "policyos.runtime.cycle_board_packet.v1"
 CYCLE_BOARD_PROJECTION_RULE_VERSION = "policyos.runtime.depth_n_cycle_board.v2"

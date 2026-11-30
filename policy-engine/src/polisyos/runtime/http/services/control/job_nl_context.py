@@ -16,8 +16,8 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.control.job_scope_admission import (
         _ControlEvaluationSafetyResult,
     )
+    from polisyos.runtime.quality import DesignProblem
     from polisyos.runtime.quality.cycle_substrate import VerifiedNLJobScope
-    from polisyos.runtime.quality.design_problem import DesignProblem
     from polisyos.runtime.quality.evaluation_modes import ExecutionIntentBand
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationContextHandoffV1,

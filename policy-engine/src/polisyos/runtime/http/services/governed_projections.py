@@ -37,10 +37,10 @@ from polisyos.runtime.http.services.export_replay import (
 from polisyos.runtime.http.services.governed_projection_dependencies import (
     dependency_manifest_matches,
 )
+from polisyos.runtime.quality import DesignProblem
 from polisyos.runtime.quality.confidence_ledger import (
     ConfidenceLedgerSemanticReceiptProjection,
 )
-from polisyos.runtime.quality.design_problem import DesignProblem
 from polisyos.runtime.quality.non_data_acquisition import load_non_data_projection_source
 
 if TYPE_CHECKING:

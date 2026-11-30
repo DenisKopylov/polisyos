@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 
     from polisyos.core import run
     from polisyos.core.artifacts import ArtifactRef
+    from polisyos.runtime.quality import DesignProblem
     from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContext
-    from polisyos.runtime.quality.design_problem import DesignProblem
 
     from ..control_plane_store import (
         ControlJobExecutionAdmission,
@@ -85,6 +85,7 @@ def _candidate_simulation_is_current(
         ArtifactRef,
         artifact_ref_identity_key,
     )
+    from polisyos.runtime.quality import DesignProblem
     from polisyos.runtime.quality.candidate_simulation import (
         CandidateSimulationContextHandoff,
         CandidateSimulationContextOffer,
@@ -98,7 +99,6 @@ def _candidate_simulation_is_current(
         cycle_job_profile_selection_ref,
         is_supported_cycle_substrate_context_job_artifact,
     )
-    from polisyos.runtime.quality.design_problem import DesignProblem
 
     binding = candidate_simulation_context_binding
     handoff = binding.get("handoff")

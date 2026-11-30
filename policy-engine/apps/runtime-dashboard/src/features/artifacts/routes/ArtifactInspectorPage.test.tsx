@@ -1,10 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { onTestFinished } from "vitest";
 
 import { RuntimeApiRequestError } from "@/api/http";
 import type { components } from "@/api/types";
 import { artifactContentSchema } from "@/api/validators";
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
@@ -96,17 +99,16 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
   const actual = await vi.importActual<
     typeof import("@/shared/i18n/LocaleProvider")
   >("@/shared/i18n/LocaleProvider");
-  return {
-    ...actual,
-    useI18n: () => ({
-      label: (
-        _namespace: string,
-        value: string | null | undefined,
-        fallback: string,
-      ) => fallback ?? value ?? "",
+  function useI18n() {
+    return {
+      ...actual.useI18n(),
       t: (key: string, payload?: Record<string, unknown>) =>
         payload ? `${key}:${JSON.stringify(payload)}` : key,
-    }),
+    };
+  }
+  return {
+    ...actual,
+    useI18n,
   };
 });
 
@@ -188,6 +190,15 @@ function renderArtifactPage(
     path: "/artifacts/:artifactId",
     initialEntry,
   });
+}
+
+function SwitchToUkrainian() {
+  const { setLocale } = useI18n();
+  return (
+    <button type="button" onClick={() => setLocale("uk")}>
+      Switch to Ukrainian
+    </button>
+  );
 }
 
 describe("ArtifactInspectorPage", () => {
@@ -307,6 +318,54 @@ describe("ArtifactInspectorPage", () => {
       isError: false,
       isLoading: false,
     });
+  });
+
+  it("updates the kind name on locale change for the same selected manifest", async () => {
+    const previousLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    const previousLanguage = document.documentElement.lang;
+    onTestFinished(() => {
+      if (previousLocale === null) {
+        window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+      }
+      document.documentElement.lang = previousLanguage;
+    });
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    const user = userEvent.setup();
+    useArtifactManifestMock.mockReturnValue({
+      ...DEFAULT_MANIFEST_QUERY_RESULT,
+      data: {
+        artifact: {
+          ...DEFAULT_MANIFEST_QUERY_RESULT.data.artifact,
+          kind: "lex.legal_report",
+        },
+      },
+    });
+    renderRouteWithProviders({
+      element: (
+        <>
+          <SwitchToUkrainian />
+          <ArtifactInspectorPage />
+        </>
+      ),
+      path: "/artifacts/:artifactId",
+      initialEntry: `/artifacts/artifact-1?tab=schema&manifest_profile_sha256=${DEFAULT_PROFILE}`,
+    });
+
+    expect(screen.getByText("Legal report", { selector: "dd" })).toBeVisible();
+    expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
+      DEFAULT_PROFILE,
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Switch to Ukrainian" }),
+    );
+    expect(
+      screen.getByText("Юридичний звіт", { selector: "dd" }),
+    ).toBeVisible();
+    expect(screen.getByTestId("artifact-resolved-profile")).toHaveTextContent(
+      DEFAULT_PROFILE,
+    );
   });
 
   it.each([404, 403])(

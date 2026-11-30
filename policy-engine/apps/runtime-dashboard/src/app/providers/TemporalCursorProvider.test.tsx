@@ -1,13 +1,33 @@
 import type { PropsWithChildren } from "react";
-import { act, renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { useTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
+import { LocaleProvider, useI18n } from "@/shared/i18n/LocaleProvider";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { TemporalScrubber, useTemporalCursor } from "@/shared/ui/temporal";
 
 import { TemporalCursorProvider } from "./TemporalCursorProvider";
 
 function wrapper({ children }: PropsWithChildren) {
   return <TemporalCursorProvider>{children}</TemporalCursorProvider>;
+}
+
+function AppLanguageControl() {
+  const { locale, setLocale } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={() => setLocale(locale === "uk" ? "en" : "uk")}
+    >
+      Switch app language
+    </button>
+  );
 }
 
 describe("TemporalCursorProvider", () => {
@@ -46,6 +66,97 @@ describe("TemporalCursorProvider", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("uses the app locale for visible, spoken and slider dates without changing the selected query", () => {
+    const originalUrl = window.location.href;
+    const originalHistoryState = window.history.state;
+    const originalLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    const originalLanguage = document.documentElement.lang;
+    const browserLanguage = vi
+      .spyOn(window.navigator, "language", "get")
+      .mockReturnValue("en-US");
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-04-20T12:00:00Z"));
+    onTestFinished(() => {
+      vi.useRealTimers();
+      browserLanguage.mockRestore();
+      window.history.replaceState(originalHistoryState, "", originalUrl);
+      if (originalLocale === null) {
+        window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, originalLocale);
+      }
+      document.documentElement.lang = originalLanguage;
+    });
+
+    const selectedValidAt = "2026-04-16T12:00:00.000Z";
+    const selectedTxAt = "2026-04-18T12:00:00.000Z";
+    const initialQuery = new URLSearchParams({
+      branch: "main",
+      tab: "overview",
+      tx_at: selectedTxAt,
+      valid_at: "2026-04-15T12:00:00.000Z",
+    });
+    window.history.replaceState({}, "", `/runs/run-1?${initialQuery}`);
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+    render(
+      <LocaleProvider>
+        <TemporalCursorProvider>
+          <AppLanguageControl />
+          <TemporalScrubber />
+        </TemporalCursorProvider>
+      </LocaleProvider>,
+    );
+
+    expect(document.documentElement.lang).toBe("uk");
+    const slider = screen.getByRole("slider", { name: "Temporal cursor" });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+
+    const savedQuery = window.location.search;
+    const selection = new URLSearchParams(savedQuery);
+    expect(selection.get("valid_at")).toBe(selectedValidAt);
+    expect(selection.get("tx_at")).toBe(selectedTxAt);
+    expect(selection.get("branch")).toBe("main");
+    expect(selection.get("tab")).toBe("overview");
+
+    const toggleLanguage = screen.getByRole("button", {
+      name: "Switch app language",
+    });
+    fireEvent.click(toggleLanguage);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+
+    function expectSelectedDates(locale: "en-US" | "uk-UA") {
+      const formatter = new Intl.DateTimeFormat(locale, {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      });
+      const validDate = formatter.format(new Date(selectedValidAt));
+      const recordedDate = formatter.format(new Date(selectedTxAt));
+      const announcement = `Policy time moved to ${validDate}; knowledge as of ${recordedDate}`;
+      expect(screen.getByText(validDate)).toBeInTheDocument();
+      expect(slider).toHaveAttribute("aria-valuetext", announcement);
+      expect(screen.getByText(announcement)).toHaveAttribute(
+        "aria-live",
+        "polite",
+      );
+      expect(slider).toHaveAttribute(
+        "aria-valuenow",
+        String(Date.parse(selectedValidAt)),
+      );
+      expect(window.location.search).toBe(savedQuery);
+    }
+
+    expectSelectedDates("en-US");
+    fireEvent.click(toggleLanguage);
+    expect(document.documentElement.lang).toBe("uk");
+    expectSelectedDates("uk-UA");
   });
 
   it("steps and clamps valid time to the known range", () => {

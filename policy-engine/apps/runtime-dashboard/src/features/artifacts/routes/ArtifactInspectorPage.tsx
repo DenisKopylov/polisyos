@@ -93,9 +93,6 @@ export default function ArtifactInspector() {
 
   const manifestSummary = useMemo(
     () => ({
-      kind: manifest?.kind
-        ? label("artifactKinds", manifest.kind, manifest.kind)
-        : "-",
       created: formatDate(manifest?.created_at),
       producer: manifest?.producer_component ?? "-",
       size: manifest ? formatBytes(manifest.byte_size) : "-",
@@ -250,7 +247,9 @@ export default function ArtifactInspector() {
           <dl className="grid grid-cols-1 gap-3 text-sm md:grid-cols-2 lg:grid-cols-5">
             <div>
               <dt className="text-muted">{t("pages.artifacts.fields.kind")}</dt>
-              <dd>{manifestSummary.kind}</dd>
+              <dd>
+                {label("artifactKinds", manifest.kind, manifest.kind || "-")}
+              </dd>
             </div>
             <div>
               <dt className="text-muted">

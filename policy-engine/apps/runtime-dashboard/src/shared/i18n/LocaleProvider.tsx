@@ -66,15 +66,25 @@ function humanize(value: string): string {
 }
 
 function readPathValue(source: unknown, path: string): string | null {
-  const segments = path.split(".");
-  let current: unknown = source;
-  for (const segment of segments) {
-    if (!current || typeof current !== "object" || !(segment in current)) {
-      return null;
-    }
-    current = (current as Record<string, unknown>)[segment];
+  if (!source || typeof source !== "object") {
+    return null;
   }
-  return typeof current === "string" ? current : null;
+
+  const entries = source as Record<string, unknown>;
+  const exact = Object.hasOwn(entries, path) ? entries[path] : undefined;
+  if (typeof exact === "string") {
+    return exact;
+  }
+
+  const separator = path.indexOf(".");
+  if (separator === -1) {
+    return null;
+  }
+
+  const segment = path.slice(0, separator);
+  return Object.hasOwn(entries, segment)
+    ? readPathValue(entries[segment], path.slice(separator + 1))
+    : null;
 }
 
 function createI18nContextValue(

@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Clock } from "lucide-react";
 
+import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
+import { toIntlLocale } from "@/shared/i18n/locale";
 import {
   formatTemporalAnnouncement,
   formatTemporalDate,
   normalizeTemporalInstant,
   type TemporalEventPoint,
+  type TemporalScope,
 } from "@/shared/lib/domain/temporal";
 import { useMaybeTemporalCursor } from "./TemporalRuntimeBridge";
 import { useMaybeReducedMotionPreference } from "@/shared/a11y";
@@ -50,7 +53,19 @@ function TemporalScrubberInner({
 }: TemporalScrubberProps & { cursor: TemporalCursor }) {
   const mergedLabels = { ...DEFAULT_LABELS, ...labels };
   const { prefersReducedMotion } = useMaybeReducedMotionPreference();
-  const [announcement, setAnnouncement] = useState("");
+  const { locale } = useOptionalI18n();
+  const intlLocale = toIntlLocale(locale);
+  const [announcedScope, setAnnouncedScope] = useState<Pick<
+    TemporalScope,
+    "txAt" | "validAt"
+  > | null>(null);
+  const announcement = useMemo(
+    () =>
+      announcedScope
+        ? formatTemporalAnnouncement(announcedScope, intlLocale)
+        : "",
+    [announcedScope, intlLocale],
+  );
   const announceTimerRef = useRef<number | null>(null);
   const commitTimerRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -104,15 +119,7 @@ function TemporalScrubberInner({
         window.clearTimeout(announceTimerRef.current);
       }
       announceTimerRef.current = window.setTimeout(() => {
-        setAnnouncement(
-          formatTemporalAnnouncement(
-            {
-              txAt,
-              validAt,
-            },
-            navigator.language,
-          ),
-        );
+        setAnnouncedScope({ txAt, validAt });
       }, ANNOUNCE_DELAY_MS);
     },
     [],
@@ -197,7 +204,7 @@ function TemporalScrubberInner({
       txAt: effectiveTxAt,
       validAt: effectiveValidAt,
     },
-    navigator.language,
+    intlLocale,
   );
 
   return (
@@ -261,7 +268,7 @@ function TemporalScrubberInner({
         {announcement}
       </span>
       <span className="text-muted hidden min-w-[9rem] text-right font-mono text-[11px] md:block">
-        {formatTemporalDate(effectiveValidAt, navigator.language)}
+        {formatTemporalDate(effectiveValidAt, intlLocale)}
       </span>
     </div>
   );

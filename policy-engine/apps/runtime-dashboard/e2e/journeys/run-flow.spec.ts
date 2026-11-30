@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   applyRuntimeApiScenario,
@@ -6,6 +6,32 @@ import {
   readFixtureMetadata,
   waitForDashboardSurface,
 } from "../helpers/runtime-dashboard";
+
+async function tabTo(page: Page, target: Locator, limit: number) {
+  for (let step = 0; step < limit; step += 1) {
+    await page.keyboard.press("Tab");
+    if (
+      await target.evaluate((element) => element === document.activeElement)
+    ) {
+      return;
+    }
+  }
+  await expect(target).toBeFocused();
+}
+
+function observeLaunchRequests(page: Page): string[] {
+  const launchRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (
+      request.method() === "POST" &&
+      /^\/api\/v1\/control\/runs(?:\/|$)/.test(pathname)
+    ) {
+      launchRequests.push(pathname);
+    }
+  });
+  return launchRequests;
+}
 
 test.describe("runtime-dashboard run flow", () => {
   test.beforeEach(async ({ page }) => {
@@ -167,4 +193,49 @@ test.describe("runtime-dashboard run flow", () => {
     await waitForDashboardSurface(page, "run-compare");
     await expect(page.locator("main table").first()).toBeVisible();
   });
+
+  test("quick analysis opens Clerk without launching a run", async ({
+    page,
+  }) => {
+    const launchRequests = observeLaunchRequests(page);
+    await page.goto("/welcome");
+
+    const quickAnalysis = page.getByRole("link", { name: "Quick Analysis" });
+    await expect(quickAnalysis).toHaveAttribute("href", "/?mode=clerk");
+    await tabTo(page, quickAnalysis, 12);
+    await page.keyboard.press("Enter");
+
+    await expect(page).toHaveURL("/");
+    await expect(page.getByRole("log")).toBeVisible();
+    await expect(page.getByRole("main")).toBeFocused();
+    expect(launchRequests).toEqual([]);
+  });
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1440, height: 900 },
+  ]) {
+    test(`blocked-run replan keeps keyboard context at ${viewport.width}px`, async ({
+      page,
+    }) => {
+      const { core_run_id: runId } = readFixtureMetadata();
+      const launchRequests = observeLaunchRequests(page);
+      await page.setViewportSize(viewport);
+      await page.goto(`/runs/${runId}/overview`);
+      await waitForDashboardSurface(page, "run-overview");
+
+      const replan = page.getByRole("link", { name: /^replan$/i });
+      await expect(replan).toHaveAttribute("href", `/compose?fromRun=${runId}`);
+      await tabTo(page, replan, 50);
+      await page.keyboard.press("Enter");
+      await expect(page).toHaveURL(`/compose?fromRun=${runId}`);
+      await waitForDashboardSurface(page, "composer");
+
+      await expect(page.getByRole("main")).toBeFocused();
+      const brief = page.getByTestId("composer-operator-brief");
+      await expect(brief).toBeVisible();
+      await tabTo(page, brief, 20);
+      expect(launchRequests).toEqual([]);
+    });
+  }
 });

@@ -17,6 +17,27 @@ import {
   toIntlLocale,
 } from "@/shared/i18n/locale";
 
+const artifactKindLabels = [
+  ["scientist.decision_packet", "Decision packet", "Decision packet"],
+  ["scientist.decision_card", "Decision card", "Decision card"],
+  ["scientist.preflight_report", "Preflight report", "Preflight report"],
+  ["scientist.evaluator_report", "Evaluator report", "Evaluator report"],
+  [
+    "scientist.reproducibility_manifest",
+    "Reproducibility manifest",
+    "Маніфест відтворюваності",
+  ],
+  ["lex.legal_report", "Legal report", "Юридичний звіт"],
+  ["fabric.quality_report", "Quality report", "Звіт якості"],
+  [
+    "ir.causal_effect_report",
+    "Causal effect report",
+    "Звіт про\u00a0causal effect",
+  ],
+  ["ir.trinity_bundle", "Trinity bundle", "Trinity bundle"],
+  ["ir.uncertainty_envelope", "Uncertainty envelope", "Конверт невизначеності"],
+] as const;
+
 function Wrapper({ children }: PropsWithChildren) {
   return <LocaleProvider>{children}</LocaleProvider>;
 }
@@ -63,12 +84,16 @@ describe("LocaleProvider", () => {
     expect(result.current.t("missing.translation.path")).toBe(
       "missing.translation.path",
     );
-    expect(
-      result.current.label("artifactKinds", "scientist.preflight_report"),
-    ).not.toBe("scientist.preflight_report");
     expect(result.current.label("artifactKinds", "custom.preview.kind")).toBe(
       "Custom Preview Kind",
     );
+    expect(
+      result.current.label(
+        "artifactKinds",
+        "lex.unregistered_kind",
+        "Unknown kind",
+      ),
+    ).toBe("Unknown kind");
     expect(result.current.label("artifactKinds", undefined)).toBe("-");
     expect(
       result.current.label("artifactKinds", undefined, "Fallback label"),
@@ -84,10 +109,26 @@ describe("LocaleProvider", () => {
     expect(
       result.current.t("pages.evidence.contextTitle", { runId: "run-7" }),
     ).toBe("Evidence context for run run-7");
-    expect(
-      result.current.label("artifactKinds", "scientist.preflight_report"),
-    ).toBe("Scientist Preflight Report");
   });
+
+  it.each(SUPPORTED_LOCALES)(
+    "resolves all literal artifact kind labels and normal nested paths in %s",
+    (locale) => {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      const { result } = renderHook(() => useI18n(), { wrapper: Wrapper });
+
+      for (const [kind, english, ukrainian] of artifactKindLabels) {
+        const translated = locale === "en" ? english : ukrainian;
+        expect(result.current.label("artifactKinds", kind, kind)).toBe(
+          translated,
+        );
+      }
+
+      expect(result.current.t("labels.capabilityCategories.runs")).toBe(
+        locale === "en" ? "Runs" : "Запуски",
+      );
+    },
+  );
 
   it("requires useI18n to be used inside LocaleProvider", () => {
     expect(() => renderHook(() => useI18n())).toThrow(

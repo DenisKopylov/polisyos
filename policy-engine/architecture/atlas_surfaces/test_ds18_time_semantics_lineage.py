@@ -754,3 +754,65 @@ def test_first_render_root_keeps_the_existing_task_d_file_identity(
         errors: list[str] = []
         checker._validate_ds18_time_semantics_coverage(data, errors)
         assert errors == []
+
+
+def test_current_checkpoint_only_reclassifies_a_reviewed_bound_root(
+    task_d_workspace: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = "apps/runtime-dashboard/src/features/runs/routes/PublicDecisionViewerPage.tsx"
+    selector = (path, "PublicDecisionViewerPage", 0)
+    opening = (task_d_workspace / path).read_bytes()
+    main = b'<main className="mx-auto max-w-7xl px-4 py-6">'
+    assert opening.count(main) == 1
+    source = (
+        b"import { epochNonreceipt, TimeSemanticsLabel } from "
+        b'"@/shared/ui/temporal/TimeSemanticsLabel";\n'
+        + opening.replace(
+            main,
+            main + b"<TimeSemanticsLabel epochSemantics={epochNonreceipt()} />",
+        )
+    )
+    data = _register()
+    historical = data["ds18_time_semantics_coverage"]
+    old_root = checker._ds18_coverage_root_index(historical)[selector]
+    assert old_root["classification"] == "inherits_admitted_dom"
+    monkeypatch.setattr(
+        checker,
+        "DS18_TIME_SEMANTICS_DIRECT_FILES",
+        checker.DS18_TIME_SEMANTICS_DIRECT_FILES | {path},
+    )
+    with _checkpoint_with_source(task_d_workspace, monkeypatch, source, source_path=path):
+        coverage = _fresh_coverage()
+        live = checker._ds18_coverage_root_index(coverage)[selector]
+        assert live["classification"] == "decision_bearing"
+        with pytest.raises(ValueError, match="classification"):
+            checker._build_ds18_time_semantics_lineage(coverage)
+        reviewed = checker._DS18RootReclassification(
+            selector,
+            old_root["root_source_sha256"],
+            live["root_source_sha256"],
+            "inherits_admitted_dom",
+            "decision_bearing",
+        )
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RECLASSIFICATIONS", (reviewed,))
+        coverage["historical_lineage"] = checker._build_ds18_time_semantics_lineage(coverage)
+        data["ds18_time_semantics_coverage"] = coverage
+        assert checker._schema_errors(data, checker.SCHEMA_PATH) == []
+        errors: list[str] = []
+        summary = checker._validate_ds18_time_semantics_coverage(data, errors)
+        assert errors == []
+        assert summary["current_obligated_root_count"] == 126
+        steps = coverage["historical_lineage"]["source_reconciliations"]
+        assert steps[0] == historical["historical_lineage"]["source_reconciliations"][0]
+        (rebinding,) = steps[-1]["rebindings"]
+        assert "after_selector" not in rebinding
+        assert rebinding["before"]["classification"] == "inherits_admitted_dom"
+        assert rebinding["after"]["classification"] == "decision_bearing"
+
+        # Replaying an otherwise intact receipt without matching reviewed bytes fails.
+        changed = reviewed._replace(after_sha256=reviewed.before_sha256)
+        monkeypatch.setattr(checker, "DS18_CURRENT_SOURCE_ROOT_RECLASSIFICATIONS", (changed,))
+        with pytest.raises(ValueError, match="reclassification disagrees"):
+            checker._build_ds18_time_semantics_lineage(coverage)
+        checker._validate_ds18_time_semantics_lineage(coverage, errors)
+        assert any("source_reclassification_invalid" in error for error in errors)

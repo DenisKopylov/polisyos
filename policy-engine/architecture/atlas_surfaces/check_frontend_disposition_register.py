@@ -136,9 +136,18 @@ class _DS18RootAdmission(NamedTuple):
     classification: str
 
 
+class _DS18RootReclassification(NamedTuple):
+    selector: tuple[str, str, int]
+    before_sha256: str
+    after_sha256: str
+    before_classification: str
+    after_classification: str
+
+
 # Explicit current-source relocations require reviewed old and new render roots.
 DS18_CURRENT_SOURCE_ROOT_RELOCATIONS: tuple[_DS18RootRelocation, ...] = ()
 DS18_CURRENT_SOURCE_ROOT_ADMISSIONS: tuple[_DS18RootAdmission, ...] = ()
+DS18_CURRENT_SOURCE_ROOT_RECLASSIFICATIONS: tuple[_DS18RootReclassification, ...] = ()
 
 DS18_TIME_SEMANTICS_GENERATED_MANIFEST_GIT_REF = (
     "policy-engine/architecture/generated_artifacts.toml"
@@ -17964,6 +17973,39 @@ def _ds18_rebinding_destination(selector: tuple[str, str, int]) -> dict[str, str
     return {"path": selector[0], "component_identity": selector[1], "occurrence": selector[2]}
 
 
+def _ds18_verify_root_reclassifications(
+    previous: Mapping[tuple[str, str, int], Mapping[str, Any]],
+    current: Mapping[tuple[str, str, int], Mapping[str, Any]],
+    relocations: Mapping[tuple[str, str, int], tuple[str, str, int]],
+) -> None:
+    """Require independent before and after receipts for every changed obligation class."""
+    changed = {
+        selector
+        for selector in (previous.keys() & current.keys()) - relocations.keys()
+        if previous[selector]["classification"] != current[selector]["classification"]
+    }
+    declarations = DS18_CURRENT_SOURCE_ROOT_RECLASSIFICATIONS
+    declared = {row.selector for row in declarations}
+    if len(declared) != len(declarations) or declared != changed:
+        raise ValueError(
+            "DS18 source root reclassification set disagrees: "
+            f"unreviewed={sorted(changed - declared)}:extra={sorted(declared - changed)}"
+        )
+    for row in declarations:
+        before = previous[row.selector]
+        after = current[row.selector]
+        if (before["root_source_sha256"], before["classification"]) != (
+            row.before_sha256,
+            row.before_classification,
+        ) or (after["root_source_sha256"], after["classification"]) != (
+            row.after_sha256,
+            row.after_classification,
+        ):
+            raise ValueError(
+                f"DS18 source root reclassification disagrees: {_ds18_selector_label(row.selector)}"
+            )
+
+
 def _ds18_current_source_entrants(
     entered: set[tuple[str, str, int]],
     current: Mapping[tuple[str, str, int], Mapping[str, Any]],
@@ -18509,15 +18551,13 @@ def _build_ds18_time_semantics_lineage(
             if historical
             else _ds18_current_source_entrants(entered, stage_roots, task_d_coverage)
         )
+        if not historical:
+            _ds18_verify_root_reclassifications(previous_obligated, stage_roots, relocations)
         rebindings: list[dict[str, Any]] = []
         for selector in sorted(previous_obligated):
             destination = relocations.get(selector, selector)
             before = _ds18_obligation_binding(previous_obligated[selector])
             after = _ds18_obligation_binding(stage_roots[destination])
-            if not historical and before["classification"] != after["classification"]:
-                raise ValueError(
-                    "DS18 current source checkpoint changes an obligation classification"
-                )
             if before != after or destination != selector:
                 entry: dict[str, Any] = {
                     **_ds18_rebinding_destination(selector),
@@ -18869,6 +18909,16 @@ def _validate_ds18_time_semantics_lineage(
             not entrants and "entrants" in reconciliation
         ):
             errors.append(f"ds18_time_semantics_source_admission_receipt_drift:{landing_id}")
+        if not historical:
+            try:
+                _ds18_verify_root_reclassifications(
+                    composed_obligated, stage_obligated, relocations
+                )
+            except ValueError as exc:
+                errors.append(
+                    f"ds18_time_semantics_source_reclassification_invalid:{landing_id}:{exc}"
+                )
+                continue
         rebound_selectors = {
             selector
             for selector in set(composed_obligated) & set(stage_by_origin)
@@ -18876,16 +18926,6 @@ def _validate_ds18_time_semantics_lineage(
             or _ds18_obligation_binding(composed_obligated[selector])
             != _ds18_obligation_binding(stage_by_origin[selector])
         }
-        if not historical:
-            for selector in sorted(rebound_selectors):
-                if (
-                    stage_by_origin[selector]["classification"]
-                    != composed_obligated[selector]["classification"]
-                ):
-                    errors.append(
-                        "ds18_time_semantics_source_classification_drift:"
-                        f"{landing_id}:{_ds18_selector_label(selector)}"
-                    )
         expected_summaries = {
             "source_root": stage_coverage.get("source_root"),
             "source_file_count_summary": stage_coverage.get("source_file_count"),

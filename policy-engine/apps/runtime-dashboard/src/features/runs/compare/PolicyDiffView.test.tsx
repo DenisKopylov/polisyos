@@ -1,7 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
 import { renderWithProviders } from "@/test/render";
 
@@ -17,6 +21,18 @@ vi.mock("@/shared/ui", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/shared/ui")>();
   return { ...actual, exportJson: exportJsonMock };
 });
+
+function renderPolicyDiffView(
+  runBId = "run-b",
+  initialPath = `/compare/run-a/${runBId}`,
+) {
+  renderWithProviders(
+    <WorkspaceBoundary workspaceKey="runsDecisions">
+      <PolicyDiffView runAId="run-a" runBId={runBId} />
+    </WorkspaceBoundary>,
+    { initialEntries: [initialPath] },
+  );
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -89,9 +105,7 @@ describe("PolicyDiffView", () => {
     const getSpy = mockRuntimeGetSuccess(policyDiffFixture);
     const user = userEvent.setup();
 
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />, {
-      initialEntries: ["/compare/run-a/run-b"],
-    });
+    renderPolicyDiffView();
     await screen.findByText("Comparison frame");
     await user.click(screen.getByRole("button", { name: /export json/i }));
 
@@ -119,9 +133,7 @@ describe("PolicyDiffView", () => {
     const getSpy = mockRuntimeGetSuccess(policyDiffFixture);
     const user = userEvent.setup();
 
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />, {
-      initialEntries: ["/compare/run-a/run-b"],
-    });
+    renderPolicyDiffView();
 
     await screen.findByText("Comparison frame");
     const quantity = screen
@@ -161,10 +173,27 @@ describe("PolicyDiffView", () => {
   });
   it("renders comparison frame, delta rail and widgets from the compare endpoint", async () => {
     const getSpy = mockRuntimeGetSuccess(policyDiffFixture);
-
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />, {
-      initialEntries: ["/compare/run-a/run-b"],
+    const authRequested = vi.fn();
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
     });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await currentAuth;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+
+    renderPolicyDiffView();
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(getSpy).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("policy-diff-view")).not.toBeInTheDocument();
+    } finally {
+      finishAuthRead();
+    }
 
     expect(await screen.findByTestId("policy-diff-view")).toBeInTheDocument();
     expect(await screen.findByText("Comparison frame")).toBeInTheDocument();
@@ -172,16 +201,12 @@ describe("PolicyDiffView", () => {
     expect(screen.getAllByText("Employment rate").length).toBeGreaterThan(0);
     expect(screen.getByText("Provenance drift")).toBeInTheDocument();
 
-    await waitFor(() =>
-      expect(getSpy).toHaveBeenCalledWith(
+    expect(getSpy.mock.calls).toEqual([
+      [
         "/api/v1/runs/compare",
-        expect.objectContaining({
-          params: expect.objectContaining({
-            query: expect.objectContaining({ a: "run-a", b: "run-b" }),
-          }),
-        }),
-      ),
-    );
+        { params: { query: { a: "run-a", b: "run-b" } } },
+      ],
+    ]);
   });
 
   it("keeps point changes on their outcome cards when distributions are unavailable", async () => {
@@ -194,7 +219,7 @@ describe("PolicyDiffView", () => {
         dominance: "unknown",
       })),
     });
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+    renderPolicyDiffView();
 
     const distribution = within(
       await screen.findByRole("region", { name: "Distribution delta" }),
@@ -219,7 +244,7 @@ describe("PolicyDiffView", () => {
         { ...quantileDelta, delta_distribution: { quantiles: { p90: 0 } } },
       ],
     });
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+    renderPolicyDiffView();
 
     const distribution = within(
       await screen.findByRole("region", { name: "Distribution delta" }),
@@ -262,7 +287,7 @@ describe("PolicyDiffView", () => {
         },
       ],
     });
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+    renderPolicyDiffView();
 
     const distribution = within(
       await screen.findByRole("region", { name: "Distribution delta" }),
@@ -313,7 +338,7 @@ describe("PolicyDiffView", () => {
         },
       ],
     });
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />);
+    renderPolicyDiffView();
 
     const distribution = within(
       await screen.findByRole("region", { name: "Distribution delta" }),
@@ -334,9 +359,7 @@ describe("PolicyDiffView", () => {
     mockRuntimeGetSuccess(policyDiffFixture);
     const user = userEvent.setup();
 
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-b" />, {
-      initialEntries: ["/compare/run-a/run-b?metric=policy_cost"],
-    });
+    renderPolicyDiffView("run-b", "/compare/run-a/run-b?metric=policy_cost");
 
     await waitFor(() =>
       expect(screen.getByTestId("policy-diff-view")).toHaveAttribute(
@@ -364,7 +387,7 @@ describe("PolicyDiffView", () => {
       deltas: [],
     });
 
-    renderWithProviders(<PolicyDiffView runAId="run-a" runBId="run-a" />);
+    renderPolicyDiffView("run-a");
 
     expect(
       await screen.findByText("No safe deltas to render"),

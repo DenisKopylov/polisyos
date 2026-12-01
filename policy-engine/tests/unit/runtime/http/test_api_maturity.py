@@ -431,7 +431,7 @@ async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["owned", "takeover", "direct", "cancel", "borrowed"])
 async def test_runtime_shutdown_accounts_for_a_started_guard_operation_after_timeout(
-    tmp_path, monkeypatch, pytestconfig, case: str
+    tmp_path, monkeypatch, pytestconfig, runtime_api_env, case: str
 ) -> None:
     database = tmp_path / "control.sqlite3"
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
@@ -472,11 +472,17 @@ async def test_runtime_shutdown_accounts_for_a_started_guard_operation_after_tim
             handler_returned.set()
 
     monkeypatch.setattr(ControlPlaneService, "_process_control_job", handle)
+    catalog_selection = (
+        runtime_api_env["app"].state.runtime_container.config.catalog_source_selection
+    )
+    assert catalog_selection is not None
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
-        repo_root=Path(pytestconfig.rootpath),
+        repo_root=Path(pytestconfig.rootpath).resolve(strict=True),
         allow_fixture_identity=True,
+        catalog_run_profile=catalog_selection.catalog_run_profile,
+        catalog_source_selection=catalog_selection,
     )
     container = app.state.runtime_container
     lifespan = AsyncExitStack()

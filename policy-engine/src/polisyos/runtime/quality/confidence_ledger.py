@@ -41,6 +41,7 @@ from enum import Enum, IntEnum
 from fractions import Fraction
 from importlib.machinery import BuiltinImporter, ModuleSpec, SourceFileLoader
 from pathlib import Path
+from pathlib import PosixPath as _PosixPath
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -7567,12 +7568,17 @@ class _StdlibAliasSourceOwner:
     """Bind selected live members against the installed CPython source, passively."""
 
     def __init__(
-        self, name: str, module: types.ModuleType, analysis: _IntegrityAnalysisContext
+        self,
+        name: str,
+        module: types.ModuleType,
+        analysis: _IntegrityAnalysisContext,
+        *,
+        package: bool = False,
     ) -> None:
         self.name = name
         self.namespace = vars(module)
         self.analysis = analysis
-        self.relative = f"{name}.py"
+        self.relative = f"{name}/__init__.py" if package else f"{name}.py"
         stdlib = analysis.bind_source_path(Path(sysconfig.get_path("stdlib")))
         logical = stdlib / self.relative
         self.path = analysis.bind_source_path(logical)
@@ -7599,23 +7605,25 @@ class _StdlibAliasSourceOwner:
 
         return _passive_capture_lookup(self.namespace, name)
 
-    def class_storage(self, name: str) -> tuple[ast.ClassDef, type, Mapping[str, object]]:
+    def class_storage(
+        self, name: str, *, bases: tuple[type, ...] = ()
+    ) -> tuple[ast.ClassDef, type, Mapping[str, object]]:
         """Check a plain class and its provider-owned native storage slots."""
 
         declaration = self.declaration(name)
         cls = self.value(name)
         if not (
             isinstance(declaration, ast.ClassDef)
-            and not (
-                declaration.bases
-                or declaration.keywords
-                or declaration.decorator_list
-                or declaration.type_params
+            and not (declaration.keywords or declaration.decorator_list or declaration.type_params)
+            and len(declaration.bases) == len(bases)
+            and all(
+                isinstance(node, ast.Name) and self.value(node.id) is base
+                for node, base in zip(declaration.bases, bases, strict=True)
             )
             and type(cls) is type
             and _source_native_class_field(cls, "__module__") == self.name
             and _source_native_class_field(cls, "__qualname__") == name
-            and _source_native_class_bases_match(cls, object)
+            and _source_native_class_bases_match(cls, *(bases or (object,)))
         ):
             raise ValueError(f"stdlib_source_alias_class_not_established:{name}")
         namespace = cast("Mapping[str, object]", _source_native_class_field(cls, "__dict__"))
@@ -7660,6 +7668,7 @@ class _StdlibAliasSourceOwner:
         *,
         class_scope: tuple[ast.ClassDef, Mapping[str, object]] | None = None,
         property_getter: bool = False,
+        implicit_static: bool = False,
         slot: str | None = None,
         named_defaults: Mapping[str, object] | None = None,
     ) -> None:
@@ -7691,6 +7700,10 @@ class _StdlibAliasSourceOwner:
             value = value.fget
         elif node.decorator_list:
             raise ValueError(f"stdlib_source_alias_callable_not_established:{qualname}")
+        elif implicit_static:
+            if name != "__new__" or type(value) is not staticmethod:
+                raise ValueError(f"stdlib_source_alias_callable_not_established:{qualname}")
+            value = value.__func__
         _, code_by_name = self.analysis.compiled_source_index(
             self.path, optimize=sys.flags.optimize
         )
@@ -25080,6 +25093,295 @@ def _source_optional_import_capture_binding_matches(
         return False
 
 
+def _pathlib_class_declaration_view(owner: _StdlibAliasSourceOwner) -> ast.Module:
+    """Account for the stdlib's one builtin wildcard before its Path classes."""
+    tree = owner.tree
+    stars = [
+        statement
+        for statement in tree.body
+        if isinstance(statement, ast.ImportFrom)
+        and any(alias.name == "*" for alias in statement.names)
+    ]
+    if not stars:
+        return tree
+    errno = _passive_capture_lookup(sys.modules, "errno")
+    spec = _source_native_module_spec_namespace(errno)
+    if (
+        len(stars) != 1
+        or spec is None
+        or _passive_capture_lookup(spec, "loader") is not BuiltinImporter
+        or not _exact_literal_equal(_passive_capture_lookup(spec, "origin"), "built-in")
+    ):
+        raise ValueError("stdlib_pathlib_class_declarations_not_established")
+    star = stars[0]
+    names = {"PurePath", "Path", "PurePosixPath", "PosixPath"}
+    if (
+        star.module != "errno"
+        or star.level != 0
+        or len(star.names) != 1
+        or any(
+            statement.lineno <= star.lineno
+            for statement in tree.body
+            if isinstance(statement, ast.ClassDef) and statement.name in names
+        )
+    ):
+        raise ValueError("stdlib_pathlib_class_declarations_not_established")
+    # All checked class names bind after this import. Callable witnesses still
+    # use the whole installed source bytes, including the initializer import.
+    return ast.Module(
+        body=[statement for statement in tree.body if statement is not star],
+        type_ignores=tree.type_ignores,
+    )
+
+
+def _source_posix_parser_matches(
+    owner: _StdlibAliasSourceOwner,
+    declaration: ast.ClassDef,
+    namespace: Mapping[str, object],
+) -> bool:
+    """Bind the cold-path parser to the selected POSIX runtime."""
+    assignment = _stdlib_alias_class_assignment(declaration, "parser")
+    parser = _passive_capture_lookup(sys.modules, "posixpath")
+    native = _passive_capture_lookup(sys.modules, "posix")
+    if not (
+        isinstance(assignment, ast.Name)
+        and assignment.id == "posixpath"
+        and type(parser) is types.ModuleType
+        and type(native) is types.ModuleType
+        and _passive_capture_lookup(namespace, "parser") is parser
+        and owner.value("posixpath") is parser
+        and owner.value("os") is os
+        and _passive_capture_lookup(vars(os), "path") is parser
+    ):
+        return False
+    native_spec = _source_native_module_spec_namespace(native)
+    frozen_importlib = _passive_capture_lookup(sys.modules, "_frozen_importlib")
+    if (
+        native_spec is None
+        or _passive_capture_lookup(native_spec, "loader") is not BuiltinImporter
+        or not _exact_literal_equal(_passive_capture_lookup(native_spec, "origin"), "built-in")
+        or type(frozen_importlib) is not types.ModuleType
+    ):
+        return False
+
+    parser_namespace = vars(parser)
+    posix_namespace = vars(native)
+    splitroot = _passive_capture_lookup(parser_namespace, "splitroot")
+    fspath = _passive_capture_lookup(vars(os), "fspath")
+    if not (
+        _exact_literal_equal(_passive_capture_lookup(parser_namespace, "sep"), "/")
+        and _passive_capture_lookup(parser_namespace, "altsep") is None
+        and _passive_capture_lookup(parser_namespace, "os") is os
+        and type(splitroot) is types.BuiltinFunctionType
+        and splitroot is _passive_capture_lookup(posix_namespace, "_path_splitroot_ex")
+        and splitroot.__self__ is native
+        and splitroot.__name__ == "_path_splitroot_ex"
+        and type(fspath) is types.BuiltinFunctionType
+        and fspath is _passive_capture_lookup(posix_namespace, "fspath")
+        and fspath.__self__ is native
+        and fspath.__name__ == "fspath"
+    ):
+        return False
+    analysis = owner.analysis
+    parser_source = owner.path.parent.parent / "posixpath.py"
+    parser_file = _passive_capture_lookup(parser_namespace, "__file__")
+    if (
+        type(parser_file) is not str
+        or analysis.bind_source_path(Path(parser_file)) != parser_source
+    ):
+        return False
+    parser_spec = _source_native_module_spec_namespace(parser)
+    frozen = (
+        parser_spec is not None
+        and _exact_literal_equal(_passive_capture_lookup(parser_spec, "name"), "posixpath")
+        and _exact_literal_equal(_passive_capture_lookup(parser_spec, "origin"), "frozen")
+        and _passive_capture_lookup(parser_spec, "loader")
+        is _passive_capture_lookup(vars(frozen_importlib), "FrozenImporter")
+    )
+    if not frozen:
+        origins = _source_loaded_module_origin_fields(parser, expected_name="posixpath")
+        if origins is None or any(
+            analysis.bind_source_path(Path(item)) != parser_source for item in origins
+        ):
+            return False
+    _, source_codes = analysis.compiled_source_index(parser_source, optimize=sys.flags.optimize)
+    drive = _passive_capture_lookup(parser_namespace, "splitdrive")
+    return (
+        type(drive) is types.FunctionType
+        and drive.__globals__ is parser_namespace
+        and drive.__builtins__ is vars(_builtins)
+        and drive.__closure__ is None
+        and drive.__defaults__ is None
+        and drive.__kwdefaults__ is None
+        and (
+            _exact_literal_equal(drive.__code__.co_filename, "<frozen posixpath>")
+            if frozen
+            else analysis.bind_source_path(Path(drive.__code__.co_filename)) == parser_source
+        )
+        and _content_hash(_normalize_code_object(drive.__code__))
+        in source_codes.get("splitdrive", ())
+    )
+
+
+def _source_posix_literal_path_slots_match(
+    owner: _StdlibAliasSourceOwner, actual: object, literal: str
+) -> bool:
+    """Compare a warmed lexical path without dispatching its methods."""
+    if owner.value("str") is not _NO_EXECUTION_BINDING or not _native_builtin_type("str", str):
+        return False
+    owner.tree = _pathlib_class_declaration_view(owner)
+    pure_class, pure, pure_namespace = owner.class_storage("PurePath")
+    path_class, path, path_namespace = owner.class_storage("Path", bases=(pure,))
+    flavor, pure_posix, pure_posix_namespace = owner.class_storage("PurePosixPath", bases=(pure,))
+    _, concrete, concrete_namespace = owner.class_storage("PosixPath", bases=(path, pure_posix))
+    if (
+        path is not Path
+        or concrete is not _PosixPath
+        or type(actual) is not concrete
+        or _source_native_class_field(concrete, "__mro__")
+        != (concrete, path, pure_posix, pure, object)
+        or "__new__" in concrete_namespace
+        or "__init__" in concrete_namespace
+        or "__init__" in path_namespace
+        or "__init__" in pure_posix_namespace
+        or "parser" in path_namespace
+        or "parser" in concrete_namespace
+        or not _source_posix_parser_matches(owner, flavor, pure_posix_namespace)
+    ):
+        return False
+    specialized_namespaces = (path_namespace, pure_posix_namespace, concrete_namespace)
+    owner.function("__new__", class_scope=(path_class, path_namespace), implicit_static=True)
+    for name in ("__init__", "__str__", "__fspath__", "as_posix", "is_absolute"):
+        if name != "__init__" and any(name in ns for ns in specialized_namespaces):
+            return False
+        owner.function(name, class_scope=(pure_class, pure_namespace))
+    info_slot = _stdlib_alias_slot(path, "_info")
+    if info_slot is _SOURCE_DERIVATION_FAILED:
+        return False
+    try:
+        info_slot.__get__(actual, concrete)
+    except AttributeError:
+        pass
+    else:
+        return False
+
+    root = ""
+    if literal.startswith("/"):
+        root = "//" if literal.startswith("//") and not literal.startswith("///") else "/"
+    tail = [part for part in literal.split("/") if part and part != "."]
+    rendered = (root + "/".join(tail)) or "."
+    expected_slots = {
+        "_raw_paths": [literal],
+        "_drv": "",
+        "_root": root,
+        "_tail_cached": tail,
+        "_str": rendered,
+        "_str_normcase_cached": rendered,
+        "_parts_normcase_cached": rendered.split("/"),
+        "_hash": hash(rendered),
+    }
+    if (
+        not _exact_literal_equal(
+            _passive_capture_lookup(pure_namespace, "__slots__"), tuple(expected_slots)
+        )
+        or not _exact_literal_equal(
+            _passive_capture_lookup(path_namespace, "__slots__"), ("_info",)
+        )
+        or not all(
+            _exact_literal_equal(_passive_capture_lookup(ns, "__slots__"), ()) and "_info" not in ns
+            for ns in (pure_posix_namespace, concrete_namespace)
+        )
+    ):
+        return False
+    for name, expected in expected_slots.items():
+        if any(name in ns for ns in specialized_namespaces):
+            return False
+        descriptor = _stdlib_alias_slot(pure, name)
+        if descriptor is _SOURCE_DERIVATION_FAILED:
+            return False
+        try:
+            stored = descriptor.__get__(actual, concrete)
+        except AttributeError:
+            # This source route observes an already materialized lexical string.
+            # Reconstructing a cold one through live pathlib methods is outside it.
+            if name in {"_raw_paths", "_str"}:
+                return False
+            continue
+        if type(expected) is list:
+            if (
+                type(stored) is not list
+                or len(stored) != len(expected)
+                or not all(type(part) is str for part in stored)
+                or stored != expected
+            ):
+                return False
+        elif not _exact_literal_equal(stored, expected):
+            return False
+    return True
+
+
+def _source_retained_literal_path_matches(
+    value: ast.expr,
+    *,
+    repo_root: Path,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    export_name: str,
+    relative: Path,
+    recorded: _N5LockedOptionalImports | None,
+) -> bool:
+    """Bind one literal Path construction to its held initializer and lexical value."""
+    match value:
+        case ast.Call(
+            func=ast.Name(id=local), args=[ast.Constant(value=str(literal))], keywords=[]
+        ):
+            pass
+        case _:
+            return False
+    analysis = _active_integrity_analysis()
+    if (
+        type(literal) is not str
+        or recorded is None
+        or recorded.root != repo_root
+        or recorded.analysis is not analysis
+        or sys.implementation.name != "cpython"
+        or sys.version_info[:2] != (3, 14)
+        or os.name != "posix"
+    ):
+        return False
+    bindings = _module_scope_direct_binding_sites(tree, local)
+    if len(bindings) != 1:
+        return False
+    kind, direct, alias = bindings[0]
+    if not (
+        kind == "import_from"
+        and isinstance(direct, ast.ImportFrom)
+        and direct in tree.body
+        and direct.lineno < value.lineno
+        and direct.level == 0
+        and direct.module == "pathlib"
+        and alias is not None
+        and alias.name == "Path"
+        and _passive_capture_lookup(vars(module), local) is Path
+    ):
+        return False
+    try:
+        if not recorded.retains_repository_source(module, module_name, relative):
+            return False
+        recorded._initializer_edge(
+            module_name, "pathlib", direct, alias, expected_export=Path, exact_fromlist=True
+        )
+        provider = _passive_capture_lookup(sys.modules, "pathlib")
+        if type(provider) is not types.ModuleType:
+            return False
+        owner = _StdlibAliasSourceOwner("pathlib", provider, recorded.analysis, package=True)
+        actual = recorded.capture.completed_binding(module_name, export_name)
+        return _source_posix_literal_path_slots_match(owner, actual, literal)
+    except (AttributeError, ImportError, OSError, RuntimeError, SyntaxError, TypeError, ValueError):
+        return False
+
+
 def _source_module_direct_binding_route(
     repo_root: Path,
     module_name: str,
@@ -25437,6 +25739,23 @@ def _source_module_direct_binding_route(
             ):
                 return "symbol", module_name, export_name
             module = sys.modules.get(module_name)
+            if (
+                simple_target
+                and statement in tree.body
+                and value is not None
+                and type(module) is types.ModuleType
+                and _source_retained_literal_path_matches(
+                    value,
+                    repo_root=repo_root,
+                    tree=tree,
+                    module=module,
+                    module_name=module_name,
+                    export_name=export_name,
+                    relative=relative,
+                    recorded=source_index.n5_recorded_optional_imports,
+                )
+            ):
+                return "symbol", module_name, export_name
             if (
                 simple_target
                 and isinstance(value, ast.Tuple)

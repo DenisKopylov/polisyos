@@ -18,6 +18,289 @@ import pytest
 from polisyos.runtime.quality import confidence_ledger as ledger
 
 
+@pytest.mark.integration
+def test_retained_signing_defaults_bind_warmed_native_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Project the four real Signing paths through their installed consumers."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    if sys.platform == "win32":
+        pytest.skip("requires the CPython PosixPath profile")
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    signing = importlib.import_module("polisyos.core.artifacts.signing")
+    provenance = importlib.import_module("polisyos.core.audit._assembler_provenance")
+    rotation = importlib.import_module("polisyos.core.security.rotation")
+    crypto = importlib.import_module("polisyos.core.components._cli_crypto")
+    modules = (signing, provenance, rotation, crypto)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    selected = {
+        "DEFAULT_PRIVATE_KEY_PATH": ("private_key_file", crypto),
+        "DEFAULT_TRUST_DIR": ("trust_dir", rotation),
+        "DEFAULT_REVOKED_DIR": ("revoked_dir", rotation),
+        "DEFAULT_IDENTITIES_PATH": ("identities_path", rotation),
+    }
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    config = signing.SigningConfig()
+    for name, (field, consumer) in selected.items():
+        value = capture.completed_binding(signing.__name__, name)
+        assert value is vars(signing)[name] is vars(consumer)[name]
+        assert value is signing.SigningConfig.model_fields[field].default
+        assert value is getattr(config, field)
+        assert type(value).__name__ == "PosixPath"
+        [event] = [
+            item
+            for item in observed.events[(consumer.__name__, signing.__name__)]
+            if item.caller_code is capture.completed(consumer.__name__).code
+            and name in item.requested_exports
+        ]
+        capture.assert_import_binding(event, importer_attribute=name, provider_export=name)
+
+    def project(
+        recorded: ledger._N5LockedOptionalImports | None = observed,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        return ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=recorded
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        first = project()
+        rows = json.loads(first[0])["bindings"]
+        assert {
+            row["attribute"]
+            for row in rows
+            if row["provider"] == signing.__name__
+            and row["selected"] == "true"
+            and row["attribute"] in selected
+        } == set(selected)
+        refusal = (
+            r"side-effecting direct source assignment is unresolved: .*\.DEFAULT_IDENTITIES_PATH"
+        )
+        value = signing.DEFAULT_IDENTITIES_PATH
+        assert type(value._raw_paths) is list and len(value._raw_paths) == 1
+        assert value._str == value._raw_paths[0] and value._hash == hash(value._str)
+
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            project(None)
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (signing.__name__, "pathlib"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+        with monkeypatch.context() as mutation:
+
+            def foreign_path(*_args: object, **_kwargs: object) -> None:
+                pytest.fail("selected constructor must never be called during qualification")
+
+            mutation.setattr(signing, "Path", foreign_path)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+
+        for slot, replacement in (
+            ("_raw_paths", ["foreign.json"]),
+            ("_str", "foreign.json"),
+            ("_str_normcase_cached", "foreign.json"),
+            ("_info", object()),
+        ):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(value, slot, replacement, raising=slot != "_info")
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    project()
+
+        with monkeypatch.context() as mutation:
+            mutation.delattr(value, "_str")
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+            assert not hasattr(value, "_str")
+
+        pathlib = importlib.import_module("pathlib")
+        posixpath = importlib.import_module("posixpath")
+        alternate_parser = types.ModuleType("alternate_posix_parser")
+        vars(alternate_parser).update(vars(posixpath))
+        # Rebinding the class parser may change hashes of verifier-owned Path
+        # keys. Keep the mutated check's caches out of the stable analysis pass.
+        parser_analysis = ledger._IntegrityAnalysisContext()
+        parser_recorded = ledger._n5_locked_optional_imports(root, parser_analysis)
+        assert parser_recorded is not None
+        parser_token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(parser_analysis)
+        try:
+            with monkeypatch.context() as mutation:
+                mutation.setattr(pathlib.PurePosixPath, "parser", alternate_parser)
+                assert (
+                    parser_recorded.capture.completed_binding(
+                        signing.__name__, "DEFAULT_IDENTITIES_PATH"
+                    )
+                    is value
+                )
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    project(parser_recorded)
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(parser_token)
+
+        original_splitroot = posixpath.splitroot
+
+        def replaced_splitroot(path: str) -> tuple[str, str, str]:
+            if path == value._raw_paths[0]:
+                pytest.fail("qualification must not call the replaced lexical parser")
+            return original_splitroot(path)
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(posixpath, "splitroot", replaced_splitroot)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+
+        original_str = type(value).__str__
+
+        def selected_str(path: Path) -> str:
+            if path is value:
+                pytest.fail("qualification must not render the selected path")
+            return original_str(path)
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(type(value), "__str__", selected_str)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+
+        class ShadowStringType(type):
+            def __instancecheck__(cls, candidate: object) -> bool:
+                return isinstance(candidate, str)
+
+            def __call__(cls, candidate: object) -> str:
+                if candidate is value:
+                    pytest.fail("qualification must not call a shadowed global on selected path")
+                return str(candidate)
+
+        class ShadowString(metaclass=ShadowStringType):
+            pass
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(pathlib, "str", ShadowString, raising=False)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+        assert project() == first
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+def test_retained_path_literal_requires_earlier_native_constructor(tmp_path: Path) -> None:
+    """Distinguish source order and the actual held type from equal-looking coordinates."""
+    if sys.platform == "win32":
+        pytest.skip("requires the CPython PosixPath profile")
+    product = Path(__file__).resolve().parents[4]
+    program = r'''
+import hashlib
+import importlib
+import importlib.util
+from pathlib import Path, PosixPath
+import sys
+
+product, root = (Path(argument).resolve() for argument in sys.argv[1:])
+site = Path(sys.prefix) / "lib/python3.14/site-packages"
+sys.path[:0] = [str(root), str(product / "src"), str(site)]
+original_meta_path = sys.meta_path[:]
+
+def load_source(name, relative):
+    spec = importlib.util.spec_from_file_location(name, product / relative)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+ledger = load_source("_path_fixture_ledger", "src/polisyos/runtime/quality/confidence_ledger.py")
+recorder = load_source("_path_fixture_recorder", "tools/loaded_execution_capture.py")
+sys.meta_path[:] = original_meta_path
+name = "tools._retained_path_literals"
+sources = {
+    "tools": ("tools/__init__.py", b""),
+    name: ("tools/_retained_path_literals.py", b"""from pathlib import Path as Constructor, PosixPath
+
+STOCK = Constructor("//anchor/./directory/..//")
+MULTIPLE = Constructor("first", "second")
+
+globals()["Late"] = Constructor
+LATE = Late("late")
+from pathlib import Path as Late
+
+class CustomPath(PosixPath):
+    __slots__ = ()
+    def __str__(self):
+        raise AssertionError("path verifier called the selected object")
+    def __fspath__(self):
+        raise AssertionError("path verifier used the selected object's filesystem protocol")
+
+WRONG_CLASS = Constructor("foreign")
+WRONG_CLASS.__class__ = CustomPath
+"""),
+}
+roster = {}
+for module, (relative, data) in sources.items():
+    source = root / relative
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(data)
+    roster[module] = recorder.ExpectedSource(relative, hashlib.sha256(data).hexdigest())
+exports = ("STOCK", "MULTIPLE", "LATE", "WRONG_CLASS")
+assert "tools" not in sys.modules
+capture = recorder.SourceExecutionCapture(root, roster, exports={name: set(exports)})
+capture.install()
+provider = importlib.import_module(name)
+assert type(provider.WRONG_CLASS) is provider.CustomPath
+assert capture.completed_binding(name, "WRONG_CLASS") is provider.WRONG_CLASS
+assert type(provider.STOCK) is PosixPath and not hasattr(provider.STOCK, "_str")
+analysis = ledger._IntegrityAnalysisContext()
+observed = ledger._N5LockedOptionalImports(root, analysis, capture, lambda _: None)
+tree = analysis.source_tree(root / sources[name][0])
+[(kind, late_import, _)] = ledger._module_scope_direct_binding_sites(tree, "Late")
+[(_, late_call, _)] = ledger._module_scope_direct_binding_sites(tree, "LATE")
+assert kind == "import_from" and late_import.lineno > late_call.lineno
+index = ledger._AuthorityImportClosureSourceIndex({}, {}, n5_recorded_optional_imports=observed)
+token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+try:
+    def route(export):
+        return ledger._source_module_import_route(
+            root, name, export, directory_entries={}, source_index=index
+        )
+    def refuse(export):
+        try:
+            route(export)
+        except ledger.ConfidenceLedgerError as exc:
+            assert exc.detail == f"side-effecting direct source assignment is unresolved: {name}.{export}"
+        else:
+            raise AssertionError(f"unqualified path admitted: {export}")
+
+    refuse("STOCK")
+    assert not hasattr(provider.STOCK, "_str")
+    assert str(provider.STOCK) == "//anchor/directory/.."
+    assert hash(provider.STOCK) == hash("//anchor/directory/..")
+    selected = ("symbol", name, "STOCK")
+    assert route("STOCK") == selected
+    for export in ("MULTIPLE", "LATE", "WRONG_CLASS"):
+        refuse(export)
+    assert capture.diagnostic().phase == "collecting"
+    assert route("STOCK") == selected
+finally:
+    ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+'''
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-B", "-c", program, str(product), str(tmp_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     "profile",
     [

@@ -2389,6 +2389,7 @@ Q = Parameter("Q", int, str)
 R = Parameter("R")
 globals()["R"] = Parameter("R", default=int)
 opaque_calls = []
+LIMIT = 8
 
 class Opaque:
     def __class_getitem__(cls, parameter):
@@ -2463,11 +2464,38 @@ class InlineWithMethod[A]:
 """,
     consumer_name: b"""from __future__ import annotations
 from dataclasses import dataclass, field
+from tools import _factory_witness as defaults
+from tools._factory_witness import LIMIT as BEFORE
 from tools._factory_witness import stamp as selected
+
+BEFORE_ALIAS = BEFORE
+initializations = []
+
+def prepare_defaults():
+    globals().update({"LATER_IMPORT": defaults.LIMIT, "LATER_ALIAS": defaults.LIMIT})
+    initializations.append("initializer")
+
+prepare_defaults()
 
 @dataclass
 class Imported:
     instant: str = field(default_factory=selected)
+
+@dataclass
+class EarlierDefaults:
+    direct: int = BEFORE
+    option: int = field(default=BEFORE_ALIAS)
+
+@dataclass
+class ReadBeforeImport:
+    value: int = LATER_IMPORT
+
+@dataclass
+class ReadBeforeAlias:
+    value: int = field(default=LATER_ALIAS)
+
+from tools._factory_witness import LIMIT as LATER_IMPORT
+LATER_ALIAS = BEFORE
 """,
 }
 roster = {}
@@ -2480,7 +2508,7 @@ assert "tools" not in sys.modules
 capture = recorder.SourceExecutionCapture(
     root,
     roster,
-    exports={provider_name: {"stamp", "P", "Q", "R", "LocalGeneric", "Constrained",
+    exports={provider_name: {"stamp", "LIMIT", "P", "Q", "R", "LocalGeneric", "Constrained",
                              "DefaultRebound", "ExtraBase", "OpaqueGeneric",
                              "InlineParameters", "BoundedInline", "DefaultedInline",
                              "InlineWithBase", "InlineWithMethod"}},
@@ -2513,9 +2541,17 @@ def refuse(module, name, recorded):
         assert exc.code == "canonical_loaded_runtime_mismatch"
         assert "decorated direct source binding is unresolved" in exc.detail
     else:
-        raise AssertionError("unqualified dataclass factory accepted")
+        raise AssertionError(f"unqualified dataclass binding accepted: {name}")
 
 observed = retained()
+assert consumer.initializations == ["initializer"]
+assert consumer.EarlierDefaults(8, 8) == consumer.EarlierDefaults()
+assert consumer.ReadBeforeImport().value == consumer.ReadBeforeAlias().value == provider.LIMIT
+assert route(consumer_name, "EarlierDefaults", observed) == ("symbol", consumer_name, "EarlierDefaults")
+for delayed in ("ReadBeforeImport", "ReadBeforeAlias"):
+    refuse(consumer_name, delayed, observed)
+assert consumer.initializations == ["initializer"]
+
 refuse(provider_name, "Local", None)
 refuse(provider_name, "LocalGeneric", None)
 refuse(provider_name, "Inline", observed)
@@ -2868,6 +2904,450 @@ def test_retained_environment_fingerprint_default_factory(monkeypatch: pytest.Mo
         with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
             route(observed)
     assert route(observed) == expected
+
+
+def test_dataclass_nested_default_refuses_class_local_read_without_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = """
+from __future__ import annotations
+import builtins
+from dataclasses import dataclass, field
+
+calls = []
+
+@dataclass
+class Ordinary:
+    scale: int = 1
+    members: frozenset[int] = field(default=frozenset({1}))
+
+@dataclass
+class Shadowed:
+    def frozenset(values):
+        calls.append("class-local constructor")
+        return builtins.frozenset(values)
+
+    members: frozenset[int] = field(default=frozenset({1}))
+"""
+    root, module = _load_decorated_case(tmp_path, monkeypatch, source)
+    assert module.calls == ["class-local constructor"]
+    assert module.Ordinary().members == module.Shadowed().members == frozenset({1})
+    module.calls.clear()
+
+    assert _route(root, module, "Ordinary") == ("symbol", module.__name__, "Ordinary")
+    with pytest.raises(
+        ledger.ConfidenceLedgerError, match=r"decorated direct source binding .*\.Shadowed"
+    ):
+        _route(root, module, "Shadowed")
+    assert module.calls == []
+
+
+def _assert_retained_dataclass_refuses_shadow(
+    module: types.ModuleType,
+    export: str,
+    local_name: str,
+    admission_check: str,
+    *,
+    recorded: ledger._N5LockedOptionalImports,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, analysis = recorded.root, recorded.analysis
+    relative = Path(module.__file__).relative_to(root)
+    tree = analysis.source_tree(root / relative)
+    [(kind, declaration, _alias)] = ledger._module_scope_direct_binding_sites(tree, export)
+    assert kind == "local" and isinstance(declaration, ast.ClassDef)
+    shadow = ast.parse(f"def {local_name}(value):\n    return value\n").body[0]
+    shadowed = ast.copy_location(
+        ast.ClassDef(
+            name=declaration.name,
+            bases=declaration.bases,
+            keywords=declaration.keywords,
+            body=[shadow, *declaration.body],
+            decorator_list=declaration.decorator_list,
+            type_params=declaration.type_params,
+        ),
+        declaration,
+    )
+
+    def unvisited(*_args: object, **_kwargs: object) -> bool:
+        raise AssertionError("the class-local binding must fail before checking the module binding")
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(ledger, admission_check, unvisited)
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            assert not ledger._source_python_dataclass_binding_supported_body(
+                root, module.__name__, export, relative, tree, shadowed, recorded_imports=recorded
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_producer_request_default_factories(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reconcile the factory fields through the public producer and its N4 reader."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    source = importlib.import_module("polisyos.common._producer_request")
+    public = importlib.import_module("polisyos.common.producer_request")
+    consumer = importlib.import_module("polisyos.scientist.orchestration.llm._n4_request")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = tuple(
+        (owner.__name__, Path(owner.__file__).relative_to(root).as_posix())
+        for owner in (source, public, consumer)
+    )
+
+    def route(
+        name: str, recorded: ledger._N5LockedOptionalImports | None = observed
+    ) -> tuple[str, str, str | None] | None:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_module_import_route(
+                root,
+                source.__name__,
+                name,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded
+                ),
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    def project() -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=observed
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    selected = source._ProducerBinding
+    assert selected is public.ProducerRequestBinding is consumer._ProducerBinding
+    namespace = {item.name: item for item in fields(selected)}
+    provider = sys.modules["threading"]
+    assert namespace["_issued"].default_factory is dict
+    assert namespace["_lock"].default_factory is source.RLock is provider.RLock
+    expected = ("symbol", source.__name__, "_ProducerBinding")
+    assert route("_ProducerBinding") == expected
+    for sibling in ("_ActiveRequest", "_PayloadCapture"):
+        assert route(sibling) == ("symbol", source.__name__, sibling)
+    first = project()
+    _assert_retained_dataclass_refuses_shadow(
+        source,
+        "_ProducerBinding",
+        "RLock",
+        "_source_retained_dataclass_factory",
+        recorded=observed,
+        monkeypatch=monkeypatch,
+    )
+
+    owner = consumer._n4_binding("sha256:" + "a" * 64, "model")
+    second = consumer._n4_binding(owner.subject_ref, owner.model_id)
+    assert owner._lock is not second._lock and owner._issued is not second._issued
+    request = {"messages": [{"role": "user", "content": "calculate"}]}
+    call = public.issue_producer_request_args(
+        owner,
+        stage="draft",
+        instance=None,
+        attempt=0,
+        source=request,
+        prepared=request,
+        preparation={"kind": "identity"},
+    )
+    with pytest.raises(ValueError, match="producer_request_context_not_issued"):
+        public.consume_producer_request_context(call, second)
+    context = public.consume_producer_request_context(call, owner)
+    assert context is not None and context["stage"] == "draft"
+    with public.producer_request_scope(owner, context, call):
+        active = source._ACTIVE.get()
+        assert type(active) is source._ActiveRequest and active.binding is owner
+    assert source._ACTIVE.get() is None
+    with pytest.raises(ValueError, match="producer_request_context_not_issued"):
+        public.consume_producer_request_context(call, owner)
+
+    refused = r"decorated direct source binding is unresolved: .*\._ProducerBinding"
+    with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+        route("_ProducerBinding", None)
+    with monkeypatch.context() as mutation:
+        mutation.delitem(observed.events, (source.__name__, "threading"))
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+            project()
+    calls = []
+
+    def substituted() -> None:
+        calls.append("factory called")
+        raise AssertionError("the verifier must only compare the factory reference")
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(namespace["_lock"], "default_factory", substituted)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+            route("_ProducerBinding")
+    with monkeypatch.context() as mutation:
+        mutation.setattr(source, "RLock", substituted)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+            route("_ProducerBinding")
+    with monkeypatch.context() as mutation:
+        mutation.setattr(provider, "_CRLock", None)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+            route("_ProducerBinding")
+    assert calls == []
+
+    wrong = source.dataclass(frozen=True)(
+        type(
+            selected.__name__,
+            (),
+            {"__module__": source.__name__, "__annotations__": dict(selected.__annotations__)},
+        )
+    )
+    assert tuple(item.name for item in fields(wrong)) == tuple(namespace)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(source, "_ProducerBinding", wrong)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+            route("_ProducerBinding")
+    assert route("_ProducerBinding") == expected
+    assert project() == first
+
+
+@pytest.mark.integration
+def test_retained_run_context_lock_factories_and_context_methods(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the selected durable run with both native locks and the source method wrappers."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.registry import build_default_registry_bundle
+
+    source = importlib.import_module("polisyos.core.run.context")
+    worker = importlib.import_module("polisyos.core.run.worker_lifecycle")
+    custody = importlib.import_module("polisyos.core.run.custody")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = tuple(
+        (owner.__name__, Path(owner.__file__).relative_to(root).as_posix())
+        for owner in (source, worker)
+    )
+
+    def project() -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=observed
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    selected = source.RunContext
+    assert selected is worker.RunContext is custody._RunContext
+    layouts = {item.name: item for item in fields(selected)}
+    merge = layouts["_worker_merge_lock"]
+    workflow = layouts["_workflow_execution_lock"]
+    assert merge.default_factory is source.threading.RLock
+    assert workflow.default_factory is source.threading.Lock is sys.modules["_thread"].LockType
+    decorator_code = sys.modules["contextlib"].contextmanager.__code__
+    calls = []
+
+    def observe_factory(frame: types.FrameType, event: str, _argument: object) -> None:
+        if event == "call" and frame.f_code is decorator_code:
+            calls.append(frame.f_code.co_qualname)
+
+    previous_profile = sys.getprofile()
+    try:
+        sys.setprofile(observe_factory)
+        first = project()
+    finally:
+        sys.setprofile(previous_profile)
+    assert calls == []
+
+    for name, check in (
+        ("contextmanager", "_source_retained_dataclass_contextmanager"),
+        ("threading", "_source_retained_qualified_threading_factory"),
+    ):
+        _assert_retained_dataclass_refuses_shadow(
+            source, "RunContext", name, check, recorded=observed, monkeypatch=monkeypatch
+        )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = build_default_registry_bundle(store, return_selected_profile=True)
+    run = worker.RunContext.start(store=store, registry_bundle=registry.bundle_ref)
+    try:
+        assert run.trace_path is not None and run.trace_path.is_file()
+        with custody.workflow_execution_scope(run, store):
+            assert run._workflow_execution_lock.locked()
+            with (
+                pytest.raises(source._FinalizeRecoveryError, match="run_workflow_execution_busy"),
+                custody.workflow_execution_scope(run, store),
+            ):
+                pytest.fail("the same run acquired a concurrent owner")
+        with custody.workflow_execution_scope(run, store):
+            assert run._workflow_execution_lock.locked()
+        assert not run._workflow_execution_lock.locked()
+    finally:
+        run.suspend_for_resume()
+
+    refused = r"decorated direct source binding is unresolved: .*\.RunContext"
+    for item, replacement in ((merge, source.threading.Lock), (workflow, source.threading.RLock)):
+        with monkeypatch.context() as mutation:
+            mutation.setattr(item, "default_factory", replacement)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+                project()
+    for provider in ("threading", "contextlib"):
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (source.__name__, provider))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+                project()
+    for name in ("_parent_state_transition_lease", "_workflow_execution_guard"):
+        wrapper = vars(selected)[name]
+        with monkeypatch.context() as mutation:
+            mutation.setattr(selected, name, wrapper.__wrapped__)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+                project()
+    assert project() == first
+
+
+@pytest.mark.integration
+def test_retained_transfer_report_imported_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bind the selected report's held limits to the CAS producer and fresh importer."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    artifacts = importlib.import_module("polisyos.core.artifacts")
+    transfer = importlib.import_module(f"{artifacts.__name__}._transfer_ops")
+    admission = importlib.import_module(f"{artifacts.__name__}._export_admission")
+    store = importlib.import_module(f"{artifacts.__name__}.store")
+    writes = importlib.import_module(f"{artifacts.__name__}.write_contract")
+    atomic = importlib.import_module(f"{artifacts.__name__}._atomic_write")
+    coupling = importlib.import_module("polisyos.foundry.coupling")
+    abm = importlib.import_module(f"{coupling.__name__}.abm_kernel")
+    messages = importlib.import_module(f"{coupling.__name__}.messages")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    assert artifacts.PutOptions is store.PutOptions is writes.ArtifactWriteOptions
+    assert store._atomic_write_module is atomic
+    assert transfer.fsync_directory is atomic.fsync_directory
+    closure = tuple(
+        (owner.__name__, Path(owner.__file__).relative_to(root).as_posix())
+        for owner in (artifacts, transfer, store, writes, atomic)
+    )
+
+    def route(
+        name: str,
+        recorded: ledger._N5LockedOptionalImports | None = observed,
+        *,
+        owner: types.ModuleType = transfer,
+    ) -> tuple[str, str, str | None] | None:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_module_import_route(
+                root,
+                owner.__name__,
+                name,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded
+                ),
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    def project() -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=observed
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    selected = transfer.ExportReport
+    assert selected is artifacts.ExportReport is store.ExportReport
+    assert transfer.ImportReport is artifacts.ImportReport is store.ImportReport
+    layouts = {item.name: item for item in fields(selected)}
+    limits = {
+        "max_retained_generations": admission.DEFAULT_MAX_RETAINED_GENERATIONS,
+        "max_retained_bytes": admission.DEFAULT_MAX_RETAINED_BYTES,
+    }
+    assert tuple(limits.values()) == (8, 1024**3)
+    for name, value in limits.items():
+        assert layouts[name].default is value
+    for name in (
+        "ExportReport",
+        "TransferMemberSnapshot",
+        "TransferAdmission",
+        "ImportPublication",
+        "ImportReport",
+    ):
+        assert route(name) == ("symbol", transfer.__name__, name)
+    first = project()
+
+    source = store.FileSystemCAS(tmp_path / "source")
+    payload = b"retained export limits and verified import"
+    recorded_ref = source.put_bytes(
+        payload,
+        store.PutOptions(kind="tests.retained-export", media_type="application/octet-stream"),
+    )
+    report = source.export_subgraph([recorded_ref], tmp_path / "export", compress=False)
+    assert type(report) is selected and report.exported_artifacts == 1
+    assert {name: getattr(report, name) for name in limits} == limits
+    assert report.missing_artifacts == [] and report.missing_manifests == []
+    reader = store.FileSystemCAS(tmp_path / "fresh-reader")
+    imported = reader.import_subgraph(report.output_path, verify_integrity=True)
+    assert type(imported) is transfer.ImportReport
+    assert imported.imported_artifacts == 1 and imported.verification_failed == []
+    assert reader.get_bytes(recorded_ref) == payload
+
+    refusal = r"decorated direct source binding is unresolved: .*\.ExportReport"
+    with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+        route("ExportReport", None)
+    with monkeypatch.context() as mutation:
+        mutation.delitem(observed.events, (transfer.__name__, admission.__name__))
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            project()
+    for name, value in limits.items():
+        with monkeypatch.context() as mutation:
+            mutation.setattr(layouts[name], "default", value + 1)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route("ExportReport")
+    with monkeypatch.context() as mutation:
+        mutation.setattr(admission, "DEFAULT_MAX_RETAINED_BYTES", 1024**3 + 1)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route("ExportReport")
+    assert project() == first
+
+    kernel_name = "UnemploymentClaimABMKernel"
+    kernel = coupling.UnemploymentClaimABMKernel
+    assert kernel is abm.UnemploymentClaimABMKernel
+    arrival = next(item for item in fields(kernel) if item.name == "arrival_kind")
+    assert arrival.default is messages.KIND_CLAIM_ARRIVAL
+    assert kernel().arrival_kind == "claim_arrival"
+    expected_abm = ("symbol", abm.__name__, kernel_name)
+    assert route(kernel_name, owner=abm) == expected_abm
+    with monkeypatch.context() as mutation:
+        mutation.delitem(observed.events, (abm.__name__, messages.__name__))
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=r"decorated direct source binding is unresolved: .*\.UnemploymentClaimABMKernel",
+        ):
+            route(kernel_name, owner=abm)
+    assert route(kernel_name, owner=abm) == expected_abm
 
 
 @pytest.fixture

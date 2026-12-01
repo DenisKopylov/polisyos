@@ -323,9 +323,10 @@ _SCIENTIFIC_REFUSALS: tuple[tuple[AuthorityValueId, ValueRefusalCode, str, str |
         AuthorityValueId.SCIENTIFIC_IDENTIFIABILITY_REMEDY,
         ValueRefusalCode.NO_RUNTIME_ESTIMATOR,
         "Identifiability state is served on QuantityUncertainty and was bound correctly "
-        "by the retired surface. The REMEDY — which dataset, RCT or instrument would "
-        "repair it, and its acquisition ref — requires an acquisition planner that does "
-        "not exist in the source tree.",
+        "by the retired surface. The run projection has no selected "
+        "identification-remedy result. A dataset, RCT, or instrument recommendation "
+        "requires a verified decision-specific causal diagnosis, its assumptions, and "
+        "source evidence bound to that candidate remedy.",
         None,
     ),
     (

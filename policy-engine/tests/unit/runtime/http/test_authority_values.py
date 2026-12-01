@@ -194,6 +194,22 @@ def test_authority_values_endpoint_serves_the_complete_inventory(runtime_api_env
     )
     assert "point" not in e_value
 
+    identifiability_remedy = next(
+        value
+        for value in payload["values"]
+        if value["value_id"] == AuthorityValueId.SCIENTIFIC_IDENTIFIABILITY_REMEDY.value
+    )
+    assert identifiability_remedy["state"] == "refused"
+    assert identifiability_remedy["refusal_code"] == ValueRefusalCode.NO_RUNTIME_ESTIMATOR.value
+    assert identifiability_remedy["reason"] == (
+        "Identifiability state is served on QuantityUncertainty and was bound correctly "
+        "by the retired surface. The run projection has no selected "
+        "identification-remedy result. A dataset, RCT, or instrument recommendation "
+        "requires a verified decision-specific causal diagnosis, its assumptions, and "
+        "source evidence bound to that candidate remedy."
+    )
+    assert "acquisition_ref" not in identifiability_remedy
+
     stress_ranking = next(
         value
         for value in payload["values"]

@@ -13,7 +13,9 @@ from typing import NoReturn, Protocol, SupportsIndex
 
 from polisyos.core import artifacts, build_full_prefix_bundle
 from polisyos.core import contracts as core_contracts
-from polisyos.runtime.quality import chronology_proof
+
+# isort: split
+import polisyos.runtime.quality.chronology_proof as chronology_proof
 
 contract = core_contracts.chronology
 

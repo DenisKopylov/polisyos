@@ -587,7 +587,7 @@ def _read_epoch_validity_transition(
     store: artifacts.FileSystemCAS,
     transition_ref: artifacts.ArtifactRef,
 ) -> EpochValidityTransitionArtifact:
-    from polisyos.runtime.quality import epoch_validity_cascade as epoch_cascade
+    import polisyos.runtime.quality.epoch_validity_cascade as epoch_cascade
 
     try:
         report = store.verify(transition_ref)
@@ -666,7 +666,7 @@ def _build_epoch_inheritance_recompute_receipt(
     certificate_ref: artifacts.ArtifactRef,
 ) -> EpochInheritanceRecomputeReceipt:
     transition = _read_epoch_validity_transition(store, transition_ref)
-    from polisyos.runtime.quality import epoch_validity_cascade as epoch_cascade
+    import polisyos.runtime.quality.epoch_validity_cascade as epoch_cascade
 
     expected_outer_denominator_ref = epoch_cascade.epoch_dependency_outer_denominator_ref(
         certificate_bindings=transition.certificate_bindings,

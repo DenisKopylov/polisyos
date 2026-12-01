@@ -313,7 +313,7 @@ def _state(value: object, engine: str, *, derived: bool = False) -> dict[str, Js
 
 
 def _typed(value: BaseModel, engine: str, *, derived: bool = False) -> dict[str, JsonValue]:
-    from polisyos.runtime.quality import joint_simulation_horizon as horizon
+    import polisyos.runtime.quality.joint_simulation_horizon as horizon
 
     name = type(value).__name__
     roles = N5_TYPED_FIELD_ROLES.get(name)
@@ -828,7 +828,7 @@ def _diagnostic_nested(
     *,
     derived: bool = False,
 ) -> JsonValue:
-    from polisyos.runtime.quality import joint_simulation_horizon as horizon
+    import polisyos.runtime.quality.joint_simulation_horizon as horizon
 
     if isinstance(value, BaseModel):
         name = type(value).__name__

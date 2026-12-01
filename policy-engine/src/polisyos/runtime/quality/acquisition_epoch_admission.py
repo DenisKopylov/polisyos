@@ -21,7 +21,10 @@ from polisyos.core import artifacts  # Pydantic resolves these fields at runtime
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig, build_artifact_store
 from polisyos.core.contracts import epoch as epoch_contract
 from polisyos.data_forge import read_api
-from polisyos.runtime.quality import acquisition_executor, semantic_epoch
+
+# isort: split
+import polisyos.runtime.quality.acquisition_executor as acquisition_executor
+import polisyos.runtime.quality.semantic_epoch as semantic_epoch
 from polisyos.runtime.quality.epoch_deployment import EpochDeploymentConfig
 from polisyos.runtime.quality.semantic_epoch_qualification import (
     build_semantic_epoch_native_deployment,

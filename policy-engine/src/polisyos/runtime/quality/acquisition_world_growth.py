@@ -26,7 +26,9 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from polisyos.common import async_tools
 from polisyos.core import artifacts, canon, contracts
 from polisyos.data_forge import read_api as data_forge_read_api
-from polisyos.runtime.quality import acquisition_executor
+
+# isort: split
+import polisyos.runtime.quality.acquisition_executor as acquisition_executor
 from polisyos.runtime.quality.acquisition_evidence_transition import (
     ControlledAcquisitionReplicaBinding,
 )

@@ -18,7 +18,9 @@ from typing import Literal, Protocol
 from pydantic import Field
 
 from polisyos.core import artifacts, canon, contracts, security
-from polisyos.runtime.quality import epoch_validity_cascade as cascade
+
+# isort: split
+import polisyos.runtime.quality.epoch_validity_cascade as cascade
 from polisyos.runtime.quality.semantic_epoch import (
     SemanticEpochManifest,
     SemanticEpochProductionReceipt,

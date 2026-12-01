@@ -23291,8 +23291,8 @@ def _read_active_source_projection_in_catalog_scope(
             ref=supplied_projection.passport_ref,
             expected_kind="epoch.acquisition_passport_snapshot",
         )
-        from polisyos.fabric.data_plane import content_sha256
-        from polisyos.runtime.quality import acquisition_executor
+        from polisyos.fabric.data_plane import content_sha256  # noqa: I001
+        import polisyos.runtime.quality.acquisition_executor as acquisition_executor
 
         passport = acquisition_executor.AdmissionPassport.model_validate(passport_payload)
         passport_content_hash = content_sha256(passport_payload)
@@ -23446,7 +23446,7 @@ def _load_value_data_profile_from_catalog_reader(
     registered_measurement_units_by_id: dict[str, str] = {}
     if activated_observation_projection is not None:
         projection_type = data_forge_read_api.catalog.ActivatedAcquisitionObservationProjection
-        from polisyos.runtime.quality import acquisition_executor
+        import polisyos.runtime.quality.acquisition_executor as acquisition_executor
 
         try:
             observation_projection = projection_type.model_validate(

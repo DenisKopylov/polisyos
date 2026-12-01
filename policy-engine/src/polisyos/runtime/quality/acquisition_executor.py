@@ -2133,8 +2133,8 @@ def admit_acquisition_with_production_semantic_epoch(
     absent deployment or owner retains the unallocated refusal.
     """
 
-    from polisyos.runtime.quality import chronology_qualification
-    from polisyos.runtime.quality import semantic_epoch as epoch_runtime
+    import polisyos.runtime.quality.chronology_qualification as chronology_qualification
+    import polisyos.runtime.quality.semantic_epoch as epoch_runtime
     from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.semantic_epoch_store import (
         FileSemanticEpochHistoryRepository,

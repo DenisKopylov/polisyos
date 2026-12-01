@@ -1226,7 +1226,7 @@ def _source_authority_control(reference: Any, cg1: Any, cg2: Any, current: Any) 
     """Remove only source resolution while replaying the same actual positive."""
     from unittest.mock import patch
 
-    from polisyos.runtime.quality import grounding_admission as owner
+    import polisyos.runtime.quality.grounding_admission as owner
 
     source_synthetic = owner._synthetic_admission_input(cg2, reference)
     with patch.object(owner, "_synthetic_admission_input", lambda _cg2, _reference: False):

@@ -2317,7 +2317,8 @@ def _law_credal_consumer_behavior_report(
     from dataclasses import replace
     from unittest.mock import patch
 
-    from polisyos.runtime.quality import credal_reference, grounding_relation
+    import polisyos.runtime.quality.credal_reference as credal_reference
+    import polisyos.runtime.quality.grounding_relation as grounding_relation
 
     with patch.object(credal_reference, "load_l6_intervention_substrate", return_value=bundle):
         edges = [
@@ -2475,7 +2476,8 @@ def _manifest_consumer_behavior_report(
     """Run the real candidate consumers; these probes never create a governed design."""
     from unittest.mock import patch
 
-    from polisyos.runtime.quality import design_generation, generation_cycle
+    import polisyos.runtime.quality.design_generation as design_generation
+    from polisyos.runtime.quality import generation_cycle
 
     raw_rows = bundle.observation_manifest["routes"]
     source_ids = sorted(row["family"] for row in raw_rows)

@@ -16,7 +16,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
-from polisyos.runtime.quality import vocabulary_crosswalk as runtime
+import polisyos.runtime.quality.vocabulary_crosswalk as runtime
 
 ROOT = Path(__file__).resolve().parents[3]
 REFERENCE = Path("docs/reference/canonical-vocabulary-crosswalk.v1.json")
@@ -645,7 +645,7 @@ def runtime_probe_failures() -> list[str]:
 
 def production_probe_failures() -> list[str]:
     """Exercise CR2's real consumer with a candidate carrying a forged namespace."""
-    from polisyos.runtime.quality import constrained_response as consumer
+    import polisyos.runtime.quality.constrained_response as consumer
 
     failures = []
     if consumer.ResponseEvent.model_fields["movement"].annotation is not runtime.MovementClass:

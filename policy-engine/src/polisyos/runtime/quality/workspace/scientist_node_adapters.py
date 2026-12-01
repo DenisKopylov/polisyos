@@ -23,7 +23,9 @@ from polisyos.pdc import (
     SearchBlockerRecord,
     SearchLedgerEvent,
 )
-from polisyos.runtime.quality import adapter_contracts
+
+# isort: split
+import polisyos.runtime.quality.adapter_contracts as adapter_contracts
 
 SCIENTIST_NODE_ADAPTER_RULE_VERSION = "policyos.gy.phase2.adapters.v3"
 _CANDIDATE_SCHEMA = "policyos.gy.phase2.legacy_node_candidate.v3"

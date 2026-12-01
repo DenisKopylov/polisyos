@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Protocol, Self
 from pydantic import model_validator
 
 from polisyos.core import artifacts
-from polisyos.runtime.quality import epoch_validity_cascade as cascade
+
+# isort: split
+import polisyos.runtime.quality.epoch_validity_cascade as cascade
 
 if TYPE_CHECKING:
     from collections.abc import Callable

@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from polisyos.runtime.quality import constrained_response as response
+import polisyos.runtime.quality.constrained_response as response
 
 if TYPE_CHECKING:
     from pathlib import Path

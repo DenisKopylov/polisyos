@@ -36,7 +36,9 @@ from polisyos.data_forge.read_api.academic import (
 )
 from polisyos.ir import TrinityBundle
 from polisyos.pdc import gy_content_hash
-from polisyos.runtime.quality import design_generation as n4
+
+# isort: split
+import polisyos.runtime.quality.design_generation as n4
 from polisyos.runtime.quality.candidate_simulation import (
     CandidateSimulationScenarioProfile,
     CandidateSimulationSyntheticModelDeclarationV1,

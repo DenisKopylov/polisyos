@@ -17,7 +17,7 @@ from tools.quality.validation import build_policy_design_case_wave35h_provenance
 
 REPO_ROOT, _SRC_ROOT = ensure_repo_import_roots(__file__)
 
-from polisyos.runtime.quality import institutional_provenance as runtime_provenance  # noqa: E402
+import polisyos.runtime.quality.institutional_provenance as runtime_provenance  # noqa: E402
 
 REQUIRED_ARTIFACTS = {
     "implementation": build.IMPLEMENTATION_OUTPUT,

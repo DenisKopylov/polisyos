@@ -3983,7 +3983,7 @@ def _n11_binding_probe_worker(
         "_remove_optional_event_after_first", False
     )
     repo_root = Path(str(worker_kwargs.pop("repo_root")))
-    from polisyos.runtime.quality import confidence_ledger
+    import polisyos.runtime.quality.confidence_ledger as confidence_ledger
 
     analysis = confidence_ledger._IntegrityAnalysisContext()
     ordinal = 0
@@ -4175,7 +4175,7 @@ def _n11_binding_probe_members(
         importer_attribute="LogisticRegression",
         provider_export="LogisticRegression",
     )
-    from polisyos.runtime.quality import confidence_ledger
+    import polisyos.runtime.quality.confidence_ledger as confidence_ledger
     from tools.quality.validation import layer3_gy_confidence_ledger_contract as owner_adapter
 
     n5_optional_imports = confidence_ledger._n5_locked_optional_imports(

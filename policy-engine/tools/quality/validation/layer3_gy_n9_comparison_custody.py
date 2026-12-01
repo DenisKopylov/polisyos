@@ -519,7 +519,7 @@ def _n9_v6_scope_hash(receipt: Any) -> str:
 
 def _translate_n9_semantic_ledger_epoch(value: dict[str, Any]) -> dict[str, Any]:
     """Recompute hash descendants of one typed rule transition without dropping fields."""
-    from polisyos.runtime.quality import confidence_ledger as owner
+    import polisyos.runtime.quality.confidence_ledger as owner
 
     previous = owner.N9PromotionSemanticLedgerProjection.model_validate(value)
     if previous.risk_scope.rule_ref != _N9_V6_EPOCH:
@@ -579,9 +579,9 @@ def _translate_n9_v6_receipt_epoch(
     value: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, tuple[str, str, str]]]:
     """Translate only the verified v6 source/scope derivation into current comparison custody."""
-    from polisyos.pdc import PromotionObligationDraft, PromotionObligationRecord
-    from polisyos.runtime.quality import confidence_ledger as ledger_owner
-    from polisyos.runtime.quality import promotion_sequence as owner
+    from polisyos.pdc import PromotionObligationDraft, PromotionObligationRecord  # isort: split
+    import polisyos.runtime.quality.confidence_ledger as ledger_owner
+    import polisyos.runtime.quality.promotion_sequence as owner
 
     previous = owner.parse_canonical_promotion_history_receipt(value)
     if previous.historical_projection() != value:

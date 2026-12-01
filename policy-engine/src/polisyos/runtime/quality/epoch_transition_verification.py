@@ -294,7 +294,9 @@ def configure_deployed_epoch_intake(
     from pathlib import Path
 
     from polisyos.core import FileSystemSignedArtifactEvidenceRepository
-    from polisyos.runtime.quality import epoch_validity_cascade as cascade
+
+    # isort: split
+    import polisyos.runtime.quality.epoch_validity_cascade as cascade
     from polisyos.runtime.quality.epoch_certificate_issuance import DecisionPacketEpochIssuanceOwner
     from polisyos.runtime.quality.epoch_deployment import EpochDeployment
     from polisyos.runtime.quality.epoch_transition_inputs import (

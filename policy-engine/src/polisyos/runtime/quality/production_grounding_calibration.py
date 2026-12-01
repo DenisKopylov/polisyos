@@ -17,7 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from polisyos.core import artifacts, canon
 from polisyos.data_forge.read_api import academic
-from polisyos.runtime.quality import grounding_bind
+
+# isort: split
+import polisyos.runtime.quality.grounding_bind as grounding_bind
 
 if TYPE_CHECKING:
     from pathlib import Path

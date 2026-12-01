@@ -4447,7 +4447,7 @@ def build_candidate_cycle_substrate_context(
     legal truth, or the L3/L6 basis closure.
     """
 
-    from polisyos.runtime.quality import credal_reference
+    import polisyos.runtime.quality.credal_reference as credal_reference
     from polisyos.runtime.quality.intervention_substrate import (
         load_l6_intervention_substrate,
     )

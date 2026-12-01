@@ -18,7 +18,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
-from polisyos.runtime.quality import constrained_response as runtime
+import polisyos.runtime.quality.constrained_response as runtime
 from polisyos.runtime.quality.response_corpus_evaluator import replay_corpus
 from tools import response_transition_oracle as oracle
 

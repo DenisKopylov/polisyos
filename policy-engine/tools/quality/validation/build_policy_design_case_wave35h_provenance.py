@@ -23,7 +23,7 @@ from tools.quality.validation import (
 
 REPO_ROOT, _SRC_ROOT = ensure_repo_import_roots(__file__)
 
-from polisyos.runtime.quality import institutional_provenance as runtime_provenance  # noqa: E402
+import polisyos.runtime.quality.institutional_provenance as runtime_provenance  # noqa: E402
 
 SCHEMA_VERSION = "policyos.policy_design_case.wave35h.institutional_provenance_runtime_ownership.v1"
 IMPLEMENTATION_SCHEMA_VERSION = (

@@ -762,7 +762,7 @@ class N5ImplementationCapture:
 
     def _early_python_provider_observation(self) -> dict[str, object] | None:
         """Observe the selected provider only through the retained host capture."""
-        from polisyos.runtime.quality import confidence_ledger
+        import polisyos.runtime.quality.confidence_ledger as confidence_ledger
 
         if (
             "_polisyos_loaded_host_v1" not in sys.__dict__

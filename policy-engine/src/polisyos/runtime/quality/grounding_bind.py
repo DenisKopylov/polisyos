@@ -23,7 +23,9 @@ from pydantic import (
 )
 
 from polisyos.pdc import gy_artifact_self_identity_projection, gy_content_hash
-from polisyos.runtime.quality import grounding_relation as _cg1
+
+# isort: split
+import polisyos.runtime.quality.grounding_relation as _cg1
 from polisyos.runtime.quality.grounding_relation import (
     CRITICAL_AXES,
     GROUNDING_RELATION_VALIDATOR_VERSION,

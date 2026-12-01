@@ -976,7 +976,7 @@ def _owner_consumed_input_set(
 ) -> DeclaredBasisCacheSeal:
     """Resolve declared cache-fence members without claiming complete purpose authority."""
 
-    from polisyos.runtime.quality import confidence_ledger
+    import polisyos.runtime.quality.confidence_ledger as confidence_ledger
 
     closure = _owner_same_input_closure()
     members: list[ConsumedInputMember] = []
@@ -1133,7 +1133,7 @@ def _owner_source_runtime_projection(
 ) -> tuple[str, tuple[tuple[str, str], ...], dict[str, str]]:
     """Reconcile every N11 source input with its loaded routes, code, and runtime."""
 
-    from polisyos.runtime.quality import confidence_ledger
+    import polisyos.runtime.quality.confidence_ledger as confidence_ledger
 
     analysis = confidence_ledger._IntegrityAnalysisContext()
     token = confidence_ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
@@ -1269,7 +1269,7 @@ def _reconcile_n11_optional_import_closure(
 ) -> tuple[tuple[tuple[str, str], ...], tuple[dict[str, object], ...]]:
     """Reopen the source candidate against the same child's retained N5 imports."""
 
-    from polisyos.runtime.quality import confidence_ledger
+    import polisyos.runtime.quality.confidence_ledger as confidence_ledger
 
     host = sys.__dict__.get("_polisyos_loaded_host_v1")
     authority_worker = type(host) is dict and host.get("n11_worker") is True

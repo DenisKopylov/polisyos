@@ -4,6 +4,8 @@ import { ClerkSseFixture } from "../helpers/clerk-sse-fixture";
 import { installDashboardTestState } from "../helpers/runtime-dashboard";
 
 type LaunchResponse = {
+  effective_execution_profile: "dev" | "research" | "governed" | "production";
+  job_id: string;
   message: string;
   meta: {
     generated_at: string;
@@ -11,20 +13,57 @@ type LaunchResponse = {
     source_kinds: string[];
   };
   run_id: string;
-  status: "accepted";
+  status: "accepted" | "rejected";
 };
 
-function accepted(runId: string): LaunchResponse {
-  return {
-    message: "Fixture launch accepted",
+type LaunchReceipt = {
+  attemptId: string | null;
+  httpStatus: number;
+  requestBody: unknown;
+  response: LaunchResponse;
+};
+
+function requireReceipt(
+  receipt: LaunchReceipt | null,
+  launch: string,
+): LaunchReceipt {
+  if (receipt === null) {
+    throw new Error(`Fixture Runtime did not return launch ${launch}.`);
+  }
+  return receipt;
+}
+
+function expectAcceptedReceipt(receipt: LaunchReceipt, question: string) {
+  expect(receipt.httpStatus).toBe(200);
+  expect(receipt.response).toMatchObject({
+    effective_execution_profile: "dev",
+    job_id: expect.any(String),
     meta: {
-      generated_at: new Date().toISOString(),
-      request_id: `ui01-${runId}`,
-      source_kinds: ["core_run"],
+      generated_at: expect.any(String),
+      request_id: expect.any(String),
+      source_kinds: expect.any(Array),
     },
-    run_id: runId,
+    run_id: expect.any(String),
     status: "accepted",
+  });
+  expect(receipt.attemptId).toMatch(/^[a-f0-9]{32}$/u);
+  expect(receipt.requestBody).toMatchObject({
+    execution_plan: {
+      auto_materialization: true,
+      require_preflight: true,
+    },
+    llm_model: expect.any(String),
+    llm_models: [expect.any(String)],
+    max_parallel_models: 1,
+    request: question,
+  });
+  const requestBody = receipt.requestBody as {
+    execution_profile?: unknown;
+    llm_model?: unknown;
+    llm_models?: unknown;
   };
+  expect(requestBody.llm_models).toEqual([requestBody.llm_model]);
+  expect(requestBody).not.toHaveProperty("execution_profile");
 }
 
 function deferred<Value>() {
@@ -45,13 +84,11 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
   test.setTimeout(45_000);
   const oldPrompt = "UI01 old stream question alpha";
   const currentPrompt = "UI01 selected conversation question beta";
-  const oldRunId = "ui01-run-a";
-  const currentRunId = "ui01-run-b";
   const stream = new ClerkSseFixture();
-  const secondLaunchReceived = deferred<void>();
-  const releaseSecondLaunch = deferred<LaunchResponse>();
+  const releaseSecondLaunch = deferred<void>();
   let launchCount = 0;
-  let secondLaunchBody: unknown;
+  let firstLaunch: LaunchReceipt | null = null;
+  let secondLaunch: LaunchReceipt | null = null;
 
   await installDashboardTestState(page, { interfaceMode: "clerk" });
   await stream.start();
@@ -62,15 +99,24 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
       return;
     }
     launchCount += 1;
+    const requestBody = route.request().postDataJSON();
+    const response = await route.fetch();
+    const launchResponse = (await response.json()) as LaunchResponse;
+    const receipt: LaunchReceipt = {
+      attemptId: response.headers()["x-control-admission-attempt-id"] ?? null,
+      httpStatus: response.status(),
+      requestBody,
+      response: launchResponse,
+    };
     if (launchCount === 1) {
-      await route.fulfill({ status: 200, json: accepted(oldRunId) });
+      firstLaunch = receipt;
+      await route.fulfill({ response });
       return;
     }
     if (launchCount === 2) {
-      secondLaunchBody = route.request().postDataJSON();
-      secondLaunchReceived.resolve();
-      const response = await releaseSecondLaunch.promise;
-      await route.fulfill({ status: 200, json: response });
+      secondLaunch = receipt;
+      await releaseSecondLaunch.promise;
+      await route.fulfill({ response });
       return;
     }
     await route.fulfill({ status: 500, json: { detail: "Unexpected launch" } });
@@ -93,8 +139,21 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     await expect(input).toBeVisible();
     await input.fill(oldPrompt);
     await page.getByRole("button", { name: "Analyze" }).click();
+    await expect
+      .poll(() => firstLaunch !== null, { timeout: 15_000 })
+      .toBe(true);
+    const first = requireReceipt(firstLaunch, "A");
+    expectAcceptedReceipt(first, oldPrompt);
+    const oldRunId = first.response.run_id;
     await stream.waitForConnection(oldRunId);
     await expect(page.getByLabel("Processing")).toBeVisible();
+    // A's real durable Runtime attempt must be read back before B may use a
+    // different request key. This also prevents the fixture from hiding an
+    // unresolved admission behind a synthetic accepted response.
+    await expect(page.getByTestId("pre-admission-recovery-status")).toHaveText(
+      "admitted",
+      { timeout: 10_000 },
+    );
 
     await page.getByRole("button", { name: "History" }).click();
     await page.getByRole("button", { name: "New Conversation" }).click();
@@ -109,9 +168,23 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
       .click();
 
     await input.fill(currentPrompt);
+    const secondLaunchRequest = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/api/v1/control/runs/nl",
+      { timeout: 15_000 },
+    );
     await page.getByRole("button", { name: "Analyze" }).click();
-    await secondLaunchReceived.promise;
-    expect(JSON.stringify(secondLaunchBody)).toContain(currentPrompt);
+    const request = await secondLaunchRequest;
+    expect(request.postDataJSON()).toMatchObject({ request: currentPrompt });
+    await expect
+      .poll(() => secondLaunch !== null, { timeout: 15_000 })
+      .toBe(true);
+    const second = requireReceipt(secondLaunch, "B");
+    expectAcceptedReceipt(second, currentPrompt);
+    const currentRunId = second.response.run_id;
+    expect(currentRunId).not.toBe(oldRunId);
+    expect(launchCount).toBe(2);
     await expect(input).toBeDisabled();
     await expect(page.getByText(currentPrompt, { exact: true })).toBeVisible();
     expect(stream.activeConnections(currentRunId)).toBe(0);
@@ -127,7 +200,7 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     ).toBe(0);
     await expect(page.getByText(currentPrompt, { exact: true })).toBeVisible();
 
-    releaseSecondLaunch.resolve(accepted(currentRunId));
+    releaseSecondLaunch.resolve();
     await stream.waitForConnection(currentRunId);
     await expect(page.getByLabel("Processing")).toBeVisible();
     const finishedAt = new Date().toISOString();
@@ -168,6 +241,17 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
       page.getByPlaceholder("Ask a policy question..."),
     ).toBeVisible();
     await expect(page.getByLabel("Processing")).toHaveCount(0);
+    const currentAttemptId = second.attemptId;
+    if (!currentAttemptId) {
+      throw new Error("Fixture Runtime did not return B's durable attempt ID.");
+    }
+    await expect(page.getByTestId("pre-admission-recovery-status")).toHaveText(
+      "admitted",
+      { timeout: 10_000 },
+    );
+    await expect(
+      page.getByTestId("control-pre-admission-recovery"),
+    ).toContainText(currentAttemptId);
 
     await page.getByRole("button", { name: "History" }).click();
     const loadButtons = page.getByRole("button", { name: "Load" });
@@ -189,7 +273,7 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     ).toBeEnabled();
     await expect(page.getByLabel("Processing")).toHaveCount(0);
   } finally {
-    releaseSecondLaunch.resolve(accepted(currentRunId));
+    releaseSecondLaunch.resolve();
     await stream.close();
   }
 });

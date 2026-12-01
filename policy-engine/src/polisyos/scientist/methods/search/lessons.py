@@ -761,6 +761,116 @@ class LessonRegistry:
             raise ValueError("predictive assessment requires selected evidence")
         return self._record_local(card, context=context, inputs=inputs)
 
+    def preflight_local_once(
+        self,
+        card: LessonCard,
+        *,
+        context: TransferContext | None = None,
+        inputs: list[InputRef] | None = None,
+    ) -> ArtifactRef:
+        """Persist the exact normalized card required before one-time admission.
+
+        Args:
+            card: Lesson whose selected CAS view will be admitted once.
+            context: Authenticated destination scope for the lesson.
+            inputs: Selected artifact inputs to bind to the card manifest.
+
+        Returns:
+            The profiled card reference produced by this registry's CAS.
+
+        Raises:
+            ValueError: If the card cannot be admitted or selected profiling fails.
+        """
+        if card.failure_type == _PREDICTIVE_LESSON_TYPE:
+            raise ValueError("predictive assessment requires selected evidence")
+        target = self._resolve_local_target(card, context)
+        normalized_card = self._normalized_card_for_write(card, target)
+        return persist_lesson_card(
+            self._store,
+            normalized_card,
+            inputs=inputs,
+            return_selected_profile=True,
+        )
+
+    def record_local_once(
+        self,
+        card: LessonCard,
+        *,
+        context: TransferContext | None = None,
+        inputs: list[InputRef] | None = None,
+        required_insert_ref: ArtifactRef | None = None,
+    ) -> tuple[ArtifactRef, bool]:
+        """Persist one lesson by exact ID without merging retries into history.
+
+        Args:
+            card: Lesson whose ID identifies this one-time admission.
+            context: Authenticated destination scope for the lesson.
+            inputs: Selected artifact inputs for a newly admitted lesson.
+            required_insert_ref: Exact profiled CAS card ref required for a new ID.
+                When another writer already admitted this ID, the existing ref wins.
+
+        Returns:
+            The selected artifact reference and whether this call created it.
+
+        Raises:
+            ValueError: If the ID is invalidated, conflicts with indexed content, or its
+                required insertion ref is not selected and verified by this registry store.
+        """
+        if card.failure_type == _PREDICTIVE_LESSON_TYPE:
+            raise ValueError("predictive assessment requires selected evidence")
+        target = self._resolve_local_target(card, context)
+        index_path = self._index_path_for_context(target)
+        with _lesson_index_write_lock(index_path):
+            normalized_card = self._normalized_card_for_write(card, target)
+            signature = _normalized_signature(normalized_card)
+            snapshot = self.index_snapshot(context=target)
+            id_matches = [
+                entry for entry in snapshot.entries if entry.lesson_id == normalized_card.lesson_id
+            ]
+            if len(id_matches) > 1:
+                raise ValueError("lesson_record_once_duplicate_lesson_id")
+            if id_matches:
+                existing = id_matches[0]
+                if existing.invalidated:
+                    raise ValueError("lesson_record_once_lesson_id_invalidated")
+                if existing.normalized_signature != signature:
+                    raise ValueError("lesson_record_once_lesson_id_signature_mismatch")
+                existing_card = load_lesson_card(self._store, existing.artifact_ref)
+                if (
+                    existing_card.lesson_id != normalized_card.lesson_id
+                    or _normalized_signature(existing_card) != signature
+                ):
+                    raise ValueError("lesson_record_once_existing_card_mismatch")
+                return existing.artifact_ref, False
+
+            if any(entry.normalized_signature == signature for entry in snapshot.entries):
+                raise ValueError("lesson_record_once_normalized_signature_collision")
+
+            if required_insert_ref is None:
+                raise ValueError("lesson_record_once_required_insert_ref_missing")
+            if (
+                type(required_insert_ref) is not ArtifactRef
+                or required_insert_ref.kind != _LESSON_CARD_KIND
+                or required_insert_ref.media_type != "application/json"
+                or required_insert_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("lesson_record_once_required_insert_ref_invalid")
+            try:
+                selected_ref_report = self._store.verify(required_insert_ref)
+            except (OSError, TypeError, ValueError):
+                raise ValueError("lesson_record_once_required_insert_ref_not_verified") from None
+            if not selected_ref_report.ok:
+                raise ValueError("lesson_record_once_required_insert_ref_not_verified")
+
+            card_ref = self._record_local_locked(
+                card,
+                target=target,
+                inputs=inputs,
+                snapshot=snapshot,
+                expected_card_ref=required_insert_ref,
+            )
+            return card_ref, True
+
     def record_predictive_assessment(
         self,
         evidence_ref: ArtifactRef,
@@ -1032,14 +1142,15 @@ class LessonRegistry:
         target: TransferContext,
         inputs: list[InputRef] | None,
         snapshot: LessonIndexSnapshot | None,
+        expected_card_ref: ArtifactRef | None = None,
     ) -> ArtifactRef:
         """Merge one normalized card while its selected namespace is locked."""
-        normalized_card = _prepare_lesson_card_for_write(
-            self._normalize_card(card, resolved_context=target)
-        )
+        normalized_card = self._normalized_card_for_write(card, target)
         card_ref = _write_lesson_card(
             self._store, normalized_card, inputs=inputs, return_selected_profile=True
         )
+        if expected_card_ref is not None and card_ref != expected_card_ref:
+            raise ValueError("lesson_record_once_insert_ref_mismatch")
         if snapshot is None:
             snapshot = self.index_snapshot(context=target)
         signature = _normalized_signature(normalized_card)
@@ -2218,6 +2329,28 @@ class LessonRegistry:
         if card.trust_level is LessonTrustLevel.LOCAL:
             update["provenance_weight"] = 1.0
         return card.model_copy(update=update)
+
+    def _resolve_local_target(
+        self,
+        card: LessonCard,
+        context: TransferContext | None,
+    ) -> TransferContext:
+        """Resolve one local write's destination with the registry's shared scope rules."""
+        return resolve_transfer_context(
+            transfer_context=context,
+            task_family=(card.task_family if "task_family" in card.model_fields_set else None),
+            domain=card.domain if "domain" in card.model_fields_set else None,
+            # source_run_id describes the source card, not a declared target run.
+            fallback_run_id=card.source_run_id if context is None else None,
+        )
+
+    def _normalized_card_for_write(
+        self,
+        card: LessonCard,
+        target: TransferContext,
+    ) -> LessonCard:
+        """Use the exact persisted normalization shared by preflight and insertion."""
+        return _prepare_lesson_card_for_write(self._normalize_card(card, resolved_context=target))
 
     def _revalidate_transfer(
         self,

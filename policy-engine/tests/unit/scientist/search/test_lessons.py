@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.ir import TypedFailureCard
 from polisyos.scientist.methods.search.lessons import (
@@ -28,6 +29,7 @@ from polisyos.scientist.methods.search.transfer_context import (
     TransferScopeRefusalReason,
     TransferScopeRefusedError,
     TransferTenantScopeStatus,
+    resolve_transfer_context,
 )
 
 
@@ -92,6 +94,42 @@ def _record_with_inherited_lesson_registry(
     completed.set()
 
 
+def _record_once_with_inherited_lesson_registry(
+    registry: LessonRegistry,
+    card: LessonCard,
+    context: TransferContext,
+    started: Any,
+    completed: Any,
+    results: Any,
+) -> None:
+    """Retry one lesson ID through an inherited registry after a fork."""
+    started.set()
+    retry = card.model_copy(
+        update={
+            "created_at": card.created_at + timedelta(seconds=5),
+            "source_run_id": "run-fork-retry",
+            "confidence": 0.4,
+            "metadata": {"retry": 1},
+        }
+    )
+    resolved_context = resolve_transfer_context(transfer_context=context)
+    retry_ref = persist_lesson_card(
+        registry._store,
+        registry._normalize_card(retry, resolved_context=resolved_context),
+        return_selected_profile=True,
+    )
+    ref, created = registry.record_local_once(
+        retry,
+        context=context,
+        required_insert_ref=retry_ref,
+    )
+    returned_ref_verified = registry._store.verify(ref).ok
+    results.put(
+        (created, ref.model_dump_json(), retry_ref.model_dump_json(), returned_ref_verified)
+    )
+    completed.set()
+
+
 def test_lesson_registry_dedupes_and_tracks_occurrences(tmp_path) -> None:
     _, registry = _make_registry(tmp_path)
     card = LessonCard(
@@ -116,6 +154,223 @@ def test_lesson_registry_dedupes_and_tracks_occurrences(tmp_path) -> None:
     results = registry.query(LessonQuery(tags=["budget"], limit=5))
     assert len(results) == 1
     assert results[0].failure_type == "budget_violation"
+
+
+def test_lesson_registry_record_local_once_preserves_selected_card(tmp_path, monkeypatch) -> None:
+    store, registry = _make_registry(tmp_path)
+    context = TransferContext(
+        task_family="policy",
+        domain="once_namespace",
+        run_id="run-once-original",
+        tenant_hash="once-tenant",
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=datetime.now(UTC),
+    )
+    card = LessonCard(
+        lesson_id="lesson-once",
+        kind=LessonKind.OPPORTUNITY,
+        summary="Keep the first selected lesson occurrence.",
+        failure_type="once_only_observation",
+        stage_name="registry_test",
+        fidelity_level=1,
+        candidate_hash="once-candidate",
+        source_run_id="run-once-original",
+        created_at=datetime.now(UTC),
+        tags=["once"],
+        metadata={"attempt": 1},
+    )
+
+    resolved_context = resolve_transfer_context(transfer_context=context)
+    required_insert_ref = persist_lesson_card(
+        store,
+        registry._normalize_card(card, resolved_context=resolved_context),
+        return_selected_profile=True,
+    )
+    verify_calls: list[ArtifactRef | str] = []
+    original_verify = store.verify
+
+    def observe_verify(ref: ArtifactRef | str):
+        verify_calls.append(ref)
+        return original_verify(ref)
+
+    monkeypatch.setattr(store, "verify", observe_verify)
+    original_ref, created = registry.record_local_once(
+        card,
+        context=context,
+        required_insert_ref=required_insert_ref,
+    )
+    assert created is True
+    assert original_ref == required_insert_ref
+    assert verify_calls == [required_insert_ref]
+    index_path = registry._index_path_for_context(resolved_context)
+    index_bytes = index_path.read_bytes()
+
+    retry = card.model_copy(
+        update={
+            "created_at": card.created_at + timedelta(minutes=5),
+            "source_run_id": "run-once-retry",
+            "confidence": 0.4,
+            "metadata": {"attempt": 2},
+        }
+    )
+    retry_insert_ref = persist_lesson_card(
+        store,
+        registry._normalize_card(retry, resolved_context=resolved_context),
+        return_selected_profile=True,
+    )
+    assert retry_insert_ref != original_ref
+    retry_ref, retry_created = registry.record_local_once(
+        retry,
+        context=context,
+        required_insert_ref=retry_insert_ref,
+    )
+    assert retry_ref == original_ref
+    assert retry_created is False
+    assert verify_calls == [required_insert_ref]
+    assert index_path.read_bytes() == index_bytes
+    assert store.verify(retry_ref).ok
+    assert verify_calls == [required_insert_ref, original_ref]
+
+    entry = registry.index_snapshot(context=context).entries[0]
+    assert entry.lesson_id == card.lesson_id
+    assert entry.occurrence_count == 1
+    assert entry.card_refs == [original_ref]
+    stored = load_lesson_card(store, original_ref)
+    assert stored.source_run_id == card.source_run_id
+    assert stored.created_at == card.created_at
+    assert stored.confidence == card.confidence
+    assert stored.metadata == card.metadata
+
+    with pytest.raises(ValueError, match="lesson_record_once_normalized_signature_collision"):
+        registry.record_local_once(
+            card.model_copy(update={"lesson_id": "unrelated-same-signature"}),
+            context=context,
+        )
+    with pytest.raises(ValueError, match="lesson_record_once_lesson_id_signature_mismatch"):
+        registry.record_local_once(
+            card.model_copy(update={"summary": "Different content under the same ID."}),
+            context=context,
+        )
+    assert index_path.read_bytes() == index_bytes
+
+
+def test_lesson_registry_record_local_once_requires_verified_exact_insert_ref(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    store, _ = _make_registry(tmp_path)
+    registry = LessonRegistry(root=tmp_path / "selected-registry" / "lessons", store=store)
+    context = TransferContext(
+        task_family="policy",
+        domain="once_preflight_namespace",
+        run_id="run-once-preflight",
+        tenant_hash="once-preflight-tenant",
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=datetime.now(UTC),
+    )
+    resolved_context = resolve_transfer_context(transfer_context=context)
+    card = LessonCard(
+        lesson_id="lesson-once-preflight",
+        kind=LessonKind.OPPORTUNITY,
+        summary="Require the selected CAS body before index admission.",
+        failure_type="once_preflight_observation",
+        stage_name="registry_test",
+        fidelity_level=1,
+        candidate_hash="once-preflight-candidate",
+        source_run_id="run-once-preflight",
+    )
+    index_path = registry._index_path_for_context(resolved_context)
+
+    with pytest.raises(ValueError, match="lesson_record_once_required_insert_ref_missing"):
+        registry.record_local_once(card, context=context)
+    assert not index_path.exists()
+
+    foreign_store = FileSystemCAS(tmp_path / "foreign-cas")
+    foreign_ref = persist_lesson_card(
+        foreign_store,
+        registry._normalize_card(card, resolved_context=resolved_context),
+        return_selected_profile=True,
+    )
+    with pytest.raises(ValueError, match="lesson_record_once_required_insert_ref_not_verified"):
+        registry.record_local_once(card, context=context, required_insert_ref=foreign_ref)
+    assert not index_path.exists()
+
+    unprofiled_ref = persist_lesson_card(
+        store,
+        registry._normalize_card(card, resolved_context=resolved_context),
+    )
+    assert unprofiled_ref.manifest_profile_sha256 is None
+    with pytest.raises(ValueError, match="lesson_record_once_required_insert_ref_invalid"):
+        registry.record_local_once(card, context=context, required_insert_ref=unprofiled_ref)
+    assert not index_path.exists()
+
+    conflicting_card = card.model_copy(
+        update={"summary": "A distinct body using the same requested lesson ID."}
+    )
+    conflicting_ref = persist_lesson_card(
+        store,
+        registry._normalize_card(conflicting_card, resolved_context=resolved_context),
+        return_selected_profile=True,
+    )
+    verify_calls: list[ArtifactRef | str] = []
+    original_verify = store.verify
+
+    def observe_verify(ref: ArtifactRef | str):
+        verify_calls.append(ref)
+        return original_verify(ref)
+
+    monkeypatch.setattr(store, "verify", observe_verify)
+    with pytest.raises(ValueError, match="lesson_record_once_insert_ref_mismatch"):
+        registry.record_local_once(card, context=context, required_insert_ref=conflicting_ref)
+    assert verify_calls == [conflicting_ref]
+    assert not index_path.exists()
+
+
+def test_lesson_registry_record_local_once_withholds_invalidated_or_duplicated_id(
+    tmp_path,
+) -> None:
+    store, registry = _make_registry(tmp_path)
+    context = TransferContext(
+        task_family="policy",
+        domain="once_invalidation_namespace",
+        run_id="run-once-invalidation",
+        tenant_hash="once-invalidation-tenant",
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=datetime.now(UTC),
+    )
+    card = LessonCard(
+        lesson_id="lesson-once-invalidated",
+        kind=LessonKind.OPPORTUNITY,
+        summary="Do not restore an invalidated lesson ID.",
+        failure_type="once_only_invalidation",
+        stage_name="registry_test",
+        fidelity_level=1,
+        candidate_hash="once-invalidated-candidate",
+        source_run_id="run-once-invalidation",
+    )
+    resolved_context = resolve_transfer_context(transfer_context=context)
+    required_insert_ref = persist_lesson_card(
+        store,
+        registry._normalize_card(card, resolved_context=resolved_context),
+        return_selected_profile=True,
+    )
+    registry.record_local_once(
+        card,
+        context=context,
+        required_insert_ref=required_insert_ref,
+    )
+    assert registry.invalidate(card.lesson_id, "selected owner invalidated this lesson")
+    index_path = registry._index_path_for_context(resolved_context)
+    invalidated_bytes = index_path.read_bytes()
+    with pytest.raises(ValueError, match="lesson_record_once_lesson_id_invalidated"):
+        registry.record_local_once(card, context=context)
+    assert index_path.read_bytes() == invalidated_bytes
+
+    snapshot = registry.index_snapshot(context=context)
+    snapshot.entries.append(snapshot.entries[0].model_copy(deep=True))
+    registry._persist_index(snapshot, context=resolved_context)
+    with pytest.raises(ValueError, match="lesson_record_once_duplicate_lesson_id"):
+        registry.record_local_once(card, context=context)
 
 
 def test_lesson_registry_serializes_cross_process_index_updates(tmp_path, monkeypatch) -> None:
@@ -323,6 +578,122 @@ def test_lesson_registry_resets_inherited_lock_state_after_fork(tmp_path, monkey
         "fork-parent",
         "fork-child",
     }
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(),
+    reason="the lesson index lock's fork safety requires POSIX fork support",
+)
+def test_lesson_registry_record_local_once_converges_after_fork(tmp_path, monkeypatch) -> None:
+    store, registry = _make_registry(tmp_path)
+    context = TransferContext(
+        task_family="policy",
+        domain="fork_once_namespace",
+        run_id="fork-once-original",
+        tenant_hash="fork-once-tenant",
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=datetime.now(UTC),
+    )
+    original_card = LessonCard(
+        lesson_id="fork-once-lesson",
+        kind=LessonKind.OPPORTUNITY,
+        summary="Converge concurrent retries on one selected occurrence.",
+        failure_type="fork_once_observation",
+        stage_name="registry_test",
+        fidelity_level=1,
+        candidate_hash="fork-once-candidate",
+        source_run_id="fork-once-original",
+        created_at=datetime.now(UTC),
+        metadata={"attempt": 1},
+    )
+    resolved_context = resolve_transfer_context(transfer_context=context)
+    parent_insert_ref = persist_lesson_card(
+        store,
+        registry._normalize_card(original_card, resolved_context=resolved_context),
+        return_selected_profile=True,
+    )
+    parent_entered = threading.Event()
+    release_parent = threading.Event()
+    parent_finished = threading.Event()
+    parent_results: list[tuple[Any, bool]] = []
+    parent_errors: list[BaseException] = []
+    original_record_locked = LessonRegistry._record_local_locked
+
+    def pause_parent_write(self, card, **kwargs):
+        if card.lesson_id == original_card.lesson_id:
+            parent_entered.set()
+            if not release_parent.wait(timeout=10):
+                raise TimeoutError("parent one-time lesson write was not released")
+        return original_record_locked(self, card, **kwargs)
+
+    monkeypatch.setattr(LessonRegistry, "_record_local_locked", pause_parent_write)
+
+    def record_parent() -> None:
+        try:
+            parent_results.append(
+                registry.record_local_once(
+                    original_card,
+                    context=context,
+                    required_insert_ref=parent_insert_ref,
+                )
+            )
+        except BaseException as error:
+            parent_errors.append(error)
+        finally:
+            parent_finished.set()
+
+    parent_thread = threading.Thread(target=record_parent)
+    parent_thread.start()
+    assert parent_entered.wait(timeout=10)
+
+    process_context = multiprocessing.get_context("fork")
+    child_started = process_context.Event()
+    child_finished = process_context.Event()
+    results = process_context.Queue()
+    child = process_context.Process(
+        target=_record_once_with_inherited_lesson_registry,
+        args=(registry, original_card, context, child_started, child_finished, results),
+    )
+    try:
+        child.start()
+        assert child_started.wait(timeout=10)
+        assert not child_finished.wait(timeout=0.2)
+    finally:
+        release_parent.set()
+        parent_thread.join(timeout=10)
+        if child.pid is not None:
+            child.join(timeout=10)
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=2)
+
+    assert parent_finished.is_set()
+    assert parent_errors == []
+    assert not parent_thread.is_alive()
+    assert not child.is_alive()
+    assert child.exitcode == 0
+    assert child_finished.is_set()
+    assert len(parent_results) == 1
+    parent_ref, parent_created = parent_results[0]
+    child_created, child_ref_json, child_retry_ref_json, child_ref_verified = results.get(timeout=2)
+    assert parent_created is True
+    assert child_created is False
+    assert child_ref_json == parent_ref.model_dump_json()
+    assert child_retry_ref_json != child_ref_json
+    assert child_ref_verified is True
+
+    fresh_reader = LessonRegistry(root=registry.root, store=store)
+    snapshot = fresh_reader.index_snapshot(context=context)
+    assert len(snapshot.entries) == 1
+    entry = snapshot.entries[0]
+    assert entry.lesson_id == original_card.lesson_id
+    assert entry.occurrence_count == 1
+    assert entry.card_refs == [parent_ref]
+    stored = load_lesson_card(store, entry.artifact_ref)
+    assert stored.source_run_id == original_card.source_run_id
+    assert stored.created_at == original_card.created_at
+    assert stored.confidence == original_card.confidence
+    assert stored.metadata == original_card.metadata
 
 
 def test_persist_lesson_card_profile_selection_is_opt_in(tmp_path, monkeypatch) -> None:

@@ -3665,7 +3665,6 @@ def _publish_n4_owner_bound_search_cue(
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
     from polisyos.scientist.methods.search.lessons import (
         load_lesson_card,
-        persist_lesson_card,
     )
     from polisyos.scientist.methods.search.transfer_context import (
         TransferContext,
@@ -3898,11 +3897,10 @@ def _publish_n4_owner_bound_search_cue(
         # Validate the exact source-bound card before the registry publishes an
         # index row. A failed write, manifest read, content read, or lineage
         # comparison leaves the target registry untouched.
-        preflight_ref = persist_lesson_card(
-            source_repository.store,
+        preflight_ref = registry.preflight_local_once(
             card,
+            context=tenant_context,
             inputs=[expected_input],
-            return_selected_profile=True,
         )
         preflight_ref = _require_n4_advisory_selected_lesson_ref(
             preflight_ref,
@@ -3920,11 +3918,15 @@ def _publish_n4_owner_bound_search_cue(
             or tuple(preflight_manifest.inputs) != (expected_input,)
         ):
             raise ValueError("n4_advisory_memory_preindex_readback_mismatch")
-        stored_ref = registry.record_local(card, context=tenant_context, inputs=[expected_input])
-        # `record_local` writes its CAS card before its index. Do not perform a
-        # fallible read after that index becomes visible; a fresh consumer is
-        # responsible for proving the selected registry entry on read.
-        return stored_ref
+        stored_ref, created = registry.record_local_once(
+            card,
+            context=tenant_context,
+            inputs=[expected_input],
+            required_insert_ref=preflight_ref,
+        )
+        if created:
+            # The selected CAS card is checked before its index entry becomes visible.
+            return stored_ref
     stored_ref = _require_n4_advisory_selected_lesson_ref(
         stored_ref,
         error_code="n4_advisory_memory_selected_profile_missing",
@@ -3952,12 +3954,13 @@ def _publish_n4_owner_bound_search_cue(
         expected_record_data["scope"]["expires_at"] = fresh_record_data["scope"].get("expires_at")
     created_at = fresh_record.created_at
     existing_expiry = fresh_record.scope.expires_at
+    checked_at = datetime.now(UTC)
     if (
         fresh_card.lesson_id != memory_id
         or fresh_record_data != expected_record_data
-        or created_at > now
+        or created_at > checked_at
         or existing_expiry is None
-        or existing_expiry <= now
+        or existing_expiry <= checked_at
         or tuple(manifest.inputs) != (expected_input,)
         or len(indexed_entries) != 1
         or indexed_entries[0].invalidated

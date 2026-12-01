@@ -12,6 +12,121 @@ from typing import Any
 import pytest
 
 
+def test_n4_advisory_memory_preflight_uses_authenticated_registry_normalization(
+    tmp_path: Path,
+) -> None:
+    """The selected preflight and one-time write share the real registry card view."""
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.core.security.tenant_context import (
+        reset_current_access_scope,
+        set_current_access_scope,
+        tenant_scope,
+    )
+    from polisyos.scientist.methods.search.lessons import (
+        LessonRegistry,
+        load_lesson_card,
+    )
+    from polisyos.scientist.methods.search.transfer_context import (
+        TransferContext,
+        TransferTenantScopeStatus,
+        anonymize_tenant_id,
+    )
+    from polisyos.scientist.orchestration.memory.balanced import (
+        BalancedMemoryKind,
+        BalancedMemoryScope,
+        MemoryVisibility,
+        balanced_memory_to_lesson_card,
+        build_balanced_memory_record,
+    )
+
+    store = FileSystemCAS(tmp_path / "cas")
+    tenant_id, cell_id = "tenant-ab02-preflight", "cell-ab02-preflight"
+    tenant_hash = anonymize_tenant_id(tenant_id)
+    assert tenant_hash is not None
+    context = TransferContext(
+        task_family="policy",
+        domain="ab02-preflight",
+        run_id="run-ab02-preflight",
+        tenant_hash=tenant_hash,
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=datetime.now(UTC),
+    )
+    registry = LessonRegistry(tmp_path / "registry" / "lessons", store=store)
+    memory = build_balanced_memory_record(
+        kind=BalancedMemoryKind.OPPORTUNITY,
+        summary="Carry one grounded owner row as future search guidance.",
+        pattern_type="n4_owner_bound_search_cue",
+        stage_name="N4",
+        source_run_id=context.run_id,
+        candidate_hash="owner-row:sha256:" + "c" * 64,
+        scope=BalancedMemoryScope(
+            visibility=MemoryVisibility.TENANT,
+            tenant_hash=context.tenant_hash,
+            domain=context.domain,
+            task_family=context.task_family,
+        ),
+        created_at=datetime.now(UTC),
+        metadata={"memory_claim_scope": "owner_bound_lever_availability_only"},
+    )
+    card = balanced_memory_to_lesson_card(memory)
+    assert card.origin_tenant_scope_status is TransferTenantScopeStatus.UNKNOWN
+
+    foreign_store = FileSystemCAS(tmp_path / "foreign-cas")
+    foreign_registry = LessonRegistry(
+        tmp_path / "foreign-registry" / "lessons",
+        store=foreign_store,
+    )
+    foreign_card = card.model_copy(update={"summary": "A card selected by a different CAS store."})
+    index_path = registry._index_path_for_context(context)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        access_scope_token = set_current_access_scope(
+            AccessScope.for_service(
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                spiffe_id="spiffe://test/policyos/ab02-preflight",
+            )
+        )
+        try:
+            foreign_ref = foreign_registry.preflight_local_once(foreign_card, context=context)
+            with pytest.raises(
+                ValueError,
+                match="lesson_record_once_required_insert_ref_not_verified",
+            ):
+                registry.record_local_once(
+                    card,
+                    context=context,
+                    required_insert_ref=foreign_ref,
+                )
+            assert not index_path.exists()
+            preflight_ref = registry.preflight_local_once(card, context=context)
+            assert preflight_ref.manifest_profile_sha256 is not None
+            assert store.verify(preflight_ref).ok
+            preflight_card = load_lesson_card(store, preflight_ref)
+            assert (
+                preflight_card.origin_tenant_scope_status is TransferTenantScopeStatus.AUTHENTICATED
+            )
+            assert preflight_card.origin_tenant_hash == context.tenant_hash
+            assert preflight_card.provenance_weight == 1.0
+
+            inserted_ref, created = registry.record_local_once(
+                card,
+                context=context,
+                required_insert_ref=preflight_ref,
+            )
+            snapshot = registry.index_snapshot(context=context)
+        finally:
+            reset_current_access_scope(access_scope_token)
+    assert index_path.exists()
+    assert created is True
+    assert inserted_ref == preflight_ref
+    stored_card = load_lesson_card(store, inserted_ref)
+    assert stored_card.model_dump(mode="json") == preflight_card.model_dump(mode="json")
+    assert len(snapshot.entries) == 1
+    assert snapshot.entries[0].lesson_id == memory.memory_id
+    assert snapshot.entries[0].artifact_ref == preflight_ref
+
+
 def test_missing_compiled_source_does_not_block_fenced_job_completion(tmp_path: Path) -> None:
     """An optional retention profile cannot make a valid job terminal fail."""
     from polisyos.core.artifacts import ArtifactRef

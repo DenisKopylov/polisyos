@@ -119,17 +119,12 @@ export type CitationModelCard = {
 
 export type CoverageRegion = {
   caveat: string;
-  density: number;
-  displayState: CandidateCoverageDisplayState;
   evidenceRefs: string[];
   label: string;
 };
 
-export type CandidateCoverageDisplayState = InteractionState;
-export type CandidateCoverageCaveatState = InteractionState;
-
 export type CoverageCaveat = {
-  caveatState: CandidateCoverageCaveatState;
+  caveatState: InteractionState<"unavailable">;
   regions: CoverageRegion[];
   summary: string;
 };
@@ -357,10 +352,6 @@ function stableHash(value: unknown) {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-function clamp(value: number, min = 0, max = 1) {
-  return Math.max(min, Math.min(max, value));
-}
-
 function quantityPoint(value: QuantityValueOutput | null | undefined) {
   return typeof value?.point === "number" && Number.isFinite(value.point)
     ? value.point
@@ -490,12 +481,12 @@ function buildArgumentMap(input: {
         : "No public metric was attached to this packet.",
       id: `grounds:${input.decision.runId}:metrics`,
       kind: "grounds",
-      label: "Published grounds",
+      label: "Preview grounds",
       refs: input.metrics.map(metricRef),
     },
     {
       detail:
-        "The recommendation is warranted only when the published metrics, uncertainty, coverage and governance status remain aligned.",
+        "The recommendation requires aligned metrics, uncertainty, evidence coverage and governance findings.",
       id: `warrant:${input.decision.runId}:policy-standard`,
       kind: "warrant",
       label: "Policy warrant",
@@ -808,72 +799,6 @@ function buildModelCard(input: {
   };
 }
 
-function coverageDisplayState(density: number): CandidateCoverageDisplayState {
-  if (density >= 0.74) {
-    return createInteractionState("high", "candidate_display");
-  }
-  if (density >= 0.5) {
-    return createInteractionState("medium", "candidate_display");
-  }
-  return createInteractionState("low", "candidate_display");
-}
-
-function buildCoverageCaveat(
-  evidenceContext: RunEvidenceContext | null | undefined,
-): CoverageCaveat {
-  const regions = (evidenceContext?.dataNeeds ?? []).map<CoverageRegion>(
-    (need, index) => {
-      const matchedPlanIds = need.matchedPlanIds ?? [];
-      const qualityMin = Number.isFinite(need.qualityMin)
-        ? need.qualityMin
-        : 0.35;
-      const matchedPlanCount = matchedPlanIds.length;
-      const density = clamp(qualityMin * 0.7 + matchedPlanCount * 0.12);
-      const displayState = coverageDisplayState(density);
-      return {
-        caveat:
-          displayState.label === "low"
-            ? "Calculated coverage falls in the low display band; inspect the source references."
-            : displayState.label === "medium"
-              ? "Calculated coverage falls in the middle display band; inspect the source references."
-              : "Calculated coverage falls in the upper display band; publication readiness is not inferred.",
-        density,
-        displayState,
-        evidenceRefs: matchedPlanIds.map((id, planIndex) =>
-          publicRef(id, `plan-${index + 1}-${planIndex + 1}`),
-        ),
-        label: publicText(need.geography ?? need.metric, `region-${index + 1}`),
-      };
-    },
-  );
-  const fallbackRegions =
-    regions.length > 0
-      ? regions
-      : [
-          {
-            caveat:
-              "No geography-specific public evidence coverage is attached.",
-            density: 0.32,
-            displayState: createInteractionState("low", "candidate_display"),
-            evidenceRefs: [],
-            label: "coverage unspecified",
-          },
-        ];
-  const hasLowDisplayBand = fallbackRegions.some(
-    (region) => region.displayState.label === "low",
-  );
-  return {
-    caveatState: createInteractionState(
-      hasLowDisplayBand ? "caveat" : "clear",
-      "candidate_display",
-    ),
-    regions: fallbackRegions,
-    summary: hasLowDisplayBand
-      ? "At least one calculated coverage display is in the low band; owner publication semantics are not inferred."
-      : "No calculated coverage display is in the low band; owner publication semantics are not inferred.",
-  };
-}
-
 function buildThresholdMicrocontract(input: {
   decisionView?: DecisionCardViewModel | null;
   runId: string;
@@ -985,7 +910,11 @@ export function buildPublicDecisionPacket(
     confidenceLadder: buildConfidenceLadder({
       decision,
     }),
-    coverageCaveat: buildCoverageCaveat(input.evidenceContext),
+    coverageCaveat: {
+      caveatState: createInteractionState("unavailable", "candidate_display"),
+      regions: [],
+      summary: "This preview has no measured evidence coverage.",
+    },
     decision,
     deterministicExplanations,
     epochSemantics: structuredClone(input.epochSemantics),

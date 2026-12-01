@@ -264,6 +264,60 @@ describe("PublicationPacketPanel trust framing", () => {
     expect(packet.trustFraming.scenarioCaveats).toEqual([]);
   });
 
+  it.each([
+    { context: null, label: "no evidence context" },
+    {
+      context: {
+        ...tracedEvidenceContext,
+        dataNeeds: [
+          {
+            geography: "Planned region",
+            granularity: "monthly",
+            matchedPlanIds: ["plan-1", "plan-2"],
+            metric: "income",
+            needId: "coverage-need",
+            notes: [],
+            purpose: "publication",
+            qualityMin: 0.9,
+            timeEnd: null,
+            timeStart: null,
+          },
+        ],
+      },
+      label: "plan thresholds and matching IDs",
+    },
+  ])("shows unavailable coverage with $label", ({ context }) => {
+    const packet = buildPublicDecisionPacket({
+      decisionView: baseDecisionView,
+      evidenceContext: context,
+      policyDesignCaseProjection: ownerProjection("owner_review_required"),
+      runId: "coverage-preview",
+    });
+
+    renderWithProviders(<PublicationPacketPanel packet={packet} publicMode />);
+
+    const coverage = within(screen.getByTestId("coverage-caveat-panel"));
+    expect(coverage.getByText("Unavailable")).toHaveAttribute(
+      "data-interaction-state",
+      "unavailable",
+    );
+    const coverageNote = coverage.getByText(
+      "Source coverage has not been materialized yet.",
+    );
+    expect(coverageNote).toBeVisible();
+    expect(coverageNote).toHaveClass("text-muted-foreground");
+    expect(coverage.queryByText(/^(?:0|0[.,]\d+)$/u)).not.toBeInTheDocument();
+    expect(coverage.queryByText("Planned region")).not.toBeInTheDocument();
+    const argument = within(screen.getByTestId("argument-map-panel"));
+    expect(argument.getByText("Finding verification")).toBeVisible();
+    expect(argument.getByText("Not established")).toBeVisible();
+    expect(argument.getByText("Preview grounds")).toBeVisible();
+    expect(screen.getByTestId("publication-unverified")).toBeVisible();
+    expect(
+      screen.getByTestId("publication-projection-semantics"),
+    ).toHaveTextContent("owner_review_required");
+  });
+
   it("renders missing threshold evaluation as unavailable instead of measured zeros", () => {
     const packet = buildPublicDecisionPacket({
       decisionView: baseDecisionView,

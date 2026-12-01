@@ -150,9 +150,14 @@ export function PublicationPacketPanel({
                 {t("phase35.argument.title")}
               </h4>
             </div>
-            <Badge kind="neutral">
-              {formatNumber(packet.argumentMap.nodes.length)}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground text-xs">
+                {t("panels.governance.legalFindingVerification")}
+              </span>
+              <Badge kind="neutral">
+                {t("panels.governance.verificationNotEstablished")}
+              </Badge>
+            </div>
           </div>
           <div className="mt-4 grid gap-2 md:grid-cols-2">
             {packet.argumentMap.nodes.map((node) => (
@@ -309,35 +314,12 @@ export function PublicationPacketPanel({
               data-interaction-state={packet.coverageCaveat.caveatState.label}
               kind="neutral"
             >
-              {t(
-                `phase35.coverage.status.${packet.coverageCaveat.caveatState.label}`,
-              )}
+              {t("common.unavailable")}
             </Badge>
           </div>
-          <p className="text-muted mt-2 text-sm">
-            {packet.coverageCaveat.summary}
+          <p className="text-muted-foreground mt-2 text-sm">
+            {t("pages.dashboard.coverageEmptyBody")}
           </p>
-          <div className="mt-4 space-y-2">
-            {packet.coverageCaveat.regions.map((region) => (
-              <article
-                key={region.label}
-                className="border-line bg-background/55 rounded-xl border p-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-semibold">{region.label}</p>
-                  <Badge
-                    data-interaction-state={region.displayState.label}
-                    kind="neutral"
-                  >
-                    {formatNumber(region.density, {
-                      maximumFractionDigits: 2,
-                    })}
-                  </Badge>
-                </div>
-                <p className="text-muted mt-1 text-sm">{region.caveat}</p>
-              </article>
-            ))}
-          </div>
         </section>
 
         <section

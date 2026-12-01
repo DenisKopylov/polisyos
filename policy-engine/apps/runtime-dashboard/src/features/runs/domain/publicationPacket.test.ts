@@ -245,31 +245,28 @@ describe("publication packet domain", () => {
     ).toBe(true);
   });
 
-  it("wraps locally derived publication coverage as candidate display state", () => {
+  it.each([
+    { context: null, label: "no evidence context" },
+    { context: evidenceContext, label: "plan thresholds and matching IDs" },
+  ])("keeps coverage unavailable with $label", ({ context }) => {
     const packet = buildPublicDecisionPacket({
       decisionView,
-      evidenceContext,
+      evidenceContext: context,
       governanceIssues: [],
       runId: "run-candidate-coverage",
     });
-    const coverage = packet.coverageCaveat as unknown as {
-      caveatState: unknown;
-      regions: Array<{ displayState: unknown }>;
-    };
+    const coverage = packet.coverageCaveat;
 
     expect(isInteractionState(coverage.caveatState)).toBe(true);
     expect(coverage.caveatState).toMatchObject({
       authorityPurpose: "candidate_display",
+      label: "unavailable",
       purpose: "interaction_only",
     });
-    expect(
-      coverage.regions.every((region) =>
-        isInteractionState(region.displayState),
-      ),
-    ).toBe(true);
-    expect(
-      coverage.regions.every((region) => !Object.hasOwn(region, "status")),
-    ).toBe(true);
+    expect(coverage.regions).toEqual([]);
+    expect(coverage.summary).toBe(
+      "This preview has no measured evidence coverage.",
+    );
   });
 
   it("preserves opaque producer projection labels without minting publishability or closeout authority", () => {
@@ -341,7 +338,7 @@ describe("publication packet domain", () => {
       },
     });
     expect(packet.modelCard.references.length).toBeGreaterThanOrEqual(2);
-    expect(packet.coverageCaveat.caveatState.label).toBe("caveat");
+    expect(packet.coverageCaveat.caveatState.label).toBe("unavailable");
     expect(packet.thresholdContract.policyRef).toBe("policy:run-35");
     expect(packet.bureaucraticForms.map((form) => form.genre)).toEqual([
       "nakaz",

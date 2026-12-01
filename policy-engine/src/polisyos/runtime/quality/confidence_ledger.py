@@ -12533,18 +12533,23 @@ def _source_facade_runtime_projection(
             ):
                 return False
 
-            # Qualify this import edge while the initializer effect remains unknown.
+            # The recorded edge holds the original object and checks its current
+            # binding in both modules, including an importer alias with no later reader.
             try:
-                selected = recorded.capture.completed_binding(importer, local_name)
-                edges = recorded.reconcile_first_party(
+                for module_name in (importer, package_name):
+                    module = _passive_capture_lookup(sys.modules, module_name)
+                    if not recorded.retains_repository_source(
+                        module, module_name, Path(closure_by_name[module_name])
+                    ):
+                        raise ValueError("n5_direct_initializer_source_not_established")
+                selected = recorded.capture.completed_binding(package_name, alias.name)
+                edge = recorded._initializer_edge(
                     importer,
-                    local_name,
                     package_name,
                     node,
                     alias,
-                    wrapper_relative=Path(closure_by_name[importer]),
-                    terminal=(package_name, alias.name),
-                    selected=selected,
+                    expected_export=selected,
+                    exact_fromlist=True,
                 )
             except (
                 AttributeError,
@@ -12558,7 +12563,7 @@ def _source_facade_runtime_projection(
                     "canonical_loaded_runtime_mismatch",
                     f"unreconciled package initializer effect: {package_name}.{alias.name}",
                 ) from exc
-            recorded.first_party_direct_rows[(importer, local_name)] = edges
+            recorded.first_party_direct_rows[(importer, local_name)] = (edge,)
             return True
 
         def qualified_projection_route(

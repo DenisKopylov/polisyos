@@ -25,7 +25,7 @@ from polisyos.fabric.catalog.source_selection_audit import (  # noqa: E402
     build_fabric_source_selection_trace,
     normalize_fabric_retrieval_trace,
 )
-from polisyos.fabric.connectors.components import __polisyos_components__  # noqa: E402
+from polisyos.fabric.connectors.components import _builtin_components  # noqa: E402
 from polisyos.fabric.connectors.contracts import (  # noqa: E402
     SOURCE_CONTRACT_SCHEMA_VERSION,
     SourceContract,
@@ -51,6 +51,8 @@ from polisyos.fabric.connectors.testing.conformance import (  # noqa: E402
     validate_source_conformance_v2,
 )
 from polisyos.fabric.io.atomic import atomic_write_text  # noqa: E402
+
+__polisyos_components__ = _builtin_components()
 
 REPORT_SCHEMA_VERSION = "fabric.source_platform_report.v1"
 GENERATED_AT = "2026-04-27T00:00:00Z"

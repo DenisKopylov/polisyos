@@ -153,6 +153,7 @@ def _load_builtin_connectors() -> Iterable[type[SourceConnector[_Any]]]:
     )
 
 
+@lru_cache(maxsize=1)
 def _build_builtin_components() -> tuple[ConnectorComponent, ...]:
     components: list[ConnectorComponent] = []
     for connector_class in _load_builtin_connectors():
@@ -182,7 +183,6 @@ def _component_by_short_id(
     return None
 
 
-@lru_cache(maxsize=1)
 def _builtin_components() -> tuple[ConnectorComponent, ...]:
     return _build_builtin_components()
 

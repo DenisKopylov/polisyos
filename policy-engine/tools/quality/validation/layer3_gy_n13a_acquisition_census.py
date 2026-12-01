@@ -3457,7 +3457,7 @@ async def _derive_connector_family_receipts_async(
 
     from polisyos.fabric.connectors.base import FetchRequest
     from polisyos.fabric.connectors.capabilities import validate_protocol_compliance
-    from polisyos.fabric.connectors.components import __polisyos_components__
+    from polisyos.fabric.connectors.components import _builtin_components
     from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
     from polisyos.fabric.connectors.profiles.resolver import resolve_connection_config
     from polisyos.fabric.connectors.testing.harness import ConnectorTestHarness
@@ -3469,7 +3469,7 @@ async def _derive_connector_family_receipts_async(
 
     components = {
         str(component.connector_class.connector_id): component
-        for component in __polisyos_components__
+        for component in _builtin_components()
     }
     registry = SourceProfileRegistry.get_instance()
     candidates_by_family: dict[str, list[ProbeCandidate]] = defaultdict(list)

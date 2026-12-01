@@ -1081,7 +1081,9 @@ def _verify_live_loop_observation(
     """Reconcile the actual request/job/CAS/replay before the store is closed."""
     from polisyos.core.artifacts.manifest import ArtifactRef
     from polisyos.core.contracts.control import WorkflowRunRequest
-    from polisyos.runtime.http.services.control import run_lifecycle
+
+    # isort: split
+    import polisyos.runtime.http.services.control.run_lifecycle as run_lifecycle
     from polisyos.runtime.quality.authority import (
         OutcomeReplayProof,
         ProductionLoopRunProof,

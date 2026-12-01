@@ -170,9 +170,12 @@ def test_eager_api_initialization_removal_mutant_reopens_store_cycle() -> None:
                 AcquisitionActionHeadRecord,
             )
         except ImportError as exc:
+            store_module = "polisyos.runtime.http.services.control_plane_store"
             message = str(exc)
-            assert "AcquisitionActionHeadRecord" in message, message
-            assert "partially initialized module" in message, message
+            assert exc.name == store_module, message
+            assert "partially initialized module " + repr(store_module) in message, message
+            assert exc.path is not None, message
+            assert Path(exc.path).resolve() == (package_dir.parent / "control_plane_store.py").resolve()
         else:
             raise AssertionError(
                 "eager API initialization no longer exposes the partial-store cycle"

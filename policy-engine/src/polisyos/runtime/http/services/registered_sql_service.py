@@ -35,7 +35,7 @@ from polisyos.runtime.http.resource_binding import (
     _digest_payload,
     _parse_json_object,
 )
-from polisyos.runtime.http.services.control import ControlPlaneService
+from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
 from polisyos.runtime.http.services.registered_sql_service_contracts import (
     RegisteredSQLMaterializationRequest,
     RegisteredSQLRegistrationRequest,

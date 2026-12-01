@@ -198,7 +198,8 @@ def unwrap_native_model_input_use_request(
     The worker still owns the live lease, budget window and signed PA2 decision.
     This join only constrains the selected Control payload to the phase.
     """
-    from .control import ControlPlaneService
+    from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
+
     from .control.job_attempt_publication import _EXECUTION_INTENT_BINDING_KEY
 
     if type(payload) is not dict or type(phase) is not ModelInputUseActionPhase:

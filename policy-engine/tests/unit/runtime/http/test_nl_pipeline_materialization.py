@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -3261,6 +3264,182 @@ def test_nl_pipeline_snapshots_operation_registry_through_real_input_bindings(
             "reason": "alias",
         }
     ]
+
+
+def test_nl_pipeline_pins_host_metric_into_selected_scientist_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Observe the real workflow intake and reopen its selected inputs in a fresh process."""
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.engine.workflow_spec import WorkflowSpec
+
+    metric_id = "audit_water_loss_rate"
+    output = {"output_id": "audit-water-loss-rate", "metric_id": metric_id}
+    host_registry = MetricRegistry(
+        metrics={
+            **DEFAULT_METRIC_REGISTRY.metrics,
+            metric_id: MetricSpec(
+                metric_id=metric_id,
+                unit_id="percent",
+                description="Host-admitted water loss rate",
+            ),
+        }
+    )
+    selected: dict[str, ArtifactRef] = {}
+    tenant_id = "tenant-intent"
+    cell_id = "cell-intent"
+    run_id = "R_nl_workflow_host_metric"
+
+    class WorkflowIntakeObservedError(RuntimeError):
+        """End the fixture after typed workflow intake, before node effects."""
+
+    def _observe_workflow_intake(
+        executor: WorkflowExecutor, workflow: WorkflowSpec, state: ExperimentState
+    ) -> None:
+        run = executor._ctx.run
+        assert workflow.workflow_id == "scientist_causal_full"
+        assert state.run_id == run.run_manifest.run_id == run_id
+        assert run.tenant_id == tenant_id
+        assert run.cell_id == cell_id
+        assert state.params["query_outcome"] == metric_id
+        assert state.params["context"]["query_outcome"] == metric_id
+        assert state.params["expected_outputs"] == [output]
+        registry_ref = state.inputs["registry_bundle_ref"]
+        bindings_ref = state.inputs["input_bindings_ref"]
+        assert ArtifactRef.model_validate(state.params["registry_bundle_ref"]) == registry_ref
+        assert run.run_manifest.registry_bundle == registry_ref
+        assert registry_ref.manifest_profile_sha256 is not None
+        assert bindings_ref.manifest_profile_sha256 is not None
+        selected.update(registry=registry_ref, bindings=bindings_ref)
+        raise WorkflowIntakeObservedError
+
+    monkeypatch.setenv("POLISYOS_LLM_SIMULATION_MODE", "1")
+    _forbid_real_gateway_network(monkeypatch)
+    monkeypatch.setattr("polisyos.fabric.retrieval.RetrievalService", _FakeRetrievalService)
+    monkeypatch.setattr(WorkflowExecutor, "execute", _observe_workflow_intake)
+    cas_root = tmp_path / "cas"
+    owner_store = FileSystemCAS(cas_root).for_tenant(tenant_id, cell_id)
+    service = ControlPlaneService(
+        artifact_store=owner_store,
+        cas_root=cas_root,
+        core_runs_root=tmp_path / "runs",
+        policy_resolver=RuntimeExecutionPolicyResolver(
+            default_profile="research",
+            worker_backend="external",
+            state_store_backend="sqlite",
+            sqlite_path=str(tmp_path / "control.sqlite3"),
+            postgres_dsn=None,
+        ),
+        registry_providers=_registry_providers(metric_registry=host_registry),
+    )
+    try:
+        with (
+            tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+            pytest.raises(WorkflowIntakeObservedError),
+        ):
+            _run_nl_pipeline_with_live_admission(
+                service,
+                service._execute_nl_pipeline,
+                run_id=run_id,
+                nl_request="Evaluate a serious policy with the registered water loss rate.",
+                context={
+                    **_normative_context(),
+                    "desired_outcome": metric_id,
+                    "query_outcome": metric_id,
+                    "query_treatment": "wartime_credit_support",
+                },
+                domain_hint="Ukraine wartime MSME support policy",
+                data_source=None,
+                max_iterations=1,
+                llm_models=["simulated-qwen"],
+                max_parallel_models=1,
+                run_budget_usd=None,
+                per_model_budget_usd=None,
+                checkpoint_policy="strict",
+                execution_plan_ref=None,
+                execution_plan_payload=None,
+                stop_criteria_payload={},
+                governance_constraints_payload=[],
+                expected_outputs_payload=[output],
+                execution_profile="research",
+                allow_mock_fallback=False,
+                provider_preflight_payload={"status": "skipped", "reason": "simulation_mode"},
+            )
+    finally:
+        service.close()
+
+    probe = """
+import json
+from pathlib import Path
+import sys
+
+from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts.ownership import ArtifactOwnershipError
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.registry import load_registry_bundle_content, load_registry_bundle_payload
+from polisyos.foundry.data_plane import load_input_bindings
+
+root, tenant_id, cell_id, registry_json, bindings_json, metric_id = sys.argv[1:]
+store = FileSystemCAS(Path(root)).for_tenant(tenant_id, cell_id)
+registry_ref = ArtifactRef.model_validate_json(registry_json)
+bindings_ref = ArtifactRef.model_validate_json(bindings_json)
+bindings = load_input_bindings(store, bindings_ref)
+assert bindings.registry_bundle_ref == registry_ref
+registry_edge = next(
+    edge for edge in store.get_manifest(bindings_ref).inputs
+    if edge.role == "input.registry_bundle_ref"
+)
+assert registry_edge.artifact_id == registry_ref.artifact_id
+assert registry_edge.manifest_profile_sha256 == registry_ref.manifest_profile_sha256
+metric_ref = load_registry_bundle_payload(store, registry_ref).metric_registry
+assert metric_ref is not None and metric_ref.manifest_profile_sha256 is not None
+metric_edge = next(
+    edge for edge in store.get_manifest(registry_ref).inputs if edge.role == "metric_registry"
+)
+assert metric_edge.artifact_id == metric_ref.artifact_id
+assert metric_edge.manifest_profile_sha256 == metric_ref.manifest_profile_sha256
+registry = load_registry_bundle_content(store, registry_ref)
+assert registry.metric_registry is not None
+metric = registry.metric_registry.metrics[metric_id]
+wrong_registry = registry_ref.model_copy(
+    update={"manifest_profile_sha256": bindings_ref.manifest_profile_sha256}
+)
+try:
+    load_registry_bundle_content(store, wrong_registry)
+except ArtifactOwnershipError:
+    pass
+else:
+    raise AssertionError("accepted another artifact's manifest profile")
+print(json.dumps({"metric_id": metric.metric_id, "unit_id": metric.unit_id}))
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            probe,
+            str(cas_root),
+            tenant_id,
+            cell_id,
+            selected["registry"].model_dump_json(),
+            selected["bindings"].model_dump_json(),
+            metric_id,
+        ],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")},
+        capture_output=True,
+        text=True,
+        timeout=20.0,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[-1]) == {
+        "metric_id": metric_id,
+        "unit_id": "percent",
+    }
 
 
 def test_nl_pipeline_derives_production_data_paths_from_root_manifest(

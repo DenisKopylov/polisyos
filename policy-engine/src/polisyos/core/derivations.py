@@ -1959,7 +1959,7 @@ def _put_or_verify(
     force_selected: bool = False,
 ) -> tuple[artifacts.ArtifactRef, bool]:
     data = _canonical_bytes(payload)
-    artifact_id = artifacts.ArtifactID.from_sha256_hex(canon.content_hash(data))
+    artifact_id = artifacts.ArtifactID.model_validate(canon.content_hash(data, prefix=True))
     cache_hit = store.has(artifact_id)
     sorted_inputs = _sorted_input_refs(inputs)
     has_selected_input_view = force_selected or any(
@@ -2207,7 +2207,9 @@ def resolve_certified_derivation(
     )
     expected_series = _derive_series(certificate.recipe, sources)
     expected_bytes = _canonical_bytes(expected_series)
-    expected_artifact_id = artifacts.ArtifactID.from_sha256_hex(canon.content_hash(expected_bytes))
+    expected_artifact_id = artifacts.ArtifactID.model_validate(
+        canon.content_hash(expected_bytes, prefix=True)
+    )
     if certificate.derived_artifact_id != expected_artifact_id:
         raise DerivationRefusalError(
             DerivationRefusalCode.CERTIFICATE_DRIFT,

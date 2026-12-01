@@ -3126,13 +3126,16 @@ class _DynamicImportSourceBindings:
             else:
                 self.module_paths[module] = path
 
-    def _selected_source_module_names(self) -> frozenset[str]:
-        return frozenset(
+        # Selection is fixed for this bindings owner, independently of namespace replay.
+        self._selected_source_modules = frozenset(
             module
             for module, path in self.module_paths.items()
             if module not in self.ambiguous_modules
             and (self.selected_source_paths is None or path in self.selected_source_paths)
         )
+
+    def _selected_source_module_names(self) -> frozenset[str]:
+        return self._selected_source_modules
 
     def invalidate_source_classes(self, source_names: Iterable[str]) -> None:
         """Discard field summaries after source-visible class effects or escapes."""

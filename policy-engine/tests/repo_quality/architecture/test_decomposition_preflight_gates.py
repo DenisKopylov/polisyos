@@ -11909,6 +11909,18 @@ load("polisyos.hidden_lazy_import")
     } <= labels
     selected_modules = bindings._selected_source_module_names()
     assert "polisyos.ir.api" in selected_modules
+    assert bindings._selected_source_module_names() is selected_modules
+
+    omitted_api = tmp_path / "src/polisyos/ir/api.py"
+    narrower_context = preflight._dynamic_read_source_context(
+        [path for path in selected_paths if path != omitted_api],
+    )
+    narrower_bindings = preflight._DynamicImportSourceBindings(
+        selected_paths, source_context=narrower_context
+    )
+    assert "polisyos.ir.api" not in narrower_bindings._selected_source_module_names()
+    assert narrower_bindings._module_environment("polisyos.ir.api", ()) is None
+    assert "polisyos.ir.api" in bindings._selected_source_module_names()
     assert (
         "polisyos.ambiguous_identity"
         not in bindings_without_context._selected_source_module_names()

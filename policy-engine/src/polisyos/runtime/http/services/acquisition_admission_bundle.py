@@ -14,7 +14,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol
 
 from polisyos.core import artifacts
-from polisyos.core.artifacts import read_core_json_artifact
 from polisyos.pdc import (
     AuthorityBoundary,
     OperationClass,
@@ -313,7 +312,7 @@ class AcquisitionAdmissionBundleProducer:
             expected_run_id=self.write_context.run_id,
             expected_job_id=self.write_context.job_id,
         )
-        read_back = read_core_json_artifact(self.artifact_store, result.cas_ref).value
+        read_back = artifacts.read_core_json_artifact(self.artifact_store, result.cas_ref).value
         try:
             persisted_bundle = AgentActionAdmissionBundle.model_validate(read_back)
         except (

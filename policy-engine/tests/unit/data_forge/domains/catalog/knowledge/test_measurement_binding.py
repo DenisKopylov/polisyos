@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import stat
 import subprocess
@@ -55,7 +56,9 @@ from polisyos.data_forge.domains.catalog.knowledge.measurement_binding import (
     _AssessmentRefusal,
     _reopen_definition_evidence,
     _replay_entity_vector_source_layout,
+    _source_selection_for_projection,
     assess_measurement_to_model_candidate,
+    read_scoped_measurement_source_body,
 )
 from polisyos.foundry.data_plane.entity_axis import build_selected_source_entity_axis
 from polisyos.runtime.quality.acquisition_executor import AdmissionPassport
@@ -872,10 +875,18 @@ def test_live_scoped_measurement_replays_in_a_fresh_reader_and_refuses_removed_r
         )
 
         fresh_store = FileSystemCAS(store.root)
-        stored_occurrence, replayed_occurrence, source_selection = (
+        stored_occurrence, legacy_replayed_occurrence, legacy_source_selection = (
             catalog_read_api.replay_selected_scoped_measurement_facts(fresh_store, occurrence_ref)
         )
+        owner_stored_occurrence, replayed_occurrence, source_selection = (
+            catalog_read_api.replay_selected_scoped_measurement_facts(
+                fresh_store, occurrence_ref, authority=history.authority
+            )
+        )
         assert stored_occurrence == occurrence == replayed_occurrence
+        assert owner_stored_occurrence == stored_occurrence
+        assert legacy_replayed_occurrence == replayed_occurrence
+        assert legacy_source_selection == source_selection
         declared_scope = ModelInputScope(
             population_ref="population:treasury",
             geography_ref="UA",
@@ -908,6 +919,32 @@ def test_live_scoped_measurement_replays_in_a_fresh_reader_and_refuses_removed_r
             scoped_measurement_occurrence_manifest_inputs(occurrence)
         )
 
+        from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
+            AcquisitionAuthorityEntry,
+            build_authority_entry,
+        )
+
+        passport_mapping = active.passport.model_dump(mode="json")
+        source_entry = AcquisitionAuthorityEntry.model_validate(
+            passport_mapping["source_authority_entry"]
+        )
+        unregistered_entry = build_authority_entry(
+            **{
+                **source_entry.identity_payload(),
+                "title": source_entry.title + " (unregistered replay control)",
+            }
+        )
+        mismatched_passport = dict(passport_mapping)
+        mismatched_passport["source_authority_entry"] = unregistered_entry.model_dump(mode="json")
+        mismatched_passport["authority_entry_id"] = unregistered_entry.entry_id
+        with pytest.raises(ValueError, match="scoped_source_live_authority_unresolved"):
+            read_scoped_measurement_source_body(
+                fresh_store,
+                passport_mapping=mismatched_passport,
+                source_selection=source_selection,
+                authority=history.authority,
+            )
+
         raw_ref = active.evidence.raw_artifact_ref
         assert raw_ref is not None
         actual_get = store.get_bytes
@@ -923,6 +960,10 @@ def test_live_scoped_measurement_replays_in_a_fresh_reader_and_refuses_removed_r
             context.setattr(store, "get_bytes", missing_raw)
             with pytest.raises(_AssessmentRefusal):
                 catalog_read_api.replay_selected_scoped_measurement_facts(store, occurrence_ref)
+            with pytest.raises(_AssessmentRefusal):
+                catalog_read_api.replay_selected_scoped_measurement_facts(
+                    store, occurrence_ref, authority=history.authority
+                )
             with pytest.raises(OverlayAdmissionError):
                 catalog_read_api.materialize_activated_measurement_occurrence(
                     store,
@@ -972,6 +1013,211 @@ def test_live_scoped_measurement_replays_in_a_fresh_reader_and_refuses_removed_r
             assert refused.status == "refused"
             assert refused.refusal_codes == ("source_activation_live_source_execution_unresolved",)
         assert assess().status == "candidate"
+    finally:
+        history.overlay.close()
+
+
+def test_live_v2_passport_replays_owner_body_but_keeps_missing_population_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Retain the supported v2 live admission without an embedded scope entry."""
+    from polisyos.core.contracts.variable_binding import replay_scoped_measurement_occurrence
+    from polisyos.data_forge.read_api import catalog as catalog_read_api
+    from tests._helpers.lane01_wdi_profiles import CandidateWDIProfile
+    from tests._helpers.semantic_epoch_native import make_native_live_measurement_history
+
+    store = FileSystemCAS(tmp_path / "cas")
+    definition_ref = _definition(
+        store,
+        "test.treasury",
+        "opening_cash",
+        "Controlled annual treasury opening-cash stock.",
+    )
+    representation = VariableRepresentation(
+        representation_id="test.treasury.opening-cash",
+        revision="fixture-r1",
+        semantic_definition_ref=definition_ref,
+        quantity_kind="stock",
+        measure_form="absolute",
+        unit_id="usd",
+        scale_to_unit=Decimal("1"),
+        time_support="instant",
+        temporal_granularity="annual",
+        aggregation="last",
+        grain=("jurisdiction",),
+        population_ref="population:treasury",
+    )
+    representation_ref = VariableRepresentationRef.model_validate(
+        store.put_json(
+            representation,
+            PutOptions(
+                kind=representation.ARTIFACT_KIND,
+                media_type=representation.ARTIFACT_MEDIA_TYPE,
+                schema=SchemaInfo(
+                    name=representation.ARTIFACT_SCHEMA_NAME,
+                    version=representation.ARTIFACT_SCHEMA_VERSION,
+                ),
+                inputs=list(variable_representation_manifest_inputs(representation)),
+            ),
+            return_selected_profile=True,
+        ).model_dump(mode="json")
+    )
+    profile = CandidateWDIProfile(
+        construct="test.treasury.opening-cash",
+        indicator_id="POLICYOS.FIXTURE.TREASURY.STOCK",
+        source_title="Test-owned annual treasury stock (current US$)",
+        source_description="Controlled test values; external empirical origin is not established.",
+        target_slot="test.treasury.opening-cash",
+        raw_unit="usd",
+        canonical_unit="usd",
+        transform="identity",
+        transform_ref="fabric://units/usd-identity/v1",
+        population="population:treasury",
+        fixture_value=640.0,
+        source_provenance_class="observed",
+        valid_min=0.0,
+        valid_max=10_000.0,
+        country_code="UKR",
+        country_id="UA",
+        year=2022,
+    )
+    history = make_native_live_measurement_history(
+        tmp_path / "source",
+        profile=profile,
+        semantic_definition_ref=definition_ref,
+        representation_ref=representation_ref,
+        attempt_ids=("scoped-source-v2",),
+        artifact_store=store,
+        monkeypatch=monkeypatch,
+        source_measure_scope={
+            "population": "population:treasury",
+            "temporal_granularity": "annual",
+        },
+    )
+    try:
+        active = history.admit(640.0)
+        assert (
+            active.passport.schema_version == "polisyos.runtime.acquisition_admission_passport.v2"
+        )
+        assert active.passport.source_authority_entry is None
+        projection = active.projections[history.entry.target_variable]
+        (row,) = projection.observations
+        source_selection = _source_selection_for_projection(
+            store,
+            projection=projection,
+            receipt_ref=projection.receipt_ref,
+            passport=active.passport,
+        )
+        passport_mapping = active.passport.model_dump(mode="json")
+        legacy_body = read_scoped_measurement_source_body(
+            store,
+            passport_mapping=passport_mapping,
+            source_selection=source_selection,
+        )
+        unsupported_legacy_request = dict(passport_mapping)
+        unsupported_legacy_request["registration"] = dict(
+            passport_mapping["registration"],
+            request_dataset_id="unregistered.dataset",
+        )
+
+        from polisyos.data_forge.domains.catalog.knowledge import acquisition_authority
+
+        def fail_legacy_raw_read(*_args, **_kwargs):
+            pytest.fail("unsupported legacy selection reached the raw source reader")
+
+        with monkeypatch.context() as context:
+            context.setattr(
+                acquisition_authority,
+                "read_selected_live_raw_source",
+                fail_legacy_raw_read,
+            )
+            with pytest.raises(ValueError, match="scoped_source_live_carrier_mismatch"):
+                read_scoped_measurement_source_body(
+                    store,
+                    passport_mapping=unsupported_legacy_request,
+                    source_selection=source_selection,
+                )
+
+        raw_reads = []
+        read_raw = acquisition_authority.read_selected_live_raw_source
+
+        def count_owner_raw_read(artifact_store, ref):
+            raw_reads.append(ref)
+            return read_raw(artifact_store, ref)
+
+        with monkeypatch.context() as context:
+            context.setattr(
+                acquisition_authority,
+                "read_selected_live_raw_source",
+                count_owner_raw_read,
+            )
+            owned_body = read_scoped_measurement_source_body(
+                FileSystemCAS(store.root),
+                passport_mapping=passport_mapping,
+                source_selection=source_selection,
+                authority=history.authority,
+            )
+        assert raw_reads == [active.evidence.raw_artifact_ref]
+        assert owned_body == legacy_body
+        assert "sha256:" + hashlib.sha256(owned_body).hexdigest() == (
+            source_selection.measured_source_body_sha256
+        )
+        with pytest.raises(ValueError, match="scoped_occurrence_population_missing"):
+            replay_scoped_measurement_occurrence(
+                legacy_body,
+                observation_id=row.observation.observation_id,
+                source_selection=source_selection,
+                unit_transform_evidence=None,
+            )
+
+        mismatched_passport = dict(passport_mapping)
+        mismatched_passport["authority_entry_id"] = "acquisition-authority:sha256:" + "0" * 64
+        with pytest.raises(ValueError, match="scoped_source_live_authority_unresolved"):
+            read_scoped_measurement_source_body(
+                FileSystemCAS(store.root),
+                passport_mapping=mismatched_passport,
+                source_selection=source_selection,
+                authority=history.authority,
+            )
+
+        raw_ref = active.evidence.raw_artifact_ref
+        assert raw_ref is not None
+        actual_get = store.get_bytes
+
+        def missing_raw(ref):
+            if isinstance(ref, ArtifactRef) and artifact_ref_identity_key(
+                ref
+            ) == artifact_ref_identity_key(raw_ref):
+                raise FileNotFoundError("test removed the selected v2 raw source")
+            return actual_get(ref)
+
+        with monkeypatch.context() as context:
+            context.setattr(store, "get_bytes", missing_raw)
+            with pytest.raises(
+                ValueError, match="scoped_source_live_authority_replay_failed"
+            ) as missing:
+                read_scoped_measurement_source_body(
+                    store,
+                    passport_mapping=passport_mapping,
+                    source_selection=source_selection,
+                    authority=history.authority,
+                )
+        authority_failure = missing.value.__cause__
+        assert isinstance(authority_failure, acquisition_authority.AcquisitionAuthorityError)
+        assert isinstance(authority_failure.__cause__, FileNotFoundError)
+        assert str(authority_failure.__cause__) == "test removed the selected v2 raw source"
+
+        with pytest.raises(_AssessmentRefusal) as refused:
+            catalog_read_api.materialize_activated_measurement_occurrence(
+                store,
+                history.overlay,
+                receipt_ref=projection.receipt_ref,
+                passport=active.passport,
+                authority=history.authority,
+                observation_id=row.observation.observation_id,
+            )
+        assert refused.value.code == "source_occurrence_replay_failed"
+        assert str(refused.value.__cause__) == "scoped_occurrence_population_missing"
     finally:
         history.overlay.close()
 

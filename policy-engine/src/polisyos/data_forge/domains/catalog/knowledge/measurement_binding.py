@@ -122,6 +122,7 @@ if TYPE_CHECKING:
     from polisyos.core.registry import RegistryBundleContent
     from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
         CanonicalAcquisitionAuthority,
+        LiveSourceExecutionEvidence,
     )
     from polisyos.fabric import ConnectorSchemaContract
     from polisyos.fabric.connectors import ConnectorRegistry
@@ -333,6 +334,7 @@ def materialize_activated_measurement_occurrence(
         receipt_ref=receipt_ref,
         passport=passport,
         expected_transform=expected_transform,
+        authority=authority,
     )
     return _persist_occurrence(store, replayed_occurrence)
 
@@ -342,6 +344,7 @@ def replay_selected_scoped_measurement_facts(
     occurrence_ref: ScopedMeasurementOccurrenceRef,
     *,
     allow_fabric_capture: bool = False,
+    authority: CanonicalAcquisitionAuthority | None = None,
 ) -> tuple[MeasurementOccurrence, MeasurementOccurrence, MeasurementSourceSelection]:
     """Reopen and replay selected CAS facts without claiming activation currentness.
 
@@ -356,6 +359,9 @@ def replay_selected_scoped_measurement_facts(
         occurrence_ref: Exact selected occurrence to reconstruct from its sources.
         allow_fabric_capture: Admit retained Fabric facts only for candidate assessment
             and its direct Foundry replay. Native acquired-source callers keep their fence.
+        authority: Optional canonical source owner for live-source replay. When supplied,
+            it reopens the exact current authority and dual-carrier result. Omitting it
+            preserves the bounded historical WDI reader.
 
     Returns:
         tuple: Stored occurrence, independently replayed occurrence, and
@@ -490,6 +496,7 @@ def replay_selected_scoped_measurement_facts(
                 store,
                 passport_mapping=passport_mapping,
                 source_selection=source_selection,
+                authority=authority,
             ),
             observation_id=occurrence.observation_id,
             source_selection=source_selection,
@@ -1221,6 +1228,7 @@ def assess_measurement_to_model_candidate(
             receipt_ref=receipt_ref,
             passport=passport,
             expected_transform=expected_transform,
+            authority=authority,
         )
         occurrence_ref = _persist_occurrence(store, replayed_occurrence)
         return _assess_measurement_occurrence(
@@ -1379,14 +1387,16 @@ def read_scoped_measurement_source_body(
     *,
     passport_mapping: Mapping[str, object],
     source_selection: ScopedSourceSelection,
+    authority: CanonicalAcquisitionAuthority | None = None,
 ) -> bytes:
     """Reopen the source carriers and replay the exact measurement-row bytes.
 
     Local sources use their selected raw JSON directly. A live source binds a
     selected raw HTTP carrier and a separate selected Fabric cached result.
-    The latter is decoded only for the admitted JSON/Parquet formats, and the
-    existing connector normalizer is replayed against the captured raw rows.
-    This establishes source-content identity, not currentness or publication
+    With the canonical authority supplied, the live result is reopened by its
+    owner and reconciled to the selected passport and source record. Without
+    it, the bounded historical WDI decoder remains available for old readers.
+    This establishes source-content identity, not model-port or publication
     authority.
     """
     source_ref = source_selection.source_record_ref
@@ -1429,7 +1439,6 @@ def read_scoped_measurement_source_body(
     from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
         AcquisitionAuthorityEntry,
         LiveSourceExecutionEvidence,
-        _live_normalized_coordinates_match,
         normalized_acquisition_source_body,
         read_selected_live_raw_source,
         verify_declared_source_geography,
@@ -1450,8 +1459,6 @@ def read_scoped_measurement_source_body(
         raw_ref is None
         or not isinstance(registration, Mapping)
         or registration.get("connector_id") != proof.authorization.connector_id
-        or proof.authorization.connector_id != "worldbank.wdi"
-        or proof.authorization.request_variables != (registration.get("request_dataset_id"),)
         or str(proof.raw_artifact_id) != source_selection.source_watermark
         or proof.raw_body_sha256 != source_selection.source_watermark
         or str(proof.normalized_data_artifact_id) != str(source_ref.artifact_id)
@@ -1461,12 +1468,28 @@ def read_scoped_measurement_source_body(
             "application/vnd.polisyos.cached-result+application/json",
             "application/vnd.polisyos.cached-result+application/parquet",
         }
+        or (
+            authority is None
+            and (
+                proof.authorization.connector_id != "worldbank.wdi"
+                or proof.authorization.request_variables
+                != (registration.get("request_dataset_id"),)
+            )
+        )
     ):
         raise ValueError("scoped_source_live_carrier_mismatch")
+    if authority is not None:
+        return _read_authority_bound_live_source_body(
+            store,
+            authority=authority,
+            passport_mapping=passport_mapping,
+            source_selection=source_selection,
+            proof=proof,
+        )
+
     raw_body = read_selected_live_raw_source(store, raw_ref)
     if "sha256:" + hashlib.sha256(raw_body).hexdigest() != source_selection.source_watermark:
         raise ValueError("scoped_source_live_raw_content_mismatch")
-
     snapshot_bytes = _read_exact_selected_bytes(store, proof.data_snapshot_ref)
     snapshot = validate_core_model_json_artifact(
         DataSnapshot,
@@ -1550,7 +1573,7 @@ def read_scoped_measurement_source_body(
         not isinstance(registered_countries, Sequence)
         or isinstance(registered_countries, (str, bytes, bytearray))
         or any(not isinstance(value, str) for value in registered_countries)
-        or not _live_normalized_coordinates_match(
+        or not _legacy_wdi_normalized_coordinates_match(
             expected.to_dict(orient="records"),
             indicator_id=str(registration["request_dataset_id"]),
             country_codes=registered_countries,
@@ -1578,6 +1601,154 @@ def read_scoped_measurement_source_body(
     ):
         raise ValueError("scoped_source_live_measured_content_mismatch")
     return rows_body
+
+
+def _legacy_wdi_normalized_coordinates_match(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    indicator_id: str,
+    country_codes: Sequence[str],
+) -> bool:
+    """Retain the bounded historical WDI coordinate check for old readers.
+
+    Explicit authority replay uses the registered live transport owner's
+    complete response validator instead of this compatibility predicate.
+    """
+    if not indicator_id or not country_codes or any(not code for code in country_codes):
+        return False
+    return all(
+        row.get("indicator_id") == indicator_id and row.get("country_code") in country_codes
+        for row in rows
+    )
+
+
+def _read_authority_bound_live_source_body(
+    store: VerifiableCoreJSONArtifactProfileReader,
+    *,
+    authority: CanonicalAcquisitionAuthority,
+    passport_mapping: Mapping[str, object],
+    source_selection: ScopedSourceSelection,
+    proof: LiveSourceExecutionEvidence,
+) -> bytes:
+    """Reopen one live body through the exact authority selected by its passport."""
+    from polisyos.core.contracts import DataSnapshot
+    from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
+        AcquisitionAuthorityEntry,
+    )
+    from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
+        CanonicalAcquisitionAuthority as CanonicalAuthorityType,
+    )
+
+    if type(authority) is not CanonicalAuthorityType:
+        raise ValueError("scoped_source_live_canonical_authority_required")
+    passport_version = passport_mapping.get("schema_version")
+    if passport_version not in {
+        "polisyos.runtime.acquisition_admission_passport.v2",
+        "polisyos.runtime.acquisition_admission_passport.v3",
+    }:
+        raise ValueError("scoped_source_live_selected_passport_required")
+    entry_mapping = passport_mapping.get("source_authority_entry")
+    registration = passport_mapping.get("registration")
+    if not isinstance(registration, Mapping):
+        raise ValueError("scoped_source_live_authority_projection_missing")
+    if passport_version == "polisyos.runtime.acquisition_admission_passport.v3":
+        if not isinstance(entry_mapping, Mapping):
+            raise ValueError("scoped_source_live_authority_projection_missing")
+    elif entry_mapping is not None:
+        raise ValueError("scoped_source_live_authority_projection_invalid")
+    try:
+        declared_entry = (
+            AcquisitionAuthorityEntry.model_validate(dict(entry_mapping))
+            if isinstance(entry_mapping, Mapping)
+            else None
+        )
+        reselected = scoped_source_selection_from_passport_mapping(
+            passport_mapping,
+            source_receipt_ref=source_selection.source_receipt_ref,
+            source_passport_ref=source_selection.source_passport_ref,
+            source_boundary_candidate_ref=source_selection.source_boundary_candidate_ref,
+            source_record_ref=source_selection.source_record_ref,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("scoped_source_live_authority_projection_invalid") from exc
+
+    entry_id = passport_mapping.get("authority_entry_id")
+    if not isinstance(entry_id, str):
+        raise ValueError("scoped_source_live_authority_projection_missing")
+    try:
+        resolved = authority.resolve(entry_id)
+    except Exception as exc:
+        raise ValueError("scoped_source_live_authority_unresolved") from exc
+    entry = resolved.entry
+
+    if (
+        entry.source_lane != "live_fetch"
+        or entry.entry_id != entry_id
+        or (declared_entry is not None and declared_entry != entry)
+        or (declared_entry is not None and entry.model_dump(mode="json") != dict(entry_mapping))
+        or entry.target_variable != passport_mapping.get("variable_id")
+        or entry.source_lane != passport_mapping.get("source_lane")
+        or entry.landing_dataset_id != registration.get("catalog_dataset_id")
+        or entry.landing_distribution_id != registration.get("distribution_id")
+        or proof.authorization.connector_id != registration.get("connector_id")
+        or proof.raw_artifact_ref is None
+        or proof.raw_body_sha256 != source_selection.source_watermark
+        or str(proof.raw_artifact_id) != source_selection.source_watermark
+        or str(proof.normalized_data_artifact_id)
+        != str(source_selection.source_record_ref.artifact_id)
+        or reselected != source_selection
+    ):
+        raise ValueError("scoped_source_live_authority_source_mismatch")
+
+    expected_registration = resolved.registration.model_dump(mode="json")
+    expected_binding = resolved.field_binding.model_dump(mode="json")
+    passport_binding = registration.get("field_binding")
+    if (
+        resolved.registry_content_sha256
+        != passport_mapping.get("authority_registry_content_sha256")
+        or resolved.authority_provision_id != passport_mapping.get("authority_provision_id")
+        or resolved.authority_provision_content_sha256
+        != passport_mapping.get("authority_provision_content_sha256")
+        or resolved.baseline_content_sha256 != passport_mapping.get("baseline_content_sha256")
+        or resolved.upstream_catalog_projection_sha256
+        != passport_mapping.get("upstream_catalog_projection_sha256")
+        or expected_registration != dict(registration)
+        or expected_binding != passport_binding
+        or expected_binding != passport_mapping.get("field_binding")
+        or resolved.field_binding.binding_id != source_selection.binding_id
+    ):
+        raise ValueError("scoped_source_live_authority_projection_mismatch")
+
+    try:
+        selected_snapshot_bytes = _read_exact_selected_bytes(store, proof.data_snapshot_ref)
+        snapshot = validate_core_model_json_artifact(
+            DataSnapshot,
+            store,
+            proof.data_snapshot_ref,
+            raw_payload_bytes=selected_snapshot_bytes,
+        )
+    except (FileNotFoundError, OSError, TypeError, ValueError) as exc:
+        raise ValueError("scoped_source_live_selected_snapshot_unavailable") from exc
+    if (
+        artifact_ref_identity_key(snapshot.data_ref)
+        != artifact_ref_identity_key(source_selection.source_record_ref)
+        or source_selection.source_record_ref.manifest_profile_sha256 is None
+        or snapshot.data_ref.manifest_profile_sha256 is None
+        or proof.data_snapshot_ref.manifest_profile_sha256 is None
+    ):
+        raise ValueError("scoped_source_live_selected_record_mismatch")
+
+    try:
+        body = authority.resolve_live_source_body(entry.entry_id, proof, store)
+    except Exception as exc:
+        raise ValueError("scoped_source_live_authority_replay_failed") from exc
+    if (
+        source_selection.measured_source_body_sha256 is None
+        or "sha256:" + hashlib.sha256(body).hexdigest()
+        != source_selection.measured_source_body_sha256
+    ):
+        raise ValueError("scoped_source_live_measured_content_mismatch")
+    return body
 
 
 def _manifest_selected_ref(manifest: ArtifactManifest) -> ArtifactRef:
@@ -1642,6 +1813,7 @@ def _materialize_occurrence(
     receipt_ref: ArtifactRef,
     passport: ActivatedAcquisitionPassport,
     expected_transform: object,
+    authority: CanonicalAcquisitionAuthority | None = None,
 ) -> tuple[ScopedSourceSelection, ScopedMeasurementOccurrence]:
     """Build the occurrence only after replaying its exact admitted source bytes."""
 
@@ -1659,7 +1831,10 @@ def _materialize_occurrence(
         )
         replayed = replay_scoped_measurement_occurrence(
             read_scoped_measurement_source_body(
-                store, passport_mapping=passport_mapping, source_selection=source_selection
+                store,
+                passport_mapping=passport_mapping,
+                source_selection=source_selection,
+                authority=authority,
             ),
             observation_id=observation.observation_id,
             source_selection=source_selection,

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, TextIO
@@ -123,6 +122,8 @@ def _format_sarif(result: ToolResult) -> str:
 
 
 def _format_junit(result: ToolResult) -> str:
+    import xml.etree.ElementTree as ET
+
     failure_levels = {"error", "failed"}
     summary_tag = None
     if result.status == "failed" and not any(

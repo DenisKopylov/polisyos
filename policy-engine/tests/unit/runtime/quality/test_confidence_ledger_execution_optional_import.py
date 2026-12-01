@@ -2378,3 +2378,185 @@ def test_retained_dataclasses_alias_checks_identity_only_compatibility_export(
         with pytest.raises(ValueError, match="stdlib_source_alias_export_unmodeled"):
             reconcile()
     assert reconcile() == row
+
+
+@pytest.mark.parametrize(
+    ("importer", "body", "accepted"),
+    [
+        (
+            "polisyos.core.discovery.base",
+            "def format_traceback():\n    return traceback_lib.format_exc()",
+            True,
+        ),
+        (
+            "polisyos.core.discovery.base",
+            "def format_traceback():\n    return traceback_lib.format_exc(chain=False)",
+            False,
+        ),
+        (
+            "polisyos.core.discovery.base",
+            "def format_traceback():\n    return traceback_lib.format_tb(None)",
+            False,
+        ),
+        (
+            "polisyos.core.discovery.base",
+            "def policy_predicate():\n    return traceback_lib.format_exc()",
+            False,
+        ),
+        (
+            "polisyos.other",
+            "def format_traceback():\n    return traceback_lib.format_exc()",
+            False,
+        ),
+    ],
+)
+def test_traceback_alias_selects_only_the_zero_argument_discovery_return(
+    importer: str, body: str, accepted: bool
+) -> None:
+    """Traceback use outside the discovery diagnostic stays unmodeled."""
+
+    tree = ast.parse(f"import traceback as traceback_lib\n{body}")
+    reads = ledger._source_explicit_module_alias_reads(
+        tree, "traceback_lib", importer, provider_name="traceback"
+    )
+    assert reads == ((("format_exc",), False) if accepted else None)
+
+
+@pytest.mark.integration
+def test_retained_traceback_alias_preserves_discovery_failure_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the live error path while keeping detailed rendering non-authoritative."""
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    discovery = importlib.import_module("polisyos.core.discovery.base")
+    components = importlib.import_module("polisyos.core.components.discovery")
+    provider = sys.modules["traceback"]
+    assert discovery.traceback_lib is provider
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    relative = Path(discovery.__file__).relative_to(root).as_posix()
+
+    def project() -> dict[str, Any]:
+        payload, _ = ledger._source_facade_runtime_projection(
+            root, ((discovery.__name__, relative),), n5_recorded_optional_imports=observed
+        )
+        [row] = json.loads(payload)["stdlib_source_module_aliases"]
+        return row
+
+    detail = iter(("first caught diagnostic", "second caught diagnostic"))
+    later_sources = []
+
+    def failing_loader() -> object:
+        try:
+            raise LookupError(next(detail))
+        except LookupError as exc:
+            raise RuntimeError("same discovery failure") from exc
+
+    def later_loader() -> tuple[()]:
+        later_sources.append(True)
+        return ()
+
+    def discover() -> Any:
+        return components.discover_components(
+            groups=(),
+            include_dev_scan=False,
+            builtin_loaders=[("n11:broken", failing_loader), ("n11:later", later_loader)],
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        witness = project()
+        assert witness["consumer_import"][0] == discovery.__name__
+        assert witness["consumer_import"][3:] == ["traceback", "traceback_lib"]
+        assert witness["selected_members"] == ["format_exc"]
+        assert witness["consumer_entrypoint"] == "format_traceback"
+        assert witness["provider_relative_path"] == "traceback.py"
+        assert (
+            witness["provider_source_sha256"]
+            == "sha256:" + hashlib.sha256(Path(provider.__file__).read_bytes()).hexdigest()
+        )
+        assert witness["selected_use"] == "discovery_error_diagnostic"
+        assert witness["downstream_rendered_text_provenance"] == "not_established"
+
+        first, second = discover(), discover()
+        assert later_sources == [True, True]
+        for expected, report in (
+            ("first caught diagnostic", first),
+            ("second caught diagnostic", second),
+        ):
+            [error] = report.errors
+            assert (error.source, error.item, error.error_type, error.message) == (
+                "builtin_loader",
+                "n11:broken",
+                "RuntimeError",
+                "same discovery failure",
+            )
+            assert f"LookupError: {expected}" in error.details["traceback"]
+            assert "the direct cause" in error.details["traceback"]
+            assert "RuntimeError: same discovery failure" in error.details["traceback"]
+            assert report.sources_processed == 2 and report.success is False
+            assert report.manifest is not None and report.manifest.is_bound is False
+            predicates = {
+                row.predicate: row.classification for row in report.manifest.predicate_provenance
+            }
+            assert predicates["discovered_component_membership"] == "not_established"
+        assert first.errors[0].details["traceback"] != second.errors[0].details["traceback"]
+        assert first.manifest.manifest_id == second.manifest.manifest_id
+        assert first.manifest.unbound_inputs == second.manifest.unbound_inputs
+        assert (
+            "discovery_error:builtin_loader:n11:broken:RuntimeError"
+            in first.manifest.unbound_inputs
+        )
+
+        refusal = (
+            r"stdlib source module alias binding is unresolved: .*discovery\.base\.traceback_lib"
+        )
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (discovery.__name__, "traceback"))
+            assert discovery.traceback_lib is provider
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal) as missing:
+                project()
+            assert (
+                str(missing.value.__cause__)
+                == "locked_module_alias_initializer_edge_not_established"
+            )
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(discovery, "format_traceback", lambda: "foreign caller")
+            assert discovery.traceback_lib is provider
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal) as changed:
+                project()
+            assert (
+                str(changed.value.__cause__)
+                == "stdlib_traceback_alias_consumer_binding_not_established"
+            )
+
+        entered = []
+
+        def foreign_formatter(*_args: object, **_kwargs: object) -> list[str]:
+            entered.append(True)
+            return ["substituted formatter"]
+
+        outer = provider.format_exc
+        foreign_formatter.__module__ = "traceback"
+        foreign_formatter.__qualname__ = "format_exception"
+        with monkeypatch.context() as mutation:
+            mutation.setattr(provider, "format_exception", foreign_formatter)
+            assert provider.format_exc is outer and discovery.traceback_lib is provider
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal) as changed:
+                project()
+            assert (
+                str(changed.value.__cause__)
+                == "stdlib_source_alias_callable_not_established:format_exception"
+            )
+            assert not entered
+        assert project() == witness
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)

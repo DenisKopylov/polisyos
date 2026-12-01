@@ -7431,7 +7431,7 @@ def _source_explicit_module_alias_reads(
     return ((*members,), reads_namespace)
 
 
-_STDLIB_SOURCE_MODULE_ALIASES = frozenset({"dataclasses", "inspect"})
+_STDLIB_SOURCE_MODULE_ALIASES = frozenset({"dataclasses", "inspect", "traceback"})
 
 
 def _source_stdlib_alias_member_use(
@@ -7440,9 +7440,34 @@ def _source_stdlib_alias_member_use(
     parents: Mapping[ast.AST, ast.AST],
     importer: str,
 ) -> bool:
-    """Limit class and transform aliases to the properties reconciled below."""
+    """Limit class, transform and diagnostic aliases to their reconciled uses."""
 
     parent = parents.get(member)
+    if provider == "traceback":
+        returned = parents.get(parent) if isinstance(parent, ast.Call) else None
+        wrapper = parents.get(returned) if isinstance(returned, ast.Return) else None
+        return bool(
+            importer == "polisyos.core.discovery.base"
+            and member.attr == "format_exc"
+            and isinstance(parent, ast.Call)
+            and parent.func is member
+            and not (parent.args or parent.keywords)
+            and isinstance(wrapper, ast.FunctionDef)
+            and wrapper.name == "format_traceback"
+            and isinstance(parents.get(wrapper), ast.Module)
+            and not (wrapper.decorator_list or wrapper.type_params)
+            and _source_parameter_nodes(wrapper) == ()
+            and wrapper.body[-1] is returned
+            and (
+                len(wrapper.body) == 1
+                or (
+                    len(wrapper.body) == 2
+                    and isinstance(first := wrapper.body[0], ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and type(first.value.value) is str
+                )
+            )
+        )
     if (provider, member.attr) == ("dataclasses", "replace"):
         # The verifier uses replace only for its sealed observation record.
         # The selected class is checked for normal Field identities below.
@@ -8057,6 +8082,59 @@ def _source_stdlib_inspect_alias(owner: _StdlibAliasSourceOwner, members: tuple[
                 _source_stdlib_inspect_parameter_kinds(owner, cls, namespace)
 
 
+def _source_stdlib_traceback_alias(
+    owner: _StdlibAliasSourceOwner, members: tuple[str, ...]
+) -> None:
+    """Reconcile the caught-exception dispatch to the diagnostic renderer."""
+
+    if members != ("format_exc",):
+        raise ValueError("stdlib_traceback_alias_member_unmodeled")
+    [source] = _module_scope_direct_binding_sites(owner.tree, "sys")
+    kind, statement, alias = source
+    sys_spec = _source_native_module_spec_namespace(sys)
+    exception = _passive_capture_lookup(vars(sys), "exception")
+    if not (
+        kind == "import"
+        and statement in owner.tree.body
+        and alias is not None
+        and alias.name == "sys"
+        and alias.asname is None
+        and owner.value("sys") is sys
+        and _passive_capture_lookup(sys.modules, "sys") is sys
+        and _exact_literal_equal(_passive_capture_lookup(sys_spec, "name"), "sys")
+        and _exact_literal_equal(_passive_capture_lookup(sys_spec, "origin"), "built-in")
+        and _passive_capture_lookup(sys_spec, "loader") is BuiltinImporter
+        and type(exception) is types.BuiltinFunctionType
+        and exception.__self__ is sys
+        and _exact_literal_equal(exception.__name__, "exception")
+        and _exact_literal_equal(exception.__qualname__, "exception")
+    ):
+        raise ValueError("stdlib_traceback_alias_exception_context_not_established")
+
+    _, sentinel_type, _ = owner.class_storage("_Sentinel")
+    declaration = owner.declaration("_sentinel")
+    sentinel = owner.value("_sentinel")
+    if not (
+        type(sentinel) is sentinel_type
+        and isinstance(declaration, ast.Assign)
+        and _stdlib_alias_call(declaration.value, "_Sentinel", ())
+        and (storage := _source_native_instance_namespace(sentinel, sentinel_type)) is not None
+        and not storage
+    ):
+        raise ValueError("stdlib_traceback_alias_sentinel_not_established")
+    owner.function("format_exc")
+    owner.function("format_exception", named_defaults={"_sentinel": sentinel})
+    owner.function("_parse_value_tb")
+    cls, _, namespace = owner.class_storage("TracebackException")
+    if (
+        _source_class_named_statements(cls, "__new__")
+        or _passive_capture_lookup(namespace, "__new__") is not _NO_EXECUTION_BINDING
+    ):
+        raise ValueError("stdlib_traceback_alias_constructor_not_established")
+    for name in ("__init__", "format"):
+        owner.function(name, class_scope=(cls, namespace))
+
+
 def _source_native_builtin_alias_member_matches(
     module: types.ModuleType, name: str, member: object, import_hook: object
 ) -> bool:
@@ -8577,6 +8655,7 @@ class _N5LockedOptionalImports:
             raise ValueError("stdlib_source_alias_export_unmodeled")
 
         owner = _StdlibAliasSourceOwner(provider_name, module, self.analysis)
+        diagnostic_scope: dict[str, str] = {}
         if provider_name == "dataclasses":
             _source_stdlib_dataclasses_alias(owner, members)
             if "dataclass" in members:
@@ -8606,9 +8685,37 @@ class _N5LockedOptionalImports:
                 )
         elif provider_name == "inspect":
             _source_stdlib_inspect_alias(owner, members)
+        elif provider_name == "traceback":
+            entry = "format_traceback"
+            [(kind, declaration, _alias)] = _module_scope_direct_binding_sites(tree, entry)
+            namespace = vars(importer.module)
+            wrapper = _passive_capture_lookup(namespace, entry)
+            if not (
+                kind == "local"
+                and isinstance(declaration, ast.FunctionDef)
+                and declaration in tree.body
+                and type(wrapper) is types.FunctionType
+                and _passive_capture_lookup(importer.watched_exports, entry) is wrapper
+                and wrapper.__globals__ is namespace
+                and wrapper.__closure__ is None
+                and _exact_literal_equal(wrapper.__qualname__, entry)
+                and _exact_literal_equal(wrapper.__code__.co_qualname, entry)
+                and wrapper.__code__.co_firstlineno == declaration.lineno
+                and any(code is wrapper.__code__ for code in importer.code.co_consts)
+                and _source_function_defaults_match(wrapper, declaration)
+                and self.capture.completed_binding(importer_name, entry) is wrapper
+            ):
+                raise ValueError("stdlib_traceback_alias_consumer_binding_not_established")
+            _source_stdlib_traceback_alias(owner, members)
+            diagnostic_scope = {
+                "consumer_entrypoint": entry,
+                "selected_use": "discovery_error_diagnostic",
+                "downstream_rendered_text_provenance": "not_established",
+            }
         else:
             raise ValueError("stdlib_source_alias_provider_unmodeled")
         return {
+            **diagnostic_scope,
             "consumer_import": (
                 importer_name,
                 event.caller_line,

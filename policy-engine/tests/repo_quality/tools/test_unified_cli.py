@@ -340,6 +340,49 @@ def test_common_output_formatters_are_structured() -> None:
     assert [item.get("message") for item in junit.findall("./testcase/failure")] == ["bad thing"]
 
 
+def test_output_formatters_load_elementtree_only_for_junit() -> None:
+    script = r"""
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+module_name = "xml.etree.ElementTree"
+xml_imports = []
+
+def observe_import(event, arguments):
+    if event == "import" and arguments[0] == module_name:
+        xml_imports.append(event)
+
+assert module_name not in sys.modules
+sys.addaudithook(observe_import)
+from tools.lib.output import ToolResult, format_tool_result
+assert not xml_imports, "ElementTree was requested while loading the output module"
+
+result = ToolResult.failed("lint.example", "unexpected <value> & input")
+assert format_tool_result(result, "text").startswith("lint.example: failed\n")
+assert json.loads(format_tool_result(result, "json"))["status"] == "failed"
+assert not xml_imports, "ElementTree was requested for text or JSON"
+assert module_name not in sys.modules
+
+junit = format_tool_result(result, "junit")
+assert xml_imports and module_name in sys.modules
+sys.stdout.write(junit)
+"""
+    completed = subprocess.run(  # noqa: S603 - trusted repo-local output check
+        [sys.executable, "-I", "-S", "-B", "-c", script, str(REPO_ROOT)],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    junit = fromstring(completed.stdout)
+    assert junit.attrib["tests"] == junit.attrib["failures"] == "1"
+    (failure,) = junit.findall("./testcase/failure")
+    assert failure.text == failure.get("message") == "unexpected <value> & input"
+
+
 def test_registered_tool_summary_failure_reaches_junit(tmp_path: Path, capsys) -> None:
     policy = tmp_path / "invalid.toml"
     policy.write_text("policy = [", encoding="utf-8")

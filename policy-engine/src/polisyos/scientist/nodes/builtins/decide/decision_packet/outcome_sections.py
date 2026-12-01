@@ -33,6 +33,7 @@ from polisyos.ir import (
     load_welfare_bundle,
     normalize_artifact_ref,
 )
+from polisyos.ir.analytics import reconcile_modeled_cohort_denominator
 from polisyos.scientist.feedback.core import (
     DecisionFeedbackService,
     build_monitoring_contract_from_packet,
@@ -607,7 +608,14 @@ def _build_distributional_section(
             )
             partition = report.winners_losers
             dimension = partition.canonical_dimension
-            partition_breakdown = report.get_breakdown(dimension) if dimension is not None else None
+            selected_breakdowns = (
+                [breakdown for breakdown in report.breakdowns if breakdown.dimension == dimension]
+                if dimension is not None
+                else []
+            )
+            # The partition stores a dimension, not a breakdown identity. If that dimension
+            # occurs more than once, the report does not identify which denominator it uses.
+            partition_breakdown = selected_breakdowns[0] if len(selected_breakdowns) == 1 else None
             outcome_basis = None
             if partition_breakdown is not None:
                 from polisyos.foundry.analysis import build_winners_losers_table
@@ -627,12 +635,67 @@ def _build_distributional_section(
                         (partition.neutral, expected_partition.neutral),
                     )
                 )
-                if partition_matches:
+                selector_artifact_id = selector.get("artifact_id")
+                selector_profile = selector.get("manifest_profile_sha256")
+                if partition_matches and selector_artifact_id and selector_profile:
                     outcome_basis = {
                         "kind": "modeled_cohort_partition",
                         "dimension": partition_breakdown.dimension.value,
                         "metric_id": partition_breakdown.primary_metric,
+                        "report_artifact_id": selector_artifact_id,
+                        "report_manifest_profile_sha256": selector_profile,
+                        "winners_cohort_ids": [entry.cohort_id for entry in partition.winners],
+                        "losers_cohort_ids": [entry.cohort_id for entry in partition.losers],
+                        "neutral_cohort_ids": [entry.cohort_id for entry in partition.neutral],
+                        **(
+                            {"source_simulation_ref": report.source_simulation_ref}
+                            if report.source_simulation_ref is not None
+                            else {}
+                        ),
                     }
+            projected_breakdowns: list[dict[str, object]] = []
+            for breakdown in report.breakdowns:
+                share_basis = None
+                if outcome_basis is not None and partition_breakdown is breakdown:
+                    share_basis = reconcile_modeled_cohort_denominator(breakdown.cohorts)
+                    if share_basis is not None:
+                        outcome_basis.update(
+                            {
+                                "denominator_count": str(share_basis[0]),
+                                "denominator_scope": "selected_modeled_agent_rows",
+                                "population_coverage_status": "not_established",
+                            }
+                        )
+                projected_breakdowns.append(
+                    {
+                        "dimension": breakdown.dimension.value,
+                        "dimension_label": breakdown.dimension_label,
+                        "primary_metric": breakdown.primary_metric,
+                        "primary_metric_unit": breakdown.primary_metric_unit.value,
+                        "gini_before": breakdown.gini_before,
+                        "gini_after": breakdown.gini_after,
+                        "gini_delta": breakdown.gini_delta,
+                        "denominator_count": share_basis[0] if share_basis is not None else None,
+                        "denominator_scope": (
+                            "selected_modeled_agent_rows" if share_basis is not None else None
+                        ),
+                        "population_coverage_status": ("not_established"),
+                        "cohorts": [
+                            {
+                                "cohort_id": cohort.cohort_id,
+                                "cohort_label": cohort.cohort_label,
+                                "population_share": cohort.population_share,
+                                "member_count": (
+                                    share_basis[1][index] if share_basis is not None else None
+                                ),
+                                "delta": cohort.metric_deltas.get(breakdown.primary_metric),
+                                "impact_direction": cohort.impact_direction.value,
+                                "is_vulnerable": cohort.is_vulnerable,
+                            }
+                            for index, cohort in enumerate(breakdown.cohorts)
+                        ],
+                    }
+                )
             payload.update(
                 {
                     "report_selector_ref": selector,
@@ -650,33 +713,14 @@ def _build_distributional_section(
                     "neutral_count": len(partition.neutral) if outcome_basis else None,
                     "winners_share": partition.total_winners_share if outcome_basis else None,
                     "losers_share": partition.total_losers_share if outcome_basis else None,
+                    "neutral_share": sum(entry.population_share for entry in partition.neutral)
+                    if outcome_basis
+                    else None,
                     "vulnerable_losers_count": len(partition.vulnerable_losers)
                     if outcome_basis
                     else None,
                     "ordinal_poverty_summary": dict(report.ordinal_poverty_summary),
-                    "breakdowns": [
-                        {
-                            "dimension": breakdown.dimension.value,
-                            "dimension_label": breakdown.dimension_label,
-                            "primary_metric": breakdown.primary_metric,
-                            "primary_metric_unit": breakdown.primary_metric_unit.value,
-                            "gini_before": breakdown.gini_before,
-                            "gini_after": breakdown.gini_after,
-                            "gini_delta": breakdown.gini_delta,
-                            "cohorts": [
-                                {
-                                    "cohort_id": cohort.cohort_id,
-                                    "cohort_label": cohort.cohort_label,
-                                    "population_share": cohort.population_share,
-                                    "delta": cohort.metric_deltas.get(breakdown.primary_metric),
-                                    "impact_direction": cohort.impact_direction.value,
-                                    "is_vulnerable": cohort.is_vulnerable,
-                                }
-                                for cohort in breakdown.cohorts
-                            ],
-                        }
-                        for breakdown in report.breakdowns
-                    ],
+                    "breakdowns": projected_breakdowns,
                 }
             )
         except _DECISION_PACKET_LOAD_ERRORS as exc:

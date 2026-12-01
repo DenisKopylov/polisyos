@@ -9,6 +9,7 @@ import {
   artifactContentSchema,
   artifactInspectorIntakeSchema,
   artifactSchemaSchema,
+  distributionalHistogramPreviewSchema,
   humanDecisionGateResponseSchema,
   humanDecisionReviewEffectivenessSchema,
   lexSearchRequestSchema,
@@ -5062,6 +5063,195 @@ const coreCanonReadStatuses = [
   "profile_absent_unqualified_candidate",
   "declared_unknown_candidate",
 ] as const;
+
+const distributionalHistogramFixture = {
+  authority_scope: "descriptive_only",
+  measurement_status: "measured",
+  reason_code: "none",
+  role: "baseline",
+  slot_id: "agents.income",
+  unit_id: "unit:usd",
+  unit: {
+    kind: "money",
+    currency: "USD",
+    nominal_year: 2024,
+    price_base: "nominal",
+  },
+  source_snapshot_ref: {
+    artifact_id: `sha256:${"a".repeat(64)}`,
+    kind: "foundry.state_snapshot",
+    media_type: "application/json",
+    manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+  },
+  sample_size: 10,
+  weighting_mode: "importance_weighted",
+  bins: [
+    { lower_edge: 80, upper_edge: 244, probability: 0.3 },
+    { lower_edge: 244, upper_edge: 408, probability: 0.2 },
+    { lower_edge: 408, upper_edge: 572, probability: 0 },
+    { lower_edge: 572, upper_edge: 736, probability: 0.2 },
+    { lower_edge: 736, upper_edge: 900, probability: 0.3 },
+  ],
+};
+
+function distributionalHistogramContentResponse(
+  distributionalHistogram: unknown = distributionalHistogramFixture,
+  kind = "ir.discrete_distribution_summary",
+) {
+  return {
+    meta: {
+      generated_at: "2026-12-01T09:00:00Z",
+      request_id: "req_distributional_histogram_preview",
+      source_kinds: [],
+    },
+    artifact: {
+      artifact_id: `sha256:${"c".repeat(64)}`,
+      canon_read_status: "declared_bytes_conformant",
+      kind,
+      manifest_profile_sha256: `sha256:${"d".repeat(64)}`,
+      max_bytes: 4096,
+      media_type: "application/json",
+      mode: "json",
+      preview: {
+        metadata: {
+          bins: [{ lower_edge: -1000, upper_edge: 1000, probability: 1 }],
+        },
+      },
+      size_bytes: 1024,
+      truncated: false,
+      distributional_histogram: distributionalHistogram,
+    },
+  };
+}
+
+describe("typed distributional histogram preview", () => {
+  it("accepts a null optional projection on generic content", () => {
+    expect(
+      artifactContentSchema.parse(
+        distributionalHistogramContentResponse(null, "ir.backtest_report"),
+      ).artifact.distributional_histogram,
+    ).toBeNull();
+  });
+
+  it("preserves only the measured, profile-pinned marginal projection including zero bins", () => {
+    const parsed = artifactContentSchema.parse(
+      distributionalHistogramContentResponse(),
+    );
+
+    expect(parsed.artifact.distributional_histogram).toEqual(
+      distributionalHistogramFixture,
+    );
+    expect(parsed.artifact.distributional_histogram?.bins[2]?.probability).toBe(
+      0,
+    );
+    expect(parsed.artifact.preview).toEqual({
+      metadata: {
+        bins: [{ lower_edge: -1000, upper_edge: 1000, probability: 1 }],
+      },
+    });
+  });
+
+  it.each([
+    [
+      "probability total",
+      {
+        bins: [
+          { lower_edge: 80, upper_edge: 244, probability: 0.2 },
+          { lower_edge: 244, upper_edge: 408, probability: 0.2 },
+        ],
+      },
+    ],
+    [
+      "noncontiguous edges",
+      {
+        bins: [
+          { lower_edge: 80, upper_edge: 244, probability: 0.5 },
+          { lower_edge: 245, upper_edge: 408, probability: 0.5 },
+        ],
+      },
+    ],
+    ["nested metadata", { metadata: { bins: [] } }],
+  ] as const)(
+    "rejects invalid %s instead of admitting it as a chart",
+    (_label, mutation) => {
+      const invalidHistogram = {
+        ...distributionalHistogramFixture,
+        ...mutation,
+      };
+      expect(
+        distributionalHistogramPreviewSchema.safeParse(invalidHistogram)
+          .success,
+      ).toBe(false);
+    },
+  );
+
+  it("preserves typed refusal status and reason while withholding measurements", () => {
+    const refusal = {
+      authority_scope: "descriptive_only",
+      measurement_status: "invalid_source",
+      reason_code: "distribution_bins_invalid",
+      role: null,
+      slot_id: null,
+      unit_id: null,
+      unit: null,
+      source_snapshot_ref: null,
+      sample_size: null,
+      weighting_mode: null,
+      bins: [],
+    };
+    const parsed = artifactContentSchema.parse(
+      distributionalHistogramContentResponse(refusal),
+    );
+
+    expect(parsed.artifact.distributional_histogram).toEqual(refusal);
+    expect(
+      distributionalHistogramPreviewSchema.safeParse({
+        ...refusal,
+        role: "baseline",
+      }).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    "distribution_attempt_not_selected",
+    "simulation_attempt_not_selected",
+    "source_size_limit",
+  ] as const)(
+    "accepts the selected-attempt refusal %s without source fields",
+    (reasonCode) => {
+      const refusal = {
+        authority_scope: "descriptive_only",
+        measurement_status: "not_measured",
+        reason_code: reasonCode,
+        role: null,
+        slot_id: null,
+        unit_id: null,
+        unit: null,
+        source_snapshot_ref: null,
+        sample_size: null,
+        weighting_mode: null,
+        bins: [],
+      };
+
+      expect(
+        artifactContentSchema.parse(
+          distributionalHistogramContentResponse(refusal),
+        ).artifact.distributional_histogram,
+      ).toEqual(refusal);
+    },
+  );
+
+  it("rejects the projection on a non-summary artifact kind", () => {
+    expect(
+      artifactContentSchema.safeParse(
+        distributionalHistogramContentResponse(
+          distributionalHistogramFixture,
+          "ir.backtest_report",
+        ),
+      ).success,
+    ).toBe(false);
+  });
+});
 
 describe("artifact preview canonical read status custody", () => {
   it("preserves typed API content and predictive fields without qualification upgrades", () => {

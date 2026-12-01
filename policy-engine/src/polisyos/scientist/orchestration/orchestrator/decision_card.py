@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
@@ -11,6 +12,12 @@ from typing import Any
 
 from polisyos.common.logger import get_logger
 from polisyos.core.canon import truncated_hash
+from polisyos.ir.analytics import (
+    CohortDimension,
+    CohortImpact,
+    modeled_cohort_denominator_metadata,
+    reconcile_modeled_cohort_denominator,
+)
 
 logger = get_logger(__name__)
 
@@ -85,24 +92,31 @@ class CohortSummaryRow:
     direction: str | None
     is_vulnerable: bool = False
     primary_metric_unit: str | None = None
+    member_count: int | None = None
+    denominator_count: int | None = None
+    denominator_scope: str | None = None
+    population_coverage_status: str | None = None
+    cohort_id: str | None = None
 
 
 @dataclass(frozen=True)
 class DistributionalSummary:
     """Compact distributional-impact snapshot rendered on the final decision card."""
 
-    breakdowns: list[tuple[str, list[CohortSummaryRow]]]
+    breakdowns: list[tuple[str, list[CohortSummaryRow], str | None, str | None]]
     gini_before: float | None = None
     gini_after: float | None = None
     gini_delta: float | None = None
     winners_count: int | None = None
     losers_count: int | None = None
+    neutral_count: int | None = None
     winners_share: float | None = None
     losers_share: float | None = None
+    neutral_share: float | None = None
     vulnerable_losers_count: int | None = None
     report_ref: str | None = None
     report_selector_ref: dict[str, str] | None = None
-    outcome_basis: dict[str, str] | None = None
+    outcome_basis: dict[str, Any] | None = None
     source_simulation_ref: str | None = None
     methodology: str | None = None
 
@@ -243,6 +257,10 @@ class DecisionCard:
 
     def to_dict(self) -> dict[str, Any]:
         payload = asdict(self)
+        if payload["distributional"] is not None:
+            distributional = payload["distributional"]
+            if distributional["neutral_count"] is None:
+                distributional.pop("neutral_count")
         payload["verdict"] = self.verdict.value
         payload["confidence"] = self.confidence.value
         payload["generated_at"] = self.generated_at.isoformat()
@@ -392,19 +410,46 @@ def _render_distributional(summary: DistributionalSummary) -> list[str]:
         lines.append(f"⚠️ Vulnerable losers: {summary.vulnerable_losers_count}")
     lines.append("")
 
-    for dimension_label, rows in summary.breakdowns:
+    for dimension_label, rows, *_ in summary.breakdowns:
         lines.append(f"### {dimension_label}")
         lines.append("")
-        lines.append("| Cohort | Cohort share | Δ Primary | Dir. | Vuln. |")
+        contexts = {
+            (row.denominator_count, row.denominator_scope, row.population_coverage_status)
+            for row in rows
+        }
+        context = next(iter(contexts)) if len(contexts) == 1 else None
+        denominator_count, denominator_scope, coverage_status = context or (None, None, None)
+        denominator_is_known = (
+            denominator_count is not None and denominator_scope == "selected_modeled_agent_rows"
+        )
+        share_heading = (
+            f"Share of {denominator_count} selected modeled rows"
+            if denominator_is_known
+            else "Recorded share (denominator unavailable)"
+        )
+        lines.append(f"| Cohort | {share_heading} | Δ Primary | Dir. | Vuln. |")
         lines.append("|--------|-----------:|----------:|:----:|:-----:|")
         for row in rows:
             vulnerable = "⚠️" if row.is_vulnerable else ""
-            share = f"{row.population_share * 100:g}%" if row.population_share is not None else "—"
+            if (
+                denominator_is_known
+                and row.member_count is not None
+                and row.denominator_count is not None
+                and row.population_share is not None
+            ):
+                share = (
+                    f"{row.member_count}/{row.denominator_count} ({row.population_share * 100:g}%)"
+                )
+            elif row.population_share is not None:
+                share = f"{row.population_share * 100:g}% (count unavailable)"
+            else:
+                share = "—"
             unit = "%" if row.primary_metric_unit == "percent" else ""
             delta = f"{row.primary_delta:+.2f}{unit}" if row.primary_delta is not None else "—"
             lines.append(
                 f"| {row.cohort_label} | {share} | {delta} | {row.direction or '—'} | {vulnerable} |"
             )
+        lines.append("External target-population coverage: not established.")
         lines.append("")
 
     return lines
@@ -633,6 +678,204 @@ def _extract_diagnostic_badges(packet: Any) -> list[DiagnosticBadge]:
     return badges[:5]
 
 
+_MAX_SAFE_DISTRIBUTION_COUNT = (1 << 53) - 1
+_CANONICAL_SHA256_REF = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _strict_count(value: Any) -> int | None:
+    return value if type(value) is int and 0 <= value <= _MAX_SAFE_DISTRIBUTION_COUNT else None
+
+
+def _strict_share(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, int) and abs(value) > _MAX_SAFE_DISTRIBUTION_COUNT:
+        return None
+    share = float(value)
+    return share if math.isfinite(share) and 0 <= share <= 1 else None
+
+
+def _is_canonical_sha256_ref(value: Any) -> bool:
+    return isinstance(value, str) and _CANONICAL_SHA256_REF.fullmatch(value) is not None
+
+
+def _reconciled_breakdown_denominator(
+    breakdown: dict[str, Any], cohorts: list[Any]
+) -> tuple[int, tuple[int, ...]] | None:
+    """Use the canonical typed verifier before exposing selected-row counts."""
+    denominator_count = _strict_count(breakdown.get("denominator_count"))
+    if (
+        denominator_count is None
+        or denominator_count < 1
+        or breakdown.get("denominator_scope") != "selected_modeled_agent_rows"
+        or not cohorts
+    ):
+        return None
+
+    typed_cohorts: list[CohortImpact] = []
+    for index, cohort in enumerate(cohorts):
+        if not isinstance(cohort, dict):
+            return None
+        member_count = _strict_count(cohort.get("member_count"))
+        share = _strict_share(cohort.get("population_share"))
+        if member_count is None or share is None:
+            return None
+        typed_cohorts.append(
+            CohortImpact(
+                cohort_id=_read_text(cohort.get("cohort_id")) or f"row-{index}",
+                cohort_label=_read_text(cohort.get("cohort_label")) or f"Row {index + 1}",
+                population_share=share,
+                metadata=modeled_cohort_denominator_metadata(
+                    member_count=member_count,
+                    denominator_count=denominator_count,
+                ),
+            )
+        )
+    try:
+        return reconcile_modeled_cohort_denominator(typed_cohorts)
+    except ValueError:
+        return None
+
+
+def _reconciled_outcome_basis(
+    raw: dict[str, Any],
+    breakdowns: list[Any],
+    *,
+    winners_count: int | None,
+    losers_count: int | None,
+    neutral_count: int | None,
+    winners_share: float | None,
+    losers_share: float | None,
+) -> dict[str, Any] | None:
+    """Retain a selected partition only when its exact report and groups reconcile."""
+    supplied = raw.get("outcome_basis")
+    if not isinstance(supplied, dict):
+        return None
+    basis = dict(supplied)
+    dimension = _read_text(basis.get("dimension"))
+    metric_id = _read_text(basis.get("metric_id"))
+    report_ref = _read_text(raw.get("report_ref"))
+    selector = raw.get("report_selector_ref")
+    raw_source_ref = raw.get("source_simulation_ref")
+    basis_source_ref = basis.get("source_simulation_ref")
+    source_refs_match = (raw_source_ref is None and basis_source_ref is None) or (
+        _is_canonical_sha256_ref(raw_source_ref) and basis_source_ref == raw_source_ref
+    )
+    if (
+        basis.get("kind") != "modeled_cohort_partition"
+        or dimension is None
+        or dimension not in {item.value for item in CohortDimension}
+        or metric_id is None
+        or not _is_canonical_sha256_ref(report_ref)
+        or basis.get("report_artifact_id") != report_ref
+        or not isinstance(selector, dict)
+        or set(selector)
+        != {
+            "artifact_id",
+            "kind",
+            "media_type",
+            "manifest_profile_sha256",
+        }
+        or selector.get("artifact_id") != report_ref
+        or selector.get("kind") != "ir.distributional_report"
+        or selector.get("media_type") != "application/json"
+        or not _is_canonical_sha256_ref(selector.get("manifest_profile_sha256"))
+        or basis.get("report_manifest_profile_sha256") != selector.get("manifest_profile_sha256")
+        or not source_refs_match
+    ):
+        return None
+
+    dimension_breakdowns = [
+        breakdown
+        for breakdown in breakdowns
+        if isinstance(breakdown, dict) and breakdown.get("dimension") == dimension
+    ]
+    if len(dimension_breakdowns) != 1 or dimension_breakdowns[0].get("primary_metric") != metric_id:
+        return None
+    selected = dimension_breakdowns[0]
+    cohorts = selected.get("cohorts")
+    if not isinstance(cohorts, list) or not cohorts:
+        return None
+    cohort_ids: list[str] = []
+    cohort_by_id: dict[str, dict[str, Any]] = {}
+    for cohort in cohorts:
+        if not isinstance(cohort, dict):
+            return None
+        cohort_id = _read_text(cohort.get("cohort_id"))
+        if cohort_id is None or cohort_id in cohort_by_id:
+            return None
+        cohort_ids.append(cohort_id)
+        cohort_by_id[cohort_id] = cohort
+
+    bucket_ids: dict[str, list[str]] = {}
+    for bucket in ("winners", "losers", "neutral"):
+        values = basis.get(f"{bucket}_cohort_ids")
+        if (
+            not isinstance(values, list)
+            or any(not isinstance(value, str) or not value for value in values)
+            or len(values) != len(set(values))
+        ):
+            return None
+        bucket_ids[bucket] = values
+    flattened_ids = [cohort_id for values in bucket_ids.values() for cohort_id in values]
+    if len(flattened_ids) != len(set(flattened_ids)) or set(flattened_ids) != set(cohort_ids):
+        return None
+
+    reconciled = _reconciled_breakdown_denominator(selected, cohorts)
+    if reconciled is None:
+        return None
+    denominator_count, member_counts = reconciled
+    cohort_counts = dict(zip(cohort_ids, member_counts, strict=True))
+    bucket_counts = {
+        bucket: sum(cohort_counts[cohort_id] for cohort_id in values)
+        for bucket, values in bucket_ids.items()
+    }
+    bucket_group_counts = {bucket: len(values) for bucket, values in bucket_ids.items()}
+    if any(type(cohort.get("is_vulnerable")) is not bool for cohort in cohort_by_id.values()):
+        return None
+    vulnerable_loser_count = sum(
+        cohort_by_id[cohort_id]["is_vulnerable"] for cohort_id in bucket_ids["losers"]
+    )
+    neutral_share = _strict_share(raw.get("neutral_share"))
+    if (
+        supplied.get("denominator_count") != str(denominator_count)
+        or supplied.get("denominator_scope") != "selected_modeled_agent_rows"
+        or winners_count != bucket_group_counts["winners"]
+        or losers_count != bucket_group_counts["losers"]
+        or neutral_count != bucket_group_counts["neutral"]
+        or winners_count + losers_count + neutral_count != len(cohort_ids)
+        or winners_share is None
+        or losers_share is None
+        or neutral_share is None
+        or _strict_count(raw.get("vulnerable_losers_count")) != vulnerable_loser_count
+        or not math.isclose(
+            winners_share,
+            bucket_counts["winners"] / denominator_count,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
+        or not math.isclose(
+            losers_share,
+            bucket_counts["losers"] / denominator_count,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
+        or not math.isclose(
+            neutral_share,
+            bucket_counts["neutral"] / denominator_count,
+            rel_tol=1e-12,
+            abs_tol=1e-12,
+        )
+    ):
+        return None
+    return {
+        **basis,
+        "denominator_count": str(denominator_count),
+        "denominator_scope": "selected_modeled_agent_rows",
+        "population_coverage_status": "not_established",
+    }
+
+
 def _extract_distributional_summary(raw: Any) -> DistributionalSummary | None:
     if not isinstance(raw, dict):
         return None
@@ -640,7 +883,23 @@ def _extract_distributional_summary(raw: Any) -> DistributionalSummary | None:
     if not isinstance(breakdowns_raw, list):
         breakdowns_raw = []
 
-    breakdowns: list[tuple[str, list[CohortSummaryRow]]] = []
+    selected_winners_count = _strict_count(raw.get("winners_count"))
+    selected_losers_count = _strict_count(raw.get("losers_count"))
+    selected_neutral_count = _strict_count(raw.get("neutral_count"))
+    selected_winners_share = _strict_share(raw.get("winners_share"))
+    selected_losers_share = _strict_share(raw.get("losers_share"))
+    outcome_basis = _reconciled_outcome_basis(
+        raw,
+        breakdowns_raw,
+        winners_count=selected_winners_count,
+        losers_count=selected_losers_count,
+        neutral_count=selected_neutral_count,
+        winners_share=selected_winners_share,
+        losers_share=selected_losers_share,
+    )
+    selected_dimension = outcome_basis.get("dimension") if outcome_basis else None
+    selected_metric = outcome_basis.get("metric_id") if outcome_basis else None
+    breakdowns: list[tuple[str, list[CohortSummaryRow], str | None, str | None]] = []
     direction_marks = {"positive": "+", "negative": "-", "neutral": "~", "mixed": "±"}
     for breakdown in breakdowns_raw:
         if not isinstance(breakdown, dict):
@@ -650,8 +909,17 @@ def _extract_distributional_summary(raw: Any) -> DistributionalSummary | None:
         cohorts = breakdown.get("cohorts")
         if not isinstance(cohorts, list):
             continue
+        is_selected = (
+            outcome_basis is not None
+            and breakdown.get("dimension") == selected_dimension
+            and breakdown.get("primary_metric") == selected_metric
+        )
+        denominator_basis = (
+            _reconciled_breakdown_denominator(breakdown, cohorts) if is_selected else None
+        )
+        denominator_count = denominator_basis[0] if denominator_basis is not None else None
         rows: list[CohortSummaryRow] = []
-        for cohort in cohorts:
+        for index, cohort in enumerate(cohorts):
             if not isinstance(cohort, dict):
                 continue
             direction = direction_marks.get(_read_text(cohort.get("impact_direction")) or "")
@@ -664,10 +932,26 @@ def _extract_distributional_summary(raw: Any) -> DistributionalSummary | None:
                     direction=direction,
                     is_vulnerable=is_vulnerable,
                     primary_metric_unit=unit,
+                    member_count=(
+                        denominator_basis[1][index] if denominator_basis is not None else None
+                    ),
+                    denominator_count=denominator_count,
+                    denominator_scope=(
+                        "selected_modeled_agent_rows" if denominator_basis is not None else None
+                    ),
+                    population_coverage_status="not_established",
+                    cohort_id=_read_text(cohort.get("cohort_id")),
                 )
             )
         if rows:
-            breakdowns.append((label, rows))
+            breakdowns.append(
+                (
+                    label,
+                    rows,
+                    _read_text(breakdown.get("dimension")),
+                    _read_text(breakdown.get("primary_metric")),
+                )
+            )
 
     if not breakdowns and not any(
         key in raw for key in ("winners_count", "losers_count", "winners_share", "losers_share")
@@ -681,12 +965,14 @@ def _extract_distributional_summary(raw: Any) -> DistributionalSummary | None:
         gini_delta=_safe_float(raw.get("overall_gini_delta")),
         winners_count=_count(raw.get("winners_count")),
         losers_count=_count(raw.get("losers_count")),
+        neutral_count=_count(raw.get("neutral_count")),
         winners_share=_share(raw.get("winners_share")),
         losers_share=_share(raw.get("losers_share")),
+        neutral_share=_share(raw.get("neutral_share")),
         vulnerable_losers_count=_count(raw.get("vulnerable_losers_count")),
         report_ref=_read_text(raw.get("report_ref")),
         report_selector_ref=_string_mapping(raw.get("report_selector_ref")),
-        outcome_basis=_string_mapping(raw.get("outcome_basis")),
+        outcome_basis=outcome_basis,
         source_simulation_ref=_read_text(raw.get("source_simulation_ref")),
         methodology=_read_text(raw.get("methodology")),
     )
@@ -772,9 +1058,15 @@ def _confidence_level(value: Any) -> float | None:
 
 def _count(value: Any) -> int | None:
     if type(value) is int:
-        return value if value >= 0 else None
+        return value if 0 <= value <= _MAX_SAFE_DISTRIBUTION_COUNT else None
     number = _safe_float(value)
-    return int(number) if number is not None and number >= 0 and number.is_integer() else None
+    return (
+        int(number)
+        if number is not None
+        and 0 <= number <= _MAX_SAFE_DISTRIBUTION_COUNT
+        and number.is_integer()
+        else None
+    )
 
 
 def _share(value: Any) -> float | None:

@@ -55,6 +55,16 @@ if TYPE_CHECKING:
     from polisyos.ir.analytics.backtest_pooling import (
         verify_pooling_policy_edge as verify_pooling_policy_edge,
     )
+    from polisyos.ir.analytics.distributional import (
+        CohortDimension as CohortDimension,
+    )
+    from polisyos.ir.analytics.distributional import CohortImpact as CohortImpact
+    from polisyos.ir.analytics.distributional import (
+        modeled_cohort_denominator_metadata as modeled_cohort_denominator_metadata,
+    )
+    from polisyos.ir.analytics.distributional import (
+        reconcile_modeled_cohort_denominator as reconcile_modeled_cohort_denominator,
+    )
     from polisyos.ir.analytics.partial_identification import (
         BoundMethod as BoundMethod,
     )

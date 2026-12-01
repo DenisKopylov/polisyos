@@ -100,14 +100,23 @@ export type DistributionalCohort = {
   cohortId: string;
   cohortLabel: string;
   populationShare: number | null;
+  memberCount?: number;
+  denominator?: ModeledRowsDenominator;
   delta: number;
   impactDirection: string | null;
   isVulnerable: boolean;
 };
 
+export type ModeledRowsDenominator = {
+  count: number;
+  scope: "selected_modeled_agent_rows";
+  populationCoverageStatus: "not_established";
+};
+
 export type DistributionalBreakdown = {
   dimensionLabel: string;
   primaryMetric: string;
+  denominator?: ModeledRowsDenominator;
   giniBefore: number | null;
   giniAfter: number | null;
   giniDelta: number | null;
@@ -117,10 +126,23 @@ export type DistributionalBreakdown = {
 export type DistributionalTotals = {
   winnersCount: number | null;
   losersCount: number | null;
+  neutralCount?: number | null;
   winnersShare: number | null;
   losersShare: number | null;
+  neutralShare?: number | null;
   vulnerableLosersCount: number | null;
-  outcomeBasis?: { dimension: string; metricId: string };
+  outcomeBasis?: {
+    dimension: string;
+    metricId: string;
+    reportArtifactId: string;
+    reportManifestProfileSha256: string;
+    sourceSimulationRef?: string;
+    winnersCohortIds: string[];
+    losersCohortIds: string[];
+    neutralCohortIds: string[];
+    denominator?: ModeledRowsDenominator;
+  };
+  modeledRowsDenominator?: ModeledRowsDenominator;
   reportRef?: string;
   reportSelectorRef?: SelectedArtifactRef;
   sourceSimulationRef?: string;
@@ -360,14 +382,411 @@ export function getConfidenceBands(interval: ReportedInterval | undefined) {
 
 function parseCount(value: unknown): number | null {
   const number = asNumber(value);
-  return number !== null && Number.isInteger(number) && number >= 0
+  return number !== null && Number.isSafeInteger(number) && number >= 0
     ? number
+    : null;
+}
+
+function readStrictCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value
     : null;
 }
 
 export function parsePopulationShare(value: unknown): number | null {
   const share = asNumber(value);
   return share !== null && share >= 0 && share <= 1 ? share : null;
+}
+
+function readStrictPopulationShare(value: unknown): number | null {
+  return typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 1
+    ? value
+    : null;
+}
+
+const modeledRowsDenominatorKey =
+  "policyos.distributional.modeled_cohort_denominator.v1";
+const canonicalSha256RefPattern = /^sha256:[0-9a-f]{64}$/;
+const cohortDimensions = new Set([
+  "income_quintile",
+  "income_decile",
+  "geography",
+  "age_group",
+  "gender",
+  "ethnicity",
+  "education",
+  "employment_status",
+  "custom",
+]);
+
+export function readModeledRowsDenominator(
+  value: unknown,
+): ModeledRowsDenominator | null {
+  const record = asRecord(value);
+  const count = parseCount(record?.denominator_count ?? record?.count);
+  if (
+    count === null ||
+    count < 1 ||
+    asString(record?.denominator_scope ?? record?.scope) !==
+      "selected_modeled_agent_rows" ||
+    asString(
+      record?.population_coverage_status ?? record?.populationCoverageStatus,
+    ) !== "not_established"
+  ) {
+    return null;
+  }
+  return {
+    count,
+    scope: "selected_modeled_agent_rows",
+    populationCoverageStatus: "not_established",
+  };
+}
+
+function readCohortDenominatorBasis(
+  cohort: Record<string, unknown>,
+): { memberCount: number; denominator: ModeledRowsDenominator } | null {
+  const metadata = asRecord(cohort.metadata);
+  const namespacedBasis = asRecord(metadata?.[modeledRowsDenominatorKey]);
+  if (namespacedBasis && namespacedBasis.schema_version !== "1.0") {
+    return null;
+  }
+  const basis = namespacedBasis ?? cohort;
+  const memberCount = parseCount(basis.member_count ?? cohort.member_count);
+  const denominator = readModeledRowsDenominator(basis);
+  return memberCount !== null && denominator
+    ? { memberCount, denominator }
+    : null;
+}
+
+function sharesAgreeWithCounts(
+  share: number | null,
+  count: number,
+  denominator: number,
+): boolean {
+  return share !== null && Math.abs(share - count / denominator) <= 1e-12;
+}
+
+export function readVerifiedModeledRowsBreakdown(
+  breakdown: Record<string, unknown>,
+  rawCohorts: unknown[],
+): { denominator: ModeledRowsDenominator; memberCounts: number[] } | null {
+  const declared = readModeledRowsDenominator(breakdown);
+  const rawRows = rawCohorts.map((value) => asRecord(value));
+  const rowBases = rawRows.map((cohort) => {
+    return cohort ? readCohortDenominatorBasis(cohort) : null;
+  });
+  if (!declared && rowBases.every((basis) => basis === null)) {
+    return null;
+  }
+  if (rowBases.length === 0 || rawRows.some((row) => row === null)) {
+    return null;
+  }
+  const complete: Array<{
+    memberCount: number;
+    denominator: ModeledRowsDenominator;
+  }> = [];
+  for (let index = 0; index < rawRows.length; index += 1) {
+    const row = rawRows[index];
+    const rowBasis = rowBases[index];
+    if (!row) {
+      return null;
+    }
+    if (rowBasis) {
+      complete.push(rowBasis);
+      continue;
+    }
+    const hasPartialBasis =
+      Object.hasOwn(row, "denominator_count") ||
+      Object.hasOwn(row, "denominator_scope") ||
+      Object.hasOwn(row, "population_coverage_status") ||
+      Object.hasOwn(asRecord(row.metadata) ?? {}, modeledRowsDenominatorKey);
+    const memberCount = parseCount(row.member_count);
+    if (!declared || hasPartialBasis || memberCount === null) {
+      return null;
+    }
+    complete.push({ memberCount, denominator: declared });
+  }
+  const denominator = declared ?? complete[0]?.denominator ?? null;
+  if (!denominator) {
+    return null;
+  }
+  const memberCounts: number[] = [];
+  for (let index = 0; index < complete.length; index += 1) {
+    const basis = complete[index];
+    const cohort = asRecord(rawCohorts[index]);
+    if (
+      !basis ||
+      !cohort ||
+      basis.denominator.count !== denominator.count ||
+      basis.denominator.scope !== denominator.scope ||
+      basis.denominator.populationCoverageStatus !==
+        denominator.populationCoverageStatus ||
+      !sharesAgreeWithCounts(
+        parsePopulationShare(cohort.population_share),
+        basis.memberCount,
+        denominator.count,
+      )
+    ) {
+      return null;
+    }
+    memberCounts.push(basis.memberCount);
+  }
+  if (
+    memberCounts.reduce((total, count) => total + BigInt(count), 0n) !==
+    BigInt(denominator.count)
+  ) {
+    return null;
+  }
+  return { denominator, memberCounts };
+}
+
+function readCohortIds(value: unknown): string[] | null {
+  const values = asArray(value);
+  if (
+    values.length === 0 ||
+    values.some((item) => typeof item !== "string" || item.length === 0) ||
+    new Set(values).size !== values.length
+  ) {
+    return values.length === 0 && Array.isArray(value) ? [] : null;
+  }
+  return values as string[];
+}
+
+function readSelectedRows(
+  record: Record<string, unknown>,
+  dimension: string,
+  metricId: string,
+): {
+  breakdown: Record<string, unknown>;
+  cohorts: unknown[];
+  groupIds: string[];
+  memberCounts: number[];
+  denominator: ModeledRowsDenominator;
+} | null {
+  const rawBreakdowns = asArray(record.breakdowns);
+  const candidates = rawBreakdowns.flatMap((value) => {
+    const breakdown = asRecord(value);
+    if (breakdown) {
+      return breakdown.dimension === dimension
+        ? [{ breakdown, cohorts: asArray(breakdown.cohorts) }]
+        : [];
+    }
+    const tuple = asArray(value);
+    const [, rawRows, tupleDimension, tupleMetric] = tuple;
+    const firstCohort = asRecord(asArray(rawRows)[0]);
+    return tupleDimension === dimension
+      ? [
+          {
+            breakdown: {
+              primary_metric: tupleMetric,
+              denominator_count: firstCohort?.denominator_count,
+              denominator_scope: firstCohort?.denominator_scope,
+              population_coverage_status:
+                firstCohort?.population_coverage_status,
+            },
+            cohorts: asArray(rawRows),
+          },
+        ]
+      : [];
+  });
+  if (candidates.length !== 1) {
+    return null;
+  }
+  const selected = candidates[0];
+  if (
+    !selected ||
+    selected.breakdown.primary_metric !== metricId ||
+    typeof selected.breakdown.denominator_count !== "number" ||
+    !Number.isSafeInteger(selected.breakdown.denominator_count) ||
+    selected.breakdown.denominator_count < 1
+  ) {
+    return null;
+  }
+  const selectedCohorts = selected.cohorts.map((value) => asRecord(value));
+  if (
+    selectedCohorts.some(
+      (cohort) =>
+        !cohort ||
+        readStrictCount(cohort.member_count) === null ||
+        readStrictPopulationShare(cohort.population_share) === null ||
+        (() => {
+          const basis = asRecord(
+            asRecord(cohort.metadata)?.[modeledRowsDenominatorKey],
+          );
+          return (
+            basis !== null &&
+            (basis.schema_version !== "1.0" ||
+              basis.member_count !== cohort.member_count ||
+              basis.denominator_count !==
+                selected.breakdown.denominator_count ||
+              basis.denominator_scope !==
+                selected.breakdown.denominator_scope ||
+              basis.population_coverage_status !==
+                selected.breakdown.population_coverage_status)
+          );
+        })(),
+    )
+  ) {
+    return null;
+  }
+  const basis = readVerifiedModeledRowsBreakdown(
+    selected.breakdown,
+    selected.cohorts,
+  );
+  const groupIds = selected.cohorts.map((value) =>
+    asString(asRecord(value)?.cohort_id),
+  );
+  if (
+    !basis ||
+    groupIds.some((value) => value === null) ||
+    new Set(groupIds).size !== groupIds.length
+  ) {
+    return null;
+  }
+  return {
+    ...selected,
+    groupIds: groupIds as string[],
+    memberCounts: basis.memberCounts,
+    denominator: basis.denominator,
+  };
+}
+
+function readConsistentOutcomeDenominator(
+  record: Record<string, unknown>,
+  outcomeBasis: Record<string, unknown> | null,
+): ModeledRowsDenominator | null {
+  const dimension = outcomeBasis?.dimension;
+  const metricId = outcomeBasis?.metric_id;
+  const reportRef = record.report_ref;
+  const rawSelector = asRecord(record.report_selector_ref);
+  const sourceSimulationRef = record.source_simulation_ref;
+  const basisSourceSimulationRef = outcomeBasis?.source_simulation_ref;
+  const sourceRefsMatch =
+    (sourceSimulationRef == null && basisSourceSimulationRef == null) ||
+    (typeof sourceSimulationRef === "string" &&
+      canonicalSha256RefPattern.test(sourceSimulationRef) &&
+      basisSourceSimulationRef === sourceSimulationRef);
+  if (
+    outcomeBasis?.kind !== "modeled_cohort_partition" ||
+    typeof dimension !== "string" ||
+    !cohortDimensions.has(dimension) ||
+    typeof metricId !== "string" ||
+    !metricId ||
+    typeof reportRef !== "string" ||
+    !canonicalSha256RefPattern.test(reportRef) ||
+    outcomeBasis.report_artifact_id !== reportRef ||
+    !rawSelector ||
+    Object.keys(rawSelector).sort().join(",") !==
+      "artifact_id,kind,manifest_profile_sha256,media_type" ||
+    rawSelector.artifact_id !== reportRef ||
+    rawSelector.kind !== "ir.distributional_report" ||
+    rawSelector.media_type !== "application/json" ||
+    typeof rawSelector.manifest_profile_sha256 !== "string" ||
+    !canonicalSha256RefPattern.test(rawSelector.manifest_profile_sha256) ||
+    outcomeBasis.report_manifest_profile_sha256 !==
+      rawSelector.manifest_profile_sha256 ||
+    !sourceRefsMatch ||
+    typeof outcomeBasis.denominator_count !== "string" ||
+    !/^(0|[1-9][0-9]*)$/.test(outcomeBasis.denominator_count)
+  ) {
+    return null;
+  }
+  const selector = readArtifactSelector(record.report_selector_ref);
+  if (
+    !selector ||
+    selector.artifactId !== reportRef ||
+    selector.manifestProfileSha256 !== rawSelector.manifest_profile_sha256
+  ) {
+    return null;
+  }
+  const denominator = readModeledRowsDenominator(outcomeBasis);
+  const selected = readSelectedRows(record, dimension, metricId);
+  const winnersCohortIds = readCohortIds(outcomeBasis.winners_cohort_ids);
+  const losersCohortIds = readCohortIds(outcomeBasis.losers_cohort_ids);
+  const neutralCohortIds = readCohortIds(outcomeBasis.neutral_cohort_ids);
+  if (
+    !denominator ||
+    String(denominator.count) !== outcomeBasis.denominator_count ||
+    !selected ||
+    selected.denominator.count !== denominator.count ||
+    !winnersCohortIds ||
+    !losersCohortIds ||
+    !neutralCohortIds
+  ) {
+    return null;
+  }
+  const allBucketIds = [
+    ...winnersCohortIds,
+    ...losersCohortIds,
+    ...neutralCohortIds,
+  ];
+  if (
+    new Set(allBucketIds).size !== allBucketIds.length ||
+    allBucketIds.length !== selected.groupIds.length ||
+    selected.groupIds.some((cohortId) => !allBucketIds.includes(cohortId))
+  ) {
+    return null;
+  }
+  const memberCountByGroup = new Map(
+    selected.groupIds.map((cohortId, index) => [
+      cohortId,
+      selected.memberCounts[index] ?? -1,
+    ]),
+  );
+  const bucketCount = (groupIds: string[]) => groupIds.length;
+  const bucketMemberCount = (groupIds: string[]) =>
+    groupIds.reduce(
+      (total, cohortId) => total + (memberCountByGroup.get(cohortId) ?? 0),
+      0,
+    );
+  const vulnerableFlags = selected.cohorts.map(
+    (cohort) => asRecord(cohort)?.is_vulnerable,
+  );
+  if (vulnerableFlags.some((value) => typeof value !== "boolean")) {
+    return null;
+  }
+  const expectedVulnerableLosers = losersCohortIds.filter((cohortId) => {
+    const index = selected.groupIds.indexOf(cohortId);
+    return vulnerableFlags[index] === true;
+  }).length;
+  const winnersCount = readStrictCount(record.winners_count);
+  const losersCount = readStrictCount(record.losers_count);
+  const neutralCount = readStrictCount(record.neutral_count);
+  const vulnerableLosersCount = readStrictCount(record.vulnerable_losers_count);
+  const winnersShare = readStrictPopulationShare(record.winners_share);
+  const losersShare = readStrictPopulationShare(record.losers_share);
+  const neutralShare = readStrictPopulationShare(record.neutral_share);
+  if (
+    winnersCount === null ||
+    losersCount === null ||
+    neutralCount === null ||
+    vulnerableLosersCount !== expectedVulnerableLosers ||
+    winnersCount !== bucketCount(winnersCohortIds) ||
+    losersCount !== bucketCount(losersCohortIds) ||
+    neutralCount !== bucketCount(neutralCohortIds) ||
+    winnersCount + losersCount + neutralCount !== selected.groupIds.length ||
+    !sharesAgreeWithCounts(
+      winnersShare,
+      bucketMemberCount(winnersCohortIds),
+      denominator.count,
+    ) ||
+    !sharesAgreeWithCounts(
+      losersShare,
+      bucketMemberCount(losersCohortIds),
+      denominator.count,
+    ) ||
+    !sharesAgreeWithCounts(
+      neutralShare,
+      bucketMemberCount(neutralCohortIds),
+      denominator.count,
+    )
+  ) {
+    return null;
+  }
+  return denominator;
 }
 
 export function hasDistributionalTotals(record: Record<string, unknown>) {
@@ -385,6 +804,10 @@ export function readDistributionalTotals(
   const basis = asRecord(record.outcome_basis);
   const dimension = asString(basis?.dimension);
   const metricId = asString(basis?.metric_id);
+  const modeledRowsDenominator = readConsistentOutcomeDenominator(
+    record,
+    basis,
+  );
   const reportRef = asString(record.report_ref);
   const reportSelectorRef = readArtifactSelector(record.report_selector_ref);
   const sourceSimulationRef = asString(record.source_simulation_ref);
@@ -392,12 +815,40 @@ export function readDistributionalTotals(
   return {
     winnersCount: parseCount(record.winners_count),
     losersCount: parseCount(record.losers_count),
+    ...(Object.hasOwn(record, "neutral_count")
+      ? { neutralCount: parseCount(record.neutral_count) }
+      : {}),
     winnersShare: parsePopulationShare(record.winners_share),
     losersShare: parsePopulationShare(record.losers_share),
-    vulnerableLosersCount: parseCount(record.vulnerable_losers_count),
-    ...(basis?.kind === "modeled_cohort_partition" && dimension && metricId
-      ? { outcomeBasis: { dimension, metricId } }
+    ...(Object.hasOwn(record, "neutral_share")
+      ? { neutralShare: parsePopulationShare(record.neutral_share) }
       : {}),
+    vulnerableLosersCount: parseCount(record.vulnerable_losers_count),
+    ...(modeledRowsDenominator &&
+    basis?.kind === "modeled_cohort_partition" &&
+    dimension &&
+    metricId
+      ? {
+          outcomeBasis: {
+            dimension,
+            metricId,
+            reportArtifactId: asString(basis.report_artifact_id) ?? "",
+            reportManifestProfileSha256:
+              asString(basis.report_manifest_profile_sha256) ?? "",
+            ...(asString(basis.source_simulation_ref)
+              ? {
+                  sourceSimulationRef:
+                    asString(basis.source_simulation_ref) ?? undefined,
+                }
+              : {}),
+            winnersCohortIds: readCohortIds(basis.winners_cohort_ids) ?? [],
+            losersCohortIds: readCohortIds(basis.losers_cohort_ids) ?? [],
+            neutralCohortIds: readCohortIds(basis.neutral_cohort_ids) ?? [],
+            denominator: modeledRowsDenominator,
+          },
+        }
+      : {}),
+    ...(modeledRowsDenominator ? { modeledRowsDenominator } : {}),
     ...(reportRef ? { reportRef } : {}),
     ...(reportSelectorRef ? { reportSelectorRef } : {}),
     ...(sourceSimulationRef ? { sourceSimulationRef } : {}),
@@ -802,9 +1253,10 @@ function parseDistributionalObject(
       continue;
     }
 
+    const rawCohorts = asArray(breakdown.cohorts);
     const cohorts: DistributionalCohort[] = [];
     const primaryMetric = asString(breakdown.primary_metric) ?? "delta";
-    for (const cohortValue of asArray(breakdown.cohorts)) {
+    for (const cohortValue of rawCohorts) {
       const cohort = asRecord(cohortValue);
       if (!cohort) {
         continue;

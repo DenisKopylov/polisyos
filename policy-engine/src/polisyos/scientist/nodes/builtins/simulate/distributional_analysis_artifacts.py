@@ -13,7 +13,7 @@ from polisyos.core.artifacts import ArtifactRef, ArtifactStore, InputRef
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
-from polisyos.core.contracts.foundry import FoundryExecutionInputBasis
+from polisyos.core.contracts import FoundryExecutionInputBasis
 from polisyos.core.registry import load_registry_bundle_content
 from polisyos.foundry.methods.causal import (
     ScalarOTDistributionalResult,
@@ -35,8 +35,7 @@ from polisyos.ir import (
     persist_subgroup_distribution_comparison,
     persist_tail_risk_delta_summary,
 )
-from polisyos.ir.kernel.slots import SlotKind, SlotScope
-from polisyos.ir.kernel.units import MoneyUnit
+from polisyos.ir.kernel import MoneyUnit, SlotKind, SlotScope
 from polisyos.scientist.nodes.builtins.simulate.distributional_analysis_justification import (
     _coupling_assumptions,
 )

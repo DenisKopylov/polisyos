@@ -690,6 +690,7 @@ export function buildDecisionPacketDocument(
       winnersShare,
       losersShare,
       outcomeBasis,
+      modeledRowsDenominator,
     } = distributional;
     const modeledShare = (value: number | null) =>
       value === null ? "unavailable" : formatPercent(value);
@@ -705,14 +706,22 @@ export function buildDecisionPacketDocument(
     const shares = {
       winners: populationShare(winnersShare),
       losers: populationShare(losersShare),
+      denominator: modeledRowsDenominator
+        ? cohortCount(modeledRowsDenominator.count)
+        : unavailable,
     };
     const counts = {
       winners: cohortCount(winnersCount),
       losers: cohortCount(losersCount),
     };
+    const populationSharesKey = modeledRowsDenominator
+      ? "pages.artifacts.readingView.populationSharesBasis"
+      : "pages.artifacts.readingView.populationSharesBasisUnknown";
     const populationShares =
-      i18n?.t("pages.artifacts.readingView.populationShares", shares) ??
-      `Modeled population shares. Winner share ${shares.winners}. Loser share ${shares.losers}.`;
+      i18n?.t(populationSharesKey, shares) ??
+      (modeledRowsDenominator
+        ? `Shares among ${shares.denominator} selected modeled rows. Winner share ${shares.winners}. Loser share ${shares.losers}. External target-population coverage is not established.`
+        : `Modeled population shares; selected-row denominator unavailable. Winner share ${shares.winners}. Loser share ${shares.losers}. External target-population coverage is not established.`);
     const cohortCounts =
       i18n?.t("pages.artifacts.readingView.cohortCounts", counts) ??
       `Modeled cohort counts. Winner count ${counts.winners}. Loser count ${counts.losers}.`;
@@ -751,13 +760,32 @@ export function buildDecisionPacketDocument(
         ],
         fallbackTitle: "Distributional effects",
         fallbackType: "evidence",
-        highlights: exposedRows.map(
-          (row) =>
-            `${row.cohortLabel} — ${formatNumber(row.primaryDelta, {
-              maximumFractionDigits: 2,
-              signDisplay: "always",
-            })}${firstBreakdown?.primaryMetricUnit ? ` ${firstBreakdown.primaryMetricUnit}` : ""} · Modeled population share ${modeledShare(row.populationShare)}`,
-        ),
+        highlights: exposedRows.map((row) => {
+          const rowShare = modeledShare(row.populationShare);
+          const rowHasBasis =
+            row.memberCount !== undefined && row.denominator !== undefined;
+          const shareKey = rowHasBasis
+            ? "pages.artifacts.readingView.cohortShareBasis"
+            : "pages.artifacts.readingView.cohortShareBasisUnknown";
+          const shareCopy =
+            i18n?.t(shareKey, {
+              cohort: row.cohortLabel,
+              members: rowHasBasis
+                ? cohortCount(row.memberCount ?? null)
+                : unavailable,
+              denominator: row.denominator
+                ? cohortCount(row.denominator.count)
+                : unavailable,
+              share: rowShare,
+            }) ??
+            (rowHasBasis
+              ? `${row.cohortLabel}: ${cohortCount(row.memberCount ?? null)}/${cohortCount(row.denominator?.count ?? null)} selected modeled rows (${rowShare}).`
+              : `${row.cohortLabel}: modeled share ${rowShare}; selected-row denominator unavailable.`);
+          return `${row.cohortLabel} — ${formatNumber(row.primaryDelta, {
+            maximumFractionDigits: 2,
+            signDisplay: "always",
+          })}${firstBreakdown?.primaryMetricUnit ? ` ${firstBreakdown.primaryMetricUnit}` : ""} · ${shareCopy}`;
+        }),
         highlightsTitle: firstBreakdown
           ? `${firstBreakdown.dimensionLabel} cohorts`
           : undefined,

@@ -369,6 +369,10 @@ def test_closed_mapping_update_rejects_mutating_alias(
 def test_actual_analytics_mapping_has_a_complete_source_export_inventory() -> None:
     from polisyos.ir import analytics
     from polisyos.ir.analytics.causal_queries import CausalEstimatorInterval, CausalResultKind
+    from polisyos.ir.analytics.distributional import (
+        modeled_cohort_denominator_metadata,
+        reconcile_modeled_cohort_denominator,
+    )
     from polisyos.ir.api import ANALYTICS_FACADE_EXPORTS
 
     result = guardrails._entrypoint_inventory("polisyos.ir.analytics")
@@ -384,6 +388,15 @@ def test_actual_analytics_mapping_has_a_complete_source_export_inventory() -> No
     )
     assert analytics.CausalEstimatorInterval is CausalEstimatorInterval
     assert analytics.CausalResultKind is CausalResultKind
+    for name, operation in (
+        ("modeled_cohort_denominator_metadata", modeled_cohort_denominator_metadata),
+        ("reconcile_modeled_cohort_denominator", reconcile_modeled_cohort_denominator),
+    ):
+        assert ANALYTICS_FACADE_EXPORTS[name] == (
+            "polisyos.ir.analytics.distributional",
+            name,
+        )
+        assert getattr(analytics, name) is operation
     assert result.exports == expected
     assert result.export_count == len(expected)
     assert result.export_resolution["complete_verdict"] is True

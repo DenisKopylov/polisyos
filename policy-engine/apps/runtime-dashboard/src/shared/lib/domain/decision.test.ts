@@ -142,6 +142,284 @@ describe("decision domain", () => {
     },
   );
 
+  it("reconciles agent rows through the uniquely bound cohort partition", () => {
+    const reportRef = `sha256:${"a".repeat(64)}`;
+    const profileRef = `sha256:${"b".repeat(64)}`;
+    const sourceRef = `sha256:${"c".repeat(64)}`;
+    const packet = {
+      governance: { verdict: "review" },
+      distributional: {
+        report_ref: reportRef,
+        report_selector_ref: {
+          artifact_id: reportRef,
+          kind: "ir.distributional_report",
+          media_type: "application/json",
+          manifest_profile_sha256: profileRef,
+        },
+        source_simulation_ref: sourceRef,
+        winners_count: 2,
+        losers_count: 2,
+        neutral_count: 1,
+        winners_share: 0.4,
+        losers_share: 0.4,
+        neutral_share: 0.2,
+        vulnerable_losers_count: 1,
+        outcome_basis: {
+          kind: "modeled_cohort_partition",
+          dimension: "income_quintile",
+          metric_id: "income_change_pct",
+          report_artifact_id: reportRef,
+          report_manifest_profile_sha256: profileRef,
+          source_simulation_ref: sourceRef,
+          winners_cohort_ids: ["Q3", "Q4"],
+          losers_cohort_ids: ["Q1", "Q5"],
+          neutral_cohort_ids: ["Q2"],
+          denominator_count: "10",
+          denominator_scope: "selected_modeled_agent_rows",
+          population_coverage_status: "not_established",
+        },
+        breakdowns: [
+          {
+            dimension: "income_quintile",
+            dimension_label: "Income quintiles",
+            primary_metric: "income_change_pct",
+            denominator_count: 10,
+            denominator_scope: "selected_modeled_agent_rows",
+            population_coverage_status: "not_established",
+            cohorts: [
+              {
+                cohort_id: "Q1",
+                cohort_label: "Q1",
+                member_count: 2,
+                population_share: 0.2,
+                delta: -1,
+                is_vulnerable: true,
+                impact_direction: "positive",
+              },
+              {
+                cohort_id: "Q2",
+                cohort_label: "Q2",
+                member_count: 2,
+                population_share: 0.2,
+                delta: 1,
+                is_vulnerable: false,
+                impact_direction: "negative",
+              },
+              {
+                cohort_id: "Q3",
+                cohort_label: "Q3",
+                member_count: 2,
+                population_share: 0.2,
+                delta: 1,
+                is_vulnerable: false,
+                impact_direction: "neutral",
+              },
+              {
+                cohort_id: "Q4",
+                cohort_label: "Q4",
+                member_count: 2,
+                population_share: 0.2,
+                delta: -1,
+                is_vulnerable: false,
+                impact_direction: "negative",
+              },
+              {
+                cohort_id: "Q5",
+                cohort_label: "Q5",
+                member_count: 2,
+                population_share: 0.2,
+                delta: 1,
+                is_vulnerable: false,
+                impact_direction: "positive",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const parsed = parseDecisionCardPayload(packet)?.distributional;
+    expect(parsed?.modeledRowsDenominator).toEqual({
+      count: 10,
+      scope: "selected_modeled_agent_rows",
+      populationCoverageStatus: "not_established",
+    });
+    expect(parsed?.breakdowns[0]).toMatchObject({
+      denominator: { count: 10 },
+      rows: [
+        { cohortId: "Q1", memberCount: 2, denominator: { count: 10 } },
+        { cohortId: "Q2", memberCount: 2, denominator: { count: 10 } },
+        { cohortId: "Q3", memberCount: 2, denominator: { count: 10 } },
+        { cohortId: "Q4", memberCount: 2, denominator: { count: 10 } },
+        { cohortId: "Q5", memberCount: 2, denominator: { count: 10 } },
+      ],
+    });
+
+    const mixed = structuredClone(packet);
+    mixed.distributional.breakdowns[0].cohorts[1].member_count = 1;
+    const mixedRead = parseDecisionCardPayload(mixed)?.distributional;
+    expect(mixedRead?.breakdowns[0]).not.toHaveProperty("denominator");
+    for (const row of mixedRead?.breakdowns[0].rows ?? []) {
+      expect(row).not.toHaveProperty("memberCount");
+      expect(row).not.toHaveProperty("denominator");
+    }
+
+    const staleAggregate = structuredClone(packet);
+    staleAggregate.distributional.winners_share = 0.3;
+    expect(
+      parseDecisionCardPayload(staleAggregate)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const staleSource = structuredClone(packet);
+    staleSource.distributional.report_selector_ref.artifact_id = `sha256:${"d".repeat(64)}`;
+    expect(
+      parseDecisionCardPayload(staleSource)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const wrongBucket = structuredClone(packet);
+    wrongBucket.distributional.outcome_basis.winners_cohort_ids = [
+      "Q3",
+      "missing",
+    ];
+    expect(
+      parseDecisionCardPayload(wrongBucket)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const unsafeCount = structuredClone(packet);
+    unsafeCount.distributional.breakdowns[0].denominator_count =
+      Number.MAX_SAFE_INTEGER + 1;
+    expect(
+      parseDecisionCardPayload(unsafeCount)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const mismatchedFlatCount = structuredClone(packet);
+    Reflect.set(
+      mismatchedFlatCount.distributional.breakdowns[0].cohorts[0],
+      "metadata",
+      {
+        "policyos.distributional.modeled_cohort_denominator.v1": {
+          schema_version: "1.0",
+          member_count: 1,
+          denominator_count: 10,
+          denominator_scope: "selected_modeled_agent_rows",
+          population_coverage_status: "not_established",
+        },
+      },
+    );
+    expect(
+      parseDecisionCardPayload(mismatchedFlatCount)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const duplicateDimension = structuredClone(packet);
+    duplicateDimension.distributional.breakdowns.push({
+      ...structuredClone(duplicateDimension.distributional.breakdowns[0]),
+      primary_metric: "employment_change_pct",
+    });
+    expect(
+      parseDecisionCardPayload(duplicateDimension)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const wrongSelectorKind = structuredClone(packet);
+    wrongSelectorKind.distributional.report_selector_ref.kind =
+      "ir.other_report";
+    expect(
+      parseDecisionCardPayload(wrongSelectorKind)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const wrongMediaType = structuredClone(packet);
+    wrongMediaType.distributional.report_selector_ref.media_type = "text/plain";
+    expect(
+      parseDecisionCardPayload(wrongMediaType)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const wrongProfile = structuredClone(packet);
+    wrongProfile.distributional.report_selector_ref.manifest_profile_sha256 =
+      "profile";
+    expect(
+      parseDecisionCardPayload(wrongProfile)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const matchingInvalidRefs = structuredClone(packet);
+    matchingInvalidRefs.distributional.report_ref = "report";
+    matchingInvalidRefs.distributional.report_selector_ref.artifact_id =
+      "report";
+    matchingInvalidRefs.distributional.outcome_basis.report_artifact_id =
+      "report";
+    matchingInvalidRefs.distributional.report_selector_ref.manifest_profile_sha256 =
+      "profile";
+    matchingInvalidRefs.distributional.outcome_basis.report_manifest_profile_sha256 =
+      "profile";
+    expect(
+      parseDecisionCardPayload(matchingInvalidRefs)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const unsupportedDimension = structuredClone(packet);
+    unsupportedDimension.distributional.outcome_basis.dimension =
+      "income_group";
+    unsupportedDimension.distributional.breakdowns[0].dimension =
+      "income_group";
+    expect(
+      parseDecisionCardPayload(unsupportedDimension)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const nonCanonicalCount = structuredClone(packet);
+    Reflect.set(
+      nonCanonicalCount.distributional.breakdowns[0].cohorts[0],
+      "member_count",
+      "2,",
+    );
+    expect(
+      parseDecisionCardPayload(nonCanonicalCount)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const nonCanonicalAggregate = structuredClone(packet);
+    Reflect.set(nonCanonicalAggregate.distributional, "winners_count", "0x2");
+    expect(
+      parseDecisionCardPayload(nonCanonicalAggregate)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const missingSourceBinding = structuredClone(packet);
+    Reflect.deleteProperty(
+      missingSourceBinding.distributional.outcome_basis,
+      "source_simulation_ref",
+    );
+    expect(
+      parseDecisionCardPayload(missingSourceBinding)?.distributional
+        ?.modeledRowsDenominator,
+    ).toBeUndefined();
+
+    const historicalNullSource = structuredClone(packet);
+    Reflect.set(
+      historicalNullSource.distributional,
+      "source_simulation_ref",
+      null,
+    );
+    Reflect.deleteProperty(
+      historicalNullSource.distributional.outcome_basis,
+      "source_simulation_ref",
+    );
+    expect(
+      parseDecisionCardPayload(historicalNullSource)?.distributional
+        ?.modeledRowsDenominator,
+    ).toEqual({
+      count: 10,
+      scope: "selected_modeled_agent_rows",
+      populationCoverageStatus: "not_established",
+    });
+  });
+
   it("preserves a near-zero reported estimate and the exact diagnostic limitation", () => {
     const parsed = parseDecisionCardPayload({
       governance: { verdict: "review" },

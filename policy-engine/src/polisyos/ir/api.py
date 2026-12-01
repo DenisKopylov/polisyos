@@ -460,6 +460,14 @@ ANALYTICS_FACADE_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.ir.analytics.distributional",
         "DistributionalReport",
     ),
+    "modeled_cohort_denominator_metadata": (
+        "polisyos.ir.analytics.distributional",
+        "modeled_cohort_denominator_metadata",
+    ),
+    "reconcile_modeled_cohort_denominator": (
+        "polisyos.ir.analytics.distributional",
+        "reconcile_modeled_cohort_denominator",
+    ),
     "EvidenceStrength": ("polisyos.ir.analytics.literature", "EvidenceStrength"),
     "VersionedClaimVocabularyEnvelope": (
         "polisyos.ir.analytics.literature",

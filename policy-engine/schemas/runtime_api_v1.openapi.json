@@ -2445,6 +2445,16 @@
               }
             ]
           },
+          "distributional_histogram": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DistributionalHistogramPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "title": "Kind",
             "type": "string"
@@ -19907,6 +19917,173 @@
         "title": "DiscoveryCandidate",
         "type": "object"
       },
+      "DistributionalHistogramBinPreview": {
+        "additionalProperties": false,
+        "description": "One admitted probability interval for a descriptive distribution histogram.",
+        "properties": {
+          "lower_edge": {
+            "title": "Lower Edge",
+            "type": "number"
+          },
+          "probability": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Probability",
+            "type": "number"
+          },
+          "upper_edge": {
+            "title": "Upper Edge",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lower_edge",
+          "upper_edge",
+          "probability"
+        ],
+        "title": "DistributionalHistogramBinPreview",
+        "type": "object"
+      },
+      "DistributionalHistogramPreview": {
+        "additionalProperties": false,
+        "description": "A source-bound histogram preview, explicitly descriptive rather than authoritative.",
+        "properties": {
+          "authority_scope": {
+            "const": "descriptive_only",
+            "default": "descriptive_only",
+            "title": "Authority Scope",
+            "type": "string"
+          },
+          "bins": {
+            "items": {
+              "$ref": "#/components/schemas/DistributionalHistogramBinPreview"
+            },
+            "title": "Bins",
+            "type": "array"
+          },
+          "measurement_status": {
+            "enum": [
+              "measured",
+              "not_measured",
+              "invalid_source"
+            ],
+            "title": "Measurement Status",
+            "type": "string"
+          },
+          "reason_code": {
+            "enum": [
+              "none",
+              "measurement_basis_absent",
+              "measurement_basis_invalid",
+              "selected_run_unavailable",
+              "selected_run_identity_mismatch",
+              "distribution_attempt_not_selected",
+              "simulation_attempt_not_selected",
+              "leaf_not_selected_run_output",
+              "simulation_invocation_not_selected",
+              "execution_source_not_admitted",
+              "source_edges_invalid",
+              "source_snapshot_mismatch",
+              "outcome_unit_not_established",
+              "distribution_bins_invalid",
+              "source_size_limit"
+            ],
+            "title": "Reason Code",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "baseline",
+                  "counterfactual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "sample_size": {
+            "anyOf": [
+              {
+                "maximum": 9007199254740991.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Size"
+          },
+          "slot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Id"
+          },
+          "source_snapshot_ref": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoneyUnit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Id"
+          },
+          "weighting_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "uniform",
+                  "density_ratio"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weighting Mode"
+          }
+        },
+        "required": [
+          "measurement_status",
+          "reason_code"
+        ],
+        "title": "DistributionalHistogramPreview",
+        "type": "object"
+      },
       "DistributionalReportRef": {
         "additionalProperties": false,
         "description": "Stable handle for persisted distributional-impact reports read by equity and policy-governance workflows.",
@@ -31862,6 +32039,53 @@
           "meta"
         ],
         "title": "ModelProfilesListResponse",
+        "type": "object"
+      },
+      "MoneyUnit": {
+        "additionalProperties": false,
+        "description": "Money unit public type.",
+        "properties": {
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "kind": {
+            "const": "money",
+            "default": "money",
+            "title": "Kind",
+            "type": "string"
+          },
+          "nominal_year": {
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1900.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nominal Year"
+          },
+          "price_base": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Base"
+          }
+        },
+        "required": [
+          "currency"
+        ],
+        "title": "MoneyUnit",
         "type": "object"
       },
       "MonitoredMetric": {

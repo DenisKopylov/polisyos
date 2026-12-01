@@ -12,6 +12,11 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from polisyos.scientist.nodes.builtins.simulate.distributional_analysis_artifacts import (
+        DistributionalIncomeUnit,
+        DistributionalMeasurementBasis,
+        resolve_distributional_income_unit,
+    )
     from polisyos.scientist.orchestration.engine.protocol import Node
 
 __all__ = [
@@ -29,6 +34,8 @@ __all__ = [
     "CounterfactualIdentificationGateNode",
     "DataPlaneGateNode",
     "DraftPolicyOptionsNode",
+    "DistributionalIncomeUnit",
+    "DistributionalMeasurementBasis",
     "EnrichKnowledgeNode",
     "ExpandLegalSourcePackNode",
     "FormalizeVerifiedPolicyNode",
@@ -62,6 +69,7 @@ __all__ = [
     "RunTranslatorComplianceNode",
     "RunTransportabilityNode",
     "builtin_nodes",
+    "resolve_distributional_income_unit",
 ]
 
 
@@ -243,6 +251,15 @@ def builtin_nodes() -> list[Node]:
 
 def __getattr__(name: str) -> Any:
     """Resolve individual node classes lazily from their owning modules."""
+    if name in {
+        "DistributionalIncomeUnit",
+        "DistributionalMeasurementBasis",
+        "resolve_distributional_income_unit",
+    }:
+        module = import_module(
+            "polisyos.scientist.nodes.builtins.simulate.distributional_analysis_artifacts"
+        )
+        return getattr(module, name)
     if name == "errors":
         return import_module("polisyos.scientist.nodes.builtins.errors")
     if name == "BindFoundryInputsNode":

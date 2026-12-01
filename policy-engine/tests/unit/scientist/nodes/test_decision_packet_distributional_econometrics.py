@@ -11,9 +11,13 @@ from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import from_canonical_bytes
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.core.run.context import RunContext
-from polisyos.foundry.analysis.distributional import build_distributional_report
+from polisyos.foundry.analysis.distributional import (
+    build_distributional_report,
+    build_winners_losers_table,
+)
 from polisyos.ir.analytics.causal import ProofBundle, persist_proof_bundle
 from polisyos.ir.analytics.distributional import (
+    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY,
     CohortDimension,
     CohortImpact,
     CouplingDiagnostics,
@@ -334,20 +338,30 @@ def test_decision_packet_includes_distributional_and_econometric_sections(
     distributional = inspected["distributional"]
     if classification == "missing":
         expected_count, expected_share, expected_neutral = None, None, None
+        expected_neutral_share = None
         assert distributional["outcome_basis"] is None
     else:
         expected_count, expected_share, expected_neutral = (
             (0, 0.0, 2) if all_neutral else (1, 0.5, 0)
         )
-        assert distributional["outcome_basis"] == {
-            "kind": "modeled_cohort_partition",
-            "dimension": "income_quintile",
-            "metric_id": "income_change_pct",
-        }
+        expected_neutral_share = 1.0 if all_neutral else 0.0
+        basis = distributional["outcome_basis"]
+        assert basis["kind"] == "modeled_cohort_partition"
+        assert basis["dimension"] == "income_quintile"
+        assert basis["metric_id"] == "income_change_pct"
+        assert basis["report_artifact_id"] == distributional["report_ref"]
+        assert (
+            basis["report_manifest_profile_sha256"]
+            == distributional["report_selector_ref"]["manifest_profile_sha256"]
+        )
+        assert basis["winners_cohort_ids"] == ([] if all_neutral else ["Q5"])
+        assert basis["losers_cohort_ids"] == ([] if all_neutral else ["Q1"])
+        assert basis["neutral_cohort_ids"] == (["Q1", "Q5"] if all_neutral else [])
     assert distributional["winners_count"] == expected_count
     assert distributional["losers_count"] == expected_count
     assert distributional["winners_share"] == expected_share
     assert distributional["losers_share"] == expected_share
+    assert distributional["neutral_share"] == expected_neutral_share
     assert distributional["neutral_count"] == expected_neutral
     assert distributional["vulnerable_losers_count"] == expected_count
     assert distributional["report_selector_ref"] == distributional_ref.model_dump(mode="json")
@@ -402,6 +416,15 @@ def test_decision_packet_partition_requires_selected_cohort_values(
                 cohort_id="Q1",
                 cohort_label="Q1",
                 population_share=0.5,
+                metadata={
+                    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY: {
+                        "schema_version": "1.0",
+                        "member_count": 5,
+                        "denominator_count": 10,
+                        "denominator_scope": "selected_modeled_agent_rows",
+                        "population_coverage_status": "not_established",
+                    }
+                },
                 metric_deltas={"income_change_pct": -2.0},
                 impact_direction=ImpactDirection.NEGATIVE,
                 is_vulnerable=True,
@@ -410,6 +433,15 @@ def test_decision_packet_partition_requires_selected_cohort_values(
                 cohort_id="Q5",
                 cohort_label="Q5",
                 population_share=0.5,
+                metadata={
+                    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY: {
+                        "schema_version": "1.0",
+                        "member_count": 5,
+                        "denominator_count": 10,
+                        "denominator_scope": "selected_modeled_agent_rows",
+                        "population_coverage_status": "not_established",
+                    }
+                },
                 metric_deltas={"income_change_pct": 3.0},
                 impact_direction=ImpactDirection.POSITIVE,
             ),
@@ -423,8 +455,28 @@ def test_decision_packet_partition_requires_selected_cohort_values(
         "kind": "modeled_cohort_partition",
         "dimension": "income_quintile",
         "metric_id": "income_change_pct",
+        "report_artifact_id": selected["report_ref"],
+        "report_manifest_profile_sha256": selected["report_selector_ref"][
+            "manifest_profile_sha256"
+        ],
+        "winners_cohort_ids": ["Q5"],
+        "losers_cohort_ids": ["Q1"],
+        "neutral_cohort_ids": [],
+        "denominator_count": "10",
+        "denominator_scope": "selected_modeled_agent_rows",
+        "population_coverage_status": "not_established",
     }
+    projected_breakdown = selected["breakdowns"][0]
+    assert projected_breakdown["denominator_count"] == 10
+    assert projected_breakdown["denominator_scope"] == "selected_modeled_agent_rows"
+    assert projected_breakdown["population_coverage_status"] == "not_established"
+    assert [cohort["member_count"] for cohort in projected_breakdown["cohorts"]] == [5, 5]
+    assert selected["winners_count"] == 1
     assert selected["losers_count"] == 1
+    assert selected["neutral_count"] == 0
+    assert selected["winners_share"] == 0.5
+    assert selected["losers_share"] == 0.5
+    assert selected["neutral_share"] == 0
 
     stale_payload = valid_report.model_dump(mode="json")
     partition = stale_payload["winners_losers"]
@@ -442,7 +494,114 @@ def test_decision_packet_partition_requires_selected_cohort_values(
     assert selected["losers_count"] is None
     assert selected["losers_share"] is None
     assert selected["vulnerable_losers_count"] is None
+    assert selected["breakdowns"][0]["denominator_count"] is None
+    assert [cohort["member_count"] for cohort in selected["breakdowns"][0]["cohorts"]] == [
+        None,
+        None,
+    ]
     assert selected["breakdowns"][0]["cohorts"][0]["delta"] == -2.0
+
+
+def test_decision_packet_denominator_requires_one_selected_report_breakdown(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path)
+    registry_bundle = build_default_registry_bundle(store).bundle_ref
+    run = RunContext.start(
+        store=store,
+        registry_bundle=registry_bundle,
+        run_id="R_packet_duplicate_breakdown",
+    )
+    ctx = ExecutionContext(store=store, run=run, logger=logging.getLogger("test.packet.duplicate"))
+    first = DimensionBreakdown(
+        dimension=CohortDimension.INCOME_QUINTILE,
+        dimension_label="Income Quintiles",
+        primary_metric="income_change_pct",
+        cohorts=[
+            CohortImpact(
+                cohort_id="Q1",
+                cohort_label="Q1",
+                population_share=0.5,
+                metadata={
+                    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY: {
+                        "schema_version": "1.0",
+                        "member_count": 5,
+                        "denominator_count": 10,
+                        "denominator_scope": "selected_modeled_agent_rows",
+                        "population_coverage_status": "not_established",
+                    }
+                },
+                metric_deltas={"income_change_pct": -2.0},
+                impact_direction=ImpactDirection.NEGATIVE,
+            ),
+            CohortImpact(
+                cohort_id="Q5",
+                cohort_label="Q5",
+                population_share=0.5,
+                metadata={
+                    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY: {
+                        "schema_version": "1.0",
+                        "member_count": 5,
+                        "denominator_count": 10,
+                        "denominator_scope": "selected_modeled_agent_rows",
+                        "population_coverage_status": "not_established",
+                    }
+                },
+                metric_deltas={"income_change_pct": 3.0},
+                impact_direction=ImpactDirection.POSITIVE,
+            ),
+        ],
+    )
+    duplicate = DimensionBreakdown(
+        dimension=CohortDimension.INCOME_QUINTILE,
+        dimension_label="Second income breakdown",
+        primary_metric="other_income_change_pct",
+        cohorts=[
+            CohortImpact(
+                cohort_id="Q1-second",
+                cohort_label="Q1 second",
+                population_share=0.5,
+                metadata={
+                    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY: {
+                        "schema_version": "1.0",
+                        "member_count": 10,
+                        "denominator_count": 20,
+                        "denominator_scope": "selected_modeled_agent_rows",
+                        "population_coverage_status": "not_established",
+                    }
+                },
+                metric_deltas={"other_income_change_pct": -2.0},
+                impact_direction=ImpactDirection.NEGATIVE,
+            ),
+            CohortImpact(
+                cohort_id="Q5-second",
+                cohort_label="Q5 second",
+                population_share=0.5,
+                metadata={
+                    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY: {
+                        "schema_version": "1.0",
+                        "member_count": 10,
+                        "denominator_count": 20,
+                        "denominator_scope": "selected_modeled_agent_rows",
+                        "population_coverage_status": "not_established",
+                    }
+                },
+                metric_deltas={"other_income_change_pct": 3.0},
+                impact_direction=ImpactDirection.POSITIVE,
+            ),
+        ],
+    )
+    report = DistributionalReport(
+        breakdowns=[first, duplicate],
+        winners_losers=build_winners_losers_table([first]),
+    )
+    report_ref = persist_distributional_report(_ensure_ir_artifact_store(store), report)
+
+    selected = _build_distributional_section(ctx, {ARTIFACT_DISTRIBUTIONAL_REPORT_REF: report_ref})
+
+    assert selected is not None
+    assert selected["outcome_basis"] is None
+    assert selected["winners_count"] is None
+    assert selected["losers_count"] is None
+    assert [row["denominator_count"] for row in selected["breakdowns"]] == [None, None]
 
 
 def test_decision_packet_includes_kernel_summary_from_causal_method_evidence(tmp_path) -> None:

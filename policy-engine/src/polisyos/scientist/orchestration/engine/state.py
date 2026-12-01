@@ -9,7 +9,7 @@ into `artifacts_index`.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +18,14 @@ from polisyos.core.artifacts.manifest import ArtifactRef
 JsonPrimitive = str | int | bool | Decimal | None
 JsonValue = JsonPrimitive | list[Any] | dict[str, Any]
 JsonScalar = JsonPrimitive
+
+
+class DistributionalArtifactSelection(NamedTuple):
+    """Exact distributional outputs selected by one Scientist state."""
+
+    simulation_result_ref: ArtifactRef | None
+    baseline_income_distribution_ref: ArtifactRef | None
+    counterfactual_income_distribution_ref: ArtifactRef | None
 
 
 class ExperimentState(BaseModel):
@@ -79,3 +87,21 @@ class ExperimentState(BaseModel):
     policy_brief_ref: ArtifactRef | None = None
     champion_policy_dossier_ref: ArtifactRef | None = None
     memory_index_ref: ArtifactRef | None = None
+
+    def distributional_artifact_selection(self) -> DistributionalArtifactSelection:
+        """Return the exact simulation and income-distribution refs selected in this state."""
+        from polisyos.scientist.nodes.builtins.state_keys import (
+            ARTIFACT_SELECTED_BASELINE_INCOME_DISTRIBUTION_REF,
+            ARTIFACT_SELECTED_COUNTERFACTUAL_INCOME_DISTRIBUTION_REF,
+            ARTIFACT_SIMULATION_RESULT_REF,
+        )
+
+        return DistributionalArtifactSelection(
+            simulation_result_ref=self.artifacts_index.get(ARTIFACT_SIMULATION_RESULT_REF),
+            baseline_income_distribution_ref=self.artifacts_index.get(
+                ARTIFACT_SELECTED_BASELINE_INCOME_DISTRIBUTION_REF
+            ),
+            counterfactual_income_distribution_ref=self.artifacts_index.get(
+                ARTIFACT_SELECTED_COUNTERFACTUAL_INCOME_DISTRIBUTION_REF
+            ),
+        )

@@ -60,8 +60,14 @@ export default function DistributionalPanel({
   }
 
   const unavailable = t("common.unavailable");
-  const { winnersCount, losersCount, winnersShare, losersShare, outcomeBasis } =
-    distributional;
+  const {
+    winnersCount,
+    losersCount,
+    winnersShare,
+    losersShare,
+    outcomeBasis,
+    modeledRowsDenominator,
+  } = distributional;
 
   return (
     <section className="border-line bg-panel space-y-3 rounded-xl border p-4">
@@ -122,8 +128,11 @@ export default function DistributionalPanel({
           </p>
           <p className="text-muted text-xs">
             {t(
-              "pages.artifacts.simulation.distributionalPanel.populationShare",
+              modeledRowsDenominator
+                ? "pages.artifacts.simulation.distributionalPanel.populationShareBasis"
+                : "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown",
               {
+                denominator: modeledRowsDenominator?.count ?? unavailable,
                 losers:
                   losersShare === null
                     ? unavailable
@@ -163,42 +172,78 @@ export default function DistributionalPanel({
       </div>
 
       {selectedBreakdown ? (
-        <div className="bg-canvas/20 border-line h-72 rounded-xl border p-2">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={selectedBreakdown.cohorts}
-              margin={{ top: 12, right: 16, left: 8, bottom: 8 }}
-            >
-              <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
-              <XAxis dataKey="cohortLabel" tick={{ fontSize: 12 }} />
-              <YAxis tick={{ fontSize: 12 }} />
-              <Tooltip />
-              <Legend />
-              <Bar
-                dataKey="delta"
-                name={t(
-                  "pages.artifacts.simulation.distributionalPanel.deltaMetric",
-                  {
-                    metric: selectedBreakdown.primaryMetric,
-                  },
-                )}
+        <>
+          <div className="bg-canvas/20 border-line h-72 rounded-xl border p-2">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={selectedBreakdown.cohorts}
+                margin={{ top: 12, right: 16, left: 8, bottom: 8 }}
               >
-                {selectedBreakdown.cohorts.map((cohort) => (
-                  <Cell
-                    key={cohort.cohortId}
-                    fill={
-                      cohort.delta >= 0
-                        ? cohort.isVulnerable
-                          ? chartTheme.warning
-                          : chartTheme.success
-                        : chartTheme.alert
-                    }
-                  />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+                <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} />
+                <XAxis dataKey="cohortLabel" tick={{ fontSize: 12 }} />
+                <YAxis tick={{ fontSize: 12 }} />
+                <Tooltip />
+                <Legend />
+                <Bar
+                  dataKey="delta"
+                  name={t(
+                    "pages.artifacts.simulation.distributionalPanel.deltaMetric",
+                    {
+                      metric: selectedBreakdown.primaryMetric,
+                    },
+                  )}
+                >
+                  {selectedBreakdown.cohorts.map((cohort) => (
+                    <Cell
+                      key={cohort.cohortId}
+                      fill={
+                        cohort.delta >= 0
+                          ? cohort.isVulnerable
+                            ? chartTheme.warning
+                            : chartTheme.success
+                          : chartTheme.alert
+                      }
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+          <ul className="text-muted space-y-1 text-xs">
+            {selectedBreakdown.cohorts.map((cohort) => {
+              const denominator =
+                cohort.denominator ?? selectedBreakdown.denominator;
+              const hasBasis = cohort.memberCount !== undefined && denominator;
+              return (
+                <li key={cohort.cohortId}>
+                  {t(
+                    hasBasis
+                      ? "pages.artifacts.readingView.cohortShareBasis"
+                      : "pages.artifacts.readingView.cohortShareBasisUnknown",
+                    {
+                      cohort: cohort.cohortLabel,
+                      members:
+                        cohort.memberCount === undefined
+                          ? unavailable
+                          : formatNumber(cohort.memberCount, undefined, locale),
+                      denominator: denominator
+                        ? formatNumber(denominator.count, undefined, locale)
+                        : unavailable,
+                      share:
+                        cohort.populationShare === null
+                          ? unavailable
+                          : formatPercent(
+                              cohort.populationShare,
+                              undefined,
+                              locale,
+                            ),
+                    },
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       ) : (
         <p className="text-muted text-sm">
           {t("pages.artifacts.simulation.distributionalPanel.noCohortData")}

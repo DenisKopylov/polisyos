@@ -21,7 +21,9 @@ import {
   parsePopulationShare,
   parseReportedInterval,
   readDistributionalTotals,
+  readVerifiedModeledRowsBreakdown,
   type DistributionalTotals,
+  type ModeledRowsDenominator,
   type MetricBound,
   type ReportedInterval,
 } from "./simulation";
@@ -66,16 +68,22 @@ export type DecisionIssues = {
 };
 
 export type DecisionDistributionalRow = {
+  cohortId?: string;
   cohortLabel: string;
   populationShare: number | null;
+  memberCount?: number;
+  denominator?: ModeledRowsDenominator;
   primaryDelta: number;
   direction: string | null;
   isVulnerable: boolean;
 };
 
 export type DecisionDistributionalBreakdown = {
+  dimension?: string;
   dimensionLabel: string;
+  primaryMetric?: string;
   primaryMetricUnit?: string;
+  denominator?: ModeledRowsDenominator;
   rows: DecisionDistributionalRow[];
 };
 
@@ -372,6 +380,9 @@ function extractReportedIntervals(
 function extractDistributionalFromCard(
   value: Record<string, unknown>,
 ): DecisionDistributional | null {
+  const totals = readDistributionalTotals(value);
+  const selectedDimension = totals.outcomeBasis?.dimension;
+  const selectedMetric = totals.outcomeBasis?.metricId;
   const breakdownEntries = asArray(value.breakdowns);
   const breakdowns: DecisionDistributionalBreakdown[] = [];
 
@@ -379,8 +390,27 @@ function extractDistributionalFromCard(
     const tuple = asArray(entry);
     const dimensionLabel = asString(tuple[0]) ?? "Breakdown";
     const rowsRaw = asArray(tuple[1]);
+    const dimension = asString(tuple[2]) ?? undefined;
+    const [, , , primaryMetricValue] = tuple;
+    const primaryMetric = asString(primaryMetricValue) ?? undefined;
+    const isBoundSelected =
+      selectedDimension !== undefined &&
+      selectedMetric !== undefined &&
+      dimension === selectedDimension &&
+      primaryMetric === selectedMetric;
+    const denominatorBasis = isBoundSelected
+      ? readVerifiedModeledRowsBreakdown(
+          {
+            denominator_count: asRecord(rowsRaw[0])?.denominator_count,
+            denominator_scope: asRecord(rowsRaw[0])?.denominator_scope,
+            population_coverage_status: asRecord(rowsRaw[0])
+              ?.population_coverage_status,
+          },
+          rowsRaw,
+        )
+      : null;
     const rows: DecisionDistributionalRow[] = [];
-    for (const rowValue of rowsRaw) {
+    for (const [index, rowValue] of rowsRaw.entries()) {
       const row = asRecord(rowValue);
       if (!row) {
         continue;
@@ -391,8 +421,17 @@ function extractDistributionalFromCard(
       }
       const isVulnerable = Boolean(row.is_vulnerable);
       rows.push({
+        ...(asString(row.cohort_id)
+          ? { cohortId: asString(row.cohort_id) ?? undefined }
+          : {}),
         cohortLabel: asString(row.cohort_label) ?? "Unknown",
         populationShare: parsePopulationShare(row.population_share),
+        ...(denominatorBasis
+          ? {
+              memberCount: denominatorBasis.memberCounts[index],
+              denominator: denominatorBasis.denominator,
+            }
+          : {}),
         primaryDelta: delta,
         direction: asString(row.direction),
         isVulnerable,
@@ -401,8 +440,13 @@ function extractDistributionalFromCard(
     if (rows.length > 0) {
       const unit = asString(asRecord(rowsRaw[0])?.primary_metric_unit);
       breakdowns.push({
+        ...(dimension ? { dimension } : {}),
         dimensionLabel,
+        ...(primaryMetric ? { primaryMetric } : {}),
         ...(unit ? { primaryMetricUnit: unit } : {}),
+        ...(denominatorBasis
+          ? { denominator: denominatorBasis.denominator }
+          : {}),
         rows,
       });
     }
@@ -416,7 +460,7 @@ function extractDistributionalFromCard(
     giniBefore: asNumber(value.gini_before),
     giniAfter: asNumber(value.gini_after),
     giniDelta: asNumber(value.gini_delta),
-    ...readDistributionalTotals(value),
+    ...totals,
     breakdowns,
   };
 }
@@ -424,6 +468,9 @@ function extractDistributionalFromCard(
 function extractDistributionalFromPacket(
   value: Record<string, unknown>,
 ): DecisionDistributional | null {
+  const totals = readDistributionalTotals(value);
+  const selectedDimension = totals.outcomeBasis?.dimension;
+  const selectedMetric = totals.outcomeBasis?.metricId;
   const breakdownsRaw = asArray(value.breakdowns);
   const breakdowns: DecisionDistributionalBreakdown[] = [];
 
@@ -433,8 +480,19 @@ function extractDistributionalFromPacket(
       continue;
     }
 
+    const rawCohorts = asArray(breakdown.cohorts);
+    const dimension = asString(breakdown.dimension) ?? undefined;
+    const primaryMetric = asString(breakdown.primary_metric) ?? undefined;
+    const isBoundSelected =
+      selectedDimension !== undefined &&
+      selectedMetric !== undefined &&
+      dimension === selectedDimension &&
+      primaryMetric === selectedMetric;
+    const denominatorBasis = isBoundSelected
+      ? readVerifiedModeledRowsBreakdown(breakdown, rawCohorts)
+      : null;
     const rows: DecisionDistributionalRow[] = [];
-    for (const cohortValue of asArray(breakdown.cohorts)) {
+    for (const [index, cohortValue] of rawCohorts.entries()) {
       const cohort = asRecord(cohortValue);
       if (!cohort) {
         continue;
@@ -445,8 +503,17 @@ function extractDistributionalFromPacket(
       }
       const isVulnerable = Boolean(cohort.is_vulnerable);
       rows.push({
+        ...(asString(cohort.cohort_id)
+          ? { cohortId: asString(cohort.cohort_id) ?? undefined }
+          : {}),
         cohortLabel: asString(cohort.cohort_label) ?? "Unknown",
         populationShare: parsePopulationShare(cohort.population_share),
+        ...(denominatorBasis
+          ? {
+              memberCount: denominatorBasis.memberCounts[index],
+              denominator: denominatorBasis.denominator,
+            }
+          : {}),
         primaryDelta: delta,
         direction: asString(cohort.impact_direction),
         isVulnerable,
@@ -456,8 +523,13 @@ function extractDistributionalFromPacket(
     if (rows.length > 0) {
       const unit = asString(breakdown.primary_metric_unit);
       breakdowns.push({
+        ...(dimension ? { dimension } : {}),
         dimensionLabel: asString(breakdown.dimension_label) ?? "Breakdown",
+        ...(primaryMetric ? { primaryMetric } : {}),
         ...(unit ? { primaryMetricUnit: unit } : {}),
+        ...(denominatorBasis
+          ? { denominator: denominatorBasis.denominator }
+          : {}),
         rows,
       });
     }
@@ -471,7 +543,7 @@ function extractDistributionalFromPacket(
     giniBefore: asNumber(value.overall_gini_before),
     giniAfter: asNumber(value.overall_gini_after),
     giniDelta: asNumber(value.overall_gini_delta),
-    ...readDistributionalTotals(value),
+    ...totals,
     breakdowns,
   };
 }

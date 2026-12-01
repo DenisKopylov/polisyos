@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     JsonValue,
     PrivateAttr,
+    StrictInt,
     StrictStr,
     TypeAdapter,
     ValidationInfo,
@@ -26,6 +27,7 @@ from pydantic import (
 )
 
 from polisyos.ir.governance import NormativeOutcomeChannel, PolicyLayerLevel
+from polisyos.ir.kernel import MoneyUnit
 from polisyos.ir.observation import IdentificationMode
 
 from ..artifacts.manifest import (
@@ -10833,6 +10835,117 @@ class PredictiveCoverageDiagnosticPreview(BaseModel):
     scenarios: list[PredictiveCoverageScenarioPreview]
 
 
+class DistributionalHistogramBinPreview(BaseModel):
+    """One admitted probability interval for a descriptive distribution histogram."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    lower_edge: float
+    upper_edge: float
+    probability: float = Field(ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _validate_interval(self) -> DistributionalHistogramBinPreview:
+        if not math.isfinite(self.lower_edge) or not math.isfinite(self.upper_edge):
+            raise ValueError("distributional_histogram_bin_edges_must_be_finite")
+        if not math.isfinite(self.probability):
+            raise ValueError("distributional_histogram_probability_must_be_finite")
+        if self.lower_edge >= self.upper_edge:
+            raise ValueError("distributional_histogram_bin_interval_must_have_width")
+        return self
+
+
+class DistributionalHistogramPreview(BaseModel):
+    """A source-bound histogram preview, explicitly descriptive rather than authoritative."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    authority_scope: Literal["descriptive_only"] = "descriptive_only"
+    measurement_status: Literal["measured", "not_measured", "invalid_source"]
+    reason_code: Literal[
+        "none",
+        "measurement_basis_absent",
+        "measurement_basis_invalid",
+        "selected_run_unavailable",
+        "selected_run_identity_mismatch",
+        "distribution_attempt_not_selected",
+        "simulation_attempt_not_selected",
+        "leaf_not_selected_run_output",
+        "simulation_invocation_not_selected",
+        "execution_source_not_admitted",
+        "source_edges_invalid",
+        "source_snapshot_mismatch",
+        "outcome_unit_not_established",
+        "distribution_bins_invalid",
+        "source_size_limit",
+    ]
+    role: Literal["baseline", "counterfactual"] | None = None
+    slot_id: StrictStr | None = None
+    unit_id: StrictStr | None = None
+    unit: MoneyUnit | None = None
+    source_snapshot_ref: ArtifactRef | None = None
+    sample_size: StrictInt | None = Field(default=None, ge=1, le=9_007_199_254_740_991)
+    weighting_mode: Literal["uniform", "density_ratio"] | None = None
+    bins: list[DistributionalHistogramBinPreview] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_measurement_boundary(self) -> DistributionalHistogramPreview:
+        measurement_fields = (
+            self.role,
+            self.slot_id,
+            self.unit_id,
+            self.unit,
+            self.source_snapshot_ref,
+            self.sample_size,
+            self.weighting_mode,
+        )
+        if self.measurement_status == "measured":
+            if self.reason_code != "none":
+                raise ValueError("distributional_histogram_measured_reason_must_be_none")
+            if any(value is None for value in measurement_fields) or not self.bins:
+                raise ValueError("distributional_histogram_measured_fields_incomplete")
+            if self.source_snapshot_ref is None or (
+                self.source_snapshot_ref.manifest_profile_sha256 is None
+            ):
+                raise ValueError("distributional_histogram_source_profile_required")
+            probability = sum(item.probability for item in self.bins)
+            if not math.isclose(probability, 1.0, rel_tol=0.0, abs_tol=1e-6):
+                raise ValueError("distributional_histogram_probabilities_must_sum_to_one")
+            for previous, current in zip(self.bins, self.bins[1:], strict=False):
+                if not math.isclose(
+                    previous.upper_edge,
+                    current.lower_edge,
+                    rel_tol=0.0,
+                    abs_tol=1e-9,
+                ):
+                    raise ValueError("distributional_histogram_bins_must_be_ordered_and_contiguous")
+            return self
+
+        not_measured_reasons = {
+            "measurement_basis_absent",
+            "selected_run_unavailable",
+            "distribution_attempt_not_selected",
+            "simulation_attempt_not_selected",
+            "outcome_unit_not_established",
+            "source_size_limit",
+        }
+        if (
+            self.reason_code == "none"
+            or any(value is not None for value in measurement_fields)
+            or self.bins
+        ):
+            raise ValueError("distributional_histogram_refusal_must_withhold_measurement_data")
+        if self.measurement_status == "not_measured" and self.reason_code not in (
+            not_measured_reasons
+        ):
+            raise ValueError("distributional_histogram_not_measured_reason_invalid")
+        if self.measurement_status == "invalid_source" and self.reason_code in (
+            not_measured_reasons
+        ):
+            raise ValueError("distributional_histogram_invalid_source_reason_invalid")
+        return self
+
+
 class ArtifactContentPreview(BaseModel):
     """Artifact content preview public type."""
 
@@ -10850,6 +10963,7 @@ class ArtifactContentPreview(BaseModel):
     preview: Any = None
     decision_packet_preview: DecisionPacketPreview | None = None
     predictive_coverage_diagnostic: PredictiveCoverageDiagnosticPreview | None = None
+    distributional_histogram: DistributionalHistogramPreview | None = None
 
 
 class ArtifactLineageNode(BaseModel):
@@ -11362,6 +11476,8 @@ __all__ = [
     "DirectMethodExecutionSelection",
     "DirectMethodExecutionTimeRoles",
     "DisputeStatus",
+    "DistributionalHistogramBinPreview",
+    "DistributionalHistogramPreview",
     "EngineeringCapabilityAbsenceView",
     "EpochBoundaryLineageView",
     "EpochCertificateStalenessView",

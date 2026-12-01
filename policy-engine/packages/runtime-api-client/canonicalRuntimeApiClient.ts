@@ -797,6 +797,12 @@ export type DirectMethodExecutionTimeRoles =
 export type DiscoveryCandidate =
   RuntimeApiComponents["schemas"]["DiscoveryCandidate"];
 
+export type DistributionalHistogramBinPreview =
+  RuntimeApiComponents["schemas"]["DistributionalHistogramBinPreview"];
+
+export type DistributionalHistogramPreview =
+  RuntimeApiComponents["schemas"]["DistributionalHistogramPreview"];
+
 export type DistributionalReportRef =
   RuntimeApiComponents["schemas"]["DistributionalReportRef"];
 
@@ -1315,6 +1321,8 @@ export type ModelProfileInfo =
 
 export type ModelProfilesListResponse =
   RuntimeApiComponents["schemas"]["ModelProfilesListResponse"];
+
+export type MoneyUnit = RuntimeApiComponents["schemas"]["MoneyUnit"];
 
 export type MonitoredMetric =
   RuntimeApiComponents["schemas"]["MonitoredMetric"];

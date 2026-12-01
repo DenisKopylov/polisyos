@@ -1,4 +1,7 @@
-import { normalizeSimulationPayload } from "@/shared/lib/domain/simulation";
+import {
+  normalizeSimulationPayload,
+  readModeledRowsDenominator,
+} from "@/shared/lib/domain/simulation";
 
 describe("simulation domain", () => {
   it("uses a content-bound 80% interval and ignores a broken typed record before legacy fallback", () => {
@@ -253,6 +256,97 @@ describe("simulation domain", () => {
         supportsUncertainty: false,
       },
     ]);
+  });
+
+  it("does not label an unbound raw breakdown as the selected modeled population", () => {
+    const payload = {
+      breakdowns: [
+        {
+          dimension: "income_group",
+          dimension_label: "Income groups",
+          primary_metric: "income_change_pct",
+          cohorts: [
+            {
+              cohort_id: "lower",
+              cohort_label: "Lower half",
+              population_share: 0.5,
+              metric_deltas: { income_change_pct: -1 },
+              metadata: {
+                "policyos.distributional.modeled_cohort_denominator.v1": {
+                  schema_version: "1.0",
+                  member_count: 5,
+                  denominator_count: 10,
+                  denominator_scope: "selected_modeled_agent_rows",
+                  population_coverage_status: "not_established",
+                },
+              },
+            },
+            {
+              cohort_id: "upper",
+              cohort_label: "Upper half",
+              population_share: 0.5,
+              metric_deltas: { income_change_pct: 1 },
+              metadata: {
+                "policyos.distributional.modeled_cohort_denominator.v1": {
+                  schema_version: "1.0",
+                  member_count: 5,
+                  denominator_count: 10,
+                  denominator_scope: "selected_modeled_agent_rows",
+                  population_coverage_status: "not_established",
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const normalized = normalizeSimulationPayload(
+      "ir.distributional_report",
+      payload,
+    );
+    expect(normalized?.distributional?.breakdowns[0]).not.toHaveProperty(
+      "denominator",
+    );
+    expect(
+      normalized?.distributional?.breakdowns[0]?.cohorts[0],
+    ).not.toHaveProperty("memberCount");
+
+    const missingVersion = structuredClone(payload);
+    const missingVersionBasis = missingVersion.breakdowns[0].cohorts[1]
+      .metadata[
+      "policyos.distributional.modeled_cohort_denominator.v1"
+    ] as Record<string, unknown>;
+    delete missingVersionBasis.schema_version;
+    expect(
+      normalizeSimulationPayload("ir.distributional_report", missingVersion)
+        ?.distributional?.breakdowns[0],
+    ).not.toHaveProperty("denominator");
+
+    const staleCount = structuredClone(payload);
+    staleCount.breakdowns[0].cohorts[1].metadata[
+      "policyos.distributional.modeled_cohort_denominator.v1"
+    ].member_count = 4;
+    expect(
+      normalizeSimulationPayload("ir.distributional_report", staleCount)
+        ?.distributional?.breakdowns[0],
+    ).not.toHaveProperty("denominator");
+  });
+
+  it("rejects unsafe integer denominators before rendering them", () => {
+    expect(
+      readModeledRowsDenominator({
+        denominator_count: Number.MAX_SAFE_INTEGER + 1,
+        denominator_scope: "selected_modeled_agent_rows",
+        population_coverage_status: "not_established",
+      }),
+    ).toBeNull();
+    expect(
+      readModeledRowsDenominator({
+        denominator_count: "9".repeat(400),
+        denominator_scope: "selected_modeled_agent_rows",
+        population_coverage_status: "not_established",
+      }),
+    ).toBeNull();
   });
 
   it("preserves missing chart slots and distinguishes source time from ordinal steps", () => {

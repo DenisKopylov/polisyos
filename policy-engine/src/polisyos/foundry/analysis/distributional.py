@@ -17,6 +17,7 @@ from polisyos.ir.analytics.distributional import (
     MetricUnit,
     WinnersLosersEntry,
     WinnersLosersTable,
+    _modeled_cohort_denominator_metadata,
 )
 
 
@@ -111,6 +112,10 @@ def build_income_quintile_breakdown(
                 cohort_id=f"Q{idx + 1}",
                 cohort_label=labels[idx],
                 population_share=count / n,
+                metadata=_modeled_cohort_denominator_metadata(
+                    member_count=count,
+                    denominator_count=n,
+                ),
                 metric_values={
                     "mean_income_before": before_mean,
                     "mean_income_after": after_mean,
@@ -176,6 +181,10 @@ def build_geography_breakdown(
                 cohort_id=f"region_{region_int}",
                 cohort_label=region_labels.get(region_int, f"Region {region_int}"),
                 population_share=count / n,
+                metadata=_modeled_cohort_denominator_metadata(
+                    member_count=count,
+                    denominator_count=n,
+                ),
                 metric_values={"mean_before": before_mean, "mean_after": after_mean},
                 metric_deltas={primary_metric: delta_pct},
                 impact_direction=direction,

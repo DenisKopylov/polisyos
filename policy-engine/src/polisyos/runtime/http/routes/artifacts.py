@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import mimetypes
 import re
 from dataclasses import dataclass
@@ -47,8 +49,10 @@ from polisyos.runtime.http.dependencies import (
     RuntimeApiContext,
     build_meta,
     enforce_artifact_tenant_access,
+    enforce_run_tenant_access,
     get_runtime_api_context,
     record_data_access_audit,
+    require_access_scope,
     set_authz_resource,
 )
 from polisyos.runtime.http.errors import (
@@ -77,6 +81,13 @@ from polisyos.runtime.http.services.artifact_inspector import (
 from polisyos.runtime.http.services.bureaucratic_rendering import (
     BureaucraticExportFormatUnavailableError,
 )
+from polisyos.runtime.http.services.distributional_histogram import (
+    DistributionalHistogramOwnerError,
+    DistributionalHistogramRunOwner,
+    DistributionalHistogramSourceLimitError,
+    distributional_histogram_preview,
+    load_distributional_histogram_run_owner,
+)
 from polisyos.runtime.http.services.export_replay import EXPORT_REPLAY_RESPONSE_HEADERS
 from polisyos.runtime.quality.authority import authority_surface_decision
 from polisyos.runtime.quality.technical_inspection_evidence import (
@@ -85,7 +96,7 @@ from polisyos.runtime.quality.technical_inspection_evidence import (
     TECHNICAL_INSPECTION_PURPOSE,
 )
 
-_PREDICTIVE_COVERAGE_DIAGNOSTIC_SCAN_SCOPE = "dashboard/public/export packets"
+_CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE = "dashboard/public/export packets"
 
 _ARTIFACT_PROFILE_RESOLUTION_RESPONSES = {
     409: {
@@ -293,6 +304,7 @@ if TYPE_CHECKING:
     from fastapi import APIRouter, Depends, Query, Request, Response
 
     from polisyos.core.artifacts import ArtifactStore
+    from polisyos.core.contracts import DistributionalHistogramPreview
 else:
     try:  # pragma: no cover - optional runtime dependency
         from fastapi import APIRouter, Depends, Query, Request, Response
@@ -749,6 +761,51 @@ if router is not None:
                 )
                 return raw_response
 
+            histogram: DistributionalHistogramPreview | None = None
+            histogram_candidate_admission = False
+            if manifest.kind == "ir.discrete_distribution_summary" and evidence_ref is None:
+                access_scope = require_access_scope(request)
+
+                def resolve_distribution_run_owner(
+                    run_id: str,
+                ) -> DistributionalHistogramRunOwner | None:
+                    try:
+                        indexed_run = ctx.run_index.get_run(run_id)
+                    except KeyError:
+                        return None
+                    enforce_run_tenant_access(request, ctx=ctx, run=indexed_run)
+                    if (
+                        indexed_run.details.tenant_id != access_scope.tenant_id
+                        or indexed_run.details.cell_id != access_scope.cell_id
+                    ):
+                        return None
+                    try:
+                        return load_distributional_histogram_run_owner(
+                            store=ctx.store,
+                            core_runs_root=ctx.core_runs_root,
+                            indexed_run=indexed_run,
+                            expected_scope=access_scope,
+                        )
+                    except DistributionalHistogramSourceLimitError:
+                        raise
+                    except (
+                        DistributionalHistogramOwnerError,
+                        FileNotFoundError,
+                        OSError,
+                        RuntimeError,
+                        TypeError,
+                        ValueError,
+                    ):
+                        return None
+
+                histogram = distributional_histogram_preview(
+                    store=ctx.store,
+                    selected_ref=_artifact_ref_for_manifest(manifest),
+                    selected_manifest=manifest,
+                    expected_scope=access_scope,
+                    resolve_run_owner=resolve_distribution_run_owner,
+                )
+                histogram_candidate_admission = histogram.measurement_status == "measured"
             view = ctx.artifacts.get_content_preview(
                 parsed_id,
                 max_bytes=max_bytes,
@@ -758,6 +815,8 @@ if router is not None:
                 allow_candidate_predictive_diagnostic_surface=(
                     ctx.allow_candidate_predictive_diagnostic_surface
                 ),
+                distributional_histogram_projection=histogram,
+                allow_candidate_distributional_histogram_surface=histogram_candidate_admission,
             )
             reader_policy = (
                 CORE_TAG_POLICY_ID
@@ -765,6 +824,19 @@ if router is not None:
                 else "untyped-preview@1"
             )
             schema = manifest.artifact_schema
+            histogram_etag_part = ()
+            if view.distributional_histogram is not None and evidence_ref is None:
+                histogram_json = json.dumps(
+                    view.distributional_histogram.model_dump(mode="json"),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode("utf-8")
+                histogram_etag_part = (
+                    "distributional-histogram-preview@1:sha256:"
+                    + hashlib.sha256(histogram_json).hexdigest(),
+                )
             etag = build_artifact_etag(
                 str(parsed_id),
                 manifest.integrity.sha256,
@@ -786,17 +858,33 @@ if router is not None:
                     else "candidate-diagnostic:off"
                 ),
                 selected_profile or "unqualified",
+                *histogram_etag_part,
             )
-            _ensure_surface_admission_allowed(
-                view.model_dump(mode="json"),
-                artifact_ref_or_route=route_ref,
-                surface="dashboard",
-                scope="raw artifact content/download routes",
-                technical_inspection_evidence_ref=evidence_ref,
-                artifact_store=ctx.store,
-                artifact_id=parsed_id,
-                artifact_ref=_artifact_ref_for_manifest(manifest),
-            )
+            if (
+                view.distributional_histogram is not None
+                and view.distributional_histogram.measurement_status == "measured"
+            ):
+                _ensure_candidate_descriptive_projection_admission_allowed(
+                    view.model_dump(mode="json"),
+                    artifact_ref_or_route=route_ref,
+                    artifact_store=ctx.store,
+                    artifact_id=parsed_id,
+                    artifact_ref=_artifact_ref_for_manifest(manifest),
+                    refusal_detail=(
+                        "Distributional histogram is blocked by composed surface admission"
+                    ),
+                )
+            else:
+                _ensure_surface_admission_allowed(
+                    view.model_dump(mode="json"),
+                    artifact_ref_or_route=route_ref,
+                    surface="dashboard",
+                    scope="raw artifact content/download routes",
+                    technical_inspection_evidence_ref=evidence_ref,
+                    artifact_store=ctx.store,
+                    artifact_id=parsed_id,
+                    artifact_ref=_artifact_ref_for_manifest(manifest),
+                )
             not_modified = (
                 build_not_modified_response(
                     request.headers,
@@ -804,7 +892,7 @@ if router is not None:
                     last_modified=manifest.created_at,
                     profile_selected=manifest_profile_sha256 is not None,
                 )
-                if evidence_ref is None
+                if evidence_ref is None and view.distributional_histogram is None
                 else None
             )
             if not_modified is not None:
@@ -829,6 +917,8 @@ if router is not None:
             last_modified=manifest.created_at,
             profile_selected=manifest_profile_sha256 is not None and evidence_ref is None,
         )
+        if view.distributional_histogram is not None:
+            response.headers["Cache-Control"] = "no-store"
         add_artifact_link_relations(
             response,
             artifact_id=str(parsed_id),
@@ -840,6 +930,21 @@ if router is not None:
             tenant_id=tenant_id,
             metadata={
                 "max_bytes": max_bytes,
+                **(
+                    {
+                        "distributional_histogram_measurement_status": (
+                            view.distributional_histogram.measurement_status
+                        ),
+                        "distributional_histogram_reason_code": (
+                            view.distributional_histogram.reason_code
+                        ),
+                        "distributional_histogram_authority_scope": (
+                            view.distributional_histogram.authority_scope
+                        ),
+                    }
+                    if view.distributional_histogram is not None
+                    else {}
+                ),
                 **(
                     {
                         "technical_inspection_subject": _artifact_ref_for_manifest(
@@ -1783,12 +1888,32 @@ def _ensure_predictive_coverage_diagnostic_admission_allowed(
     restriction, failed integrity check, scanner finding, or other downgrade
     remains a refusal.
     """
+    _ensure_candidate_descriptive_projection_admission_allowed(
+        payload,
+        artifact_ref_or_route=artifact_ref_or_route,
+        artifact_store=artifact_store,
+        artifact_id=artifact_id,
+        artifact_ref=artifact_ref,
+        refusal_detail=("Predictive coverage diagnostic is blocked by composed surface admission"),
+    )
+
+
+def _ensure_candidate_descriptive_projection_admission_allowed(
+    payload: object,
+    *,
+    artifact_ref_or_route: str,
+    artifact_store: object,
+    artifact_id: ArtifactID,
+    artifact_ref: ArtifactRef,
+    refusal_detail: str,
+) -> None:
+    """Allow only a descriptive projection with the exact missing-signal downgrade."""
     decision = authority_surface_decision(
         cast("Any", payload),
         surface="dashboard",
         purpose="dashboard_display",
         artifact_ref_or_route=artifact_ref_or_route,
-        secret_pii_scope=_PREDICTIVE_COVERAGE_DIAGNOSTIC_SCAN_SCOPE,
+        secret_pii_scope=_CANDIDATE_DESCRIPTIVE_PROJECTION_SCAN_SCOPE,
         block_on_secret_findings=True,
         artifact_store=cast("Any", artifact_store),
         artifact_id=artifact_id,
@@ -1822,7 +1947,7 @@ def _ensure_predictive_coverage_diagnostic_admission_allowed(
         or "dashboard_display" in decision.may_not_use_for
     ):
         raise conflict(
-            "Predictive coverage diagnostic is blocked by composed surface admission",
+            refusal_detail,
             code="authority_surface_admission_blocked",
             extensions={
                 "artifact_ref_or_route": artifact_ref_or_route,

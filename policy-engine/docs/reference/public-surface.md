@@ -95,7 +95,7 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | `polisyos.participation_requirement` | `internal` | `eager_exports` | 23 | `team-policyos-runtime` | `src/polisyos/participation_requirement/README.md` |
 | `polisyos.fabric` | `public_stable` | `lazy_facade` | 56 | `team-polisyos` | `src/polisyos/fabric/README.md` |
 | `polisyos.foundry` | `public_stable` | `lazy_facade` | 31 | `team-polisyos` | `src/polisyos/foundry/README.md` |
-| `polisyos.scientist` | `public_stable` | `lazy_facade` | 55 | `team-polisyos` | `src/polisyos/scientist/README.md` |
+| `polisyos.scientist` | `public_stable` | `lazy_facade` | 58 | `team-polisyos` | `src/polisyos/scientist/README.md` |
 | `polisyos.evidence` | `internal` | `eager_exports` | 19 | `team-policyos-runtime` | `src/polisyos/evidence/README.md` |
 | `polisyos.runtime` | `public_stable` | `lazy_facade` | 10 | `team-polisyos` | `src/polisyos/runtime/README.md` |
 | `polisyos.runtime.quality` | `public_experimental` | `lazy_facade` | 978 | `team-polisyos` | `src/polisyos/runtime/quality/README.md` |
@@ -380,7 +380,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 994 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 996 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
@@ -390,7 +390,7 @@ timestamps
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
 | `polisyos.core.trace` | `src/polisyos/core/trace/__init__.py` | `eager_exports` | 6 |
 | `polisyos.core.registry` | `src/polisyos/core/registry/__init__.py` | `lazy_facade` | 12 |
-| `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 8 |
+| `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 9 |
 | `polisyos.core.run.worker_lifecycle` | `src/polisyos/core/run/worker_lifecycle.py` | `eager_exports` | 4 |
 
 #### `polisyos.core`
@@ -825,7 +825,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (994)</summary>
+<details><summary>Entrypoint exports (996)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -1196,6 +1196,8 @@ DecisionPacketPreview
 DecisionPacketLegacyHTEFeaturePreview
 DecisionPacketLegacyHTEPreview
 DecisionPacketRef
+DistributionalHistogramBinPreview
+DistributionalHistogramPreview
 DecisionTriggerRecord
 DecisionTriggerSpec
 DecisionTriggerType
@@ -2231,10 +2233,11 @@ load_registry_bundle_payload
 - Facade: `eager_exports`
 - Summary: Access selected run evidence through the existing Core owner.
 
-<details><summary>Entrypoint exports (8)</summary>
+<details><summary>Entrypoint exports (9)</summary>
 
 ```text
 RunCustodyOwner
+RunInvocationAttempt
 RunOwnerMismatchError
 TerminalRunRead
 read_active_run_refs
@@ -2422,7 +2425,7 @@ security
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
 | `polisyos.ir` | `src/polisyos/ir/__init__.py` | `lazy_facade` | 546 |
-| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 340 |
+| `polisyos.ir.analytics` | `src/polisyos/ir/analytics/__init__.py` | `lazy_facade` | 342 |
 | `polisyos.ir.analytics.calibration_diagnostics` | `src/polisyos/ir/analytics/calibration_diagnostics.py` | `eager_exports` | 6 |
 | `polisyos.ir.api` | `src/polisyos/ir/api.py` | `eager_exports` | 14 |
 | `polisyos.ir.governance` | `src/polisyos/ir/governance/__init__.py` | `lazy_facade` | 106 |
@@ -3000,7 +3003,7 @@ transportability_proof_review_grade
 - Facade: `lazy_facade`
 - Summary: Curated lazy facade for analytics IR contracts.
 
-<details><summary>Entrypoint exports (340)</summary>
+<details><summary>Entrypoint exports (342)</summary>
 
 ```text
 ABMBifurcationReport
@@ -3320,6 +3323,7 @@ load_hte_point_result
 load_hte_refusal_diagnostic
 load_hte_result_v2
 load_sensitivity_result
+modeled_cohort_denominator_metadata
 parse_truthfulness_scope
 parse_truthfulness_status
 parse_truthfulness_tier
@@ -3333,6 +3337,7 @@ persist_sensitivity_result
 pooling_policy_edge
 project_backtest_pooling
 read_selected_inputs
+reconcile_modeled_cohort_denominator
 reconcile_truthfulness_tiers
 to_causalnex_graph_bridge
 to_dowhy_graph_bridge
@@ -6892,13 +6897,13 @@ validate_source_bound_gcm_spec
 
 | Entrypoint | Source | Facade | Exports |
 | --- | --- | --- | ---: |
-| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 55 |
+| `polisyos.scientist` | `src/polisyos/scientist/__init__.py` | `lazy_facade` | 58 |
 | `polisyos.scientist.adapters` | `src/polisyos/scientist/adapters/__init__.py` | `lazy_facade` | 6 |
 | `polisyos.scientist.compute` | `src/polisyos/scientist/compute/__init__.py` | `lazy_facade` | 17 |
 | `polisyos.scientist.governance.continuous` | `src/polisyos/scientist/governance/continuous/__init__.py` | `lazy_facade` | 87 |
 | `polisyos.scientist.methods.backtesting` | `src/polisyos/scientist/methods/backtesting/__init__.py` | `lazy_facade` | 35 |
 | `polisyos.scientist.methods.research_dag` | `src/polisyos/scientist/methods/research_dag/__init__.py` | `eager_exports` | 44 |
-| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 136 |
+| `polisyos.scientist.orchestration.engine` | `src/polisyos/scientist/orchestration/engine/__init__.py` | `lazy_facade` | 138 |
 | `polisyos.scientist.replay` | `src/polisyos/scientist/replay/__init__.py` | `lazy_facade` | 25 |
 | `polisyos.scientist.replay.deterministic` | `src/polisyos/scientist/replay/deterministic.py` | `eager_exports` | 20 |
 | `polisyos.scientist.validation.policy_verified` | `src/polisyos/scientist/validation/policy_verified/__init__.py` | `eager_exports` | 28 |
@@ -6911,7 +6916,7 @@ validate_source_bound_gcm_spec
 - Facade: `lazy_facade`
 - Summary: Stable Scientist package facade for workflow execution and run observability.
 
-<details><summary>Entrypoint exports (55)</summary>
+<details><summary>Entrypoint exports (58)</summary>
 
 ```text
 create_n4_producer_binding
@@ -6935,6 +6940,8 @@ BlueprintHTEProfile
 BudgetState
 CritiqueReport
 DraftResult
+DistributionalIncomeUnit
+DistributionalMeasurementBasis
 ClaimLedgerCurrentHeadProjection
 ClaimLedgerOwnerPort
 ClaimLifecycleBridgeAdvanced
@@ -6964,6 +6971,7 @@ load_governance_passes
 match_blueprint_hte_profile
 prepare_blueprint_hte_context
 resolve_workflow_id
+resolve_distributional_income_unit
 resolve_transport_attempt_selection
 run_experiment
 run_tool_loop
@@ -7233,7 +7241,7 @@ validate_source_invalidation_event
 - Facade: `lazy_facade`
 - Summary: Scientist workflow engine public facade with lazy exports.
 
-<details><summary>Entrypoint exports (136)</summary>
+<details><summary>Entrypoint exports (138)</summary>
 
 ```text
 read_retained_budget_snapshot
@@ -7307,6 +7315,7 @@ CycleDetectedError
 DuplicateAliasError
 EngineError
 EngineMetricsCollector
+DistributionalArtifactSelection
 ExperimentState
 FanOutConfig
 FanOutNode
@@ -7353,6 +7362,7 @@ WorkflowMismatchError
 WorkflowReport
 WorkflowRunnerBackend
 WorkflowRunnerConfig
+WorkflowStateFinalization
 WorkflowSpec
 WorkflowSpecError
 WorkflowTimeoutError
@@ -7728,7 +7738,7 @@ validate_selected_workflow_stress_intent
 
 </details>
 
-<details><summary>Supported exports (55)</summary>
+<details><summary>Supported exports (58)</summary>
 
 ```text
 create_n4_producer_binding
@@ -7752,6 +7762,8 @@ BlueprintHTEProfile
 BudgetState
 CritiqueReport
 DraftResult
+DistributionalIncomeUnit
+DistributionalMeasurementBasis
 ClaimLedgerCurrentHeadProjection
 ClaimLedgerOwnerPort
 ClaimLifecycleBridgeAdvanced
@@ -7781,6 +7793,7 @@ load_governance_passes
 match_blueprint_hte_profile
 prepare_blueprint_hte_context
 resolve_workflow_id
+resolve_distributional_income_unit
 resolve_transport_attempt_selection
 run_experiment
 run_tool_loop

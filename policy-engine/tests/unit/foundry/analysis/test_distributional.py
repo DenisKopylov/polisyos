@@ -13,11 +13,13 @@ from polisyos.foundry.analysis.distributional import (
     compute_palma_ratio,
 )
 from polisyos.ir.analytics.distributional import (
+    _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY,
     CohortDimension,
     CohortImpact,
     DimensionBreakdown,
     ImpactDirection,
     MetricUnit,
+    _read_modeled_cohort_denominator_basis,
     load_distributional_report,
     persist_distributional_report,
 )
@@ -118,10 +120,91 @@ def test_income_quintile_breakdown_handles_tied_incomes() -> None:
     assert len(breakdown.cohorts) == 5
     assert [cohort.cohort_id for cohort in breakdown.cohorts] == ["Q1", "Q2", "Q3", "Q4", "Q5"]
     assert sum(cohort.population_share for cohort in breakdown.cohorts) == pytest.approx(1.0)
+    denominator_basis = _read_modeled_cohort_denominator_basis(breakdown.cohorts)
+    assert denominator_basis is not None
+    assert [basis.member_count for basis in denominator_basis] == [2, 2, 2, 2, 2]
+    assert {basis.denominator_count for basis in denominator_basis} == {10}
+    assert {basis.denominator_scope for basis in denominator_basis} == {
+        "selected_modeled_agent_rows"
+    }
+    assert {basis.population_coverage_status for basis in denominator_basis} == {"not_established"}
     assert all(
         cohort.metric_deltas[breakdown.primary_metric] == pytest.approx(100.0)
         for cohort in breakdown.cohorts
     )
+
+
+def test_distributional_denominator_rejects_stale_counts_and_shares() -> None:
+    incomes = np.arange(10, dtype=np.float64) + 1
+    payload = build_income_quintile_breakdown(incomes, incomes * 1.1).model_dump(mode="json")
+    first_basis = payload["cohorts"][0]["metadata"][_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY]
+    second_basis = payload["cohorts"][1]["metadata"][_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY]
+    first_basis["member_count"] = 1
+    second_basis["member_count"] = 3
+
+    with pytest.raises(ValueError, match="population_share does not match"):
+        DimensionBreakdown.model_validate(payload)
+
+
+def test_distributional_denominator_rejects_partial_mixed_and_mismatched_basis() -> None:
+    incomes = np.arange(10, dtype=np.float64) + 1
+    payload = build_income_quintile_breakdown(incomes, incomes * 1.1).model_dump(mode="json")
+
+    partial = build_income_quintile_breakdown(incomes, incomes * 1.1).model_dump(mode="json")
+    partial["cohorts"][0]["metadata"].pop(_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY)
+    with pytest.raises(ValueError, match="must cover every cohort row"):
+        DimensionBreakdown.model_validate(partial)
+
+    mixed = build_income_quintile_breakdown(incomes, incomes * 1.1).model_dump(mode="json")
+    mixed["cohorts"][1]["metadata"][_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY][
+        "denominator_count"
+    ] = 11
+    with pytest.raises(ValueError, match="must be shared across all rows"):
+        DimensionBreakdown.model_validate(mixed)
+
+    mismatched = payload
+    for cohort in mismatched["cohorts"]:
+        basis = cohort["metadata"][_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY]
+        basis["denominator_count"] = 11
+    with pytest.raises(ValueError, match="must equal denominator_count"):
+        DimensionBreakdown.model_validate(mismatched)
+
+    missing_version = build_income_quintile_breakdown(incomes, incomes * 1.1).model_dump(
+        mode="json"
+    )
+    for cohort in missing_version["cohorts"]:
+        cohort["metadata"][_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY].pop("schema_version")
+    with pytest.raises(ValueError, match="schema_version"):
+        DimensionBreakdown.model_validate(missing_version)
+
+
+def test_distributional_denominator_rejects_counts_outside_safe_public_integer_range() -> None:
+    incomes = np.arange(10, dtype=np.float64) + 1
+    payload = build_income_quintile_breakdown(incomes, incomes * 1.1).model_dump(mode="json")
+    payload["cohorts"][0]["metadata"][_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY]["member_count"] = (
+        10**400
+    )
+
+    with pytest.raises(ValueError, match="less than or equal to 9007199254740991"):
+        DimensionBreakdown.model_validate(payload)
+
+
+def test_legacy_distributional_breakdown_keeps_new_denominator_keys_absent() -> None:
+    incomes = np.arange(10, dtype=np.float64) + 1
+    current = build_income_quintile_breakdown(incomes, incomes * 1.1).model_dump(mode="json")
+    for cohort in current["cohorts"]:
+        cohort["metadata"].pop(_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY)
+
+    legacy = DimensionBreakdown.model_validate(current)
+    serialized = legacy.model_dump(mode="json")
+    roundtripped = DimensionBreakdown.model_validate(serialized)
+
+    assert _read_modeled_cohort_denominator_basis(legacy.cohorts) is None
+    assert all(
+        _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY not in cohort["metadata"]
+        for cohort in serialized["cohorts"]
+    )
+    assert roundtripped.model_dump(mode="json") == serialized
 
 
 def test_geography_breakdown_uses_symmetric_percent_delta_for_negative_baselines() -> None:
@@ -138,3 +221,7 @@ def test_geography_breakdown_uses_symmetric_percent_delta_for_negative_baselines
     }
     assert deltas["region_1"] == pytest.approx(66.6666666667)
     assert deltas["region_2"] == pytest.approx(50.0)
+    denominator_basis = _read_modeled_cohort_denominator_basis(breakdown.cohorts)
+    assert denominator_basis is not None
+    assert sum(basis.member_count for basis in denominator_basis) == 4
+    assert {basis.denominator_count for basis in denominator_basis} == {4}

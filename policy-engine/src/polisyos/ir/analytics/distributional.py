@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import Enum
-from typing import TYPE_CHECKING, Any, ClassVar, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, overload
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -1306,6 +1306,109 @@ class CohortImpact(BaseModel):
         return self
 
 
+_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY = "policyos.distributional.modeled_cohort_denominator.v1"
+_MAX_SAFE_DISTRIBUTION_COUNT = (1 << 53) - 1
+
+
+class _ModeledCohortDenominatorBasisV1(BaseModel):
+    """Strict, namespaced membership basis stored in existing cohort metadata."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"]
+    member_count: int = Field(ge=0, le=_MAX_SAFE_DISTRIBUTION_COUNT)
+    denominator_count: int = Field(ge=1, le=_MAX_SAFE_DISTRIBUTION_COUNT)
+    denominator_scope: Literal["selected_modeled_agent_rows"]
+    population_coverage_status: Literal["not_established"]
+
+
+def modeled_cohort_denominator_metadata(
+    *, member_count: int, denominator_count: int
+) -> dict[str, Any]:
+    """Encode a validated modeled-row basis in a cohort's metadata.
+
+    Args:
+        member_count: Number of modeled agent rows in this cohort.
+        denominator_count: Number of rows in the selected modeled partition.
+
+    Returns:
+        The namespaced metadata mapping consumed by the denominator verifier.
+    """
+    basis = _ModeledCohortDenominatorBasisV1(
+        schema_version="1.0",
+        member_count=member_count,
+        denominator_count=denominator_count,
+        denominator_scope="selected_modeled_agent_rows",
+        population_coverage_status="not_established",
+    )
+    return {_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY: basis.model_dump(mode="json")}
+
+
+def _modeled_cohort_denominator_metadata(
+    *, member_count: int, denominator_count: int
+) -> dict[str, Any]:
+    """Retain the original internal name for existing producer imports."""
+    return modeled_cohort_denominator_metadata(
+        member_count=member_count,
+        denominator_count=denominator_count,
+    )
+
+
+def _read_modeled_cohort_denominator_basis(
+    cohorts: Sequence[CohortImpact],
+) -> tuple[_ModeledCohortDenominatorBasisV1, ...] | None:
+    """Validate and read one complete modeled-row denominator across a partition."""
+    bases: list[_ModeledCohortDenominatorBasisV1 | None] = []
+    for cohort in cohorts:
+        if _MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY not in cohort.metadata:
+            bases.append(None)
+            continue
+        bases.append(
+            _ModeledCohortDenominatorBasisV1.model_validate(
+                cohort.metadata[_MODELED_COHORT_DENOMINATOR_BASIS_V1_KEY]
+            )
+        )
+
+    if not any(basis is not None for basis in bases):
+        return None
+    if any(basis is None for basis in bases):
+        raise ValueError("Modeled cohort denominator basis must cover every cohort row")
+
+    complete_bases = tuple(basis for basis in bases if basis is not None)
+    first = complete_bases[0]
+    if any(
+        (basis.denominator_count, basis.denominator_scope, basis.population_coverage_status)
+        != (first.denominator_count, first.denominator_scope, first.population_coverage_status)
+        for basis in complete_bases[1:]
+    ):
+        raise ValueError("Modeled cohort denominator basis must be shared across all rows")
+
+    member_total = sum(basis.member_count for basis in complete_bases)
+    if member_total != first.denominator_count:
+        raise ValueError(
+            f"Cohort member counts must equal denominator_count, got {member_total} "
+            f"for denominator {first.denominator_count}"
+        )
+    for cohort, basis in zip(cohorts, complete_bases, strict=True):
+        expected_share = basis.member_count / basis.denominator_count
+        if not math.isclose(cohort.population_share, expected_share, rel_tol=1e-12, abs_tol=1e-12):
+            raise ValueError(
+                f"Cohort {cohort.cohort_id} population_share does not match member_count "
+                "and denominator_count"
+            )
+    return complete_bases
+
+
+def reconcile_modeled_cohort_denominator(
+    cohorts: Sequence[CohortImpact],
+) -> tuple[int, tuple[int, ...]] | None:
+    """Return the denominator and member counts only for a complete typed partition."""
+    basis = _read_modeled_cohort_denominator_basis(cohorts)
+    if basis is None:
+        return None
+    return basis[0].denominator_count, tuple(row.member_count for row in basis)
+
+
 class DimensionBreakdown(BaseModel):
     """Distributional comparison grouped by one cohort dimension."""
 
@@ -1325,6 +1428,7 @@ class DimensionBreakdown(BaseModel):
         total = sum(cohort.population_share for cohort in self.cohorts)
         if abs(total - 1.0) > 0.01:
             raise ValueError(f"Population shares must sum to ~1.0, got {total:.4f}")
+        _read_modeled_cohort_denominator_basis(self.cohorts)
         return self
 
     @model_validator(mode="after")
@@ -2068,6 +2172,7 @@ __all__ = [
     "load_quantile_shift_summary",
     "load_subgroup_distribution_comparison",
     "load_tail_risk_delta_summary",
+    "modeled_cohort_denominator_metadata",
     "persist_causal_assumption_card",
     "persist_discrete_distribution_summary",
     "persist_distributional_bounds_bundle",
@@ -2080,4 +2185,5 @@ __all__ = [
     "persist_quantile_shift_summary",
     "persist_subgroup_distribution_comparison",
     "persist_tail_risk_delta_summary",
+    "reconcile_modeled_cohort_denominator",
 ]

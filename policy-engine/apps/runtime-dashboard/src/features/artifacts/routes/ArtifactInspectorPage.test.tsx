@@ -6,15 +6,16 @@ import type { ReactNode } from "react";
 import { onTestFinished } from "vitest";
 
 import { RuntimeApiRequestError } from "@/api/http";
+import { queryKeys } from "@/api/queryKeys";
 import type { components } from "@/api/types";
 import { artifactContentSchema } from "@/api/validators";
-import { useI18n } from "@/shared/i18n/LocaleProvider";
-import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
-import { formatDate } from "@/shared/lib/utils";
 import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
+import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { formatDate } from "@/shared/lib/utils";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 import { renderRouteWithProviders } from "@/test/routes";
@@ -25,6 +26,52 @@ const DEFAULT_ARTIFACT_REF = {
   kind: "decision_packet",
   media_type: "application/json",
   manifest_profile_sha256: null,
+};
+const HISTOGRAM_ARTIFACT_REF = {
+  artifact_id: "artifact-histogram",
+  kind: "ir.discrete_distribution_summary",
+  media_type: "application/json",
+  manifest_profile_sha256: DEFAULT_PROFILE,
+};
+const R3_BASELINE_REF = {
+  artifact_id:
+    "sha256:9e83b44da3b3f57287252e8bcf46e478e0f8632d83961a0e554058643101ddba",
+  kind: "ir.discrete_distribution_summary",
+  media_type: "application/json",
+  manifest_profile_sha256:
+    "sha256:0ca9717fbefd35df8991fdbf5ddc3797ef35a90f63dcc2c3d0802b0f0ad3b3fa",
+};
+const R3_BASELINE_SOURCE_REF = {
+  artifact_id:
+    "sha256:ec8d55627d314061852d866cf19c3ce3c4de290c926265831cd3020457238956",
+  kind: "foundry.state_snapshot",
+  media_type: "application/json",
+  manifest_profile_sha256:
+    "sha256:b6c7195083d2f3fc492940e929455119d6c628c32f1178c55b57f7df7f1c536b",
+};
+const R3_BASELINE_HISTOGRAM = {
+  authority_scope: "descriptive_only",
+  measurement_status: "measured",
+  reason_code: "none",
+  role: "baseline",
+  slot_id: "agents.income",
+  unit_id: "usd",
+  unit: {
+    kind: "money",
+    currency: "USD",
+    nominal_year: null,
+    price_base: null,
+  },
+  source_snapshot_ref: R3_BASELINE_SOURCE_REF,
+  sample_size: 10,
+  weighting_mode: "uniform",
+  bins: [
+    { lower_edge: 80, upper_edge: 244, probability: 0.3 },
+    { lower_edge: 244, upper_edge: 408, probability: 0.2 },
+    { lower_edge: 408, upper_edge: 572, probability: 0.2 },
+    { lower_edge: 572, upper_edge: 736, probability: 0.2 },
+    { lower_edge: 736, upper_edge: 900, probability: 0.1 },
+  ],
 };
 const UNQUALIFIED_ARTIFACT_REF = { artifact_id: "artifact-1" };
 const DEFAULT_MANIFEST_QUERY_RESULT = {
@@ -263,6 +310,218 @@ function makeDecisionQuantityContent(
       truncated: false,
     },
   });
+}
+
+function makeDistributionalHistogramContent(distributionalHistogram?: unknown) {
+  return artifactContentSchema.parse({
+    meta: {
+      generated_at: "2026-12-01T09:00:00Z",
+      request_id: "req_distributional_histogram_route",
+      source_kinds: [],
+    },
+    artifact: {
+      artifact_id: "artifact-histogram",
+      canon_read_status: "declared_bytes_conformant",
+      kind: "ir.discrete_distribution_summary",
+      manifest_profile_sha256: DEFAULT_PROFILE,
+      max_bytes: 4096,
+      media_type: "application/json",
+      mode: "json",
+      preview: {
+        metadata: {
+          bins: [{ lower_edge: -1000, upper_edge: 1000, probability: 1 }],
+          metric_importance_weights: [1000],
+        },
+        quantiles: { p50: null, p90: 900 },
+        paired_difference_distribution: { status: "unavailable" },
+      },
+      size_bytes: 1024,
+      truncated: false,
+      ...(distributionalHistogram === undefined
+        ? {}
+        : { distributional_histogram: distributionalHistogram }),
+    },
+  });
+}
+
+const validDistributionalHistogram = {
+  authority_scope: "descriptive_only",
+  measurement_status: "measured",
+  reason_code: "none",
+  role: "counterfactual",
+  slot_id: "agents.income",
+  unit_id: "unit:usd",
+  unit: {
+    kind: "money",
+    currency: "USD",
+    nominal_year: 2024,
+    price_base: "nominal",
+  },
+  source_snapshot_ref: {
+    artifact_id: `sha256:${"a".repeat(64)}`,
+    kind: "foundry.state_snapshot",
+    media_type: "application/json",
+    manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+  },
+  sample_size: 10,
+  weighting_mode: "importance_weighted",
+  bins: [
+    { lower_edge: 80, upper_edge: 244, probability: 0.2 },
+    { lower_edge: 244, upper_edge: 408, probability: 0.2 },
+    { lower_edge: 408, upper_edge: 572, probability: 0.2 },
+    { lower_edge: 572, upper_edge: 736, probability: 0.2 },
+    { lower_edge: 736, upper_edge: 900, probability: 0.2 },
+  ],
+};
+
+function setDistributionalHistogramContent(distributionalHistogram?: unknown) {
+  const content = makeDistributionalHistogramContent(distributionalHistogram);
+  const manifest = {
+    artifact_id: content.artifact.artifact_id,
+    byte_size: content.artifact.size_bytes,
+    created_at: "2026-12-01T09:00:00Z",
+    kind: content.artifact.kind,
+    manifest_profile_sha256: content.artifact.manifest_profile_sha256,
+    media_type: content.artifact.media_type,
+    producer_component: "artifact-inspector",
+    schema_name: "ir.discrete_distribution_summary",
+    schema_version: "1.0",
+  };
+  useArtifactManifestMock.mockReturnValue({
+    data: { artifact: manifest },
+    dataUpdatedAt: 1,
+    error: null,
+    isError: false,
+    isFetching: false,
+    isLoading: false,
+    refetch: vi.fn().mockResolvedValue({
+      data: { artifact: manifest },
+      dataUpdatedAt: 1,
+      isError: false,
+    }),
+  });
+  useArtifactContentMock.mockReturnValue({
+    data: content,
+    dataUpdatedAt: 1,
+    error: null,
+    isError: false,
+    isFetching: false,
+    isLoading: false,
+    refetch: vi.fn().mockResolvedValue({
+      data: content,
+      dataUpdatedAt: 1,
+      isError: false,
+    }),
+  });
+  return content;
+}
+
+function selectedHistogramRoute() {
+  return `/artifacts/${HISTOGRAM_ARTIFACT_REF.artifact_id}?tab=content&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(HISTOGRAM_ARTIFACT_REF))}`;
+}
+
+function selectedR3HistogramRoute() {
+  return `/artifacts/${R3_BASELINE_REF.artifact_id}?tab=content&artifactRefKey=${encodeURIComponent(evidenceArtifactRefKey(R3_BASELINE_REF))}`;
+}
+
+function makeR3HistogramContent(distributionalHistogram: unknown) {
+  return {
+    meta: {
+      request_id: "f732a4d96ae04fa6be16ad8d481b6db2",
+      generated_at: "2026-12-01T12:42:54.475921Z",
+      source_kinds: [],
+    },
+    artifact: {
+      artifact_id: R3_BASELINE_REF.artifact_id,
+      canon_read_status: "declared_bytes_conformant",
+      kind: R3_BASELINE_REF.kind,
+      manifest_profile_sha256: R3_BASELINE_REF.manifest_profile_sha256,
+      max_bytes: 65536,
+      media_type: R3_BASELINE_REF.media_type,
+      mode: "json",
+      preview: null,
+      decision_packet_preview: null,
+      predictive_coverage_diagnostic: null,
+      size_bytes: 2034,
+      truncated: false,
+      distributional_histogram: distributionalHistogram,
+    },
+  };
+}
+
+const R3_MANIFEST_REFUSAL = {
+  type: "https://polisyos.dev/problems/conflict",
+  title: "Authority surface admission blocked",
+  status: 409,
+  detail:
+    "Artifact surface blocked or downgraded by composed authority surface admission",
+  code: "authority_surface_admission_blocked",
+  instance:
+    "/api/v1/artifacts/sha256:9e83b44da3b3f57287252e8bcf46e478e0f8632d83961a0e554058643101ddba",
+  request_id: "5a852161426242519bcbb81fd20acc41",
+  error: "conflict",
+  status_code: 409,
+  context: {
+    request_id: "5a852161426242519bcbb81fd20acc41",
+    tenant: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    artifact_id: R3_BASELINE_REF.artifact_id,
+  },
+  extensions: {
+    artifact_ref_or_route: `cas-manifest://${R3_BASELINE_REF.artifact_id}`,
+  },
+};
+
+function makeR3HistogramRefusal() {
+  return {
+    authority_scope: "descriptive_only",
+    measurement_status: "not_measured",
+    reason_code: "distribution_attempt_not_selected",
+    role: null,
+    slot_id: null,
+    unit_id: null,
+    unit: null,
+    source_snapshot_ref: null,
+    sample_size: null,
+    weighting_mode: null,
+    bins: [],
+  };
+}
+
+async function installActualArtifactQueries() {
+  const clientModule =
+    await vi.importActual<typeof import("@/api/client")>("@/api/client");
+  const originalGet = clientModule.runtimeApiClient.GET.bind(
+    clientModule.runtimeApiClient,
+  ) as (path: string, options?: Record<string, unknown>) => Promise<unknown>;
+  const getSpy = vi.spyOn(clientModule.runtimeApiClient, "GET");
+  getSpy.mockImplementation(((
+    path: string,
+    options?: Record<string, unknown>,
+  ) =>
+    originalGet(path, {
+      ...options,
+      baseUrl: "http://localhost",
+    })) as typeof clientModule.runtimeApiClient.GET);
+  onTestFinished(() => getSpy.mockRestore());
+
+  const contentModule = await vi.importActual<
+    typeof import("@/api/hooks/useArtifactContent")
+  >("@/api/hooks/useArtifactContent");
+  const manifestModule = await vi.importActual<
+    typeof import("@/api/hooks/useArtifactManifest")
+  >("@/api/hooks/useArtifactManifest");
+  useArtifactContentMock.mockImplementation((...args: unknown[]) =>
+    contentModule.useArtifactContent(
+      args[0] as EvidenceArtifactRef | string | undefined,
+      args[1] as Parameters<typeof contentModule.useArtifactContent>[1],
+    ),
+  );
+  useArtifactManifestMock.mockImplementation((...args: unknown[]) =>
+    manifestModule.useArtifactManifest(
+      args[0] as EvidenceArtifactRef | string | undefined,
+      args[1] as Parameters<typeof manifestModule.useArtifactManifest>[1],
+    ),
+  );
 }
 
 function setDecisionQuantityRouteData(
@@ -830,6 +1089,358 @@ describe("ArtifactInspectorPage", () => {
       },
       view: "default",
     });
+  });
+
+  it("renders only the typed selected marginal and keeps the generic preview diagnostic", async () => {
+    const content = setDistributionalHistogramContent(
+      validDistributionalHistogram,
+    );
+    await renderArtifactPage(selectedHistogramRoute());
+
+    expect(screen.getByTestId("distributional-histogram")).toBeVisible();
+    expect(screen.getByTestId("distributional-histogram")).toHaveTextContent(
+      "roles.counterfactual",
+    );
+    expect(screen.getByTestId("distributional-histogram")).toHaveTextContent(
+      "pages.artifacts.distributionalHistogram.pairedNotice",
+    );
+    expect(renderArtifactViewerMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "ir.discrete_distribution_summary",
+        preview: content.artifact.preview,
+      }),
+    );
+    expect(screen.getByTestId("artifact-viewer")).toBeInTheDocument();
+  });
+
+  it("shows the selected typed refusal and leaves the generic preview available", async () => {
+    const refusal = {
+      authority_scope: "descriptive_only",
+      measurement_status: "not_measured",
+      reason_code: "distribution_attempt_not_selected",
+      role: null,
+      slot_id: null,
+      unit_id: null,
+      unit: null,
+      source_snapshot_ref: null,
+      sample_size: null,
+      weighting_mode: null,
+      bins: [],
+    };
+    const content = setDistributionalHistogramContent(refusal);
+    await renderArtifactPage(selectedHistogramRoute());
+
+    expect(
+      screen.getByTestId("distributional-histogram-status"),
+    ).toHaveAttribute("data-measurement-status", "not_measured");
+    expect(
+      screen.getByTestId("distributional-histogram-status"),
+    ).toHaveTextContent("reasonCodes.distribution_attempt_not_selected");
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+    expect(renderArtifactViewerMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "ir.discrete_distribution_summary",
+        preview: content.artifact.preview,
+      }),
+    );
+    expect(screen.getByTestId("artifact-viewer")).toBeInTheDocument();
+  });
+
+  it("does not chart bins found only in arbitrary preview metadata", async () => {
+    const content = setDistributionalHistogramContent();
+    await renderArtifactPage(selectedHistogramRoute());
+
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("distributional-histogram-status"),
+    ).not.toBeInTheDocument();
+    expect(renderArtifactViewerMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "ir.discrete_distribution_summary",
+        preview: content.artifact.preview,
+      }),
+    );
+    expect(screen.getByTestId("artifact-viewer")).toBeInTheDocument();
+  });
+
+  it("renders the real R3 typed content response when the selected manifest is denied", async () => {
+    await installActualArtifactQueries();
+    const manifestReads: Array<{ artifactId: string; profile: string | null }> =
+      [];
+    const contentReads: Array<{ artifactId: string; profile: string | null }> =
+      [];
+    server.use(
+      http.get("*/api/v1/auth/me", () =>
+        HttpResponse.json(TEST_AUTH_ME_RESPONSE),
+      ),
+      http.get("*/api/v1/artifacts/:artifactId", ({ params, request }) => {
+        manifestReads.push({
+          artifactId: String(params.artifactId),
+          profile: new URL(request.url).searchParams.get(
+            "manifest_profile_sha256",
+          ),
+        });
+        return HttpResponse.json(R3_MANIFEST_REFUSAL, { status: 409 });
+      }),
+      http.get(
+        "*/api/v1/artifacts/:artifactId/content",
+        ({ params, request }) => {
+          contentReads.push({
+            artifactId: String(params.artifactId),
+            profile: new URL(request.url).searchParams.get(
+              "manifest_profile_sha256",
+            ),
+          });
+          return HttpResponse.json(
+            makeR3HistogramContent(R3_BASELINE_HISTOGRAM),
+            { headers: { "Cache-Control": "no-store" } },
+          );
+        },
+      ),
+    );
+
+    await renderArtifactPage(selectedR3HistogramRoute());
+
+    expect(await screen.findByTestId("distributional-histogram")).toBeVisible();
+    await waitFor(() => expect(manifestReads.length).toBeGreaterThan(0));
+    expect(manifestReads).toEqual(
+      expect.arrayContaining([
+        {
+          artifactId: R3_BASELINE_REF.artifact_id,
+          profile: R3_BASELINE_REF.manifest_profile_sha256,
+        },
+      ]),
+    );
+    expect(contentReads).toEqual([
+      {
+        artifactId: R3_BASELINE_REF.artifact_id,
+        profile: R3_BASELINE_REF.manifest_profile_sha256,
+      },
+    ]);
+    expect(screen.getByTestId("artifact-candidate-histogram")).toBeVisible();
+    expect(screen.getByTestId("distributional-histogram")).toHaveTextContent(
+      "roles.baseline",
+    );
+    expect(screen.queryByTestId("artifact-viewer")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("artifact-canon-read-status"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("pages.artifacts.loadManifestError")).toBeVisible();
+  });
+
+  it("withholds a typed histogram whose fresh response has a different profile", async () => {
+    const mismatchedContent = artifactContentSchema.parse({
+      ...makeR3HistogramContent(R3_BASELINE_HISTOGRAM),
+      artifact: {
+        ...makeR3HistogramContent(R3_BASELINE_HISTOGRAM).artifact,
+        manifest_profile_sha256: `sha256:${"d".repeat(64)}`,
+      },
+    });
+    const manifest = {
+      artifact_id: R3_BASELINE_REF.artifact_id,
+      byte_size: 2034,
+      created_at: "2026-12-01T11:49:52Z",
+      kind: R3_BASELINE_REF.kind,
+      manifest_profile_sha256: R3_BASELINE_REF.manifest_profile_sha256,
+      media_type: R3_BASELINE_REF.media_type,
+      producer_component: "artifact-inspector",
+      schema_name: "ir.discrete_distribution_summary",
+      schema_version: "1.0",
+    };
+    useArtifactManifestMock.mockReturnValue({
+      data: { artifact: manifest },
+      dataUpdatedAt: 2,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: vi.fn().mockResolvedValue({
+        data: { artifact: manifest },
+        dataUpdatedAt: 2,
+        isError: false,
+      }),
+    });
+    useArtifactContentMock.mockReturnValue({
+      data: mismatchedContent,
+      dataUpdatedAt: 2,
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+      refetch: vi.fn().mockResolvedValue({
+        data: mismatchedContent,
+        dataUpdatedAt: 2,
+        isError: false,
+      }),
+    });
+
+    await renderArtifactPage(selectedR3HistogramRoute());
+
+    expect(
+      await screen.findByTestId("artifact-profile-mismatch-content"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("artifact-candidate-histogram"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("artifact-viewer")).not.toBeInTheDocument();
+  });
+
+  it("withdraws cached measured bins during a same-scope success-to-refusal refresh", async () => {
+    await installActualArtifactQueries();
+    const user = userEvent.setup();
+    const contentReads: number[] = [];
+    let releaseRefusal!: () => void;
+    const refusalGate = new Promise<void>((resolve) => {
+      releaseRefusal = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", () =>
+        HttpResponse.json(TEST_AUTH_ME_RESPONSE),
+      ),
+      http.get("*/api/v1/artifacts/:artifactId", () =>
+        HttpResponse.json(R3_MANIFEST_REFUSAL, { status: 409 }),
+      ),
+      http.get("*/api/v1/artifacts/:artifactId/content", async () => {
+        const requestNumber = contentReads.length + 1;
+        contentReads.push(requestNumber);
+        if (requestNumber === 1) {
+          return HttpResponse.json(
+            makeR3HistogramContent(R3_BASELINE_HISTOGRAM),
+            { headers: { "Cache-Control": "no-store" } },
+          );
+        }
+        await refusalGate;
+        return HttpResponse.json(
+          makeR3HistogramContent(makeR3HistogramRefusal()),
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }),
+    );
+
+    await renderArtifactPage(selectedR3HistogramRoute());
+    expect(await screen.findByTestId("distributional-histogram")).toBeVisible();
+    await user.click(
+      screen.getByRole("button", { name: "pages.artifacts.schema" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "pages.artifacts.content" }),
+    );
+    await waitFor(() => expect(contentReads).toHaveLength(2));
+
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+    releaseRefusal();
+    expect(
+      await screen.findByTestId("distributional-histogram-status"),
+    ).toHaveAttribute("data-measurement-status", "not_measured");
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByTestId("artifact-viewer")).not.toBeInTheDocument();
+  });
+
+  it("cancels an in-flight read from the old role scope before accepting the new scope", async () => {
+    await installActualArtifactQueries();
+    let identityVersion: "analyst" | "reviewer" = "analyst";
+    let holdReviewerIdentity = false;
+    let releaseReviewerIdentity!: () => void;
+    let announceReviewerRead!: () => void;
+    const reviewerIdentityGate = new Promise<void>((resolve) => {
+      releaseReviewerIdentity = resolve;
+    });
+    const reviewerIdentityRead = new Promise<void>((resolve) => {
+      announceReviewerRead = resolve;
+    });
+    let releaseFirstContent!: () => void;
+    const firstContentGate = new Promise<void>((resolve) => {
+      releaseFirstContent = resolve;
+    });
+    const contentReads: Array<AbortSignal> = [];
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        if (holdReviewerIdentity && identityVersion === "reviewer") {
+          announceReviewerRead();
+          await reviewerIdentityGate;
+        }
+        const identity =
+          identityVersion === "reviewer"
+            ? {
+                ...TEST_AUTH_ME_RESPONSE,
+                roles: ["analyst", "reviewer"],
+                permissions: [
+                  ...TEST_AUTH_ME_RESPONSE.permissions,
+                  "evidence.audit",
+                ],
+              }
+            : TEST_AUTH_ME_RESPONSE;
+        return HttpResponse.json(identity);
+      }),
+      http.get("*/api/v1/artifacts/:artifactId", () =>
+        HttpResponse.json(R3_MANIFEST_REFUSAL, { status: 409 }),
+      ),
+      http.get(
+        "*/api/v1/artifacts/:artifactId/content",
+        async ({ request }) => {
+          contentReads.push(request.signal);
+          if (contentReads.length === 1) {
+            await firstContentGate;
+            return HttpResponse.json(
+              makeR3HistogramContent(R3_BASELINE_HISTOGRAM),
+              { headers: { "Cache-Control": "no-store" } },
+            );
+          }
+          return HttpResponse.json(
+            makeR3HistogramContent(makeR3HistogramRefusal()),
+            { headers: { "Cache-Control": "no-store" } },
+          );
+        },
+      ),
+    );
+
+    const { queryClient } = mountArtifactPage(selectedR3HistogramRoute());
+    await waitFor(() => expect(contentReads).toHaveLength(1));
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+
+    identityVersion = "reviewer";
+    holdReviewerIdentity = true;
+    let identityRefresh!: Promise<void>;
+    act(() => {
+      identityRefresh = queryClient.refetchQueries({
+        exact: true,
+        queryKey: queryKeys.authMe(),
+      });
+    });
+    await reviewerIdentityRead;
+    await waitFor(() => expect(contentReads[0]?.aborted).toBe(true));
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+
+    holdReviewerIdentity = false;
+    releaseReviewerIdentity();
+    await act(async () => identityRefresh);
+    await waitFor(() => expect(contentReads).toHaveLength(2));
+    expect(
+      await screen.findByTestId("distributional-histogram-status"),
+    ).toHaveAttribute("data-measurement-status", "not_measured");
+
+    await act(async () => releaseFirstContent());
+    expect(
+      screen.queryByTestId("distributional-histogram"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId("distributional-histogram-status"),
+    ).toHaveAttribute("data-measurement-status", "not_measured");
   });
 
   it("shows validated reader and producer status from a predictive content response", async () => {

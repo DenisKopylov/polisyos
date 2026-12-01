@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 
 import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useArtifactLineage } from "@/api/hooks/useArtifactLineage";
 import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
 import { useArtifactSchema } from "@/api/hooks/useArtifactSchema";
+import { queryKeys } from "@/api/queryKeys";
 import { artifactInspectorIntakeSchema } from "@/api/validators";
+import { useAuthz } from "@/app/authz/AuthzProvider";
 import {
   ARTIFACT_TABS,
   buildArtifactHref,
@@ -19,6 +22,7 @@ import {
   getArtifactViewerDescriptor,
   renderArtifactViewer,
 } from "@/features/artifacts/components/ArtifactViewerRegistry";
+import DistributionalHistogramPreview from "@/features/artifacts/components/simulation/DistributionalHistogramPreview";
 import { BureaucraticArtifactView } from "@/features/artifacts/bureaucratic/BureaucraticArtifactView";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
@@ -35,6 +39,7 @@ import { Card, EmptyState } from "@polisyos/atlas-ui";
 import { ApiErrorAlert, LineageGraph } from "@/shared/ui";
 
 const PREVIEW_LIMITS = [64 * 1024, 256 * 1024, 1024 * 1024, 2_000_000] as const;
+const HISTOGRAM_PROFILE_SHA256 = /^sha256:[0-9a-f]{64}$/u;
 
 function nextPreviewLimit(current: number): number | null {
   for (const limit of PREVIEW_LIMITS) {
@@ -47,6 +52,8 @@ function nextPreviewLimit(current: number): number | null {
 
 export default function ArtifactInspector() {
   const { t, label } = useI18n();
+  const authz = useAuthz();
+  const queryClient = useQueryClient();
   const { artifactId } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const [previewLimit, setPreviewLimit] = useState<number>(PREVIEW_LIMITS[0]);
@@ -60,6 +67,69 @@ export default function ArtifactInspector() {
     : referenceSelection.ref;
   const manifestProfileSha256 = expectedRef?.manifest_profile_sha256 ?? null;
   const queryArtifact = invalidReferenceSelection ? undefined : expectedRef;
+  const selectedRefKey = expectedRef
+    ? evidenceArtifactRefKey(expectedRef)
+    : null;
+  const selectedArtifactId = expectedRef?.artifact_id ?? null;
+  const selectedArtifactKind = expectedRef?.kind ?? null;
+  const selectedArtifactMediaType = expectedRef?.media_type ?? null;
+  const selectedArtifactProfile = expectedRef?.manifest_profile_sha256 ?? null;
+  const selectedHistogramRef = useMemo(() => {
+    if (
+      selectedArtifactId === null ||
+      selectedArtifactKind !== "ir.discrete_distribution_summary" ||
+      selectedArtifactMediaType !== "application/json" ||
+      selectedArtifactProfile === null ||
+      !HISTOGRAM_PROFILE_SHA256.test(selectedArtifactProfile)
+    ) {
+      return null;
+    }
+    return {
+      artifact_id: selectedArtifactId,
+      kind: selectedArtifactKind,
+      media_type: selectedArtifactMediaType,
+      manifest_profile_sha256: selectedArtifactProfile,
+    };
+  }, [
+    selectedArtifactId,
+    selectedArtifactKind,
+    selectedArtifactMediaType,
+    selectedArtifactProfile,
+  ]);
+  const authzUser = authz.user;
+  const histogramScopeKey =
+    selectedHistogramRef &&
+    authz.status === "ready" &&
+    authz.sessionGeneration !== null &&
+    authzUser?.tenant_id &&
+    authzUser.cell_id &&
+    authzUser.user_id
+      ? JSON.stringify({
+          artifactRef: selectedRefKey,
+          sessionGeneration: authz.sessionGeneration,
+          tenantId: authzUser.tenant_id,
+          cellId: authzUser.cell_id,
+          userId: authzUser.user_id,
+          principalType: authzUser.principal_type,
+          mfaVerified: authzUser.mfa_verified,
+          roles: [...authzUser.roles].sort(),
+          permissions: [...authzUser.permissions].sort(),
+        })
+      : null;
+  const latestHistogramScope = useRef<{
+    key: string | null;
+    user: typeof authz.user;
+  }>({ key: null, user: undefined });
+  useLayoutEffect(() => {
+    latestHistogramScope.current = { key: histogramScopeKey, user: authzUser };
+  }, [authzUser, histogramScopeKey]);
+  const [freshHistogramRead, setFreshHistogramRead] = useState<{
+    contentDataUpdatedAt: number;
+    manifestAllowed: boolean;
+    manifestDataUpdatedAt: number;
+    scopeKey: string;
+    user: typeof authz.user;
+  } | null>(null);
 
   const { tab: activeTab, view: activeView } =
     parseArtifactSearchParams(searchParams);
@@ -72,9 +142,13 @@ export default function ArtifactInspector() {
     referenceSelection.kind,
   ]);
 
-  const manifestQuery = useArtifactManifest(queryArtifact);
+  const manifestQuery = useArtifactManifest(
+    selectedHistogramRef && authz.status !== "ready"
+      ? undefined
+      : queryArtifact,
+  );
   const contentQuery = useArtifactContent(queryArtifact, {
-    enabled: activeTab === "content",
+    enabled: activeTab === "content" && selectedHistogramRef === null,
     maxBytes: previewLimit,
   });
   const schemaQuery = useArtifactSchema(queryArtifact, activeTab === "schema");
@@ -82,6 +156,86 @@ export default function ArtifactInspector() {
     queryArtifact,
     activeTab === "lineage",
   );
+
+  useEffect(() => {
+    setFreshHistogramRead(null);
+    if (
+      activeTab !== "content" ||
+      !selectedHistogramRef ||
+      !histogramScopeKey
+    ) {
+      return;
+    }
+
+    let active = true;
+    const queryKey = queryKeys.artifactContent(
+      selectedHistogramRef,
+      previewLimit,
+    );
+    const manifestQueryKey = queryKeys.artifactManifest(selectedHistogramRef);
+    void Promise.all([
+      queryClient.cancelQueries({ queryKey, exact: true }),
+      queryClient.cancelQueries({ queryKey: manifestQueryKey, exact: true }),
+    ]).then(async () => {
+      if (
+        !active ||
+        latestHistogramScope.current.key !== histogramScopeKey ||
+        latestHistogramScope.current.user !== authzUser
+      ) {
+        return;
+      }
+      const [contentResult, manifestResult] = await Promise.all([
+        contentQuery.refetch(),
+        manifestQuery.refetch(),
+      ]);
+      if (
+        !active ||
+        latestHistogramScope.current.key !== histogramScopeKey ||
+        latestHistogramScope.current.user !== authzUser ||
+        contentResult.isError ||
+        !contentResult.data ||
+        !artifactRefMatchesResolvedView(
+          selectedHistogramRef,
+          contentResult.data.artifact,
+        ) ||
+        contentResult.data.artifact.kind !== "ir.discrete_distribution_summary"
+      ) {
+        return;
+      }
+      setFreshHistogramRead({
+        contentDataUpdatedAt: contentResult.dataUpdatedAt,
+        manifestAllowed: Boolean(
+          !manifestResult.isError &&
+          manifestResult.data &&
+          artifactRefMatchesResolvedView(
+            selectedHistogramRef,
+            manifestResult.data.artifact,
+          ),
+        ),
+        manifestDataUpdatedAt: manifestResult.dataUpdatedAt,
+        scopeKey: histogramScopeKey,
+        user: authzUser,
+      });
+    });
+
+    return () => {
+      active = false;
+      void queryClient.cancelQueries({ queryKey, exact: true });
+      void queryClient.cancelQueries({
+        queryKey: manifestQueryKey,
+        exact: true,
+      });
+    };
+  }, [
+    activeTab,
+    authzUser,
+    contentQuery.refetch,
+    histogramScopeKey,
+    manifestQuery.refetch,
+    previewLimit,
+    queryClient,
+    selectedHistogramRef,
+  ]);
 
   // A failed refetch can retain data from an earlier request.
   const manifestResponse = manifestQuery.isError
@@ -144,6 +298,17 @@ export default function ArtifactInspector() {
       content: contentResponse,
     }).success,
   );
+  const freshManifestForHistogram = Boolean(
+    !selectedHistogramRef ||
+    (histogramScopeKey &&
+      freshHistogramRead?.scopeKey === histogramScopeKey &&
+      freshHistogramRead.user === authzUser &&
+      freshHistogramRead.manifestAllowed &&
+      freshHistogramRead.manifestDataUpdatedAt ===
+        manifestQuery.dataUpdatedAt &&
+      !manifestQuery.isFetching &&
+      !manifestQuery.isError),
+  );
   const contentReferenceMatches = Boolean(
     !invalidReferenceSelection &&
     expectedRef &&
@@ -151,9 +316,24 @@ export default function ArtifactInspector() {
     artifactRefMatchesResolvedView(expectedRef, contentResponse) &&
     manifestResponse &&
     sameResolvedArtifactView(manifestResponse, contentResponse) &&
-    contentIntakeMatches,
+    contentIntakeMatches &&
+    freshManifestForHistogram,
   );
   const content = contentReferenceMatches ? contentResponse : undefined;
+  const freshHistogram =
+    selectedHistogramRef &&
+    histogramScopeKey &&
+    freshHistogramRead?.scopeKey === histogramScopeKey &&
+    freshHistogramRead.user === authzUser &&
+    freshHistogramRead.contentDataUpdatedAt === contentQuery.dataUpdatedAt &&
+    !contentQuery.isFetching &&
+    !contentQuery.isError &&
+    contentResponse &&
+    artifactRefMatchesResolvedView(selectedHistogramRef, contentResponse) &&
+    contentResponse.kind === "ir.discrete_distribution_summary" &&
+    (!manifestResponse || manifestReferenceMatches)
+      ? contentResponse.distributional_histogram
+      : undefined;
   const contentHasDecisionQuantity = Boolean(
     activeTab === "content" &&
     !contentQuery.isLoading &&
@@ -517,6 +697,13 @@ export default function ArtifactInspector() {
                   </section>
                 ) : null}
 
+                {content.kind === "ir.discrete_distribution_summary" &&
+                freshHistogram ? (
+                  <DistributionalHistogramPreview
+                    distributionalHistogram={freshHistogram}
+                  />
+                ) : null}
+
                 {renderArtifactViewer({
                   kind: content.kind,
                   preview: resolvedPreview,
@@ -531,6 +718,13 @@ export default function ArtifactInspector() {
                   />
                 ) : null}
               </>
+            ) : null}
+            {!content && freshHistogram ? (
+              <div data-testid="artifact-candidate-histogram">
+                <DistributionalHistogramPreview
+                  distributionalHistogram={freshHistogram}
+                />
+              </div>
             ) : null}
           </div>
         ) : null}

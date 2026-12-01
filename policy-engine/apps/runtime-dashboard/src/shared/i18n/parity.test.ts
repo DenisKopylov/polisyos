@@ -110,6 +110,8 @@ const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
   ["scored", "Number of backlog rows with an established ranking score."],
   ["tiedGroupCount", "Number of distinct ranking scores shared by rows."],
   ["unavailable", "Number of backlog rows without an established score."],
+  ["year", "Validated nominal year for the displayed distribution."],
+  ["members", "Validated modeled-agent-row membership cardinality."],
 ] as const;
 const ADDITIVE_NUMERIC_VARIABLE_NAMES = new Set<string>(
   ADDITIVE_NUMERIC_VARIABLE_REASONS.map(([variable]) => variable),
@@ -358,6 +360,14 @@ NON_NUMERIC_VARIABLE_REASONS.set(
   "publication",
   "OverviewTab stringifies publication_authority only after the strict Native history schema accepts false; this is a typed authority-boundary value, not a quantity.",
 );
+NON_NUMERIC_VARIABLE_REASONS.set(
+  "cohort",
+  "Distributional reading views pass a validated cohort label, not a quantity.",
+);
+NON_NUMERIC_VARIABLE_REASONS.set(
+  "role",
+  "Distributional histogram labels use the validated baseline/counterfactual role enum.",
+);
 
 for (const [variable, reason] of [
   ["action", "A typed planner-action label, not a quantity."],
@@ -574,6 +584,50 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "pages.cycleBoard.confidenceLedger.readerDetails.states.valid_zero",
   "pages.artifacts.readingView.cohortCounts",
   "pages.artifacts.readingView.populationShares",
+  "pages.artifacts.distributionalHistogram.binRange",
+  "pages.artifacts.distributionalHistogram.chartLabel",
+  "pages.artifacts.distributionalHistogram.descriptiveOnly",
+  "pages.artifacts.distributionalHistogram.invalidSource",
+  "pages.artifacts.distributionalHistogram.measuredStatus",
+  "pages.artifacts.distributionalHistogram.nominalYear",
+  "pages.artifacts.distributionalHistogram.notMeasured",
+  "pages.artifacts.distributionalHistogram.pairedNotice",
+  "pages.artifacts.distributionalHistogram.priceBase",
+  "pages.artifacts.distributionalHistogram.probability",
+  "pages.artifacts.distributionalHistogram.reason",
+  "pages.artifacts.distributionalHistogram.reasonCodes.distribution_attempt_not_selected",
+  "pages.artifacts.distributionalHistogram.reasonCodes.distribution_bins_invalid",
+  "pages.artifacts.distributionalHistogram.reasonCodes.execution_source_not_admitted",
+  "pages.artifacts.distributionalHistogram.reasonCodes.leaf_not_selected_run_output",
+  "pages.artifacts.distributionalHistogram.reasonCodes.measurement_basis_absent",
+  "pages.artifacts.distributionalHistogram.reasonCodes.measurement_basis_invalid",
+  "pages.artifacts.distributionalHistogram.reasonCodes.none",
+  "pages.artifacts.distributionalHistogram.reasonCodes.outcome_unit_not_established",
+  "pages.artifacts.distributionalHistogram.reasonCodes.selected_run_identity_mismatch",
+  "pages.artifacts.distributionalHistogram.reasonCodes.selected_run_unavailable",
+  "pages.artifacts.distributionalHistogram.reasonCodes.simulation_attempt_not_selected",
+  "pages.artifacts.distributionalHistogram.reasonCodes.simulation_invocation_not_selected",
+  "pages.artifacts.distributionalHistogram.reasonCodes.source_edges_invalid",
+  "pages.artifacts.distributionalHistogram.reasonCodes.source_size_limit",
+  "pages.artifacts.distributionalHistogram.reasonCodes.source_snapshot_mismatch",
+  "pages.artifacts.distributionalHistogram.role",
+  "pages.artifacts.distributionalHistogram.roles.baseline",
+  "pages.artifacts.distributionalHistogram.roles.counterfactual",
+  "pages.artifacts.distributionalHistogram.sampleSize",
+  "pages.artifacts.distributionalHistogram.slot",
+  "pages.artifacts.distributionalHistogram.source",
+  "pages.artifacts.distributionalHistogram.title",
+  "pages.artifacts.distributionalHistogram.unit",
+  "pages.artifacts.distributionalHistogram.weightingMode",
+  "pages.artifacts.distributionalHistogram.weightingNotice",
+  "pages.artifacts.distributionalHistogram.xAxis",
+  "pages.artifacts.distributionalHistogram.yAxis",
+  "pages.artifacts.readingView.cohortShareBasis",
+  "pages.artifacts.readingView.cohortShareBasisUnknown",
+  "pages.artifacts.readingView.populationSharesBasis",
+  "pages.artifacts.readingView.populationSharesBasisUnknown",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasis",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown",
   "pages.artifacts.simulation.metricsPanel.axis.ordinalStep",
   "pages.artifacts.simulation.metricsPanel.axis.sourceTime",
   "pages.dashboard.artifactBearingRuns",
@@ -762,6 +816,18 @@ const NON_COUNT_MESSAGE_COUNT =
   MODEL_INPUT_CONTINUATION_MESSAGE_PATHS.length +
   E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size +
   new Set([
+    "pages.artifacts.distributionalHistogram.chartLabel",
+    "pages.artifacts.distributionalHistogram.nominalYear",
+    "pages.artifacts.distributionalHistogram.priceBase",
+    "pages.artifacts.distributionalHistogram.xAxis",
+    "pages.artifacts.readingView.cohortShareBasis",
+    "pages.artifacts.readingView.cohortShareBasisUnknown",
+    "pages.artifacts.readingView.populationSharesBasis",
+    "pages.artifacts.readingView.populationSharesBasisUnknown",
+    "pages.artifacts.simulation.distributionalPanel.populationShareBasis",
+    "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown",
+  ]).size +
+  new Set([
     "pages.cycleBoard.acquisition.backlog.scoreCoverage",
     "pages.cycleBoard.acquisition.backlog.tiedScoreGroups",
   ]).size;
@@ -770,8 +836,12 @@ const ADDITIVE_VARIABLE_NAMES = new Set([
   ...MODEL_INPUT_CONTINUATION_VARIABLE_NAMES,
   ...ADDITIVE_NUMERIC_VARIABLE_NAMES,
   "attribute",
+  "cohort",
   "dimension",
+  "members",
+  "role",
   "shown",
+  "year",
   "years",
 ]);
 const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
@@ -782,6 +852,27 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
   "pages.cycleBoard.acquisition.backlog.tiedScoreGroups#{tiedGroupCount}",
+  "pages.artifacts.distributionalHistogram.chartLabel#{role}",
+  "pages.artifacts.distributionalHistogram.chartLabel#{unit}",
+  "pages.artifacts.distributionalHistogram.nominalYear#{year}",
+  "pages.artifacts.distributionalHistogram.priceBase#{value}",
+  "pages.artifacts.distributionalHistogram.xAxis#{unit}",
+  "pages.artifacts.readingView.cohortShareBasis#{cohort}",
+  "pages.artifacts.readingView.cohortShareBasis#{members}",
+  "pages.artifacts.readingView.cohortShareBasis#{denominator}",
+  "pages.artifacts.readingView.cohortShareBasis#{share}",
+  "pages.artifacts.readingView.cohortShareBasisUnknown#{cohort}",
+  "pages.artifacts.readingView.cohortShareBasisUnknown#{share}",
+  "pages.artifacts.readingView.populationSharesBasis#{denominator}",
+  "pages.artifacts.readingView.populationSharesBasis#{winners}",
+  "pages.artifacts.readingView.populationSharesBasis#{losers}",
+  "pages.artifacts.readingView.populationSharesBasisUnknown#{winners}",
+  "pages.artifacts.readingView.populationSharesBasisUnknown#{losers}",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{denominator}",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{winners}",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{losers}",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown#{winners}",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown#{losers}",
 ]);
 const ACTIVE_VARIABLE_USE_COUNT =
   BASE_VARIABLE_USE_COUNT + ADDITIVE_VARIABLE_USE_IDENTITIES.size;
@@ -827,6 +918,11 @@ pages.artifacts.metricValidation.alpha#{alpha}
 pages.artifacts.metricValidation.stat#{value}
 pages.artifacts.missingArtifacts#{artifacts}
 pages.artifacts.readingView.noteLabel#{index}
+pages.artifacts.distributionalHistogram.nominalYear#{year}
+pages.artifacts.readingView.cohortShareBasis#{members}
+pages.artifacts.readingView.cohortShareBasis#{denominator}
+pages.artifacts.readingView.populationSharesBasis#{denominator}
+pages.artifacts.simulation.distributionalPanel.populationShareBasis#{denominator}
 pages.artifacts.simulation.calibrationReport.totalLoss#{value}
 pages.artifacts.simulation.distributionalPanel.delta#{value}
 pages.artifacts.simulation.distributionalPanel.giniRange#{after}
@@ -1586,9 +1682,18 @@ const RU_E02_EXTENSION_ROOTS = [
   "pages.runs.profileLineage",
   "pages.evidence.profileSelection",
   "pages.artifacts.contentFields.canonReadStatus",
+  "pages.artifacts.distributionalHistogram",
   "pages.artifacts.predictiveCoverage",
+  "pages.artifacts.readingView.cohortCounts",
+  "pages.artifacts.readingView.cohortShareBasis",
+  "pages.artifacts.readingView.cohortShareBasisUnknown",
+  "pages.artifacts.readingView.populationShares",
+  "pages.artifacts.readingView.populationSharesBasis",
+  "pages.artifacts.readingView.populationSharesBasisUnknown",
   "pages.artifacts.schemaFields.canonReadStatus",
   "pages.artifacts.hteOutcome",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasis",
+  "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown",
   "panels.agentPipeline.reportedCost",
   "panels.agentPipeline.estimatedCost",
   "panels.agentPipeline.reuseEvents",
@@ -1634,11 +1739,11 @@ const RU_E02_EXTENSION_ROOTS = [
   "pages.runs.candidateSimulation.modelInputContinuationSimulation",
   "pages.runs.candidateSimulation.modelInputContinuationTitle",
 ] as const;
-const RU_E02_EXTENSION_KEY_COUNT = 406;
+const RU_E02_EXTENSION_KEY_COUNT = 452;
 const RU_E02_EXTENSION_KEY_SET_SHA256 =
-  "3eb11e00caacc791215c3a7d0796cc80deab7b994775c053a152c3c91ac95a53";
+  "2c5306e03a47585d28ae42c1b0ecca601183a9950bb680595fbd0485ec9df3a1";
 const RU_E02_EXTENSION_VALUE_SHA256 =
-  "c46d2c1dc6a28d37468e2073b7d68a67cd93c292686f946ba69af779e4e91774";
+  "d770f95ab3a9317fcb2a93dcf7da1ffce1367c589d355d1f3d345e62eb480762";
 
 function isBaselineRuE02ExtensionPath(path: string): boolean {
   return (
@@ -1950,6 +2055,50 @@ function parseNumericUseIdentity(
 }
 
 const NON_NUMERIC_VARIABLE_USE_DECLARATIONS = new Map<string, string>([
+  [
+    "pages.artifacts.distributionalHistogram.priceBase#{value}",
+    "DistributionalHistogramPreview passes the schema-validated price-base label as display text.",
+  ],
+  [
+    "pages.artifacts.readingView.cohortShareBasis#{share}",
+    "MonographLayout passes the localized cohort share as a formatted display string.",
+  ],
+  [
+    "pages.artifacts.readingView.cohortShareBasisUnknown#{share}",
+    "MonographLayout passes the localized cohort share as a formatted display string.",
+  ],
+  [
+    "pages.artifacts.readingView.populationSharesBasis#{winners}",
+    "MonographLayout passes the formatted winner share, not its underlying quantity.",
+  ],
+  [
+    "pages.artifacts.readingView.populationSharesBasis#{losers}",
+    "MonographLayout passes the formatted loser share, not its underlying quantity.",
+  ],
+  [
+    "pages.artifacts.readingView.populationSharesBasisUnknown#{winners}",
+    "MonographLayout passes the formatted winner share, not its underlying quantity.",
+  ],
+  [
+    "pages.artifacts.readingView.populationSharesBasisUnknown#{losers}",
+    "MonographLayout passes the formatted loser share, not its underlying quantity.",
+  ],
+  [
+    "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{winners}",
+    "DistributionalPanel passes the formatted winner share, not its underlying quantity.",
+  ],
+  [
+    "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{losers}",
+    "DistributionalPanel passes the formatted loser share, not its underlying quantity.",
+  ],
+  [
+    "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown#{winners}",
+    "DistributionalPanel passes the formatted winner share, not its underlying quantity.",
+  ],
+  [
+    "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown#{losers}",
+    "DistributionalPanel passes the formatted loser share, not its underlying quantity.",
+  ],
   [
     "pages.artifacts.bureaucratic.confidenceInterval#{lower}",
     "The bureaucratic export supplies a locale-formatted lower bound string.",
@@ -3151,6 +3300,11 @@ describe("locale catalogs", () => {
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
       "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
       "pages.cycleBoard.acquisition.backlog.tiedScoreGroups#{tiedGroupCount}",
+      "pages.artifacts.distributionalHistogram.nominalYear#{year}",
+      "pages.artifacts.readingView.cohortShareBasis#{members}",
+      "pages.artifacts.readingView.cohortShareBasis#{denominator}",
+      "pages.artifacts.readingView.populationSharesBasis#{denominator}",
+      "pages.artifacts.simulation.distributionalPanel.populationShareBasis#{denominator}",
     ]);
     const baseNumericInvariantUseKeys = [
       ...NUMERIC_INVARIANT_USE_DECLARATIONS.keys(),
@@ -3210,8 +3364,8 @@ describe("locale catalogs", () => {
 
     expect(paths.size).toBe(28);
     expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(47);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(97);
-    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(137);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(99);
+    expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(139);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
@@ -3222,8 +3376,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(234);
-    expect(new Set(declaredVariableNames).size).toBe(234);
+    expect(declaredVariableNames).toHaveLength(238);
+    expect(new Set(declaredVariableNames).size).toBe(238);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
@@ -3283,8 +3437,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(190);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(237);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(195);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(242);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3339,7 +3493,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 36 });
-    expect(allClassifications).toEqual({ pluralized: 11, invariant: 226 });
+    expect(allClassifications).toEqual({ pluralized: 11, invariant: 231 });
     expect(labelGuidedPaths.size).toBe(21);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

@@ -19,6 +19,11 @@ if TYPE_CHECKING:
         match_blueprint_hte_profile,
         prepare_blueprint_hte_context,
     )
+    from polisyos.scientist.nodes.builtins import (
+        DistributionalIncomeUnit,
+        DistributionalMeasurementBasis,
+        resolve_distributional_income_unit,
+    )
     from polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs import (
         resolve_transport_attempt_selection,
     )
@@ -47,6 +52,8 @@ __all__ = [
     "BudgetState",
     "CritiqueReport",
     "DraftResult",
+    "DistributionalIncomeUnit",
+    "DistributionalMeasurementBasis",
     "ClaimLedgerCurrentHeadProjection",
     "ClaimLedgerOwnerPort",
     "ClaimLifecycleBridgeAdvanced",
@@ -76,6 +83,7 @@ __all__ = [
     "match_blueprint_hte_profile",
     "prepare_blueprint_hte_context",
     "resolve_workflow_id",
+    "resolve_distributional_income_unit",
     "resolve_transport_attempt_selection",
     "run_experiment",
     "run_tool_loop",
@@ -159,6 +167,18 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "match_blueprint_hte_profile": (
         "polisyos.scientist.methods.search.blueprint_profile",
         "match_blueprint_hte_profile",
+    ),
+    "DistributionalIncomeUnit": (
+        "polisyos.scientist.nodes.builtins",
+        "DistributionalIncomeUnit",
+    ),
+    "DistributionalMeasurementBasis": (
+        "polisyos.scientist.nodes.builtins",
+        "DistributionalMeasurementBasis",
+    ),
+    "resolve_distributional_income_unit": (
+        "polisyos.scientist.nodes.builtins",
+        "resolve_distributional_income_unit",
     ),
     "prepare_blueprint_hte_context": (
         "polisyos.scientist.methods.search.blueprint_profile",

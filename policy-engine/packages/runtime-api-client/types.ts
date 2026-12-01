@@ -3277,6 +3277,7 @@ export interface components {
              */
             canon_read_status: "not_applicable" | "not_evaluated" | "declared_bytes_conformant" | "profile_absent_unqualified_candidate" | "declared_unknown_candidate";
             decision_packet_preview?: components["schemas"]["DecisionPacketPreview"] | null;
+            distributional_histogram?: components["schemas"]["DistributionalHistogramPreview"] | null;
             /** Kind */
             kind: string;
             /** Manifest Profile Sha256 */
@@ -9804,6 +9805,54 @@ export interface components {
             source_lane: "fastlane" | "explorelane" | "catalog";
         };
         /**
+         * DistributionalHistogramBinPreview
+         * @description One admitted probability interval for a descriptive distribution histogram.
+         */
+        DistributionalHistogramBinPreview: {
+            /** Lower Edge */
+            lower_edge: number;
+            /** Probability */
+            probability: number;
+            /** Upper Edge */
+            upper_edge: number;
+        };
+        /**
+         * DistributionalHistogramPreview
+         * @description A source-bound histogram preview, explicitly descriptive rather than authoritative.
+         */
+        DistributionalHistogramPreview: {
+            /**
+             * Authority Scope
+             * @default descriptive_only
+             * @constant
+             */
+            authority_scope: "descriptive_only";
+            /** Bins */
+            bins?: components["schemas"]["DistributionalHistogramBinPreview"][];
+            /**
+             * Measurement Status
+             * @enum {string}
+             */
+            measurement_status: "measured" | "not_measured" | "invalid_source";
+            /**
+             * Reason Code
+             * @enum {string}
+             */
+            reason_code: "none" | "measurement_basis_absent" | "measurement_basis_invalid" | "selected_run_unavailable" | "selected_run_identity_mismatch" | "distribution_attempt_not_selected" | "simulation_attempt_not_selected" | "leaf_not_selected_run_output" | "simulation_invocation_not_selected" | "execution_source_not_admitted" | "source_edges_invalid" | "source_snapshot_mismatch" | "outcome_unit_not_established" | "distribution_bins_invalid" | "source_size_limit";
+            /** Role */
+            role?: ("baseline" | "counterfactual") | null;
+            /** Sample Size */
+            sample_size?: number | null;
+            /** Slot Id */
+            slot_id?: string | null;
+            source_snapshot_ref?: components["schemas"]["ArtifactRef-Output"] | null;
+            unit?: components["schemas"]["MoneyUnit"] | null;
+            /** Unit Id */
+            unit_id?: string | null;
+            /** Weighting Mode */
+            weighting_mode?: ("uniform" | "density_ratio") | null;
+        };
+        /**
          * DistributionalReportRef
          * @description Stable handle for persisted distributional-impact reports read by equity and policy-governance workflows.
          */
@@ -14959,6 +15008,24 @@ export interface components {
             meta: components["schemas"]["ApiMeta"];
             /** Profiles */
             profiles?: components["schemas"]["ModelProfileInfo"][];
+        };
+        /**
+         * MoneyUnit
+         * @description Money unit public type.
+         */
+        MoneyUnit: {
+            /** Currency */
+            currency: string;
+            /**
+             * Kind
+             * @default money
+             * @constant
+             */
+            kind: "money";
+            /** Nominal Year */
+            nominal_year?: number | null;
+            /** Price Base */
+            price_base?: string | null;
         };
         /**
          * MonitoredMetric

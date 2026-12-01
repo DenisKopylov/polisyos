@@ -76,6 +76,7 @@ __all__ = [
     "DuplicateAliasError",
     "EngineError",
     "EngineMetricsCollector",
+    "DistributionalArtifactSelection",
     "ExperimentState",
     "FanOutConfig",
     "FanOutNode",
@@ -122,6 +123,7 @@ __all__ = [
     "WorkflowReport",
     "WorkflowRunnerBackend",
     "WorkflowRunnerConfig",
+    "WorkflowStateFinalization",
     "WorkflowSpec",
     "WorkflowSpecError",
     "WorkflowTimeoutError",
@@ -242,6 +244,10 @@ _EXPORTS = {
         "polisyos.scientist.orchestration.engine.state",
         "ExperimentState",
     ),
+    "DistributionalArtifactSelection": (
+        "polisyos.scientist.orchestration.engine.state",
+        "DistributionalArtifactSelection",
+    ),
     "WorkflowSpec": (
         "polisyos.scientist.orchestration.engine.workflow_spec",
         "WorkflowSpec",
@@ -265,6 +271,10 @@ _EXPORTS = {
     "WorkflowReport": (
         "polisyos.scientist.orchestration.engine.executor",
         "WorkflowReport",
+    ),
+    "WorkflowStateFinalization": (
+        "polisyos.scientist.orchestration.engine.finalization",
+        "WorkflowStateFinalization",
     ),
     "WorkflowExecutor": (
         "polisyos.scientist.orchestration.engine.executor",

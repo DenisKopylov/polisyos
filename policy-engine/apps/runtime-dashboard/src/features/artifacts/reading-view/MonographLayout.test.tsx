@@ -338,6 +338,91 @@ describe("MonographLayout", () => {
     ).toContain("Loser count unavailable");
   });
 
+  it("binds distributional shares and cohort counts to selected modeled rows", () => {
+    const reportRef = `sha256:${"a".repeat(64)}`;
+    const profileRef = `sha256:${"b".repeat(64)}`;
+    const sourceRef = `sha256:${"c".repeat(64)}`;
+    const document = buildDecisionPacketDocument({
+      ...packetPreview,
+      distributional: {
+        ...packetPreview.distributional,
+        report_ref: reportRef,
+        report_selector_ref: {
+          artifact_id: reportRef,
+          kind: "ir.distributional_report",
+          media_type: "application/json",
+          manifest_profile_sha256: profileRef,
+        },
+        source_simulation_ref: sourceRef,
+        winners_count: 1,
+        losers_count: 1,
+        neutral_count: 0,
+        winners_share: 0.5,
+        losers_share: 0.5,
+        neutral_share: 0,
+        vulnerable_losers_count: 1,
+        outcome_basis: {
+          kind: "modeled_cohort_partition",
+          dimension: "income_quintile",
+          metric_id: "income_change_pct",
+          report_artifact_id: reportRef,
+          report_manifest_profile_sha256: profileRef,
+          source_simulation_ref: sourceRef,
+          winners_cohort_ids: ["upper"],
+          losers_cohort_ids: ["lower"],
+          neutral_cohort_ids: [],
+          denominator_count: "10",
+          denominator_scope: "selected_modeled_agent_rows",
+          population_coverage_status: "not_established",
+        },
+        breakdowns: [
+          {
+            dimension: "income_quintile",
+            dimension_label: "Income groups",
+            primary_metric: "income_change_pct",
+            primary_metric_unit: "percent",
+            denominator_count: 10,
+            denominator_scope: "selected_modeled_agent_rows",
+            population_coverage_status: "not_established",
+            cohorts: [
+              {
+                cohort_id: "lower",
+                cohort_label: "Lower half",
+                member_count: 5,
+                population_share: 0.5,
+                delta: -0.7,
+                impact_direction: "negative",
+                is_vulnerable: true,
+              },
+              {
+                cohort_id: "upper",
+                cohort_label: "Upper half",
+                member_count: 5,
+                population_share: 0.5,
+                delta: 0.14,
+                impact_direction: "positive",
+                is_vulnerable: false,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const distributional = document?.sections.find(
+      (section) => section.id === "distributional",
+    );
+
+    expect(distributional?.lede).toContain(
+      "Shares among 10 selected modeled rows",
+    );
+    expect(distributional?.lede).toContain(
+      "External target-population coverage is not established",
+    );
+    expect(distributional?.highlights?.[0]).toContain(
+      "Lower half: 5/10 selected modeled rows (50%)",
+    );
+  });
+
   it.each([false, true])(
     "keeps the diagnostic caveat in evidence and recommendation with authored copy %s",
     (authored) => {

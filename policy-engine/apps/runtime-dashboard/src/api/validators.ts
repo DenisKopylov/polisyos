@@ -7030,26 +7030,182 @@ const predictiveCoverageDiagnosticPreviewSchema = z.object({
   scenarios: z.array(predictiveCoverageScenarioPreviewSchema),
 });
 
-const artifactContentPreviewSchema = z.object({
-  artifact_id: z.string(),
-  manifest_profile_sha256: z
-    .string()
-    .regex(/^sha256:[0-9a-f]{64}$/)
-    .nullable()
-    .optional(),
-  kind: z.string(),
-  media_type: z.string(),
-  mode: z.enum(["json", "text", "binary"]),
-  canon_read_status: optionalCanonReadStatusSchema,
-  size_bytes: z.number().int().nonnegative(),
-  max_bytes: z.number().int().positive(),
-  truncated: z.boolean().default(false),
-  preview: z.unknown().optional(),
-  decision_packet_preview: decisionPacketPreviewSchema.nullable().optional(),
-  predictive_coverage_diagnostic: predictiveCoverageDiagnosticPreviewSchema
-    .nullable()
-    .optional(),
-});
+const distributionalHistogramBinSchema = z
+  .object({
+    lower_edge: z.number(),
+    upper_edge: z.number(),
+    probability: z.number().min(0).max(1),
+  })
+  .strict()
+  .superRefine((bin, context) => {
+    if (bin.lower_edge >= bin.upper_edge) {
+      context.addIssue({
+        code: "custom",
+        path: ["upper_edge"],
+        message: "distributional_histogram_bin_edges_not_increasing",
+      });
+    }
+  });
+
+const distributionalHistogramMoneyUnitSchema = z
+  .object({
+    kind: z.literal("money"),
+    currency: z.string().regex(/^[A-Z]{3}$/u),
+    nominal_year: z.number().int().min(1900).max(2100).nullable(),
+    price_base: z.string().max(64).nullable(),
+  })
+  .strict();
+
+const distributionalHistogramSourceRefSchema = z
+  .object({
+    artifact_id: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+    kind: z.string().min(1),
+    media_type: z.literal("application/json"),
+    manifest_profile_sha256: z.string().regex(/^sha256:[0-9a-f]{64}$/u),
+  })
+  .strict();
+
+const measuredDistributionalHistogramSchema = z
+  .object({
+    authority_scope: z.literal("descriptive_only"),
+    measurement_status: z.literal("measured"),
+    reason_code: z.literal("none"),
+    role: z.enum(["baseline", "counterfactual"]),
+    slot_id: z.string().min(1),
+    unit_id: z.string().min(1),
+    unit: distributionalHistogramMoneyUnitSchema,
+    source_snapshot_ref: distributionalHistogramSourceRefSchema,
+    sample_size: z.number().int().positive(),
+    weighting_mode: z.string().min(1),
+    bins: z.array(distributionalHistogramBinSchema).min(1),
+  })
+  .strict();
+
+const notMeasuredDistributionalHistogramSchema = z
+  .object({
+    authority_scope: z.literal("descriptive_only"),
+    measurement_status: z.literal("not_measured"),
+    reason_code: z.enum([
+      "measurement_basis_absent",
+      "selected_run_unavailable",
+      "distribution_attempt_not_selected",
+      "simulation_attempt_not_selected",
+      "outcome_unit_not_established",
+      "source_size_limit",
+    ]),
+    role: z.null(),
+    slot_id: z.null(),
+    unit_id: z.null(),
+    unit: z.null(),
+    source_snapshot_ref: z.null(),
+    sample_size: z.null(),
+    weighting_mode: z.null(),
+    bins: z.array(distributionalHistogramBinSchema).length(0),
+  })
+  .strict();
+
+const invalidSourceDistributionalHistogramSchema = z
+  .object({
+    authority_scope: z.literal("descriptive_only"),
+    measurement_status: z.literal("invalid_source"),
+    reason_code: z.enum([
+      "measurement_basis_invalid",
+      "selected_run_identity_mismatch",
+      "leaf_not_selected_run_output",
+      "simulation_invocation_not_selected",
+      "execution_source_not_admitted",
+      "source_edges_invalid",
+      "source_snapshot_mismatch",
+      "distribution_bins_invalid",
+    ]),
+    role: z.null(),
+    slot_id: z.null(),
+    unit_id: z.null(),
+    unit: z.null(),
+    source_snapshot_ref: z.null(),
+    sample_size: z.null(),
+    weighting_mode: z.null(),
+    bins: z.array(distributionalHistogramBinSchema).length(0),
+  })
+  .strict();
+
+/** Strict API-owned projection of one selected marginal distribution. */
+export const distributionalHistogramPreviewSchema = z
+  .discriminatedUnion("measurement_status", [
+    measuredDistributionalHistogramSchema,
+    notMeasuredDistributionalHistogramSchema,
+    invalidSourceDistributionalHistogramSchema,
+  ])
+  .superRefine((histogram, context) => {
+    if (histogram.measurement_status !== "measured") {
+      return;
+    }
+
+    const probabilityTotal = histogram.bins.reduce(
+      (total, bin) => total + bin.probability,
+      0,
+    );
+    if (Math.abs(probabilityTotal - 1) > 1e-6) {
+      context.addIssue({
+        code: "custom",
+        path: ["bins"],
+        message: "distributional_histogram_probability_total_not_one",
+      });
+    }
+
+    for (let index = 1; index < histogram.bins.length; index += 1) {
+      const previousUpperEdge = histogram.bins[index - 1]?.upper_edge;
+      const currentLowerEdge = histogram.bins[index]?.lower_edge;
+      if (
+        previousUpperEdge !== undefined &&
+        currentLowerEdge !== undefined &&
+        Math.abs(previousUpperEdge - currentLowerEdge) > 1e-9
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["bins", index, "lower_edge"],
+          message: "distributional_histogram_bins_not_contiguous",
+        });
+      }
+    }
+  });
+
+const artifactContentPreviewSchema = z
+  .object({
+    artifact_id: z.string(),
+    manifest_profile_sha256: z
+      .string()
+      .regex(/^sha256:[0-9a-f]{64}$/)
+      .nullable()
+      .optional(),
+    kind: z.string(),
+    media_type: z.string(),
+    mode: z.enum(["json", "text", "binary"]),
+    canon_read_status: optionalCanonReadStatusSchema,
+    size_bytes: z.number().int().nonnegative(),
+    max_bytes: z.number().int().positive(),
+    truncated: z.boolean().default(false),
+    preview: z.unknown().optional(),
+    decision_packet_preview: decisionPacketPreviewSchema.nullable().optional(),
+    predictive_coverage_diagnostic: predictiveCoverageDiagnosticPreviewSchema
+      .nullable()
+      .optional(),
+    distributional_histogram: distributionalHistogramPreviewSchema
+      .nullable()
+      .optional(),
+  })
+  .superRefine((preview, context) => {
+    if (
+      preview.distributional_histogram &&
+      preview.kind !== "ir.discrete_distribution_summary"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["distributional_histogram"],
+        message: "distributional_histogram_kind_mismatch",
+      });
+    }
+  });
 
 const artifactSchemaViewSchema = z.object({
   artifact_id: z.string(),
@@ -8746,6 +8902,9 @@ export type RunAgentsPayload = z.infer<typeof runAgentsSchema>;
 export type RunWorkflowPayload = z.infer<typeof runWorkflowSchema>;
 export type ArtifactManifestPayload = z.infer<typeof artifactManifestSchema>;
 export type ArtifactContentPayload = z.infer<typeof artifactContentSchema>;
+export type DistributionalHistogramPreview = z.infer<
+  typeof distributionalHistogramPreviewSchema
+>;
 export type ArtifactSchemaPayload = z.infer<typeof artifactSchemaSchema>;
 export type ArtifactLineagePayload = z.infer<typeof artifactLineageSchema>;
 export type BureaucraticRenderPayload = z.infer<

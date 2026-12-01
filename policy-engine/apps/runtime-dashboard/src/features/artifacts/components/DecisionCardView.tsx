@@ -14,7 +14,10 @@ import MetricValidationComparisonTable from "@/features/artifacts/components/Met
 import HTEOutcomeView, {
   InvalidHTEOutcomeView,
 } from "@/features/artifacts/components/HTEOutcomeView";
-import { ReportedIntervalSummary } from "@/features/artifacts/components/simulation/MetricsPanel";
+import {
+  ReportedIntervalSummary,
+  reportedIntervalBoundFormat,
+} from "@/features/artifacts/components/simulation/MetricsPanel";
 import {
   buildArtifactHref,
   type ArtifactView,
@@ -359,6 +362,10 @@ export default function DecisionCardView({
                       unit={metric.unit ? ` ${metric.unit}` : ""}
                       disputed={Boolean(metric.assumptionWarnings?.length)}
                       identifiability={metricIdentifiability(metric)}
+                      boundFormat={{
+                        ...reportedIntervalBoundFormat,
+                        minimumFractionDigits: 2,
+                      }}
                       className="mt-3"
                       height={78}
                     />
@@ -547,8 +554,13 @@ export default function DecisionCardView({
               </p>
               <p className="text-muted text-xs">
                 {t(
-                  "pages.artifacts.simulation.distributionalPanel.populationShare",
+                  card.distributional.modeledRowsDenominator
+                    ? "pages.artifacts.simulation.distributionalPanel.populationShareBasis"
+                    : "pages.artifacts.simulation.distributionalPanel.populationShareBasisUnknown",
                   {
+                    denominator:
+                      card.distributional.modeledRowsDenominator?.count ??
+                      t("common.unavailable"),
                     winners:
                       card.distributional.winnersShare === null
                         ? t("common.unavailable")

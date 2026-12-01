@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactManifest
     from polisyos.core.artifacts.ids import ArtifactID
     from polisyos.core.artifacts.protocol import ArtifactStore
+    from polisyos.core.contracts import DistributionalHistogramPreview
 
     from .lineage import LineageService
 
@@ -70,6 +71,7 @@ RedactionHook = Callable[[Any, PreviewMode], Any]
 _SENSITIVE_KIND_MARKERS = ("secret", "token", "credential", "password", "key_material")
 _REDACTED_PREVIEW = "[REDACTED]"
 _MAX_PREDICTIVE_COVERAGE_SOURCE_BYTES = 2_000_000
+_DISTRIBUTIONAL_HISTOGRAM_SCAN_SCOPE = "dashboard/public/export packets"
 INSPECTOR_JSON_MAX_DEPTH = 128
 INSPECTOR_JSON_MAX_ELEMENTS = 100_000
 INSPECTOR_MANIFEST_MAX_BYTES = 1_000_000
@@ -916,6 +918,8 @@ class ArtifactInspectorService:
         manifest: ArtifactManifest | None = None,
         manifest_read: CoreJsonManifestBoundedRead | None = None,
         allow_candidate_predictive_diagnostic_surface: bool = False,
+        distributional_histogram_projection: DistributionalHistogramPreview | None = None,
+        allow_candidate_distributional_histogram_surface: bool = False,
         technical_inspection_evidence_ref: ArtifactRef | None = None,
     ) -> ArtifactContentPreview:
         """Return a bounded, redacted content preview for an artifact payload.
@@ -931,6 +935,13 @@ class ArtifactInspectorService:
                 clamped to [1024, 2_000_000].
             allow_candidate_predictive_diagnostic_surface: Explicitly admit the
                 reader-materialized predictive diagnostic sidecar. Defaults off.
+            distributional_histogram_projection: Route-verified, source-bound
+                projection for one selected distribution leaf. When supplied,
+                the ordinary JSON preview is withheld.
+            allow_candidate_distributional_histogram_surface: Admit the exact
+                descriptive projection when its selected source is fully
+                verified and the only missing signal is the ordinary authority
+                surface signal. Defaults off.
             technical_inspection_evidence_ref: Exact selected evidence for the fixed
                 technical-inspection purpose, reverified at this read.
 
@@ -1009,31 +1020,69 @@ class ArtifactInspectorService:
             mode = "binary"
             preview = preview_bytes.hex()
 
-        self._assert_surface_admission_allowed(
-            preview if mode == "json" else data,
-            artifact_id=artifact_id,
-            manifest=manifest,
-            surface="artifact",
-            scope="raw artifact content/download routes",
-            technical_inspection_evidence_ref=technical_inspection_evidence_ref,
-        )
-        preview = _apply_redaction_hook(
-            hooks=self._redaction_hooks,
-            artifact_kind=manifest.kind,
-            mode=mode,
-            preview=preview,
-        )
-        preview = _apply_secret_pii_redaction(
-            preview,
-            artifact_id=str(artifact_id),
-        )
+        if distributional_histogram_projection is not None:
+            if (
+                manifest.kind != "ir.discrete_distribution_summary"
+                or mode != "json"
+                or truncated
+                or distributional_histogram_projection.authority_scope != "descriptive_only"
+            ):
+                raise ValueError("distributional histogram projection does not match selection")
+            if (
+                allow_candidate_distributional_histogram_surface
+                and distributional_histogram_projection.measurement_status != "measured"
+            ):
+                raise ValueError("candidate histogram admission requires measured source proof")
+            preview = None
+
+        if distributional_histogram_projection is not None:
+            if allow_candidate_distributional_histogram_surface:
+                self._assert_candidate_distributional_histogram_surface_allowed(
+                    distributional_histogram_projection,
+                    artifact_id=artifact_id,
+                    manifest=manifest,
+                )
+            else:
+                self._assert_surface_admission_allowed(
+                    distributional_histogram_projection.model_dump(mode="json"),
+                    artifact_id=artifact_id,
+                    manifest=manifest,
+                    surface="artifact",
+                    scope=_DISTRIBUTIONAL_HISTOGRAM_SCAN_SCOPE,
+                    technical_inspection_evidence_ref=technical_inspection_evidence_ref,
+                )
+        else:
+            self._assert_surface_admission_allowed(
+                preview if mode == "json" else data,
+                artifact_id=artifact_id,
+                manifest=manifest,
+                surface="artifact",
+                scope="raw artifact content/download routes",
+                technical_inspection_evidence_ref=technical_inspection_evidence_ref,
+            )
+        if distributional_histogram_projection is None:
+            preview = _apply_redaction_hook(
+                hooks=self._redaction_hooks,
+                artifact_kind=manifest.kind,
+                mode=mode,
+                preview=preview,
+            )
+            preview = _apply_secret_pii_redaction(
+                preview,
+                artifact_id=str(artifact_id),
+            )
         predictive_coverage_diagnostic = (
             _predictive_coverage_preview(
                 preview,
                 manifest,
                 canon_read_status=canon_read_status,
             )
-            if allow_candidate_predictive_diagnostic_surface and mode == "json" and not truncated
+            if (
+                distributional_histogram_projection is None
+                and allow_candidate_predictive_diagnostic_surface
+                and mode == "json"
+                and not truncated
+            )
             else None
         )
         decision_packet_preview = (
@@ -1055,6 +1104,7 @@ class ArtifactInspectorService:
             preview=preview,
             decision_packet_preview=decision_packet_preview,
             predictive_coverage_diagnostic=predictive_coverage_diagnostic,
+            distributional_histogram=distributional_histogram_projection,
         )
 
     def get_schema_view(
@@ -1228,6 +1278,53 @@ class ArtifactInspectorService:
             require_cas_integrity=True,
         )
         if decision.blocking or decision.visible_downgrade:
+            raise ArtifactSurfaceAdmissionError(decision)
+
+    def _assert_candidate_distributional_histogram_surface_allowed(
+        self,
+        projection: DistributionalHistogramPreview,
+        *,
+        artifact_id: ArtifactID,
+        manifest: ArtifactManifest,
+    ) -> None:
+        """Admit only a verified descriptive histogram with one missing base signal."""
+        decision = authority_surface_decision(
+            projection.model_dump(mode="json"),
+            surface="dashboard",
+            purpose="dashboard_display",
+            artifact_ref_or_route=(f"artifact-inspector://{artifact_id}/distributional-histogram"),
+            secret_pii_scope=_DISTRIBUTIONAL_HISTOGRAM_SCAN_SCOPE,
+            block_on_secret_findings=True,
+            artifact_store=self._store,
+            artifact_id=artifact_id,
+            artifact_ref=_artifact_ref_for_manifest(manifest),
+            require_cas_integrity=True,
+            missing_authority_disposition="downgrade",
+            missing_boundary_disposition="downgrade",
+        )
+        base_rows = [row for row in decision.authority_contributors if row.basis == "base_surface"]
+        selected_rows = [
+            row for row in decision.authority_contributors if row.basis == "selected_manifest"
+        ]
+        exact_missing_base_signal = (
+            len(base_rows) == 1
+            and base_rows[0].status == "downgraded"
+            and base_rows[0].reason == "authority_surface_signal_missing"
+            and not base_rows[0].blocking
+        )
+        selected_manifest_allows_artifact = all(
+            row.status == "allowed" and not row.blocking for row in selected_rows
+        )
+        if (
+            decision.blocking
+            or not exact_missing_base_signal
+            or not selected_manifest_allows_artifact
+            or decision.integrity_status != "verified"
+            or decision.secret_pii_finding_kinds
+            or decision.time_source_dispositions
+            or decision.s12_issue_codes
+            or decision.candidate_firewall_issue_codes
+        ):
             raise ArtifactSurfaceAdmissionError(decision)
 
 

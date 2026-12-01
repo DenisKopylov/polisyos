@@ -19,13 +19,17 @@ vi.mock("@/shared/charts", () => ({
   UncertaintyBand: ({
     bands,
     identifiability,
+    boundFormat,
   }: {
     bands: Array<{ level: number }>;
     identifiability: string;
+    boundFormat?: Intl.NumberFormatOptions;
   }) => (
     <div
       data-identifiability={identifiability}
       data-level={bands[0]?.level}
+      data-bound-min-fraction={boundFormat?.minimumFractionDigits}
+      data-bound-max-fraction={boundFormat?.maximumFractionDigits}
       data-testid="decision-metric-uncertainty"
     />
   ),
@@ -65,7 +69,8 @@ describe("DecisionCardView", () => {
       locale: "en",
       losingCount: "Loser count",
       losingShare: "Loser share",
-      shareLabel: "Modeled population shares",
+      shareLabel:
+        "Modeled population shares; selected-row denominator unavailable.",
       unavailable: "Unavailable",
       winningCount: "Winner count",
       winningShare: "Winner share",
@@ -74,7 +79,8 @@ describe("DecisionCardView", () => {
       locale: "uk",
       losingCount: "Кількість когорт із втратою",
       losingShare: "Частка населення в когортах із втратою",
-      shareLabel: "Модельовані частки населення",
+      shareLabel:
+        "Модельовані частки населення; знаменник вибраних рядків недоступний.",
       unavailable: "Недоступно",
       winningCount: "Кількість когорт із виграшем",
       winningShare: "Частка населення в когортах із виграшем",
@@ -138,11 +144,14 @@ describe("DecisionCardView", () => {
           );
           expect(await screen.findByText(counts.join(" / "))).toBeVisible();
           expect(
-            screen.getByText(
-              (text) =>
-                normalizePercentSpacing(text) ===
-                `${shareLabel} ${shares.join(" / ")}`,
-            ),
+            screen.getByText((text) => {
+              const normalized =
+                normalizePercentSpacing(text).toLocaleLowerCase(locale);
+              const expected = normalizePercentSpacing(
+                `${shareLabel} ${winningShare} ${shares[0]}. ${losingShare} ${shares[1]}.`,
+              ).toLocaleLowerCase(locale);
+              return normalized.includes(expected);
+            }),
           ).toBeVisible();
 
           rendered.rerender(
@@ -177,6 +186,90 @@ describe("DecisionCardView", () => {
       }
     },
   );
+
+  it("labels distributional shares with their selected-row denominator", async () => {
+    const reportRef = `sha256:${"a".repeat(64)}`;
+    const profileRef = `sha256:${"b".repeat(64)}`;
+    const sourceRef = `sha256:${"c".repeat(64)}`;
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{
+          governance: { verdict: "review" },
+          distributional: {
+            report_ref: reportRef,
+            report_selector_ref: {
+              artifact_id: reportRef,
+              kind: "ir.distributional_report",
+              media_type: "application/json",
+              manifest_profile_sha256: profileRef,
+            },
+            source_simulation_ref: sourceRef,
+            winners_count: 1,
+            losers_count: 1,
+            neutral_count: 0,
+            winners_share: 0.5,
+            losers_share: 0.5,
+            neutral_share: 0,
+            vulnerable_losers_count: 1,
+            outcome_basis: {
+              kind: "modeled_cohort_partition",
+              dimension: "income_quintile",
+              metric_id: "income_change_pct",
+              report_artifact_id: reportRef,
+              report_manifest_profile_sha256: profileRef,
+              source_simulation_ref: sourceRef,
+              winners_cohort_ids: ["Q5"],
+              losers_cohort_ids: ["Q1"],
+              neutral_cohort_ids: [],
+              denominator_count: "10",
+              denominator_scope: "selected_modeled_agent_rows",
+              population_coverage_status: "not_established",
+            },
+            breakdowns: [
+              {
+                dimension: "income_quintile",
+                dimension_label: "Income quintiles",
+                primary_metric: "income_change_pct",
+                denominator_count: 10,
+                denominator_scope: "selected_modeled_agent_rows",
+                population_coverage_status: "not_established",
+                cohorts: [
+                  {
+                    cohort_id: "Q1",
+                    cohort_label: "Q1",
+                    member_count: 5,
+                    population_share: 0.5,
+                    delta: -1,
+                    is_vulnerable: true,
+                    impact_direction: "negative",
+                  },
+                  {
+                    cohort_id: "Q5",
+                    cohort_label: "Q5",
+                    member_count: 5,
+                    population_share: 0.5,
+                    delta: 1,
+                    is_vulnerable: false,
+                    impact_direction: "positive",
+                  },
+                ],
+              },
+            ],
+          },
+        }}
+      />,
+    );
+
+    expect(
+      await screen.findByText(/Shares among 10 selected modeled rows/),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        /External target-population coverage is not established/,
+      ),
+    ).toBeVisible();
+  });
 
   it.each([0.8, null])(
     "shows a reported interval with level %s even when simulation metrics are absent",
@@ -324,6 +417,14 @@ describe("DecisionCardView", () => {
     expect(screen.getByTestId("decision-metric-uncertainty")).toHaveAttribute(
       "data-level",
       "0.8",
+    );
+    expect(screen.getByTestId("decision-metric-uncertainty")).toHaveAttribute(
+      "data-bound-min-fraction",
+      "2",
+    );
+    expect(screen.getByTestId("decision-metric-uncertainty")).toHaveAttribute(
+      "data-bound-max-fraction",
+      "3",
     );
     expect(screen.getByText(/80%.*monte_carlo.*Budget envelope/)).toBeVisible();
     expect(screen.getByText(/0\.40.*0\.60.*Level unknown/)).toBeVisible();

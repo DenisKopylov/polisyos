@@ -62,6 +62,18 @@ if TYPE_CHECKING:
     )
 
 
+def _open_n5_replay_store(cas_root: str, *, tenant_id: str, cell_id: str) -> CoreJSONArtifactStore:
+    """Open the action's explicit local CAS with exact profile read support."""
+    store = artifacts.build_artifact_store(
+        artifacts.ArtifactStoreConfig(backend="filesystem", root=str(Path(cas_root))),
+        tenant_id=tenant_id,
+        cell_id=cell_id,
+    )
+    if not artifacts.matches_runtime_protocol(store, artifacts.CoreJSONArtifactStore):
+        raise ValueError("n5_replay_profile_store_not_established")
+    return store
+
+
 class N5ReplayProducerBasis(BaseModel):
     """Unsigned candidate statement and its source-selected result."""
 
@@ -272,7 +284,6 @@ def observe_n5_replay_native_preflight(
     action: N5ReplayNativePreflightAction,
 ) -> N5ReplayNativePreflightObservation:
     """Rebuild and observe the selected owner seam without calling the kernel."""
-    from polisyos.core.artifacts import FileSystemCAS
     from polisyos.foundry.methods import MethodRegistry
     from polisyos.runtime.quality.acquisition_evaluation import (
         rebuild_selected_candidate_n5_request,
@@ -291,7 +302,7 @@ def observe_n5_replay_native_preflight(
     if type(action) is not N5ReplayNativePreflightAction:
         raise ValueError("n5_replay_native_preflight_untyped")
     spec = action.launch_spec
-    store = FileSystemCAS(Path(action.cas_root)).for_tenant(spec.tenant_id, spec.cell_id)
+    store = _open_n5_replay_store(action.cas_root, tenant_id=spec.tenant_id, cell_id=spec.cell_id)
     config, _ = _read_n5_versioned_core_json(
         store,
         spec.prepared_configuration_ref,
@@ -1200,7 +1211,6 @@ def execute_original_n5_producer(
     action: N5OriginalProducerAction,
 ) -> tuple[N5OriginalProducerExecution, artifacts.ArtifactRef]:
     """Produce an actual candidate original using a distinct zero-USD job ledger."""
-    from polisyos.core.artifacts import FileSystemCAS
     from polisyos.foundry.methods import MethodRegistry
     from polisyos.runtime.quality.generation_cycle import persist_joint_simulation_result
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHorizonController
@@ -1216,7 +1226,9 @@ def execute_original_n5_producer(
     ledger_path = Path(action.ledger_path)
     if ledger_path.exists() or ledger_path.is_symlink():
         raise ValueError("n5_original_ledger_not_fresh")
-    store = FileSystemCAS(Path(action.cas_root)).for_tenant(action.tenant_id, action.cell_id)
+    store = _open_n5_replay_store(
+        action.cas_root, tenant_id=action.tenant_id, cell_id=action.cell_id
+    )
     tenant = artifacts.ArtifactTenantContextInfo(tenant_id=action.tenant_id, cell_id=action.cell_id)
     canon = CanonSpec(forbid_floats=False, forbid_nan_inf=True, exclude_none=False)
     action_ref = store.put_json(
@@ -1352,7 +1364,6 @@ def run_original_n5_producer(
     *, action: N5OriginalProducerAction, workspace: Path
 ) -> N5OriginalProducerOutcome:
     """Launch and independently reopen one candidate original producer result."""
-    from polisyos.core.artifacts import FileSystemCAS
     from polisyos.runtime.quality.acquisition_evaluation import (
         rebuild_selected_candidate_n5_request,
     )
@@ -1391,7 +1402,9 @@ def run_original_n5_producer(
     if returncode != 0:
         raise ValueError("n5_original_child_failed")
     outcome = N5OriginalProducerOutcome.model_validate_json(_worker_result_payload(stdout))
-    store = FileSystemCAS(Path(action.cas_root)).for_tenant(action.tenant_id, action.cell_id)
+    store = _open_n5_replay_store(
+        action.cas_root, tenant_id=action.tenant_id, cell_id=action.cell_id
+    )
     persisted, _ = _read_n5_versioned_core_json(
         store,
         outcome.execution_ref,
@@ -1455,7 +1468,6 @@ def execute_blind_n5_replay(action: N5BlindReplayAction) -> N5BlindReplayExecuti
     This function accepts no original result. Its caller must establish the
     current appointment before launching the separate process.
     """
-    from polisyos.core.artifacts import FileSystemCAS
     from polisyos.foundry.methods import MethodRegistry
     from polisyos.runtime.quality.generation_cycle import persist_joint_simulation_result
     from polisyos.runtime.quality.joint_simulation_horizon import (
@@ -1488,7 +1500,7 @@ def execute_blind_n5_replay(action: N5BlindReplayAction) -> N5BlindReplayExecuti
         or spec.scope not in config.authorized_scopes
     ):
         raise ValueError("n5_replay_child_demonstration_trust_not_established")
-    store = FileSystemCAS(Path(action.cas_root)).for_tenant(spec.tenant_id, spec.cell_id)
+    store = _open_n5_replay_store(action.cas_root, tenant_id=spec.tenant_id, cell_id=spec.cell_id)
     trust = _trust(config)
     verifier = N5ReplayAppointmentResolver(store=store)
     appointment, appointment_ref, issuer_key, issuer = verifier._signed(

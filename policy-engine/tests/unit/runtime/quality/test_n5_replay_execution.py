@@ -23,6 +23,7 @@ from polisyos.runtime.quality.n5_replay_execution import (
     _begin_attempt,
     _blind_action_bytes,
     _open_diagnostic_budget,
+    _open_n5_replay_store,
     _process_group_quiescent,
     _read_blind_action,
     _require_observed_executor,
@@ -119,12 +120,16 @@ def test_unappointed_child_cannot_open_store_or_ledger(tmp_path: Path) -> None:
     assert "original_result_ref" not in action.model_dump(mode="json")
 
 
-def test_blind_action_roundtrip_retains_exact_bytes_and_no_original_result(tmp_path: Path) -> None:
+def test_blind_action_roundtrip_retains_exact_bytes_and_no_original_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from polisyos.core import artifacts
     from polisyos.core.canon import CanonSpec
 
+    spec = _spec()
+    cas_root = tmp_path / "cas"
     action = N5BlindReplayAction(
-        launch_spec=_spec(),
+        launch_spec=spec,
         demonstration_trust=N5ReplayDeploymentConfig(
             trusted_keys=(
                 N5ReplayPublicKey(
@@ -137,27 +142,39 @@ def test_blind_action_roundtrip_retains_exact_bytes_and_no_original_result(tmp_p
             ),
             trust_root_class="demonstration_test_root",
         ),
-        component_provenance_ref=_spec().execution_profile_ref,
-        cas_root=str(tmp_path / "cas"),
+        component_provenance_ref=spec.execution_profile_ref,
+        cas_root=str(cas_root),
         diagnostic_ledger_path=str(tmp_path / "ledger"),
         quota_units=1,
         attempt_number=1,
     )
-    store = artifacts.FileSystemCAS(tmp_path / "cas")
+    legacy_store = artifacts.FileSystemCAS(cas_root).for_tenant(spec.tenant_id, spec.cell_id)
     raw = _blind_action_bytes(action)
-    ref = store.put_json(
+    ref = legacy_store.put_json(
         action.model_dump(mode="json"),
         artifacts.PutOptions(
             kind="runtime.quality.n5_blind_replay_action",
             media_type="application/json",
             schema=artifacts.SchemaInfo(name=action.schema_version, version="1.0"),
+            tenant_context=artifacts.ArtifactTenantContextInfo(
+                tenant_id=spec.tenant_id, cell_id=spec.cell_id
+            ),
         ),
         canon_spec=CanonSpec(forbid_floats=False, forbid_nan_inf=True, exclude_none=False),
         return_selected_profile=True,
     )
+    monkeypatch.setenv("POLISYOS_CAS_BACKEND", "s3")
+    ignored_root = tmp_path / "ignored-cas"
+    monkeypatch.setenv("POLISYOS_CAS_ROOT", str(ignored_root))
+    store = _open_n5_replay_store(action.cas_root, tenant_id=spec.tenant_id, cell_id=spec.cell_id)
     digest = security.raw_content_hash(raw)
     assert store.get_bytes(ref) == raw
     assert _read_blind_action(store, ref, digest) == action
+    assert not ignored_root.exists()
+    for tenant_id, cell_id in (("other-tenant", spec.cell_id), (spec.tenant_id, "other-cell")):
+        other = _open_n5_replay_store(action.cas_root, tenant_id=tenant_id, cell_id=cell_id)
+        with pytest.raises(artifacts.ArtifactOwnershipError):
+            _read_blind_action(other, ref, digest)
     for forbidden in (
         "original_execution_ref",
         "original_result_ref",

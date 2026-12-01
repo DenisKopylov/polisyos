@@ -638,12 +638,107 @@ def _passing_fixture(
     )
 
 
+def _publish_eval_safety_source_attempt(
+    *,
+    store: FileSystemCAS,
+    control_store: ControlPlaneStore,
+    core_runs_root: Path,
+    run_id: str,
+    compiled_ref: CoreArtifactRef,
+) -> CoreArtifactRef:
+    """Persist one selected compiled fixture with its actual fenced Core attempt."""
+    from polisyos.core import registry, run
+    from polisyos.runtime.http.services.adapters.core_run import (
+        derive_control_job_core_run_id,
+        derive_core_run_dir,
+    )
+    from polisyos.runtime.http.services.control.job_attempt_publication import (
+        ControlJobAttemptPublicationMixin,
+    )
+
+    tenant_id, cell_id = "tenant-1", "cell-a"
+    payload_ref = store.put_json(
+        {"tenant_id": tenant_id, "cell_id": cell_id, "run_id": run_id},
+        PutOptions(
+            kind="runtime.control_job_payload.natural_language_run",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.runtime.ControlJobPayload", version="1.0"),
+        ),
+    )
+    job = control_store.create_job(
+        job_id=f"job-{run_id}",
+        kind="natural_language_run",
+        run_id=run_id,
+        pipeline_id=None,
+        requested_execution_profile=None,
+        effective_execution_profile="dev",
+        policy_flags={},
+        capability_manifest_ref=None,
+        payload_ref=str(payload_ref.artifact_id),
+        submitted_by=None,
+    )
+    worker_id = "eval-safety-source-fixture"
+    leased = control_store.lease_next_job(worker_id=worker_id, lease_seconds=60)
+    assert leased is not None and leased.job_id == job.job_id
+    with control_store.job_execution_fence(
+        job_id=job.job_id, worker_id=worker_id, attempt=leased.attempt
+    ):
+        core_run_id = derive_control_job_core_run_id(
+            job_id=job.job_id, control_run_id=run_id, attempt=leased.attempt
+        )
+        context = run.RunContext.start(
+            store,
+            registry.build_default_registry_bundle(store).bundle_ref,
+            producer=ProducerInfo(component="tests.eval_safety_source", version="1.0.0"),
+            run_dir=derive_core_run_dir(core_runs_root, core_run_id),
+            run_id=core_run_id,
+            tenant_id=tenant_id,
+            cell_id=cell_id,
+        )
+        context.update_manifest(control_job_id=job.job_id, execution_profile="dev")
+        context.add_output(compiled_ref)
+        manifest_ref = context.finalize(status="ok")
+        control_store.complete_job(
+            job_id=job.job_id,
+            run_id=run_id,
+            progress={
+                "state": "completed",
+                "phase": "natural_language_run",
+                "run_id": run_id,
+                **ControlJobAttemptPublicationMixin._core_run_progress_fields(
+                    job=leased, core_run_id=core_run_id, manifest_ref=manifest_ref
+                ),
+                "compiled_recursive_generation_cycle_ref": str(compiled_ref.artifact_id),
+                "compiled_recursive_generation_cycle_artifact_ref": compiled_ref.model_dump(
+                    mode="json"
+                ),
+            },
+        )
+    return payload_ref
+
+
 def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An owner-blocked persisted N6 run cannot supply a current N9 source."""
+    """A real N9 negative receipt is replayable only from an eligible N6 terminal."""
+    _exercise_persisted_eval_safety_source(tmp_path, monkeypatch, canonical_receipt=True)
 
+
+def test_persisted_eval_safety_source_checks_n6_before_parsing_receipt_payload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the eligible persisted N6 attempt reaches the parser for an invalid payload."""
+    _exercise_persisted_eval_safety_source(tmp_path, monkeypatch, canonical_receipt=False)
+
+
+def _exercise_persisted_eval_safety_source(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    canonical_receipt: bool,
+) -> None:
     import asyncio
     import sys
     from uuid import uuid4
@@ -660,7 +755,6 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         gy_content_hash,
         world_model_record_content_hash,
     )
-    from polisyos.runtime.http.services.adapters import core_run as core_run_adapter
     from polisyos.runtime.http.services.control.generation_cycle import (
         COMPILED_RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION,
         CompiledRecursiveGenerationCycleRun,
@@ -674,6 +768,7 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         GenerationCycleController,
         GenerationCycleRun,
         PendingN8ValuePort,
+        PromotionPortObservation,
         ValueGateReceipt,
         eligible_n9_source_for_run,
         generation_cycle_terminal_state,
@@ -725,11 +820,14 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     ) -> RecursiveGenerationCycleRun:
         recursive_controller = RecursiveGenerationCycleController.for_contract_testing(
             repo_root=REPO_ROOT,
+            artifact_store=store,
             cycle_controller_factory=lambda _node_ref, _problem: controller_type(
                 generation_port=_CounterexampleAwareGenerator(),
                 grounding_port=_CurrentValidGrounding(),
                 value_port=PendingN8ValuePort(),
                 repo_root=REPO_ROOT,
+                artifact_store=store,
+                authority_scope="contract_testing",
             ),
         )
         return asyncio.run(
@@ -853,73 +951,81 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         == reopened_world
     )
     promotion_runtime = PromotionRuntime(store=FileSystemCAS(tmp_path / "n9-cas"))
-    value_fixture = _receipt(world_record)
-    value = ValueGateReceipt(
-        schema_version=value_fixture.schema_version,
-        candidate_id=candidate.candidate_id,
-        evaluation_mode=fixture.intake.mode_resolution.canonical_mode,
-        selected_method_fqn=value_fixture.selected_method_fqn,
-        method_selection_trace=value_fixture.method_selection_trace,
-        identification_status=value_fixture.identification_status,
-        value_outer_set=value_fixture.value_outer_set,
-        transport_receipt=value_fixture.transport_receipt,
-        calibration_receipt=value_fixture.calibration_receipt,
-        world_model_record_id=value_fixture.world_model_record_id,
-        world_model_record_content_hash=value_fixture.world_model_record_content_hash,
-        value_ref=value_fixture.value_ref,
-        wall_time_ms=value_fixture.wall_time_ms,
-        wmr_cache_status=value_fixture.wmr_cache_status,
-        k_world_ref_before=value_fixture.k_world_ref_before,
-        k_world_ref_after=value_fixture.k_world_ref_after,
-    )
-    assert all(predicate.satisfied for predicate in value.decisive_consistency_predicates())
-    admitted = _positive_epoch_admitted_batch(
-        runtime=promotion_runtime,
-        problem=problem,
-        summaries=(candidate,),
-    )
-    monkeypatch.setattr(n9, "_legacy_policy_promotion_callers", lambda _root: ())
-    n9_port = n9.CanonicalN9PromotionPort(
-        promotion_runtime=promotion_runtime,
-        repo_root=REPO_ROOT,
-        context_provider=lambda _summary, _problem: {"value_receipt": value},
-    )
-    deployment_identity = confidence_ledger_module.capture_loaded_deployment_identity()
-    assert deployment_identity.status == "established", {
-        "status": deployment_identity.status,
-        "reason_code": deployment_identity.reason_code,
-        "first_capture_failure": confidence_ledger_module._IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE,
-        "owner_root": str(confidence_ledger_module._IMPORT_TIME_OWNER_ROOT),
-        "module_file": confidence_ledger_module.__file__,
-        "module_loader": type(confidence_ledger_module.__loader__).__name__,
-        "host_capture_deferred": confidence_ledger_module._IMPORT_TIME_HOST_CAPTURE_DEFERRED,
-        "python_version": sys.version_info,
-    }
-    assert deployment_identity.deployment_identity is not None
-    n9_observation = n9_port(
-        admitted_batch=admitted,
-        problem=problem,
-        deployment_identity=deployment_identity.deployment_identity,
-    )
-    assert n9_observation.status == "not_promoted"
-    assert n9_observation.reason
-    assert n9_observation.receipts
-    genuine_receipt = n9.CanonicalPromotionReceipt.model_validate(n9_observation.receipts[0])
-    assert genuine_receipt.owner_projection.candidate_summary == candidate
-    assert genuine_receipt.owner_projection.value_receipt == value
-    assert (
-        n9.validate_canonical_promotion_receipt(
-            genuine_receipt,
-            candidate_summary=candidate,
-            design_problem=problem,
-            value_receipt=value,
-            open_world_resolver=n9_port.open_world_resolver,
-            epoch_validity_resolver=n9_port.epoch_validity_resolver,
-            promotion_evidence_resolver=n9_port.promotion_evidence_resolver,
-            repo_root=REPO_ROOT,
+    if canonical_receipt:
+        value_fixture = _receipt(world_record)
+        value = ValueGateReceipt(
+            schema_version=value_fixture.schema_version,
+            candidate_id=candidate.candidate_id,
+            evaluation_mode=fixture.intake.mode_resolution.canonical_mode,
+            selected_method_fqn=value_fixture.selected_method_fqn,
+            method_selection_trace=value_fixture.method_selection_trace,
+            identification_status=value_fixture.identification_status,
+            value_outer_set=value_fixture.value_outer_set,
+            transport_receipt=value_fixture.transport_receipt,
+            calibration_receipt=value_fixture.calibration_receipt,
+            world_model_record_id=value_fixture.world_model_record_id,
+            world_model_record_content_hash=value_fixture.world_model_record_content_hash,
+            value_ref=value_fixture.value_ref,
+            wall_time_ms=value_fixture.wall_time_ms,
+            wmr_cache_status=value_fixture.wmr_cache_status,
+            k_world_ref_before=value_fixture.k_world_ref_before,
+            k_world_ref_after=value_fixture.k_world_ref_after,
         )
-        == ()
-    )
+        assert all(predicate.satisfied for predicate in value.decisive_consistency_predicates())
+        admitted = _positive_epoch_admitted_batch(
+            runtime=promotion_runtime,
+            problem=problem,
+            summaries=(candidate,),
+        )
+        monkeypatch.setattr(n9, "_legacy_policy_promotion_callers", lambda _root: ())
+        n9_port = n9.CanonicalN9PromotionPort(
+            promotion_runtime=promotion_runtime,
+            repo_root=REPO_ROOT,
+            context_provider=lambda _summary, _problem: {"value_receipt": value},
+        )
+        deployment_identity = confidence_ledger_module.capture_loaded_deployment_identity()
+        assert deployment_identity.status == "established", {
+            "status": deployment_identity.status,
+            "reason_code": deployment_identity.reason_code,
+            "first_capture_failure": confidence_ledger_module._IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE,
+            "owner_root": str(confidence_ledger_module._IMPORT_TIME_OWNER_ROOT),
+            "module_file": confidence_ledger_module.__file__,
+            "module_loader": type(confidence_ledger_module.__loader__).__name__,
+            "host_capture_deferred": confidence_ledger_module._IMPORT_TIME_HOST_CAPTURE_DEFERRED,
+            "python_version": sys.version_info,
+        }
+        assert deployment_identity.deployment_identity is not None
+        n9_observation = n9_port(
+            admitted_batch=admitted,
+            problem=problem,
+            deployment_identity=deployment_identity.deployment_identity,
+        )
+        assert n9_observation.status == "not_promoted"
+        assert n9_observation.reason
+        assert n9_observation.receipts
+        genuine_receipt = n9.CanonicalPromotionReceipt.model_validate(n9_observation.receipts[0])
+        assert genuine_receipt.owner_projection.candidate_summary == candidate
+        assert genuine_receipt.owner_projection.value_receipt == value
+        assert (
+            n9.validate_canonical_promotion_receipt(
+                genuine_receipt,
+                candidate_summary=candidate,
+                design_problem=problem,
+                value_receipt=value,
+                open_world_resolver=n9_port.open_world_resolver,
+                epoch_validity_resolver=n9_port.epoch_validity_resolver,
+                promotion_evidence_resolver=n9_port.promotion_evidence_resolver,
+                repo_root=REPO_ROOT,
+            )
+            == ()
+        )
+    else:
+        # The completed control must reach the real parser and refuse this payload.
+        n9_observation = PromotionPortObservation(
+            status="not_promoted",
+            reason="fixture receipt parser control",
+            receipts=({"candidate_id": candidate.candidate_id, "fixture_only": True},),
+        )
 
     source_node = stopped_base_compiled.recursive_run.leaf_nodes[0]
     blocked_source_node = blocked_base_compiled.recursive_run.leaf_nodes[0]
@@ -932,18 +1038,18 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     def compiled_wire(
         base_compiled: CompiledRecursiveGenerationCycleRun,
         n6_source: GenerationCycleRun,
-    ) -> CompiledRecursiveGenerationCycleRun:
-        n6_payload = n6_source.model_dump(mode="json")
-        n6_with_adversarial_receipt = {
-            **n6_payload,
-            "promotion_port": n9_observation.model_dump(mode="json"),
-        }
-        assert {
-            key
-            for key, value in n6_with_adversarial_receipt.items()
-            if n6_payload.get(key) != value
-        } == {"promotion_port"}
-        n6_run = GenerationCycleRun.model_validate(n6_with_adversarial_receipt)
+        *,
+        attach_receipt: bool,
+    ) -> dict[str, Any]:
+        n6_run = n6_source
+        if attach_receipt:
+            n6_run = n6_source.model_copy(update={"promotion_port": n9_observation})
+            original = n6_source.model_dump(mode="json")
+            assert {
+                key
+                for key, value in n6_run.model_dump(mode="json").items()
+                if original.get(key) != value
+            } == {"promotion_port"}
         nodes = tuple(
             row.model_copy(
                 update={
@@ -963,40 +1069,23 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         )
         recursive_projection = gy_artifact_self_identity_projection(recursive)
         recursive_projection.pop("leaf_nodes", None)
-        recursive = RecursiveGenerationCycleRun.model_validate(
-            {
-                **recursive.model_dump(mode="json"),
-                "content_hash": gy_content_hash(recursive_projection),
-            }
+        recursive = recursive.model_copy(
+            update={"content_hash": gy_content_hash(recursive_projection)}
         )
         draft = base_compiled.model_copy(update={"recursive_run": recursive})
         compiled_projection = gy_artifact_self_identity_projection(draft)
         compiled_projection["recursive_run"].pop("leaf_nodes", None)
-        return type(base_compiled).model_validate(
-            {
-                **draft.model_dump(mode="json"),
-                "recursive_run": recursive,
-                "content_hash": gy_content_hash(compiled_projection),
-            }
-        )
+        # The receiver validates the stored wire, including deliberately
+        # inconsistent terminal/receipt inputs with otherwise matching hashes.
+        return {
+            **draft.model_dump(mode="json"),
+            "content_hash": gy_content_hash(compiled_projection),
+        }
 
-    payload = {
-        "tenant_id": "tenant-1",
-        "cell_id": "cell-a",
-        "run_id": "persisted-source-run",
-    }
-    payload_ref = store.put_json(
-        payload,
-        opts=ArtifactWriteOptions(
-            kind="runtime.control_job_payload.natural_language_run",
-            media_type="application/json",
-            schema=SchemaInfo(
-                name="polisyos.runtime.ControlJobPayload",
-                version="1.0",
-            ),
-        ),
+    source_store = ControlPlaneStore(
+        backend="sqlite", sqlite_path=tmp_path / "promotion-sources.sqlite3"
     )
-    manifest_ref = "sha256:" + "f" * 64
+    core_runs_root = tmp_path / "core-runs"
     parsed_receipts: list[object] = []
     original_model_validate = n9.CanonicalPromotionReceipt.model_validate.__func__
 
@@ -1008,50 +1097,6 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         n9.CanonicalPromotionReceipt,
         "model_validate",
         classmethod(record_receipt_parse),
-    )
-
-    class _SelectedControlStore:
-        def get_unique_completed_job_by_run_and_kind(self, *, run_id: str, kind: str):
-            assert (run_id, kind) == ("persisted-source-run", "natural_language_run")
-            return SimpleNamespace(
-                payload_ref=str(payload_ref.artifact_id),
-                progress={
-                    "manifest_ref": manifest_ref,
-                    "compiled_recursive_generation_cycle_ref": self.compiled_ref,
-                },
-            )
-
-    control_store = _SelectedControlStore()
-
-    def load_terminal(*, store, core_runs_root, run_id):
-        del store
-        assert run_id == "persisted-source-run"
-        return SimpleNamespace(
-            manifest=SimpleNamespace(
-                status="ok",
-                outputs=(
-                    SimpleNamespace(
-                        kind="runtime.compiled_recursive_generation_cycle",
-                        artifact_id=control_store.compiled_ref,
-                    ),
-                ),
-            ),
-            tenant_id=payload["tenant_id"],
-            cell_id=payload["cell_id"],
-            manifest_ref=SimpleNamespace(artifact_id=manifest_ref),
-            trace_path=str(core_runs_root / run_id / "trace.jsonl"),
-        )
-
-    monkeypatch.setattr(core_run_adapter, "load_terminal_core_run_source", load_terminal)
-
-    selected_sources = c02.EvaluationSafetyPromotionSourceContext(
-        slot=c02.EvaluationSafetyPromotionSourceSlot(source_run_ids=("persisted-source-run",)),
-        control_store=control_store,
-        core_runs_root=tmp_path / "core-runs",
-        promotion_runtime=promotion_runtime,
-        promotion_evidence_resolver=n9.N9PromotionEvidenceBridgeRepository(
-            store=promotion_runtime.store
-        ),
     )
 
     def source_intake() -> EvaluationAttemptIntake:
@@ -1068,9 +1113,15 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
             }
         )
 
-    def resolve(base_compiled, n6_source, *, omit_terminal_status: bool = False):
-        compiled = compiled_wire(base_compiled, n6_source)
-        compiled_payload = compiled.model_dump(mode="json")
+    def resolve(
+        source_key: str,
+        base_compiled: CompiledRecursiveGenerationCycleRun,
+        n6_source: GenerationCycleRun,
+        *,
+        attach_receipt: bool = False,
+        omit_terminal_status: bool = False,
+    ):
+        compiled_payload = compiled_wire(base_compiled, n6_source, attach_receipt=attach_receipt)
         if omit_terminal_status:
             persisted_root = next(
                 row
@@ -1080,9 +1131,8 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
             persisted_cycle = persisted_root["cycle_run"]
             assert persisted_cycle is not None
             persisted_cycle.pop("terminal_status")
-            reopened = CompiledRecursiveGenerationCycleRun.model_validate(compiled_payload)
-            reopened_cycle = reopened.recursive_run.leaf_nodes[0].cycle_run
-            assert reopened_cycle is not None
+            reopened_cycle = GenerationCycleRun.model_validate(persisted_cycle)
+            assert reopened_cycle.terminal_status == "completed"
             assert "terminal_status" not in reopened_cycle.model_fields_set
         emitted = store.put_json(
             compiled_payload,
@@ -1095,25 +1145,41 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
                 ),
             ),
             canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
         )
-        control_store.compiled_ref = str(emitted.artifact_id)
-        return persistence._resolve_promotion_source(
+        run_id = f"persisted-source-{source_key}"
+        payload_ref = _publish_eval_safety_source_attempt(
+            store=store,
+            control_store=source_store,
+            core_runs_root=core_runs_root,
+            run_id=run_id,
+            compiled_ref=emitted,
+        )
+        selected_sources = c02.EvaluationSafetyPromotionSourceContext(
+            slot=c02.EvaluationSafetyPromotionSourceSlot(source_run_ids=(run_id,)),
+            control_store=source_store,
+            core_runs_root=core_runs_root,
+            promotion_runtime=promotion_runtime,
+            promotion_evidence_resolver=n9.N9PromotionEvidenceBridgeRepository(
+                store=promotion_runtime.store
+            ),
+        )
+        context = _context(str(payload_ref.artifact_id))
+        resolution = persistence._resolve_promotion_source(
             sources=selected_sources,
             intake=source_intake(),
-            context=_context(str(payload_ref.artifact_id)),
+            context=context,
         )
+        assert f"cas_bytes:{emitted.artifact_id}" in resolution[1]
+        return emitted, selected_sources, context, resolution
 
-    # Preserve the candidate-band control first: this exact owner-produced receipt
-    # must be admitted for an ordinary completed scheduler stop.
-    stop_source, _stop_inputs, _stop_attempts, stop_reasons = resolve(
-        stopped_base_compiled, stopped_n6
+    # The ordinary scheduler stop reaches the parser for the same payload the
+    # blocked source carries.
+    stop_ref, stop_sources, stop_context, (stop_source, _, _, stop_reasons) = resolve(
+        "stopped", stopped_base_compiled, stopped_n6, attach_receipt=True
     )
-    assert stop_reasons == []
-    assert stop_source is not None, "a nonblocked scheduler stop was over-refused"
-    assert len(parsed_receipts) == 1
-    stop_compiled_ref = control_store.compiled_ref
-    assert stop_compiled_ref
-    persisted_stop_compiled = from_canonical_bytes(store.get_bytes(stop_compiled_ref))
+    assert parsed_receipts == [n9_observation.receipts[0]]
+    persisted_stop_compiled = from_canonical_bytes(store.get_bytes(stop_ref))
     persisted_stop_leaf = next(
         row
         for row in persisted_stop_compiled["recursive_run"]["nodes"]
@@ -1123,46 +1189,62 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     assert persisted_stop_cycle["promotion_port"]["status"] == "not_promoted"
     assert persisted_stop_cycle["promotion_port"] == n9_observation.model_dump(mode="json")
 
-    # Exercise the persisted consumer with the exact same selected N6 source.
-    # The canonical N9 receipt is valid and replayable, but its owner status is
-    # negative; EvalSafety must preserve that outcome in its persisted event.
-    parsed_receipts.clear()
-    control_store.compiled_ref = stop_compiled_ref
-    consumed = persistence.compose_and_persist_attempt(
-        intake=source_intake(),
-        authorities=fixture.authorities,
-        context=_context(str(payload_ref.artifact_id)),
-        evaluated_at=fixture.evaluated_at,
-        promotion_sources=selected_sources,
-    )
-    assert consumed.promotion_source_resolution_ref is not None
-    source_resolution = c02.EvaluationSafetyPromotionSourceResolution.model_validate(
-        from_canonical_bytes(store.get_bytes(consumed.promotion_source_resolution_ref))
-    )
-    assert source_resolution.classification == "verified"
-    assert source_resolution.refusal_reasons == ()
-    assert source_resolution.selected_compiled_ref == stop_compiled_ref
-    assert consumed.owner_evidence.classification is not None
-    assert consumed.owner_evidence.classification.promotion_safe_facet is False
-    assert consumed.decision.promotion_safe_facet is False
-    assert consumed.decision.near_miss is False
-    persisted_decision = es.EvaluationSafetyDecisionEvent.model_validate(
-        from_canonical_bytes(store.get_bytes(consumed.decision_ref.artifact_id))
-    )
-    assert persisted_decision == consumed.decision
-    assert persisted_decision.promotion_safe_facet is False
-    assert persisted_decision.near_miss is False
-    assert any(
-        isinstance(payload, dict) and payload.get("candidate_id") == candidate.candidate_id
-        for payload in parsed_receipts
-    )
+    if canonical_receipt:
+        assert stop_reasons == []
+        assert stop_source is not None, "a nonblocked scheduler stop was over-refused"
+        # The canonical negative receipt is valid and replayable. The same
+        # selected source must remain negative in the persisted EvalSafety event.
+        parsed_receipts.clear()
+        consumed = persistence.compose_and_persist_attempt(
+            intake=source_intake(),
+            authorities=fixture.authorities,
+            context=stop_context,
+            evaluated_at=fixture.evaluated_at,
+            promotion_sources=stop_sources,
+        )
+        assert consumed.promotion_source_resolution_ref is not None
+        source_resolution = c02.EvaluationSafetyPromotionSourceResolution.model_validate(
+            from_canonical_bytes(store.get_bytes(consumed.promotion_source_resolution_ref))
+        )
+        assert source_resolution.classification == "verified"
+        assert source_resolution.refusal_reasons == ()
+        assert source_resolution.selected_compiled_ref == str(stop_ref.artifact_id)
+        assert consumed.owner_evidence.classification is not None
+        assert consumed.owner_evidence.classification.promotion_safe_facet is False
+        assert consumed.decision.promotion_safe_facet is False
+        assert consumed.decision.near_miss is False
+        persisted_decision = es.EvaluationSafetyDecisionEvent.model_validate(
+            from_canonical_bytes(store.get_bytes(consumed.decision_ref.artifact_id))
+        )
+        assert persisted_decision == consumed.decision
+        assert persisted_decision.promotion_safe_facet is False
+        assert persisted_decision.near_miss is False
+        assert any(
+            isinstance(payload, dict) and payload.get("candidate_id") == candidate.candidate_id
+            for payload in parsed_receipts
+        )
+    else:
+        assert stop_source is None
+        assert "promotion_source_unresolved:persisted-source-stopped:ValidationError" in (
+            stop_reasons
+        )
 
     parsed_receipts.clear()
-    blocked_source, blocked_inputs, _blocked_attempts, blocked_reasons = resolve(
-        blocked_base_compiled, blocked_n6
+    blocked_ref, _, _, (blocked_source, _, _, blocked_reasons) = resolve(
+        "blocked", blocked_base_compiled, blocked_n6
     )
-    blocked_compiled_ref = control_store.compiled_ref
-    persisted_blocked_compiled = from_canonical_bytes(store.get_bytes(blocked_compiled_ref))
+    assert parsed_receipts == [], "blocked N6 reached the persisted N9 receipt parser"
+    assert blocked_source is None
+    assert "promotion_source_blocked_generation_cycle_cannot_supply_n9_receipt" in blocked_reasons
+    stored_blocked = CompiledRecursiveGenerationCycleRun.model_validate(
+        from_canonical_bytes(store.get_bytes(blocked_ref))
+    )
+    assert stored_blocked.recursive_run.leaf_nodes[0].cycle_run == blocked_n6
+
+    tainted_ref, _, _, (tainted_source, _, _, tainted_reasons) = resolve(
+        "blocked-with-receipt", blocked_base_compiled, blocked_n6, attach_receipt=True
+    )
+    persisted_blocked_compiled = from_canonical_bytes(store.get_bytes(tainted_ref))
     persisted_blocked_leaf = next(
         row
         for row in persisted_blocked_compiled["recursive_run"]["nodes"]
@@ -1176,36 +1258,34 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     assert persisted_blocked_cycle == expected_blocked_cycle
     assert persisted_blocked_cycle["terminal_status"] == "blocked"
     assert persisted_blocked_cycle["blocked_reason"] == "explicit_voi_block"
-    assert persisted_blocked_cycle["promotion_port"]["receipts"] == [
-        genuine_receipt.model_dump(mode="json")
-    ]
-    assert parsed_receipts == [], "blocked N6 reached the persisted N9 receipt parser"
-    assert blocked_source is None
-    assert "promotion_source_blocked_generation_cycle_cannot_supply_n9_receipt" in (blocked_reasons)
-    assert f"cas_bytes:{blocked_compiled_ref}" in blocked_inputs
+    assert persisted_blocked_cycle["promotion_port"]["receipts"] == list(n9_observation.receipts)
+    assert parsed_receipts == [], "blocked N6 with a receipt reached the N9 parser"
+    assert tainted_source is None
+    assert any(
+        "blocked_generation_cycle_n9_admission_mismatch" in reason for reason in tainted_reasons
+    )
 
     parsed_receipts.clear()
-    (
-        completed_blocked_source,
-        _completed_blocked_inputs,
-        _completed_blocked_attempts,
-        (completed_blocked_reasons),
-    ) = resolve(blocked_base_compiled, completed_with_blocked_voi)
+    _, _, _, (completed_blocked_source, _, _, completed_blocked_reasons) = resolve(
+        "status-mismatch", blocked_base_compiled, completed_with_blocked_voi
+    )
     assert completed_blocked_source is None
     assert parsed_receipts == [], "semantically blocked N6 reached the persisted N9 receipt parser"
     assert any(
         "voi_blocked_action_run_terminal_mismatch" in reason for reason in completed_blocked_reasons
     )
 
-    # A legacy-shaped persisted run defaults its absent terminal field to
-    # "completed" during parsing. The N6 owner must not turn that default into
-    # an admitted N9 source or let its receipt reach the parser.
+    # The isolated N6 model can default terminal_status to "completed". The
+    # persisted recursive reader must still reject the changed wire projection.
     parsed_receipts.clear()
-    absent_status_source, _absent_status_inputs, _absent_status_attempts, absent_status_reasons = (
-        resolve(stopped_base_compiled, stopped_n6, omit_terminal_status=True)
+    absent_status_ref, _, _, (absent_status_source, _, _, absent_status_reasons) = resolve(
+        "missing-status",
+        stopped_base_compiled,
+        stopped_n6,
+        attach_receipt=True,
+        omit_terminal_status=True,
     )
-    absent_status_compiled_ref = control_store.compiled_ref
-    absent_status_artifact = from_canonical_bytes(store.get_bytes(absent_status_compiled_ref))
+    absent_status_artifact = from_canonical_bytes(store.get_bytes(absent_status_ref))
     absent_status_leaf = next(
         row
         for row in absent_status_artifact["recursive_run"]["nodes"]
@@ -1215,7 +1295,8 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     assert absent_status_source is None
     assert parsed_receipts == [], "status-defaulted N6 reached the persisted N9 receipt parser"
     assert any(
-        "generation_cycle_terminal_status_not_supplied" in reason
+        "recursive_leaf_generation_cycle_history_invalid:"
+        "generation_cycle_historical_projection_mismatch" in reason
         for reason in absent_status_reasons
     )
 

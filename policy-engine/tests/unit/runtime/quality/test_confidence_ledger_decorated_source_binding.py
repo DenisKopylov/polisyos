@@ -2349,6 +2349,111 @@ class Child(Base):
 '''
 
 
+@pytest.mark.integration
+def test_retained_audit_verification_report_uses_held_named_factories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reconcile the stock Audit consumer and refuse altered factory provenance."""
+    import sys
+    from dataclasses import fields
+
+    from polisyos.core.audit import models, verifier
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    modules = (models, verifier)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    assert models.VerificationReport is verifier.VerificationReport
+    assert models.StepResult is verifier.StepResult
+    importer = observed.capture.completed(verifier.__name__)
+    [event] = [
+        item
+        for item in observed.events[(verifier.__name__, models.__name__)]
+        if item.caller_code is importer.code and "VerificationReport" in item.requested_exports
+    ]
+    observed.capture.assert_import_binding(
+        event, importer_attribute="VerificationReport", provider_export="VerificationReport"
+    )
+
+    items = {item.name: item for item in fields(models.VerificationReport)}
+    labels = {
+        "package_integrity": "Package Integrity",
+        "cas_integrity": "CAS Integrity",
+        "signature_verification": "Signature Verification",
+        "provenance_validation": "Provenance Validation",
+        "dependency_completeness": "Dependency Completeness",
+        "slsa_verification": "SLSA Verification",
+    }
+    assert items["verified_at"].default_factory is models.utc_now
+    for key in ("verified_at", *labels):
+        factory = items[key].default_factory
+        assert observed.capture.completed_binding(models.__name__, factory.__name__) is factory
+
+    def project() -> tuple[str, tuple[tuple[str, str], ...]]:
+        return ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+
+    refusal = r"decorated direct source binding is unresolved: .*\.VerificationReport"
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        first = project()
+        rows = json.loads(first[0])["bindings"]
+        assert any(
+            row["provider"] == models.__name__
+            and row["attribute"] == "VerificationReport"
+            and row["selected"] == "true"
+            and any(owner["module"] == verifier.__name__ for owner in row["importers"])
+            for row in rows
+        )
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (models.__name__, "datetime"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                items["package_integrity"],
+                "default_factory",
+                items["cas_integrity"].default_factory,
+            )
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project()
+        with monkeypatch.context() as mutation:
+
+            def call_is_forbidden(*_args: object, **_kwargs: object) -> None:
+                pytest.fail("factory qualification must not invoke its live constructor")
+
+            mutation.setattr(models.StepResult, "__init__", call_is_forbidden)
+            with pytest.raises(
+                ledger.ConfidenceLedgerError,
+                match=r"decorated direct source binding is unresolved: .*\.(StepResult|VerificationReport)",
+            ):
+                project()
+        assert project() == first
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    first_report, second_report = (models.VerificationReport("/package") for _ in range(2))
+    assert first_report.verified_at.microsecond == second_report.verified_at.microsecond == 0
+    for name, label in labels.items():
+        left, right = getattr(first_report, name), getattr(second_report, name)
+        assert type(left) is type(right) is models.StepResult
+        assert left.step_name == right.step_name == label
+        assert left is not right and left.details is not right.details
+
+
 def test_dataclass_factory_proof_reopens_holders_without_calling_factory(tmp_path: Path) -> None:
     product = Path(__file__).resolve().parents[4]
     program = r'''
@@ -2380,7 +2485,7 @@ consumer_name = "tools._factory_consumer"
 sources = {
     "tools": b"",
     provider_name: b"""from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, field as restored_field
 from datetime import UTC, datetime
 from typing import Generic as Base, TypeVar as Parameter
 
@@ -2413,6 +2518,69 @@ class Inline:
 @dataclass
 class NonzeroArity:
     instant: str = field(default_factory=needs_argument)
+
+@dataclass
+class LocalStep:
+    label: str
+    details: list[str] = field(default_factory=list)
+
+def local_step():
+    return LocalStep(label="selected")
+
+original_field = restored_field
+class_field_calls = []
+
+def temporary_field(*args, **kwargs):
+    class_field_calls.append("initializer")
+    return original_field(*args, **kwargs)
+
+restored_field = temporary_field
+
+@dataclass
+class RestoredAliasStep:
+    label: str
+    details: list[str] = restored_field(default_factory=list)
+
+restored_field = original_field
+
+def restored_alias_step():
+    return RestoredAliasStep(label="restored")
+
+def dynamic_step():
+    return LocalStep(label=LIMIT)
+
+@dataclass
+class HookedStep:
+    label: str
+    def __post_init__(self):
+        opaque_calls.append(self.label)
+
+def hooked_step():
+    return HookedStep(label="unexpected")
+
+@dataclass
+class LocalConstructor:
+    step: LocalStep = field(default_factory=local_step)
+
+@dataclass
+class DynamicConstructor:
+    step: LocalStep = field(default_factory=dynamic_step)
+
+@dataclass
+class HookedConstructor:
+    step: HookedStep = field(default_factory=hooked_step)
+
+@dataclass
+class RestoredAliasConstructor:
+    step: RestoredAliasStep = field(default_factory=restored_alias_step)
+
+restored_field = temporary_field
+
+@dataclass
+class RestoredOuterConstructor:
+    step: LocalStep = restored_field(default_factory=local_step)
+
+restored_field = original_field
 
 @dataclass
 class LocalGeneric(Base[P]):
@@ -2509,7 +2677,9 @@ capture = recorder.SourceExecutionCapture(
     root,
     roster,
     exports={provider_name: {"stamp", "LIMIT", "P", "Q", "R", "LocalGeneric", "Constrained",
-                             "DefaultRebound", "ExtraBase", "OpaqueGeneric",
+                             "DefaultRebound", "ExtraBase", "OpaqueGeneric", "LocalStep",
+                             "local_step", "dynamic_step", "HookedStep", "hooked_step",
+                             "RestoredAliasStep", "restored_alias_step",
                              "InlineParameters", "BoundedInline", "DefaultedInline",
                              "InlineWithBase", "InlineWithMethod"}},
 )
@@ -2556,6 +2726,35 @@ refuse(provider_name, "Local", None)
 refuse(provider_name, "LocalGeneric", None)
 refuse(provider_name, "Inline", observed)
 refuse(provider_name, "NonzeroArity", observed)
+refuse(provider_name, "DynamicConstructor", observed)
+refuse(provider_name, "HookedConstructor", observed)
+assert route(provider_name, "LocalConstructor", observed) == (
+    "symbol", provider_name, "LocalConstructor"
+)
+assert fields(provider.LocalConstructor)[0].default_factory is provider.local_step
+assert provider.opaque_calls == [provider.P]
+assert provider.restored_field is provider.field
+assert provider.class_field_calls == ["initializer", "initializer"]
+assert fields(provider.RestoredAliasStep)[1].default_factory is list
+assert fields(provider.RestoredOuterConstructor)[0].default_factory is provider.local_step
+refuse(provider_name, "RestoredOuterConstructor", observed)
+refuse(provider_name, "RestoredAliasConstructor", observed)
+assert provider.class_field_calls == ["initializer", "initializer"]
+
+original_init = provider.LocalStep.__init__
+def forbidden_init(*args, **kwargs):
+    provider.opaque_calls.append("constructor invoked")
+    raise AssertionError("the outer holder proof must not call its default factory")
+
+try:
+    provider.LocalStep.__init__ = forbidden_init
+    refuse(provider_name, "LocalConstructor", observed)
+finally:
+    provider.LocalStep.__init__ = original_init
+assert provider.opaque_calls == [provider.P]
+assert route(provider_name, "LocalConstructor", observed) == (
+    "symbol", provider_name, "LocalConstructor"
+)
 assert route(provider_name, "Local", observed) == ("symbol", provider_name, "Local")
 assert route(consumer_name, "Imported", observed) == ("symbol", consumer_name, "Imported")
 assert provider.Local(instant="old").instant == consumer.Imported(instant="old").instant == "old"

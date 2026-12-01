@@ -19287,6 +19287,111 @@ def _source_retained_qualified_threading_factory(
     )
 
 
+def _source_retained_dataclass_field_import_matches(
+    call: ast.Call,
+    *,
+    tree: ast.Module,
+    module_name: str,
+    recorded_imports: _N5LockedOptionalImports,
+) -> bool:
+    """Bind a selected field call to its sole preceding stdlib import."""
+    if not isinstance(call.func, ast.Name):
+        return False
+    bindings = _module_scope_direct_binding_sites(tree, call.func.id)
+    if len(bindings) != 1:
+        return False
+    kind, statement, alias = bindings[0]
+    if not (
+        kind == "import_from"
+        and isinstance(statement, ast.ImportFrom)
+        and statement in tree.body
+        and statement.lineno < call.lineno
+        and statement.module == "dataclasses"
+        and statement.level == 0
+        and alias is not None
+        and alias.name == "field"
+    ):
+        return False
+    try:
+        recorded_imports._initializer_edge(
+            module_name,
+            "dataclasses",
+            statement,
+            alias,
+            expected_export=_dataclasses.field,
+            exact_fromlist=True,
+        )
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return False
+    return True
+
+
+def _source_retained_dataclass_constructor_matches(
+    name: str,
+    factory: ast.FunctionDef,
+    *,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    relative: Path,
+    recorded_imports: _N5LockedOptionalImports,
+) -> bool:
+    """Reconcile a factory's one literal call to a previously bound plain dataclass."""
+    match factory.body:
+        case [
+            ast.Return(value=ast.Call(func=ast.Name(id=constructor), args=args, keywords=keywords))
+        ]:
+            if constructor != name:
+                return False
+        case _:
+            return False
+    if any(item.arg is None for item in keywords) or not all(
+        isinstance(value, ast.Constant) and _source_dataclass_safe_literal(value.value)
+        for value in (*args, *(item.value for item in keywords))
+    ):
+        return False
+    bindings = _module_scope_direct_binding_sites(tree, name)
+    if not (
+        len(bindings) == 1
+        and bindings[0][0] == "local"
+        and isinstance(declaration := bindings[0][1], ast.ClassDef)
+        and declaration in tree.body
+        and declaration.lineno < factory.lineno
+        and not (declaration.bases or declaration.keywords or declaration.type_params)
+        and all(
+            isinstance(member, ast.AnnAssign)
+            or (
+                index == 0
+                and isinstance(member, ast.Expr)
+                and isinstance(member.value, ast.Constant)
+                and type(member.value.value) is str
+            )
+            for index, member in enumerate(declaration.body)
+        )
+        and type(recorded_imports.capture.completed_binding(module_name, name)) is type
+    ):
+        return False
+    for member in declaration.body:
+        if (
+            isinstance(member, ast.AnnAssign)
+            and isinstance(call := member.value, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and _source_import_binding(
+                call.func.id, tree=tree, module=module, module_name=module_name
+            )
+            is _dataclasses.field
+            and not _source_retained_dataclass_field_import_matches(
+                call, tree=tree, module_name=module_name, recorded_imports=recorded_imports
+            )
+        ):
+            return False
+    # The field-only target uses the ordinary transform proof. It cannot recurse
+    # into this retained factory case or invoke the selected constructor.
+    return _source_python_dataclass_binding_supported(
+        recorded_imports.root, module_name, name, relative, tree, declaration
+    )
+
+
 def _source_retained_dataclass_factory(
     node: ast.Name | ast.Attribute,
     *,
@@ -19413,7 +19518,17 @@ def _source_retained_dataclass_factory(
                 repo_root=repo_root,
             )
             if selected is _SOURCE_DERIVATION_FAILED:
-                return _SOURCE_DERIVATION_FAILED
+                if globals_used != {name} or not _source_retained_dataclass_constructor_matches(
+                    name,
+                    definition,
+                    tree=provider_tree,
+                    module=provider,
+                    module_name=provider_name,
+                    relative=relative,
+                    recorded_imports=recorded_imports,
+                ):
+                    return _SOURCE_DERIVATION_FAILED
+                continue
             if _passive_capture_lookup(vars(provider), name) is _NO_EXECUTION_BINDING:
                 continue
             sites = _module_scope_direct_binding_sites(provider_tree, name)
@@ -19548,6 +19663,9 @@ def _source_dataclass_value(
                     not isinstance(keyword.value, (ast.Name, ast.Attribute))
                     or repo_root is None
                     or recorded_imports is None
+                    or not _source_retained_dataclass_field_import_matches(
+                        node, tree=tree, module_name=module_name, recorded_imports=recorded_imports
+                    )
                 ):
                     return _SOURCE_DERIVATION_FAILED
                 value = _source_retained_dataclass_factory(

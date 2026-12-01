@@ -93,6 +93,30 @@ class StepResult:
     details: list[str] = field(default_factory=list)
 
 
+def _new_package_integrity() -> StepResult:
+    return StepResult(step_name="Package Integrity")
+
+
+def _new_cas_integrity() -> StepResult:
+    return StepResult(step_name="CAS Integrity")
+
+
+def _new_signature_verification() -> StepResult:
+    return StepResult(step_name="Signature Verification")
+
+
+def _new_provenance_validation() -> StepResult:
+    return StepResult(step_name="Provenance Validation")
+
+
+def _new_dependency_completeness() -> StepResult:
+    return StepResult(step_name="Dependency Completeness")
+
+
+def _new_slsa_verification() -> StepResult:
+    return StepResult(step_name="SLSA Verification")
+
+
 @dataclass
 class VerificationReport:
     """Aggregate all audit verification stages into one final PASS/FAIL report."""
@@ -103,22 +127,12 @@ class VerificationReport:
     verifier_version: str = "polisyos-audit-verify/1.0.0"
     overall_status: Literal["PASS", "FAIL"] = "FAIL"
 
-    package_integrity: StepResult = field(
-        default_factory=lambda: StepResult(step_name="Package Integrity")
-    )
-    cas_integrity: StepResult = field(default_factory=lambda: StepResult(step_name="CAS Integrity"))
-    signature_verification: StepResult = field(
-        default_factory=lambda: StepResult(step_name="Signature Verification")
-    )
-    provenance_validation: StepResult = field(
-        default_factory=lambda: StepResult(step_name="Provenance Validation")
-    )
-    dependency_completeness: StepResult = field(
-        default_factory=lambda: StepResult(step_name="Dependency Completeness")
-    )
-    slsa_verification: StepResult = field(
-        default_factory=lambda: StepResult(step_name="SLSA Verification")
-    )
+    package_integrity: StepResult = field(default_factory=_new_package_integrity)
+    cas_integrity: StepResult = field(default_factory=_new_cas_integrity)
+    signature_verification: StepResult = field(default_factory=_new_signature_verification)
+    provenance_validation: StepResult = field(default_factory=_new_provenance_validation)
+    dependency_completeness: StepResult = field(default_factory=_new_dependency_completeness)
+    slsa_verification: StepResult = field(default_factory=_new_slsa_verification)
 
     artifacts_checked: int = 0
     artifacts_total: int = 0

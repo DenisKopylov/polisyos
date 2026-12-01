@@ -124,6 +124,56 @@ class Multiple(Base[S], Other): pass
     ] == {"P"}
 
 
+def test_source_candidates_hold_named_dataclass_factories_from_their_owner() -> None:
+    from tools.authority_bootstrap import _source_export_candidates
+
+    module = "polisyos.example.dataclass_owner"
+    candidates = _source_export_candidates(
+        module,
+        "src/polisyos/example/dataclass_owner.py",
+        b"""
+from dataclasses import dataclass as record, field as default_field, field as shadowed
+from elsewhere import field as foreign_field
+from elsewhere import field as shadowed
+
+def selected(): return None
+def unreferenced(): return None
+def used_elsewhere(): return None
+def nonzero(value=1): return value
+def ambiguous(): return None
+def ambiguous(): return None
+def foreign(): return None
+
+@record
+class Owner:
+    exact: object = default_field(default_factory=selected)
+    foreign: object = foreign_field(default_factory=foreign)
+    shadowed: object = shadowed(default_factory=foreign)
+    inline: object = default_field(default_factory=lambda: None)
+    unsupported_arity: object = default_field(default_factory=nonzero)
+    ambiguous: object = default_field(default_factory=ambiguous)
+
+class Undecorated:
+    omitted: object = default_field(default_factory=used_elsewhere)
+""",
+    )
+    assert candidates[module] == {"selected"}
+
+    audit = "polisyos.core.audit.models"
+    relative = "src/polisyos/core/audit/models.py"
+    assert _source_export_candidates(audit, relative, (_PRODUCT / relative).read_bytes())[
+        audit
+    ] == {
+        "utc_now",
+        "_new_package_integrity",
+        "_new_cas_integrity",
+        "_new_signature_verification",
+        "_new_provenance_validation",
+        "_new_dependency_completeness",
+        "_new_slsa_verification",
+    }
+
+
 def test_source_candidates_retain_literal_lazy_package_provider_symbols() -> None:
     from tools.authority_bootstrap import _source_export_candidates
 

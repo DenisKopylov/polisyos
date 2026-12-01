@@ -309,6 +309,71 @@ def _source_generic_typevar_candidates(
     return result
 
 
+def _source_named_dataclass_factory_candidates(
+    tree: ast.Module, direct_import_names: Counter[str]
+) -> set[str]:
+    """Nominate local factory definitions referenced by explicit stdlib fields."""
+    stdlib_names: dict[str, dict[str, int]] = {"dataclass": {}, "field": {}}
+    for statement in tree.body:
+        if (
+            isinstance(statement, ast.ImportFrom)
+            and statement.module == "dataclasses"
+            and statement.level == 0
+        ):
+            for alias in statement.names:
+                local = alias.asname or alias.name
+                if alias.name in stdlib_names and direct_import_names[local] == 1:
+                    stdlib_names[alias.name][local] = statement.lineno
+    decorators, fields = stdlib_names["dataclass"], stdlib_names["field"]
+    if not decorators or not fields:
+        return set()
+    definitions = [statement for statement in tree.body if isinstance(statement, ast.FunctionDef)]
+    definition_counts = Counter(statement.name for statement in definitions)
+    factories = {
+        statement.name: statement.lineno
+        for statement in definitions
+        if definition_counts[statement.name] == 1
+        and direct_import_names[statement.name] == 0
+        and not statement.decorator_list
+        and not statement.type_params
+        and not (
+            statement.args.posonlyargs
+            or statement.args.args
+            or statement.args.vararg
+            or statement.args.kwonlyargs
+            or statement.args.kwarg
+        )
+    }
+    result: set[str] = set()
+    for statement in tree.body:
+        if not isinstance(statement, ast.ClassDef) or not statement.decorator_list:
+            continue
+        decorator = statement.decorator_list[-1]
+        name = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if (
+            not isinstance(name, ast.Name)
+            or name.id not in decorators
+            or decorators[name.id] >= decorator.lineno
+        ):
+            continue
+        for member in statement.body:
+            if not isinstance(member, ast.AnnAssign):
+                continue
+            match member.value:
+                case ast.Call(func=ast.Name(id=field), args=[], keywords=keywords) if (
+                    field in fields and fields[field] < statement.lineno
+                ):
+                    named = [item.value for item in keywords if item.arg == "default_factory"]
+                    if (
+                        len(named) == 1
+                        and isinstance(named[0], ast.Name)
+                        and named[0].id in factories
+                        and factories[named[0].id] < statement.lineno
+                    ):
+                        result.add(named[0].id)
+    return result
+
+
 def _source_export_candidates(
     module_name: str, relative: str, content: bytes
 ) -> dict[str, set[str]]:
@@ -336,6 +401,9 @@ def _source_export_candidates(
     generic_parameters = _source_generic_typevar_candidates(tree, direct_import_names)
     if generic_parameters:
         exports.setdefault(module_name, set()).update(generic_parameters)
+    named_factories = _source_named_dataclass_factory_candidates(tree, direct_import_names)
+    if named_factories:
+        exports.setdefault(module_name, set()).update(named_factories)
     for statement in tree.body:
         if isinstance(statement, ast.Import):
             for alias in statement.names:

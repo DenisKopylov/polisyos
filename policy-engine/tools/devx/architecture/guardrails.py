@@ -941,6 +941,31 @@ def _module_scope_symbol_bindings(tree: ast.Module, symbol: str) -> Iterator[ast
             yield node
 
 
+def _types_mapping_proxy_call(tree: ast.Module, node: ast.AST) -> ast.Call | None:
+    """Return a wrapper call proved to use a unique top-level stdlib import."""
+    if (
+        not isinstance(node, ast.Call)
+        or not isinstance(node.func, ast.Name)
+        or len(node.args) != 1
+        or node.keywords
+    ):
+        return None
+    local_name = node.func.id
+    if any(
+        isinstance(statement, ast.Global) and local_name in statement.names
+        for statement in ast.walk(tree)
+    ):
+        return None
+    bindings = list(_module_scope_symbol_bindings(tree, local_name))
+    if len(bindings) != 1 or bindings[0] not in tree.body:
+        return None
+    binding = bindings[0]
+    if not isinstance(binding, ast.ImportFrom) or binding.module != "types" or binding.level:
+        return None
+    matches = [alias for alias in binding.names if (alias.asname or alias.name) == local_name]
+    return node if len(matches) == 1 and matches[0].name == "MappingProxyType" else None
+
+
 def _export_source_locator(
     source: Path,
     *,
@@ -1792,28 +1817,9 @@ class _StaticExportResolver:
     ) -> object:
         if isinstance(node, ast.Constant):
             return node.value
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "MappingProxyType"
-            and len(node.args) == 1
-            and not node.keywords
-        ):
-            bindings = list(_module_scope_symbol_bindings(self._tree(source), "MappingProxyType"))
-            if len(bindings) != 1 or not isinstance(bindings[0], ast.ImportFrom):
-                raise _UnresolvedExportDeclarationError(
-                    f"Unresolved mapping wrapper: {self._source_locator(source)}"
-                )
-            imported = bindings[0]
-            if imported.module != "types" or not any(
-                alias.name == "MappingProxyType"
-                and (alias.asname or alias.name) == "MappingProxyType"
-                for alias in imported.names
-            ):
-                raise _UnresolvedExportDeclarationError(
-                    f"Unresolved mapping wrapper: {self._source_locator(source)}"
-                )
-            wrapped = self._closed_static_value(source, node.args[0], local_values)
+        proxy_call = _types_mapping_proxy_call(self._tree(source), node)
+        if proxy_call is not None:
+            wrapped = self._closed_static_value(source, proxy_call.args[0], local_values)
             if not isinstance(wrapped, dict):
                 raise _UnresolvedExportDeclarationError(
                     f"Unresolved mapping wrapper value: {self._source_locator(source)}"
@@ -2188,13 +2194,7 @@ class _StaticExportResolver:
                 or base[0].value is None
                 or not (
                     isinstance(base[0].value, ast.Dict)
-                    or (
-                        isinstance(base[0].value, ast.Call)
-                        and isinstance(base[0].value.func, ast.Name)
-                        and base[0].value.func.id == "MappingProxyType"
-                        and len(base[0].value.args) == 1
-                        and not base[0].value.keywords
-                    )
+                    or _types_mapping_proxy_call(tree, base[0].value) is not None
                 )
                 or any(node.lineno <= base[0].end_lineno for node in updates)
             ):

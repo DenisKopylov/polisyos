@@ -9,6 +9,7 @@ import sys
 import uuid
 from pathlib import Path
 
+import pytest
 from devx.architecture import guardrails
 
 
@@ -147,7 +148,7 @@ def test_forecast_member_leaf_keeps_the_lazy_core_facade_supported() -> None:
     probe = f"""
 import importlib, sys
 from pathlib import Path
-source_root = {str(REPO_ROOT / 'src')!r}
+source_root = {str(REPO_ROOT / "src")!r}
 owner_name = {owner!r}
 facade = importlib.import_module('polisyos.core.contracts')
 assert Path(facade.__file__).resolve() == Path(source_root) / 'polisyos/core/contracts/__init__.py'
@@ -264,33 +265,33 @@ def __getattr__(name):
     assert records(surfaces, mutable_records_tree) is None
 
 
-def test_selected_local_owner_map_resolves_only_through_leading_stdlib_import(
+def test_selected_module_owner_map_resolves_only_through_stdlib_proxy_alias(
     monkeypatch,
 ) -> None:
     guardrail_module = _guardrails()
     source = SRC_ROOT / "scientist" / "agent" / "__init__.py"
     tree = ast.parse(source.read_bytes(), filename=str(source))
 
-    assert guardrail_module._lazy_function_literal_mapping_routes(
+    assert guardrail_module._lazy_exports_have_owner_routes(
         source, tree, frozenset({"BaseAgent"})
     ) == frozenset({"BaseAgent"})
     row = guardrail_module._entrypoint_inventory("polisyos.scientist.agent")
-    assert row.export_count == 102
+    assert row.export_count == 104
     assert "BaseAgent" in row.exports
 
     mutated = source.read_text(encoding="utf-8").replace(
-        "    import importlib\n",
-        "    import impostor as importlib\n",
+        "from types import MappingProxyType as _MappingProxyType",
+        "from impostor import MappingProxyType as _MappingProxyType",
         1,
     )
     assert mutated != source.read_text(encoding="utf-8")
     tree = ast.parse(mutated, filename=str(source))
     assert (
-        guardrail_module._lazy_function_literal_mapping_routes(
-            source, tree, frozenset({"BaseAgent"})
-        )
+        guardrail_module._lazy_exports_have_owner_routes(source, tree, frozenset({"BaseAgent"}))
         == frozenset()
     )
+    with pytest.raises(guardrail_module._UnresolvedExportDeclarationError):
+        guardrail_module._exported_names_have_bindings(source, tree, ("BaseAgent",))
 
 
 def test_internal_markdown_is_not_admitted_by_child_existence_or_fromlist_fallback() -> None:

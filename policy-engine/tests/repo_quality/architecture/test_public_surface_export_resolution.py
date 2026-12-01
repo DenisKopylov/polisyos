@@ -531,6 +531,69 @@ def __getattr__(name):
     assert rejected.export_resolution["complete_verdict"] is False
 
 
+@pytest.mark.parametrize(
+    ("proxy_import", "proxy_name", "shadow", "resolved"),
+    [
+        ("from types import MappingProxyType as FrozenMap", "FrozenMap", "", True),
+        ("from types import MappingProxyType", "MappingProxyType", "", True),
+        (
+            "from impostor import MappingProxyType as FrozenMap",
+            "FrozenMap",
+            "",
+            False,
+        ),
+        (
+            "from types import MappingProxyType as FrozenMap",
+            "FrozenMap",
+            "FrozenMap = lambda value: value",
+            False,
+        ),
+        (
+            "from types import MappingProxyType as FrozenMap",
+            "FrozenMap",
+            "def replace_wrapper():\n    global FrozenMap\n    FrozenMap = dict\nreplace_wrapper()",
+            False,
+        ),
+    ],
+)
+def test_lazy_owner_map_accepts_only_a_unique_stdlib_mapping_proxy_binding(
+    proxy_import: str,
+    proxy_name: str,
+    shadow: str,
+    resolved: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    facade, _ = _fixture(tmp_path, monkeypatch)
+    facade.write_text(
+        f"""import importlib as _importlib
+{proxy_import}
+{shadow}
+__all__ = ("Selected",)
+_OWNERS = {proxy_name}({{"Selected": ("polisyos.fixture.owner", "Selected")}})
+def __getattr__(name):
+    if name in _OWNERS:
+        module_name, attribute_name = _OWNERS[name]
+        module = _importlib.import_module(module_name)
+        value = getattr(module, attribute_name)
+        globals()[name] = value
+        return value
+    raise AttributeError(name)
+""",
+        encoding="utf-8",
+    )
+
+    result = guardrails._entrypoint_inventory("polisyos.fixture")
+
+    if resolved:
+        assert result.exports == ("Selected",)
+        assert result.export_count == 1
+        assert result.export_resolution["complete_verdict"] is True
+    else:
+        assert result.export_count is None
+        assert result.export_resolution["complete_verdict"] is False
+
+
 def test_optional_import_outcomes_prove_name_presence_not_backend_callability(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

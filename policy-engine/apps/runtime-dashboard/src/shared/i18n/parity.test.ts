@@ -107,6 +107,9 @@ const ADDITIVE_NUMERIC_VARIABLE_REASONS = [
     "atOrBelow",
     "Number of finite estimates at or below the supplied reference.",
   ],
+  ["scored", "Number of backlog rows with an established ranking score."],
+  ["tiedGroupCount", "Number of distinct ranking scores shared by rows."],
+  ["unavailable", "Number of backlog rows without an established score."],
 ] as const;
 const ADDITIVE_NUMERIC_VARIABLE_NAMES = new Set<string>(
   ADDITIVE_NUMERIC_VARIABLE_REASONS.map(([variable]) => variable),
@@ -584,6 +587,17 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "pages.dashboard.sampleScopeUnknown",
   "pages.runs.report.humanDecision.gate.actionsUnavailable",
   "pages.runs.report.humanDecision.gate.evidenceLoadFailed",
+  "pages.cycleBoard.acquisition.backlog.scoreCoverage",
+  "pages.cycleBoard.acquisition.backlog.legacySourceNotice",
+  "pages.cycleBoard.acquisition.backlog.legacyScoreUnestablished",
+  "pages.cycleBoard.acquisition.backlog.emptyQueue",
+  "pages.cycleBoard.acquisition.backlog.tiedScoreGroups",
+  "pages.cycleBoard.acquisition.backlog.scoreNotEstablished",
+  "pages.cycleBoard.acquisition.backlog.scoreStatus.established",
+  "pages.cycleBoard.acquisition.backlog.scoreStatus.not_established",
+  "pages.cycleBoard.acquisition.backlog.bindingConfidence",
+  "pages.cycleBoard.acquisition.backlog.bindingCount",
+  "pages.cycleBoard.acquisition.backlog.noBinding",
   "runSensitivity.candidateOnly",
   "runSensitivity.eValue",
   "runSensitivity.method",
@@ -739,7 +753,11 @@ const E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS = new Set(
 const NON_COUNT_MESSAGE_COUNT =
   BASE_NON_COUNT_MESSAGE_COUNT +
   MODEL_INPUT_CONTINUATION_MESSAGE_PATHS.length +
-  E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size;
+  E02_CLOSEOUT_VARIABLE_MESSAGE_PATHS.size +
+  new Set([
+    "pages.cycleBoard.acquisition.backlog.scoreCoverage",
+    "pages.cycleBoard.acquisition.backlog.tiedScoreGroups",
+  ]).size;
 const ADDITIVE_VARIABLE_NAMES = new Set([
   ...MODEL_INPUT_USE_VARIABLE_NAMES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_NAMES,
@@ -753,6 +771,10 @@ const ADDITIVE_VARIABLE_USE_IDENTITIES = new Set([
   ...MODEL_INPUT_USE_VARIABLE_IDENTITIES,
   ...MODEL_INPUT_CONTINUATION_VARIABLE_IDENTITIES,
   ...E02_CLOSEOUT_VARIABLE_USE_IDENTITIES,
+  "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
+  "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
+  "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
+  "pages.cycleBoard.acquisition.backlog.tiedScoreGroups#{tiedGroupCount}",
 ]);
 const ACTIVE_VARIABLE_USE_COUNT =
   BASE_VARIABLE_USE_COUNT + ADDITIVE_VARIABLE_USE_IDENTITIES.size;
@@ -1398,6 +1420,26 @@ const NUMERIC_AGREEMENT_COHORT_DECLARATIONS = new Map<
 // their wording: each agreeing variable must own its own cardinal selector.
 for (const [identity, classification, reason] of [
   [
+    "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
+    "invariant",
+    "Reported-score numerator is displayed as a numeral in a fixed coverage label.",
+  ],
+  [
+    "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
+    "invariant",
+    "Queue denominator is displayed as a numeral in a fixed coverage label.",
+  ],
+  [
+    "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
+    "invariant",
+    "Unavailable-score count is displayed as a numeral in a fixed coverage label.",
+  ],
+  [
+    "pages.cycleBoard.acquisition.backlog.tiedScoreGroups#{tiedGroupCount}",
+    "pluralized",
+    "Tie-group count selects the singular or plural equal-score-group noun phrase.",
+  ],
+  [
     "pages.cycleBoard.acquisition.backlog.zeroScoreBasis#{confidenceCount}",
     "pluralized",
     "Zero binding-confidence numerator selects the predicate independently of total.",
@@ -1440,7 +1482,7 @@ for (const [identity, classification, reason] of [
 }
 
 const NUMERIC_AGREEMENT_COHORT_KEY_SET_SHA256 =
-  "341e015c72bdd7581242cf6d24f5589863f1585b0a4d05396f54c0d331daff03";
+  "f5210e1010f4de31ee850c775c66afc9cedb654c51afe00f7b908155ff2fab57";
 
 function mergeNumericUseDeclarations(
   ...declarationSets: ReadonlyMap<string, NumericUseDeclaration>[]
@@ -2394,20 +2436,20 @@ describe("locale catalogs", () => {
     [
       "backlog.zeroScoreBasis",
       { scoreCount: 1, confidenceCount: 1, total: 1 },
-      "1 of 1 ranking score is 0.0; 1 of 1 binding-confidence value is 0.0.",
-      "1 з 1 оцінки ранжування дорівнює 0.0; 1 з 1 значення впевненості прив’язки дорівнює 0.0.",
+      "Among rows with established scores: 1 of 1 ranking score is 0.0; 1 of 1 binding-confidence value is 0.0.",
+      "Серед рядків із встановленою оцінкою ранжування: 1 з 1 оцінки ранжування дорівнює 0.0; 1 з 1 значення впевненості прив’язки дорівнює 0.0.",
     ],
     [
       "backlog.zeroScoreBasis",
       { scoreCount: 5, confidenceCount: 5, total: 5 },
-      "5 of 5 ranking scores are 0.0; 5 of 5 binding-confidence values are 0.0.",
-      "5 з 5 оцінок ранжування дорівнюють 0.0; 5 з 5 значень впевненості прив’язки дорівнюють 0.0.",
+      "Among rows with established scores: 5 of 5 ranking scores are 0.0; 5 of 5 binding-confidence values are 0.0.",
+      "Серед рядків із встановленою оцінкою ранжування: 5 з 5 оцінок ранжування дорівнюють 0.0; 5 з 5 значень впевненості прив’язки дорівнюють 0.0.",
     ],
     [
       "backlog.zeroScoreBasis",
       { scoreCount: 1, confidenceCount: 2, total: 5 },
-      "1 of 5 ranking scores is 0.0; 2 of 5 binding-confidence values are 0.0.",
-      "1 з 5 оцінок ранжування дорівнює 0.0; 2 з 5 значень впевненості прив’язки дорівнюють 0.0.",
+      "Among rows with established scores: 1 of 5 ranking scores is 0.0; 2 of 5 binding-confidence values are 0.0.",
+      "Серед рядків із встановленою оцінкою ранжування: 1 з 5 оцінок ранжування дорівнює 0.0; 2 з 5 значень впевненості прив’язки дорівнюють 0.0.",
     ],
     [
       "backlog.demandSplit",
@@ -3098,6 +3140,10 @@ describe("locale catalogs", () => {
     const additiveNumericUseIdentities = new Set([
       ...MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES,
       ...E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS.map(([identity]) => identity),
+      "pages.cycleBoard.acquisition.backlog.scoreCoverage#{scored}",
+      "pages.cycleBoard.acquisition.backlog.scoreCoverage#{total}",
+      "pages.cycleBoard.acquisition.backlog.scoreCoverage#{unavailable}",
+      "pages.cycleBoard.acquisition.backlog.tiedScoreGroups#{tiedGroupCount}",
     ]);
     const baseNumericInvariantUseKeys = [
       ...NUMERIC_INVARIANT_USE_DECLARATIONS.keys(),
@@ -3155,9 +3201,9 @@ describe("locale catalogs", () => {
         .map(([identity]) => identity.slice(0, identity.lastIndexOf("#{"))),
     );
 
-    expect(paths.size).toBe(26);
-    expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(43);
-    expect(NUMERIC_VARIABLE_REASONS.size).toBe(94);
+    expect(paths.size).toBe(28);
+    expect(NUMERIC_AGREEMENT_COHORT_DECLARATIONS.size).toBe(47);
+    expect(NUMERIC_VARIABLE_REASONS.size).toBe(97);
     expect(NON_NUMERIC_VARIABLE_REASONS.size).toBe(137);
     expect(
       [...MODEL_INPUT_USE_VARIABLE_NAMES].every((variable) =>
@@ -3169,8 +3215,8 @@ describe("locale catalogs", () => {
         NON_NUMERIC_VARIABLE_REASONS.has(variable),
       ),
     ).toBe(true);
-    expect(declaredVariableNames).toHaveLength(231);
-    expect(new Set(declaredVariableNames).size).toBe(231);
+    expect(declaredVariableNames).toHaveLength(234);
+    expect(new Set(declaredVariableNames).size).toBe(234);
     expect(baseDeclaredVariableNames).toHaveLength(219);
     expect(activeLocaleKeys).toHaveLength(ACTIVE_LOCALE_LEAF_COUNT);
     expect(baseActiveLocaleKeys).toHaveLength(BASE_ACTIVE_LOCALE_LEAF_COUNT);
@@ -3231,7 +3277,7 @@ describe("locale catalogs", () => {
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
     expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(190);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(233);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(237);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3285,9 +3331,9 @@ describe("locale catalogs", () => {
         .update(baseAdjudicatedNumericUseKeys.join("\n"))
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
-    expect(cohortClassifications).toEqual({ pluralized: 10, invariant: 33 });
-    expect(allClassifications).toEqual({ pluralized: 10, invariant: 223 });
-    expect(labelGuidedPaths.size).toBe(20);
+    expect(cohortClassifications).toEqual({ pluralized: 11, invariant: 36 });
+    expect(allClassifications).toEqual({ pluralized: 11, invariant: 226 });
+    expect(labelGuidedPaths.size).toBe(21);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);
       expect(

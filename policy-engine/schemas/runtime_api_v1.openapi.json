@@ -153,6 +153,133 @@
         "title": "AcquisitionBacklogProjection",
         "type": "object"
       },
+      "AcquisitionBacklogProjectionV2": {
+        "additionalProperties": false,
+        "description": "One ranking row with explicit binding evidence and score availability.",
+        "properties": {
+          "authority_boundary": {
+            "title": "Authority Boundary",
+            "type": "string"
+          },
+          "binding_confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding Confidence"
+          },
+          "binding_count": {
+            "minimum": 0.0,
+            "title": "Binding Count",
+            "type": "integer"
+          },
+          "classification_basis": {
+            "enum": [
+              "independently_reconciled",
+              "not_established"
+            ],
+            "title": "Classification Basis",
+            "type": "string"
+          },
+          "gap_class": {
+            "$ref": "#/components/schemas/GapClass"
+          },
+          "gap_kind": {
+            "enum": [
+              "binding_gap",
+              "connector_gap"
+            ],
+            "title": "Gap Kind",
+            "type": "string"
+          },
+          "rank": {
+            "minimum": 1.0,
+            "title": "Rank",
+            "type": "integer"
+          },
+          "ranking_method": {
+            "title": "Ranking Method",
+            "type": "string"
+          },
+          "ranking_score": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ranking Score"
+          },
+          "route_demand": {
+            "exclusiveMinimum": 0.0,
+            "title": "Route Demand",
+            "type": "number"
+          },
+          "score_status": {
+            "enum": [
+              "established",
+              "not_established"
+            ],
+            "title": "Score Status",
+            "type": "string"
+          },
+          "score_unavailable_reason": {
+            "anyOf": [
+              {
+                "const": "no_binding",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score Unavailable Reason"
+          },
+          "variable_id": {
+            "title": "Variable Id",
+            "type": "string"
+          },
+          "voi_owner_fit": {
+            "title": "Voi Owner Fit",
+            "type": "string"
+          },
+          "voi_owner_integration": {
+            "title": "Voi Owner Integration",
+            "type": "string"
+          },
+          "voi_owner_ref": {
+            "title": "Voi Owner Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "variable_id",
+          "rank",
+          "binding_count",
+          "gap_kind",
+          "score_status",
+          "score_unavailable_reason",
+          "route_demand",
+          "ranking_method",
+          "authority_boundary",
+          "voi_owner_fit",
+          "voi_owner_integration",
+          "voi_owner_ref",
+          "gap_class",
+          "classification_basis"
+        ],
+        "title": "AcquisitionBacklogProjectionV2",
+        "type": "object"
+      },
       "AcquisitionCustodyRecoveryProjection": {
         "additionalProperties": false,
         "description": "Public locator for the selected failed attempt and phase.",
@@ -408,6 +535,52 @@
           "n13b_history"
         ],
         "title": "AcquisitionGrowthPayload",
+        "type": "object"
+      },
+      "AcquisitionGrowthPayloadV2": {
+        "additionalProperties": false,
+        "description": "Versioned growth response that distinguishes unavailable from numeric zero.",
+        "properties": {
+          "backlog": {
+            "items": {
+              "$ref": "#/components/schemas/AcquisitionBacklogProjectionV2"
+            },
+            "title": "Backlog",
+            "type": "array"
+          },
+          "carrier_liveness": {
+            "additionalProperties": true,
+            "title": "Carrier Liveness",
+            "type": "object"
+          },
+          "n13b_history": {
+            "$ref": "#/components/schemas/N13bHistoryProjection"
+          },
+          "schema_version": {
+            "const": "policyos.runtime.acquisition_growth_projection.v2",
+            "default": "policyos.runtime.acquisition_growth_projection.v2",
+            "title": "Schema Version",
+            "type": "string"
+          },
+          "structural_routes": {
+            "items": {
+              "$ref": "#/components/schemas/StructuralRouteProjection"
+            },
+            "title": "Structural Routes",
+            "type": "array"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/AcquisitionGrowthSummary"
+          }
+        },
+        "required": [
+          "summary",
+          "backlog",
+          "structural_routes",
+          "carrier_liveness",
+          "n13b_history"
+        ],
+        "title": "AcquisitionGrowthPayloadV2",
         "type": "object"
       },
       "AcquisitionGrowthSummary": {
@@ -5189,6 +5362,9 @@
               },
               {
                 "$ref": "#/components/schemas/AcquisitionGrowthPayload"
+              },
+              {
+                "$ref": "#/components/schemas/AcquisitionGrowthPayloadV2"
               },
               {
                 "$ref": "#/components/schemas/CapabilityRealityPayload"
@@ -81734,6 +81910,20 @@
             "required": true,
             "schema": {
               "$ref": "#/components/schemas/ProjectionId"
+            }
+          },
+          {
+            "in": "query",
+            "name": "payload_schema_version",
+            "required": false,
+            "schema": {
+              "default": "v1",
+              "enum": [
+                "v1",
+                "v2"
+              ],
+              "title": "Payload Schema Version",
+              "type": "string"
             }
           },
           {

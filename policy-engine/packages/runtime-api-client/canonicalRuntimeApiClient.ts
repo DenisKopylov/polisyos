@@ -18,6 +18,9 @@ export type AccessRef = RuntimeApiComponents["schemas"]["AccessRef"];
 export type AcquisitionBacklogProjection =
   RuntimeApiComponents["schemas"]["AcquisitionBacklogProjection"];
 
+export type AcquisitionBacklogProjectionV2 =
+  RuntimeApiComponents["schemas"]["AcquisitionBacklogProjectionV2"];
+
 export type AcquisitionCustodyRecoveryProjection =
   RuntimeApiComponents["schemas"]["AcquisitionCustodyRecoveryProjection"];
 
@@ -32,6 +35,9 @@ export type AcquisitionExecutionResponse =
 
 export type AcquisitionGrowthPayload =
   RuntimeApiComponents["schemas"]["AcquisitionGrowthPayload"];
+
+export type AcquisitionGrowthPayloadV2 =
+  RuntimeApiComponents["schemas"]["AcquisitionGrowthPayloadV2"];
 
 export type AcquisitionGrowthSummary =
   RuntimeApiComponents["schemas"]["AcquisitionGrowthSummary"];
@@ -3138,6 +3144,7 @@ export class RuntimeApiClient {
 
   async getGovernedProjection(params: {
     projection_id: ProjectionId;
+    payload_schema_version?: "v1" | "v2";
     artifact_content_hash?: string | null;
     projection_hash?: string | null;
     source_dependency_hash?: string | null;
@@ -3149,6 +3156,10 @@ export class RuntimeApiClient {
   > {
     const path = `/api/v1/exports/governed-projections/${encodeURIComponent(String(this.readWireParam(params, "projection_id", true)))}`;
     const query = this.buildQuery({
+      ["payload_schema_version"]: this.readWireParam(
+        params,
+        "payload_schema_version",
+      ),
       ["artifact_content_hash"]: this.readWireParam(
         params,
         "artifact_content_hash",

@@ -40,6 +40,7 @@ _N13A_CATALOG_PATH = (
     "production_data/datasets_full_phase3full_20260327_183054/dataset_catalog.duckdb"
 )
 _N13A_PROJECTIONS = frozenset({"n13a-acquisition-census", "n13a-live-probe-journal"})
+_ACQUISITION_GROWTH_V2_SCHEMA = "policyos.runtime.acquisition_growth_projection.v2"
 _N13A_SUBSTRATE_PATH = (
     "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json"
 )
@@ -620,11 +621,24 @@ def _validate_acquisition_growth_projection(
     issues: list[str] = []
     if set(bindings) != expected_paths:
         issues.append("acquisition_growth_component_denominator_mismatch")
-    from polisyos.runtime.http.services.acquisition_surface_projection import (
-        build_acquisition_growth_projection,
-    )
+    if issues:
+        return issues
+    schema_version = projection_payload.get("schema_version")
+    if schema_version == _ACQUISITION_GROWTH_V2_SCHEMA:
+        issues.extend(_validate_n13a_canonical_recompute(root))
+        if issues:
+            return issues
+        from polisyos.runtime.http.services.acquisition_surface_projection import (
+            build_acquisition_growth_projection_v2,
+        )
 
-    expected = build_acquisition_growth_projection(**inputs).model_dump(mode="json")
+        expected = build_acquisition_growth_projection_v2(**inputs).model_dump(mode="json")
+    else:
+        from polisyos.runtime.http.services.acquisition_surface_projection import (
+            build_acquisition_growth_projection,
+        )
+
+        expected = build_acquisition_growth_projection(**inputs).model_dump(mode="json")
     if expected != dict(projection_payload):
         issues.append("acquisition_growth_projection_recompute_mismatch")
     return issues
@@ -851,6 +865,12 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
         projection_id,
         ("unregistered:unknown-projection", "unregistered"),
     )
+    acquisition_growth_v2 = (
+        projection_id == "acquisition-growth"
+        and projection_payload.get("schema_version") == _ACQUISITION_GROWTH_V2_SCHEMA
+    )
+    if acquisition_growth_v2:
+        validator_version = _ACQUISITION_GROWTH_V2_SCHEMA
     result = {
         "schema_version": _SCHEMA_VERSION,
         "projection_id": projection_id,
@@ -894,7 +914,8 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
     semantic_hash_rule: str | None = None
     prerequisite = None
     catalog_run_profile = request.get("catalog_run_profile")
-    if projection_id in _N13A_PROJECTIONS:
+    requires_n13a_owner_proof = projection_id in _N13A_PROJECTIONS or acquisition_growth_v2
+    if requires_n13a_owner_proof:
         if isinstance(catalog_run_profile, str):
             result["bound_catalog_run_profile"] = catalog_run_profile
         if not _verify_components(root, bindings):
@@ -907,7 +928,7 @@ def _validate_request(request: Mapping[str, Any]) -> dict[str, Any]:
         issues.extend(component_issues)
         validator = _VALIDATORS.get(projection_id)
         confidence_ledger = projection_id == "confidence-ledger-risk-spend"
-        if not issues and projection_id in _N13A_PROJECTIONS:
+        if not issues and requires_n13a_owner_proof:
             # Eligible inputs re-read current producer evidence before entering the owner.
             if prerequisite is None:
                 prerequisite = _n13a_catalog_prerequisite(root, catalog_run_profile)

@@ -2,7 +2,6 @@ import type { ReactElement } from "react";
 import { render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
-  AcquisitionBacklogProjection,
   AcquisitionGrowthPayload,
   StructuralRouteProjection,
 } from "@polisyos/runtime-api-client";
@@ -11,6 +10,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { humanDecisionGateResponseSchema } from "@/api/validators";
 import {
   acquisitionRouteProjectionSchema,
+  type AcquisitionBacklogProjectionV2,
   type AcquisitionRouteProjection,
 } from "@/features/runs/api/acquisitionRouteValidators";
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
@@ -182,16 +182,20 @@ function history(): AcquisitionGrowthPayload["n13b_history"] {
   };
 }
 
-function backlogRow(): AcquisitionBacklogProjection {
+function backlogRow(): AcquisitionBacklogProjectionV2 {
   return {
     authority_boundary: "ranking_only_not_voi",
+    binding_count: 1,
     binding_confidence: 0,
     classification_basis: "not_established",
     gap_class: "not_established",
+    gap_kind: "connector_gap",
     rank: 1,
     ranking_method: "interim_binding_confidence_x_route_demand",
     ranking_score: 0,
     route_demand: 2,
+    score_status: "established",
+    score_unavailable_reason: null,
     variable_id: "government.balance",
     voi_owner_fit: "metric_residual_granularity_not_supported",
     voi_owner_integration: "routed_to_gy_n13b",

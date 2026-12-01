@@ -505,6 +505,10 @@ export class RuntimeApiClient {
   async getGovernedProjection(params) {
     const path = `/api/v1/exports/governed-projections/${encodeURIComponent(String(this.readWireParam(params, "projection_id", true)))}`;
     const query = this.buildQuery({
+      ["payload_schema_version"]: this.readWireParam(
+        params,
+        "payload_schema_version",
+      ),
       ["artifact_content_hash"]: this.readWireParam(
         params,
         "artifact_content_hash",

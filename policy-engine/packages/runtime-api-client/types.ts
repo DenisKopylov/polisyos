@@ -2453,6 +2453,52 @@ export interface components {
             voi_owner_ref: string;
         };
         /**
+         * AcquisitionBacklogProjectionV2
+         * @description One ranking row with explicit binding evidence and score availability.
+         */
+        AcquisitionBacklogProjectionV2: {
+            /** Authority Boundary */
+            authority_boundary: string;
+            /** Binding Confidence */
+            binding_confidence?: number | null;
+            /** Binding Count */
+            binding_count: number;
+            /**
+             * Classification Basis
+             * @enum {string}
+             */
+            classification_basis: "independently_reconciled" | "not_established";
+            gap_class: components["schemas"]["GapClass"];
+            /**
+             * Gap Kind
+             * @enum {string}
+             */
+            gap_kind: "binding_gap" | "connector_gap";
+            /** Rank */
+            rank: number;
+            /** Ranking Method */
+            ranking_method: string;
+            /** Ranking Score */
+            ranking_score?: number | null;
+            /** Route Demand */
+            route_demand: number;
+            /**
+             * Score Status
+             * @enum {string}
+             */
+            score_status: "established" | "not_established";
+            /** Score Unavailable Reason */
+            score_unavailable_reason: "no_binding" | null;
+            /** Variable Id */
+            variable_id: string;
+            /** Voi Owner Fit */
+            voi_owner_fit: string;
+            /** Voi Owner Integration */
+            voi_owner_integration: string;
+            /** Voi Owner Ref */
+            voi_owner_ref: string;
+        };
+        /**
          * AcquisitionCustodyRecoveryProjection
          * @description Public locator for the selected failed attempt and phase.
          */
@@ -2566,6 +2612,28 @@ export interface components {
              * @constant
              */
             schema_version: "policyos.runtime.acquisition_growth_projection.v1";
+            /** Structural Routes */
+            structural_routes: components["schemas"]["StructuralRouteProjection"][];
+            summary: components["schemas"]["AcquisitionGrowthSummary"];
+        };
+        /**
+         * AcquisitionGrowthPayloadV2
+         * @description Versioned growth response that distinguishes unavailable from numeric zero.
+         */
+        AcquisitionGrowthPayloadV2: {
+            /** Backlog */
+            backlog: components["schemas"]["AcquisitionBacklogProjectionV2"][];
+            /** Carrier Liveness */
+            carrier_liveness: {
+                [key: string]: unknown;
+            };
+            n13b_history: components["schemas"]["N13bHistoryProjection"];
+            /**
+             * Schema Version
+             * @default policyos.runtime.acquisition_growth_projection.v2
+             * @constant
+             */
+            schema_version: "policyos.runtime.acquisition_growth_projection.v2";
             /** Structural Routes */
             structural_routes: components["schemas"]["StructuralRouteProjection"][];
             summary: components["schemas"]["AcquisitionGrowthSummary"];
@@ -4394,7 +4462,7 @@ export interface components {
              */
             packet_schema_version: "policyos.runtime.governed_projection_packet.v1";
             /** Payload */
-            payload: components["schemas"]["DepthNCycleBoardPayload"] | components["schemas"]["ValueGatePayload"] | components["schemas"]["GenerationCycleDispositionPayload"] | components["schemas"]["EngineCensusPayload"] | components["schemas"]["ForkBRelationCensusPayload"] | components["schemas"]["AcquisitionRoutingPayload"] | components["schemas"]["N13AAcquisitionCensusPayload"] | components["schemas"]["N13ALiveProbeJournalPayload"] | components["schemas"]["AcquisitionGrowthPayload"] | components["schemas"]["CapabilityRealityPayload"] | components["schemas"]["ClusterOwnershipPayload"] | components["schemas"]["Layer3HealthMetricsPayload"] | components["schemas"]["LegacyProvingGroundPayload"] | components["schemas"]["SurfaceReadinessPayload"];
+            payload: components["schemas"]["DepthNCycleBoardPayload"] | components["schemas"]["ValueGatePayload"] | components["schemas"]["GenerationCycleDispositionPayload"] | components["schemas"]["EngineCensusPayload"] | components["schemas"]["ForkBRelationCensusPayload"] | components["schemas"]["AcquisitionRoutingPayload"] | components["schemas"]["N13AAcquisitionCensusPayload"] | components["schemas"]["N13ALiveProbeJournalPayload"] | components["schemas"]["AcquisitionGrowthPayload"] | components["schemas"]["AcquisitionGrowthPayloadV2"] | components["schemas"]["CapabilityRealityPayload"] | components["schemas"]["ClusterOwnershipPayload"] | components["schemas"]["Layer3HealthMetricsPayload"] | components["schemas"]["LegacyProvingGroundPayload"] | components["schemas"]["SurfaceReadinessPayload"];
             /** Projection Hash */
             projection_hash: string;
             projection_id: components["schemas"]["ProjectionId"];
@@ -31047,6 +31115,7 @@ export interface operations {
     get_governed_projection: {
         parameters: {
             query?: {
+                payload_schema_version?: "v1" | "v2";
                 artifact_content_hash?: string | null;
                 projection_hash?: string | null;
                 source_dependency_hash?: string | null;

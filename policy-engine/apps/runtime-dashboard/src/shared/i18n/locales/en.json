@@ -686,8 +686,21 @@
         },
         "backlog": {
           "title": "Interim residual ordering — ranking only, not VOI",
-          "zeroScoreBasis": "{scoreCount, plural, one {{scoreCount} of {total, plural, one {{total} ranking score} other {{total} ranking scores}} is 0.0} other {{scoreCount} of {total, plural, one {{total} ranking score} other {{total} ranking scores}} are 0.0}}; {confidenceCount, plural, one {{confidenceCount} of {total, plural, one {{total} binding-confidence value} other {{total} binding-confidence values}} is 0.0} other {{confidenceCount} of {total, plural, one {{total} binding-confidence value} other {{total} binding-confidence values}} are 0.0}}.",
-          "noGradient": "There is no nonzero priority gradient. VOI is not established.",
+          "zeroScoreBasis": "Among rows with established scores: {scoreCount, plural, one {{scoreCount} of {total, plural, one {{total} ranking score} other {{total} ranking scores}} is 0.0} other {{scoreCount} of {total, plural, one {{total} ranking score} other {{total} ranking scores}} are 0.0}}; {confidenceCount, plural, one {{confidenceCount} of {total, plural, one {{total} binding-confidence value} other {{total} binding-confidence values}} is 0.0} other {{confidenceCount} of {total, plural, one {{total} binding-confidence value} other {{total} binding-confidence values}} are 0.0}}.",
+          "scoreCoverage": "Reported ranking scores established: {scored}/{total}; not established: {unavailable}.",
+          "legacySourceNotice": "Showing the legacy v1 descriptive ranking because this catalog has no matching batch publication/currentness receipt for typed v2. Ranking scores and binding confidence are not established.",
+          "legacyScoreUnestablished": "Legacy v1 score unavailable: no matching v2 batch receipt.",
+          "emptyQueue": "No acquisition residual rows are in this queue.",
+          "tiedScoreGroups": "{tiedGroupCount, plural, one {There is # equal-score group among reported rows.} other {There are # equal-score groups among reported rows.}}",
+          "noGradient": "No distinct score values among reported rows. VOI is not established.",
+          "scoreNotEstablished": "not established",
+          "scoreStatus": {
+            "established": "established",
+            "not_established": "not established"
+          },
+          "bindingConfidence": "Binding confidence",
+          "bindingCount": "Supported bindings",
+          "noBinding": "No supported binding (no_binding)",
           "demandSplit": "Route demand is 2.0 on {demandTwo, plural, one {{demandTwo} row} other {{demandTwo} rows}} and 1.0 on {demandOne, plural, one {{demandOne} row} other {{demandOne} rows}}.",
           "voiOwnerFit": "VOI owner fit",
           "voiOwnerIntegration": "VOI owner integration",

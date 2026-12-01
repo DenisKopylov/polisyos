@@ -48,6 +48,52 @@ class AcquisitionBacklogProjection(_StrictModel):
     classification_basis: Literal["independently_reconciled", "not_established"]
 
 
+class AcquisitionBacklogProjectionV2(_StrictModel):
+    """One ranking row with explicit binding evidence and score availability."""
+
+    variable_id: str
+    rank: int = Field(ge=1)
+    binding_count: int = Field(ge=0)
+    gap_kind: Literal["binding_gap", "connector_gap"]
+    score_status: Literal["established", "not_established"]
+    score_unavailable_reason: Literal["no_binding"] | None
+    binding_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    ranking_score: float | None = Field(default=None, ge=0.0)
+    route_demand: float = Field(gt=0.0)
+    ranking_method: str
+    authority_boundary: str
+    voi_owner_fit: str
+    voi_owner_integration: str
+    voi_owner_ref: str
+    gap_class: GapClass
+    classification_basis: Literal["independently_reconciled", "not_established"]
+
+    @model_validator(mode="after")
+    def _score_state_matches_binding_support(self) -> Self:
+        if self.binding_count == 0:
+            if (
+                self.gap_kind != "binding_gap"
+                or self.score_status != "not_established"
+                or self.score_unavailable_reason != "no_binding"
+                or self.binding_confidence is not None
+                or self.ranking_score is not None
+            ):
+                raise ValueError("unbound_acquisition_score_must_be_not_established")
+            return self
+        if (
+            self.gap_kind != "connector_gap"
+            or self.score_status != "established"
+            or self.score_unavailable_reason is not None
+            or self.binding_confidence is None
+            or self.ranking_score is None
+        ):
+            raise ValueError("bound_acquisition_score_must_be_established")
+        expected_score = round(self.binding_confidence * self.route_demand, 12)
+        if self.ranking_score != expected_score:
+            raise ValueError("acquisition_score_must_match_observed_binding_confidence")
+        return self
+
+
 class StructuralRouteProjection(_StrictModel):
     """One capstone structural route with no data-acquisition action."""
 
@@ -118,9 +164,24 @@ class AcquisitionGrowthPayload(_StrictModel):
     n13b_history: N13bHistoryProjection
 
 
+class AcquisitionGrowthPayloadV2(_StrictModel):
+    """Versioned growth response that distinguishes unavailable from numeric zero."""
+
+    schema_version: Literal["policyos.runtime.acquisition_growth_projection.v2"] = (
+        "policyos.runtime.acquisition_growth_projection.v2"
+    )
+    summary: AcquisitionGrowthSummary
+    backlog: tuple[AcquisitionBacklogProjectionV2, ...]
+    structural_routes: tuple[StructuralRouteProjection, ...]
+    carrier_liveness: dict[str, object]
+    n13b_history: N13bHistoryProjection
+
+
 __all__ = [
     "AcquisitionBacklogProjection",
+    "AcquisitionBacklogProjectionV2",
     "AcquisitionGrowthPayload",
+    "AcquisitionGrowthPayloadV2",
     "AcquisitionGrowthSummary",
     "EpochQualificationDisclosure",
     "GapClass",

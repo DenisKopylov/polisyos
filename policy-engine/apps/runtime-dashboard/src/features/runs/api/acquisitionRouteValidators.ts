@@ -301,6 +301,57 @@ const acquisitionBacklogProjectionSchema = z
   })
   .strict();
 
+const acquisitionBacklogProjectionV2Common = {
+  authority_boundary: z.literal("ranking_only_not_voi"),
+  classification_basis: z.enum(["independently_reconciled", "not_established"]),
+  gap_class: z.enum(["data_gap", "structural_gap", "not_established"]),
+  rank: z.number().int().positive(),
+  ranking_method: z.string().min(1),
+  route_demand: z.number().positive(),
+  variable_id: z.string().min(1),
+  voi_owner_fit: z.string().min(1),
+  voi_owner_integration: z.string().min(1),
+  voi_owner_ref: z.string().min(1),
+};
+
+const acquisitionBacklogProjectionV2Schema = z.union([
+  z
+    .object({
+      ...acquisitionBacklogProjectionV2Common,
+      binding_count: z.literal(0),
+      gap_kind: z.literal("binding_gap"),
+      score_status: z.literal("not_established"),
+      score_unavailable_reason: z.literal("no_binding"),
+      binding_confidence: z.null(),
+      ranking_score: z.null(),
+    })
+    .strict(),
+  z
+    .object({
+      ...acquisitionBacklogProjectionV2Common,
+      binding_count: z.number().int().positive(),
+      gap_kind: z.literal("connector_gap"),
+      score_status: z.literal("established"),
+      score_unavailable_reason: z.null(),
+      binding_confidence: z.number().min(0).max(1),
+      ranking_score: z.number().nonnegative(),
+    })
+    .strict()
+    .superRefine((value, context) => {
+      if (value.ranking_score > value.route_demand) {
+        context.addIssue({
+          code: "custom",
+          message: "acquisition ranking score exceeds route demand",
+          path: ["ranking_score"],
+        });
+      }
+    }),
+]);
+
+export type AcquisitionBacklogProjectionV2 = z.infer<
+  typeof acquisitionBacklogProjectionV2Schema
+>;
+
 const structuralRouteProjectionSchema = z
   .object({
     action_eligibility: z.enum(["not_applicable", "blocked"]),
@@ -402,6 +453,52 @@ export const acquisitionGrowthPayloadSchema: z.ZodType<AcquisitionGrowthPayload>
       }
     });
 
+export type AcquisitionGrowthPayloadV1 = AcquisitionGrowthPayload;
+
+export const acquisitionGrowthPayloadV2Schema = z
+  .object({
+    backlog: z.array(acquisitionBacklogProjectionV2Schema),
+    carrier_liveness: z.record(z.string(), z.unknown()),
+    n13b_history: n13bHistoryProjectionSchema,
+    schema_version: z.literal(
+      "policyos.runtime.acquisition_growth_projection.v2",
+    ),
+    structural_routes: z.array(structuralRouteProjectionSchema),
+    summary: z
+      .object({
+        actual_network_call_count: z.number().int().nonnegative(),
+        backlog_count: z.number().int().nonnegative(),
+        family_scorecard_count: z.number().int().nonnegative(),
+        metric_resolution_count: z.number().int().nonnegative(),
+        selected_record_count: z.number().int().nonnegative(),
+        structural_route_count: z.number().int().nonnegative(),
+      })
+      .strict(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.summary.backlog_count !== value.backlog.length) {
+      context.addIssue({
+        code: "custom",
+        message: "acquisition backlog denominator mismatch",
+        path: ["summary", "backlog_count"],
+      });
+    }
+    if (
+      value.summary.structural_route_count !== value.structural_routes.length
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "acquisition structural route denominator mismatch",
+        path: ["summary", "structural_route_count"],
+      });
+    }
+  });
+
+export type AcquisitionGrowthPayloadV2 = z.infer<
+  typeof acquisitionGrowthPayloadV2Schema
+>;
+
 const projectionOwnerBindingSchema = z
   .object({
     binding_name: z.string(),
@@ -427,12 +524,56 @@ const projectionSourceValidationSchema = z
   })
   .strict();
 
-export const acquisitionGrowthPacketSchema: z.ZodType = z
+const acquisitionGrowthPacketShape = {
+  absence_reason: z.null().optional(),
+  as_of: z.string(),
+  authoritative_for: z.array(z.string()),
+  availability: z.literal("available"),
+  export_replay_contract: z.literal(
+    "policyos.runtime.export_replay_binding.v1",
+  ),
+  freshness: z
+    .object({
+      basis: z.enum([
+        "source_timestamp",
+        "filesystem_mtime",
+        "request_observation",
+      ]),
+      observed_at: z.string(),
+      source_as_of: z.string().nullable().optional(),
+      state: z.literal("observed"),
+    })
+    .strict(),
+  intended_audience: z.enum(["REVIEWER", "EXPERT", "MACHINE"]),
+  may_not_use_for: z.array(z.string()),
+  packet_schema_version: z.literal(
+    "policyos.runtime.governed_projection_packet.v1",
+  ),
+  projection_hash: z.string(),
+  projection_id: z.literal("acquisition-growth"),
+  projection_rule_version: z.literal("policyos.runtime.governed_projection.v1"),
+  replay_address: z.string(),
+  source: z
+    .object({
+      artifact_content_hash: z.string(),
+      declared_content_hash: z.string().nullable().optional(),
+      related_artifact_bindings: z.array(projectionOwnerBindingSchema),
+      relative_path: z.string(),
+      validation: projectionSourceValidationSchema,
+    })
+    .strict(),
+  source_dependency_hash: z.string(),
+  source_rule_version: z.string().nullable().optional(),
+  source_schema_version: z.string().nullable().optional(),
+  stable_address: z.string(),
+};
+
+export const acquisitionGrowthInvalidV2BatchPacketSchema = z
   .object({
-    absence_reason: z.null().optional(),
-    as_of: z.string(),
+    absence_reason: z.string().min(1),
+    as_of: z.iso.datetime({ offset: true }),
     authoritative_for: z.array(z.string()),
-    availability: z.literal("available"),
+    availability: z.literal("invalid_source"),
     export_replay_contract: z.literal(
       "policyos.runtime.export_replay_binding.v1",
     ),
@@ -443,9 +584,9 @@ export const acquisitionGrowthPacketSchema: z.ZodType = z
           "filesystem_mtime",
           "request_observation",
         ]),
-        observed_at: z.string(),
-        source_as_of: z.string().nullable().optional(),
-        state: z.literal("observed"),
+        observed_at: z.iso.datetime({ offset: true }),
+        source_as_of: z.iso.datetime({ offset: true }),
+        state: z.literal("invalid_source"),
       })
       .strict(),
     intended_audience: z.enum(["REVIEWER", "EXPERT", "MACHINE"]),
@@ -453,28 +594,138 @@ export const acquisitionGrowthPacketSchema: z.ZodType = z
     packet_schema_version: z.literal(
       "policyos.runtime.governed_projection_packet.v1",
     ),
-    payload: acquisitionGrowthPayloadSchema,
-    projection_hash: z.string(),
+    payload: z.null(),
+    projection_hash: z.null(),
     projection_id: z.literal("acquisition-growth"),
     projection_rule_version: z.literal(
       "policyos.runtime.governed_projection.v1",
     ),
-    replay_address: z.string(),
+    replay_address: z.null(),
     source: z
       .object({
-        artifact_content_hash: z.string(),
+        artifact_content_hash: z.string().regex(/^sha256:[0-9a-f]{64}$/),
         declared_content_hash: z.string().nullable().optional(),
-        related_artifact_bindings: z.array(projectionOwnerBindingSchema),
-        relative_path: z.string(),
-        validation: projectionSourceValidationSchema,
+        related_artifact_bindings: z.tuple([]),
+        relative_path: z.string().min(1),
+        validation: z
+          .object({
+            bound_artifact_content_hash: z
+              .string()
+              .regex(/^sha256:[0-9a-f]{64}$/),
+            bound_dependency_aggregate_identity: z.string().min(1),
+            bound_dependency_count: z.number().int().nonnegative(),
+            issue_codes: z.tuple([z.literal("unmatched_batch_database")]),
+            semantic_projection_hash: z.string().nullable().optional(),
+            semantic_projection_hash_rule_version: z
+              .string()
+              .nullable()
+              .optional(),
+            status: z.literal("not_run"),
+            validator_id: z.literal(
+              "polisyos.runtime.http.services.governed_projection_validation_worker:validate_acquisition_growth",
+            ),
+            validator_version: z.literal(
+              "policyos.runtime.acquisition_growth_projection.v2",
+            ),
+          })
+          .strict(),
       })
       .strict(),
-    source_dependency_hash: z.string(),
+    source_dependency_hash: z.null(),
     source_rule_version: z.string().nullable().optional(),
     source_schema_version: z.string().nullable().optional(),
-    stable_address: z.string(),
+    stable_address: z.string().min(1),
+  })
+  .strict()
+  .superRefine((packet, context) => {
+    if (
+      packet.source.validation.bound_artifact_content_hash !==
+      packet.source.artifact_content_hash
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "legacy v1 fallback source hash is not bound to the v2 refusal",
+        path: ["source", "validation", "bound_artifact_content_hash"],
+      });
+    }
+    if (packet.freshness.source_as_of !== packet.as_of) {
+      context.addIssue({
+        code: "custom",
+        message: "legacy v1 fallback time is not bound to the v2 refusal",
+        path: ["freshness", "source_as_of"],
+      });
+    }
+  });
+
+export type AcquisitionGrowthInvalidV2BatchPacket = z.infer<
+  typeof acquisitionGrowthInvalidV2BatchPacketSchema
+>;
+
+export const acquisitionGrowthPacketSchema = z
+  .object({
+    ...acquisitionGrowthPacketShape,
+    payload: acquisitionGrowthPayloadSchema,
   })
   .strict();
+
+export const acquisitionGrowthPacketV2Schema = z
+  .object({
+    ...acquisitionGrowthPacketShape,
+    payload: acquisitionGrowthPayloadV2Schema,
+  })
+  .strict();
+
+export type AcquisitionGrowthPacketV2 = z.infer<
+  typeof acquisitionGrowthPacketV2Schema
+>;
+
+export type LegacyDescriptiveAcquisitionBacklogProjection = Omit<
+  AcquisitionGrowthPayload["backlog"][number],
+  "binding_confidence" | "ranking_score"
+> & {
+  binding_confidence: null;
+  ranking_score: null;
+  score_status: "not_established";
+  score_unavailable_reason: "legacy_v1_unmatched_batch_database";
+  source_version: "legacy_v1_descriptive_only";
+};
+
+export type LegacyDescriptiveAcquisitionGrowthPayload = Omit<
+  AcquisitionGrowthPayload,
+  "backlog"
+> & {
+  backlog: LegacyDescriptiveAcquisitionBacklogProjection[];
+};
+
+export type LegacyDescriptiveAcquisitionGrowthPacket = Omit<
+  z.infer<typeof acquisitionGrowthPacketSchema>,
+  "payload"
+> & {
+  payload: LegacyDescriptiveAcquisitionGrowthPayload;
+};
+
+/**
+ * Removes legacy numeric scores while retaining their exact wire bytes separately.
+ */
+export function asLegacyDescriptiveAcquisitionGrowthPacket(
+  packet: z.infer<typeof acquisitionGrowthPacketSchema>,
+): LegacyDescriptiveAcquisitionGrowthPacket {
+  return {
+    ...packet,
+    payload: {
+      ...packet.payload,
+      backlog: packet.payload.backlog.map((row) => ({
+        ...row,
+        binding_confidence: null,
+        ranking_score: null,
+        score_status: "not_established",
+        score_unavailable_reason: "legacy_v1_unmatched_batch_database",
+        source_version: "legacy_v1_descriptive_only",
+      })),
+    },
+  };
+}
 
 export type AcquisitionDecisionRequestResponseCurrent = Omit<
   AcquisitionDecisionRequestResponse,

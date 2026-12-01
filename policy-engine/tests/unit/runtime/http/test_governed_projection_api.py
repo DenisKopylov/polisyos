@@ -130,14 +130,21 @@ def test_governed_projection_endpoint_uses_runtime_api_env(runtime_api_env) -> N
 
 
 def test_acquisition_growth_endpoint_exposes_owner_negative_truth(runtime_api_env) -> None:
-    response = runtime_api_env["client"].get(
-        "/api/v1/exports/governed-projections/acquisition-growth"
-    )
+    path = "/api/v1/exports/governed-projections/acquisition-growth"
+    response = runtime_api_env["client"].get(path)
+    explicit_v1 = runtime_api_env["client"].get(path, params={"payload_schema_version": "v1"})
 
     assert response.status_code == 200, response.text
+    assert explicit_v1.status_code == 200, explicit_v1.text
     packet = response.json()
+    assert explicit_v1.json()["payload"] == packet["payload"]
     assert packet["projection_id"] == "acquisition-growth"
     assert packet["availability"] == "available"
+    assert (
+        packet["payload"]["schema_version"] == "policyos.runtime.acquisition_growth_projection.v1"
+    )
+    assert "score_status" not in packet["payload"]["backlog"][0]
+    assert "binding_count" not in packet["payload"]["backlog"][0]
     assert packet["intended_audience"] in {"REVIEWER", "EXPERT", "MACHINE"}
     assert packet["payload"]["summary"] == {
         "family_scorecard_count": 12,
@@ -389,7 +396,10 @@ def test_governed_projection_openapi_encodes_typed_states_and_payloads(
     }
     available = components["AvailableGovernedProjectionPacket"]
     payload_choices = available["properties"]["payload"]["anyOf"]
-    assert len(payload_choices) == len(ProjectionId)
+    payload_refs = {choice["$ref"].rsplit("/", maxsplit=1)[-1] for choice in payload_choices}
+    assert len(payload_choices) == len(ProjectionId) + 1
+    assert len(payload_refs) == len(payload_choices)
+    assert "AcquisitionGrowthPayloadV2" in payload_refs
     for choice in payload_choices:
         payload_ref = choice["$ref"]
         payload_component = components[payload_ref.rsplit("/", maxsplit=1)[-1]]

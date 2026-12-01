@@ -26,6 +26,7 @@ from polisyos.runtime.http.services import (
 )
 from polisyos.runtime.http.services.acquisition_surface_projection import (
     build_acquisition_growth_projection,
+    build_acquisition_growth_projection_v2,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -107,6 +108,8 @@ def _canonical_proving_ground_bindings() -> dict[str, str]:
 
 def _acquisition_growth_request(
     root: Path = REPO_ROOT,
+    *,
+    payload_schema_version: str = "v1",
 ) -> tuple[dict[str, str], dict[str, Any]]:
     n13a_paths = (
         "architecture/policy_design_case/layer3_gy_n13a_acquisition_census.json",
@@ -125,7 +128,12 @@ def _acquisition_growth_request(
         assert isinstance(value, dict)
         return value
 
-    payload = build_acquisition_growth_projection(
+    builder = (
+        build_acquisition_growth_projection_v2
+        if payload_schema_version == "v2"
+        else build_acquisition_growth_projection
+    )
+    payload = builder(
         census=load(n13a_paths[0]),
         journal=load(n13a_paths[1]),
         carrier_liveness=load(n13a_paths[2]),
@@ -359,6 +367,32 @@ def test_acquisition_growth_has_genuine_recomputing_owner_validator() -> None:
 
     assert result["status"] == "passed"
     assert result["issue_codes"] == []
+
+
+def test_acquisition_growth_v2_requires_profile_before_n13a_recompute(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "governed"
+    _copy_acquisition_growth_inputs(root)
+    catalog = root / worker_module._N13A_CATALOG_PATH
+    catalog.parent.mkdir(parents=True, exist_ok=True)
+    catalog.write_bytes(b"must remain unopened until profile admission")
+    bindings, payload = _acquisition_growth_request(
+        root,
+        payload_schema_version="v2",
+    )
+
+    result = _run_worker(
+        projection_id="acquisition-growth",
+        repository_root=root,
+        component_bindings=bindings,
+        projection_payload=payload,
+    )
+
+    assert result["validator_version"] == "policyos.runtime.acquisition_growth_projection.v2"
+    assert result["status"] == "not_run"
+    assert result["issue_codes"] == ["catalog_run_profile_unresolved"]
+    assert worker_module._N13A_CATALOG_PATH not in result["dependency_bindings"]
 
 
 def test_acquisition_growth_publishes_the_registered_executed_validator() -> None:

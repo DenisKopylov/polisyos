@@ -242,9 +242,6 @@ __OWNER_BOUND_PROXIES: Mapping[tuple[str, str], object] = MappingProxyType(
         for binding_key in __OWNER_PROXY_BINDINGS
     }
 )
-for __binding_key, __implementation_proxy in __OWNER_BOUND_PROXIES.items():
-    __target_module, __target_name = __OWNER_PROXY_BINDINGS[__binding_key]
-    globals().setdefault(__target_name, __implementation_proxy)
 
 _records_from_payload: Callable[[object], list[dict[str, Any]]] = cast(
     "Callable[[object], list[dict[str, Any]]]",

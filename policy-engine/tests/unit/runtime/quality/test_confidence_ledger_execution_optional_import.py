@@ -575,6 +575,88 @@ def test_retained_observability_reexport_binds_actual_consumer(
 
 
 @pytest.mark.integration
+def test_retained_berl_initializer_imports_bind_local_definitions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Require the executed BERL re-export for each locally defined service symbol."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    importer = importlib.import_module("polisyos.berl")
+    provider = importlib.import_module("polisyos.berl.service")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+
+    exports = ("ExplanationOrchestrator", "ExplanationRequest", "explain_and_persist")
+    for name in exports:
+        assert vars(importer)[name] is vars(provider)[name]
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (importer, provider)
+    )
+
+    def project(
+        recorded: ledger._N5LockedOptionalImports | None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=recorded
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    failure = r"unreconciled package initializer effect: polisyos\.berl\.service"
+    with pytest.raises(ledger.ConfidenceLedgerError, match=failure):
+        project(None)
+
+    projected = project(observed)
+    assert not projected[1]
+    bindings = json.loads(projected[0])["bindings"]
+    assert {
+        row["export"]
+        for row in bindings
+        if row["facade"] == provider.__name__
+        and row["provider"] == provider.__name__
+        and row["attribute"] == row["export"]
+        and row["selected"] == "true"
+        and any(
+            site["module"] == importer.__name__ and site["name"] == row["export"]
+            for site in row["importers"]
+        )
+    } == set(exports)
+    rows = observed.canonical_first_party_direct_rows()
+    assert [
+        (module, export, tuple((edge[0], *edge[3:]) for edge in edges))
+        for module, export, edges in rows
+    ] == [
+        (importer.__name__, name, ((importer.__name__, provider.__name__, name, name),))
+        for name in exports
+    ]
+    assert project(observed) == projected
+    assert observed.canonical_first_party_direct_rows() == rows
+
+    without_edge = ledger._n5_locked_optional_imports(root, analysis)
+    assert without_edge is not None
+    without_edge.events.pop((importer.__name__, provider.__name__))
+    with pytest.raises(ledger.ConfidenceLedgerError, match=failure) as removed:
+        project(without_edge)
+    assert str(removed.value.__cause__) == "n5_optional_initializer_edge_not_established"
+    assert not without_edge.canonical_first_party_direct_rows()
+
+    replacement = type("ExplanationOrchestrator", (), {"__module__": provider.__name__})
+    with monkeypatch.context() as mutation:
+        mutation.setattr(provider, "ExplanationOrchestrator", replacement)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=failure):
+            project(observed)
+    assert observed.capture.failure_reason == "retained_export_changed"
+
+
+@pytest.mark.integration
 def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bind the real compile/execute maps, cache objects, and callable package classes."""
     host = sys.modules.get("_polisyos_early_host")

@@ -12509,8 +12509,61 @@ def _source_facade_runtime_projection(
                     ) from exc
             return provider_name, attribute
 
+        def reconcile_local_package_definition(
+            importer: str,
+            importer_tree: ast.Module,
+            package_name: str,
+            node: ast.ImportFrom,
+            alias: ast.alias,
+        ) -> bool:
+            recorded = n5_recorded_optional_imports
+            if recorded is None or importer == package_name or node not in importer_tree.body:
+                return False
+            local_name = alias.asname or alias.name
+            if _module_scope_direct_binding_sites(importer_tree, local_name) != (
+                ("import_from", node, alias),
+            ):
+                return False
+            package_tree = source_tree(package_name)
+            declarations = _module_scope_direct_binding_sites(package_tree, alias.name)
+            if (
+                len(declarations) != 1
+                or declarations[0][0] != "local"
+                or declarations[0][1] not in package_tree.body
+            ):
+                return False
+
+            # Qualify this import edge while the initializer effect remains unknown.
+            try:
+                selected = recorded.capture.completed_binding(importer, local_name)
+                edges = recorded.reconcile_first_party(
+                    importer,
+                    local_name,
+                    package_name,
+                    node,
+                    alias,
+                    wrapper_relative=Path(closure_by_name[importer]),
+                    terminal=(package_name, alias.name),
+                    selected=selected,
+                )
+            except (
+                AttributeError,
+                ImportError,
+                OSError,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as exc:
+                raise ConfidenceLedgerError(
+                    "canonical_loaded_runtime_mismatch",
+                    f"unreconciled package initializer effect: {package_name}.{alias.name}",
+                ) from exc
+            recorded.first_party_direct_rows[(importer, local_name)] = edges
+            return True
+
         def qualified_projection_route(
             importer: str,
+            importer_tree: ast.Module,
             facade_name: str,
             node: ast.ImportFrom,
             alias: ast.alias,
@@ -12560,6 +12613,15 @@ def _source_facade_runtime_projection(
                     # A direct import from a separately source-owned provider is still
                     # only a candidate here; runtime identity checks below must bind the
                     # facade export and every selected importer to that exact provider.
+                    return candidate.route
+                if (
+                    candidate.binding_basis == "direct"
+                    and candidate.route == ("symbol", facade_name, export_name)
+                    and scope[0] == "module"
+                    and reconcile_local_package_definition(
+                        importer, importer_tree, facade_name, node, alias
+                    )
+                ):
                     return candidate.route
                 raise ConfidenceLedgerError(
                     "canonical_loaded_runtime_mismatch",
@@ -13004,7 +13066,7 @@ def _source_facade_runtime_projection(
                         continue
                     local_name = alias.asname or alias.name
                     route = qualified_projection_route(
-                        module_name, base, node, alias, (scope_kind, scope_owner)
+                        module_name, tree, base, node, alias, (scope_kind, scope_owner)
                     )
                     if route is None:
                         continue
@@ -13217,7 +13279,7 @@ def _source_facade_runtime_projection(
                             continue
                         local_name = alias.asname or alias.name
                         route = qualified_projection_route(
-                            module_name, base, statement, alias, ("module", "<module>")
+                            module_name, tree, base, statement, alias, ("module", "<module>")
                         )
                         if route is None:
                             state_owners.pop(local_name, None)

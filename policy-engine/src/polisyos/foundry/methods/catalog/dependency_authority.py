@@ -23,7 +23,7 @@ from enum import StrEnum
 from functools import wraps
 from pathlib import Path
 from threading import RLock
-from types import MappingProxyType, UnionType
+from types import FunctionType, MappingProxyType, UnionType
 from typing import (
     Annotated,
     Any,
@@ -261,6 +261,7 @@ class _OwnerPayloadSpec(Generic[C, P]):
     dynamic_record_ref_domain_path: tuple[str, ...] | None
     child_resource_paths: tuple[tuple[str, ...], ...]
     nested_tokens: tuple[_OwnerNestedTokenSpec, ...]
+    source_symbol: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,8 +391,22 @@ class OwnerBorrowReachability:
     evaluated_nodes: tuple[OwnerBorrowEvaluationNode, ...]
 
 
+_OWNER_BOUNDARY_CLASS_BINDINGS: dict[str, type[object]] = {}
+
+
 class _OwnerBoundaryBase:
     """Marker for class-level guards installed from the independent census."""
+
+    def __init_subclass__(cls, **kwargs: object) -> None:
+        """Record the actual class object created under this owner boundary."""
+
+        super().__init_subclass__(**kwargs)
+        if cls.__module__ != __name__:
+            return
+        name = cls.__name__
+        if name in _OWNER_BOUNDARY_CLASS_BINDINGS:
+            raise AssertionError("owner class name was registered more than once")
+        _OWNER_BOUNDARY_CLASS_BINDINGS[name] = cls
 
 
 _OWNER_TOKEN_CLASS_MARKER = object()
@@ -869,15 +884,44 @@ def _build_owner_capability_kernel(
     return mint, unwrap, release
 
 
+@dataclass(slots=True)
+class _OwnerSourceFunctionBinding(Generic[PS, R]):
+    """Source-declared module function and its definition-time guard slot."""
+
+    source_function: Callable[PS, R]
+    dispatch_function: Callable[PS, R]
+    spec_slot: list[OwnerEntrypointSpec | None]
+
+
+_OWNER_SOURCE_FUNCTION_BINDINGS: list[_OwnerSourceFunctionBinding[Any, Any]] = []
+
+
+def _source_owner_function(function: Callable[PS, R]) -> Callable[PS, R]:
+    """Register one actual source function without reflective global lookup."""
+
+    spec_slot: list[OwnerEntrypointSpec | None] = [None]
+    dispatch = _guard_owner_entrypoint(function, spec_slot=spec_slot)
+
+    _OWNER_SOURCE_FUNCTION_BINDINGS.append(
+        _OwnerSourceFunctionBinding(
+            source_function=function,
+            dispatch_function=dispatch,
+            spec_slot=spec_slot,
+        )
+    )
+    return dispatch
+
+
 def _guard_owner_entrypoint(
     function: Callable[PS, R],
     *,
-    spec: OwnerEntrypointSpec,
-    failure_factory: Callable[
-        [OwnerCapabilityFault, inspect.BoundArguments, OwnerEntrypointSpec], R
-    ],
+    spec: OwnerEntrypointSpec | None = None,
+    spec_slot: list[OwnerEntrypointSpec | None] | None = None,
 ) -> Callable[PS, R]:
-    """Bind call context, return one exact typed failure and preserve signature."""
+    """Bind one exact typed failure and preserve the wrapped signature."""
+
+    if (spec is None) == (spec_slot is None):
+        raise ValueError("owner entrypoint guard must use one complete binding mode")
 
     call_signature = inspect.signature(function)
 
@@ -920,12 +964,15 @@ def _guard_owner_entrypoint(
 
     @wraps(function)
     def guarded(*args: PS.args, **kwargs: PS.kwargs) -> R:
+        active_spec = spec if spec is not None else spec_slot[0]
+        if active_spec is None:
+            raise AssertionError("source owner function guard is not installed")
         bound = call_signature.bind(*args, **kwargs)
         try:
-            with borrow_capabilities(bound, spec.fault_policies):
+            with borrow_capabilities(bound, active_spec.fault_policies):
                 return function(*args, **kwargs)
         except OwnerCapabilityFault as error:
-            return failure_factory(error, bound, spec)
+            return cast("R", _owner_fault_result(error, bound, active_spec))
 
     return guarded
 
@@ -4316,6 +4363,7 @@ _CANONICAL_SOURCE_SPEC: _OwnerPayloadSpec[
     CanonicalFoundrySourceAuthority,
     _CanonicalFoundrySourceAuthorityPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_CANONICAL_SOURCE_SPEC",
     kind=OwnerCapabilityKind.CANONICAL_SOURCE,
     token_type=CanonicalFoundrySourceAuthority,
     payload_type=_CanonicalFoundrySourceAuthorityPayload,
@@ -4329,6 +4377,7 @@ _RUNTIME_INSTALLATION_SPEC: _OwnerPayloadSpec[
     ResolvedPythonRuntimeInstallation,
     _ResolvedPythonRuntimeInstallationPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_RUNTIME_INSTALLATION_SPEC",
     kind=OwnerCapabilityKind.RUNTIME_INSTALLATION,
     token_type=ResolvedPythonRuntimeInstallation,
     payload_type=_ResolvedPythonRuntimeInstallationPayload,
@@ -4347,6 +4396,7 @@ _VERIFIED_RUNTIME_SPEC: _OwnerPayloadSpec[
     VerifiedPythonRuntime,
     _VerifiedPythonRuntimePayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_VERIFIED_RUNTIME_SPEC",
     kind=OwnerCapabilityKind.VERIFIED_RUNTIME,
     token_type=VerifiedPythonRuntime,
     payload_type=_VerifiedPythonRuntimePayload,
@@ -4360,6 +4410,7 @@ _TRUST_BOOTSTRAP_SPEC: _OwnerPayloadSpec[
     VerifiedFoundryTrustBootstrap,
     _VerifiedFoundryTrustBootstrapPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_TRUST_BOOTSTRAP_SPEC",
     kind=OwnerCapabilityKind.TRUST_BOOTSTRAP,
     token_type=VerifiedFoundryTrustBootstrap,
     payload_type=_VerifiedFoundryTrustBootstrapPayload,
@@ -4373,6 +4424,7 @@ _RESOLVED_TRUST_SPEC: _OwnerPayloadSpec[
     ResolvedFoundryTrust,
     _ResolvedFoundryTrustPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_RESOLVED_TRUST_SPEC",
     kind=OwnerCapabilityKind.RESOLVED_TRUST,
     token_type=ResolvedFoundryTrust,
     payload_type=_ResolvedFoundryTrustPayload,
@@ -4386,6 +4438,7 @@ _PRODUCTION_APPOINTMENT_SPEC: _OwnerPayloadSpec[
     VerifiedProductionDataAppointment,
     _VerifiedProductionDataAppointmentPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_PRODUCTION_APPOINTMENT_SPEC",
     kind=OwnerCapabilityKind.PRODUCTION_APPOINTMENT,
     token_type=VerifiedProductionDataAppointment,
     payload_type=_VerifiedProductionDataAppointmentPayload,
@@ -4399,6 +4452,7 @@ _PRODUCTION_MOUNT_SPEC: _OwnerPayloadSpec[
     ResolvedProductionDataMount,
     _ResolvedProductionDataMountPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_PRODUCTION_MOUNT_SPEC",
     kind=OwnerCapabilityKind.PRODUCTION_MOUNT,
     token_type=ResolvedProductionDataMount,
     payload_type=_ResolvedProductionDataMountPayload,
@@ -4414,6 +4468,7 @@ _ROOT_ACCESS_SPEC: _OwnerPayloadSpec[
     VerifiedProductionDataRootAccess,
     _VerifiedProductionDataRootAccessPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_ROOT_ACCESS_SPEC",
     kind=OwnerCapabilityKind.ROOT_ACCESS,
     token_type=VerifiedProductionDataRootAccess,
     payload_type=_VerifiedProductionDataRootAccessPayload,
@@ -4427,6 +4482,7 @@ _SIGNED_RECORD_SPEC: _OwnerPayloadSpec[
     VerifiedSignedFoundryRecord,
     _VerifiedSignedFoundryRecordPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_SIGNED_RECORD_SPEC",
     kind=OwnerCapabilityKind.SIGNED_RECORD,
     token_type=VerifiedSignedFoundryRecord,
     payload_type=_VerifiedSignedFoundryRecordPayload,
@@ -4446,6 +4502,7 @@ _SIGNED_GRAPH_SPEC: _OwnerPayloadSpec[
     VerifiedCapsuleSignedGraph,
     _VerifiedCapsuleSignedGraphPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_SIGNED_GRAPH_SPEC",
     kind=OwnerCapabilityKind.SIGNED_GRAPH,
     token_type=VerifiedCapsuleSignedGraph,
     payload_type=_VerifiedCapsuleSignedGraphPayload,
@@ -4467,6 +4524,7 @@ _RESOLVED_COMPONENTS_SPEC: _OwnerPayloadSpec[
     ResolvedDependencyAuthorityComponents,
     _ResolvedDependencyAuthorityComponentsPayload,
 ] = _OwnerPayloadSpec(
+    source_symbol="_RESOLVED_COMPONENTS_SPEC",
     kind=OwnerCapabilityKind.RESOLVED_COMPONENTS,
     token_type=ResolvedDependencyAuthorityComponents,
     payload_type=_ResolvedDependencyAuthorityComponentsPayload,
@@ -5418,6 +5476,7 @@ def _open_owner_python_runtime_observer(
     return _ProductionPythonRuntimeObserver(source_authority=source_authority)
 
 
+@_source_owner_function
 def _resolve_owner_components_for_request(
     *,
     request: MethodCatalogDependencyAuthorityRequest,
@@ -5608,18 +5667,34 @@ def _walk_annotation(annotation: object) -> Iterator[object]:
 def validate_no_owner_capability_in_persisted_schemas() -> None:
     """Reject any live owner token reachable from a persisted Pydantic DTO."""
 
-    token_types = {
-        value
-        for value in globals().values()
-        if isinstance(value, type)
-        and vars(value).get("__owner_token_class_marker__") is _OWNER_TOKEN_CLASS_MARKER
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"), filename=__file__)
+    source_token_names = {
+        node.name
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+        and any(
+            isinstance(decorator, ast.Name) and decorator.id == "_fieldless_owner_token"
+            for decorator in node.decorator_list
+        )
     }
-    if len(token_types) != len(OwnerCapabilityKind):
+    expected_token_types = {spec.token_type for spec in _OWNER_CAPABILITY_SPECS}
+    registered_token_names = {token_type.__name__ for token_type in expected_token_types}
+    if (
+        source_token_names != registered_token_names
+        or any(type(token_type) is not type for token_type in expected_token_types)
+        or len(expected_token_types) != len(OwnerCapabilityKind)
+    ):
         raise AssertionError("owner token denominator is not capability-complete")
+    module_scope = _OWNER_SOURCE_FUNCTION_BINDINGS[0].dispatch_function.__globals__
+    if any(
+        module_scope.get(token_type.__name__) is not token_type
+        for token_type in expected_token_types
+    ):
+        raise AssertionError("owner token source binding differs from the live module")
     for model in _all_foundry_authority_models():
         hints = get_type_hints(model, include_extras=True)
         for field_name, annotation in hints.items():
-            if token_types.intersection(_walk_annotation(annotation)):
+            if expected_token_types.intersection(_walk_annotation(annotation)):
                 raise AssertionError(
                     f"persisted schema {model.__qualname__}.{field_name} contains "
                     "an owner capability"
@@ -5844,7 +5919,6 @@ def _ast_base_name(node: ast.expr) -> str | None:
 def derive_owner_protocol_concrete_pairs_from_source(
     *,
     module_file: Path,
-    namespace: Mapping[str, object],
 ) -> tuple[tuple[type[object], type[object]], ...]:
     """Derive every owner Protocol/concrete pair from source and live MROs."""
 
@@ -5870,15 +5944,26 @@ def derive_owner_protocol_concrete_pairs_from_source(
         for name in source_classes
         if name != "_OwnerBoundaryBase" and inherits(name, "_OwnerBoundaryBase")
     }
+    source_live_classes = _OWNER_BOUNDARY_CLASS_BINDINGS
+    if not all(
+        isinstance(value, type)
+        and value is not _OwnerBoundaryBase
+        and value.__module__ == __name__
+        and value.__name__ == name
+        and issubclass(value, _OwnerBoundaryBase)
+        for name, value in source_live_classes.items()
+    ):
+        raise AssertionError("owner class registry contains a non-owner type")
     live_owners = {
         name: value
-        for name, value in namespace.items()
-        if isinstance(value, type)
-        and value is not _OwnerBoundaryBase
-        and _OwnerBoundaryBase in value.__mro__[1:]
+        for name, value in source_live_classes.items()
+        if name != "_OwnerBoundaryBase" and issubclass(value, _OwnerBoundaryBase)
     }
     if set(live_owners) != source_owner_names:
         raise AssertionError("owner source and live class denominators differ")
+    module_scope = _OWNER_SOURCE_FUNCTION_BINDINGS[0].dispatch_function.__globals__
+    if any(module_scope.get(name) is not live_owners[name] for name in source_owner_names):
+        raise AssertionError("owner source class binding differs from the live module")
 
     pairs: list[tuple[type[object], type[object]]] = []
     for concrete_name in sorted(source_owner_names):
@@ -5937,8 +6022,467 @@ def derive_owner_entrypoint_denominator_from_source(
 
     tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
     source_functions = {
-        node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
+    if not _OWNER_SOURCE_FUNCTION_BINDINGS:
+        raise AssertionError("owner source and live function denominators differ")
+    token_names = {spec.token_type.__name__ for spec in _OWNER_CAPABILITY_SPECS}
+    source_aliases: dict[str, ast.expr | None] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    source_aliases[target.id] = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            source_aliases[node.target.id] = node.value
+        elif isinstance(node, ast.TypeAlias) and isinstance(node.name, ast.Name):
+            source_aliases[node.name.id] = node.value
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                source_aliases[alias.asname or alias.name.split(".")[0]] = None
+
+    source_binding_write_counts: dict[str, int] = {}
+    source_binding_write_identities: dict[str, list[tuple[str, ...] | None]] = {}
+    conditionally_written_source_bindings: set[str] = set()
+
+    def record_source_binding(
+        name: str,
+        *,
+        conditional: bool,
+        import_identity: tuple[str, ...] | None = None,
+    ) -> None:
+        source_binding_write_counts[name] = source_binding_write_counts.get(name, 0) + 1
+        source_binding_write_identities.setdefault(name, []).append(import_identity)
+        if conditional:
+            conditionally_written_source_bindings.add(name)
+
+    def assigned_names(target: ast.AST) -> Iterator[str]:
+        if isinstance(target, ast.Name):
+            yield target.id
+        elif isinstance(target, (ast.List, ast.Tuple)):
+            for member in target.elts:
+                yield from assigned_names(member)
+        elif isinstance(target, ast.Starred):
+            yield from assigned_names(target.value)
+
+    def record_named_expressions(expression: ast.AST, *, conditional: bool) -> None:
+        pending = [expression]
+        while pending:
+            candidate = pending.pop()
+            if isinstance(
+                candidate, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                continue
+            if isinstance(candidate, ast.NamedExpr):
+                for name in assigned_names(candidate.target):
+                    record_source_binding(name, conditional=True)
+            pending.extend(ast.iter_child_nodes(candidate))
+
+    def record_module_statement(statement: ast.stmt, *, conditional: bool = False) -> None:
+        if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            record_source_binding(statement.name, conditional=conditional)
+            return
+        if isinstance(statement, ast.Assign):
+            for target in statement.targets:
+                for name in assigned_names(target):
+                    record_source_binding(name, conditional=conditional)
+            record_named_expressions(statement.value, conditional=conditional)
+            return
+        if isinstance(statement, (ast.AnnAssign, ast.AugAssign)):
+            for name in assigned_names(statement.target):
+                record_source_binding(name, conditional=conditional)
+            if statement.value is not None:
+                record_named_expressions(statement.value, conditional=conditional)
+            return
+        if isinstance(statement, ast.Delete):
+            for target in statement.targets:
+                for name in assigned_names(target):
+                    record_source_binding(name, conditional=True)
+            return
+        if isinstance(statement, ast.TypeAlias):
+            for name in assigned_names(statement.name):
+                record_source_binding(name, conditional=conditional)
+            record_named_expressions(statement.value, conditional=conditional)
+            return
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            for alias in statement.names:
+                record_source_binding(
+                    alias.asname or alias.name.split(".")[0],
+                    conditional=conditional,
+                    import_identity=(
+                        "import",
+                        type(statement).__name__,
+                        getattr(statement, "module", ""),
+                        str(getattr(statement, "level", 0)),
+                        alias.name,
+                        alias.asname or "",
+                    ),
+                )
+            return
+        if isinstance(statement, (ast.For, ast.AsyncFor)):
+            for name in assigned_names(statement.target):
+                record_source_binding(name, conditional=True)
+            record_named_expressions(statement.iter, conditional=True)
+            for child in (*statement.body, *statement.orelse):
+                record_module_statement(child, conditional=True)
+            return
+        if isinstance(statement, ast.While):
+            record_named_expressions(statement.test, conditional=True)
+            for child in (*statement.body, *statement.orelse):
+                record_module_statement(child, conditional=True)
+            return
+        if isinstance(statement, ast.If):
+            record_named_expressions(statement.test, conditional=True)
+            for child in (*statement.body, *statement.orelse):
+                record_module_statement(child, conditional=True)
+            return
+        if isinstance(statement, (ast.With, ast.AsyncWith)):
+            for item in statement.items:
+                record_named_expressions(item.context_expr, conditional=True)
+                if item.optional_vars is not None:
+                    for name in assigned_names(item.optional_vars):
+                        record_source_binding(name, conditional=True)
+            for child in statement.body:
+                record_module_statement(child, conditional=True)
+            return
+        if isinstance(statement, (ast.Try, getattr(ast, "TryStar", ast.Try))):
+            for child in statement.body:
+                record_module_statement(child, conditional=True)
+            for handler in statement.handlers:
+                if handler.name is not None:
+                    record_source_binding(handler.name, conditional=True)
+                for child in handler.body:
+                    record_module_statement(child, conditional=True)
+            for child in (*statement.orelse, *statement.finalbody):
+                record_module_statement(child, conditional=True)
+            return
+        if isinstance(statement, ast.Match):
+            record_named_expressions(statement.subject, conditional=True)
+            for case in statement.cases:
+                for name in _pattern_binding_names(case.pattern):
+                    record_source_binding(name, conditional=True)
+                for child in case.body:
+                    record_module_statement(child, conditional=True)
+            return
+        for child in ast.iter_child_nodes(statement):
+            if isinstance(child, ast.expr):
+                record_named_expressions(child, conditional=conditional)
+            elif isinstance(child, ast.stmt):
+                record_module_statement(child, conditional=conditional)
+
+    def _pattern_binding_names(pattern: ast.pattern) -> Iterator[str]:
+        if isinstance(pattern, ast.MatchAs):
+            if pattern.name is not None:
+                yield pattern.name
+            if pattern.pattern is not None:
+                yield from _pattern_binding_names(pattern.pattern)
+        elif isinstance(pattern, ast.MatchStar):
+            if pattern.name is not None:
+                yield pattern.name
+        elif isinstance(pattern, ast.MatchMapping):
+            if pattern.rest is not None:
+                yield pattern.rest
+            for member in pattern.patterns:
+                yield from _pattern_binding_names(member)
+        elif isinstance(pattern, (ast.MatchSequence, ast.MatchOr)):
+            for member in pattern.patterns:
+                yield from _pattern_binding_names(member)
+        elif isinstance(pattern, ast.MatchClass):
+            for member in (*pattern.patterns, *pattern.kwd_patterns):
+                yield from _pattern_binding_names(member)
+
+    for statement in tree.body:
+        record_module_statement(statement)
+
+    def annotation_has_unsupported_call(annotation: ast.AST) -> bool:
+        safe_factories = {"Field", "ParamSpec", "TypeVar", "TypeVarTuple"}
+        return any(
+            isinstance(member, ast.Call)
+            and not (isinstance(member.func, ast.Name) and member.func.id in safe_factories)
+            for member in ast.walk(annotation)
+        )
+
+    def annotation_names(
+        annotation: ast.expr | None,
+        *,
+        resolving: frozenset[str] = frozenset(),
+        forward_strings: bool = True,
+        visited_alias_bindings: set[str] | None = None,
+    ) -> frozenset[str]:
+        if annotation is None:
+            return frozenset()
+
+        def visit(
+            expression: ast.AST,
+            *,
+            resolving_aliases: frozenset[str],
+            allow_forward_strings: bool,
+        ) -> set[str]:
+            if isinstance(expression, ast.Constant):
+                if not allow_forward_strings or not isinstance(expression.value, str):
+                    return set()
+                parsed = ast.parse(expression.value, mode="eval").body
+                return visit(
+                    parsed,
+                    resolving_aliases=resolving_aliases,
+                    allow_forward_strings=True,
+                )
+            if isinstance(expression, ast.Name):
+                name = expression.id
+                if visited_alias_bindings is not None:
+                    visited_alias_bindings.add(name)
+                if name in source_aliases:
+                    aliased = source_aliases[name]
+                    if aliased is None:
+                        return {name}
+                    if annotation_has_unsupported_call(aliased):
+                        raise AssertionError(
+                            f"owner source function annotation alias {name} is unresolved"
+                        )
+                    if name in resolving_aliases:
+                        raise AssertionError("owner annotation aliases contain a cycle")
+                    if len(resolving_aliases) >= 64:
+                        raise AssertionError("owner annotation alias chain exceeds its bound")
+                    return visit(
+                        aliased,
+                        resolving_aliases=resolving_aliases | {name},
+                        allow_forward_strings=True,
+                    )
+                return {name}
+            if isinstance(expression, ast.Attribute):
+                return visit(
+                    expression.value,
+                    resolving_aliases=resolving_aliases,
+                    allow_forward_strings=allow_forward_strings,
+                ) | {expression.attr}
+            if isinstance(expression, ast.Subscript):
+                result = visit(
+                    expression.value,
+                    resolving_aliases=resolving_aliases,
+                    allow_forward_strings=allow_forward_strings,
+                )
+                members = (
+                    expression.slice.elts
+                    if isinstance(expression.slice, ast.Tuple)
+                    else (expression.slice,)
+                )
+                base_name = expression.value.id if isinstance(expression.value, ast.Name) else None
+                for index, member in enumerate(members):
+                    if base_name == "Literal" or (base_name == "Annotated" and index > 0):
+                        continue
+                    result.update(
+                        visit(
+                            member,
+                            resolving_aliases=resolving_aliases,
+                            allow_forward_strings=allow_forward_strings,
+                        )
+                    )
+                return result
+            if isinstance(expression, ast.Call):
+                if annotation_has_unsupported_call(expression):
+                    raise AssertionError(
+                        "owner source function annotation expression is unresolved"
+                    )
+                factory_name = expression.func.id if isinstance(expression.func, ast.Name) else None
+                if factory_name in {"ParamSpec", "TypeVar", "TypeVarTuple"}:
+                    result = visit(
+                        expression.func,
+                        resolving_aliases=resolving_aliases,
+                        allow_forward_strings=False,
+                    )
+                    for argument in expression.args[1:]:
+                        result.update(
+                            visit(
+                                argument,
+                                resolving_aliases=resolving_aliases,
+                                allow_forward_strings=True,
+                            )
+                        )
+                    for keyword in expression.keywords:
+                        result.update(
+                            visit(
+                                keyword.value,
+                                resolving_aliases=resolving_aliases,
+                                allow_forward_strings=True,
+                            )
+                        )
+                    return result
+                result = visit(
+                    expression.func,
+                    resolving_aliases=resolving_aliases,
+                    allow_forward_strings=False,
+                )
+                for argument in expression.args:
+                    result.update(
+                        visit(
+                            argument,
+                            resolving_aliases=resolving_aliases,
+                            allow_forward_strings=False,
+                        )
+                    )
+                for keyword in expression.keywords:
+                    result.update(
+                        visit(
+                            keyword.value,
+                            resolving_aliases=resolving_aliases,
+                            allow_forward_strings=False,
+                        )
+                    )
+                return result
+            result: set[str] = set()
+            for child in ast.iter_child_nodes(expression):
+                if isinstance(child, ast.expr):
+                    result.update(
+                        visit(
+                            child,
+                            resolving_aliases=resolving_aliases,
+                            allow_forward_strings=allow_forward_strings,
+                        )
+                    )
+                elif isinstance(child, ast.keyword):
+                    result.update(
+                        visit(
+                            child.value,
+                            resolving_aliases=resolving_aliases,
+                            allow_forward_strings=allow_forward_strings,
+                        )
+                    )
+            return result
+
+        return frozenset(
+            visit(
+                annotation,
+                resolving_aliases=resolving,
+                allow_forward_strings=forward_strings,
+            )
+        )
+
+    def source_annotation_alias_bindings(annotation: ast.expr | None) -> frozenset[str]:
+        visited: set[str] = set()
+        annotation_names(annotation, visited_alias_bindings=visited)
+        return frozenset(visited)
+
+    def annotation_binding_names(annotation: ast.expr | None) -> frozenset[str]:
+        if annotation is None:
+            return frozenset()
+
+        def visit(expression: ast.AST) -> set[str]:
+            if isinstance(expression, ast.Constant):
+                if not isinstance(expression.value, str):
+                    return set()
+                return visit(ast.parse(expression.value, mode="eval").body)
+            if isinstance(expression, ast.Name):
+                return {expression.id}
+            if isinstance(expression, ast.Attribute):
+                return visit(expression.value) | {expression.attr}
+            if isinstance(expression, ast.Subscript):
+                result = visit(expression.value)
+                members = (
+                    expression.slice.elts
+                    if isinstance(expression.slice, ast.Tuple)
+                    else (expression.slice,)
+                )
+                base_name = expression.value.id if isinstance(expression.value, ast.Name) else None
+                for index, member in enumerate(members):
+                    if base_name == "Literal" or (base_name == "Annotated" and index > 0):
+                        continue
+                    result.update(visit(member))
+                return result
+            if isinstance(expression, ast.Call):
+                return visit(expression.func)
+            result: set[str] = set()
+            for child in ast.iter_child_nodes(expression):
+                if isinstance(child, ast.expr):
+                    result.update(visit(child))
+            return result
+
+        return frozenset(visit(annotation))
+
+    source_annotation_binding_names = {
+        name
+        for node in source_functions.values()
+        for parameter in (
+            *node.args.posonlyargs,
+            *node.args.args,
+            *((node.args.vararg,) if node.args.vararg is not None else ()),
+            *node.args.kwonlyargs,
+            *((node.args.kwarg,) if node.args.kwarg is not None else ()),
+        )
+        for name in (
+            annotation_binding_names(parameter.annotation)
+            | source_annotation_alias_bindings(parameter.annotation)
+        )
+    }
+    unstable_annotation_bindings = tuple(
+        sorted(
+            name
+            for name in source_annotation_binding_names
+            if (
+                source_binding_write_counts.get(name, 0) > 1
+                and (
+                    any(
+                        identity is None
+                        for identity in source_binding_write_identities.get(name, ())
+                    )
+                    or len(set(source_binding_write_identities.get(name, ()))) != 1
+                )
+            )
+            or name in conditionally_written_source_bindings
+        )
+    )
+    if unstable_annotation_bindings:
+        raise AssertionError(
+            "owner source function annotation binding is conditional or multiply written: "
+            f"{unstable_annotation_bindings}"
+        )
+    source_declared_types = {node.name for node in tree.body if isinstance(node, ast.ClassDef)}
+    unresolved_annotation_bindings = tuple(
+        sorted(
+            name
+            for name in source_annotation_binding_names
+            if source_binding_write_counts.get(name, 0) > 0
+            and name not in source_aliases
+            and name not in source_declared_types
+            and name not in source_functions
+        )
+    )
+    if unresolved_annotation_bindings:
+        raise AssertionError(
+            "owner source function annotation alias has an unsupported module binding: "
+            f"{unresolved_annotation_bindings}"
+        )
+
+    source_owner_function_names = {
+        function_name
+        for function_name, node in source_functions.items()
+        if any(
+            token_name in annotation_names(parameter.annotation)
+            for parameter in (
+                *node.args.posonlyargs,
+                *node.args.args,
+                *((node.args.vararg,) if node.args.vararg is not None else ()),
+                *node.args.kwonlyargs,
+                *((node.args.kwarg,) if node.args.kwarg is not None else ()),
+            )
+            for token_name in token_names
+        )
+    }
+    registration_names = tuple(
+        binding.source_function.__name__ for binding in _OWNER_SOURCE_FUNCTION_BINDINGS
+    )
+    live_owner_functions = {
+        binding.source_function.__name__: binding
+        for binding in _OWNER_SOURCE_FUNCTION_BINDINGS
+        if isinstance(binding.source_function, FunctionType)
+        and binding.source_function.__module__ == __name__
+        and binding.source_function.__name__ in source_functions
+    }
+    if len(set(registration_names)) != len(registration_names) or (
+        set(live_owner_functions) != source_owner_function_names
+    ):
+        raise AssertionError("owner source and live function denominators differ")
     spec_by_token = {spec.token_type: spec for spec in _OWNER_CAPABILITY_SPECS}
     predicate_by_kind = {
         OwnerCapabilityKind.CANONICAL_SOURCE: AuthorityPredicateId.SOURCE_FREEZE,
@@ -6046,11 +6590,8 @@ def derive_owner_entrypoint_denominator_from_source(
                 )
             )
 
-    for function_name in sorted(source_functions):
-        function = globals().get(function_name)
-        if not callable(function):
-            continue
-        function_policies = policies(function)
+    for function_name, binding in live_owner_functions.items():
+        function_policies = policies(binding.source_function)
         if not function_policies:
             continue
         rows.append(
@@ -6087,6 +6628,79 @@ def derive_owner_borrow_reachability_from_source(
     """Enumerate every AST occurrence in each lexical owner-payload borrow."""
 
     tree = ast.parse(module_file.read_text(encoding="utf-8"), filename=str(module_file))
+    source_callable_names = {
+        name
+        for candidate in ast.walk(tree)
+        if isinstance(candidate, ast.Call)
+        if (name := _call_name(candidate)) is not None
+    }
+    source_bound_class_names = {
+        candidate.name for candidate in tree.body if isinstance(candidate, ast.ClassDef)
+    } | {
+        alias.asname or alias.name
+        for candidate in tree.body
+        if isinstance(candidate, (ast.Import, ast.ImportFrom))
+        for alias in candidate.names
+        if alias.name != "*"
+    }
+    module_scope = _OWNER_SOURCE_FUNCTION_BINDINGS[0].dispatch_function.__globals__
+    live_safe_model_constructor_names: set[str] = set()
+    for name in source_callable_names & source_bound_class_names:
+        candidate = module_scope.get(name)
+        if isinstance(candidate, type) and issubclass(candidate, FoundryAuthorityModel):
+            live_safe_model_constructor_names.add(name)
+    source_evidence_model_names = {
+        call.func.attr
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "evidence_module"
+    }
+    if module_scope.get("evidence_module") is not evidence_module:
+        raise AssertionError("owner evidence module binding differs from its source import")
+    for name in source_evidence_model_names:
+        candidate = getattr(evidence_module, name, None)
+        if isinstance(candidate, type) and issubclass(candidate, FoundryAuthorityModel):
+            live_safe_model_constructor_names.add(name)
+    source_spec_registry_nodes = tuple(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == "_OWNER_CAPABILITY_SPECS"
+            for target in node.targets
+        )
+    )
+    if len(source_spec_registry_nodes) != 1 or not isinstance(
+        source_spec_registry_nodes[0], ast.Tuple
+    ):
+        raise AssertionError("owner capability source registry is not a unique tuple")
+    source_spec_names = tuple(
+        member.id for member in source_spec_registry_nodes[0].elts if isinstance(member, ast.Name)
+    )
+    if len(source_spec_names) != len(source_spec_registry_nodes[0].elts):
+        raise AssertionError("owner capability source registry contains a dynamic entry")
+    source_spec_by_name = {
+        spec.source_symbol: spec
+        for spec in _OWNER_CAPABILITY_SPECS
+        if spec.source_symbol is not None
+    }
+    if (
+        len(set(source_spec_names)) != len(source_spec_names)
+        or len(source_spec_names) != len(_OWNER_CAPABILITY_SPECS)
+        or set(source_spec_names) != set(source_spec_by_name)
+        or len(source_spec_by_name) != len(_OWNER_CAPABILITY_SPECS)
+    ):
+        raise AssertionError("owner capability source and live registries differ")
+    module_scope = _OWNER_SOURCE_FUNCTION_BINDINGS[0].dispatch_function.__globals__
+    if any(
+        module_scope.get(name) is not spec
+        for name, spec in zip(source_spec_names, _OWNER_CAPABILITY_SPECS, strict=True)
+    ):
+        raise AssertionError("owner capability source names differ from live registry order")
+    if any(module_scope.get(name) is not spec for name, spec in source_spec_by_name.items()):
+        raise AssertionError("owner capability source symbol differs from its live binding")
     entrypoint_keys = {
         (
             target.concrete_owner_type.__name__,
@@ -6320,12 +6934,7 @@ def derive_owner_borrow_reachability_from_source(
                         for function in function_nodes.get(target_name, ()):
                             analyze_function_call(function, expression, argument_infos)
                     return None
-                global_target = globals().get(name or "")
-                if global_target is None:
-                    global_target = getattr(evidence_module, name or "", None)
-                safe_model_constructor = isinstance(global_target, type) and issubclass(
-                    global_target, FoundryAuthorityModel
-                )
+                safe_model_constructor = name in live_safe_model_constructor_names
                 if (
                     not safe_model_constructor
                     and name not in pure_calls
@@ -6450,7 +7059,7 @@ def derive_owner_borrow_reachability_from_source(
                 continue
             payload_type: type[object] = object
             if len(expression.args) >= 2 and isinstance(expression.args[1], ast.Name):
-                spec = globals().get(expression.args[1].id)
+                spec = source_spec_by_name.get(expression.args[1].id)
                 if type(spec) is _OwnerPayloadSpec:
                     payload_type = spec.payload_type
             analyze_statements(
@@ -6593,21 +7202,18 @@ def derive_owner_borrow_reachability_from_source(
                             )
                         )
                     if lexical_key in entrypoint_keys and owner_class is not None:
-                        entrypoint: OwnerEntrypointTarget = OwnerMethodTarget(
-                            target_kind=OwnerEntrypointTargetKind.METHOD,
-                            concrete_owner_type=cast(
-                                "type[object]",
-                                globals()[owner_class],
-                            ),
-                            protocol_type=next(
-                                row.target.protocol_type
-                                for row in owner_entrypoints
-                                if isinstance(row.target, OwnerMethodTarget)
-                                and row.target.concrete_owner_type.__name__ == owner_class
-                                and row.target.method_name == node.name
-                            ),
-                            method_name=node.name,
+                        owner_targets = tuple(
+                            row.target
+                            for row in owner_entrypoints
+                            if isinstance(row.target, OwnerMethodTarget)
+                            and row.target.concrete_owner_type.__name__ == owner_class
+                            and row.target.method_name == node.name
                         )
+                        if len(owner_targets) != 1:
+                            raise AssertionError(
+                                "owner borrow has no unique source-derived entrypoint"
+                            )
+                        entrypoint = owner_targets[0]
                     else:
                         entrypoint = OwnerFunctionTarget(
                             target_kind=OwnerEntrypointTargetKind.MODULE_FUNCTION,
@@ -6717,25 +7323,26 @@ def install_owner_entrypoint_guards(
             guarded = _guard_owner_entrypoint(
                 function,
                 spec=spec,
-                failure_factory=_owner_fault_result,
             )
             guarded.__gy_n12_owner_guard__ = spec
             setattr(owner, target.method_name, guarded)
             continue
-        function = globals().get(target.function_name)
-        if not callable(function):
-            raise AssertionError("owner function disappeared before guard install")
-        if getattr(function, "__gy_n12_owner_guard__", None) is spec:
-            continue
-        if getattr(function, "__gy_n12_owner_guard__", None) is not None:
-            raise AssertionError("owner function has a guard from another denominator")
-        guarded = _guard_owner_entrypoint(
-            function,
-            spec=spec,
-            failure_factory=_owner_fault_result,
+        matches = tuple(
+            binding
+            for binding in _OWNER_SOURCE_FUNCTION_BINDINGS
+            if binding.source_function.__name__ == target.function_name
         )
-        guarded.__gy_n12_owner_guard__ = spec
-        globals()[target.function_name] = guarded
+        if len(matches) != 1:
+            raise AssertionError("owner source function disappeared before guard install")
+        binding = matches[0]
+        dispatch = binding.dispatch_function
+        marker = getattr(dispatch, "__gy_n12_owner_guard__", None)
+        if marker is spec and binding.spec_slot[0] is spec:
+            continue
+        if marker is not None or binding.spec_slot[0] is not None:
+            raise AssertionError("owner function has a guard from another denominator")
+        binding.spec_slot[0] = spec
+        dispatch.__gy_n12_owner_guard__ = spec
 
 
 def validate_owner_entrypoint_failure_mapping() -> None:
@@ -6744,7 +7351,6 @@ def validate_owner_entrypoint_failure_mapping() -> None:
     module_file = Path(__file__)
     pairs = derive_owner_protocol_concrete_pairs_from_source(
         module_file=module_file,
-        namespace=globals(),
     )
     entrypoints = derive_owner_entrypoint_denominator_from_source(
         module_file=module_file,
@@ -6762,8 +7368,15 @@ def validate_owner_entrypoint_failure_mapping() -> None:
         function = (
             target.concrete_owner_type.__dict__.get(target.method_name)
             if isinstance(target, OwnerMethodTarget)
-            else globals().get(target.function_name)
+            else next(
+                binding.dispatch_function
+                for binding in _OWNER_SOURCE_FUNCTION_BINDINGS
+                if binding.source_function.__name__ == target.function_name
+            )
         )
+        if isinstance(target, OwnerFunctionTarget):
+            if function.__globals__.get(target.function_name) is not function:
+                raise AssertionError("owner source function binding differs from live module")
         if getattr(function, "__gy_n12_owner_guard__", None) != row:
             raise AssertionError("owner entrypoint guard denominator differs from source")
 
@@ -6949,7 +7562,6 @@ POST_SOURCE_NEGATIVE_AUTHORITY_STAGES = MappingProxyType(
 
 _OWNER_PROTOCOL_CONCRETE_PAIRS = derive_owner_protocol_concrete_pairs_from_source(
     module_file=Path(__file__),
-    namespace=globals(),
 )
 _OWNER_ENTRYPOINT_SPECS = derive_owner_entrypoint_denominator_from_source(
     module_file=Path(__file__),

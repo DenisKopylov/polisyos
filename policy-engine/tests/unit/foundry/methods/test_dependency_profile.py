@@ -2820,7 +2820,6 @@ def test_unregistered_decisive_digest_or_predicate_fails_generic_coverage() -> N
 def test_source_derived_owner_boundary_classes_exactly_determine_protocol_pairs() -> None:
     pairs = authority_module.derive_owner_protocol_concrete_pairs_from_source(
         module_file=Path(authority_module.__file__),
-        namespace=vars(authority_module),
     )
     assert pairs == authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS
     assert len(pairs) == 12
@@ -2842,6 +2841,225 @@ def test_source_derived_owner_entrypoint_denominator_equals_wrapped_methods() ->
         assert function.__gy_n12_owner_guard__ == row
 
 
+def test_owner_function_binding_rejects_live_rebind_and_missing_registration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(authority_module, "_resolve_owner_components_for_request", object)
+        with pytest.raises(
+            AssertionError, match="source function binding differs from live module"
+        ):
+            authority_module.validate_owner_entrypoint_failure_mapping()
+
+    binding = authority_module._OWNER_SOURCE_FUNCTION_BINDINGS.pop()
+    try:
+        with pytest.raises(AssertionError, match="source and live function denominators differ"):
+            authority_module.derive_owner_entrypoint_denominator_from_source(
+                module_file=Path(authority_module.__file__),
+                protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+            )
+    finally:
+        authority_module._OWNER_SOURCE_FUNCTION_BINDINGS.append(binding)
+
+
+def test_new_owner_function_through_source_alias_fails_function_denominator(
+    tmp_path: Path,
+) -> None:
+    source = Path(authority_module.__file__).read_text(encoding="utf-8")
+    mutant = tmp_path / "dependency_authority_with_owner_alias.py"
+    mutant.write_text(
+        source
+        + "\nSourceAuthorityAlias = CanonicalFoundrySourceAuthority\n"
+        + "def _unregistered_owner_entrypoint(*, source_authority: SourceAuthorityAlias) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="source and live function denominators differ"):
+        authority_module.derive_owner_entrypoint_denominator_from_source(
+            module_file=mutant,
+            protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+        )
+
+    nested_forward_ref = tmp_path / "dependency_authority_nested_forward_ref.py"
+    nested_forward_ref.write_text(
+        source
+        + "\ndef _unregistered_nested_owner_entrypoint(*, source_authority: list['CanonicalFoundrySourceAuthority']) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="source and live function denominators differ"):
+        authority_module.derive_owner_entrypoint_denominator_from_source(
+            module_file=nested_forward_ref,
+            protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+        )
+
+    conditional_alias = tmp_path / "dependency_authority_conditional_owner_alias.py"
+    conditional_alias.write_text(
+        source
+        + "\nSelectedType = str\n"
+        + "if True:\n"
+        + "    SelectedType = CanonicalFoundrySourceAuthority\n"
+        + "def _unregistered_conditionally_aliased_owner(*, owner: SelectedType) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        AssertionError,
+        match="annotation binding is conditional or multiply written",
+    ):
+        authority_module.derive_owner_entrypoint_denominator_from_source(
+            module_file=conditional_alias,
+            protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+        )
+
+    transitive_conditional_alias = tmp_path / "dependency_authority_transitive_conditional_alias.py"
+    transitive_conditional_alias.write_text(
+        source
+        + "\nif True:\n"
+        + "    InnerType = CanonicalFoundrySourceAuthority\n"
+        + "OuterType = InnerType\n"
+        + "def _unregistered_transitive_owner(*, owner: OuterType) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        AssertionError,
+        match="annotation binding is conditional or multiply written",
+    ):
+        authority_module.derive_owner_entrypoint_denominator_from_source(
+            module_file=transitive_conditional_alias,
+            protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+        )
+
+    cyclic_alias = tmp_path / "dependency_authority_cyclic_owner_alias.py"
+    cyclic_alias.write_text(
+        source
+        + "\nCycleLeft = CycleRight\nCycleRight = CycleLeft\n"
+        + "def _unregistered_cyclic_owner(*, owner: CycleLeft) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="annotation aliases contain a cycle"):
+        authority_module.derive_owner_entrypoint_denominator_from_source(
+            module_file=cyclic_alias,
+            protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+        )
+
+    unpacked_alias = tmp_path / "dependency_authority_unpacked_owner_alias.py"
+    unpacked_alias.write_text(
+        source
+        + "\nSelectedType, _other_type = CanonicalFoundrySourceAuthority, str\n"
+        + "def _unregistered_unpacked_owner(*, owner: SelectedType) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        AssertionError,
+        match="annotation alias has an unsupported module binding",
+    ):
+        authority_module.derive_owner_entrypoint_denominator_from_source(
+            module_file=unpacked_alias,
+            protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+        )
+
+
+def test_literal_and_annotated_metadata_strings_are_not_forward_owner_types(
+    tmp_path: Path,
+) -> None:
+    source = Path(authority_module.__file__).read_text(encoding="utf-8")
+    mutant = tmp_path / "dependency_authority_with_literal_metadata.py"
+    mutant.write_text(
+        source
+        + "\nfrom typing import Annotated, Literal\n"
+        + "def _ordinary_literal(*, value: Literal['CanonicalFoundrySourceAuthority']) -> None:\n"
+        + "    return None\n"
+        + "def _ordinary_metadata(*, value: Annotated[str, 'CanonicalFoundrySourceAuthority']) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    rows = authority_module.derive_owner_entrypoint_denominator_from_source(
+        module_file=mutant,
+        protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+    )
+    assert all(
+        not isinstance(row.target, authority_module.OwnerFunctionTarget)
+        or row.target.function_name not in {"_ordinary_literal", "_ordinary_metadata"}
+        for row in rows
+    )
+
+
+def test_owner_function_annotation_with_unresolved_runtime_alias_fails_closed(
+    tmp_path: Path,
+) -> None:
+    source = Path(authority_module.__file__).read_text(encoding="utf-8")
+    mutant = tmp_path / "dependency_authority_with_runtime_alias.py"
+    mutant.write_text(
+        source
+        + "\nOwnerTypeAlias = resolve_runtime_owner_type()\n"
+        + "def _unregistered_owner_entrypoint(*, source_authority: OwnerTypeAlias) -> None:\n"
+        + "    return None\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="annotation alias OwnerTypeAlias is unresolved"):
+        authority_module.derive_owner_entrypoint_denominator_from_source(
+            module_file=mutant,
+            protocol_concrete_pairs=authority_module._OWNER_PROTOCOL_CONCRETE_PAIRS,
+        )
+
+
+def test_owner_token_and_capability_spec_bindings_reject_rebind_or_tuple_role_swap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(authority_module, "CanonicalFoundrySourceAuthority", object)
+        with pytest.raises(AssertionError, match="owner token source binding differs"):
+            authority_module.validate_no_owner_capability_in_persisted_schemas()
+
+    source = Path(authority_module.__file__).read_text(encoding="utf-8")
+    original_pair = "    _CANONICAL_SOURCE_SPEC,\n    _RUNTIME_INSTALLATION_SPEC,"
+    swapped_pair = "    _RUNTIME_INSTALLATION_SPEC,\n    _CANONICAL_SOURCE_SPEC,"
+    assert source.count(original_pair) == 1
+    mutant = tmp_path / "dependency_authority_swapped_capability_roles.py"
+    mutant.write_text(source.replace(original_pair, swapped_pair, 1), encoding="utf-8")
+    with pytest.raises(AssertionError, match="source names differ from live registry order"):
+        authority_module.derive_owner_borrow_reachability_from_source(
+            module_file=mutant,
+            owner_entrypoints=authority_module._OWNER_ENTRYPOINT_SPECS,
+        )
+
+    canonical_source_spec = authority_module._CANONICAL_SOURCE_SPEC
+    runtime_installation_spec = authority_module._RUNTIME_INSTALLATION_SPEC
+    with monkeypatch.context() as patch:
+        canonical_with_wrong_symbol = replace(
+            canonical_source_spec,
+            source_symbol="_RUNTIME_INSTALLATION_SPEC",
+        )
+        runtime_with_wrong_symbol = replace(
+            runtime_installation_spec,
+            source_symbol="_CANONICAL_SOURCE_SPEC",
+        )
+        patch.setattr(authority_module, "_CANONICAL_SOURCE_SPEC", canonical_with_wrong_symbol)
+        patch.setattr(authority_module, "_RUNTIME_INSTALLATION_SPEC", runtime_with_wrong_symbol)
+        patch.setattr(
+            authority_module,
+            "_OWNER_CAPABILITY_SPECS",
+            tuple(
+                canonical_with_wrong_symbol
+                if spec is canonical_source_spec
+                else runtime_with_wrong_symbol
+                if spec is runtime_installation_spec
+                else spec
+                for spec in authority_module._OWNER_CAPABILITY_SPECS
+            ),
+        )
+        with pytest.raises(AssertionError, match="source symbol differs from its live binding"):
+            authority_module.derive_owner_borrow_reachability_from_source(
+                module_file=Path(authority_module.__file__),
+                owner_entrypoints=authority_module._OWNER_ENTRYPOINT_SPECS,
+            )
+
+
 def test_new_owner_boundary_or_removed_protocol_base_fails_pair_derivation(
     tmp_path: Path,
 ) -> None:
@@ -2854,8 +3072,56 @@ def test_new_owner_boundary_or_removed_protocol_base_fails_pair_derivation(
     with pytest.raises(AssertionError, match="denominators differ"):
         authority_module.derive_owner_protocol_concrete_pairs_from_source(
             module_file=mutant,
-            namespace=vars(authority_module),
         )
+
+    without_protocol = tmp_path / "dependency_authority_without_protocol.py"
+    original_base = (
+        "class _ProductionFoundryTrustResolver(_OwnerBoundaryBase, FoundryTrustResolver):"
+    )
+    changed_base = "class _ProductionFoundryTrustResolver(_OwnerBoundaryBase):"
+    assert source.count(original_base) == 1
+    without_protocol.write_text(source.replace(original_base, changed_base, 1), encoding="utf-8")
+    with pytest.raises(AssertionError, match="Protocol relation is not source-derived"):
+        authority_module.derive_owner_protocol_concrete_pairs_from_source(
+            module_file=without_protocol,
+        )
+
+
+def test_owner_class_binding_rejects_rebinds_and_forged_ephemeral_subclasses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_file = Path(authority_module.__file__)
+    original = authority_module._ProductionFoundryTrustResolver
+    with monkeypatch.context() as patch:
+        patch.setattr(authority_module, "_ProductionFoundryTrustResolver", object)
+        with pytest.raises(AssertionError, match="binding differs from the live module"):
+            authority_module.derive_owner_protocol_concrete_pairs_from_source(
+                module_file=source_file,
+            )
+
+    rogue_name = "_EphemeralOwnerBoundary"
+    rogue = type(
+        rogue_name,
+        (authority_module._OwnerBoundaryBase,),
+        {"__module__": authority_module.__name__},
+    )
+    assert authority_module._OWNER_BOUNDARY_CLASS_BINDINGS[rogue_name] is rogue
+    try:
+        with pytest.raises(AssertionError, match="source and live class denominators differ"):
+            authority_module.derive_owner_protocol_concrete_pairs_from_source(
+                module_file=source_file,
+            )
+    finally:
+        authority_module._OWNER_BOUNDARY_CLASS_BINDINGS.pop(rogue_name, None)
+
+    external_name = "_ExternalOwnerBoundarySubclass"
+    type(
+        external_name,
+        (authority_module._OwnerBoundaryBase,),
+        {"__module__": "external_test_module"},
+    )
+    assert external_name not in authority_module._OWNER_BOUNDARY_CLASS_BINDINGS
+    assert authority_module._ProductionFoundryTrustResolver is original
 
 
 def test_removing_one_derived_method_or_function_guard_fails_independent_bijection(
@@ -2875,6 +3141,21 @@ def test_owner_borrow_repeated_operator_occurrences_are_indexed_and_reconciled()
     for row in rows:
         ids = tuple(node.occurrence_id for node in row.evaluated_nodes)
         assert len(ids) == len(set(ids))
+
+
+def test_owner_borrow_graph_requires_live_qualified_evidence_model_types(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    qualified_model = "PythonRuntimeRootResolutionStatement"
+    original = getattr(authority_module.evidence_module, qualified_model)
+    assert issubclass(original, authority_module.FoundryAuthorityModel)
+    monkeypatch.setattr(authority_module.evidence_module, qualified_model, object)
+    with pytest.raises(AssertionError, match="owner payload escapes through callback"):
+        authority_module.derive_owner_borrow_reachability_from_source(
+            module_file=Path(authority_module.__file__),
+            owner_entrypoints=authority_module._OWNER_ENTRYPOINT_SPECS,
+        )
+    monkeypatch.setattr(authority_module.evidence_module, qualified_model, original)
 
 
 def _derive_mutated_owner_borrow_graph(tmp_path: Path, suffix: str) -> object:

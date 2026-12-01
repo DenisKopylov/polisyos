@@ -121,6 +121,7 @@ from polisyos.foundry.methods.catalog.policy.accounting import PeriodFlowToStock
 from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
 from polisyos.foundry.methods.exceptions import LawViolationError
 from polisyos.foundry.methods.registry import get_registry
+from polisyos.foundry.methods.selection.history import SelectionHistoryStore
 
 path, phase = Path(sys.argv[1]), sys.argv[2]
 original_signature = PeriodFlowToStock.signature
@@ -163,7 +164,9 @@ with controlled_builtin_foundry_method_registry_scope(registry_cache_path=path) 
         ex_ante = resolve_selected_method(ex_ante_fqn, registry=registry)
         ex_ante_signature = registry.get_signature(ex_ante_fqn)
         assert ex_ante is ExAnteSimulationEstimator and ex_ante_signature is not ex_ante.signature
-        dispatcher = MethodDispatcher(enable_runtime_selection=False)
+        history_path = path.with_name(f"{phase}-executions.jsonl")
+        history = SelectionHistoryStore(persist_path=history_path, auto_persist=True)
+        dispatcher = MethodDispatcher(runtime_history=history, enable_runtime_selection=False)
         dispatcher.register_runner(NumpyRunner())
         result = dispatcher.dispatch(
             method_class=ex_ante,
@@ -177,6 +180,11 @@ with controlled_builtin_foundry_method_registry_scope(registry_cache_path=path) 
         )
         assert result.output["result"]["mean_change"] == 1.0
         assert result.restricted_invocation.status == "verified"
+        reopened_history = SelectionHistoryStore(persist_path=history_path)
+        assert reopened_history.import_jsonl() == 1
+        (record,) = reopened_history.all_records()
+        assert record.method_fqn == ex_ante_fqn and record.success
+        assert record.data_characteristics["backend"] == "numpy"
         try:
             method.pure_step(entry.signature, {})
         except LawViolationError as exc:

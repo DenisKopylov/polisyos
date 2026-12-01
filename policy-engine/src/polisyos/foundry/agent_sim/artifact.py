@@ -710,7 +710,12 @@ def _load_artifact_from_cas(
     if not isinstance(weights_hash, str) or not weights_hash:
         raise ValueError("Agent policy manifest missing weights_hash")
 
-    weights_id = ArtifactID.from_sha256_hex(weights_hash)
+    try:
+        weights_id = ArtifactID(f"sha256:{str.__str__(weights_hash)}")
+    except ValueError:
+        # Keep the historical malformed-digest error at this boundary while
+        # leaving canonical validation to ArtifactID exactly once.
+        raise ValueError("sha256 hex must be 64 characters [0-9a-f]") from None
     weights_inputs = [
         edge for edge in cas.get_manifest(manifest_reference).inputs if edge.role == "weights"
     ]

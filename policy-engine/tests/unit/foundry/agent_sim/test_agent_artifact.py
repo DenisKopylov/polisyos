@@ -10,6 +10,7 @@ Covers:
 
 from __future__ import annotations
 
+import sys
 from dataclasses import fields, replace
 from decimal import Decimal
 from importlib import import_module
@@ -508,6 +509,106 @@ def test_policy_artifact_rejects_inconsistent_weights_lineage(
     )
     with pytest.raises(ValueError, match="weights lineage"):
         _load_artifact_from_cas(store, corrupt_manifest)
+
+
+def test_policy_artifact_rejects_malformed_weights_hash_before_lineage_or_blob_read(
+    sample_artifact: AgentPolicyArtifact, tmp_path, monkeypatch
+) -> None:
+    """Malformed hashes retain their error and stop before lineage or weight reads."""
+    store = FileSystemCAS(tmp_path / "malformed-weights-hash")
+    _weights, manifest_ref = store_policy_artifact(store, sample_artifact)
+    payload = from_canonical_bytes(store.get_bytes(manifest_ref))
+    metadata = store.get_manifest(manifest_ref)
+    assert isinstance(payload, dict)
+    payload["weights_hash"] = "not-a-sha256-digest"
+    malformed_manifest = store.put_json(
+        payload,
+        PutOptions(
+            kind=metadata.kind,
+            media_type=metadata.media_type,
+            schema=metadata.artifact_schema,
+            inputs=metadata.inputs,
+        ),
+    )
+
+    lineage_reads: list[object] = []
+    weight_blob_reads: list[object] = []
+    original_get_manifest = store.get_manifest
+    original_get_bytes = store.get_bytes
+
+    def tracked_get_manifest(reference):
+        if sys._getframe(1).f_code.co_name == "_load_artifact_from_cas":
+            lineage_reads.append(reference)
+        return original_get_manifest(reference)
+
+    def tracked_get_bytes(reference):
+        if sys._getframe(1).f_code.co_name == "_load_artifact_from_cas":
+            weight_blob_reads.append(reference)
+        return original_get_bytes(reference)
+
+    monkeypatch.setattr(store, "get_manifest", tracked_get_manifest)
+    monkeypatch.setattr(store, "get_bytes", tracked_get_bytes)
+
+    with pytest.raises(ValueError) as error:
+        _load_artifact_from_cas(store, malformed_manifest)
+
+    assert str(error.value) == "sha256 hex must be 64 characters [0-9a-f]"
+    assert lineage_reads == []
+    assert weight_blob_reads == []
+
+
+def test_policy_artifact_preserves_uppercase_hash_failure_after_selected_reads(
+    sample_artifact: AgentPolicyArtifact, tmp_path, monkeypatch
+) -> None:
+    """Uppercase digests normalize for lineage, then retain the legacy hash failure."""
+    store = FileSystemCAS(tmp_path / "uppercase-weights-hash")
+    weights_ref, manifest_ref = store_policy_artifact(store, sample_artifact)
+    payload = from_canonical_bytes(store.get_bytes(manifest_ref))
+    metadata = store.get_manifest(manifest_ref)
+    assert isinstance(payload, dict)
+    uppercase_hash = sample_artifact.weights_hash.upper()
+    assert uppercase_hash != sample_artifact.weights_hash
+    payload["weights_hash"] = uppercase_hash
+    uppercase_manifest = store.put_json(
+        payload,
+        PutOptions(
+            kind=metadata.kind,
+            media_type=metadata.media_type,
+            schema=metadata.artifact_schema,
+            inputs=metadata.inputs,
+        ),
+    )
+
+    lineage_reads: list[object] = []
+    weight_blob_reads: list[object] = []
+    original_get_manifest = store.get_manifest
+    original_get_bytes = store.get_bytes
+
+    def tracked_get_manifest(reference):
+        if sys._getframe(1).f_code.co_name == "_load_artifact_from_cas":
+            lineage_reads.append(reference)
+        return original_get_manifest(reference)
+
+    def tracked_get_bytes(reference):
+        if sys._getframe(1).f_code.co_name == "_load_artifact_from_cas":
+            weight_blob_reads.append(reference)
+        return original_get_bytes(reference)
+
+    monkeypatch.setattr(store, "get_manifest", tracked_get_manifest)
+    monkeypatch.setattr(store, "get_bytes", tracked_get_bytes)
+
+    with pytest.raises(ValueError, match="Weights hash mismatch for agent policy artifact"):
+        _load_artifact_from_cas(store, uppercase_manifest)
+
+    assert len(lineage_reads) == 1
+    assert len(weight_blob_reads) == 1
+    selected_weights_ref = weight_blob_reads[0]
+    assert isinstance(selected_weights_ref, ArtifactRef)
+    assert selected_weights_ref.artifact_id == weights_ref.artifact_id
+    assert (
+        selected_weights_ref.manifest_profile_sha256
+        == weights_ref.manifest_profile_sha256
+    )
 
 
 def _bad_storage_values(field_type: type) -> tuple[tuple[object, type[Exception], str, str], ...]:

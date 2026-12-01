@@ -671,6 +671,7 @@ def test_retained_berl_inherited_dataclass_override(
     facade = importlib.import_module("polisyos.berl.adapters")
     child = importlib.import_module("polisyos.berl.adapters.shap_tree")
     base = importlib.import_module("polisyos.berl.adapters.shap_kernel")
+    protocol = importlib.import_module("polisyos.berl.adapters.protocol")
     consumer = importlib.import_module("polisyos.berl.service.results")
     service = importlib.import_module("polisyos.berl.service")
     host.handoff_if_ready()
@@ -680,7 +681,7 @@ def test_retained_berl_inherited_dataclass_override(
     assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
     closure = tuple(
         (module.__name__, Path(module.__file__).relative_to(root).as_posix())
-        for module in (facade, child, base, consumer)
+        for module in (facade, child, base, protocol, consumer)
     )
 
     selected = child.TreeSHAPAdapter

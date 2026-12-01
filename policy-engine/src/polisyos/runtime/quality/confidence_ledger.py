@@ -7363,10 +7363,10 @@ def _source_builtin_namespace_use(operand: ast.Name, parents: Mapping[ast.AST, a
     return False
 
 
-def _source_builtin_alias_reads(
-    tree: ast.Module, local: str, importer_name: str
+def _source_explicit_module_alias_reads(
+    tree: ast.Module, local: str, importer_name: str, *, provider_name: str
 ) -> tuple[tuple[str, ...], bool] | None:
-    """Census direct builtin members and the verifier's bounded namespace uses."""
+    """Census the finite member and namespace uses of one explicit module import."""
 
     sites = _module_scope_direct_binding_sites(tree, local)
     if len(sites) != 1:
@@ -7377,7 +7377,7 @@ def _source_builtin_alias_reads(
         or not isinstance(statement, ast.Import)
         or statement not in tree.body
         or alias is None
-        or alias.name != "builtins"
+        or alias.name != provider_name
         or alias.asname != local
     ):
         return None
@@ -7412,12 +7412,649 @@ def _source_builtin_alias_reads(
             and parent.value is child
             and isinstance(parent.ctx, ast.Load)
         ):
+            if provider_name in _STDLIB_SOURCE_MODULE_ALIASES and not (
+                _source_stdlib_alias_member_use(provider_name, parent, parents, importer_name)
+            ):
+                return None
             members[parent.attr] = None
-        elif importer_name == __name__ and _source_builtin_namespace_use(child, parents):
+        elif importer_name == __name__ and (
+            (provider_name == "builtins" and _source_builtin_namespace_use(child, parents))
+            or (
+                provider_name == "dataclasses"
+                and isinstance(parent, ast.Compare)
+                and all(isinstance(op, (ast.Is, ast.IsNot)) for op in parent.ops)
+            )
+        ):
             reads_namespace = True
         else:
             return None
-    return ((*members,), reads_namespace) if members or reads_namespace else None
+    return ((*members,), reads_namespace)
+
+
+_STDLIB_SOURCE_MODULE_ALIASES = frozenset({"dataclasses", "inspect"})
+
+
+def _source_stdlib_alias_member_use(
+    provider: str,
+    member: ast.Attribute,
+    parents: Mapping[ast.AST, ast.AST],
+    importer: str,
+) -> bool:
+    """Limit class and transform aliases to the properties reconciled below."""
+
+    parent = parents.get(member)
+    if (provider, member.attr) == ("dataclasses", "replace"):
+        # The verifier uses replace only for its sealed observation record.
+        # The selected class is checked for normal Field identities below.
+        return bool(
+            importer == __name__
+            and isinstance(parent, ast.Call)
+            and parent.func is member
+            and len(parent.args) == 1
+            and isinstance(parent.args[0], ast.Name)
+            and parent.args[0].id == "seal"
+            and tuple(keyword.arg for keyword in parent.keywords) == ("state", "failure")
+            and isinstance(assignment := parents.get(parent), ast.Assign)
+            and len(assignment.targets) == 1
+            and isinstance(assignment.targets[0], ast.Name)
+            and assignment.targets[0].id == "_LOADED_EXECUTION_OBSERVATION_SEAL"
+        )
+    if (provider, member.attr) not in {
+        ("dataclasses", "dataclass"),
+        ("dataclasses", "Field"),
+        ("inspect", "Parameter"),
+        ("inspect", "Signature"),
+    }:
+        return True
+    match parent:
+        case ast.Compare(ops=ops):
+            return all(isinstance(op, (ast.Is, ast.IsNot)) for op in ops)
+        case ast.Attribute(value=value, attr=name, ctx=ast.Load()):
+            return value is member and (
+                (member.attr, name) == ("Field", "__slots__")
+                or (member.attr in {"Parameter", "Signature"} and name == "empty")
+            )
+        case ast.Call(func=ast.Name(id="isinstance"), args=[_, operand]):
+            return member.attr == "Field" and operand is member and not parent.keywords
+        case ast.Call(
+            func=ast.Name(id="getattr"),
+            args=[
+                operand,
+                ast.Attribute(value=ast.Name(id="expected"), attr="kind_name"),
+                ast.Constant(value=None),
+            ],
+        ):
+            return (
+                importer == __name__
+                and member.attr == "Parameter"
+                and operand is member
+                and not parent.keywords
+            )
+        case ast.keyword(arg="expected_export"):
+            call = parents.get(parent)
+            return (
+                importer == __name__
+                and member.attr == "dataclass"
+                and isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "_initializer_edge"
+            )
+        case _:
+            return False
+
+
+def _source_identity_only_alias_export(
+    tree: ast.Module, local: str, importer: types.ModuleType
+) -> bool:
+    """Check an unused alias exposed by a literal public export list."""
+
+    sites = _module_scope_direct_binding_sites(tree, "__all__")
+    if len(sites) != 1:
+        return False
+    kind, declaration, _alias = sites[0]
+    if not (
+        kind == "assignment"
+        and isinstance(declaration, ast.Assign)
+        and declaration in tree.body
+        and isinstance(declaration.value, (ast.List, ast.Tuple))
+        and all(
+            isinstance(item, ast.Constant) and type(item.value) is str
+            for item in declaration.value.elts
+        )
+    ):
+        return False
+    source = ast.literal_eval(declaration.value)
+    actual = _passive_capture_lookup(vars(importer), "__all__")
+    return bool(
+        type(actual) is type(source)
+        and len(actual) == len(source)
+        and local in source
+        and all(
+            type(value) is str and value == expected
+            for value, expected in zip(actual, source, strict=True)
+        )
+    )
+
+
+class _StdlibAliasSourceOwner:
+    """Bind selected live members against the installed CPython source, passively."""
+
+    def __init__(
+        self, name: str, module: types.ModuleType, analysis: _IntegrityAnalysisContext
+    ) -> None:
+        self.name = name
+        self.namespace = vars(module)
+        self.analysis = analysis
+        self.relative = f"{name}.py"
+        stdlib = analysis.bind_source_path(Path(sysconfig.get_path("stdlib")))
+        logical = stdlib / self.relative
+        self.path = analysis.bind_source_path(logical)
+        origin = _source_loaded_module_origin_fields(module, expected_name=name)
+        if (
+            self.path != logical
+            or origin is None
+            or any(analysis.bind_source_path(Path(value)) != self.path for value in origin)
+        ):
+            raise ValueError("stdlib_source_alias_origin_not_established")
+        self.tree = analysis.source_tree(logical)
+        self.source_sha256 = _bytes_hash(analysis.source_bytes(logical))
+
+    def declaration(self, name: str) -> ast.stmt:
+        """Read the unique immediate source declaration of one provider binding."""
+
+        sites = _module_scope_direct_binding_sites(self.tree, name)
+        if len(sites) == 1 and sites[0][1] in self.tree.body and sites[0][2] is None:
+            return sites[0][1]
+        raise ValueError(f"stdlib_source_alias_declaration_not_established:{name}")
+
+    def value(self, name: str) -> object:
+        """Read the held provider namespace without invoking module attributes."""
+
+        return _passive_capture_lookup(self.namespace, name)
+
+    def class_storage(self, name: str) -> tuple[ast.ClassDef, type, Mapping[str, object]]:
+        """Check a plain class and its provider-owned native storage slots."""
+
+        declaration = self.declaration(name)
+        cls = self.value(name)
+        if not (
+            isinstance(declaration, ast.ClassDef)
+            and not (
+                declaration.bases
+                or declaration.keywords
+                or declaration.decorator_list
+                or declaration.type_params
+            )
+            and type(cls) is type
+            and _source_native_class_field(cls, "__module__") == self.name
+            and _source_native_class_field(cls, "__qualname__") == name
+            and _source_native_class_bases_match(cls, object)
+        ):
+            raise ValueError(f"stdlib_source_alias_class_not_established:{name}")
+        namespace = cast("Mapping[str, object]", _source_native_class_field(cls, "__dict__"))
+        if any(
+            _passive_capture_lookup(namespace, member) is not _NO_EXECUTION_BINDING
+            for member in ("__getattribute__", "__getattr__", "__setattr__")
+        ):
+            raise ValueError(f"stdlib_source_alias_class_storage_not_established:{name}")
+        slots = _stdlib_alias_class_assignment(declaration, "__slots__")
+        if slots is not None:
+            expected = _source_literal(slots)
+            if not (
+                type(expected) is tuple
+                and all(type(item) is str for item in expected)
+                and _exact_literal_equal(_passive_capture_lookup(namespace, "__slots__"), expected)
+                and all(
+                    _stdlib_alias_slot(cls, item) is not _SOURCE_DERIVATION_FAILED
+                    for item in expected
+                )
+            ):
+                raise ValueError(f"stdlib_source_alias_class_storage_not_established:{name}")
+        elif _passive_capture_lookup(
+            namespace, "__slots__"
+        ) is not _NO_EXECUTION_BINDING or _source_class_named_statements(declaration, "__slots__"):
+            raise ValueError(f"stdlib_source_alias_class_storage_not_established:{name}")
+        return declaration, cls, namespace
+
+    def literal(self, name: str, expected: object) -> None:
+        """Require a direct source literal and its exact current stored value."""
+
+        node = self.declaration(name)
+        if not (
+            isinstance(node, ast.Assign)
+            and _exact_literal_equal(_source_literal(node.value), expected)
+            and _exact_literal_equal(self.value(name), expected)
+        ):
+            raise ValueError(f"stdlib_source_alias_literal_not_established:{name}")
+
+    def function(
+        self,
+        name: str,
+        *,
+        class_scope: tuple[ast.ClassDef, Mapping[str, object]] | None = None,
+        property_getter: bool = False,
+        slot: str | None = None,
+        named_defaults: Mapping[str, object] | None = None,
+    ) -> None:
+        """Reconcile exact live code, owner, and defaults without invoking the function."""
+
+        if class_scope is None:
+            node = self.declaration(name)
+            value = self.value(name)
+            qualname = name
+        else:
+            cls, namespace = class_scope
+            [node] = _source_class_named_statements(cls, name)
+            value = _passive_capture_lookup(namespace, name if slot is None else slot)
+            qualname = f"{cls.name}.{name}"
+        if not isinstance(node, ast.FunctionDef):
+            raise ValueError(f"stdlib_source_alias_callable_not_established:{qualname}")
+        lineno = node.lineno
+        if property_getter:
+            if not (
+                type(value) is property
+                and value.fset is None
+                and value.fdel is None
+                and len(node.decorator_list) == 1
+                and isinstance(node.decorator_list[0], ast.Name)
+                and node.decorator_list[0].id == "property"
+            ):
+                raise ValueError(f"stdlib_source_alias_property_not_established:{qualname}")
+            lineno = node.decorator_list[0].lineno
+            value = value.fget
+        elif node.decorator_list:
+            raise ValueError(f"stdlib_source_alias_callable_not_established:{qualname}")
+        _, code_by_name = self.analysis.compiled_source_index(
+            self.path, optimize=sys.flags.optimize
+        )
+        code_hashes = code_by_name.get(qualname, ())
+        if not (
+            type(value) is types.FunctionType
+            and type(value.__module__) is str
+            and value.__module__ == self.name
+            and type(value.__qualname__) is str
+            and value.__qualname__ == qualname
+            and value.__globals__ is self.namespace
+            and value.__builtins__ is vars(_builtins)
+            and value.__closure__ is None
+            and type(value.__code__.co_qualname) is str
+            and value.__code__.co_qualname == qualname
+            and value.__code__.co_firstlineno == lineno
+            and type(value.__code__.co_filename) is str
+            and self.analysis.bind_source_path(Path(value.__code__.co_filename)) == self.path
+            and len(code_hashes) == 1
+            and _content_hash(_normalize_code_object(value.__code__)) == code_hashes[0]
+            and _source_function_defaults_match(value, node, named_defaults=named_defaults)
+        ):
+            raise ValueError(f"stdlib_source_alias_callable_not_established:{qualname}")
+
+
+def _source_class_named_statements(node: ast.ClassDef, name: str) -> tuple[ast.stmt, ...]:
+    """Find all class-scope bindings of one selected declaration."""
+
+    return tuple(
+        child for child in node.body if name in _module_scope_statement_binding_names(child)
+    )
+
+
+def _stdlib_alias_class_assignment(node: ast.ClassDef, name: str) -> ast.expr | None:
+    """Read one direct, unambiguous class assignment."""
+
+    bindings = _source_class_named_statements(node, name)
+    if len(bindings) == 1:
+        statement = bindings[0]
+        if (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name)
+            and statement.targets[0].id == name
+        ):
+            return statement.value
+    return None
+
+
+def _stdlib_alias_call(
+    expression: ast.AST | None, name: str, arguments: tuple[object, ...]
+) -> bool:
+    """Check a finite source initializer without evaluating it."""
+
+    return bool(
+        isinstance(expression, ast.Call)
+        and isinstance(expression.func, ast.Name)
+        and expression.func.id == name
+        and not expression.keywords
+        and len(expression.args) == len(arguments)
+        and all(
+            _exact_literal_equal(_source_literal(node), value)
+            for node, value in zip(expression.args, arguments, strict=True)
+        )
+    )
+
+
+def _stdlib_alias_slot(cls: type, name: str) -> object:
+    """Require the native descriptor to belong to this exact class and slot."""
+
+    descriptor = _native_owned_member(cls, name)
+    if descriptor is _SOURCE_DERIVATION_FAILED or not _exact_literal_equal(
+        descriptor.__name__, name
+    ):
+        return _SOURCE_DERIVATION_FAILED
+    return descriptor
+
+
+def _stdlib_alias_materialized_field(owner: _StdlibAliasSourceOwner, slot: str) -> object:
+    """Read a native slot of the existing verifier field that used stock defaults."""
+
+    namespace = _source_native_class_field(_AuthorityImportClosureSourceIndex, "__dict__")
+    rows = _passive_capture_lookup(namespace, "__dataclass_fields__")
+    field = _passive_capture_lookup(rows, "content_by_tree")
+    field_type = owner.value("Field")
+    if type(field_type) is not type or type(field) is not field_type:
+        return _SOURCE_DERIVATION_FAILED
+    descriptor = _stdlib_alias_slot(field_type, slot)
+    if descriptor is _SOURCE_DERIVATION_FAILED:
+        return _SOURCE_DERIVATION_FAILED
+    return descriptor.__get__(field, field_type)
+
+
+def _source_stdlib_dataclasses_alias(
+    owner: _StdlibAliasSourceOwner, members: tuple[str, ...]
+) -> None:
+    """Reconcile finite Field storage, public callables and private replace state."""
+
+    if not set(members) <= {
+        "Field",
+        "MISSING",
+        "dataclass",
+        "field",
+        "fields",
+        "is_dataclass",
+        "replace",
+    }:
+        raise ValueError("stdlib_dataclasses_alias_member_unmodeled")
+    missing = owner.value("MISSING")
+    if {"MISSING", "field", "replace"}.intersection(members):
+        _, sentinel, _ = owner.class_storage("_MISSING_TYPE")
+        declaration = owner.declaration("MISSING")
+        if not (
+            type(missing) is sentinel
+            and isinstance(declaration, ast.Assign)
+            and _stdlib_alias_call(declaration.value, "_MISSING_TYPE", ())
+            and (storage := _source_native_instance_namespace(missing, sentinel)) is not None
+            and not storage
+        ):
+            raise ValueError("stdlib_dataclasses_alias_missing_not_established")
+        # The genuine module stores MISSING in the field defaults independent of
+        # the mutable module slot. Reopen that identity even for a direct read.
+        owner.function("field", named_defaults={"MISSING": missing})
+        # Reconcile a previously constructed verifier field as an independent
+        # anchor for MISSING. The module slot and keyword defaults can drift
+        # together after that class has been materialized.
+        if _stdlib_alias_materialized_field(owner, "default") is not missing:
+            raise ValueError("stdlib_dataclasses_alias_missing_identity_not_established")
+    if {"Field", "field"}.intersection(members):
+        field, _, namespace = owner.class_storage("Field")
+        owner.function("__init__", class_scope=(field, namespace))
+        empty = owner.value("_EMPTY_METADATA")
+        node = owner.declaration("_EMPTY_METADATA")
+        constructor = node.value if isinstance(node, ast.Assign) else None
+        if not (
+            owner.value("types") is types
+            and types.MappingProxyType is type(type.__dict__)
+            and type(empty) is types.MappingProxyType
+            and _stdlib_alias_materialized_field(owner, "metadata") is empty
+            and isinstance(constructor, ast.Call)
+            and isinstance(constructor.func, ast.Attribute)
+            and isinstance(constructor.func.value, ast.Name)
+            and constructor.func.value.id == "types"
+            and constructor.func.attr == "MappingProxyType"
+            and not constructor.keywords
+            and len(constructor.args) == 1
+            and isinstance(constructor.args[0], ast.Dict)
+            and not constructor.args[0].keys
+        ):
+            raise ValueError("stdlib_dataclasses_alias_field_metadata_not_established")
+    for name in members:
+        if name not in {"Field", "MISSING", "field"}:
+            owner.function(name)
+    if {"fields", "is_dataclass", "replace"}.intersection(members):
+        owner.literal("_FIELDS", "__dataclass_fields__")
+    markers = {"_FIELD"} if {"fields", "replace"}.intersection(members) else set()
+    if "replace" in members:
+        markers.update(("_FIELD_CLASSVAR", "_FIELD_INITVAR"))
+    if markers:
+        declaration, marker_type, namespace = owner.class_storage("_FIELD_BASE")
+        owner.function("__init__", class_scope=(declaration, namespace))
+        for name in sorted(markers):
+            marker = owner.value(name)
+            declared = owner.declaration(name)
+            storage = _source_native_instance_namespace(marker, marker_type)
+            if not (
+                isinstance(declared, ast.Assign)
+                and _stdlib_alias_call(declared.value, "_FIELD_BASE", (name,))
+                and storage is not None
+                and len(storage) == 1
+                and _exact_literal_equal(_passive_capture_lookup(storage, "name"), name)
+            ):
+                raise ValueError(f"stdlib_dataclasses_alias_field_marker_not_established:{name}")
+    if "_FIELD" in markers:
+        # Type and source spelling alone would allow a fresh marker with the
+        # same name. Existing verifier fields still hold the initializer's
+        # object, so reconcile that identity before enabling selected reads.
+        field = owner.value("Field")
+        marker_slot = (
+            _stdlib_alias_slot(field, "_field_type")
+            if type(field) is type
+            else _SOURCE_DERIVATION_FAILED
+        )
+        marker = owner.value("_FIELD")
+        if marker_slot is _SOURCE_DERIVATION_FAILED:
+            raise ValueError("stdlib_dataclasses_alias_field_identity_not_established")
+        for cls in (_AuthorityImportClosureSourceIndex, _LoadedExecutionObservationSeal):
+            namespace = _source_native_class_field(cls, "__dict__")
+            rows = _passive_capture_lookup(namespace, "__dataclass_fields__")
+            if (
+                type(rows) is not dict
+                or not rows
+                or any(
+                    type(row) is not field or marker_slot.__get__(row, field) is not marker
+                    for row in rows.values()
+                )
+            ):
+                raise ValueError("stdlib_dataclasses_alias_field_identity_not_established")
+    if "replace" in members:
+        owner.function("_is_dataclass_instance")
+        owner.function("_replace")
+
+
+def _source_stdlib_inspect_flags(owner: _StdlibAliasSourceOwner, members: set[str]) -> None:
+    """Recompute the two selected compiler bits without executing either provider."""
+
+    loops = (
+        statement
+        for statement in owner.tree.body
+        if isinstance(statement, ast.For) and "COMPILER_FLAG_NAMES" in ast.unparse(statement.iter)
+    )
+    expected = ast.parse(
+        'for k, v in dis.COMPILER_FLAG_NAMES.items():\n    mod_dict["CO_" + v] = k'
+    ).body[0]
+    selected = tuple(loops)
+    imports = _module_scope_direct_binding_sites(owner.tree, "dis")
+    if not (
+        len(selected) == 1
+        and ast.dump(selected[0]) == ast.dump(expected)
+        and len(imports) == 1
+        and imports[0][0] == "import"
+        and isinstance(imports[0][2], ast.alias)
+        and imports[0][2].name == "dis"
+        and owner.value("dis") is dis
+    ):
+        raise ValueError("stdlib_inspect_alias_flag_source_unmodeled")
+    flags = _passive_capture_lookup(vars(dis), "COMPILER_FLAG_NAMES")
+    if type(flags) is not dict:
+        raise ValueError("stdlib_inspect_alias_flag_table_not_established")
+
+    def compile_flags(source: str) -> int:
+        code = compile(source, "<stdlib compiler flags>", "exec", dont_inherit=True)
+        [nested] = [item for item in code.co_consts if type(item) is types.CodeType]
+        return nested.co_flags
+
+    plain = compile_flags("def f():\n    return None\n")
+    for name, source in (
+        ("CO_COROUTINE", "async def f():\n    return None\n"),
+        ("CO_GENERATOR", "def f():\n    yield None\n"),
+    ):
+        if name not in members:
+            continue
+        bits = compile_flags(source) & ~plain
+        if not (
+            bits.bit_count() == 1
+            and _exact_literal_equal(owner.value(name), bits)
+            and any(
+                type(key) is int and key == bits and _exact_literal_equal(label, name[3:])
+                for key, label in flags.items()
+            )
+        ):
+            raise ValueError(f"stdlib_inspect_alias_flag_not_established:{name}")
+
+
+def _source_stdlib_inspect_parameter_kinds(
+    owner: _StdlibAliasSourceOwner, parameter: ast.ClassDef, namespace: Mapping[str, object]
+) -> None:
+    """Recover the selected kind member identities from finite enum source and storage."""
+
+    node = owner.declaration("_ParameterKind")
+    cls = owner.value("_ParameterKind")
+    enum_namespace = _source_native_class_field(cls, "__dict__")
+    source_base = node.bases if isinstance(node, ast.ClassDef) else ()
+    enum_module = _passive_capture_lookup(sys.modules, "enum")
+    if not (
+        isinstance(node, ast.ClassDef)
+        and not (node.decorator_list or node.keywords or node.type_params)
+        and len(source_base) == 1
+        and isinstance(source_base[0], ast.Attribute)
+        and isinstance(source_base[0].value, ast.Name)
+        and source_base[0].value.id == "enum"
+        and source_base[0].attr == "IntEnum"
+        and owner.value("enum") is enum_module
+        and type(cls) is type(Enum)
+        and _source_native_class_field(cls, "__module__") == "inspect"
+        and _source_native_class_field(cls, "__qualname__") == "_ParameterKind"
+        and _source_native_class_bases_match(cls, IntEnum)
+        and type(enum_namespace) is types.MappingProxyType
+        and _source_stdlib_int_enum_provider_supported()
+    ):
+        raise ValueError("stdlib_inspect_alias_kind_source_unmodeled")
+    [constructor] = _source_class_named_statements(node, "__new__")
+    expected = ast.parse(
+        "def __new__(cls, description):\n"
+        "    value = len(cls.__members__)\n"
+        "    member = int.__new__(cls, value)\n"
+        "    member._value_ = value\n"
+        "    member.description = description\n"
+        "    return member\n"
+    ).body[0]
+    if ast.dump(constructor) != ast.dump(expected):
+        raise ValueError("stdlib_inspect_alias_kind_constructor_unmodeled")
+    owner.function("__new__", class_scope=(node, enum_namespace), slot="__new_member__")
+    if _passive_capture_lookup(enum_namespace, "__new_member__") is not _passive_capture_lookup(
+        enum_namespace, "_new_member_"
+    ):
+        raise ValueError("stdlib_inspect_alias_kind_constructor_not_established")
+    names = (
+        "POSITIONAL_ONLY",
+        "POSITIONAL_OR_KEYWORD",
+        "VAR_POSITIONAL",
+        "KEYWORD_ONLY",
+        "VAR_KEYWORD",
+    )
+    assignments = tuple(item for item in node.body if isinstance(item, ast.Assign))
+    by_name = _passive_capture_lookup(enum_namespace, "_member_map_")
+    by_value = _passive_capture_lookup(enum_namespace, "_value2member_map_")
+    if not (
+        len(assignments) == len(names)
+        and type(by_name) is dict
+        and _exact_literal_equal(tuple(by_name), names)
+        and type(by_value) is dict
+        and _exact_literal_equal(tuple(by_value), tuple(range(len(names))))
+    ):
+        raise ValueError("stdlib_inspect_alias_kind_members_not_established")
+    for index, name in enumerate(names):
+        declared = _stdlib_alias_class_assignment(node, name)
+        forwarded = _stdlib_alias_class_assignment(parameter, name)
+        global_forward = owner.declaration(f"_{name}")
+        member = by_name[name]
+        if not (
+            declared is assignments[index].value
+            and isinstance(declared, ast.Constant)
+            and type(declared.value) is str
+            and isinstance(forwarded, ast.Name)
+            and forwarded.id == f"_{name}"
+            and isinstance(global_forward, ast.Assign)
+            and isinstance(global_forward.value, ast.Attribute)
+            and isinstance(global_forward.value.value, ast.Name)
+            and global_forward.value.value.id == "_ParameterKind"
+            and global_forward.value.attr == name
+            and type(member) is cls
+            and int.__int__(member) == index
+            and by_value[index] is member
+            and _passive_capture_lookup(enum_namespace, name) is member
+            and owner.value(f"_{name}") is member
+            and _passive_capture_lookup(namespace, name) is member
+        ):
+            raise ValueError(f"stdlib_inspect_alias_kind_member_not_established:{name}")
+
+
+def _source_stdlib_inspect_alias(owner: _StdlibAliasSourceOwner, members: tuple[str, ...]) -> None:
+    """Reconcile finite native code metadata, coroutine state and signature storage."""
+
+    wanted = set(members)
+    if not wanted <= {
+        "CO_COROUTINE",
+        "CO_GENERATOR",
+        "CORO_CREATED",
+        "Parameter",
+        "Signature",
+        "getcoroutinestate",
+        "iscoroutine",
+    }:
+        raise ValueError("stdlib_inspect_alias_member_unmodeled")
+    if {"CORO_CREATED", "getcoroutinestate"}.intersection(wanted):
+        for name in ("CORO_CREATED", "CORO_RUNNING", "CORO_SUSPENDED", "CORO_CLOSED"):
+            owner.literal(name, name)
+    if "getcoroutinestate" in wanted:
+        owner.function("getcoroutinestate")
+    if "iscoroutine" in wanted:
+        owner.function("iscoroutine")
+        if owner.value("types") is not types or not _native_immutable_type_identity(
+            _passive_capture_lookup(vars(types), "CoroutineType"), "builtins", "coroutine"
+        ):
+            raise ValueError("stdlib_inspect_alias_coroutine_type_not_established")
+    if {"CO_COROUTINE", "CO_GENERATOR"}.intersection(wanted):
+        _source_stdlib_inspect_flags(owner, wanted)
+    if {"Parameter", "Signature"}.intersection(wanted):
+        _, empty, _ = owner.class_storage("_empty")
+        for name, properties in (
+            ("Parameter", ("annotation", "default", "kind", "name")),
+            ("Signature", ("parameters", "return_annotation")),
+        ):
+            if name not in wanted:
+                continue
+            cls, _, namespace = owner.class_storage(name)
+            declared = _stdlib_alias_class_assignment(cls, "empty")
+            if not (
+                isinstance(declared, ast.Name)
+                and declared.id == "_empty"
+                and _passive_capture_lookup(namespace, "empty") is empty
+            ):
+                raise ValueError(f"stdlib_inspect_alias_empty_not_established:{name}")
+            owner.function(
+                "__init__", class_scope=(cls, namespace), named_defaults={"_empty": empty}
+            )
+            for member in properties:
+                owner.function(member, class_scope=(cls, namespace), property_getter=True)
+            if name == "Parameter":
+                _source_stdlib_inspect_parameter_kinds(owner, cls, namespace)
 
 
 def _source_native_builtin_alias_member_matches(
@@ -7858,10 +8495,15 @@ class _N5LockedOptionalImports:
         if len(events) != 1:
             raise ValueError("locked_module_alias_initializer_edge_not_established")
         event = events[0]
-        if alias.name == "builtins" and not bare_root:
-            return self._reconcile_builtin_module_alias(
-                importer_name, importer_relative, importer, local, event
-            )
+        if not bare_root:
+            if alias.name == "builtins":
+                return self._reconcile_builtin_module_alias(
+                    importer_name, importer_relative, importer, local, event
+                )
+            if alias.name in _STDLIB_SOURCE_MODULE_ALIASES:
+                return self._reconcile_stdlib_source_module_alias(
+                    importer_name, importer_relative, importer, local, event, alias.name
+                )
         self.capture.assert_module_import_binding(event, importer_attribute=local)
         returned_name = alias.name.partition(".")[0]
         members = tuple(
@@ -7879,6 +8521,111 @@ class _N5LockedOptionalImports:
             "locked_members": members,
         }
 
+    def _retained_explicit_module_alias(
+        self,
+        importer_name: str,
+        importer: Any,  # noqa: ANN401 - completed record from the anchored recorder
+        local: str,
+        event: Any,  # noqa: ANN401 - initializer event from the anchored recorder
+        provider_name: str,
+    ) -> types.ModuleType:
+        """Bind the original initializer edge and current alias to one shallow module."""
+
+        self.capture._check_import_event_anchor(event)
+        module = _passive_capture_lookup(sys.modules, provider_name)
+        if not (
+            type(module) is types.ModuleType
+            and event.caller_code is importer.code
+            and event.importer_name == importer_name
+            and event.provider_name == provider_name
+            and event.importer is importer.module
+            and event.provider is event.returned is module
+            and event.route == "builtin_import"
+            and not event.requested_exports
+            and not event.unresolved_exports
+            and _passive_capture_lookup(vars(importer.module), local) is module
+            and self.capture.completed_binding(importer_name, local) is module
+        ):
+            raise ValueError("retained_explicit_module_alias_not_established")
+        return module
+
+    def _reconcile_stdlib_source_module_alias(
+        self,
+        importer_name: str,
+        importer_relative: Path,
+        importer: Any,  # noqa: ANN401 - completed record from the anchored recorder
+        local: str,
+        event: Any,  # noqa: ANN401 - initializer event from the anchored recorder
+        provider_name: str,
+    ) -> dict[str, object]:
+        """Recompute the selected uses of a Python-source stdlib module alias."""
+
+        if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 14):
+            raise ValueError("stdlib_source_alias_abi_unmodeled")
+        module = self._retained_explicit_module_alias(
+            importer_name, importer, local, event, provider_name
+        )
+        tree = self.analysis.source_tree(self.root / importer_relative)
+        reads = _source_explicit_module_alias_reads(
+            tree, local, importer_name, provider_name=provider_name
+        )
+        if reads is None:
+            raise ValueError("stdlib_source_alias_consumer_use_unmodeled")
+        members, reads_identity = reads
+        identity_export = not members and not reads_identity
+        if identity_export and not _source_identity_only_alias_export(tree, local, importer.module):
+            raise ValueError("stdlib_source_alias_export_unmodeled")
+
+        owner = _StdlibAliasSourceOwner(provider_name, module, self.analysis)
+        if provider_name == "dataclasses":
+            _source_stdlib_dataclasses_alias(owner, members)
+            if "dataclass" in members:
+                # A separate named import holds the exact transform. The
+                # explicit module alias uses it solely for identity checks.
+                sites = _module_scope_direct_binding_sites(tree, "dataclass")
+                if len(sites) != 1:
+                    raise ValueError("stdlib_dataclasses_alias_transform_identity_not_established")
+                kind, statement, alias = sites[0]
+                if not (
+                    kind == "import_from"
+                    and isinstance(statement, ast.ImportFrom)
+                    and statement in tree.body
+                    and statement.level == 0
+                    and statement.module == "dataclasses"
+                    and alias is not None
+                    and alias.name == "dataclass"
+                ):
+                    raise ValueError("stdlib_dataclasses_alias_transform_identity_not_established")
+                self._initializer_edge(
+                    importer_name,
+                    provider_name,
+                    statement,
+                    alias,
+                    expected_export=owner.value("dataclass"),
+                    exact_fromlist=True,
+                )
+        elif provider_name == "inspect":
+            _source_stdlib_inspect_alias(owner, members)
+        else:
+            raise ValueError("stdlib_source_alias_provider_unmodeled")
+        return {
+            "consumer_import": (
+                importer_name,
+                event.caller_line,
+                importer.source_sha256,
+                provider_name,
+                local,
+            ),
+            "returned_module": provider_name,
+            "provider_relative_path": owner.relative,
+            "provider_source_sha256": owner.source_sha256,
+            "selected_members": tuple(sorted(members)),
+            "namespace_identity_read": reads_identity,
+            "identity_only_export": identity_export,
+            "backend_assumption": "supported_python_runtime_provider",
+            "provider_execution_history": "not_established",
+        }
+
     def _reconcile_builtin_module_alias(
         self,
         importer_name: str,
@@ -7889,8 +8636,9 @@ class _N5LockedOptionalImports:
     ) -> dict[str, object]:
         """Bind an exact recorded builtin import to the current interpreter owner."""
 
-        self.capture._check_import_event_anchor(event)
-        module = _passive_capture_lookup(sys.modules, "builtins")
+        module = self._retained_explicit_module_alias(
+            importer_name, importer, local, event, "builtins"
+        )
         spec = _source_native_module_spec_namespace(module)
         spec_name = _passive_capture_lookup(spec, "name")
         origin = _passive_capture_lookup(spec, "origin")
@@ -7904,21 +8652,15 @@ class _N5LockedOptionalImports:
             and type(origin) is str
             and origin == "built-in"
             and _passive_capture_lookup(spec, "loader") is BuiltinImporter
-            and event.importer_name == importer_name
-            and event.provider_name == "builtins"
-            and event.importer is importer.module
-            and event.provider is event.returned is module
-            and event.route == "builtin_import"
-            and not event.requested_exports
-            and not event.unresolved_exports
-            and _passive_capture_lookup(vars(importer.module), local) is module
-            and self.capture.completed_binding(importer_name, local) is module
         ):
             raise ValueError("native_builtin_module_alias_not_established")
-        reads = _source_builtin_alias_reads(
-            self.analysis.source_tree(self.root / importer_relative), local, importer_name
+        reads = _source_explicit_module_alias_reads(
+            self.analysis.source_tree(self.root / importer_relative),
+            local,
+            importer_name,
+            provider_name="builtins",
         )
-        if reads is None:
+        if reads is None or reads == ((), False):
             raise ValueError("native_builtin_alias_source_reads_unmodeled")
         members, namespace_read = reads
         builtin_namespace = vars(module)
@@ -14301,6 +15043,7 @@ def _source_facade_runtime_projection(
         if n5_recorded_optional_imports is not None and external_module_alias_sites:
             locked_rows = []
             builtin_rows = []
+            stdlib_source_rows = []
             for (module_name, local_name), (node, alias) in sorted(
                 external_module_alias_sites.items()
             ):
@@ -14308,8 +15051,12 @@ def _source_facade_runtime_projection(
                     row = n5_recorded_optional_imports.reconcile_module_alias(
                         module_name, Path(closure_by_name[module_name]), node, alias
                     )
-                    rows = builtin_rows if alias.name == "builtins" else locked_rows
-                    rows.append(row)
+                    if alias.name == "builtins":
+                        builtin_rows.append(row)
+                    elif alias.name in _STDLIB_SOURCE_MODULE_ALIASES:
+                        stdlib_source_rows.append(row)
+                    else:
+                        locked_rows.append(row)
                 except (
                     AttributeError,
                     ImportError,
@@ -14318,14 +15065,19 @@ def _source_facade_runtime_projection(
                     TypeError,
                     ValueError,
                 ) as exc:
+                    label = (
+                        "stdlib source" if alias.name in _STDLIB_SOURCE_MODULE_ALIASES else "locked"
+                    )
                     raise ConfidenceLedgerError(
                         "canonical_loaded_runtime_mismatch",
-                        f"locked module alias binding is unresolved: {module_name}.{local_name}",
+                        f"{label} module alias binding is unresolved: {module_name}.{local_name}",
                     ) from exc
             if locked_rows:
                 manifest["locked_module_aliases"] = locked_rows
             if builtin_rows:
                 manifest["builtin_module_aliases"] = builtin_rows
+            if stdlib_source_rows:
+                manifest["stdlib_source_module_aliases"] = stdlib_source_rows
         if n5_recorded_optional_imports is not None:
             n5_recorded_optional_imports.assert_reset_optional_banks_current()
         if owns_analysis:
@@ -25216,35 +25968,42 @@ def _source_literal(
 def _source_function_defaults_match(
     function: types.FunctionType,
     node: ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    named_defaults: Mapping[str, object] | None = None,
 ) -> bool:
-    """Require live positional and keyword-only defaults to match source literals."""
+    """Require literal defaults or explicitly reconciled provider sentinel identities."""
 
     if type(function) is not type(lambda: None):
         return False
-    positional_defaults = tuple(_source_literal(item) for item in node.args.defaults)
-    if any(value is _UNSUPPORTED_SOURCE_LITERAL for value in positional_defaults):
-        return False
+
+    def matches(actual: object, expression: ast.expr) -> bool:
+        if named_defaults is not None and isinstance(expression, ast.Name):
+            selected = _passive_capture_lookup(named_defaults, expression.id)
+            return selected is not _NO_EXECUTION_BINDING and actual is selected
+        expected = _source_literal(expression)
+        return expected is not _UNSUPPORTED_SOURCE_LITERAL and _exact_literal_equal(
+            actual, expected
+        )
+
+    positional_defaults = node.args.defaults
     actual_positional_defaults = function.__defaults__
     if actual_positional_defaults is None:
         actual_positional_defaults = ()
     if type(actual_positional_defaults) is not tuple:
         return False
     if len(actual_positional_defaults) != len(positional_defaults) or any(
-        not _exact_literal_equal(actual, expected)
-        for actual, expected in zip(actual_positional_defaults, positional_defaults, strict=True)
+        not matches(actual, expression)
+        for actual, expression in zip(actual_positional_defaults, positional_defaults, strict=True)
     ):
         return False
 
-    expected_keyword_defaults: dict[str, object] = {}
     if len(node.args.kwonlyargs) != len(node.args.kw_defaults):
         return False
-    for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True):
-        if default is None:
-            continue
-        value = _source_literal(default)
-        if value is _UNSUPPORTED_SOURCE_LITERAL:
-            return False
-        expected_keyword_defaults[argument.arg] = value
+    expected_keyword_defaults = {
+        argument.arg: default
+        for argument, default in zip(node.args.kwonlyargs, node.args.kw_defaults, strict=True)
+        if default is not None
+    }
     actual_keyword_defaults = function.__kwdefaults__
     if actual_keyword_defaults is None:
         actual_keyword_defaults = {}
@@ -25256,8 +26015,8 @@ def _source_function_defaults_match(
     ):
         return False
     return all(
-        _exact_literal_equal(actual_keyword_defaults[name], expected)
-        for name, expected in expected_keyword_defaults.items()
+        matches(actual_keyword_defaults[name], expression)
+        for name, expression in expected_keyword_defaults.items()
     )
 
 

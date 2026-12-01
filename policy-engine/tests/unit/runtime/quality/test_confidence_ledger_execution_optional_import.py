@@ -1945,7 +1945,12 @@ else:
 )
 def test_builtin_module_alias_source_reads_reject_other_bindings(unmodeled: str) -> None:
     tree = ast.parse("import builtins as _native\n" + unmodeled)
-    assert ledger._source_builtin_alias_reads(tree, "_native", "polisyos.example") is None
+    assert (
+        ledger._source_explicit_module_alias_reads(
+            tree, "_native", "polisyos.example", provider_name="builtins"
+        )
+        is None
+    )
 
 
 @pytest.mark.integration
@@ -2063,3 +2068,313 @@ def test_retained_builtin_aliases_bind_actual_core_and_ir_consumers(
         assert project(adapter, contracts) == rows
     finally:
         ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.parametrize(
+    ("provider", "use"),
+    [
+        ("dataclasses", "selected.dataclass(object)"),
+        ("dataclasses", "selected.Field()"),
+        ("dataclasses", "selected.replace(foreign, value=1)"),
+        ("inspect", "selected.Signature()"),
+        ("inspect", "selected.Parameter.__new__"),
+        ("inspect", "foreign = selected"),
+    ],
+)
+def test_stdlib_source_alias_member_uses_require_the_modeled_facets(
+    provider: str, use: str
+) -> None:
+    """A class or namespace use needs the corresponding source witness."""
+
+    tree = ast.parse(f"import {provider} as selected\n{use}")
+    assert (
+        ledger._source_explicit_module_alias_reads(
+            tree, "selected", "polisyos.example", provider_name=provider
+        )
+        is None
+    )
+
+
+@pytest.mark.integration
+def test_retained_stdlib_source_aliases_bind_actual_ledger_and_common(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reconcile the actual stdlib choices, their selected use, and withdrawal."""
+
+    import asyncio
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    dataclasses_provider, inspect_provider = sys.modules["dataclasses"], sys.modules["inspect"]
+    common = importlib.import_module("polisyos.common.async_tools")
+    assert common._inspect is inspect_provider
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+
+    def reconcile(module: types.ModuleType, name: str) -> dict[str, object]:
+        path = Path(module.__file__)
+        tree = analysis.source_tree(path)
+        [(kind, statement, alias)] = ledger._module_scope_direct_binding_sites(tree, name)
+        assert kind == "import" and isinstance(statement, ast.Import) and alias is not None
+        return observed.reconcile_module_alias(
+            module.__name__, path.relative_to(root), statement, alias
+        )
+
+    def project(module: types.ModuleType) -> list[dict[str, Any]]:
+        path = Path(module.__file__).relative_to(root).as_posix()
+        payload, _ = ledger._source_facade_runtime_projection(
+            root, ((module.__name__, path),), n5_recorded_optional_imports=observed
+        )
+        return json.loads(payload)["stdlib_source_module_aliases"]
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        assert all(name not in observed.capture._completed for name in ("dataclasses", "inspect"))
+        ledger_rows = {row["returned_module"]: row for row in project(ledger)}
+        [common_row] = project(common)
+        assert tuple(sorted(ledger_rows)) == ("dataclasses", "inspect")
+        assert ledger_rows["dataclasses"]["selected_members"] == [
+            "Field",
+            "MISSING",
+            "dataclass",
+            "field",
+            "fields",
+            "is_dataclass",
+            "replace",
+        ]
+        assert ledger_rows["inspect"]["selected_members"] == [
+            "CO_COROUTINE",
+            "CO_GENERATOR",
+            "Parameter",
+            "Signature",
+        ]
+        assert common_row["selected_members"] == [
+            "CORO_CREATED",
+            "getcoroutinestate",
+            "iscoroutine",
+        ]
+        assert ledger_rows["dataclasses"]["namespace_identity_read"] is True
+        for row in (*ledger_rows.values(), common_row):
+            name = row["returned_module"]
+            assert row["provider_relative_path"] == f"{name}.py"
+            assert (
+                row["provider_source_sha256"]
+                == "sha256:"
+                + hashlib.sha256(Path(sys.modules[name].__file__).read_bytes()).hexdigest()
+            )
+            assert row["backend_assumption"] == "supported_python_runtime_provider"
+            assert row["provider_execution_history"] == "not_established"
+            assert row["identity_only_export"] is False
+        assert common_row["consumer_import"][0] == common.__name__
+        assert common_row["consumer_import"][3:] == ["inspect", "_inspect"]
+
+        index = ledger._AuthorityImportClosureSourceIndex({}, {})
+        assert dataclasses_provider.is_dataclass(index)
+        fields = {field.name: field for field in dataclasses_provider.fields(index)}
+        assert type(fields["content_by_tree"]) is dataclasses_provider.Field
+        assert fields["content_by_tree"].default is dataclasses_provider.MISSING
+        replaced = dataclasses_provider.replace(index, max_cached_source_bytes=64)
+        assert type(replaced) is type(index) and replaced.max_cached_source_bytes == 64
+
+        class Backpressure:
+            def submit(self, *_args: object) -> None:
+                raise common.SharedExecutorBackpressureError(
+                    queue_depth=1, queue_capacity=1, capacity=1
+                )
+
+        async def subject() -> int:
+            return 21
+
+        async def verify_common_refusal() -> None:
+            coroutine = subject()
+            with pytest.raises(common.SharedExecutorBackpressureError):
+                common.run_coro_sync(coroutine)
+            assert coroutine.cr_frame is None
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(common, "_get_shared_executor", Backpressure)
+            asyncio.run(verify_common_refusal())
+
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (common.__name__, "inspect"))
+            assert common._inspect is inspect_provider
+            with pytest.raises(
+                ledger.ConfidenceLedgerError, match=r"stdlib source.*async_tools\._inspect"
+            ) as missing:
+                project(common)
+            assert (
+                str(missing.value.__cause__)
+                == "locked_module_alias_initializer_edge_not_established"
+            )
+
+        foreign = types.ModuleType("inspect")
+        vars(foreign).update(vars(inspect_provider))
+        with monkeypatch.context() as mutation:
+            mutation.setattr(common, "_inspect", foreign)
+            mutation.setitem(sys.modules, "inspect", foreign)
+            with pytest.raises(ValueError, match="retained_explicit_module_alias_not_established"):
+                reconcile(common, "_inspect")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                inspect_provider.__spec__, "origin", str(root / "tools" / "authority_bootstrap.py")
+            )
+            with pytest.raises(ValueError, match="stdlib_source_alias_origin_not_established"):
+                reconcile(common, "_inspect")
+
+        invoked: list[str] = []
+
+        def different_replace(*_args: object, **_kwargs: object) -> None:
+            invoked.append("replace")
+
+        different_replace.__module__ = "dataclasses"
+        different_replace.__qualname__ = "replace"
+        with monkeypatch.context() as mutation:
+            mutation.setattr(dataclasses_provider, "replace", different_replace)
+            with pytest.raises(
+                ValueError, match="stdlib_source_alias_callable_not_established:replace"
+            ):
+                reconcile(ledger, "_dataclasses")
+            assert not invoked
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(dataclasses_provider, "MISSING", type(dataclasses_provider.MISSING)())
+            with pytest.raises(
+                ValueError, match="stdlib_source_alias_callable_not_established:field"
+            ):
+                reconcile(ledger, "_dataclasses")
+
+        class SubstitutedQualifiedName(str):
+            def __eq__(self, _other: object) -> bool:
+                raise AssertionError("function metadata comparison must stay passive")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                inspect_provider.getcoroutinestate,
+                "__qualname__",
+                SubstitutedQualifiedName("getcoroutinestate"),
+            )
+            with pytest.raises(
+                ValueError, match="stdlib_source_alias_callable_not_established:getcoroutinestate"
+            ):
+                reconcile(common, "_inspect")
+
+        original_missing = dataclasses_provider.MISSING
+        different_missing = type(original_missing)()
+        held_field = dataclasses_provider.field
+        with monkeypatch.context() as mutation:
+            mutation.setattr(dataclasses_provider, "MISSING", different_missing)
+            mutation.setattr(
+                held_field,
+                "__kwdefaults__",
+                {
+                    name: different_missing if value is original_missing else value
+                    for name, value in held_field.__kwdefaults__.items()
+                },
+            )
+            with pytest.raises(
+                ValueError, match="stdlib_dataclasses_alias_missing_identity_not_established"
+            ):
+                reconcile(ledger, "_dataclasses")
+
+        class SubstitutedMetadata(dict):
+            def __len__(self) -> int:
+                raise AssertionError("mapping proxy comparison must stay passive")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                dataclasses_provider,
+                "_EMPTY_METADATA",
+                types.MappingProxyType(SubstitutedMetadata()),
+            )
+            with pytest.raises(
+                ValueError, match="stdlib_dataclasses_alias_field_metadata_not_established"
+            ):
+                reconcile(ledger, "_dataclasses")
+
+        with monkeypatch.context() as mutation:
+            field_marker = dataclasses_provider._FIELD
+            mutation.setattr(dataclasses_provider, "_FIELD", type(field_marker)(field_marker.name))
+            with pytest.raises(
+                ValueError, match="stdlib_dataclasses_alias_field_identity_not_established"
+            ):
+                reconcile(ledger, "_dataclasses")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(inspect_provider, "CO_GENERATOR", inspect_provider.CO_COROUTINE)
+            with pytest.raises(
+                ValueError, match="stdlib_inspect_alias_flag_not_established:CO_GENERATOR"
+            ):
+                reconcile(ledger, "_inspect")
+
+        parameter = inspect_provider.Parameter
+        with monkeypatch.context() as mutation:
+            mutation.setattr(parameter, "_kind", vars(parameter)["_default"])
+            with pytest.raises(
+                ValueError, match="stdlib_source_alias_class_storage_not_established:Parameter"
+            ):
+                reconcile(ledger, "_inspect")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(parameter, "POSITIONAL_ONLY", parameter.KEYWORD_ONLY)
+            with pytest.raises(
+                ValueError, match="stdlib_inspect_alias_kind_member_not_established:POSITIONAL_ONLY"
+            ):
+                reconcile(ledger, "_inspect")
+        with monkeypatch.context() as mutation:
+            mutation.setattr(parameter, "kind", property(lambda _unused: None))
+            with pytest.raises(
+                ValueError, match=r"stdlib_source_alias_callable_not_established:Parameter\.kind"
+            ):
+                reconcile(ledger, "_inspect")
+
+        assert project(common) == [common_row]
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_dataclasses_alias_checks_identity_only_compatibility_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reopen the actual id_engine public compatibility module alias."""
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    owner = importlib.import_module("polisyos.foundry.methods.catalog.causal.id_engine")
+    assert owner.dataclasses is sys.modules["dataclasses"]
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    path = Path(owner.__file__)
+    [(kind, source, alias)] = ledger._module_scope_direct_binding_sites(
+        analysis.source_tree(path), "dataclasses"
+    )
+    assert kind == "import" and isinstance(source, ast.Import) and alias is not None
+
+    def reconcile() -> dict[str, object]:
+        return observed.reconcile_module_alias(
+            owner.__name__, path.relative_to(root), source, alias
+        )
+
+    row = reconcile()
+    assert row["selected_members"] == ()
+    assert row["namespace_identity_read"] is False
+    assert row["identity_only_export"] is True
+    assert row["consumer_import"][-2:] == ("dataclasses", "dataclasses")
+    with monkeypatch.context() as mutation:
+        mutation.setattr(
+            owner, "__all__", [name for name in owner.__all__ if name != "dataclasses"]
+        )
+        with pytest.raises(ValueError, match="stdlib_source_alias_export_unmodeled"):
+            reconcile()
+    assert reconcile() == row

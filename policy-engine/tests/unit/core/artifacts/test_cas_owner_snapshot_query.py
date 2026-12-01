@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from collections import Counter
 from collections.abc import Mapping
 from pathlib import Path
@@ -614,6 +615,119 @@ def test_runtime_style_optional_scope_reuses_only_for_present_tenant(
         runtime_store.get_manifest_by_profile(
             selected.artifact_id, selected.manifest_profile_sha256
         )
+
+
+def test_runtime_scoped_cas_requires_the_bundled_tenant_context_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unavailable context provider fails before a scoped read returns bytes."""
+    store = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    payload = b"owned bytes"
+    with tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
+        ref = _source(store, payload, "1.0")
+        assert store.get_bytes(ref) == payload
+        with monkeypatch.context() as mutation:
+            mutation.setitem(sys.modules, tenant_scope.__module__, None)
+            with pytest.raises(ModuleNotFoundError, match=r"security\.tenant_context"):
+                store.get_bytes(ref)
+        assert store.get_bytes(ref) == payload
+
+
+@pytest.mark.integration
+def test_retained_cas_scope_routes_bind_all_three_context_getters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Qualify actual CAS owner lookups and their pinned local importers."""
+    from polisyos.core.artifacts import store as store_module
+    from polisyos.core.security import tenant_context
+    from polisyos.core.security.access_scope import AccessScope
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    store = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    scope = AccessScope.for_service(
+        tenant_id="request-tenant", cell_id="request-cell", spiffe_id="spiffe://test/local"
+    )
+    with tenant_scope(None, tenant_id="context-tenant", cell_id="context-cell"):
+        context_ref = _source(store, b"tenant context", "1.0")
+        assert store.get_bytes(context_ref) == b"tenant context"
+        token = tenant_context.set_current_access_scope(scope)
+        try:
+            request_ref = _source(store, b"request scope", "1.0")
+            assert store.get_bytes(request_ref) == b"request scope"
+        finally:
+            tenant_context.reset_current_access_scope(token)
+        with pytest.raises(ArtifactOwnershipError):
+            store.get_bytes(request_ref)
+
+    root = ledger._loaded_policy_engine_root()
+    modules = (store_module, tenant_context)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+
+    routes = {
+        "get_current_access_scope_or_none": store_module._current_access_scope,
+        "get_current_tenant_id_or_none": store_module._current_tenant_id,
+        "get_current_cell_id": store_module._current_cell_id,
+    }
+    events = observed.events[(store_module.__name__, tenant_context.__name__)]
+    callers = {}
+    for name, owner in routes.items():
+        [event] = {
+            id(event): event
+            for event in events
+            if event.caller_code is owner.__code__ and event.requested_exports == (name,)
+        }.values()
+        observed.capture._check_import_event_anchor(event)
+        assert event.provider is tenant_context
+        assert event.retained_exports[name] is getattr(tenant_context, name)
+        callers[name] = {
+            "module": store_module.__name__,
+            "name": name,
+            "scope": "function_local",
+            "owner": owner.__name__,
+            "line": str(event.caller_line),
+        }
+
+    def project() -> dict[str, object]:
+        payload, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        return json.loads(payload)
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        projection = project()
+        selected = {
+            row["export"]: row
+            for row in projection["bindings"]
+            if row["facade"] == tenant_context.__name__
+        }
+        assert set(selected) == set(routes)
+        for name, caller in callers.items():
+            assert selected[name]["provider"] == tenant_context.__name__
+            assert selected[name]["importers"] == [caller]
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(store_module, "_current_access_scope", lambda: None)
+            with pytest.raises(
+                ledger.ConfidenceLedgerError,
+                match=r"selected importer owner differs from pinned source: .*\._current_access_scope",
+            ):
+                project()
+        assert project() == projection
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 def test_selected_read_preserves_custom_ownership_index_dispatch(tmp_path: Path) -> None:

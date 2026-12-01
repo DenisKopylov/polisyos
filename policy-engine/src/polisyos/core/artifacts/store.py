@@ -736,28 +736,20 @@ def _file_content_hash(path: Path) -> str:
 
 
 def _current_access_scope() -> object | None:
-    try:
-        from polisyos.core.security.tenant_context import (
-            get_current_access_scope_or_none,
-        )
-    except ImportError:
-        return None
+    from polisyos.core.security.tenant_context import get_current_access_scope_or_none
+
     return get_current_access_scope_or_none()
 
 
 def _current_tenant_id() -> str | None:
-    try:
-        from polisyos.core.security.tenant_context import get_current_tenant_id_or_none
-    except ImportError:
-        return None
+    from polisyos.core.security.tenant_context import get_current_tenant_id_or_none
+
     return get_current_tenant_id_or_none()
 
 
 def _current_cell_id() -> str | None:
-    try:
-        from polisyos.core.security.tenant_context import get_current_cell_id
-    except ImportError:
-        return None
+    from polisyos.core.security.tenant_context import get_current_cell_id
+
     return get_current_cell_id()
 
 

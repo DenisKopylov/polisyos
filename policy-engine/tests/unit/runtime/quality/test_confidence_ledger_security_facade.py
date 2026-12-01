@@ -108,6 +108,172 @@ def test_immutable_security_facade_binds_real_source_and_cached_owner(
         assert not ledger._runtime_binding_references_match(rebound, tuple(references))
 
 
+def test_security_proxy_discovers_runtime_reexport_before_recording() -> None:
+    root = ledger._loaded_policy_engine_root()
+    facade = "polisyos.core.security"
+    wrapper = "polisyos.runtime.http.dependencies"
+    target = ("symbol", f"{facade}.access_scope", "AccessScope")
+    source_index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+    declaration = ledger._source_module_import_route_candidate(
+        root,
+        facade,
+        "AccessScope",
+        directory_entries={},
+        source_index=source_index,
+        discovery_only=True,
+    )
+    assert declaration.route == target
+    assert declaration.binding_basis == "source_expression"
+    assert declaration.package_initializer_effect_unknown
+
+    forwarded = ledger._source_module_import_route_candidate(
+        root,
+        wrapper,
+        "RuntimeAccessScope",
+        directory_entries={},
+        source_index=source_index,
+        discovery_only=True,
+    )
+    assert forwarded.route == target
+    with pytest.raises(ledger.ConfidenceLedgerError, match="initializer namespace effect"):
+        ledger._source_module_import_route(
+            root, wrapper, "RuntimeAccessScope", directory_entries={}, source_index=source_index
+        )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        b"\n__loader__ = None\n",
+        b"\ndef later_name_update():\n    global __name__\n    __name__ = 'other'\n",
+    ],
+    ids=("initializer_loader", "deferred_namespace"),
+)
+def test_proxy_source_candidate_refuses_separate_namespace_effect(
+    tmp_path: Path,
+    extra: bytes,
+) -> None:
+    root = ledger._loaded_policy_engine_root()
+    facade = Path("src/polisyos/core/security/__init__.py")
+    provider = Path("src/polisyos/core/security/access_scope.py")
+    wrapper = Path("src/polisyos/runtime/http/dependencies.py")
+    for relative in (facade, provider, wrapper):
+        mirror = tmp_path / relative
+        mirror.parent.mkdir(parents=True, exist_ok=True)
+        raw = (root / relative).read_bytes()
+        mirror.write_bytes(raw + extra if relative == facade else raw)
+
+    source_index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+    with pytest.raises(ledger.ConfidenceLedgerError, match="initializer namespace effect"):
+        ledger._source_module_import_route_candidate(
+            tmp_path,
+            "polisyos.runtime.http.dependencies",
+            "RuntimeAccessScope",
+            directory_entries={},
+            source_index=source_index,
+            discovery_only=True,
+        )
+
+
+@pytest.mark.integration
+def test_retained_security_proxy_binds_runtime_access_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    facade = importlib.import_module("polisyos.core.security")
+    provider = importlib.import_module("polisyos.core.security.access_scope")
+    wrapper = importlib.import_module("polisyos.runtime.http.dependencies")
+    consumer = importlib.import_module("polisyos.runtime.http.authorization")
+    projection_modules = (
+        facade,
+        provider,
+        wrapper,
+        consumer,
+        importlib.import_module("polisyos.core.security.exceptions"),
+        importlib.import_module("polisyos.core.security.identity"),
+        importlib.import_module("polisyos.runtime.http.security"),
+    )
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    assert (
+        consumer.AccessScope
+        is wrapper.RuntimeAccessScope
+        is facade.AccessScope
+        is provider.AccessScope
+    )
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in projection_modules
+    )
+    expected = ("symbol", provider.__name__, "AccessScope")
+
+    def verify(recorded: ledger._N5LockedOptionalImports | None) -> str:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            for discovery_only in (True, False):
+                index = ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded, source_closure_candidate=True
+                )
+                assert (
+                    ledger._source_module_import_route_candidate(
+                        root,
+                        wrapper.__name__,
+                        "RuntimeAccessScope",
+                        directory_entries={},
+                        source_index=index,
+                        discovery_only=discovery_only,
+                    ).route
+                    == expected
+                )
+            projected, _additional = ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=recorded
+            )
+            analysis.assert_sources_unchanged()
+            return projected
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    with pytest.raises(ledger.ConfidenceLedgerError, match="initializer namespace effect"):
+        verify(None)
+
+    first = verify(observed)
+    assert any(
+        row["facade"] == wrapper.__name__
+        and row["export"] == "RuntimeAccessScope"
+        and row["provider"] == provider.__name__
+        and any(importer["module"] == consumer.__name__ for importer in row["importers"])
+        for row in json.loads(first)["bindings"]
+    )
+    assert verify(observed) == first
+
+    without_constructor = ledger._n5_locked_optional_imports(root, analysis)
+    assert without_constructor is not None
+    events = without_constructor.events.pop((facade.__name__, "types"))
+    assert any("MappingProxyType" in event.requested_exports for event in events)
+    with pytest.raises(ledger.ConfidenceLedgerError, match="initializer namespace effect"):
+        verify(without_constructor)
+    assert verify(observed) == first
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(wrapper, "RuntimeAccessScope", object())
+        with pytest.raises(
+            ledger.ConfidenceLedgerError, match="cached source facade binding differs"
+        ):
+            verify(observed)
+    assert verify(observed) == first
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(facade, "__loader__", object())
+        with pytest.raises(ledger.ConfidenceLedgerError, match="live proxy facade is unqualified"):
+            verify(observed)
+
+
 def test_security_http_reexport_needs_retained_proxy_constructor() -> None:
     from polisyos.core.security import identity
     from polisyos.runtime.http import security

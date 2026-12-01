@@ -7467,10 +7467,10 @@ class _N5LockedOptionalImports:
             return None
         source_maps = self.proxy_facade_maps.get(module_name)
         if source_maps is None:
-            source_maps, invalid, _unknown = _source_declared_facade_mapping_values(
+            source_maps, invalid, namespace_effect_unknown = _source_declared_facade_mapping_values(
                 tree, frozenset(declarations), source_module_name=module_name
             )
-            if invalid or source_maps.keys() != declarations.keys():
+            if invalid or namespace_effect_unknown or source_maps.keys() != declarations.keys():
                 raise ValueError("proxy_facade_source_map_unqualified")
             self.proxy_facade_maps[module_name] = source_maps
         matched = [name for name, mapping in source_maps.items() if export in mapping]
@@ -15053,11 +15053,12 @@ def _source_module_import_route_candidate_body(
                 else "external"
             )
             route = route_kind, provider, next(iter(symbols))
+        binding_basis: Literal["literal_getattr", "source_expression"] = "literal_getattr"
         if (
-            discovery_only
-            and recorded is not None
+            recorded is not None
             and recorded.root == repo_root
             and callable_facade is None
+            and (discovery_only or initializer_effect_unknown)
         ):
             try:
                 proxy_map = recorded.reconcile_loaded_proxy_facade(
@@ -15090,6 +15091,34 @@ def _source_module_import_route_candidate_body(
                     initializer_effect_unknown = _source_package_initializer_effect_is_unknown(
                         tree, qualified_proxy_map=proxy_map
                     )
+        elif (
+            discovery_only
+            and source_index.source_closure_candidate
+            and recorded is None
+            and initializer_effect_unknown
+            and source_candidate_tree is None
+            and route[0] == "symbol"
+            and len(provider_index.mapping_names) == 1
+        ):
+            proxy_maps = _source_literal_proxy_facade_declarations(
+                tree, provider_index.mapping_names
+            )
+            if proxy_maps:
+                (proxy_map,) = proxy_maps
+                maps, invalid, namespace_effect_unknown = _source_declared_facade_mapping_values(
+                    tree, provider_index.mapping_names, source_module_name=module_name
+                )
+                if (
+                    not invalid
+                    and not namespace_effect_unknown
+                    and export_name in maps.get(proxy_map, {})
+                    and not _source_package_initializer_effect_is_unknown(
+                        tree, qualified_proxy_map=proxy_map
+                    )
+                ):
+                    # Name the leaf for the first source-only closure. Only a
+                    # retained constructor import can clear the initializer effect.
+                    binding_basis = "source_expression"
         if callable_facade is not None:
             if recorded is None or route[0] != "symbol" or route[2] is None:
                 raise ConfidenceLedgerError(
@@ -15107,7 +15136,7 @@ def _source_module_import_route_candidate_body(
                     ) from exc
         return _SourceModuleImportRouteCandidate(
             route=route,
-            binding_basis="literal_getattr",
+            binding_basis=binding_basis,
             package_initializer_effect_unknown=initializer_effect_unknown,
         )
 

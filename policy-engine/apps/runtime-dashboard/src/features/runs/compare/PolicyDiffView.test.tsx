@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CompareRunsPayload } from "@/api/validators";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
 import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
@@ -44,6 +45,7 @@ function renderPolicyDiffView(
 afterEach(() => {
   vi.restoreAllMocks();
   exportJsonMock.mockReset();
+  window.localStorage.removeItem(LOCALE_STORAGE_KEY);
 });
 
 describe("PolicyDiffView", () => {
@@ -234,7 +236,7 @@ describe("PolicyDiffView", () => {
     renderPolicyDiffView();
 
     const distribution = within(
-      await screen.findByRole("region", { name: "Distribution delta" }),
+      await screen.findByRole("region", { name: "Uncertainty comparison" }),
     );
     expect(distribution.getByText("Unavailable")).toBeVisible();
     expect(distribution.queryByText("Employment rate")).not.toBeInTheDocument();
@@ -259,7 +261,7 @@ describe("PolicyDiffView", () => {
     renderPolicyDiffView();
 
     const distribution = within(
-      await screen.findByRole("region", { name: "Distribution delta" }),
+      await screen.findByRole("region", { name: "Uncertainty comparison" }),
     );
     expect(distribution.getByText("CI separates")).toBeVisible();
     expect(distribution.getByText("p90")).toBeVisible();
@@ -402,7 +404,7 @@ describe("PolicyDiffView", () => {
       expect(screen.queryByText(/^improved$/i)).not.toBeInTheDocument();
       expect(
         within(
-          screen.getByRole("region", { name: "Distribution delta" }),
+          screen.getByRole("region", { name: "Uncertainty comparison" }),
         ).getByText("Unavailable"),
       ).toBeVisible();
       expect(requests).toEqual([["/api/v1/runs/compare", "run-a", "run-b"]]);
@@ -420,7 +422,7 @@ describe("PolicyDiffView", () => {
       });
 
       const distribution = within(
-        await screen.findByRole("region", { name: "Distribution delta" }),
+        await screen.findByRole("region", { name: "Uncertainty comparison" }),
       );
       expect(distribution.getByText("CI overlaps")).toBeVisible();
       expect(distribution.getByText("0.5", { selector: "dt" })).toBeVisible();
@@ -458,61 +460,94 @@ describe("PolicyDiffView", () => {
     });
   });
 
-  it("keeps a seventh populated quantile row after six empty rows", async () => {
-    const [template] = policyDiffFixture.deltas ?? [];
-    if (!template) {
-      throw new Error("Comparison fixture must provide a delta template");
-    }
-    mockRuntimeGetSuccess({
-      ...policyDiffFixture,
-      deltas: [
-        ...Array.from({ length: 6 }, (_, index) => ({
-          ...template,
-          metric_id: `empty_distribution_${index + 1}`,
-          label: `Empty distribution ${index + 1}`,
-          delta_distribution: {
-            quantiles: {},
-            mean_shift: null,
-            median_shift: null,
-            ci_overlap: null,
+  it.each([
+    {
+      locale: "en",
+      sectionLabel: "Uncertainty comparison",
+      unavailable: "Unavailable",
+      quantileLabel: "Differences between corresponding quantiles (B − A)",
+      pairedUnavailable: "Distribution of paired differences unavailable",
+    },
+    {
+      locale: "uk",
+      sectionLabel: "Порівняння невизначеності",
+      unavailable: "Недоступно",
+      quantileLabel: "Різниці відповідних квантилів (B − A)",
+      pairedUnavailable: "Розподіл парних різниць недоступний",
+    },
+  ] as const)(
+    "keeps a seventh populated quantile row and its distinct evidence meaning in $locale",
+    async ({
+      locale,
+      sectionLabel,
+      unavailable,
+      quantileLabel,
+      pairedUnavailable,
+    }) => {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      const [template] = policyDiffFixture.deltas ?? [];
+      if (!template) {
+        throw new Error("Comparison fixture must provide a delta template");
+      }
+      mockRuntimeGetSuccess({
+        ...policyDiffFixture,
+        deltas: [
+          ...Array.from({ length: 6 }, (_, index) => ({
+            ...template,
+            metric_id: `empty_distribution_${index + 1}`,
+            label: `Empty distribution ${index + 1}`,
+            delta_distribution: {
+              quantiles: {},
+              mean_shift: null,
+              median_shift: null,
+              ci_overlap: null,
+            },
+          })),
+          {
+            ...template,
+            metric_id: "late_quantile_evidence",
+            label: "Later quantile evidence",
+            delta_distribution: {
+              quantiles: { "0.5": 0, p90: 0.125 },
+              mean_shift: null,
+              median_shift: 0,
+              ci_overlap: null,
+            },
           },
-        })),
-        {
-          ...template,
-          metric_id: "late_quantile_evidence",
-          label: "Later quantile evidence",
-          delta_distribution: {
-            quantiles: { "0.5": 0, p90: 0.125 },
-            mean_shift: null,
-            median_shift: 0,
-            ci_overlap: null,
-          },
-        },
-      ],
-    });
-    renderPolicyDiffView();
+        ],
+      });
+      renderPolicyDiffView();
 
-    const distribution = within(
-      await screen.findByRole("region", { name: "Distribution delta" }),
-    );
-    expect(distribution.getByText("Later quantile evidence")).toBeVisible();
-    expect(
-      distribution.queryByText(/Empty distribution/u),
-    ).not.toBeInTheDocument();
-    expect(distribution.getByText("0.5", { exact: true })).toBeVisible();
-    expect(
-      distribution.queryByText("p50", { exact: true }),
-    ).not.toBeInTheDocument();
-    expect(
-      distribution.getAllByRole("term").map((term) => term.textContent),
-    ).toEqual(["0.5", "p90"]);
-    expect(
-      distribution
-        .getAllByRole("definition")
-        .map((definition) => definition.textContent),
-    ).toEqual(["0", "0.125"]);
-    expect(distribution.queryByText("Unavailable")).not.toBeInTheDocument();
-  });
+      const distribution = within(
+        await screen.findByRole("region", { name: sectionLabel }),
+      );
+      expect(distribution.getByText("Later quantile evidence")).toBeVisible();
+      expect(
+        distribution.queryByText(/Empty distribution/u),
+      ).not.toBeInTheDocument();
+      const quantiles = within(
+        distribution.getByRole("group", { name: quantileLabel }),
+      );
+      expect(quantiles.getByText(quantileLabel)).toBeVisible();
+      expect(distribution.getByText(pairedUnavailable)).toBeVisible();
+      expect(quantiles.queryByText(pairedUnavailable)).not.toBeInTheDocument();
+      expect(quantiles.getByText("0.5", { exact: true })).toBeVisible();
+      expect(
+        distribution.queryByText("p50", { exact: true }),
+      ).not.toBeInTheDocument();
+      expect(
+        quantiles.getAllByRole("term").map((term) => term.textContent),
+      ).toEqual(["0.5", "p90"]);
+      expect(
+        quantiles
+          .getAllByRole("definition")
+          .map((definition) => definition.textContent),
+      ).toEqual(["0", "0.125"]);
+      expect(
+        distribution.queryByText(unavailable, { exact: true }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("removes the seventh quantile row when its evidence is removed", async () => {
     const [template] = policyDiffFixture.deltas ?? [];
@@ -544,7 +579,7 @@ describe("PolicyDiffView", () => {
     renderPolicyDiffView();
 
     const distribution = within(
-      await screen.findByRole("region", { name: "Distribution delta" }),
+      await screen.findByRole("region", { name: "Uncertainty comparison" }),
     );
     expect(distribution.getByText("Unavailable")).toBeVisible();
     expect(
@@ -555,6 +590,14 @@ describe("PolicyDiffView", () => {
     ).not.toBeInTheDocument();
     expect(
       distribution.queryByText("p90", { exact: true }),
+    ).not.toBeInTheDocument();
+    expect(
+      distribution.queryByRole("group", { name: /corresponding quantiles/u }),
+    ).not.toBeInTheDocument();
+    expect(
+      distribution.queryByText(
+        "Distribution of paired differences unavailable",
+      ),
     ).not.toBeInTheDocument();
   });
 

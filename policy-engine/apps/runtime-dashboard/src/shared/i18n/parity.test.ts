@@ -585,6 +585,8 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "pages.dashboard.sampleScopeComplete",
   "pages.dashboard.sampleScopePartial",
   "pages.dashboard.sampleScopeUnknown",
+  "pages.runs.policyDiff.correspondingQuantileDifferences",
+  "pages.runs.policyDiff.pairedDifferenceDistributionUnavailable",
   "pages.runs.report.humanDecision.gate.actionsUnavailable",
   "pages.runs.report.humanDecision.gate.evidenceLoadFailed",
   "pages.cycleBoard.acquisition.backlog.scoreCoverage",

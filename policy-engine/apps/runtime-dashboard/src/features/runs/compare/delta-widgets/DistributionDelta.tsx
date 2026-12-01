@@ -12,6 +12,9 @@ export function DistributionDelta({ deltas }: DistributionDeltaProps) {
   const rows = deltas.filter(hasDistribution).slice(0, 6);
   const title = t("pages.runs.policyDiff.distributionTitle");
   const unmeasured = t("pages.runs.policyDiff.notAvailable");
+  const quantileLabel = t(
+    "pages.runs.policyDiff.correspondingQuantileDifferences",
+  );
   return (
     <section
       aria-label={title}
@@ -56,18 +59,28 @@ export function DistributionDelta({ deltas }: DistributionDeltaProps) {
                   {Number.isFinite(medianShift) ? medianShift : unmeasured}
                 </p>
                 {quantileShifts.length > 0 ? (
-                  <dl className="text-muted flex flex-wrap gap-3 text-xs">
-                    {quantileShifts.map(([quantile, shift]) => (
-                      <div key={quantile} className="flex gap-1">
-                        <dt>{quantile}</dt>
-                        <dd>{shift}</dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <div
+                    role="group"
+                    aria-label={quantileLabel}
+                    className="space-y-1 text-xs"
+                  >
+                    <p className="font-medium">{quantileLabel}</p>
+                    <dl className="text-muted flex flex-wrap gap-3">
+                      {quantileShifts.map(([quantile, shift]) => (
+                        <div key={quantile} className="flex gap-1">
+                          <dt>{quantile}</dt>
+                          <dd>{shift}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
                 ) : null}
               </div>
             );
           })}
+          <p className="text-muted text-xs">
+            {t("pages.runs.policyDiff.pairedDifferenceDistributionUnavailable")}
+          </p>
         </div>
       )}
     </section>

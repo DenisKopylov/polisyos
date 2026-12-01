@@ -19,7 +19,7 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 from urllib.parse import urlsplit
 
 import duckdb
@@ -29,6 +29,9 @@ from polisyos.fabric.data_plane.evidence_journal import (
     append_fsync_jsonl as _append_fsync_jsonl,
 )
 from polisyos.fabric.data_plane.evidence_journal import canonical_json_bytes
+
+if TYPE_CHECKING:
+    from polisyos.core.contracts import CatalogRunProfile
 
 SCHEMA_VERSION = "policyos.policy_design_case.gy_n13a.acquisition_census.v1"
 RULE_VERSION = "policyos.layer3.gy.n13a.acquisition_census.v1"
@@ -2177,6 +2180,7 @@ def generate_fetch_plan_proofs(
     route_evidence: Sequence[RouteEvidence],
     scratch_dir: Path,
     source_locator: str,
+    catalog_run_profile: CatalogRunProfile = "prod_full",
     _service_factory: Callable[..., Any] | None = None,
 ) -> FetchPlanGenerationProof:
     """Generate real owner FetchPlans under a hard no-execution fence.
@@ -2188,7 +2192,7 @@ def generate_fetch_plan_proofs(
     persistence owner is invoked.
     """
 
-    from polisyos.core.contracts.control import DataNeed
+    from polisyos.core.contracts.control import DataNeed, DataResolveRequest
     from polisyos.data_forge.domains.catalog.knowledge.search import DatasetCatalogGraph
     from polisyos.fabric.retrieval.service import RetrievalService
 
@@ -2296,7 +2300,15 @@ def generate_fetch_plan_proofs(
             )
             for row in sample_rows
         ]
-        owner_plans, _ = service._resolve_via_catalog(needs)
+        owner_outcome = service.resolve(
+            DataResolveRequest(
+                data_needs=needs,
+                mode="hybrid",
+                allow_explore_fallback=False,
+                catalog_run_profile=catalog_run_profile,
+            )
+        )
+        owner_plans = owner_outcome.fetch_plans
         plan_by_metric: dict[str, Any] = {}
         for plan in owner_plans:
             metric_id = str(getattr(plan, "metric_id", "") or "")
@@ -3370,6 +3382,11 @@ class _ForbiddenFetchExecutor:
         self.preview_calls = 0
         self.execute_calls = 0
 
+    @property
+    def artifact_store(self) -> None:
+        """No store is configured for the planning-only executor."""
+        return None
+
     def preview(self, *_: object, **__: object) -> None:
         self.preview_calls += 1
         raise CensusExecutionFenceError(
@@ -3392,6 +3409,15 @@ class _RecordingMetricCatalog:
         self._graph = graph
         self.calls: list[tuple[str, int]] = []
         self.bindings_by_metric: dict[str, tuple[Any, ...]] = {}
+
+    @property
+    def database_path(self) -> Path:
+        """Expose the exact opened baseline path to RetrievalService admission."""
+        return self._graph.database_path
+
+    def source_content_identities(self) -> tuple[Any, str | None, Any | None]:
+        """Preserve the graph reader's captured baseline and overlay identities."""
+        return self._graph.source_content_identities()
 
     def resolve_metric_bindings(self, metric: str, *, top_k: int = 3) -> list[Any]:
         self.calls.append((metric, top_k))

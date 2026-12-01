@@ -1373,7 +1373,7 @@ async def run_dataset_pipeline(
         _runtime_source_profile_snapshot_scope,
     )
 
-    with _runtime_source_profile_snapshot_scope():
+    with _runtime_source_profile_snapshot_scope(config):
         return await _run_dataset_pipeline_with_profile_snapshot(config, thermal=thermal)
 
 

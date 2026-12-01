@@ -363,7 +363,7 @@ timestamps
 ## `polisyos.core`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
+- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.contracts.variable_binding`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/core/README.md`
@@ -382,6 +382,7 @@ timestamps
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
 | `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1009 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
+| `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 47 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
 | `polisyos.core.llm` | `src/polisyos/core/llm/__init__.py` | `eager_exports` | 33 |
@@ -1858,6 +1859,66 @@ VALUE_DATA_PROFILE_KIND
 VALUE_OWNER_PROJECTION_KIND
 ForecastProfileMemberV1
 forecast_profile_observed_series_sha256
+```
+
+</details>
+
+#### `polisyos.core.contracts.variable_binding`
+
+- Source: `src/polisyos/core/contracts/variable_binding.py`
+- Facade: `eager_exports`
+- Summary: Versioned semantic and measurement contracts for model input binding.
+
+<details><summary>Entrypoint exports (47)</summary>
+
+```text
+ENTITY_VECTOR_CANDIDATE_LIMITATIONS
+REGISTERED_SQL_MEASUREMENT_LIMITATIONS
+EntityVectorCandidateLimitation
+EntityVectorCorrespondenceBasis
+EntityVectorCorrespondenceBasisRef
+FabricMeasurementOccurrence
+FabricMeasurementRow
+FabricMeasurementSourceSelection
+FixedUnitTransformWitness
+MeasurementAxis
+MeasurementBindingProfile
+MeasurementBindingProfileRef
+MeasurementCorrespondenceResult
+MeasurementOccurrence
+MeasurementSourceSelection
+ModelInputScope
+RegisteredSQLMeasurementOccurrence
+RegisteredSQLMeasurementSourceSelection
+ScopedCorrespondenceBasis
+ScopedCorrespondenceBasisRef
+ScopedCorrespondenceEvaluation
+ScopedMeasurementOccurrence
+ScopedMeasurementOccurrenceRef
+ScopedSourceSelection
+SelectedEntityVectorSourceMeaning
+SelectedEntityVectorSourceMeaningRef
+SelectedVariableBindingRef
+VariableRepresentation
+VariableRepresentationRef
+VariableSemanticDefinition
+VariableSemanticDefinitionRef
+compare_measurement_representation_axes
+entity_vector_correspondence_basis_manifest_inputs
+evaluate_entity_vector_correspondence_basis
+evaluate_scoped_correspondence_basis
+load_entity_vector_correspondence_basis
+load_scoped_measurement_occurrence
+load_selected_entity_vector_source_meaning
+load_variable_representation
+replay_fabric_measurement_value
+replay_registered_sql_measurement_occurrence
+replay_scoped_measurement_occurrence
+scoped_correspondence_basis_manifest_inputs
+scoped_measurement_occurrence_manifest_inputs
+scoped_source_selection_from_passport_mapping
+selected_entity_vector_source_meaning_manifest_inputs
+variable_representation_manifest_inputs
 ```
 
 </details>
@@ -5023,12 +5084,12 @@ write_participation_requirement_bundle
 | --- | --- | --- | ---: |
 | `polisyos.fabric` | `src/polisyos/fabric/__init__.py` | `lazy_facade` | 56 |
 | `polisyos.fabric.api` | `src/polisyos/fabric/api.py` | `eager_exports` | 56 |
-| `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 144 |
+| `polisyos.fabric.connectors` | `src/polisyos/fabric/connectors/__init__.py` | `eager_exports` | 145 |
 | `polisyos.fabric.data_plane` | `src/polisyos/fabric/data_plane/__init__.py` | `lazy_facade` | 58 |
 | `polisyos.fabric.world` | `src/polisyos/fabric/world/__init__.py` | `eager_exports` | conditional (41/59) |
 | `polisyos.fabric.docs` | `src/polisyos/fabric/docs/__init__.py` | `eager_exports` | 17 |
 | `polisyos.fabric.ingestion` | `src/polisyos/fabric/ingestion/__init__.py` | `lazy_facade` | 16 |
-| `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `eager_exports` | 16 |
+| `polisyos.fabric.retrieval` | `src/polisyos/fabric/retrieval/__init__.py` | `lazy_facade` | 20 |
 | `polisyos.fabric.product_integration` | `src/polisyos/fabric/product_integration/__init__.py` | `eager_exports` | 3 |
 
 #### `polisyos.fabric`
@@ -5175,7 +5236,7 @@ world
 - Facade: `eager_exports`
 - Summary: Data Fabric Connectors - Protocol Foundation & Registry Architecture.
 
-<details><summary>Entrypoint exports (144)</summary>
+<details><summary>Entrypoint exports (145)</summary>
 
 ```text
 API_PROTOCOL_CONNECTOR_CONTRACT
@@ -5305,6 +5366,7 @@ get_registry
 is_retryable_error
 load_source_metric_unit_declaration
 make_schema_hash_provider
+normalize_unit_id
 normalize_worldbank_records
 requires_any_capability
 requires_capability
@@ -5635,12 +5697,13 @@ verify_live_ingestion_evidence_profile
 #### `polisyos.fabric.retrieval`
 
 - Source: `src/polisyos/fabric/retrieval/__init__.py`
-- Facade: `eager_exports`
+- Facade: `lazy_facade`
 - Summary: Hybrid retrieval package.
 
-<details><summary>Entrypoint exports (16)</summary>
+<details><summary>Entrypoint exports (20)</summary>
 
 ```text
+CapturedFabricFetch
 DiscoverOutcome
 ExecuteOutcome
 ExecutePlanResult
@@ -5656,6 +5719,9 @@ FetchExecutor
 ResolveOutcome
 RetrievalProviders
 RetrievalService
+persist_captured_schema_contract
+read_captured_fetch
+read_captured_schema_contract
 resolve_retrieval_providers
 ```
 
@@ -10244,7 +10310,7 @@ validate_web_evidence_source_binding
 | `polisyos.data_forge` | `src/polisyos/data_forge/__init__.py` | `lazy_facade` | 49 |
 | `polisyos.data_forge.read_api` | `src/polisyos/data_forge/read_api/__init__.py` | `lazy_facade` | 30 |
 | `polisyos.data_forge.read_api.academic` | `src/polisyos/data_forge/read_api/academic.py` | `lazy_facade` | 110 |
-| `polisyos.data_forge.read_api.catalog` | `src/polisyos/data_forge/read_api/catalog.py` | `lazy_facade` | 179 |
+| `polisyos.data_forge.read_api.catalog` | `src/polisyos/data_forge/read_api/catalog.py` | `lazy_facade` | 180 |
 | `polisyos.data_forge.read_api.legal` | `src/polisyos/data_forge/read_api/legal.py` | `lazy_facade` | 61 |
 | `polisyos.data_forge.read_api.ukraine` | `src/polisyos/data_forge/read_api/ukraine.py` | `lazy_facade` | 75 |
 
@@ -10482,7 +10548,7 @@ validate_claim_adjudication_input_batch
 - Facade: `lazy_facade`
 - Summary: Runtime-safe read API for catalog Data Forge artifacts.
 
-<details><summary>Entrypoint exports (179)</summary>
+<details><summary>Entrypoint exports (180)</summary>
 
 ```text
 AcquisitionAuthorityEntry
@@ -10635,6 +10701,7 @@ load_catalog_source_registry
 load_derivation_catalog_selection
 load_seed_alignments
 materialize_activated_measurement_occurrence
+materialize_fabric_measurement_occurrence
 materialize_registered_sql_measurement_occurrence
 normalize_acquisition_unit
 normalize_country_code

@@ -65,6 +65,13 @@ prove that the historical request happened at its recorded time, nor establish
 scientific source truth. Capture timing stays in the raw receipt and cannot
 authorize a time-sensitive or execution-cost claim.
 
+The retrieval facade exposes `read_captured_fetch` to reopen a captured
+receipt, Catalog binding, and payload using CAS. A supplied Catalog graph
+also reconciles the selected target. `persist_captured_schema_contract` and
+`read_captured_schema_contract` preserve and verify the exact registered role
+schema bound by the measurement root. Source currentness remains unestablished
+when consuming these retained observations as candidate model inputs.
+
 Current N9 measurement admission uses
 `MeasurementRootProducer.produce_from_fabric_fetch` with an explicit design
 problem and a source requirement derived through the existing catalog owner.

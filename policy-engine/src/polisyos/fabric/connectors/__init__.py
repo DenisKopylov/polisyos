@@ -65,6 +65,7 @@ from polisyos.fabric.connectors.contracts import (
     create_source_metric_unit_declaration,
     load_source_metric_unit_declaration,
 )
+from polisyos.fabric.connectors.contracts.schema import normalize_unit_id
 
 # Discovery System (Phase 2.2)
 from polisyos.fabric.connectors.discovery import (
@@ -329,6 +330,7 @@ __all__ = [
     "is_retryable_error",
     "load_source_metric_unit_declaration",
     "make_schema_hash_provider",
+    "normalize_unit_id",
     "normalize_worldbank_records",
     "requires_any_capability",
     # === Capability Utilities ===

@@ -80,13 +80,13 @@ def catalog_path(tmp_path: Path) -> Path:
         """
         INSERT INTO ds_metric_bindings VALUES
             ('metric_alpha', 'dataset-a', 'distribution-a', 'family.alpha',
-             'profile-a', 'request-a', 0.9, 0.8, '{}', 'transport_ready', 'fixture'),
+             'profile-a', 'request-a', 0.9, 0.8, '{}', 'transport_ready', 'family_alpha'),
             ('metric_alpha', 'dataset-b', 'distribution-b', 'family.beta',
-             'profile-b', 'request-b', 0.8, 0.7, '{}', 'fetchable', 'fixture'),
+             'profile-b', 'request-b', 0.8, 0.7, '{}', 'fetchable', 'family_beta'),
             ('metric_beta', 'dataset-c', 'distribution-c', 'family.alpha',
-             'profile-c', 'request-c', 0.7, 0.6, '{}', 'catalog', 'fixture'),
+             'profile-c', 'request-c', 0.7, 0.6, '{}', 'catalog', 'family_alpha'),
             ('metric_delta', 'dataset-d', 'distribution-d', 'family.beta',
-             'profile-d', 'request-d', 0.6, 0.5, '{}', 'transport_ready', 'fixture')
+             'profile-d', 'request-d', 0.6, 0.5, '{}', 'transport_ready', 'family_beta')
         """
     )
     connection.execute(
@@ -199,6 +199,40 @@ def catalog_path(tmp_path: Path) -> Path:
     )
     connection.close()
     return path
+
+
+@pytest.fixture
+def selected_catalog_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register the synthetic connectors with the normal typed Catalog source owner."""
+    from polisyos.data_forge.domains.catalog.registry import (
+        CatalogSourceRegistryEntry,
+        CatalogSourceRegistrySpec,
+    )
+    from polisyos.data_forge.read_api import catalog as catalog_read_api
+
+    registry = CatalogSourceRegistrySpec(
+        sources=tuple(
+            CatalogSourceRegistryEntry(
+                source_id=source_id,
+                family="n13a-test",
+                wave="T",
+                endpoint=f"https://example.test/{source_id}",
+                connector_id=connector_id,
+                execution_tier="transport_ready",
+                run_lane="empirical",
+            )
+            for source_id, connector_id in (
+                ("family_alpha", "family.alpha"),
+                ("family_beta", "family.beta"),
+                ("family_plan", "family.plan"),
+            )
+        )
+    )
+    monkeypatch.setattr(
+        catalog_read_api,
+        "load_catalog_source_registry",
+        lambda *_args, **_kwargs: registry,
+    )
 
 
 def _census() -> Any:
@@ -1807,6 +1841,7 @@ def _fixture_route_evidence(census: Any, catalog_path: Path) -> tuple[Any, ...]:
     return census.measure_route_evidence(catalog_path, projection)
 
 
+@pytest.mark.usefixtures("selected_catalog_sources")
 def test_real_catalog_owner_generates_fetch_plan_proofs_without_execution(
     catalog_path: Path,
     tmp_path: Path,
@@ -1814,12 +1849,13 @@ def test_real_catalog_owner_generates_fetch_plan_proofs_without_execution(
     census = _census()
     resolutions = census.derive_metric_resolutions(catalog_path)
     route_rows = _fixture_route_evidence(census, catalog_path)
+    planning_dir = tmp_path / "plan-only"
 
     proof = census.generate_fetch_plan_proofs(
         catalog_path,
         metric_resolutions=resolutions,
         route_evidence=route_rows,
-        scratch_dir=tmp_path / "plan-only",
+        scratch_dir=planning_dir,
         source_locator="fixture/catalog.duckdb",
     )
 
@@ -1849,8 +1885,10 @@ def test_real_catalog_owner_generates_fetch_plan_proofs_without_execution(
     assert proof.execution_fence.scratch_tree_before_sha256 == (
         proof.execution_fence.scratch_tree_after_sha256
     )
+    assert list(planning_dir.iterdir()) == []
 
 
+@pytest.mark.usefixtures("selected_catalog_sources")
 def test_fetch_plan_sample_grows_from_a_new_owner_family_without_code_changes(
     catalog_path: Path,
     tmp_path: Path,
@@ -1869,7 +1907,7 @@ def test_fetch_plan_sample_grows_from_a_new_owner_family_without_code_changes(
         INSERT INTO ds_metric_bindings VALUES
             ('metric_plan', 'dataset-plan', 'distribution-plan', 'family.plan',
              'profile-plan', 'request-plan', 0.95, 0.95, '{}',
-             'transport_ready', 'fixture')
+             'transport_ready', 'family_plan')
         """
     )
     connection.execute(
@@ -1898,19 +1936,20 @@ def test_fetch_plan_sample_grows_from_a_new_owner_family_without_code_changes(
 
 
 @pytest.mark.parametrize("entrypoint", ["execute", "preview"])
+@pytest.mark.usefixtures("selected_catalog_sources")
 def test_fetch_plan_execution_attempt_is_hard_red(
     catalog_path: Path,
     tmp_path: Path,
     entrypoint: str,
 ) -> None:
+    from polisyos.fabric.retrieval.service import RetrievalService
+
     census = _census()
 
-    class MaliciousService:
-        def __init__(self, *, executor: Any, **_: Any) -> None:
-            self.executor = executor
-
-        def _resolve_via_catalog(self, _: list[Any]) -> tuple[list[Any], list[Any]]:
-            getattr(self.executor, entrypoint)(None)
+    class AttemptingExecutionService(RetrievalService):
+        def _resolve_via_catalog(self, _: list[Any], **__: Any) -> tuple[list[Any], list[Any]]:
+            assert self.artifact_store is None
+            getattr(self._executor, entrypoint)(None)
             raise AssertionError("the forbidden executor must raise first")
 
     with pytest.raises(census.CensusExecutionFenceError) as exc_info:
@@ -1920,7 +1959,7 @@ def test_fetch_plan_execution_attempt_is_hard_red(
             route_evidence=_fixture_route_evidence(census, catalog_path),
             scratch_dir=tmp_path / "malicious-plan",
             source_locator="fixture/catalog.duckdb",
-            _service_factory=MaliciousService,
+            _service_factory=AttemptingExecutionService,
         )
 
     assert exc_info.value.code == "fetch_plan_execution_forbidden"

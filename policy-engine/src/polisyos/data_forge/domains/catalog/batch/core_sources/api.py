@@ -81,6 +81,13 @@ if TYPE_CHECKING:
             config: DatasetBatchConfig,
         ) -> list[ObservationPlan]: ...
 
+    class _LoadCatalogTransportDatasets(Protocol):
+        def __call__(
+            self,
+            con: duckdb.DuckDBPyConnection,
+            config: DatasetBatchConfig,
+        ) -> list[CatalogTransportDataset]: ...
+
     class _BuildCoreOutputReceipt(Protocol):
         def __call__(
             self,
@@ -632,8 +639,9 @@ _build_support_sketches: Callable[..., object] = cast(
 _ensure_registry_tables: Callable[..., object] = cast(
     "Callable[..., object]", __OWNER_BOUND_PROXIES[("registry", "_ensure_registry_tables")]
 )
-_load_catalog_transport_datasets: Callable[..., object] = cast(
-    "Callable[..., object]", __OWNER_BOUND_PROXIES[("registry", "_load_catalog_transport_datasets")]
+_load_catalog_transport_datasets: _LoadCatalogTransportDatasets = cast(
+    "_LoadCatalogTransportDatasets",
+    __OWNER_BOUND_PROXIES[("registry", "_load_catalog_transport_datasets")],
 )
 _observation_mode_phases: Callable[..., object] = cast(
     "Callable[..., object]", __OWNER_BOUND_PROXIES[("registry", "_observation_mode_phases")]
@@ -876,7 +884,7 @@ async def run_core_sources_ingest_async(
         _runtime_source_profile_snapshot_scope,
     )
 
-    with _runtime_source_profile_snapshot_scope():
+    with _runtime_source_profile_snapshot_scope(config):
         return await _run_core_sources_ingest_stage(config)
 
 
@@ -1013,7 +1021,7 @@ async def _run_core_sources_ingest_async(
         _runtime_source_profile_snapshot_scope,
     )
 
-    with _runtime_source_profile_snapshot_scope():
+    with _runtime_source_profile_snapshot_scope(config):
         return await _run_core_sources_ingest_with_profile_snapshot(config)
 
 
@@ -1196,6 +1204,8 @@ def _resolve_source_execution_policy(
         policy = profile_snapshot.execution_policies.get(profile_id)
         if policy is not None:
             return cast("SourceExecutionPolicy", policy)
+        if profile_snapshot.selected_profile_scope:
+            raise ValueError(f"Missing selected source execution profile: {profile_id}")
         return __resolve_implementation_dependency(
             "SourceExecutionPolicy", "api", SourceExecutionPolicy
         )(profile_id=profile_id)

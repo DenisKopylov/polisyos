@@ -42,6 +42,10 @@ depends on `polisyos.ir`, but not the other way around.
   not an HTTP endpoint or an authority claim.
 
 - Supported package entrypoint: `polisyos.core`
+- `polisyos.core.contracts.variable_binding` exposes the shared selected measurement
+  occurrence and representation contracts to Catalog and Foundry. The producer and
+  consumer bind the exact occurrence and source profile before use. A retained Fabric
+  row carries candidate measurement custody and its recorded limits.
 - Shared certified arithmetic: `polisyos.core.derivations` owns the existing closed
   Decimal evaluator, selected recipe/certificate replay and derived-series consumer.
   Runtime retains its compatibility exports and epoch recomputation. Derived-series

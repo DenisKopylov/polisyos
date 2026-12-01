@@ -46,6 +46,10 @@ from polisyos.runtime.quality.report_registry import (
     DATA_FORGE_SNAPSHOT_BINDING_REPORT_KEY,
 )
 
+_LEGACY_WDI_GENERIC_CONTRACT_CONTENT_HASH = (
+    "sha256:1c955f0a7558b90113fff96fa7e7c03edb79b6a81306ec3d05789824f4b40216"
+)
+
 if TYPE_CHECKING:
     from polisyos.core.contracts import DataSnapshotRef
     from polisyos.data_forge.read_api.catalog import DatasetSearchResponse
@@ -459,6 +463,7 @@ class MeasurementRootExecutionBinding:
     admission: ControlJobExecutionAdmission
     status: Literal["established", "not_established"]
     limitation_code: str | None = None
+    selected_data_snapshot_ref: DataSnapshotRef | None = None
 
     @property
     def authority_eligible(self) -> bool:
@@ -471,13 +476,23 @@ def bind_measurement_root_execution_scope(
     admission: object,
     job: object,
     execution_scope: object,
+    selected_data_snapshot_ref: object | None = None,
 ) -> MeasurementRootExecutionBinding:
     """Bind the exact store-read admission; never infer scope from caller data or artifacts."""
+    from polisyos.core.contracts import DataSnapshotRef
     from polisyos.runtime.http.services.control_plane_store import (
         ControlJobExecutionAdmission,
         ControlJobExecutionScope,
         ControlJobRecord,
     )
+
+    if selected_data_snapshot_ref is not None and (
+        type(selected_data_snapshot_ref) is not DataSnapshotRef
+        or selected_data_snapshot_ref.kind != "fabric.data_snapshot"
+        or selected_data_snapshot_ref.media_type != "application/json"
+        or selected_data_snapshot_ref.manifest_profile_sha256 is None
+    ):
+        raise FabricMeasurementRootBindingError("measurement_root_selected_snapshot_ref_invalid")
 
     if (
         type(admission) is not ControlJobExecutionAdmission
@@ -530,6 +545,7 @@ def bind_measurement_root_execution_scope(
         admission=admission,
         status=execution_scope.status,
         limitation_code=limitation,
+        selected_data_snapshot_ref=selected_data_snapshot_ref,
     )
 
 
@@ -537,8 +553,17 @@ def _require_measurement_root_execution_binding(
     binding: MeasurementRootExecutionBinding | None,
 ) -> MeasurementRootExecutionBinding:
     """Reconcile the binding's status from its exact captured admission."""
+    from polisyos.core.contracts import DataSnapshotRef
+
     if type(binding) is not MeasurementRootExecutionBinding:
         raise FabricMeasurementRootBindingError("measurement_root_execution_scope_not_established")
+    if binding.selected_data_snapshot_ref is not None and (
+        type(binding.selected_data_snapshot_ref) is not DataSnapshotRef
+        or binding.selected_data_snapshot_ref.kind != "fabric.data_snapshot"
+        or binding.selected_data_snapshot_ref.media_type != "application/json"
+        or binding.selected_data_snapshot_ref.manifest_profile_sha256 is None
+    ):
+        raise FabricMeasurementRootBindingError("measurement_root_selected_snapshot_ref_invalid")
     try:
         admission = binding.admission
         derived = bind_measurement_root_execution_scope(
@@ -1071,6 +1096,7 @@ class MeasurementRootProducer:
             design_problem=problem,
             source_requirement=requirement,
             providers=active_providers,
+            allow_historical_wdi=(resolved.used_plan.connector_id == "worldbank.wdi"),
         )
         selected_payload_ref = self._persist_payload(
             payload.model_dump(mode="json"),
@@ -1296,6 +1322,211 @@ def build_fabric_measurement_requirement(
     return requirement
 
 
+def _validate_fabric_measurement_source_selection(
+    *,
+    catalog: read_api.catalog.DatasetCatalogGraph,
+    catalog_binding: read_api.catalog.CatalogFetchBinding,
+    connector_id: str,
+    profile_id: str,
+    providers: RetrievalProviders,
+) -> str:
+    """Rejoin the selected Catalog source, profile, and connector identities."""
+
+    target = catalog_binding.target
+    if (
+        type(catalog_binding) is not read_api.catalog.CatalogFetchBinding
+        or not connector_id
+        or not profile_id
+        or catalog_binding.connector_id != connector_id
+        or catalog_binding.profile_id != profile_id
+        or target.connector_id != connector_id
+        or target.profile_id != profile_id
+    ):
+        raise FabricMeasurementRootBindingError("measurement_root_source_selection_mismatch")
+    selected = catalog.get_dataset(target.catalog_dataset_id)
+    source_id = str(getattr(selected, "source", "") or "").strip()
+    if selected is None or not source_id:
+        raise FabricMeasurementRootBindingError("measurement_root_source_id_not_established")
+    try:
+        source_entry = read_api.catalog.load_catalog_source_registry().source_by_id(source_id)
+    except (AttributeError, ImportError, OSError, TypeError, ValueError) as exc:
+        raise FabricMeasurementRootBindingError(
+            "measurement_root_source_registry_not_established"
+        ) from exc
+    profile = providers.profiles.get(profile_id)
+    if (
+        source_entry is None
+        or not source_entry.enabled
+        or source_entry.source_id != source_id
+        or source_entry.connector_id != connector_id
+        or source_entry.profile_id != profile_id
+        or profile is None
+        or profile.profile_id != profile_id
+        or profile.connector_family != source_entry.family
+    ):
+        raise FabricMeasurementRootBindingError("measurement_root_source_profile_not_current")
+    return source_id
+
+
+def _validate_fabric_measurement_observation_rows(
+    data: object,
+    *,
+    contract: object,
+    requirement: DataRequirementSpec,
+    need: object,
+    request_dataset_id: str,
+) -> tuple[str, ...]:
+    """Check declared annual country observation roles against all returned rows."""
+
+    import pandas as pd
+    import pyarrow as pa
+
+    from polisyos.fabric import ConnectorSchemaContract
+    from polisyos.fabric.connectors import normalize_unit_id
+    from polisyos.ir import TimeFrequency
+
+    if type(contract) is not ConnectorSchemaContract:
+        raise FabricMeasurementRootBindingError("measurement_requirement_contract_unresolved")
+    roles = contract.measurement_observation_roles
+    schema = contract.connector_schema
+    geography_field = schema.geo_dimension
+    time_field = schema.time_dimension
+    if (
+        roles is None
+        or geography_field is None
+        or time_field is None
+        or schema.time_granularity is None
+        or schema.time_granularity.value != "annual"
+        or requirement.scope.time_role != roles.time_role
+        or roles.period_basis != "calendar_year"
+        or getattr(need, "granularity", None) not in {"annual", TimeFrequency.YEAR.value}
+    ):
+        raise FabricMeasurementRootBindingError(
+            "measurement_requirement_observation_roles_unresolved"
+        )
+    if isinstance(data, pd.DataFrame):
+        rows = data.to_dict(orient="records")
+    elif isinstance(data, pa.Table):
+        rows = data.to_pylist()
+    elif isinstance(data, (list, tuple)):
+        rows = list(data)
+    else:
+        raise FabricMeasurementRootBindingError("measurement_requirement_rows_unresolved")
+    geography = str(getattr(need, "geography", "") or "").strip()
+    start = str(getattr(need, "time_start", "") or "").strip()
+    end = str(getattr(need, "time_end", "") or "").strip()
+    metric = str(getattr(need, "metric", "") or "").strip()
+    country = read_api.catalog.normalize_country_code(geography)
+    if not rows or not country or not start or not end or not metric:
+        raise FabricMeasurementRootBindingError("measurement_requirement_scope_unresolved")
+
+    def boundary_for(value: str, *, start_boundary: bool) -> date:
+        try:
+            if len(value) == 4 and value.isdigit():
+                return date(int(value), 1, 1) if start_boundary else date(int(value), 12, 31)
+            return date.fromisoformat(value)
+        except (TypeError, ValueError) as exc:
+            raise FabricMeasurementRootBindingError(
+                "measurement_requirement_time_unresolved"
+            ) from exc
+
+    start_date = boundary_for(start, start_boundary=True)
+    end_date = boundary_for(end, start_boundary=False)
+    if start_date > end_date:
+        raise FabricMeasurementRootBindingError("measurement_requirement_time_order_invalid")
+    if (start_date.month, start_date.day) != (1, 1) or (end_date.month, end_date.day) != (12, 31):
+        raise FabricMeasurementRootBindingError(
+            "measurement_requirement_partial_year_not_established"
+        )
+    first, last = start_date.year, end_date.year
+    expected_metric = (
+        metric if roles.metric_value_source == "catalog_metric_id" else request_dataset_id
+    )
+    if not expected_metric:
+        raise FabricMeasurementRootBindingError("measurement_requirement_metric_unresolved")
+    values_by_year: dict[int, bool] = {}
+    observed_units: set[str] = set()
+    unit_missing = False
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise FabricMeasurementRootBindingError("measurement_requirement_rows_unresolved")
+        raw_geography = row.get(geography_field)
+        if not isinstance(raw_geography, str):
+            raise FabricMeasurementRootBindingError("measurement_requirement_geography_unresolved")
+        normalized_raw = raw_geography.strip().upper()
+        expected_code_width = 2 if roles.geography_code_system == "iso3166_alpha2" else 3
+        if len(normalized_raw) != expected_code_width:
+            raise FabricMeasurementRootBindingError("measurement_requirement_geography_unresolved")
+        if read_api.catalog.normalize_country_code(normalized_raw) != country:
+            raise FabricMeasurementRootBindingError("measurement_requirement_scope_mismatch")
+        if row.get(roles.metric_field) != expected_metric:
+            raise FabricMeasurementRootBindingError("measurement_requirement_metric_mismatch")
+        time_value = row.get(time_field)
+        if isinstance(time_value, bool):
+            raise FabricMeasurementRootBindingError("measurement_requirement_scope_mismatch")
+        try:
+            year = int(str(time_value))
+        except (TypeError, ValueError) as exc:
+            raise FabricMeasurementRootBindingError(
+                "measurement_requirement_scope_mismatch"
+            ) from exc
+        if not first <= year <= last or year in values_by_year:
+            raise FabricMeasurementRootBindingError("measurement_requirement_scope_mismatch")
+        value = row.get(roles.value_field)
+        try:
+            valid_value = not isinstance(value, bool) and math.isfinite(float(value))
+        except (TypeError, ValueError, OverflowError):
+            valid_value = False
+        values_by_year[year] = valid_value
+        if roles.population_field is not None:
+            population = row.get(roles.population_field)
+            if not isinstance(population, str) or population != requirement.scope.population:
+                raise FabricMeasurementRootBindingError(
+                    "measurement_requirement_population_mismatch"
+                )
+        if roles.unit_field is not None:
+            raw_unit = row.get(roles.unit_field)
+            if raw_unit in (None, ""):
+                unit_missing = True
+            elif not isinstance(raw_unit, str):
+                raise FabricMeasurementRootBindingError("measurement_requirement_unit_unresolved")
+            else:
+                normalized_unit = normalize_unit_id(raw_unit)
+                if not normalized_unit:
+                    unit_missing = True
+                else:
+                    observed_units.add(normalized_unit)
+        elif not schema.get_field(roles.value_field).unit:
+            unit_missing = True
+    if len(observed_units) > 1:
+        raise FabricMeasurementRootBindingError("measurement_requirement_unit_mismatch")
+    declared_unit = schema.get_field(roles.value_field).unit
+    if (
+        declared_unit is not None
+        and observed_units
+        and normalize_unit_id(declared_unit.unit_id) not in observed_units
+    ):
+        raise FabricMeasurementRootBindingError("measurement_requirement_unit_mismatch")
+    required_years = last - first + 1
+    completeness = sum(values_by_year.values()) / required_years
+    if (
+        completeness < requirement.quality_minima.min_completeness
+        or 1.0 - completeness > requirement.missingness_tolerance
+    ):
+        raise FabricMeasurementRootBindingError("measurement_requirement_coverage_incomplete")
+    limitations = [
+        "source_role_declarations_are_not_source_truth",
+        "model_port_representation_binding_not_established",
+        "model_port_unit_binding_not_established",
+        "model_port_period_basis_binding_not_established",
+    ]
+    if roles.population_field is None:
+        limitations.append("measurement_population_not_established")
+    if unit_missing:
+        limitations.append("measurement_source_unit_not_established")
+    return tuple(limitations)
+
+
 def _fabric_measurement_payload(
     resolved: ResolvedFabricFetch,
     *,
@@ -1303,6 +1534,7 @@ def _fabric_measurement_payload(
     design_problem: DesignProblem,
     source_requirement: DataRequirementSpec,
     providers: RetrievalProviders,
+    allow_historical_wdi: bool = False,
 ) -> FabricMeasurementRootPayload:
     """Recompute the bounded observation predicate from the entire fetched payload."""
 
@@ -1352,9 +1584,6 @@ def _fabric_measurement_payload(
     )
     if scan.has_findings:
         raise FabricMeasurementRootBindingError("measurement_root_observations_secret_pii_blocked")
-    connector_gate = ConnectorAdmissionGate().evaluate(resolved.used_plan.connector_id)
-    if connector_gate.status != "applicable":
-        raise FabricMeasurementRootBindingError("measurement_root_connector_not_admitted")
     expected = build_fabric_measurement_requirement(
         catalog=catalog,
         catalog_binding=resolved.catalog_binding,
@@ -1362,6 +1591,13 @@ def _fabric_measurement_payload(
     )
     if source_requirement != expected:
         raise FabricMeasurementRootBindingError("measurement_root_source_requirement_mismatch")
+    _validate_fabric_measurement_source_selection(
+        catalog=catalog,
+        catalog_binding=resolved.catalog_binding,
+        connector_id=resolved.used_plan.connector_id,
+        profile_id=resolved.used_plan.profile_id,
+        providers=providers,
+    )
     if DataRequirementAdmissionGate().evaluate(source_requirement).status != "applicable":
         raise FabricMeasurementRootBindingError("measurement_root_source_requirement_not_admitted")
     from polisyos.fabric.connectors.registry import ConnectorRegistry
@@ -1380,6 +1616,36 @@ def _fabric_measurement_payload(
         or contract_validation.contract_content_hash is None
     ):
         raise FabricMeasurementRootBindingError("measurement_root_fetch_contract_not_admitted")
+    contract, contract_revision = providers.registry.resolve_schema_contract(
+        connector_id=resolved.used_plan.connector_id,
+        dataset_id=resolved.used_plan.dataset_id,
+    )
+    historical_wdi = (
+        contract is not None
+        and contract.connector_id == "worldbank.wdi"
+        and contract.contract_id == "worldbank.wdi.generic"
+        and contract.content_hash == _LEGACY_WDI_GENERIC_CONTRACT_CONTENT_HASH
+        and contract.measurement_observation_roles is None
+    )
+    if (
+        contract is None
+        or (
+            contract.measurement_observation_roles is None
+            and not (allow_historical_wdi and historical_wdi)
+        )
+        or contract.contract_id != contract_validation.contract_id
+        or contract.content_hash != contract_validation.contract_content_hash
+        or str(contract.schema_version) != contract_validation.contract_version
+    ):
+        raise FabricMeasurementRootBindingError(
+            "measurement_root_observation_roles_not_established"
+        )
+    current_contract, current_revision = providers.registry.resolve_schema_contract(
+        connector_id=resolved.used_plan.connector_id,
+        dataset_id=resolved.used_plan.dataset_id,
+    )
+    if current_revision != contract_revision or current_contract != contract:
+        raise FabricMeasurementRootBindingError("measurement_root_contract_changed")
     if (
         resolved.replayed_result.completeness < source_requirement.quality_minima.min_completeness
         or 1.0 - resolved.replayed_result.completeness > source_requirement.missingness_tolerance
@@ -1460,12 +1726,23 @@ def resolve_fabric_measurement_root(
     catalog: read_api.catalog.DatasetCatalogGraph,
     providers: RetrievalProviders | None = None,
     execution_scope_binding: MeasurementRootExecutionBinding | None = None,
+    replay_source: bool = True,
 ) -> ArtifactEnvelope:
-    """Resolve full source custody against an independent admitted job scope."""
+    """Resolve source custody against an independent admitted job scope.
+
+    ``replay_source=False`` is reserved for the ordinary N7 consumer after a
+    selected, owner-bound snapshot has already been captured. It checks the
+    immutable receipt, payload, current Catalog target, and source/profile
+    selection without invoking the connector again. It does not establish
+    current source agreement.
+    """
     execution_scope_binding = _require_measurement_root_execution_binding(execution_scope_binding)
 
     from polisyos.core.artifacts import load_core_json_artifact
-    from polisyos.fabric.retrieval.custody import resolve_persisted_fetch
+    from polisyos.fabric.retrieval.custody import (
+        read_captured_fetch,
+        resolve_persisted_fetch,
+    )
 
     if manifest_profile_sha256 is None:
         raise FabricMeasurementRootBindingError("measurement_root_selected_profile_missing")
@@ -1633,28 +1910,68 @@ def resolve_fabric_measurement_root(
         opts=opts,
         expected_context=context,
     )
-    resolved = resolve_persisted_fetch(
-        store=store,
-        fetch_receipt_ref=payload.fetch_receipt_ref,
-        catalog=catalog,
-        providers=active_providers,
-    )
-    if payload.source_agreement_checked_at > resolved.checked_at:
-        raise FabricMeasurementRootBindingError("measurement_root_verification_time_in_future")
-    expected = _fabric_measurement_payload(
-        resolved,
-        catalog=catalog,
-        design_problem=payload.design_problem,
-        source_requirement=payload.source_requirement,
-        providers=active_providers,
-    )
-    # Replaying now establishes current agreement. The earlier check time is
-    # retained only as this root's emission record, never historic transport proof.
-    expected = expected.model_copy(
-        update={"source_agreement_checked_at": payload.source_agreement_checked_at}
-    )
-    if payload != expected:
-        raise FabricMeasurementRootBindingError("measurement_root_fabric_projection_mismatch")
+    if replay_source:
+        resolved = resolve_persisted_fetch(
+            store=store,
+            fetch_receipt_ref=payload.fetch_receipt_ref,
+            catalog=catalog,
+            providers=active_providers,
+        )
+        if payload.source_agreement_checked_at > resolved.checked_at:
+            raise FabricMeasurementRootBindingError("measurement_root_verification_time_in_future")
+        expected = _fabric_measurement_payload(
+            resolved,
+            catalog=catalog,
+            design_problem=payload.design_problem,
+            source_requirement=payload.source_requirement,
+            providers=active_providers,
+            allow_historical_wdi=(
+                payload.connector_contract_id == "worldbank.wdi.generic"
+                and payload.connector_contract_content_hash
+                == _LEGACY_WDI_GENERIC_CONTRACT_CONTENT_HASH
+            ),
+        )
+        # Replay establishes current agreement. Preserve the earlier check time
+        # as the root's emission record, never as historical transport proof.
+        expected = expected.model_copy(
+            update={"source_agreement_checked_at": payload.source_agreement_checked_at}
+        )
+        if payload != expected:
+            raise FabricMeasurementRootBindingError("measurement_root_fabric_projection_mismatch")
+    else:
+        captured = read_captured_fetch(
+            store=store,
+            fetch_receipt_ref=payload.fetch_receipt_ref,
+            catalog=catalog,
+        )
+        receipt = captured.receipt
+        if (
+            captured.fetch_receipt_ref != payload.fetch_receipt_ref
+            or captured.payload_ref != payload.payload_ref
+            or captured.catalog_binding_ref != payload.catalog_binding_ref
+            or receipt.result.row_count != payload.observed_row_count
+            or receipt.result.has_more
+            or receipt.result.next_page_token is not None
+            or (
+                receipt.result.total_count is not None
+                and receipt.result.total_count != payload.observed_row_count
+            )
+        ):
+            raise FabricMeasurementRootBindingError("measurement_root_fetch_projection_mismatch")
+        _validate_fabric_measurement_source_selection(
+            catalog=catalog,
+            catalog_binding=captured.catalog_binding,
+            connector_id=receipt.used_plan.connector_id,
+            profile_id=receipt.used_plan.profile_id,
+            providers=active_providers,
+        )
+        expected_requirement = build_fabric_measurement_requirement(
+            catalog=catalog,
+            catalog_binding=captured.catalog_binding,
+            design_problem=payload.design_problem,
+        )
+        if payload.source_requirement != expected_requirement:
+            raise FabricMeasurementRootBindingError("measurement_root_source_requirement_mismatch")
     return _fabric_measurement_envelope(
         payload,
         source_artifact_id,
@@ -2150,12 +2467,16 @@ def resolve_measurement_root_evidence(
     catalog: read_api.catalog.DatasetCatalogGraph,
     providers: RetrievalProviders | None = None,
     execution_scope_binding: MeasurementRootExecutionBinding | None = None,
+    replay_source: bool = True,
 ) -> ResolvedMeasurementRootEvidence:
-    """Replay a supplied root and expose only its content-bound custody refs.
+    """Resolve a supplied root and expose only its content-bound custody refs.
 
     ``MeasurementRoot`` is deliberately not a source/family/trust authority.
     The returned refs are suitable for lineage inputs after the existing
-    Fabric fetch, payload, and catalog owners have revalidated the chain.
+    Fabric fetch, payload, and Catalog owners have revalidated the chain. The
+    ordinary N7 retained-input consumer sets ``replay_source=False`` after the
+    producer has recorded source agreement; that candidate check establishes
+    custody and current selection, not current external source agreement.
     """
 
     from polisyos.core.artifacts import load_core_json_artifact
@@ -2198,6 +2519,7 @@ def resolve_measurement_root_evidence(
             providers=providers,
             manifest_profile_sha256=measurement_root.payload_manifest_profile_sha256,
             execution_scope_binding=execution_scope_binding,
+            replay_source=replay_source,
         )
     except FabricMeasurementRootBindingError:
         raise
@@ -2259,17 +2581,17 @@ def _validate_compiled_fabric_measurement_binding(
     providers: RetrievalProviders,
     execution_scope_binding: MeasurementRootExecutionBinding,
 ) -> tuple[str, ...]:
-    """Recompute a bounded candidate join to one replayed WDI measurement.
+    """Join one compiled candidate requirement to the selected captured rows.
 
-    The compiler-to-Catalog projection is only a query. This check additionally
-    binds its metric and complete country/year slice to the selected Catalog
-    target and returned observations. It does not establish source truth,
-    population/construct adequacy, grounding, or publication authority.
-    Other connector schemas fail closed until their row semantics have an owner.
+    The compiler-to-Catalog projection is only a query. This check rejoins the
+    persisted receipt to its current Catalog source/profile and checks every
+    returned row against roles declared by the selected connector contract. It
+    establishes capture custody and candidate scope, not current source truth,
+    model-port representation, grounding, or publication authority.
     """
     from polisyos.fabric import project_data_requirement_to_catalog_needs
     from polisyos.fabric.connectors.registry import ConnectorRegistry
-    from polisyos.fabric.retrieval.custody import resolve_persisted_fetch
+    from polisyos.fabric.retrieval.custody import read_captured_fetch
     from polisyos.ir import TimeFrequency
 
     if type(requirement) is not DataRequirementSpec:
@@ -2297,27 +2619,42 @@ def _validate_compiled_fabric_measurement_binding(
         raise FabricMeasurementRootBindingError("measurement_requirement_scope_unresolved")
     if not isinstance(providers.registry, ConnectorRegistry):
         raise FabricMeasurementRootBindingError("measurement_requirement_contract_unresolved")
-    resolved = resolve_persisted_fetch(
+    captured = read_captured_fetch(
         store=store,
         fetch_receipt_ref=evidence.fetch_receipt_ref,
         catalog=catalog,
-        providers=providers,
     )
     payload = evidence.payload
+    receipt = captured.receipt
+    binding = captured.catalog_binding
+    plan = receipt.used_plan
     if (
-        resolved.fetch_receipt_ref != payload.fetch_receipt_ref
-        or resolved.payload_ref != payload.payload_ref
-        or resolved.catalog_binding_ref != payload.catalog_binding_ref
-        or resolved.used_plan.metric_id != need.metric
-        or resolved.catalog_binding.metric_id != need.metric
-        or resolved.used_plan.dataset_id != resolved.catalog_binding.target.request_dataset_id
-        or resolved.source_agreement != "recomputed"
+        captured.fetch_receipt_ref != payload.fetch_receipt_ref
+        or captured.payload_ref != payload.payload_ref
+        or captured.catalog_binding_ref != payload.catalog_binding_ref
+        or plan.metric_id != need.metric
+        or binding.metric_id != need.metric
+        or plan.dataset_id != binding.target.request_dataset_id
+        or receipt.result.row_count != payload.observed_row_count
+        or receipt.result.has_more
+        or receipt.result.next_page_token is not None
+        or (
+            receipt.result.total_count is not None
+            and receipt.result.total_count != payload.observed_row_count
+        )
     ):
         raise FabricMeasurementRootBindingError("measurement_requirement_metric_mismatch")
+    _validate_fabric_measurement_source_selection(
+        catalog=catalog,
+        catalog_binding=binding,
+        connector_id=plan.connector_id,
+        profile_id=plan.profile_id,
+        providers=providers,
+    )
     selected_distributions = tuple(
         item
-        for item in catalog.get_distributions(resolved.catalog_binding.target.catalog_dataset_id)
-        if item.id == resolved.catalog_binding.target.distribution_id
+        for item in catalog.get_distributions(binding.target.catalog_dataset_id)
+        if item.id == binding.target.distribution_id
     )
     if (
         len(selected_distributions) != 1
@@ -2327,43 +2664,80 @@ def _validate_compiled_fabric_measurement_binding(
     ):
         raise FabricMeasurementRootBindingError("measurement_requirement_quality_unresolved")
     contract, revision = providers.registry.resolve_schema_contract(
-        connector_id=resolved.used_plan.connector_id,
-        dataset_id=resolved.used_plan.dataset_id,
+        connector_id=plan.connector_id,
+        dataset_id=plan.dataset_id,
+    )
+    if contract is None:
+        raise FabricMeasurementRootBindingError("measurement_requirement_contract_unresolved")
+    validation = providers.registry.validate_fetch_result(
+        connector_id=plan.connector_id,
+        dataset_id=plan.dataset_id,
+        result=captured.result,
     )
     if (
-        contract is None
-        or contract.contract_id != "worldbank.wdi.generic"
-        or contract.contract_id != payload.connector_contract_id
-        or contract.content_hash != payload.connector_contract_content_hash
-        or str(contract.schema_version) != payload.connector_contract_version
-        or contract.connector_schema.geo_dimension != "country_code"
-        or contract.connector_schema.time_dimension != "year"
-        or contract.connector_schema.time_granularity != "annual"
+        validation.errors
+        or validation.contract_id != contract.contract_id
+        or validation.contract_version != str(contract.schema_version)
+        or validation.contract_content_hash != contract.content_hash
     ):
         raise FabricMeasurementRootBindingError("measurement_requirement_contract_unresolved")
-    _validate_wdi_requirement_rows(
-        resolved.result.data,
-        requirement=requirement,
-        geography=need.geography,
-        start=need.time_start,
-        end=need.time_end,
-        dataset_id=resolved.used_plan.dataset_id,
+
+    legacy_wdi = (
+        contract.connector_id == "worldbank.wdi"
+        and contract.contract_id == "worldbank.wdi.generic"
+        and contract.model_copy(update={"measurement_observation_roles": None}).content_hash
+        == payload.connector_contract_content_hash
+        and payload.connector_contract_id == contract.contract_id
+        and payload.connector_contract_version == str(contract.schema_version)
     )
+    if legacy_wdi:
+        _validate_wdi_requirement_rows(
+            captured.result.data,
+            requirement=requirement,
+            geography=need.geography,
+            start=need.time_start,
+            end=need.time_end,
+            dataset_id=plan.dataset_id,
+        )
+        row_limitations = (
+            "historical_wdi_role_map_not_established",
+            "model_port_representation_binding_not_established",
+            "model_port_unit_binding_not_established",
+            "model_port_period_basis_binding_not_established",
+        )
+    else:
+        if (
+            contract.contract_id != payload.connector_contract_id
+            or contract.content_hash != payload.connector_contract_content_hash
+            or str(contract.schema_version) != payload.connector_contract_version
+        ):
+            raise FabricMeasurementRootBindingError("measurement_requirement_contract_unresolved")
+        row_limitations = _validate_fabric_measurement_observation_rows(
+            captured.result.data,
+            contract=contract,
+            requirement=requirement,
+            need=need,
+            request_dataset_id=plan.dataset_id,
+        )
     current_contract, current_revision = providers.registry.resolve_schema_contract(
-        connector_id=resolved.used_plan.connector_id,
-        dataset_id=resolved.used_plan.dataset_id,
+        connector_id=plan.connector_id,
+        dataset_id=plan.dataset_id,
     )
     if current_revision != revision or current_contract != contract:
         raise FabricMeasurementRootBindingError("measurement_requirement_contract_changed")
-    if catalog.verify_fetch_binding(resolved.catalog_binding) != resolved.catalog_binding:
+    if catalog.verify_fetch_binding(binding) != binding:
         raise FabricMeasurementRootBindingError("measurement_requirement_catalog_changed")
     limitations = projection.get("limitations")
     if not isinstance(limitations, list) or any(not isinstance(item, str) for item in limitations):
         raise FabricMeasurementRootBindingError("measurement_requirement_projection_unresolved")
+    legacy_limitations = ("worldbank_indicator_id_may_be_request_fallback",) if legacy_wdi else ()
     return (
         *limitations,
+        *row_limitations,
+        *legacy_limitations,
         "catalog_quality_score_is_source_asserted",
-        "worldbank_indicator_id_may_be_request_fallback",
+        "source_agreement_not_replayed_at_candidate_consumption",
+        "candidate_measurement_authority_not_established",
     )
 
 

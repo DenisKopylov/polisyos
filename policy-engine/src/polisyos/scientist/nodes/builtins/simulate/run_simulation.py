@@ -27,6 +27,7 @@ from polisyos.core.contracts.foundry import (
     SimulationResult,
 )
 from polisyos.core.observability import get_metrics
+from polisyos.foundry.data_plane import load_input_bindings
 from polisyos.foundry.methods.catalog.causal.strategic import evaluate_strategic_hook
 from polisyos.ir.analytics.phase4_dynamics import (
     Phase4DynamicsGate,
@@ -282,11 +283,33 @@ class RunSimulationNode:
             metrics.record_slo_simulation_run("error", method=method)
             return NodeOutcome(status="fail", state=new_state, error=error)
 
+        input_bindings_ref = new_state.inputs.get(INPUT_INPUT_BINDINGS_REF)
+        return_selected_profile = self.return_selected_profile
+        if (
+            not return_selected_profile
+            and state.execution_profile in {"dev", "research"}
+            and input_bindings_ref is not None
+            and input_bindings_ref.manifest_profile_sha256 is not None
+        ):
+            try:
+                selected_bindings = FoundryInputBindingsRef.model_validate(
+                    input_bindings_ref.model_dump(mode="json")
+                )
+                bindings = load_input_bindings(ctx.store, selected_bindings)
+                return_selected_profile = bindings.resolved_binding_manifest_ref is not None
+            except _SIMULATION_LOAD_ERRORS as exc:
+                error = NodeError(
+                    code=node_errors.ERROR_INVALID_STATE,
+                    message=f"Unable to open selected simulation input bindings: {exc}",
+                )
+                metrics.record_slo_simulation_run("error", method=method)
+                return NodeOutcome(status="fail", state=new_state, error=error)
+
         try:
             materialized = maybe_materialize_policy_override_bundle(
                 ctx,
                 new_state,
-                **({"return_selected_profile": True} if self.return_selected_profile else {}),
+                **({"return_selected_profile": True} if return_selected_profile else {}),
             )
         except _SIMULATION_VALIDATION_ERRORS as exc:
             error = NodeError(
@@ -309,7 +332,6 @@ class RunSimulationNode:
             metrics.record_slo_simulation_run("error", method=method)
             return NodeOutcome(status="fail", state=new_state, error=error)
 
-        input_bindings_ref = new_state.inputs.get(INPUT_INPUT_BINDINGS_REF)
         if input_bindings_ref is None:
             error = NodeError(
                 code=node_errors.ERROR_MISSING_INPUT,
@@ -403,7 +425,7 @@ class RunSimulationNode:
                     else None
                 ),
                 exec_config=exec_config,
-                **({"return_selected_profile": True} if self.return_selected_profile else {}),
+                **({"return_selected_profile": True} if return_selected_profile else {}),
             )
         except _SIMULATION_VALIDATION_ERRORS as exc:
             error = NodeError(

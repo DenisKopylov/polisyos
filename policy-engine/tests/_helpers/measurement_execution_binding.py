@@ -6,7 +6,13 @@ from pathlib import Path
 from uuid import uuid4
 
 
-def measurement_execution_binding(tmp_path: Path, *, scope_established: bool = True):
+def measurement_execution_binding(
+    tmp_path: Path,
+    *,
+    scope_established: bool = True,
+    tenant_id: str | None = None,
+    cell_id: str | None = None,
+):
     """Read one typed admitted scope under a live SQLite worker fence.
 
     This helper exercises the persisted creation event and outbox reconciliation;
@@ -21,8 +27,8 @@ def measurement_execution_binding(tmp_path: Path, *, scope_established: bool = T
     job_id = f"job-measurement-scope-{nonce}"
     run_id = f"run-measurement-scope-{nonce}"
     actor_subject = f"measurement-test-actor-{nonce}"
-    tenant_id = f"tenant-measurement-test-{nonce}"
-    cell_id = f"cell-measurement-test-{nonce}"
+    tenant_id = tenant_id or f"tenant-measurement-test-{nonce}"
+    cell_id = cell_id or f"cell-measurement-test-{nonce}"
     payload_ref = "sha256:" + "a" * 64
     manifest_ref = "sha256:" + "b" * 64
     scope_payload = {

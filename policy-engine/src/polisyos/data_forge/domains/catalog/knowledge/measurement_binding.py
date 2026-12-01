@@ -13,25 +13,30 @@ import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from polisyos.core.artifacts import (
     ArtifactManifest,
     ArtifactRef,
+    CanonInfo,
     CoreJSONArtifactStore,
     CoreJsonReadLimits,
     InputRef,
+    ProducerInfo,
     PutOptions,
     SchemaInfo,
     artifact_manifest_profile_sha256,
     artifact_ref_identity_key,
     input_ref_from_artifact_ref,
+    load_core_json_artifact,
     read_core_json_artifact_bounded,
     validate_core_model_json_artifact,
 )
 from polisyos.core.contracts import (
     ENTITY_VECTOR_CANDIDATE_LIMITATIONS,
+    DataSnapshot,
     DataSnapshotOwnerBound,
+    DataSnapshotRef,
     EntityAxisMemberId,
     EntityVectorCorrespondenceBasis,
     EntityVectorCorrespondenceBasisRef,
@@ -42,6 +47,7 @@ from polisyos.core.contracts import (
     MeasurementBindingProfile,
     MeasurementBindingProfileRef,
     MeasurementCorrespondenceResult,
+    MeasurementRootDataSnapshotLineage,
     ModelInputObligationSet,
     ModelInputPort,
     ModelInputScope,
@@ -90,7 +96,17 @@ from polisyos.core.contracts import (
     scoped_source_selection_from_passport_mapping,
     selected_entity_vector_source_meaning_manifest_inputs,
 )
+from polisyos.core.contracts.variable_binding import (
+    FabricMeasurementOccurrence,
+    FabricMeasurementRow,
+    FabricMeasurementSourceSelection,
+    MeasurementOccurrence,
+    MeasurementSourceSelection,
+    replay_fabric_measurement_value,
+)
 from polisyos.core.registry import load_registry_bundle, load_registry_bundle_content
+from polisyos.core.security import get_current_cell_id, get_current_tenant_id_or_none
+from polisyos.data_forge.domains.catalog.knowledge.country_codes import normalize_country_code
 from polisyos.data_forge.domains.catalog.knowledge.overlay import (
     ActivatedAcquisitionObservationProjection,
     ActivatedAcquisitionPassport,
@@ -107,6 +123,9 @@ if TYPE_CHECKING:
     from polisyos.data_forge.domains.catalog.knowledge.acquisition_authority import (
         CanonicalAcquisitionAuthority,
     )
+    from polisyos.fabric import ConnectorSchemaContract
+    from polisyos.fabric.connectors import ConnectorRegistry
+    from polisyos.fabric.retrieval import CapturedFabricFetch
     from polisyos.ir.kernel import UnitSpecType
 
 
@@ -119,6 +138,8 @@ class _AssessmentRefusalError(ValueError):
 
 
 _AssessmentRefusal = _AssessmentRefusalError
+
+_FABRIC_MEASUREMENT_ROOT_SCHEMA = "policyos.gy.fabric_measurement_root.v2"
 
 _REGISTERED_SQL_MEASUREMENT_READ_LIMITS = CoreJsonReadLimits(
     max_bytes=4 * 1024 * 1024,
@@ -319,11 +340,9 @@ def materialize_activated_measurement_occurrence(
 def replay_selected_scoped_measurement_facts(
     store: VerifiableCoreJSONArtifactProfileReader,
     occurrence_ref: ScopedMeasurementOccurrenceRef,
-) -> tuple[
-    ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    ScopedSourceSelection | RegisteredSQLMeasurementSourceSelection,
-]:
+    *,
+    allow_fabric_capture: bool = False,
+) -> tuple[MeasurementOccurrence, MeasurementOccurrence, MeasurementSourceSelection]:
     """Reopen and replay selected CAS facts without claiming activation currentness.
 
     This read path verifies the stored occurrence, its exact manifest inputs,
@@ -335,6 +354,8 @@ def replay_selected_scoped_measurement_facts(
     Args:
         store: Core JSON artifact store containing the selected artifacts.
         occurrence_ref: Exact selected occurrence to reconstruct from its sources.
+        allow_fabric_capture: Admit retained Fabric facts only for candidate assessment
+            and its direct Foundry replay. Native acquired-source callers keep their fence.
 
     Returns:
         tuple: Stored occurrence, independently replayed occurrence, and
@@ -350,6 +371,26 @@ def replay_selected_scoped_measurement_facts(
             scoped_measurement_occurrence_manifest_inputs(occurrence)
         ):
             raise _AssessmentRefusal("occurrence_lineage_mismatch")
+
+        if isinstance(occurrence, FabricMeasurementOccurrence):
+            if not allow_fabric_capture:
+                raise _AssessmentRefusal("fabric_measurement_capture_not_enabled")
+            source = occurrence.source_selection
+            from polisyos.fabric.retrieval import read_captured_schema_contract
+
+            lineage, captured, schema_identity = _read_fabric_measurement_snapshot(
+                store, snapshot_ref=source.snapshot_ref
+            )
+            contract = read_captured_schema_contract(
+                store=store,
+                captured=captured,
+                measurement_root_ref=lineage.measurement_root_ref,
+                schema_identity=schema_identity,
+                schema_ref=source.schema_contract_ref,
+            )
+            if not _fabric_capture_matches_source(lineage, captured, source):
+                raise _AssessmentRefusal("fabric_measurement_source_mismatch")
+            return occurrence, _replay_fabric_cell(captured, contract, source), source
 
         if isinstance(occurrence, RegisteredSQLMeasurementOccurrence):
             source = occurrence.source_selection
@@ -646,6 +687,325 @@ def materialize_registered_sql_measurement_occurrence(
     return _persist_occurrence(store, occurrence)
 
 
+def _read_fabric_measurement_snapshot(
+    store: VerifiableCoreJSONArtifactProfileReader,
+    *,
+    snapshot_ref: ArtifactRef,
+) -> tuple[MeasurementRootDataSnapshotLineage, CapturedFabricFetch, tuple[str, str, str]]:
+    """Reopen the exact owner snapshot and its retained producer chain."""
+    from polisyos.fabric.retrieval import read_captured_fetch
+
+    if snapshot_ref.manifest_profile_sha256 is None:
+        raise _AssessmentRefusal("source_profile_required")
+    selected = _selected_exact_ref(store, snapshot_ref)
+    snapshot = validate_core_model_json_artifact(DataSnapshot, store, selected)
+    manifest = store.get_manifest(selected)
+    lineage = snapshot.source_lineage
+    if (
+        type(lineage) is not MeasurementRootDataSnapshotLineage
+        or manifest.artifact_schema
+        != SchemaInfo(name=DataSnapshotOwnerBound.ARTIFACT_SCHEMA_NAME, version="0.3.0")
+        or not data_snapshot_manifest_inputs_match(
+            snapshot, manifest.inputs, schema_version="0.3.0"
+        )
+    ):
+        raise _AssessmentRefusal("fabric_measurement_snapshot_owner_mismatch")
+    refs = (
+        lineage.measurement_root_ref,
+        lineage.fetch_receipt_ref,
+        lineage.catalog_binding_ref,
+        snapshot.data_ref,
+    )
+    if any(ref.manifest_profile_sha256 is None for ref in refs):
+        raise _AssessmentRefusal("source_profile_required")
+
+    root_ref = _selected_exact_ref(store, lineage.measurement_root_ref)
+    root_manifest = store.get_manifest(root_ref)
+    root = load_core_json_artifact(store, root_ref)
+    authority = root_manifest.authority
+    closure = root_manifest.same_input_closure
+    owner = root_manifest.tenant_context
+    if (
+        root_ref.kind != "policyos.gy.measurement_root_payload"
+        or root_ref.media_type != "application/json"
+        or root_manifest.artifact_schema
+        != SchemaInfo(name=_FABRIC_MEASUREMENT_ROOT_SCHEMA, version="v2")
+        or root_manifest.canon != CanonInfo(forbid_floats=False)
+        or root_manifest.producer
+        != ProducerInfo(
+            component="polisyos.runtime.quality.data_forge_binding.MeasurementRootProducer",
+            version="2.0.0",
+        )
+        or owner is None
+        or not owner.cell_id
+        or owner.tenant_id != get_current_tenant_id_or_none()
+        or owner.cell_id != get_current_cell_id()
+        or (manifest.tenant_context is not None and manifest.tenant_context != owner)
+        or authority is None
+        or authority.payload_sha256 != root_ref.artifact_id.hex
+        or authority.manifest_ref != f"cas-manifest://{root_ref.artifact_id}"
+        or root_manifest.inputs
+        != [input_ref_from_artifact_ref(lineage.fetch_receipt_ref, role="fabric_fetch")]
+        or closure is None
+        or closure.status != "closed"
+        or closure.tenant_id != owner.tenant_id
+        or closure.cell_id != owner.cell_id
+        or not closure.run_id
+        or not closure.job_id
+        or closure.evidence_input_refs != (str(lineage.fetch_receipt_ref.artifact_id),)
+        or not isinstance(root, Mapping)
+        or root.get("schema_version") != _FABRIC_MEASUREMENT_ROOT_SCHEMA
+        or root.get("authority_scope") != "returned_observations_custody_only"
+        or root.get("payload_ref") != snapshot.data_ref.model_dump(mode="json")
+        or root.get("fetch_receipt_ref") != lineage.fetch_receipt_ref.model_dump(mode="json")
+        or root.get("catalog_binding_ref") != lineage.catalog_binding_ref.model_dump(mode="json")
+    ):
+        raise _AssessmentRefusal("fabric_measurement_root_owner_mismatch")
+    captured = read_captured_fetch(
+        store=store,
+        fetch_receipt_ref=lineage.fetch_receipt_ref,
+        catalog=None,
+        max_payload_bytes=4 * 1024 * 1024,
+        max_rows=4096,
+    )
+    if (
+        captured.payload_ref != snapshot.data_ref
+        or captured.catalog_binding_ref != lineage.catalog_binding_ref
+        or type(root.get("observed_row_count")) is not int
+        or root["observed_row_count"] != captured.result.row_count
+        or captured.result.has_more
+        or captured.result.next_page_token is not None
+    ):
+        raise _AssessmentRefusal("fabric_measurement_capture_mismatch")
+    contract_id = root.get("connector_contract_id")
+    contract_version = root.get("connector_contract_version")
+    contract_hash = root.get("connector_contract_content_hash")
+    if not (
+        isinstance(contract_id, str)
+        and isinstance(contract_version, str)
+        and isinstance(contract_hash, str)
+        and contract_id
+        and contract_version
+        and len(contract_hash) == 71
+        and contract_hash.startswith("sha256:")
+    ):
+        raise _AssessmentRefusal("fabric_measurement_schema_identity_missing")
+    return lineage, captured, (contract_id, contract_version, contract_hash)
+
+
+def _fabric_capture_layout(captured: CapturedFabricFetch) -> Literal["records", "columns"]:
+    """Match the physical data layout used by the Foundry payload decoder."""
+    if captured.receipt.payload_encoding == "canonical_json":
+        return "records"
+    return "columns"
+
+
+def _fabric_capture_matches_source(
+    lineage: MeasurementRootDataSnapshotLineage,
+    captured: CapturedFabricFetch,
+    source: FabricMeasurementSourceSelection,
+) -> bool:
+    return (
+        artifact_ref_identity_key(lineage.measurement_root_ref)
+        == artifact_ref_identity_key(source.measurement_root_ref)
+        and artifact_ref_identity_key(captured.payload_ref)
+        == artifact_ref_identity_key(source.payload_ref)
+        and artifact_ref_identity_key(captured.fetch_receipt_ref)
+        == artifact_ref_identity_key(source.fetch_receipt_ref)
+        and artifact_ref_identity_key(captured.catalog_binding_ref)
+        == artifact_ref_identity_key(source.catalog_binding_ref)
+        and captured.receipt.used_plan.metric_id == source.canonical_variable
+        and _fabric_capture_layout(captured) == source.payload_layout
+    )
+
+
+def _fabric_contract_row(
+    contract: ConnectorSchemaContract,
+    *,
+    index: int,
+) -> FabricMeasurementRow:
+    """Derive all selected paths from the exact Fabric schema rather than a caller."""
+    roles = contract.measurement_observation_roles
+    schema = contract.connector_schema
+    geography_field = schema.geo_dimension
+    year_field = schema.time_dimension
+    if (
+        roles is None
+        or not roles.unit_field
+        or not roles.population_field
+        or not geography_field
+        or not year_field
+        or roles.period_basis != "calendar_year"
+        or roles.time_role != "observation_time"
+        or schema.time_granularity is None
+        or schema.time_granularity.value != "annual"
+    ):
+        raise _AssessmentRefusal("fabric_measurement_schema_scope_not_established")
+    return FabricMeasurementRow(
+        index=index,
+        value_field=roles.value_field,
+        metric_field=roles.metric_field,
+        unit_field=roles.unit_field,
+        population_field=roles.population_field,
+        geography_field=geography_field,
+        year_field=year_field,
+    )
+
+
+def _fabric_provider_metric(
+    captured: CapturedFabricFetch, contract: ConnectorSchemaContract
+) -> str:
+    roles = contract.measurement_observation_roles
+    if roles is None:
+        raise _AssessmentRefusal("fabric_measurement_schema_scope_not_established")
+    plan = captured.receipt.used_plan
+    if roles.metric_value_source == "catalog_metric_id":
+        return plan.metric_id
+    return plan.dataset_id
+
+
+def _replay_fabric_cell(
+    captured: CapturedFabricFetch,
+    contract: ConnectorSchemaContract,
+    source: FabricMeasurementSourceSelection,
+) -> FabricMeasurementOccurrence:
+    from polisyos.fabric.connectors import normalize_unit_id
+
+    index = source.row.index
+    if source.row != _fabric_contract_row(
+        contract, index=index
+    ) or source.provider_metric != _fabric_provider_metric(captured, contract):
+        raise _AssessmentRefusal("fabric_measurement_selected_roles_mismatch")
+    data = captured.result.data
+    if index >= captured.result.row_count:
+        raise _AssessmentRefusal("fabric_measurement_source_row_missing")
+    if captured.receipt.payload_encoding == "canonical_json":
+        if not isinstance(data, list) or index >= len(data):
+            raise _AssessmentRefusal("fabric_measurement_source_layout_invalid")
+        row = data[index]
+    elif captured.receipt.payload_encoding == "pandas_arrow_ipc":
+        if not data.columns.is_unique:
+            raise _AssessmentRefusal("fabric_measurement_source_layout_invalid")
+        row = data.iloc[index].to_dict()
+    else:
+        if len(set(data.column_names)) != len(data.column_names):
+            raise _AssessmentRefusal("fabric_measurement_source_layout_invalid")
+        row = data.slice(index, 1).to_pylist()[0]
+    if not isinstance(row, Mapping):
+        raise _AssessmentRefusal("fabric_measurement_source_layout_invalid")
+    roles = contract.measurement_observation_roles
+    raw_geography = row.get(source.row.geography_field)
+    raw_unit = row.get(source.row.unit_field)
+    if roles is None or not isinstance(raw_geography, str) or not isinstance(raw_unit, str):
+        raise _AssessmentRefusal("fabric_measurement_row_scope_mismatch")
+    country_width = 2 if roles.geography_code_system == "iso3166_alpha2" else 3
+    normalized_geography = raw_geography.strip().upper()
+    normalized_unit = normalize_unit_id(raw_unit)
+    declared_value_field = contract.connector_schema.get_field(roles.value_field)
+    if declared_value_field is None:
+        raise _AssessmentRefusal("fabric_measurement_schema_scope_not_established")
+    declared_unit = declared_value_field.unit
+    if (
+        len(normalized_geography) != country_width
+        or not normalized_unit
+        or (
+            declared_unit is not None
+            and normalize_unit_id(declared_unit.unit_id) != normalized_unit
+        )
+    ):
+        raise _AssessmentRefusal("fabric_measurement_row_scope_mismatch")
+    normalized = dict(row)
+    normalized[source.row.geography_field] = normalize_country_code(normalized_geography)
+    normalized[source.row.unit_field] = normalized_unit
+    raw_year = row.get(source.row.year_field)
+    if (
+        isinstance(raw_year, str)
+        and len(raw_year) == 4
+        and raw_year.isascii()
+        and raw_year.isdecimal()
+    ):
+        normalized[source.row.year_field] = int(raw_year)
+    try:
+        return replay_fabric_measurement_value(normalized, source=source)
+    except ValueError as exc:
+        raise _AssessmentRefusal(str(exc)) from exc
+
+
+def materialize_fabric_measurement_occurrence(
+    store: CoreJSONArtifactStore,
+    *,
+    data_snapshot_ref: DataSnapshotRef,
+    row_index: int,
+    source_definition_ref: VariableSemanticDefinitionRef,
+    source_representation_ref: VariableRepresentationRef,
+    source_scope: ModelInputScope,
+    registry: ConnectorRegistry | None = None,
+) -> ScopedMeasurementOccurrenceRef:
+    """Persist one scalar from selected retained Fabric custody for candidate use.
+
+    The current Fabric schema must match the verified source producer's digest.
+    Its exact bytes are retained for historical replay without contacting a
+    supplier or granting current permission to reuse the recorded data.
+    """
+    from polisyos.fabric.connectors import ConnectorRegistry
+    from polisyos.fabric.retrieval import (
+        persist_captured_schema_contract,
+        read_captured_schema_contract,
+    )
+
+    lineage, captured, schema_identity = _read_fabric_measurement_snapshot(
+        store, snapshot_ref=data_snapshot_ref
+    )
+    definition = validate_core_model_json_artifact(
+        VariableSemanticDefinition, store, source_definition_ref
+    )
+    representation = load_variable_representation(store, source_representation_ref)
+    _reopen_definition_evidence(store, definition)
+    if (
+        artifact_ref_identity_key(representation.semantic_definition_ref)
+        != artifact_ref_identity_key(source_definition_ref)
+        or representation.unit_id is None
+    ):
+        raise _AssessmentRefusal("fabric_measurement_representation_mismatch")
+
+    def selected(ref: ArtifactRef) -> SelectedVariableBindingRef:
+        return SelectedVariableBindingRef.model_validate(ref.model_dump(mode="python"))
+
+    schema_ref = persist_captured_schema_contract(
+        store=store,
+        captured=captured,
+        measurement_root_ref=lineage.measurement_root_ref,
+        schema_identity=schema_identity,
+        registry=registry if registry is not None else ConnectorRegistry.get_instance(),
+    )
+    contract = read_captured_schema_contract(
+        store=store,
+        captured=captured,
+        measurement_root_ref=lineage.measurement_root_ref,
+        schema_identity=schema_identity,
+        schema_ref=schema_ref,
+    )
+    source = FabricMeasurementSourceSelection(
+        snapshot_ref=selected(data_snapshot_ref),
+        measurement_root_ref=selected(lineage.measurement_root_ref),
+        fetch_receipt_ref=selected(captured.fetch_receipt_ref),
+        catalog_binding_ref=selected(captured.catalog_binding_ref),
+        schema_contract_ref=selected(schema_ref),
+        payload_ref=selected(captured.payload_ref),
+        payload_layout=_fabric_capture_layout(captured),
+        row=_fabric_contract_row(contract, index=row_index),
+        declared_source_definition_ref=source_definition_ref,
+        declared_source_representation_ref=source_representation_ref,
+        source_scope=source_scope,
+        canonical_variable=f"{definition.namespace}.{definition.stable_id}",
+        provider_metric=_fabric_provider_metric(captured, contract),
+        canonical_unit=representation.unit_id,
+    )
+    if not _fabric_capture_matches_source(lineage, captured, source):
+        raise _AssessmentRefusal("fabric_measurement_source_mismatch")
+    return _persist_occurrence(store, _replay_fabric_cell(captured, contract, source))
+
+
 def assess_selected_measurement_to_model_candidate(
     store: CoreJSONArtifactStore,
     *,
@@ -659,7 +1019,7 @@ def assess_selected_measurement_to_model_candidate(
 
     Args:
         store: Existing selected Core CAS reader and candidate artifact writer.
-        occurrence_ref: Exact versioned epoch or SQL source occurrence.
+        occurrence_ref: Exact versioned occurrence from a supported source owner.
         source_definition_ref: Explicit source semantic declaration.
         source_representation_ref: Explicit source measurement representation.
         model_interface_ref: Exact model-owned input interface.
@@ -671,7 +1031,7 @@ def assess_selected_measurement_to_model_candidate(
     """
     try:
         occurrence, replayed, source = replay_selected_scoped_measurement_facts(
-            store, occurrence_ref
+            store, occurrence_ref, allow_fabric_capture=True
         )
         return _assess_measurement_occurrence(
             store,
@@ -700,15 +1060,15 @@ def _assess_measurement_occurrence(
     store: CoreJSONArtifactStore,
     *,
     occurrence_ref: ScopedMeasurementOccurrenceRef,
-    occurrence: ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    replayed_occurrence: ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    source_selection: ScopedSourceSelection | RegisteredSQLMeasurementSourceSelection,
+    occurrence: MeasurementOccurrence,
+    replayed_occurrence: MeasurementOccurrence,
+    source_selection: MeasurementSourceSelection,
     source_definition_ref: VariableSemanticDefinitionRef,
     source_representation_ref: VariableRepresentationRef,
     model_interface_ref: SelectedVariableBindingRef,
     port_id: str,
 ) -> MeasurementCorrespondenceResult:
-    """Use one selected model/basis/evaluator path for both source owners."""
+    """Use one selected model/basis/evaluator path across source owners."""
     source_definition = validate_core_model_json_artifact(
         VariableSemanticDefinition, store, source_definition_ref
     )
@@ -1318,7 +1678,7 @@ def _materialize_occurrence(
 
 def _persist_occurrence(
     store: CoreJSONArtifactStore,
-    occurrence: ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
+    occurrence: MeasurementOccurrence,
 ) -> ScopedMeasurementOccurrenceRef:
     """Persist and immediately reopen the exact source occurrence and lineage."""
 
@@ -2207,6 +2567,7 @@ __all__ = [
     "assess_entity_vector_to_model_candidate",
     "assess_measurement_to_model_candidate",
     "materialize_activated_measurement_occurrence",
+    "materialize_fabric_measurement_occurrence",
     "prepare_registered_entity_vector_input_steps",
     "read_scoped_measurement_source_body",
     "replay_selected_scoped_measurement_facts",

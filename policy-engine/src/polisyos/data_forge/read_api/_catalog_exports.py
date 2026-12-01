@@ -321,6 +321,10 @@ CATALOG_EXPORTS: dict[str, tuple[str, str]] = {
         "polisyos.data_forge.domains.catalog.knowledge.measurement_binding",
         "materialize_activated_measurement_occurrence",
     ),
+    "materialize_fabric_measurement_occurrence": (
+        "polisyos.data_forge.domains.catalog.knowledge.measurement_binding",
+        "materialize_fabric_measurement_occurrence",
+    ),
     "materialize_registered_sql_measurement_occurrence": (
         "polisyos.data_forge.domains.catalog.knowledge.measurement_binding",
         "materialize_registered_sql_measurement_occurrence",

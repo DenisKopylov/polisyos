@@ -17,6 +17,7 @@ Key Components:
 from polisyos.fabric.connectors.contracts.contract import (
     ConnectorSchemaContract,
     FieldMapping,
+    MeasurementObservationRoleMap,
 )
 from polisyos.fabric.connectors.contracts.contract_registry import (
     ContractGovernanceError,
@@ -151,6 +152,7 @@ __all__ = [
     "InferenceResult",
     # Errors
     "JaxTypeError",
+    "MeasurementObservationRoleMap",
     "MigrationOperation",
     "MigrationPlan",
     "MigrationStatus",

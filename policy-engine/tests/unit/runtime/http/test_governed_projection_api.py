@@ -1,6 +1,15 @@
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import io
+import json
+import shutil
+import socket
 from importlib.util import find_spec
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 import pytest
 from pydantic import ValidationError
@@ -35,6 +44,225 @@ from tests.unit.runtime.http.test_runtime_api_authz import (
 
 _CYCLE_BOARD_PATH = "/api/v1/exports/governed-projections/depth-n-cycle-board"
 _DYNAMIC_PROJECTION_PATH = "/api/v1/exports/governed-projections/{projection_id}"
+
+
+def _build_selected_worldbank_catalog_fixture(
+    root: Path,
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """Publish a real one-source local Catalog through the stock World Bank path."""
+    import threading
+    from types import SimpleNamespace
+
+    import duckdb
+    import yaml
+    from _helpers.published_catalog_fixture import (
+        _FixtureHandler,
+        _FixtureServer,
+        _patch_connector_edges,
+        _record,
+    )
+
+    from polisyos.data_forge.domains.catalog.batch.config import DatasetBatchConfig
+    from polisyos.data_forge.domains.catalog.batch.core_sources_ingest import (
+        run_core_sources_ingest,
+    )
+    from polisyos.data_forge.domains.catalog.batch.graph_builder import build_graph
+    from polisyos.data_forge.domains.catalog.batch.pipeline import (
+        current_catalog_publish_receipt,
+        current_catalog_report_basis,
+        run_content_stage_with_receipt,
+        run_dataset_pipeline_sync,
+    )
+    from polisyos.fabric.connectors.profiles.builtin_profiles import BUILTIN_PROFILES
+    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+    from polisyos.fabric.connectors.profiles.resolver import resolve_connection_config
+
+    root.mkdir(parents=True, exist_ok=True)
+    server = _FixtureServer(("127.0.0.1", 0), _FixtureHandler)
+    server_thread = threading.Thread(
+        target=server.serve_forever,
+        name="fg23-worldbank-catalog-fixture-http",
+        daemon=True,
+    )
+    server_thread.start()
+    address = server.server_address
+    if not isinstance(address, tuple) or len(address) < 2:
+        server.shutdown()
+        server.server_close()
+        raise AssertionError(f"fixture server returned an invalid address: {address!r}")
+    host, port = address[0], address[1]
+    if not isinstance(host, str) or not isinstance(port, int):
+        server.shutdown()
+        server.server_close()
+        raise AssertionError(f"fixture server returned an invalid host/port: {address!r}")
+    base_url = f"http://{host}:{port}"
+
+    profile_registry = SourceProfileRegistry()
+    for profile in BUILTIN_PROFILES:
+        profile_registry.register(profile)
+    monkeypatch.setattr(SourceProfileRegistry, "_instance", profile_registry)
+    selected_profile = profile_registry.get("worldbank_wdi")
+    assert selected_profile is not None
+    selected_connection = resolve_connection_config(selected_profile)
+    assert not selected_connection.auth_method and not selected_connection.auth_credentials
+
+    registry_path = root / "registry.yaml"
+    registry_path.write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "sources": [
+                    {
+                        "name": "worldbank",
+                        "family": "worldbank",
+                        "wave": "A",
+                        "endpoint": f"{base_url}/harvest/worldbank",
+                        "enabled": True,
+                        "connector_id": "worldbank.wdi",
+                        "profile_id": "worldbank_wdi",
+                        "execution_tier": "transport_ready",
+                        "run_lane": "empirical",
+                        "publish_blocking": True,
+                    }
+                ],
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    snapshot_root = root / "snapshot"
+    config = DatasetBatchConfig(
+        snapshot_root=snapshot_root,
+        registry_path=registry_path,
+        stages=frozenset({"harvest", "normalize", "merge_dedup"}),
+        run_profile="prod_full",
+        observation_mode="core",
+        preflight_sources=("worldbank",),
+        promoted_sources=("worldbank",),
+        profile_input_scope="selected_catalog_v1",
+        fail_fast_qc=False,
+        harvest_timeout=5,
+    )
+    try:
+        _patch_connector_edges(monkeypatch)
+        pipeline_stats = run_dataset_pipeline_sync(config)
+        pipeline_telemetry = json.loads(config.telemetry_path.read_text(encoding="utf-8"))
+        if pipeline_telemetry.get("pipeline_status") != "success":
+            raise AssertionError(f"selected World Bank pipeline failed: {pipeline_telemetry}")
+        if int(pipeline_stats.metrics.get("harvest_records", 0)) <= 0:
+            raise AssertionError("selected World Bank harvest returned no records")
+
+        metric_records = (
+            ("gdp_per_capita", "NY.GDP.PCAP.PP.CD", "GDP per capita"),
+            ("unemployment_rate", "SL.UEM.TOTL.ZS", "Unemployment rate"),
+            ("inflation", "FP.CPI.TOTL.ZG", "Inflation and consumer prices"),
+            ("migration", "SM.POP.NETM", "Migration and population flows"),
+            ("health_outcomes", "SP.DYN.LE00.IN", "Health outcomes and life expectancy"),
+            ("education_outcomes", "SE.PRM.NENR", "Education outcomes and enrollment"),
+            ("social_trust", "fixture-social-trust", "Social trust fixture indicator"),
+            ("poverty_rate", "SI.POV.DDAY", "Poverty rate and income deprivation"),
+            (
+                "labor_force_participation",
+                "SL.TLF.CACT.ZS",
+                "Labor force participation",
+            ),
+            (
+                "institutional_quality",
+                "RL.EST",
+                "Institutional quality and rule of law",
+            ),
+        )
+        records = [
+            _record(
+                base_url=base_url,
+                record_id=f"fg23-stock-{metric}",
+                source="worldbank",
+                dataset_id=dataset_id,
+                title=f"{title} local fixture",
+                metric=metric,
+                connector_id="worldbank.wdi",
+                profile_id="worldbank_wdi",
+                execution_tier="transport_ready",
+                keywords=[metric.replace("_", " "), title.lower(), "fixture"],
+            )
+            for metric, dataset_id, title in metric_records
+        ]
+        records.extend(
+            _record(
+                base_url=base_url,
+                record_id=f"fg23-{variable_id.replace('.', '-')}",
+                source="worldbank",
+                dataset_id=f"fg23-{variable_id}",
+                title=f"FG23 bounded fixture for {variable_id}",
+                metric=variable_id,
+                connector_id="worldbank.wdi",
+                profile_id="worldbank_wdi",
+                execution_tier="catalog",
+                keywords=[variable_id],
+            )
+            for variable_id in (
+                "avg_hh_income_uah",
+                "avg_household_income",
+                "global.tax_rate",
+            )
+        )
+        graph_stats = build_graph(records=iter(records), db_path=config.db_path)
+        if graph_stats.datasets != len(records):
+            raise AssertionError(f"selected World Bank graph is incomplete: {graph_stats}")
+
+        core_stats = run_core_sources_ingest(config)
+        if core_stats.failures or core_stats.failed_shards or core_stats.deferred_shards:
+            raise AssertionError(f"selected World Bank core ingest failed: {core_stats}")
+        with duckdb.connect(str(config.db_path), read_only=True) as con:
+            catalog_sources = {
+                str(row[0]).strip().lower()
+                for row in con.execute("SELECT DISTINCT source FROM ds_datasets").fetchall()
+            }
+            registry_sources = {
+                str(row[0]).strip().lower()
+                for row in con.execute(
+                    "SELECT DISTINCT provider FROM ds_registry_datasets"
+                ).fetchall()
+            }
+        if catalog_sources != {"worldbank"} or registry_sources != {"worldbank"}:
+            raise AssertionError(
+                "selected Catalog fixture contains an unselected retained source: "
+                f"datasets={sorted(catalog_sources)}/registry={sorted(registry_sources)}"
+            )
+        run_content_stage_with_receipt(config, "benchmark")
+        qc_result = run_content_stage_with_receipt(config, "qc")
+        if not qc_result.passed:
+            raise AssertionError("selected World Bank QC did not pass")
+        report_basis = current_catalog_report_basis(config)
+        if report_basis.get("state") != "current":
+            raise AssertionError(f"selected World Bank report basis is not current: {report_basis}")
+        run_content_stage_with_receipt(config, "publish")
+        publish_receipt = current_catalog_publish_receipt(
+            config.db_path,
+            run_profile="prod_full",
+        )
+        if publish_receipt.get("state") != "current":
+            raise AssertionError(f"selected World Bank publish is not current: {publish_receipt}")
+        if publish_receipt.get("profile_input_coverage") != {
+            "schema_version": "policyos.catalog.profile_input_coverage.v1",
+            "profiles": {"worldbank_wdi": "none"},
+        }:
+            raise AssertionError(
+                "selected World Bank publish used an unexpected profile denominator"
+            )
+        return SimpleNamespace(
+            snapshot_root=snapshot_root,
+            database_path=config.db_path,
+            publish_receipt_state="current",
+            close=lambda: (server.shutdown(), server.server_close(), server_thread.join(timeout=2)),
+        )
+    except Exception:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=2)
+        raise
 
 
 class _FrozenCycleBoardService:
@@ -158,6 +386,208 @@ def test_acquisition_growth_endpoint_exposes_owner_negative_truth(runtime_api_en
     assert packet["payload"]["n13b_history"]["raw_response_count"] == 2
     assert packet["payload"]["n13b_history"]["response_admitted_count"] == 0
     assert packet["payload"]["n13b_history"]["overlay_epoch_count"] == 0
+
+
+def test_acquisition_growth_published_local_catalog_reports_bound_scores_and_v2_absence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise a selected stock WDI publisher, N13a owner, and fresh API readback."""
+    from _helpers.runtime_http import build_runtime_api_env, close_runtime_api_env
+
+    from polisyos.runtime.http.services import governed_projection_validation_worker as worker
+    from tools.quality.validation import check_layer3_gy_n13a_acquisition_census as census_check
+
+    product_root = Path(__file__).resolve().parents[4]
+    runtime_env = None
+    fixture = None
+    external_host_attempts: list[str] = []
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+
+    def local_only(address: object) -> bool:
+        if not isinstance(address, tuple) or not address:
+            external_host_attempts.append(repr(address))
+            return False
+        host = str(address[0])
+        if host not in {"127.0.0.1", "::1", "localhost"}:
+            external_host_attempts.append(host)
+            return False
+        return True
+
+    def guarded_connect(sock: socket.socket, address: object) -> None:
+        if not local_only(address):
+            raise OSError("fg23_fixture_external_network_forbidden")
+        original_connect(sock, address)
+
+    def guarded_connect_ex(sock: socket.socket, address: object) -> int:
+        if not local_only(address):
+            raise OSError("fg23_fixture_external_network_forbidden")
+        return original_connect_ex(sock, address)
+
+    try:
+        with monkeypatch.context() as selected_catalog_run:
+            selected_catalog_run.setattr(socket.socket, "connect", guarded_connect)
+            selected_catalog_run.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+            fixture = _build_selected_worldbank_catalog_fixture(
+                tmp_path / "selected-worldbank-catalog",
+                monkeypatch=selected_catalog_run,
+            )
+        assert not external_host_attempts
+        assert fixture.publish_receipt_state == "current"
+
+        fixture_root = tmp_path / "governed-root"
+        fixture_root.mkdir()
+        census_directory = fixture_root / "architecture/policy_design_case"
+        census_directory.mkdir(parents=True)
+        lifecycle_relative = (
+            "architecture/policy_design_case/layer3_gy_n13b_lifecycle_manifest.json"
+        )
+        lifecycle_source = product_root / lifecycle_relative
+        lifecycle = json.loads(lifecycle_source.read_text(encoding="utf-8"))
+        copied_paths = {
+            "architecture/generated_artifacts.toml",
+            "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json",
+            "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json",
+            "architecture/policy_design_case/layer3_gy_value_gate_contract.json",
+            "architecture/policy_design_case/layer3_gy_n13a_worldbank_government_balance_carrier_liveness.json",
+            lifecycle_relative,
+            "architecture/policy_design_case/layer3_gy_n13b_acquisition_executor_contract.json",
+            "architecture/policy_design_case/layer3_gy_n13b_reentry_trace.json",
+            *(str(row["path"]) for row in lifecycle["registrations"]),
+        }
+        for relative_path in sorted(copied_paths):
+            source = product_root / relative_path
+            target = fixture_root / relative_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+
+        catalog_path = fixture_root / worker._N13A_CATALOG_PATH
+        catalog_path.parent.mkdir(parents=True, exist_ok=True)
+        catalog_path.symlink_to(fixture.database_path)
+        census_path = fixture_root / worker._N13A_CENSUS_PATH
+        journal_path = fixture_root / worker._N13A_JOURNAL_PATH
+        event_log_path = tmp_path / "fg23-n13a-events.jsonl"
+        source_locator = worker._N13A_CATALOG_PATH
+        monkeypatch.setattr(census_check, "POLICY_ENGINE_ROOT", fixture_root)
+
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+            monkeypatch.context() as network_guard,
+        ):
+            network_guard.setattr(socket.socket, "connect", guarded_connect)
+            network_guard.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+            capture_status = census_check.main(
+                [
+                    "--catalog-path",
+                    str(catalog_path),
+                    "--source-locator",
+                    source_locator,
+                    "--capstone-path",
+                    str(
+                        fixture_root
+                        / "architecture/policy_design_case/layer3_gy_depth_n_universality_contract.json"
+                    ),
+                    "--intervention-substrate-path",
+                    str(
+                        fixture_root
+                        / "architecture/policy_design_case/layer3_gy_intervention_substrate_contract.json"
+                    ),
+                    "--value-gate-path",
+                    str(
+                        fixture_root
+                        / "architecture/policy_design_case/layer3_gy_value_gate_contract.json"
+                    ),
+                    "--output",
+                    str(census_path),
+                    "--capture-live-journal",
+                    str(journal_path),
+                    "--event-log-path",
+                    str(event_log_path),
+                ]
+            )
+        assert capture_status == 0
+        assert not external_host_attempts
+        assert event_log_path.is_file()
+
+        census = json.loads(census_path.read_text(encoding="utf-8"))
+        journal = json.loads(journal_path.read_text(encoding="utf-8"))
+        actual_catalog_hash = (
+            "sha256:" + hashlib.sha256(fixture.database_path.read_bytes()).hexdigest()
+        )
+        assert census["catalog_identity"]["source_locator"] == source_locator
+        assert census["catalog_identity"]["catalog_content_sha256"] == actual_catalog_hash
+        assert (
+            census["catalog_identity"]["catalog_byte_size"] == fixture.database_path.stat().st_size
+        )
+        assert journal["event_log_content_sha256"] == (
+            "sha256:" + hashlib.sha256(event_log_path.read_bytes()).hexdigest()
+        )
+        assert all(
+            urlparse(str(record["candidate"]["endpoint_url"])).hostname
+            in {"127.0.0.1", "::1", "localhost"}
+            for record in journal["records"]
+            if isinstance(record.get("request"), dict)
+        )
+
+        monkeypatch.setenv("POLISYOS_GOVERNED_ARTIFACT_ROOT", str(fixture_root))
+        runtime_env = build_runtime_api_env(
+            tmp_path / "runtime-api",
+            app_kwargs={
+                "repo_root": product_root,
+                "catalog_run_profile": "prod_full",
+            },
+        )
+        client = runtime_env["client"]
+        path = "/api/v1/exports/governed-projections/acquisition-growth"
+        v2_response = client.get(path, params={"payload_schema_version": "v2"})
+        assert v2_response.status_code == 200, v2_response.text
+        v1_response = client.get(path, params={"payload_schema_version": "v1"})
+        assert v1_response.status_code == 200, v1_response.text
+        v2_packet = v2_response.json()
+        v1_packet = v1_response.json()
+        assert v2_packet["availability"] == "available"
+        assert v2_packet["source"]["validation"]["status"] == "passed"
+        assert v2_packet["source"]["validation"]["bound_dependency_count"] > 0
+        assert v2_packet["payload"]["schema_version"] == (
+            "policyos.runtime.acquisition_growth_projection.v2"
+        )
+        assert v1_packet["payload"]["schema_version"] == (
+            "policyos.runtime.acquisition_growth_projection.v1"
+        )
+
+        v2_rows = {row["variable_id"]: row for row in v2_packet["payload"]["backlog"]}
+        v1_rows = {row["variable_id"]: row for row in v1_packet["payload"]["backlog"]}
+        high = v2_rows["avg_hh_income_uah"]
+        tie_a = v2_rows["avg_household_income"]
+        tie_b = v2_rows["global.tax_rate"]
+        missing_v2 = v2_rows["combined_demand_emissions_burden"]
+        missing_v1 = v1_rows["combined_demand_emissions_burden"]
+        assert high["score_status"] == "established"
+        assert high["binding_count"] == 1 and high["route_demand"] == 2
+        assert high["ranking_score"] == round(high["binding_confidence"] * 2, 12)
+        assert high["ranking_score"] > tie_a["ranking_score"]
+        assert tie_a["score_status"] == tie_b["score_status"] == "established"
+        assert tie_a["binding_count"] == tie_b["binding_count"] == 1
+        assert tie_a["route_demand"] == tie_b["route_demand"] == 1
+        assert tie_a["ranking_score"] == tie_b["ranking_score"]
+        assert tie_a["rank"] != tie_b["rank"]
+        assert high["authority_boundary"] == tie_a["authority_boundary"] == ("ranking_only_not_voi")
+        assert missing_v2["binding_count"] == 0
+        assert missing_v2["score_status"] == "not_established"
+        assert missing_v2["score_unavailable_reason"] == "no_binding"
+        assert missing_v2["binding_confidence"] is None
+        assert missing_v2["ranking_score"] is None
+        assert missing_v1["ranking_score"] == 0.0
+        assert [row["variable_id"] for row in v2_packet["payload"]["backlog"]] == [
+            row["variable_id"] for row in census["growth_backlog"]
+        ]
+    finally:
+        if runtime_env is not None:
+            close_runtime_api_env(runtime_env)
+        if fixture is not None:
+            fixture.close()
 
 
 def test_governed_projection_endpoint_enforces_replay_time_pin(

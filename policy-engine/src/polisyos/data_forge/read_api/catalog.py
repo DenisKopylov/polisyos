@@ -354,6 +354,9 @@ if TYPE_CHECKING:
         materialize_activated_measurement_occurrence as materialize_activated_measurement_occurrence,  # noqa: E501
     )
     from polisyos.data_forge.domains.catalog.knowledge.measurement_binding import (
+        materialize_fabric_measurement_occurrence as materialize_fabric_measurement_occurrence,
+    )
+    from polisyos.data_forge.domains.catalog.knowledge.measurement_binding import (
         materialize_registered_sql_measurement_occurrence as materialize_registered_sql_measurement_occurrence,  # noqa: E501
     )
     from polisyos.data_forge.domains.catalog.knowledge.measurement_binding import (

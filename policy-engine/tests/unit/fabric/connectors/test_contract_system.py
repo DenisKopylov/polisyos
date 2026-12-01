@@ -193,6 +193,42 @@ def test_contract_content_hash_is_semantic() -> None:
     assert base.content_hash == changed_meta.content_hash
 
 
+def test_measurement_observation_roles_are_digest_bound_and_legacy_stable() -> None:
+    from polisyos.fabric.connectors.contracts import MeasurementObservationRoleMap
+    from polisyos.fabric.connectors.sources._contracts.world_bank_contracts import (
+        WDI_GENERIC_CONTRACT,
+    )
+
+    legacy = WDI_GENERIC_CONTRACT.model_copy(update={"measurement_observation_roles": None})
+    assert (
+        legacy.content_hash
+        == "sha256:1c955f0a7558b90113fff96fa7e7c03edb79b6a81306ec3d05789824f4b40216"
+    )
+    assert "measurement_observation_roles" not in legacy.model_dump(mode="json")
+    assert WDI_GENERIC_CONTRACT.measurement_observation_roles is None
+    declared = WDI_GENERIC_CONTRACT.model_copy(
+        update={
+            "measurement_observation_roles": MeasurementObservationRoleMap(
+                value_field="value",
+                metric_field="indicator_id",
+                metric_value_source="request_dataset_id",
+                geography_code_system="iso3166_alpha3",
+                unit_field="unit",
+                time_role="observation_time",
+                period_basis="calendar_year",
+            )
+        }
+    )
+    assert declared.content_hash != legacy.content_hash
+
+    invalid = declared.model_dump(mode="python")
+    role_map = invalid["measurement_observation_roles"]
+    assert isinstance(role_map, dict)
+    invalid["measurement_observation_roles"] = {**role_map, "metric_field": "missing_metric"}
+    with pytest.raises(ValueError, match="measurement_role_metric_field_must_be_string"):
+        ConnectorSchemaContract.model_validate(invalid)
+
+
 def test_contract_registry_resolves_exact_over_wildcard() -> None:
     registry = ContractRegistry()
     wildcard = _contract(dataset_id="*", contract_id="test.contract.any")

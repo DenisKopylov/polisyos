@@ -586,14 +586,16 @@ def _load_observation_checkpoint_state(config: DatasetBatchConfig) -> dict[str, 
     }
 
 
-def _runtime_profile_input_snapshot() -> tuple[str, dict[str, str] | None]:
+def _runtime_profile_input_snapshot(
+    config: DatasetBatchConfig | None = None,
+) -> tuple[str, dict[str, str] | None]:
     """Resolve the complete non-secret profile-input coverage snapshot."""
     try:
         from polisyos.data_forge.domains.catalog.batch.config import (
             _runtime_profile_input_currentness,
         )
 
-        return _runtime_profile_input_currentness()
+        return _runtime_profile_input_currentness(config)
     except Exception:
         return "malformed", None
 
@@ -881,7 +883,7 @@ def _current_core_output_receipt_state(
         _runtime_source_profile_snapshot_scope,
     )
 
-    with _runtime_source_profile_snapshot_scope():
+    with _runtime_source_profile_snapshot_scope(config):
         return _current_core_output_receipt_state_for_profile_snapshot(config, con=con)
 
 
@@ -908,7 +910,9 @@ def _current_core_output_receipt_state_for_profile_snapshot(
         "warning",
         "running",
     }
-    live_profile_input_currentness, live_profile_input_coverage = _runtime_profile_input_snapshot()
+    live_profile_input_currentness, live_profile_input_coverage = _runtime_profile_input_snapshot(
+        config
+    )
     current_receipt: dict[str, Any] | None = None
     if expected:
         try:
@@ -987,13 +991,13 @@ def _prepare_core_output_resume(config: DatasetBatchConfig) -> bool:
         _runtime_source_profile_snapshot_scope,
     )
 
-    with _runtime_source_profile_snapshot_scope():
+    with _runtime_source_profile_snapshot_scope(config):
         return _prepare_core_output_resume_for_profile_snapshot(config)
 
 
 def _prepare_core_output_resume_for_profile_snapshot(config: DatasetBatchConfig) -> bool:
     """Permit cache reuse using one profile view for identity and currentness."""
-    live_state, live_coverage = _runtime_profile_input_snapshot()
+    live_state, live_coverage = _runtime_profile_input_snapshot(config)
     live_basis_identity = str(config.run_signature or "")
     reuse_allowed = config.resume and config.resume_mode != "off" and live_state == "established"
     checkpoint_state = __resolve_implementation_dependency(
@@ -2225,7 +2229,7 @@ def _shard_completed(
     profile_input_currentness: str | None = None,
 ) -> bool:
     if profile_input_currentness is None:
-        profile_input_currentness, _coverage = _runtime_profile_input_snapshot()
+        profile_input_currentness, _coverage = _runtime_profile_input_snapshot(config)
     if profile_input_currentness != "established":
         return False
     if not config.resume or config.resume_mode == "off":

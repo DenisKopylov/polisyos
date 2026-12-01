@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
+from polisyos.core.artifacts import ArtifactRef, ensure_ir_artifact_store
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.foundry.methods import build_method_catalog_snapshot, persist_method_catalog_snapshot
 from polisyos.foundry.methods.catalog import (
@@ -64,9 +64,10 @@ class BuildMethodCatalogSnapshotNode:
     def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         ensure_causal_methods_registered()
         capability_contract = build_causal_capability_contract()
-        capability_ref = persist_causal_capability_contract(
-            _ensure_ir_artifact_store(ctx.store), capability_contract
+        ir_capability_ref = persist_causal_capability_contract(
+            ensure_ir_artifact_store(ctx.store), capability_contract
         )
+        capability_ref = ArtifactRef.model_validate(ir_capability_ref.model_dump(mode="json"))
         snapshot = build_method_catalog_snapshot(
             run_id=state.run_id,
             capability_contract=capability_contract,

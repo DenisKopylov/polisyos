@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal
@@ -659,6 +660,167 @@ class RegisteredSQLMeasurementOccurrence(BaseModel):
         return self
 
 
+FABRIC_MEASUREMENT_LIMITATIONS = (
+    "source_meaning_consumer_asserted",
+    "source_jurisdiction_consumer_asserted",
+    "external_empirical_origin_not_established",
+    "empirical_correctness_not_established",
+    "source_currentness_not_established",
+    "source_representativeness_not_established",
+)
+
+
+class FabricMeasurementRow(BaseModel):
+    """Select one row with explicit field roles in a retained tabular capture."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    index: int = Field(ge=0)
+    value_field: str
+    metric_field: str
+    unit_field: str
+    population_field: str
+    geography_field: str
+    year_field: str
+
+    @model_validator(mode="after")
+    def _require_distinct_field_roles(self) -> FabricMeasurementRow:
+        fields = tuple(self.model_dump(exclude={"index"}).values())
+        if len(set(fields)) != len(fields) or any(
+            re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,127}", field) is None for field in fields
+        ):
+            raise ValueError("fabric_measurement_row_fields_invalid")
+        return self
+
+
+class FabricMeasurementSourceSelection(BaseModel):
+    """Exact selected Fabric capture and declared same-definition input scope."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    source_kind: Literal["fabric_capture"] = "fabric_capture"
+    snapshot_ref: SelectedVariableBindingRef
+    measurement_root_ref: SelectedVariableBindingRef
+    fetch_receipt_ref: SelectedVariableBindingRef
+    catalog_binding_ref: SelectedVariableBindingRef
+    schema_contract_ref: SelectedVariableBindingRef
+    payload_ref: SelectedVariableBindingRef
+    payload_layout: Literal["records", "columns"]
+    row: FabricMeasurementRow
+    declared_source_definition_ref: VariableSemanticDefinitionRef
+    declared_source_representation_ref: VariableRepresentationRef
+    source_scope: ModelInputScope
+    canonical_variable: str = Field(min_length=1)
+    provider_metric: str = Field(min_length=1)
+    canonical_unit: str = Field(min_length=1)
+    authority_purpose: Literal["candidate_simulation_input_only"] = (
+        "candidate_simulation_input_only"
+    )
+
+    @property
+    def source_path(self) -> str:
+        """Return the physical path read by the existing Foundry codec."""
+        if self.payload_layout == "records":
+            return f"{self.row.index}.{self.row.value_field}"
+        return f"{self.row.value_field}.{self.row.index}"
+
+    @property
+    def unit_transform(self) -> Literal["identity"]:
+        """Preserve the original scalar without implicit conversion."""
+        return "identity"
+
+    @model_validator(mode="after")
+    def _require_selected_owner_refs(self) -> FabricMeasurementSourceSelection:
+        for ref, kind, media in (
+            (self.snapshot_ref, "fabric.data_snapshot", "application/json"),
+            (
+                self.measurement_root_ref,
+                "policyos.gy.measurement_root_payload",
+                "application/json",
+            ),
+            (self.fetch_receipt_ref, "fabric.fetch_receipt", "application/json"),
+            (self.catalog_binding_ref, "fabric.catalog_fetch_binding", "application/json"),
+            (self.schema_contract_ref, "fabric.captured_schema_contract", "application/json"),
+            (
+                self.payload_ref,
+                "fabric.fetch_payload",
+                "application/json"
+                if self.payload_layout == "records"
+                else "application/vnd.apache.arrow.stream",
+            ),
+        ):
+            if ref.kind != kind or ref.media_type != media:
+                raise ValueError("fabric_measurement_source_ref_kind_mismatch")
+        return self
+
+
+class FabricMeasurementOccurrence(BaseModel):
+    """Candidate scalar replayed from actual Fabric custody, without an Epoch."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    ARTIFACT_KIND: ClassVar[str] = "catalog.scoped_measurement_occurrence"
+    ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.catalog.ScopedMeasurementOccurrence"
+    ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "3.0"
+    ARTIFACT_PAYLOAD_SCHEMA_VERSION_BY_MANIFEST: ClassVar[dict[str, str]] = {
+        "3.0": "polisyos.catalog.scoped_measurement_occurrence.v3"
+    }
+
+    schema_version: Literal["polisyos.catalog.scoped_measurement_occurrence.v3"] = (
+        "polisyos.catalog.scoped_measurement_occurrence.v3"
+    )
+    source_selection: FabricMeasurementSourceSelection
+    observation_id: str = Field(min_length=1)
+    observation_content_sha256: str = Field(pattern=_SELECTED_PROFILE_SHA256)
+    raw_values: tuple[str, ...] = Field(min_length=1, max_length=1)
+    canonical_value: str = Field(min_length=1)
+
+    @property
+    def source_scope(self) -> ModelInputScope:
+        """Return the selected observation scope."""
+        return self.source_selection.source_scope
+
+    @property
+    def canonical_unit(self) -> str:
+        """Return the representation unit checked against the physical row."""
+        return self.source_selection.canonical_unit
+
+    @property
+    def aggregation_method(self) -> Literal["identity"]:
+        """Use one captured cell without aggregation."""
+        return "identity"
+
+    @model_validator(mode="after")
+    def _require_bound_value(self) -> FabricMeasurementOccurrence:
+        try:
+            value = Decimal(self.canonical_value)
+        except ArithmeticError as exc:
+            raise ValueError("fabric_measurement_value_invalid") from exc
+        source_hash = _catalog_content_sha256(self.source_selection.model_dump(mode="json"))
+        if (
+            not value.is_finite()
+            or self.raw_values != (self.canonical_value,)
+            or self.observation_id != "fabric-observation:" + source_hash
+            or self.observation_content_sha256
+            != _catalog_content_sha256(
+                self.model_dump(mode="json", exclude={"observation_content_sha256"})
+            )
+        ):
+            raise ValueError("fabric_measurement_value_binding_mismatch")
+        return self
+
+
+type MeasurementOccurrence = (
+    ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence | FabricMeasurementOccurrence
+)
+type MeasurementSourceSelection = (
+    ScopedSourceSelection
+    | RegisteredSQLMeasurementSourceSelection
+    | FabricMeasurementSourceSelection
+)
+
+
 class ScopedCorrespondenceBasis(BaseModel):
     """Exact bounded basis that Foundry can independently reopen and replay."""
 
@@ -1043,7 +1205,7 @@ class MeasurementCorrespondenceResult(BaseModel):
 
 
 def scoped_measurement_occurrence_manifest_inputs(
-    occurrence: ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
+    occurrence: MeasurementOccurrence,
 ) -> tuple[InputRef, ...]:
     """Return the exact role-qualified source edges for one occurrence artifact."""
 
@@ -1053,6 +1215,26 @@ def scoped_measurement_occurrence_manifest_inputs(
             input_ref_from_artifact_ref(source.registered_sql_admission_ref, role="sql.admission"),
             input_ref_from_artifact_ref(source.capture_ref, role="sql.capture"),
             input_ref_from_artifact_ref(source.snapshot_ref, role="sql.snapshot"),
+            input_ref_from_artifact_ref(
+                source.payload_ref, role="source.payload:" + source.source_path
+            ),
+            input_ref_from_artifact_ref(
+                source.declared_source_definition_ref, role="source.definition"
+            ),
+            input_ref_from_artifact_ref(
+                source.declared_source_representation_ref, role="source.representation"
+            ),
+        )
+    if isinstance(occurrence, FabricMeasurementOccurrence):
+        source = occurrence.source_selection
+        return (
+            input_ref_from_artifact_ref(source.snapshot_ref, role="fabric.snapshot"),
+            input_ref_from_artifact_ref(
+                source.measurement_root_ref, role="fabric.measurement_root"
+            ),
+            input_ref_from_artifact_ref(source.fetch_receipt_ref, role="fabric.fetch_receipt"),
+            input_ref_from_artifact_ref(source.catalog_binding_ref, role="fabric.catalog_binding"),
+            input_ref_from_artifact_ref(source.schema_contract_ref, role="fabric.schema_contract"),
             input_ref_from_artifact_ref(
                 source.payload_ref, role="source.payload:" + source.source_path
             ),
@@ -1076,8 +1258,8 @@ def scoped_measurement_occurrence_manifest_inputs(
 def load_scoped_measurement_occurrence(
     store: CoreJSONArtifactProfileReader,
     ref: ScopedMeasurementOccurrenceRef,
-) -> ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence:
-    """Read the exact epoch or registered-SQL occurrence under its own schema."""
+) -> MeasurementOccurrence:
+    """Read the exact occurrence under its own source schema."""
     from polisyos.core.artifacts import validate_core_model_json_artifact
 
     schema = store.get_manifest(ref).artifact_schema
@@ -1087,6 +1269,8 @@ def load_scoped_measurement_occurrence(
         return validate_core_model_json_artifact(ScopedMeasurementOccurrence, store, ref)
     if schema.version == "2.0":
         return validate_core_model_json_artifact(RegisteredSQLMeasurementOccurrence, store, ref)
+    if schema.version == "3.0":
+        return validate_core_model_json_artifact(FabricMeasurementOccurrence, store, ref)
     raise ValueError("scoped_measurement_occurrence_schema_not_established")
 
 
@@ -1129,6 +1313,48 @@ def replay_registered_sql_measurement_occurrence(
         "canonical_value": canonical,
     }
     return RegisteredSQLMeasurementOccurrence.model_validate_json(
+        json.dumps({**content, "observation_content_sha256": _catalog_content_sha256(content)})
+    )
+
+
+def replay_fabric_measurement_value(
+    row: Mapping[str, object],
+    *,
+    source: FabricMeasurementSourceSelection,
+) -> FabricMeasurementOccurrence:
+    """Recompute the selected scalar and require its actual observed coordinates."""
+    fields = source.row
+    scope = source.source_scope
+    year = row.get(fields.year_field)
+    if (
+        type(year) is not int
+        or year != scope.period_start.year
+        or scope.period_start != date(year, 1, 1)
+        or scope.period_end != date(year, 12, 31)
+        or scope.period_basis != "calendar_year"
+        or scope.time_role != "observation_time"
+        or row.get(fields.metric_field) != source.provider_metric
+        or row.get(fields.unit_field) != source.canonical_unit
+        or row.get(fields.population_field) != scope.population_ref
+        or row.get(fields.geography_field) != scope.geography_ref
+    ):
+        raise ValueError("fabric_measurement_row_scope_mismatch")
+    raw = row.get(fields.value_field)
+    if isinstance(raw, bool) or not isinstance(raw, int | float | Decimal):
+        raise ValueError("fabric_measurement_scalar_required")
+    value = Decimal(str(raw))
+    if not value.is_finite():
+        raise ValueError("fabric_measurement_value_not_finite")
+    canonical = format(value, "f")
+    source_mapping = source.model_dump(mode="json")
+    content = {
+        "schema_version": "polisyos.catalog.scoped_measurement_occurrence.v3",
+        "source_selection": source_mapping,
+        "observation_id": "fabric-observation:" + _catalog_content_sha256(source_mapping),
+        "raw_values": [canonical],
+        "canonical_value": canonical,
+    }
+    return FabricMeasurementOccurrence.model_validate_json(
         json.dumps({**content, "observation_content_sha256": _catalog_content_sha256(content)})
     )
 
@@ -1622,9 +1848,9 @@ def evaluate_scoped_correspondence_basis(
     *,
     basis: ScopedCorrespondenceBasis,
     occurrence_ref: ScopedMeasurementOccurrenceRef,
-    occurrence: ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    replayed_occurrence: ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    source_selection: ScopedSourceSelection | RegisteredSQLMeasurementSourceSelection,
+    occurrence: MeasurementOccurrence,
+    replayed_occurrence: MeasurementOccurrence,
+    source_selection: MeasurementSourceSelection,
     source_definition_ref: VariableSemanticDefinitionRef,
     source_definition: VariableSemanticDefinition,
     source_representation_ref: VariableRepresentationRef,
@@ -1648,8 +1874,11 @@ def evaluate_scoped_correspondence_basis(
     """
 
     sql_source = isinstance(source_selection, RegisteredSQLMeasurementSourceSelection)
-    if sql_source != isinstance(occurrence, RegisteredSQLMeasurementOccurrence) or (
-        sql_source != isinstance(replayed_occurrence, RegisteredSQLMeasurementOccurrence)
+    fabric_source = isinstance(source_selection, FabricMeasurementSourceSelection)
+    if (
+        type(occurrence) is not type(replayed_occurrence)
+        or sql_source != isinstance(occurrence, RegisteredSQLMeasurementOccurrence)
+        or fabric_source != isinstance(occurrence, FabricMeasurementOccurrence)
     ):
         return ScopedCorrespondenceEvaluation(
             status="refused",
@@ -1658,7 +1887,10 @@ def evaluate_scoped_correspondence_basis(
         )
     refusals: list[str] = []
     if (
-        isinstance(source_selection, RegisteredSQLMeasurementSourceSelection)
+        isinstance(
+            source_selection,
+            RegisteredSQLMeasurementSourceSelection | FabricMeasurementSourceSelection,
+        )
         or source_selection.declared_source_condition
     ):
         declared_definition = source_selection.declared_source_definition_ref
@@ -1706,8 +1938,10 @@ def evaluate_scoped_correspondence_basis(
         source_definition_ref, source_definition, target_definition_ref, target_definition
     ):
         refusals.append("same_definition_profile_requires_exact_definition")
-    if isinstance(source_selection, RegisteredSQLMeasurementSourceSelection) and isinstance(
-        occurrence, RegisteredSQLMeasurementOccurrence
+    if isinstance(
+        occurrence, RegisteredSQLMeasurementOccurrence | FabricMeasurementOccurrence
+    ) and isinstance(
+        source_selection, RegisteredSQLMeasurementSourceSelection | FabricMeasurementSourceSelection
     ):
         source_matches = occurrence.source_selection == source_selection
     elif isinstance(source_selection, ScopedSourceSelection) and isinstance(
@@ -1790,7 +2024,7 @@ def evaluate_scoped_correspondence_basis(
         refusals.append("calendar_year_period_basis_not_established")
     year = (
         occurrence.source_scope.period_start.year
-        if isinstance(occurrence, RegisteredSQLMeasurementOccurrence)
+        if not isinstance(occurrence, ScopedMeasurementOccurrence)
         else occurrence.year
     )
     if (
@@ -1833,6 +2067,7 @@ def evaluate_scoped_correspondence_basis(
                     "external_empirical_origin_not_established",
                     "source_currentness_not_established",
                     *(REGISTERED_SQL_MEASUREMENT_LIMITATIONS if sql_source else ()),
+                    *(FABRIC_MEASUREMENT_LIMITATIONS if fabric_source else ()),
                     *(
                         ("optional_axis_unknown:methodology_ref",)
                         if MeasurementAxis.METHODOLOGY_REF in optional_unknown
@@ -2169,11 +2404,16 @@ __all__ = [
     "EntityVectorCandidateLimitation",
     "EntityVectorCorrespondenceBasis",
     "EntityVectorCorrespondenceBasisRef",
+    "FabricMeasurementOccurrence",
+    "FabricMeasurementRow",
+    "FabricMeasurementSourceSelection",
     "FixedUnitTransformWitness",
     "MeasurementAxis",
     "MeasurementBindingProfile",
     "MeasurementBindingProfileRef",
     "MeasurementCorrespondenceResult",
+    "MeasurementOccurrence",
+    "MeasurementSourceSelection",
     "ModelInputScope",
     "RegisteredSQLMeasurementOccurrence",
     "RegisteredSQLMeasurementSourceSelection",
@@ -2198,6 +2438,7 @@ __all__ = [
     "load_scoped_measurement_occurrence",
     "load_selected_entity_vector_source_meaning",
     "load_variable_representation",
+    "replay_fabric_measurement_value",
     "replay_registered_sql_measurement_occurrence",
     "replay_scoped_measurement_occurrence",
     "scoped_correspondence_basis_manifest_inputs",

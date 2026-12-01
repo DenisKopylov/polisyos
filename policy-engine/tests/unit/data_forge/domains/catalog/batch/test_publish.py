@@ -44,6 +44,7 @@ def _build_publish_fixture(
     config: DatasetBatchConfig,
     *,
     distribution_url: str | None = None,
+    distribution_profile_id: str = "",
 ) -> None:
     distribution_fields: dict[str, object] = {
         "id": "dist-gdp",
@@ -54,6 +55,8 @@ def _build_publish_fixture(
     }
     if distribution_url is not None:
         distribution_fields["url"] = distribution_url
+    if distribution_profile_id:
+        distribution_fields["profile_id"] = distribution_profile_id
     build_graph(
         records=iter(
             [
@@ -210,6 +213,12 @@ def test_batch_config_canonicalizes_path_fields_before_snapshot_roundtrip(
     assert config.metrics_map_path == metrics_path.resolve()
 
     snapshot = _producer_config_snapshot(config)
+    assert "profile_input_scope" not in snapshot
+    material_basis = snapshot["producer_material_input_basis"]
+    assert isinstance(material_basis, dict)
+    assert material_basis.get("generator_rule_version") == (
+        "policyos.catalog.producer_material_inputs.v1"
+    )
     assert snapshot["snapshot_root"] == str(config.snapshot_root)
     assert snapshot["registry_path"] == str(config.registry_path)
     assert snapshot["metrics_map_path"] == str(config.metrics_map_path)
@@ -222,6 +231,244 @@ def test_batch_config_canonicalizes_path_fields_before_snapshot_roundtrip(
     default_config = DatasetBatchConfig(snapshot_root=aliased_root / "default-snapshot")
     assert default_config.registry_path is None
     assert default_config.metrics_map_path == default_config.default_metrics_map_path.resolve()
+
+
+def test_selected_profile_scope_uses_bound_profiles_and_rejects_out_of_scope_lookups(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from polisyos.data_forge.domains.catalog.batch.config import (
+        _producer_config_snapshot,
+        _runtime_profile_input_currentness,
+        _runtime_source_profile_snapshot_scope,
+    )
+    from polisyos.data_forge.domains.catalog.batch.core_sources.api import (
+        _resolve_profile_config,
+        _resolve_source_execution_policy,
+    )
+    from polisyos.fabric.connectors.profiles.models import SourceProfile
+    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+
+    registry_path = tmp_path / "selected-registry.yaml"
+    registry_path.write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "sources:",
+                "  - name: worldbank",
+                "    family: worldbank",
+                "    wave: A",
+                "    endpoint: https://example.test/worldbank",
+                "    enabled: true",
+                "    profile_id: worldbank_wdi",
+                "    execution_tier: transport_ready",
+                "    run_lane: empirical",
+                "    publish_blocking: true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    profiles = SourceProfileRegistry()
+    unused_source_default = SourceProfile(
+        profile_id="worldbank_wdi",
+        display_name="Unused source default",
+        connector_family="worldbank",
+        base_url="https://example.test/worldbank-default",
+        headers={"Authorization": "fixture-default-secret"},
+    )
+    selected_distribution = SourceProfile(
+        profile_id="worldbank_alt",
+        display_name="Selected distribution profile",
+        connector_family="worldbank",
+        base_url="https://example.test/worldbank-alt",
+    )
+    unused_stock = SourceProfile(
+        profile_id="unused_stock",
+        display_name="Unused stock profile",
+        connector_family="sdmx",
+        base_url="https://example.test/unused",
+        headers={"Authorization": "fixture-unused-secret"},
+    )
+    profiles.register(unused_source_default)
+    profiles.register(selected_distribution)
+    profiles.register(unused_stock)
+    monkeypatch.setattr(SourceProfileRegistry, "_instance", profiles)
+    config = DatasetBatchConfig(
+        snapshot_root=tmp_path / "selected-snapshot",
+        registry_path=registry_path,
+        promoted_sources=("worldbank",),
+        profile_input_scope="selected_catalog_v1",
+    )
+    _build_publish_fixture(config, distribution_profile_id="worldbank_alt")
+
+    snapshot = _producer_config_snapshot(config)
+    assert snapshot["profile_input_scope"] == "selected_catalog_v1"
+    material_basis = snapshot["producer_material_input_basis"]
+    assert isinstance(material_basis, dict)
+    assert material_basis.get("generator_rule_version") == (
+        "policyos.catalog.producer_material_inputs.selected_catalog_v1"
+    )
+    assert snapshot["resolved_profile_input_coverage"] == {
+        "schema_version": "policyos.catalog.profile_input_coverage.v1",
+        "profiles": {"worldbank_alt": "none"},
+    }
+    assert "fixture-default-secret" not in json.dumps(snapshot, sort_keys=True)
+    assert "fixture-unused-secret" not in json.dumps(snapshot, sort_keys=True)
+    restored = DatasetBatchConfig.from_producer_config_snapshot(snapshot)
+    assert restored is not None
+    assert restored.profile_input_scope == "selected_catalog_v1"
+    assert restored.promoted_sources == ("worldbank",)
+
+    selected_signature = config.run_signature
+    profiles.register(
+        unused_stock.model_copy(
+            update={"headers": {"Authorization": "changed-unselected-secret"}},
+            deep=True,
+        ),
+        override=True,
+    )
+    assert config.run_signature == selected_signature
+    assert _producer_config_snapshot(config) == snapshot
+
+    profiles.register(
+        selected_distribution.model_copy(
+            update={"headers": {"Authorization": "selected-private-secret"}},
+            deep=True,
+        ),
+        override=True,
+    )
+    selected_header_snapshot = _producer_config_snapshot(config)
+    assert selected_header_snapshot["resolved_profile_input_coverage"] == {
+        "schema_version": "policyos.catalog.profile_input_coverage.v1",
+        "profiles": {"worldbank_alt": "excluded_present"},
+    }
+    assert _runtime_profile_input_currentness(config) == (
+        "not_established",
+        {"worldbank_alt": "excluded_present"},
+    )
+    assert config.run_signature != selected_signature
+    assert "selected-private-secret" not in json.dumps(selected_header_snapshot, sort_keys=True)
+
+    with _runtime_source_profile_snapshot_scope(config):
+        assert _resolve_profile_config("worldbank_alt").url == selected_distribution.base_url
+        for profile_id in ("worldbank_wdi", "unused_stock"):
+            try:
+                _resolve_profile_config(profile_id)
+            except ValueError as exc:
+                assert "Missing source profile" in str(exc)
+            else:
+                raise AssertionError(f"out-of-scope profile lookup was accepted: {profile_id}")
+        try:
+            _resolve_source_execution_policy(source="worldbank", profile_id="unused_stock")
+        except ValueError as exc:
+            assert "Missing selected source execution profile" in str(exc)
+        else:
+            raise AssertionError("out-of-scope execution policy lookup was accepted")
+
+
+def test_selected_profile_scope_refuses_unregistered_catalog_binding(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from polisyos.data_forge.domains.catalog.batch.config import (
+        _capture_runtime_source_profile_snapshot,
+        _runtime_profile_input_currentness,
+    )
+    from polisyos.fabric.connectors.profiles.models import SourceProfile
+    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+
+    registry_path = tmp_path / "selected-registry.yaml"
+    registry_path.write_text(
+        "\n".join(
+            [
+                "version: 1",
+                "sources:",
+                "  - name: worldbank",
+                "    family: worldbank",
+                "    wave: A",
+                "    endpoint: https://example.test/worldbank",
+                "    enabled: true",
+                "    profile_id: worldbank_wdi",
+                "    execution_tier: transport_ready",
+                "    run_lane: empirical",
+                "    publish_blocking: true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    profiles = SourceProfileRegistry()
+    profiles.register(
+        SourceProfile(
+            profile_id="worldbank_wdi",
+            display_name="World Bank WDI fixture",
+            connector_family="worldbank",
+            base_url="https://example.test/worldbank",
+        )
+    )
+    monkeypatch.setattr(SourceProfileRegistry, "_instance", profiles)
+    config = DatasetBatchConfig(
+        snapshot_root=tmp_path / "selected-snapshot",
+        registry_path=registry_path,
+        promoted_sources=("worldbank",),
+        profile_input_scope="selected_catalog_v1",
+    )
+    _build_publish_fixture(config, distribution_profile_id="unregistered_profile")
+
+    assert _runtime_profile_input_currentness(config) == ("not_established", None)
+    try:
+        _capture_runtime_source_profile_snapshot(config)
+    except ValueError as exc:
+        assert "selected Catalog profile binding is missing from registry" in str(exc)
+    else:
+        raise AssertionError("unregistered Catalog profile binding was accepted")
+
+
+def test_selected_profile_scope_refuses_mixed_database_source_rows(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from polisyos.data_forge.domains.catalog.batch.config import _runtime_profile_input_currentness
+    from polisyos.fabric.connectors.profiles.models import SourceProfile
+    from polisyos.fabric.connectors.profiles.registry import SourceProfileRegistry
+
+    profiles = SourceProfileRegistry()
+    profiles.register(
+        SourceProfile(
+            profile_id="worldbank_wdi",
+            display_name="World Bank WDI fixture",
+            connector_family="worldbank",
+            base_url="https://example.test/worldbank",
+        )
+    )
+    monkeypatch.setattr(SourceProfileRegistry, "_instance", profiles)
+    registry_path = tmp_path / "selected-registry.yaml"
+    _write_test_registry(registry_path)
+    config = DatasetBatchConfig(
+        snapshot_root=tmp_path / "selected-snapshot",
+        registry_path=registry_path,
+        promoted_sources=("worldbank",),
+        profile_input_scope="selected_catalog_v1",
+    )
+    _build_publish_fixture(config, distribution_profile_id="worldbank_wdi")
+
+    assert _runtime_profile_input_currentness(config) == (
+        "established",
+        {"worldbank_wdi": "none"},
+    )
+    build_graph(
+        records=iter(
+            [
+                DatasetRecord(
+                    id="unselected-who-dataset",
+                    title="Unselected retained data",
+                    source="who",
+                    dataset_id="unselected-who-dataset",
+                )
+            ]
+        ),
+        db_path=config.db_path,
+    )
+    assert _runtime_profile_input_currentness(config) == ("not_established", None)
 
 
 def test_run_publish_refuses_present_but_unbound_reports_before_emission(tmp_path) -> None:
@@ -315,9 +562,7 @@ def test_published_catalog_receipt_accepts_symlinked_snapshot_identity_and_rejec
                 encoding="utf-8"
             )
         )
-        saved_config = saved_state["publish"]["input_basis"]["config"][
-            "effective_producer_config"
-        ]
+        saved_config = saved_state["publish"]["input_basis"]["config"]["effective_producer_config"]
         reconstructed = DatasetBatchConfig.from_producer_config_snapshot(saved_config)
         assert reconstructed is not None
         assert reconstructed.snapshot_root == fixture.snapshot_root.resolve()

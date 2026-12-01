@@ -967,6 +967,7 @@
         "polisyos.core.components",
         "polisyos.core.contracts",
         "polisyos.core.contracts.forecast_profile_member",
+        "polisyos.core.contracts.variable_binding",
         "polisyos.core.derivations",
         "polisyos.core.governance",
         "polisyos.core.llm",
@@ -3667,6 +3668,102 @@
               },
               {
                 "path": "src/polisyos/core/contracts/forecast_profile_member",
+                "operation": "is_dir",
+                "status": "absent",
+                "result": false
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.core.contracts.variable_binding",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 47,
+          "known_export_count": 47,
+          "exports": [
+            "ENTITY_VECTOR_CANDIDATE_LIMITATIONS",
+            "REGISTERED_SQL_MEASUREMENT_LIMITATIONS",
+            "EntityVectorCandidateLimitation",
+            "EntityVectorCorrespondenceBasis",
+            "EntityVectorCorrespondenceBasisRef",
+            "FabricMeasurementOccurrence",
+            "FabricMeasurementRow",
+            "FabricMeasurementSourceSelection",
+            "FixedUnitTransformWitness",
+            "MeasurementAxis",
+            "MeasurementBindingProfile",
+            "MeasurementBindingProfileRef",
+            "MeasurementCorrespondenceResult",
+            "MeasurementOccurrence",
+            "MeasurementSourceSelection",
+            "ModelInputScope",
+            "RegisteredSQLMeasurementOccurrence",
+            "RegisteredSQLMeasurementSourceSelection",
+            "ScopedCorrespondenceBasis",
+            "ScopedCorrespondenceBasisRef",
+            "ScopedCorrespondenceEvaluation",
+            "ScopedMeasurementOccurrence",
+            "ScopedMeasurementOccurrenceRef",
+            "ScopedSourceSelection",
+            "SelectedEntityVectorSourceMeaning",
+            "SelectedEntityVectorSourceMeaningRef",
+            "SelectedVariableBindingRef",
+            "VariableRepresentation",
+            "VariableRepresentationRef",
+            "VariableSemanticDefinition",
+            "VariableSemanticDefinitionRef",
+            "compare_measurement_representation_axes",
+            "entity_vector_correspondence_basis_manifest_inputs",
+            "evaluate_entity_vector_correspondence_basis",
+            "evaluate_scoped_correspondence_basis",
+            "load_entity_vector_correspondence_basis",
+            "load_scoped_measurement_occurrence",
+            "load_selected_entity_vector_source_meaning",
+            "load_variable_representation",
+            "replay_fabric_measurement_value",
+            "replay_registered_sql_measurement_occurrence",
+            "replay_scoped_measurement_occurrence",
+            "scoped_correspondence_basis_manifest_inputs",
+            "scoped_measurement_occurrence_manifest_inputs",
+            "scoped_source_selection_from_passport_mapping",
+            "selected_entity_vector_source_meaning_manifest_inputs",
+            "variable_representation_manifest_inputs"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/core/contracts/variable_binding.py",
+          "summary": "Versioned semantic and measurement contracts for model input binding.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/core/contracts/variable_binding.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/variable_binding/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/contracts/variable_binding.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 110408,
+                "sha256": "a99825cf03b083b70e4404bbf70a7e0ca21aeb8028298d9388794628cd817c6f"
+              },
+              {
+                "path": "src/polisyos/core/contracts/variable_binding",
                 "operation": "is_dir",
                 "status": "absent",
                 "result": false
@@ -10398,8 +10495,8 @@
         {
           "module": "polisyos.fabric.connectors",
           "facade_mode_observed": "eager_exports",
-          "export_count": 144,
-          "known_export_count": 144,
+          "export_count": 145,
+          "known_export_count": 145,
           "exports": [
             "API_PROTOCOL_CONNECTOR_CONTRACT",
             "CAPABILITY_METHOD_REQUIREMENTS",
@@ -10528,6 +10625,7 @@
             "is_retryable_error",
             "load_source_metric_unit_declaration",
             "make_schema_hash_provider",
+            "normalize_unit_id",
             "normalize_worldbank_records",
             "requires_any_capability",
             "requires_capability",
@@ -10570,8 +10668,8 @@
                 "path": "src/polisyos/fabric/connectors/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 9916,
-                "sha256": "6b42324e83a8dd8e79af97962132ac65cfa459c75022455de3974491f70192a0"
+                "bytes": 10015,
+                "sha256": "01bd376a24e61c2a62a0e9f7806776ae4dae4974600d59b9b95cf73dad60c1da"
               },
               {
                 "path": "src/polisyos/fabric/connectors",
@@ -11560,10 +11658,11 @@
         },
         {
           "module": "polisyos.fabric.retrieval",
-          "facade_mode_observed": "eager_exports",
-          "export_count": 16,
-          "known_export_count": 16,
+          "facade_mode_observed": "lazy_facade",
+          "export_count": 20,
+          "known_export_count": 20,
           "exports": [
+            "CapturedFabricFetch",
             "DiscoverOutcome",
             "ExecuteOutcome",
             "ExecutePlanResult",
@@ -11579,10 +11678,13 @@
             "ResolveOutcome",
             "RetrievalProviders",
             "RetrievalService",
+            "persist_captured_schema_contract",
+            "read_captured_fetch",
+            "read_captured_schema_contract",
             "resolve_retrieval_providers"
           ],
-          "has___getattr__": false,
-          "has___dir__": false,
+          "has___getattr__": true,
+          "has___dir__": true,
           "source_file": "src/polisyos/fabric/retrieval/__init__.py",
           "summary": "Hybrid retrieval package.",
           "export_resolution": {
@@ -11605,8 +11707,8 @@
                 "path": "src/polisyos/fabric/retrieval/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 987,
-                "sha256": "19f6be1e11b9df430232ffa7ce9fd0740726e0a15e7366a59893597866e76aad"
+                "bytes": 2398,
+                "sha256": "d9ca7e6a60829630131514967593b8328a95524753f2af3990525f4722c14b75"
               },
               {
                 "path": "src/polisyos/fabric/retrieval",
@@ -23229,8 +23331,8 @@
         {
           "module": "polisyos.data_forge.read_api.catalog",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 179,
-          "known_export_count": 179,
+          "export_count": 180,
+          "known_export_count": 180,
           "exports": [
             "AcquisitionAuthorityEntry",
             "AcquisitionAuthorityError",
@@ -23382,6 +23484,7 @@
             "load_derivation_catalog_selection",
             "load_seed_alignments",
             "materialize_activated_measurement_occurrence",
+            "materialize_fabric_measurement_occurrence",
             "materialize_registered_sql_measurement_occurrence",
             "normalize_acquisition_unit",
             "normalize_country_code",
@@ -23436,8 +23539,8 @@
                 "path": "src/polisyos/data_forge/read_api/catalog.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 53870,
-                "sha256": "bf08b4dd27a89c9fc71df161074bb4074f216925ed6bf8ed375feef7373c3890"
+                "bytes": 54056,
+                "sha256": "b94d4048de07d6a7214554e77d4fcf038919149a719132549c24cb7975dde1e4"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
@@ -23455,8 +23558,8 @@
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 25628,
-                "sha256": "eb6819a130a0bb35f5d89c02071021aa2f549790f707db1d618ef858ef2c3d9d"
+                "bytes": 25816,
+                "sha256": "61dbbb383bba4b116f276c84c33571a8530b4054156a102441031402315a0b66"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
@@ -23469,37 +23572,6 @@
                 "operation": "is_file",
                 "status": "absent",
                 "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
-                "operation": "is_file",
-                "status": "present",
-                "result": true
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
-                "operation": "read_bytes",
-                "status": "read",
-                "bytes": 25628,
-                "sha256": "eb6819a130a0bb35f5d89c02071021aa2f549790f707db1d618ef858ef2c3d9d"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
@@ -23529,8 +23601,39 @@
                 "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 25628,
-                "sha256": "eb6819a130a0bb35f5d89c02071021aa2f549790f707db1d618ef858ef2c3d9d"
+                "bytes": 25816,
+                "sha256": "61dbbb383bba4b116f276c84c33571a8530b4054156a102441031402315a0b66"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_catalog_exports.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 25816,
+                "sha256": "61dbbb383bba4b116f276c84c33571a8530b4054156a102441031402315a0b66"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/catalog",

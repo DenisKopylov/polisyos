@@ -86,6 +86,7 @@ from polisyos.core.contracts import (
     FoundrySelectedMethodInputAtStep,
     FoundrySelectedMethodVectorInput,
     MeasurementBindingProfile,
+    MeasurementRootDataSnapshotLineage,
     ModelInputObligation,
     ModelInputObligationSet,
     ModelInputStepCoverage,
@@ -95,7 +96,6 @@ from polisyos.core.contracts import (
     RegisteredDerivedInputProfileRef,
     RegisteredSemanticBasis,
     RegisteredSQLMeasurementOccurrence,
-    RegisteredSQLMeasurementSourceSelection,
     ReplayedDerivedMeasurementRole,
     ResolvedDerivedInput,
     ResolvedEntityVectorInput,
@@ -132,6 +132,11 @@ from polisyos.core.contracts import (
     resolve_model_input_step_selections,
     scoped_correspondence_basis_manifest_inputs,
     selected_method_input_tensor_identity,
+)
+from polisyos.core.contracts.variable_binding import (
+    FabricMeasurementOccurrence,
+    MeasurementOccurrence,
+    MeasurementSourceSelection,
 )
 from polisyos.core.derivations import (
     DerivationRefusalError,
@@ -3158,6 +3163,19 @@ def _prepare_semantic_input_binding_facts(
                 or source.source_path != selection.source_path
             ):
                 raise ValueError("foundry_input_bindings_semantic_sql_source_mismatch")
+        elif isinstance(occurrence, FabricMeasurementOccurrence):
+            source = occurrence.source_selection
+            lineage = snapshot.source_lineage
+            if (
+                registered_sql_admission_ref is not None
+                or type(lineage) is not MeasurementRootDataSnapshotLineage
+                or artifact_ref_identity_key(source.snapshot_ref)
+                != artifact_ref_identity_key(data_snapshot_ref)
+                or artifact_ref_identity_key(source.payload_ref)
+                != artifact_ref_identity_key(snapshot.data_ref)
+                or source.source_path != selection.source_path
+            ):
+                raise ValueError("foundry_input_bindings_semantic_fabric_source_mismatch")
         else:
             if registered_sql_admission_ref is not None:
                 raise ValueError("foundry_input_bindings_semantic_sql_source_mismatch")
@@ -3897,9 +3915,9 @@ def _verify_scoped_measurement(
     selection: ResolvedMeasurementInput,
     proof: ScopedCorrespondenceBasis,
     obligation: ModelInputObligation,
-) -> tuple[ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence, tuple[str, ...]]:
+) -> tuple[MeasurementOccurrence, tuple[str, ...]]:
     occurrence, replayed, source = _replay_selected_scoped_measurement(
-        store, selection.selected_occurrence_ref
+        store, selection.selected_occurrence_ref, allow_fabric_capture=True
     )
     for evidence_ref in proof.source_definition_evidence_refs:
         if not store.verify(evidence_ref).ok:
@@ -3943,11 +3961,9 @@ def _verify_scoped_measurement(
 def _replay_selected_scoped_measurement(
     store: CoreJSONArtifactStore,
     occurrence_ref: ScopedMeasurementOccurrenceRef,
-) -> tuple[
-    ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    ScopedMeasurementOccurrence | RegisteredSQLMeasurementOccurrence,
-    ScopedSourceSelection | RegisteredSQLMeasurementSourceSelection,
-]:
+    *,
+    allow_fabric_capture: bool = False,
+) -> tuple[MeasurementOccurrence, MeasurementOccurrence, MeasurementSourceSelection]:
     """Reopen the exact Catalog source and replay any registered fixed conversion.
 
     The Catalog owner recomputes the transform witness from the selected passport
@@ -3956,7 +3972,7 @@ def _replay_selected_scoped_measurement(
     """
     try:
         occurrence, replayed, source = read_api.catalog.replay_selected_scoped_measurement_facts(
-            store, occurrence_ref
+            store, occurrence_ref, allow_fabric_capture=allow_fabric_capture
         )
     except ValueError as exc:
         code = getattr(exc, "code", None)

@@ -38,6 +38,15 @@ from polisyos.data_forge.kernel.io.generation_basis import build_generation_basi
 
 _PROFILE_INPUT_COVERAGE_SCHEMA_VERSION = "policyos.catalog.profile_input_coverage.v1"
 _PROFILE_INPUT_COVERAGE_STATES = frozenset({"none", "excluded_present"})
+_FULL_REGISTRY_PROFILE_INPUT_SCOPE = "full_registry_v1"
+_SELECTED_CATALOG_PROFILE_INPUT_SCOPE = "selected_catalog_v1"
+_PROFILE_INPUT_SCOPES = frozenset(
+    {_FULL_REGISTRY_PROFILE_INPUT_SCOPE, _SELECTED_CATALOG_PROFILE_INPUT_SCOPE}
+)
+
+
+class _SelectedProfileBindingUnresolvedError(ValueError):
+    """The selected Catalog references a profile absent from the runtime registry."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,6 +63,13 @@ class _RuntimeSourceProfileSnapshot:
     coverage: Mapping[str, object] = field(repr=False)
     profile_payload: bytes = field(repr=False)
     legacy_serial_mode: bool
+    selected_profile_ids: tuple[str, ...] | None = None
+    selected_source_ids: tuple[str, ...] | None = None
+
+    @property
+    def selected_profile_scope(self) -> bool:
+        """Whether this snapshot is restricted to a selected Catalog profile set."""
+        return self.selected_profile_ids is not None
 
 
 _RUNTIME_SOURCE_PROFILE_SNAPSHOT: ContextVar[_RuntimeSourceProfileSnapshot | None] = ContextVar(
@@ -102,6 +118,9 @@ class DatasetBatchConfig:
     preflight_sources: tuple[str, ...] = ()
     preflight_only: bool = False
     defer_unsupported_observation_plans: bool = True
+    # Omitted from legacy snapshots when full-registry behavior is selected so
+    # archived producer identities remain byte-for-byte compatible.
+    profile_input_scope: str = _FULL_REGISTRY_PROFILE_INPUT_SCOPE
 
     # Embedding
     embedding_model: str = "intfloat/multilingual-e5-large"
@@ -130,7 +149,16 @@ class DatasetBatchConfig:
         )
         if coverage_state != "established":
             return None
-        raw = {item.name for item in fields(cls)} - {"resume", "stages"}
+        raw = {item.name for item in fields(cls)} - {
+            "resume",
+            "stages",
+            "profile_input_scope",
+        }
+        saved_profile_scope = snapshot.get(
+            "profile_input_scope", _FULL_REGISTRY_PROFILE_INPUT_SCOPE
+        )
+        if "profile_input_scope" in snapshot:
+            raw.add("profile_input_scope")
         derived = {
             "resolved_embedding_device",
             "resolved_active_countries",
@@ -150,6 +178,7 @@ class DatasetBatchConfig:
                 name: _decode_config_snapshot_value(snapshot[name], annotations[name])
                 for name in raw
             }
+            values.setdefault("profile_input_scope", saved_profile_scope)
             if values.get("metrics_map_path") is None:
                 return None
             values = _validate_dataset_batch_config_values(values, allow_default_metrics_map=False)
@@ -399,9 +428,7 @@ def _validate_dataset_batch_config_values(
     normalized = dict(values)
     snapshot_root = normalized.get("snapshot_root")
     if isinstance(snapshot_root, Path):
-        normalized["snapshot_root"] = _canonical_dataset_batch_path(
-            "snapshot_root", snapshot_root
-        )
+        normalized["snapshot_root"] = _canonical_dataset_batch_path("snapshot_root", snapshot_root)
     run_profile = normalized.get("run_profile")
     if not isinstance(run_profile, str):
         raise TypeError("run_profile must be text")
@@ -441,6 +468,26 @@ def _validate_dataset_batch_config_values(
         raise ValueError("observation_mode must be one of: all, core, backfill")
     if normalized.get("resume_mode") not in {"smart", "force", "off"}:
         raise ValueError("resume_mode must be one of: smart, force, off")
+    profile_input_scope = normalized.get("profile_input_scope", _FULL_REGISTRY_PROFILE_INPUT_SCOPE)
+    if not isinstance(profile_input_scope, str) or profile_input_scope not in _PROFILE_INPUT_SCOPES:
+        raise ValueError("profile_input_scope must be a supported versioned scope")
+    normalized["profile_input_scope"] = profile_input_scope
+    if profile_input_scope == _SELECTED_CATALOG_PROFILE_INPUT_SCOPE:
+        raw_promoted_sources = normalized.get("promoted_sources")
+        if not isinstance(raw_promoted_sources, (tuple, list)):
+            raise ValueError("selected Catalog profile scope requires promoted_sources")
+        promoted_sources = tuple(
+            sorted(
+                {
+                    str(source).strip().lower()
+                    for source in raw_promoted_sources
+                    if str(source).strip()
+                }
+            )
+        )
+        if not promoted_sources or len(promoted_sources) != len(raw_promoted_sources):
+            raise ValueError("selected Catalog profile scope requires unique promoted_sources")
+        normalized["promoted_sources"] = promoted_sources
     if normalized.get("country_scope") not in COUNTRY_SCOPES and not normalized.get(
         "active_countries"
     ):
@@ -459,11 +506,15 @@ def _producer_config_snapshot(config: DatasetBatchConfig) -> dict[str, object]:
     values = {
         item.name: getattr(config, item.name)
         for item in fields(config)
-        if item.name not in {"resume", "stages"}
+        if item.name not in {"resume", "stages", "profile_input_scope"}
     }
+    if config.profile_input_scope != _FULL_REGISTRY_PROFILE_INPUT_SCOPE:
+        values["profile_input_scope"] = config.profile_input_scope
     profile_snapshot = _current_runtime_source_profile_snapshot()
     if profile_snapshot is None:
-        profile_snapshot = _capture_runtime_source_profile_snapshot()
+        profile_snapshot = _capture_runtime_source_profile_snapshot(config)
+    elif not _snapshot_matches_config_profile_scope(profile_snapshot, config):
+        raise ValueError("active source-profile snapshot does not match Catalog profile scope")
     profile_input_coverage = _runtime_profile_input_coverage(profile_snapshot)
     values.update(
         {
@@ -485,6 +536,150 @@ def _producer_config_snapshot(config: DatasetBatchConfig) -> dict[str, object]:
     return {key: _signature_safe(value) for key, value in values.items()}
 
 
+def _selected_catalog_profile_ids(config: DatasetBatchConfig) -> tuple[str, ...] | None:
+    """Resolve the bounded profile denominator used by selected Catalog runs.
+
+    Selected runs are restricted by the existing ``promoted_sources`` input.
+    The source registry and the same read-only transport-dataset selector used by
+    core ingest establish which profile bindings are applicable.
+    """
+    if config.profile_input_scope == _FULL_REGISTRY_PROFILE_INPUT_SCOPE:
+        return None
+    if config.profile_input_scope != _SELECTED_CATALOG_PROFILE_INPUT_SCOPE:
+        raise ValueError("unsupported Catalog profile-input scope")
+
+    selected_sources = tuple(
+        sorted(
+            {
+                str(source).strip().lower()
+                for source in config.promoted_sources
+                if str(source).strip()
+            }
+        )
+    )
+    if not selected_sources or len(selected_sources) != len(config.promoted_sources):
+        raise ValueError("selected Catalog profile scope requires canonical promoted_sources")
+
+    source_registry = config.load_registry()
+    enabled_specs = source_registry.enabled_sources(
+        wave=config.wave,
+        run_profile=config.run_profile,
+    )
+    enabled_by_name = {str(spec.name).strip().lower(): spec for spec in enabled_specs}
+    if set(selected_sources) - set(enabled_by_name):
+        raise ValueError("promoted_sources must be enabled by the selected Catalog run profile")
+
+    from polisyos.data_forge.domains.catalog.batch.core_sources.api import (
+        _load_catalog_transport_datasets,
+    )
+
+    datasets = []
+    if config.db_path.is_file():
+        import duckdb
+
+        with duckdb.connect(str(config.db_path), read_only=True) as con:
+            tables = {
+                str(row[0])
+                for row in con.execute(
+                    "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+                ).fetchall()
+            }
+            source_rows: dict[str, set[str]] = {}
+            for table, column, schema_query, source_query in (
+                (
+                    "ds_datasets",
+                    "source",
+                    "PRAGMA table_info('ds_datasets')",
+                    "SELECT DISTINCT source FROM ds_datasets",
+                ),
+                (
+                    "ds_registry_datasets",
+                    "provider",
+                    "PRAGMA table_info('ds_registry_datasets')",
+                    "SELECT DISTINCT provider FROM ds_registry_datasets",
+                ),
+            ):
+                if table not in tables:
+                    continue
+                columns = {str(row[1]) for row in con.execute(schema_query).fetchall()}
+                if column not in columns:
+                    raise _SelectedProfileBindingUnresolvedError(
+                        f"selected Catalog scope cannot establish {table}.{column}"
+                    )
+                rows = con.execute(source_query).fetchall()
+                values = {str(row[0] or "").strip().lower() for row in rows}
+                if "" in values:
+                    raise _SelectedProfileBindingUnresolvedError(
+                        f"selected Catalog scope found an untyped source in {table}"
+                    )
+                unselected = values - set(selected_sources)
+                if unselected:
+                    raise _SelectedProfileBindingUnresolvedError(
+                        "selected Catalog scope retains unselected source rows: "
+                        f"table={table}/sources={sorted(unselected)}"
+                    )
+                source_rows[table] = values
+            datasets = _load_catalog_transport_datasets(con, config)
+
+    profile_ids: set[str] = set()
+    dataset_sources: set[str] = set()
+    for dataset in datasets:
+        source = str(dataset.source or "").strip().lower()
+        profile_id = str(dataset.profile_id or "").strip()
+        if source not in selected_sources:
+            raise ValueError("Catalog transport selector escaped promoted_sources")
+        if not profile_id:
+            raise _SelectedProfileBindingUnresolvedError(
+                f"selected Catalog dataset has no profile binding: {source}"
+            )
+        dataset_sources.add(source)
+        profile_ids.add(profile_id)
+
+    for source in selected_sources:
+        if source in dataset_sources:
+            continue
+        profile_id = str(enabled_by_name[source].profile_id or "").strip()
+        if profile_id:
+            profile_ids.add(profile_id)
+
+    if not profile_ids:
+        raise _SelectedProfileBindingUnresolvedError(
+            "selected Catalog profile scope has no applicable profile binding"
+        )
+    return tuple(sorted(profile_ids))
+
+
+def _snapshot_matches_config_profile_scope(
+    snapshot: _RuntimeSourceProfileSnapshot,
+    config: DatasetBatchConfig,
+    *,
+    check_catalog_bindings: bool = False,
+) -> bool:
+    """Check that a live immutable profile snapshot matches current Catalog selection."""
+    if config.profile_input_scope == _FULL_REGISTRY_PROFILE_INPUT_SCOPE:
+        return snapshot.selected_profile_ids is None and snapshot.selected_source_ids is None
+    if config.profile_input_scope != _SELECTED_CATALOG_PROFILE_INPUT_SCOPE:
+        return False
+    source_ids = tuple(
+        sorted(
+            {
+                str(source).strip().lower()
+                for source in config.promoted_sources
+                if str(source).strip()
+            }
+        )
+    )
+    if not source_ids or source_ids != snapshot.selected_source_ids:
+        return False
+    if not check_catalog_bindings:
+        return snapshot.selected_profile_ids is not None
+    try:
+        selected_profile_ids = _selected_catalog_profile_ids(config)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+    return snapshot.selected_profile_ids == selected_profile_ids
+
+
 def _producer_material_input_basis(
     config: DatasetBatchConfig,
     *,
@@ -496,7 +691,10 @@ def _producer_material_input_basis(
     File members use the exact locators consumed by the canonical owners,
     including both WVS readers and the conditional local metadata fallback.
     Required absence refuses recomputation; optional absence is content-bound.
-    Profile settings have the explicit header/credential exclusions below.
+    Legacy runs bind the complete profile registry. Selected runs bind only the
+    versioned profile denominator derived from their selected sources and stored
+    distribution bindings. Both modes preserve the explicit header/credential
+    exclusions below.
     """
     from polisyos.data_forge.domains.catalog.batch import harvester
     from polisyos.data_forge.domains.catalog.batch.core_sources import api as core_api
@@ -565,7 +763,11 @@ def _producer_material_input_basis(
     )
     return build_generation_basis(
         basis_kind="catalog_producer_material_inputs",
-        generator_rule_version="policyos.catalog.producer_material_inputs.v1",
+        generator_rule_version=(
+            "policyos.catalog.producer_material_inputs.selected_catalog_v1"
+            if config.profile_input_scope == _SELECTED_CATALOG_PROFILE_INPUT_SCOPE
+            else "policyos.catalog.producer_material_inputs.v1"
+        ),
         members=members,
     ).to_dict()
 
@@ -573,7 +775,7 @@ def _producer_material_input_basis(
 def _runtime_profile_input_coverage(
     snapshot: _RuntimeSourceProfileSnapshot | None = None,
 ) -> dict[str, object]:
-    """Classify one complete immutable profile snapshot without input values."""
+    """Classify one immutable full or selected profile snapshot without values."""
     profile_snapshot = snapshot or _current_runtime_source_profile_snapshot()
     if profile_snapshot is None:
         profile_snapshot = _capture_runtime_source_profile_snapshot()
@@ -584,8 +786,10 @@ def _runtime_profile_input_coverage(
     }
 
 
-def _capture_runtime_source_profile_snapshot() -> _RuntimeSourceProfileSnapshot:
-    """Copy profiles once, then resolve every runtime input from those copies."""
+def _capture_runtime_source_profile_snapshot(
+    config: DatasetBatchConfig | None = None,
+) -> _RuntimeSourceProfileSnapshot:
+    """Copy profiles once, then resolve only the selected denominator when requested."""
     from polisyos.fabric.connectors import (
         ConnectionConfig,
         SourceProfileRegistry,
@@ -597,6 +801,23 @@ def _capture_runtime_source_profile_snapshot() -> _RuntimeSourceProfileSnapshot:
     # detached models outside that lock would add work without improving the
     # supported register/override consistency guarantee.
     profiles = tuple(SourceProfileRegistry.get_instance().snapshot_all())
+    selected_profile_ids = _selected_catalog_profile_ids(config) if config is not None else None
+    selected_source_ids = (
+        tuple(
+            sorted(
+                {
+                    str(source).strip().lower()
+                    for source in config.promoted_sources
+                    if str(source).strip()
+                }
+            )
+        )
+        if selected_profile_ids is not None and config is not None
+        else None
+    )
+    selected_profile_id_set = (
+        set(selected_profile_ids) if selected_profile_ids is not None else None
+    )
     token = str(os.getenv("POLISYOS_UNPD_API_TOKEN") or "").strip()
     legacy_serial_mode_value = (
         str(os.getenv("POLISYOS_DATASET_LEGACY_SERIAL") or "").strip().lower()
@@ -605,7 +826,14 @@ def _capture_runtime_source_profile_snapshot() -> _RuntimeSourceProfileSnapshot:
     policies: dict[str, object] = {}
     coverage: dict[str, str] = {}
     payload: list[dict[str, object]] = []
+    seen_profile_ids: set[str] = set()
     for profile in profiles:
+        if (
+            selected_profile_id_set is not None
+            and profile.profile_id not in selected_profile_id_set
+        ):
+            continue
+        seen_profile_ids.add(profile.profile_id)
         connection = resolve_connection_config(profile)
         if (
             profile.profile_id == "unpd_dataportal"
@@ -653,6 +881,11 @@ def _capture_runtime_source_profile_snapshot() -> _RuntimeSourceProfileSnapshot:
             "profiles": types.MappingProxyType(dict(sorted(coverage.items()))),
         }
     )
+    if selected_profile_id_set is not None and seen_profile_ids != selected_profile_id_set:
+        missing = sorted(selected_profile_id_set - seen_profile_ids)
+        raise _SelectedProfileBindingUnresolvedError(
+            f"selected Catalog profile binding is missing from registry: {missing}"
+        )
     return _RuntimeSourceProfileSnapshot(
         connection_configs=types.MappingProxyType(connections),
         execution_policies=types.MappingProxyType(policies),
@@ -661,17 +894,25 @@ def _capture_runtime_source_profile_snapshot() -> _RuntimeSourceProfileSnapshot:
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         ).encode("utf-8"),
         legacy_serial_mode=legacy_serial_mode_value in {"1", "true", "yes", "on"},
+        selected_profile_ids=selected_profile_ids,
+        selected_source_ids=selected_source_ids,
     )
 
 
 @contextmanager
-def _runtime_source_profile_snapshot_scope() -> Iterator[_RuntimeSourceProfileSnapshot]:
+def _runtime_source_profile_snapshot_scope(
+    config: DatasetBatchConfig | None = None,
+) -> Iterator[_RuntimeSourceProfileSnapshot]:
     """Keep profile resolution stable across one catalog pipeline operation."""
     current = _current_runtime_source_profile_snapshot()
     if current is not None:
+        if config is not None and not _snapshot_matches_config_profile_scope(
+            current, config, check_catalog_bindings=True
+        ):
+            raise ValueError("active source-profile snapshot does not match Catalog profile scope")
         yield current
         return
-    snapshot = _capture_runtime_source_profile_snapshot()
+    snapshot = _capture_runtime_source_profile_snapshot(config)
     token: Token[_RuntimeSourceProfileSnapshot | None] = _RUNTIME_SOURCE_PROFILE_SNAPSHOT.set(
         snapshot
     )
@@ -728,11 +969,22 @@ def profile_input_coverage_currentness(
     return "established", profiles
 
 
-def _runtime_profile_input_currentness() -> tuple[str, dict[str, str] | None]:
+def _runtime_profile_input_currentness(
+    config: DatasetBatchConfig | None = None,
+) -> tuple[str, dict[str, str] | None]:
     """Recompute profile currentness from one immutable effective snapshot."""
     try:
-        coverage = _runtime_profile_input_coverage()
+        profile_snapshot = _current_runtime_source_profile_snapshot()
+        if profile_snapshot is None:
+            profile_snapshot = _capture_runtime_source_profile_snapshot(config)
+        elif config is not None and not _snapshot_matches_config_profile_scope(
+            profile_snapshot, config, check_catalog_bindings=True
+        ):
+            return "not_established", None
+        coverage = _runtime_profile_input_coverage(profile_snapshot)
         return profile_input_coverage_currentness(coverage)
+    except _SelectedProfileBindingUnresolvedError:
+        return "not_established", None
     except Exception:
         return "malformed", None
 
@@ -741,10 +993,10 @@ def _runtime_source_profile_payload() -> bytes:
     """Bind profile settings while retaining only coverage of excluded inputs.
 
     Core ingest may select profile IDs from persisted catalog bindings as well
-    as source YAML. The complete registry is a conservative finite denominator.
-    Header and credential contents remain excluded; their presence classification
-    is separately content-bound in the producer basis. No values or digests of
-    headers, credentials, or environment tokens are persisted.
+    as source YAML. The legacy scope uses the complete registry; selected Catalog
+    runs use their validated finite denominator. Header and credential contents
+    remain excluded; their presence classification is separately content-bound
+    in the producer basis. No private values are persisted.
     """
     snapshot = _current_runtime_source_profile_snapshot()
     if snapshot is None:

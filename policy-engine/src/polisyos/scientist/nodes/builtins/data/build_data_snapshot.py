@@ -8,13 +8,16 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from polisyos.core.artifacts import profile_bound_ref
+from polisyos.core.artifacts import input_ref_from_artifact_ref, profile_bound_ref
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
+from polisyos.core.contracts import FoundryInputBindingsRef
 from polisyos.core.contracts.fabric import DataSnapshot, DataSnapshotRef, DataViewRequestRef
+from polisyos.foundry.data_plane import load_input_bindings
 from polisyos.scientist.nodes.builtins import errors as node_errors
 from polisyos.scientist.nodes.builtins.state_keys import (
     INPUT_DATA_SNAPSHOT_REF,
     INPUT_DATA_VIEW_REQUEST_REF,
+    INPUT_INPUT_BINDINGS_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.protocol import (
@@ -41,6 +44,7 @@ _SPEC = NodeSpec(
     state_reads=[
         f"inputs.{INPUT_DATA_SNAPSHOT_REF}",
         f"inputs.{INPUT_DATA_VIEW_REQUEST_REF}",
+        f"inputs.{INPUT_INPUT_BINDINGS_REF}",
     ],
     state_writes=[
         f"inputs.{INPUT_DATA_SNAPSHOT_REF}",
@@ -60,7 +64,7 @@ _DATA_SNAPSHOT_RUNTIME_ERRORS = (
 
 @dataclass(frozen=True)
 class BuildDataSnapshotNode:
-    """Build data_snapshot_ref via Fabric port."""
+    """Get a data snapshot from the selected input binding or the Fabric port."""
 
     allow_fabric: bool = True
 
@@ -103,10 +107,49 @@ class BuildDataSnapshotNode:
                 new_state.params["pii_scan_results"] = pii_scan_summary
             return NodeOutcome(status="ok", state=new_state, artifacts=[snapshot_ref])
 
+        binding_ref = inputs.get(INPUT_INPUT_BINDINGS_REF)
+        if binding_ref is not None:
+            try:
+                selected = FoundryInputBindingsRef.model_validate(binding_ref.model_dump())
+                if selected.manifest_profile_sha256 is None:
+                    raise ValueError("foundry_input_bindings_selected_profile_required")
+                bindings = load_input_bindings(ctx.store, selected)
+                snapshot_ref = DataSnapshotRef.model_validate(
+                    bindings.data_snapshot_ref.model_dump()
+                )
+                edge = input_ref_from_artifact_ref(snapshot_ref, role="input.data_snapshot_ref")
+                manifest = ctx.store.get_manifest(selected)
+                if snapshot_ref.manifest_profile_sha256 is None or [
+                    row for row in manifest.inputs if row.role == edge.role
+                ] != [edge]:
+                    raise ValueError("foundry_input_bindings_selected_snapshot_mismatch")
+                pii_scan_summary = _read_snapshot_pii_summary(ctx, snapshot_ref)
+            except _DATA_SNAPSHOT_RUNTIME_ERRORS as exc:
+                return NodeOutcome(
+                    status="fail",
+                    state=state,
+                    error=NodeError(
+                        code=node_errors.ERROR_INVALID_STATE,
+                        message=f"Unable to open selected binding's DataSnapshot: {exc}",
+                        details={"input": INPUT_INPUT_BINDINGS_REF},
+                    ),
+                )
+            new_state = branch_state(state, write_paths=_SPEC.state_writes).state
+            new_state.inputs[INPUT_DATA_SNAPSHOT_REF] = snapshot_ref
+            if pii_scan_summary is not None:
+                new_state.params["pii_scan_results"] = pii_scan_summary
+            return NodeOutcome(status="ok", state=new_state)
+
         error = NodeError(
             code=node_errors.ERROR_MISSING_INPUT,
             message="Missing data_snapshot_ref and no supported builder input is available",
-            details={"required": [INPUT_DATA_SNAPSHOT_REF, INPUT_DATA_VIEW_REQUEST_REF]},
+            details={
+                "required": [
+                    INPUT_DATA_SNAPSHOT_REF,
+                    INPUT_DATA_VIEW_REQUEST_REF,
+                    INPUT_INPUT_BINDINGS_REF,
+                ]
+            },
         )
         event = NodeEvent(level="error", message="Data snapshot inputs missing")
         return NodeOutcome(status="fail", state=state, error=error, events=[event])

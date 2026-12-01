@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import importlib.abc
 import logging
+import sys
 
 import pytest
 
@@ -34,7 +36,10 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
 from polisyos.scientist.orchestration.engine.state import ExperimentState
-from polisyos.scientist.validation.metrics import persist_metric_observation_bundle
+from polisyos.scientist.validation.metrics import (
+    MetricValidationBackendUnavailable,
+    persist_metric_observation_bundle,
+)
 
 
 class _RecordingFileSystemCAS(FileSystemCAS):
@@ -60,14 +65,31 @@ class _RecordingFileSystemCAS(FileSystemCAS):
         )
 
 
+def _mask_sklearn_imports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Expose the runtime path to the declared optional dependency as absent."""
+
+    class _BlockSklearn(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "sklearn" or fullname.startswith("sklearn."):
+                raise ModuleNotFoundError("No module named sklearn", name="sklearn")
+            return None
+
+    for module_name in tuple(sys.modules):
+        if module_name == "sklearn" or module_name.startswith("sklearn."):
+            monkeypatch.delitem(sys.modules, module_name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_BlockSklearn(), *sys.meta_path])
+
+
 @pytest.mark.parametrize(
-    ("schema_version", "source_selected"),
-    [("1.3", False), ("1.3", True), ("1.4", True)],
+    ("schema_version", "source_selected", "sklearn_available"),
+    [("1.3", False, True), ("1.3", True, True), ("1.4", True, True), ("1.3", False, False)],
 )
 def test_run_metric_validation_node_persists_report_and_updates_simulation_result(
     tmp_path,
     schema_version: str,
     source_selected: bool,
+    sklearn_available: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = _RecordingFileSystemCAS(tmp_path)
     registry_bundle = build_default_registry_bundle(store).bundle_ref
@@ -193,13 +215,31 @@ def test_run_metric_validation_node_persists_report_and_updates_simulation_resul
     with pytest.raises(FileNotFoundError):
         RunMetricValidationNode().execute(ctx, wrong_profile_state)
 
+    if not sklearn_available:
+        _mask_sklearn_imports(monkeypatch)
     outcome = RunMetricValidationNode().execute(ctx, state)
 
     assert outcome.status == "ok"
     metric_validation_ref = outcome.state.artifacts_index[ARTIFACT_METRIC_VALIDATION_REPORT_REF]
     report = load_metric_validation_report(_ensure_ir_artifact_store(store), metric_validation_ref)
     assert report.dataset_id == "holdout_v1"
-    assert {comparison.metric_id for comparison in report.comparisons} == {"roc_auc", "accuracy"}
+    event = outcome.events[0]
+    if sklearn_available:
+        assert {comparison.metric_id for comparison in report.comparisons} == {
+            "roc_auc",
+            "accuracy",
+        }
+        assert event.code is None
+        assert event.attrs["validation_status"] == "valid"
+    else:
+        assert report.is_valid is False
+        assert report.comparisons == ()
+        assert [issue.code for issue in report.errors] == [MetricValidationBackendUnavailable.code]
+        assert event.level == "warn"
+        assert event.code == MetricValidationBackendUnavailable.code
+        assert event.attrs["validation_status"] == "not_established"
+        assert event.attrs["error_count"] == 1
+        assert "scikit-learn" in event.message
 
     updated_sim_ref = outcome.state.artifacts_index[ARTIFACT_SIMULATION_RESULT_REF]
     updated_simulation_result = validate_core_model_json_artifact(

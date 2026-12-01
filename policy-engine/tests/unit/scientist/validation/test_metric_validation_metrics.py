@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import importlib.abc
+import sys
+
 from polisyos.core.contracts.foundry import MetricObservationBundle, ModelOutputs
 from polisyos.scientist.validation.metrics import (
+    MetricValidationBackendUnavailable,
     TestConfig,
     compare_metric_family,
     compare_metric_pairwise,
@@ -83,3 +87,67 @@ def test_compare_metric_pairwise_rmse_flags_squared_loss_proxy() -> None:
 
     assert result.significance.test_id == "paired_t"
     assert "rmse_tested_on_squared_losses" in result.significance.assumption_flags
+
+
+def test_missing_sklearn_does_not_poison_builtin_nodes_and_reports_metric_unavailable(
+    monkeypatch,
+) -> None:
+    blocked_imports: list[str] = []
+
+    class _BlockSklearn(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "sklearn" or fullname.startswith("sklearn."):
+                blocked_imports.append(fullname)
+                raise ModuleNotFoundError("No module named sklearn", name="sklearn")
+            return None
+
+    for module_name in tuple(sys.modules):
+        if module_name == "sklearn" or module_name.startswith("sklearn."):
+            monkeypatch.delitem(sys.modules, module_name, raising=False)
+    monkeypatch.setattr(sys, "meta_path", [_BlockSklearn(), *sys.meta_path])
+
+    from polisyos.scientist.nodes.components import builtin_node_components
+    from polisyos.scientist.orchestration.workflows.builder import (
+        build_registry_with_builtin_nodes,
+    )
+
+    builtin_node_components.cache_clear()
+    registry = build_registry_with_builtin_nodes(include_discovered_nodes=False)
+    bootstrap_import_count = len(blocked_imports)
+
+    for node_id in (
+        "scientist.node_run_policy_blueprint_runtime@1.0.0",
+        "scientist.node_run_binary_risk_sensitivity@1.0.0",
+    ):
+        assert str(registry.get(node_id).spec.metadata.component_id) == node_id
+
+    report = compare_metric_family(
+        bundle=MetricObservationBundle(
+            dataset_id="holdout_optional_metric_backend",
+            task="binary",
+            sample_ids=["row_a", "row_b", "row_c", "row_d"],
+            y_true=[0, 1, 0, 1],
+            models={
+                "baseline": ModelOutputs(
+                    model_id="baseline",
+                    y_pred=[0, 1, 0, 1],
+                    y_score=[0.1, 0.9, 0.2, 0.8],
+                ),
+                "candidate": ModelOutputs(
+                    model_id="candidate",
+                    y_pred=[0, 1, 1, 1],
+                    y_score=[0.2, 0.85, 0.65, 0.9],
+                ),
+            },
+        ),
+        baseline_model_id="baseline",
+        candidate_model_ids=["candidate"],
+        metric_ids=["roc_auc"],
+        config=TestConfig(n_resamples=100, random_seed=3),
+    )
+
+    assert len(blocked_imports) > bootstrap_import_count
+    assert report.is_valid is False
+    assert report.comparisons == ()
+    assert [issue.code for issue in report.errors] == [MetricValidationBackendUnavailable.code]
+    assert report.errors[0].field_path == "metric_backend"

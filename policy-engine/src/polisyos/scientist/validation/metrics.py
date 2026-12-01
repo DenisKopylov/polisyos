@@ -2,23 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
+from importlib import import_module
 from math import sqrt
-from typing import Any, Literal
+from types import ModuleType
+from typing import Any, ClassVar, Literal, cast
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 from scipy import stats
-from sklearn.metrics import (
-    accuracy_score,
-    average_precision_score,
-    f1_score,
-    log_loss,
-    mean_absolute_error,
-    precision_score,
-    recall_score,
-    roc_auc_score,
-)
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
 from polisyos.core.contracts.foundry import (
@@ -49,6 +42,33 @@ MetricId = Literal[
     "mae",
     "average_precision",
 ]
+
+_SKLEARN_REQUIRED_METRICS: frozenset[MetricId] = frozenset(
+    {
+        "roc_auc",
+        "accuracy",
+        "precision",
+        "recall",
+        "f1",
+        "log_loss",
+        "mae",
+        "average_precision",
+    }
+)
+
+
+class MetricValidationBackendUnavailable(RuntimeError):
+    """A requested metric requires the optional scikit-learn backend."""
+
+    code: ClassVar[Literal["metric_validation.backend_unavailable"]] = (
+        "metric_validation.backend_unavailable"
+    )
+    dependency: ClassVar[Literal["scikit-learn"]] = "scikit-learn"
+
+    def __init__(self) -> None:
+        """Create a safe, stable backend-unavailable failure."""
+        super().__init__("The optional scikit-learn metric backend is unavailable.")
+
 
 CorrectionMethod = Literal[
     "none",
@@ -106,6 +126,36 @@ class TestConfig(BaseModel):
     correction: CorrectionMethod = "holm"
     random_seed: int | None = None
     exact_if_feasible: bool = True
+
+
+def _load_sklearn_metrics() -> ModuleType:
+    """Import the optional scoring backend when a requested metric requires it."""
+    try:
+        return import_module("sklearn.metrics")
+    except ModuleNotFoundError as exc:
+        if exc.name != "sklearn":
+            raise
+        raise MetricValidationBackendUnavailable from exc
+
+
+def _load_sklearn_metric_function(
+    function_name: Literal[
+        "accuracy_score",
+        "average_precision_score",
+        "f1_score",
+        "log_loss",
+        "mean_absolute_error",
+        "precision_score",
+        "recall_score",
+        "roc_auc_score",
+    ],
+) -> Callable[..., Any]:
+    """Load one optional scoring function only when the requested metric needs it."""
+    metrics_module = _load_sklearn_metrics()
+    function = getattr(metrics_module, function_name, None)
+    if not callable(function):
+        raise RuntimeError("The installed scikit-learn backend lacks a required metric function.")
+    return cast("Callable[..., Any]", function)
 
 
 def persist_metric_observation_bundle(
@@ -237,7 +287,17 @@ def compare_metric_family(
     comparisons: list[MetricComparisonResult] = []
     errors: list[ValidationIssue] = []
     warnings: list[ValidationIssue] = []
+    backend_unavailable = False
+    if any(metric_id in _SKLEARN_REQUIRED_METRICS for metric_id in metric_ids):
+        try:
+            _load_sklearn_metrics()
+        except MetricValidationBackendUnavailable as exc:
+            errors.append(_metric_backend_unavailable_issue(exc))
+            backend_unavailable = True
+
     for candidate_model_id in candidate_model_ids:
+        if backend_unavailable:
+            break
         for metric_id in metric_ids:
             try:
                 comparisons.append(
@@ -250,6 +310,11 @@ def compare_metric_family(
                         family_scope=family_scope,
                     )
                 )
+            except MetricValidationBackendUnavailable as exc:
+                errors.append(_metric_backend_unavailable_issue(exc))
+                comparisons.clear()
+                backend_unavailable = True
+                break
             except Exception as exc:
                 errors.append(
                     ValidationIssue(
@@ -260,6 +325,8 @@ def compare_metric_family(
                         hint="Inspect observation bundle alignment and metric requirements.",
                     )
                 )
+        if backend_unavailable:
+            break
 
     adjusted = list(comparisons)
     grouped_indices: dict[str, list[int]] = {}
@@ -335,6 +402,19 @@ def compare_metric_family(
         family_adjustment=family_adjustment,
         comparisons=tuple(adjusted),
         notes=tuple(notes),
+    )
+
+
+def _metric_backend_unavailable_issue(
+    error: MetricValidationBackendUnavailable,
+) -> ValidationIssue:
+    """Return the typed report issue for a missing optional metric backend."""
+    return ValidationIssue(
+        code=error.code,
+        severity="error",
+        message=str(error),
+        field_path="metric_backend",
+        hint="Install the `ml` optional extra to enable scikit-learn-backed metrics.",
     )
 
 
@@ -813,34 +893,44 @@ def _metric_value_from_parts(
     if metric_id == "accuracy":
         if y_pred is None:
             raise ValueError("accuracy requires y_pred")
-        return float(accuracy_score(y_true, y_pred, sample_weight=sample_weight))
+        return float(
+            _load_sklearn_metric_function("accuracy_score")(
+                y_true, y_pred, sample_weight=sample_weight
+            )
+        )
     if metric_id == "precision":
         if y_pred is None:
             raise ValueError("precision requires y_pred")
         kwargs = _classification_average_kwargs(task, y_true)
         return float(
-            precision_score(y_true, y_pred, sample_weight=sample_weight, zero_division=0, **kwargs)
+            _load_sklearn_metric_function("precision_score")(
+                y_true, y_pred, sample_weight=sample_weight, zero_division=0, **kwargs
+            )
         )
     if metric_id == "recall":
         if y_pred is None:
             raise ValueError("recall requires y_pred")
         kwargs = _classification_average_kwargs(task, y_true)
         return float(
-            recall_score(y_true, y_pred, sample_weight=sample_weight, zero_division=0, **kwargs)
+            _load_sklearn_metric_function("recall_score")(
+                y_true, y_pred, sample_weight=sample_weight, zero_division=0, **kwargs
+            )
         )
     if metric_id == "f1":
         if y_pred is None:
             raise ValueError("f1 requires y_pred")
         kwargs = _classification_average_kwargs(task, y_true)
         return float(
-            f1_score(y_true, y_pred, sample_weight=sample_weight, zero_division=0, **kwargs)
+            _load_sklearn_metric_function("f1_score")(
+                y_true, y_pred, sample_weight=sample_weight, zero_division=0, **kwargs
+            )
         )
     if metric_id == "roc_auc":
         if y_score is None:
             raise ValueError("roc_auc requires y_score")
         if task == "binary":
             return float(
-                roc_auc_score(
+                _load_sklearn_metric_function("roc_auc_score")(
                     _binary_indicator(y_true),
                     _binary_score_vector(np.asarray(y_score, dtype=float)),
                     sample_weight=sample_weight,
@@ -849,7 +939,7 @@ def _metric_value_from_parts(
         if y_score.ndim != 2:
             raise ValueError("multiclass roc_auc requires a score matrix")
         return float(
-            roc_auc_score(
+            _load_sklearn_metric_function("roc_auc_score")(
                 y_true,
                 y_score,
                 sample_weight=sample_weight,
@@ -862,14 +952,14 @@ def _metric_value_from_parts(
             raise ValueError("average_precision requires y_score")
         if task == "binary":
             return float(
-                average_precision_score(
+                _load_sklearn_metric_function("average_precision_score")(
                     _binary_indicator(y_true),
                     _binary_score_vector(np.asarray(y_score, dtype=float)),
                     sample_weight=sample_weight,
                 )
             )
         return float(
-            average_precision_score(
+            _load_sklearn_metric_function("average_precision_score")(
                 y_true,
                 y_score,
                 sample_weight=sample_weight,
@@ -880,7 +970,11 @@ def _metric_value_from_parts(
         if y_score is None:
             raise ValueError("log_loss requires y_score")
         labels = sorted({value for value in y_true.tolist()})
-        return float(log_loss(y_true, y_score, sample_weight=sample_weight, labels=labels))
+        return float(
+            _load_sklearn_metric_function("log_loss")(
+                y_true, y_score, sample_weight=sample_weight, labels=labels
+            )
+        )
     if metric_id == "brier":
         if y_score is None:
             raise ValueError("brier requires y_score")
@@ -911,7 +1005,7 @@ def _metric_value_from_parts(
         if y_pred is None:
             raise ValueError("mae requires y_pred")
         return float(
-            mean_absolute_error(
+            _load_sklearn_metric_function("mean_absolute_error")(
                 y_true.astype(float), y_pred.astype(float), sample_weight=sample_weight
             )
         )

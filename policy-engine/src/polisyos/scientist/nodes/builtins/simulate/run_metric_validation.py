@@ -38,6 +38,7 @@ from polisyos.scientist.validation.metrics import (
     CorrectionMethod,
     FamilyScope,
     MetricId,
+    MetricValidationBackendUnavailable,
     TestConfig,
     compare_metric_family,
     load_metric_observation_bundle,
@@ -320,24 +321,37 @@ class RunMetricValidationNode:
         if persisted_bundle_artifact is not None:
             artifacts.append(persisted_bundle_artifact)
 
+        backend_unavailable = any(
+            issue.code == MetricValidationBackendUnavailable.code for issue in report.errors
+        )
+        validation_status = (
+            "not_established" if backend_unavailable else "valid" if report.is_valid else "invalid"
+        )
+        metric_event = NodeEvent(
+            level="warn" if backend_unavailable else "info",
+            code=(MetricValidationBackendUnavailable.code if backend_unavailable else None),
+            message=(
+                "Metric validation unavailable because optional backend "
+                f"{MetricValidationBackendUnavailable.dependency} is missing."
+                if backend_unavailable
+                else (
+                    "Metric validation completed "
+                    f"(baseline={baseline_model_id}, candidates={len(candidate_model_ids)}, metrics={len(metric_ids)})"
+                )
+            ),
+            attrs={
+                "comparison_count": len(report.comparisons),
+                "warning_count": len(report.warnings),
+                "error_count": len(report.errors),
+                "validation_status": validation_status,
+            },
+        )
+
         return NodeOutcome(
             status="ok",
             state=new_state,
             artifacts=artifacts,
-            events=[
-                NodeEvent(
-                    level="info",
-                    message=(
-                        "Metric validation completed "
-                        f"(baseline={baseline_model_id}, candidates={len(candidate_model_ids)}, metrics={len(metric_ids)})"
-                    ),
-                    attrs={
-                        "comparison_count": len(report.comparisons),
-                        "warning_count": len(report.warnings),
-                        "error_count": len(report.errors),
-                    },
-                )
-            ],
+            events=[metric_event],
         )
 
 

@@ -469,9 +469,7 @@ def test_cache_round_trips_all_declared_signature_and_metadata_fields(tmp_path) 
         assert set(slot_payload["unit"]) == {item.name for item in fields(Unit)}
     for parameter_payload in signature_payload["parameters"]:
         assert set(parameter_payload) == {item.name for item in fields(ParameterSpec)}
-    assert set(metadata_payload["contracts"]) == {
-        item.name for item in fields(MethodContracts)
-    }
+    assert set(metadata_payload["contracts"]) == {item.name for item in fields(MethodContracts)}
 
     restored_registry = MethodRegistry._create_fresh()
     assert layer.restore_into(restored_registry) == 1
@@ -540,7 +538,9 @@ def test_cache_validity_tracks_declared_import_target_drift(tmp_path) -> None:
             _IntentionalAliasMethod.__qualname__,
         ),
     )
-    assert _EagerMethod.signature.stable_digest() == _IntentionalAliasMethod.signature.stable_digest()
+    assert (
+        _EagerMethod.signature.stable_digest() == _IntentionalAliasMethod.signature.stable_digest()
+    )
     assert _EagerMethod.metadata.stable_digest() == _IntentionalAliasMethod.metadata.stable_digest()
     assert not layer.is_cache_valid(aliased)
 
@@ -594,7 +594,7 @@ def test_lazy_registry_allows_an_explicit_same_signature_alias() -> None:
     assert node.method_fqn == _EagerMethod.signature.fqn
 
 
-def test_lazy_registry_rejects_factory_that_disagrees_with_declared_target() -> None:
+def test_lazy_registry_rejects_factory_that_disagrees_with_declared_target(tmp_path) -> None:
     registry = MethodRegistry._create_fresh()
     registry.register_lazy(
         _EagerMethod.signature,
@@ -605,6 +605,94 @@ def test_lazy_registry_rejects_factory_that_disagrees_with_declared_target() -> 
 
     with pytest.raises(ValueError, match="lazy_method_import_target_mismatch"):
         registry.get(_EagerMethod.signature.fqn)
+
+    with RegistryPersistenceLayer(tmp_path / "registry.sqlite") as cache:
+        assert cache.snapshot_from(registry, discovery_manifest_id="current") == 1
+        restored = cache.restore_admitted_registry(registry, discovery_manifest_id="current")
+    assert restored is not None
+    with pytest.raises(ValueError, match="lazy_method_import_target_mismatch"):
+        restored.get(_EagerMethod.signature.fqn)
+
+
+def test_admitted_cache_rejects_unknown_profile_and_incomplete_catalog(tmp_path) -> None:
+    source = MethodRegistry._create_fresh()
+    source.register(_EagerMethod)
+    with RegistryPersistenceLayer(tmp_path / "registry.sqlite") as cache:
+        assert cache.snapshot_from(source, discovery_manifest_id="current") == 1
+        assert cache.restore_admitted_registry(source, discovery_manifest_id="foreign") is None
+        assert cache.restore_admitted_registry(source, discovery_manifest_id="current") is not None
+
+        source.register_lazy(
+            _LazyPersistableMethod.signature,
+            _LazyPersistableMethod.metadata,
+            factory=lambda: _LazyPersistableMethod,
+        )
+        assert cache.is_cache_valid(source)
+        assert cache.restore_admitted_registry(source, discovery_manifest_id="current") is None
+        assert cache.snapshot_from(source, discovery_manifest_id="current") == 0
+        assert [row.fqn for row in cache.all_records()] == [_EagerMethod.signature.fqn]
+
+        source.unregister(_LazyPersistableMethod.signature.fqn)
+        assert cache.restore_admitted_registry(source, discovery_manifest_id="current") is not None
+        assert cache.snapshot_from(source) == 1
+        assert cache.is_cache_valid(source)
+        assert cache.restore_admitted_registry(source, discovery_manifest_id="current") is None
+
+
+def test_cache_treats_malformed_nested_unit_as_a_miss(tmp_path) -> None:
+    registry = MethodRegistry._create_fresh()
+    registry.register(_EagerMethod)
+    path = tmp_path / "registry.sqlite"
+    with RegistryPersistenceLayer(path) as cache:
+        assert cache.snapshot_from(registry, discovery_manifest_id="current") == 1
+        with sqlite3.connect(path) as connection:
+            (serialized,) = connection.execute(
+                "SELECT signature_json FROM method_entries"
+            ).fetchone()
+            payload = json.loads(serialized)
+            payload["input_slots"][0]["unit"] = None
+            connection.execute(
+                "UPDATE method_entries SET signature_json = ?", (json.dumps(payload),)
+            )
+
+        assert cache.restore_admitted_registry(registry, discovery_manifest_id="current") is None
+        assert not cache.is_cache_valid()
+        assert cache.restore_into(MethodRegistry._create_fresh()) == 0
+        assert cache.snapshot_from(registry, discovery_manifest_id="current") == 1
+        assert (
+            cache.restore_admitted_registry(registry, discovery_manifest_id="current") is not None
+        )
+
+
+def test_admitted_cache_compares_and_reads_one_sqlite_snapshot(tmp_path, monkeypatch) -> None:
+    old = MethodRegistry._create_fresh()
+    old.register(_EagerMethod)
+    new = MethodRegistry._create_fresh()
+    new.register_lazy(
+        _EagerMethod.signature,
+        _MetadataDriftMethod.metadata,
+        factory=lambda: _EagerMethod,
+        import_target=(_EagerMethod.__module__, _EagerMethod.__qualname__),
+    )
+    path = tmp_path / "registry.sqlite"
+    with RegistryPersistenceLayer(path) as reader, RegistryPersistenceLayer(path) as writer:
+        assert writer.snapshot_from(old, discovery_manifest_id="current") == 1
+        original = reader._validated_catalog_hash
+
+        def commit_after_validation(conn):
+            result = original(conn)
+            assert writer.snapshot_from(new, discovery_manifest_id="current") == 1
+            return result
+
+        with monkeypatch.context() as during_read:
+            during_read.setattr(reader, "_validated_catalog_hash", commit_after_validation)
+            restored = reader.restore_admitted_registry(old, discovery_manifest_id="current")
+
+        assert restored is not None
+        entry = restored.get_entry(_EagerMethod.signature.fqn)
+        assert entry is not None and entry.metadata == _EagerMethod.metadata
+        assert reader.restore_admitted_registry(old, discovery_manifest_id="current") is None
+        assert reader.restore_admitted_registry(new, discovery_manifest_id="current") is not None
 
 
 def test_cache_rejects_changed_persisted_metadata_hash(tmp_path) -> None:
@@ -702,31 +790,44 @@ def test_snapshot_skips_local_class_targets(tmp_path) -> None:
     assert layer.all_records() == []
 
 
-def test_nested_import_target_restores_in_a_fresh_process(tmp_path) -> None:
+@pytest.mark.parametrize("admitted", [False, True])
+def test_nested_import_target_restores_in_a_fresh_process(tmp_path, admitted) -> None:
     fixture_dir = tmp_path / "fixture"
     fixture_dir.mkdir()
     (fixture_dir / "nested_cache_fixture.py").write_text(
         textwrap.dedent(
             """
             from polisyos.foundry.methods.base import (
-                ComplexityClass, ComputeBackend, FidelityLevel, MethodMetadata,
-                MethodSignature,
+                ComplexityClass, ComputeBackend, FidelityLevel, MethodContracts,
+                MethodMetadata, MethodSignature, SlotSpec, SlotType, Unit, foundry_method,
             )
 
             class Nested:
+                @foundry_method(namespace="tests.cache", version="1.0.0")
                 class Resource:
                     signature = MethodSignature(
                         name="nested", namespace="tests.cache", version="1.0.0",
-                        input_slots=frozenset(), output_slots=frozenset(), parameters=(),
-                        fidelity=FidelityLevel.LOW, complexity=ComplexityClass.O_1,
+                        input_slots=frozenset({
+                            SlotSpec("value", SlotType.SCALAR, Unit("none", "1"), bounds=(1, 10)),
+                        }),
+                        output_slots=frozenset({
+                            SlotSpec("result", SlotType.SCALAR, Unit("none", "1")),
+                        }),
+                        parameters=(), fidelity=FidelityLevel.LOW, complexity=ComplexityClass.O_1,
                         backend=ComputeBackend.NUMPY, supports_jit=False,
                         supports_vmap=False, supports_grad=False,
                     )
-                    metadata = MethodMetadata(description="nested")
+                    metadata = MethodMetadata(
+                        description="nested",
+                        contracts=MethodContracts(
+                            preconditions=("state['value'] > 0",),
+                            postconditions=("result['result'] > state['value']",),
+                        ),
+                    )
 
                     @staticmethod
                     def pure_step(state, params):
-                        return state + 1
+                        return {"result": state["value"] + 1}
             """
         ),
         encoding="utf-8",
@@ -736,25 +837,52 @@ def test_nested_import_target_restores_in_a_fresh_process(tmp_path) -> None:
         """
         import sys
         from pathlib import Path
-        sys.path.insert(0, sys.argv[2])
-        from nested_cache_fixture import Nested
+
+        from polisyos.foundry.methods.exceptions import ContractViolationError
         from polisyos.foundry.methods.selection.cache import RegistryPersistenceLayer
         from polisyos.foundry.methods.selection.registry import MethodRegistry
 
-        cache = RegistryPersistenceLayer(Path(sys.argv[1]))
+        sys.path.insert(0, sys.argv[2])
+        phase = sys.argv[3]
+        manifest_id = "current" if sys.argv[4] == "admitted" else None
         registry = MethodRegistry._create_fresh()
-        if sys.argv[3] == "write":
-            method = Nested.Resource
+        if phase == "write" or manifest_id is not None:
+            from nested_cache_fixture import Nested
+
+            resource = Nested.Resource
             registry.register_lazy(
-                method.signature, method.metadata, factory=lambda: method,
-                import_target=(method.__module__, method.__qualname__),
+                resource.signature, resource.metadata, factory=lambda: resource,
+                import_target=(resource.__module__, resource.__qualname__),
             )
-            assert cache.snapshot_from(registry) == 1
+
+        with RegistryPersistenceLayer(Path(sys.argv[1])) as cache:
+            if phase == "write":
+                assert cache.snapshot_from(registry, discovery_manifest_id=manifest_id) == 1
+                raise SystemExit(0)
+            if manifest_id is None:
+                assert cache.restore_into(registry) == 1
+                assert "nested_cache_fixture" not in sys.modules
+            else:
+                registry = cache.restore_admitted_registry(
+                    registry, discovery_manifest_id=manifest_id
+                )
+                assert registry is not None
+
+        entry = registry.get_entry("tests.cache.nested@1.0.0")
+        assert entry is not None and not entry.loaded
+        (slot,) = entry.signature.input_slots
+        assert slot.bounds == (1, 10)
+        assert entry.metadata.contracts.preconditions == ("state['value'] > 0",)
+        assert entry.metadata.contracts.postconditions == ("result['result'] > state['value']",)
+        method = registry.get(entry.fqn)
+        assert method.__qualname__ == "Nested.Resource"
+        assert method.pure_step({"value": 4}, {}) == {"result": 5}
+        try:
+            method.pure_step({"value": -1}, {})
+        except ContractViolationError as exc:
+            assert exc.contract_type == "precondition"
         else:
-            assert cache.restore_into(registry) == 1
-            method = registry.get("tests.cache.nested@1.0.0")
-            assert method.__qualname__ == "Nested.Resource"
-            assert method.pure_step(4, {}) == 5
+            raise AssertionError("strict execution did not enforce the restored method contract")
         """
     )
     product_root = __import__("pathlib").Path(__file__).resolve().parents[4]
@@ -762,10 +890,20 @@ def test_nested_import_target_restores_in_a_fresh_process(tmp_path) -> None:
     env["PYTHONPATH"] = os.pathsep.join(
         [str(product_root / "src"), env.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
+    env["POLISYOS_STRICT"] = "1"
 
     for phase in ("write", "read"):
         subprocess.run(
-            [sys.executable, "-c", script, str(database), str(fixture_dir), phase],
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                script,
+                str(database),
+                str(fixture_dir),
+                phase,
+                "admitted" if admitted else "bare",
+            ],
             cwd=product_root,
             env=env,
             check=True,

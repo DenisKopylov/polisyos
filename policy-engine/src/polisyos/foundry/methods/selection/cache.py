@@ -1,10 +1,9 @@
 """
 Persistent SQLite Registry Cache.
 
-``RegistryPersistenceLayer`` accelerates cold-start by caching registry
-entries to a SQLite database. On subsequent process starts, the registry
-is restored from the cache (O(n) disk reads) rather than re-importing every
-catalog module (O(n) Python imports with potential heavy transitive deps).
+``RegistryPersistenceLayer`` stores method declarations in SQLite. The
+controlled builtin lifecycle compares a stored snapshot to the newly admitted
+catalog before reading it and uses the current registry's executable factories.
 
 Cache invalidation
 ------------------
@@ -15,18 +14,17 @@ can compare that fingerprint before using the cached catalog.
 
 Cache admission
 ---------------
-A no-argument integrity check is not a cold-start currentness proof. A caller
-that needs to claim the snapshot matches current source must first supply the
-live admitted registry to ``is_cache_valid(registry)``. There is currently no
-tracked application caller that establishes this source-qualified fast path.
+The controlled builtin lifecycle checks the live catalog and the current
+discovery manifest in the same SQLite read transaction as the returned rows.
+A no-argument integrity check only establishes the validity of stored data.
 
 Limitations
 -----------
 - Stores the complete semantic fields of ``MethodSignature`` and
-  ``MethodMetadata`` with import targets. The actual Python class is *not*
-  stored; lazy factories are reconstructed from module + qualname.
-- Lazy entries without a recoverable import target are skipped during
-  snapshot/restore rather than being restored as broken placeholders.
+  ``MethodMetadata`` with import targets. Bare restore uses module and
+  qualified name to reconstruct its lazy factories.
+- Bare snapshot and restore skip entries without a recoverable import target.
+  The admitted lifecycle requires all selected declarations.
 - ``is_cache_valid()`` verifies the persisted snapshot integrity only.
   Supplying the live registry additionally detects semantic metadata,
   signature, and import-target drift; callers must use that form before
@@ -42,7 +40,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -51,6 +49,13 @@ from polisyos.foundry.methods._internal.executable_identity import (
     _resolve_import_target,
 )
 from polisyos.foundry.methods.exceptions import FoundryMethodError
+
+if TYPE_CHECKING:
+    from polisyos.foundry.methods.selection.registry import (
+        MethodFactory,
+        MethodRegistry,
+        RegistrySnapshot,
+    )
 
 __all__ = [
     "CachedMethodRecord",
@@ -83,6 +88,11 @@ _INSERT_OR_REPLACE = """
 INSERT OR REPLACE INTO method_entries
     (fqn, module, class_name, signature_json, signature_hash, metadata_json, registered_at)
 VALUES (?, ?, ?, ?, ?, ?, ?)
+"""
+
+_SELECT_ENTRIES = """
+SELECT fqn, module, class_name, signature_json, signature_hash, metadata_json, registered_at
+FROM method_entries ORDER BY fqn
 """
 
 
@@ -155,11 +165,11 @@ class RegistryPersistenceLayer:
             self._conn.close()
             self._conn = None
 
-    def snapshot_from(self, registry: Any) -> int:
-        """
-        Persist all registry entries and a catalog hash to the SQLite cache.
+    def snapshot_from(self, registry: Any, *, discovery_manifest_id: str | None = None) -> int:
+        """Persist registry declarations and return the number of rows written.
 
-        Returns the number of rows written.
+        A snapshot for an admitted discovery manifest must cover the complete
+        live registry. An incomplete snapshot leaves the existing cache intact.
         """
         import time
 
@@ -204,6 +214,8 @@ class RegistryPersistenceLayer:
             rows.append((fqn, module, class_name, sig_json, abi_hash, meta_json, now))
             catalog_hash_parts.append(semantic_hash)
 
+        if discovery_manifest_id is not None and len(rows) != len(snapshot):
+            return 0
         catalog_hash = hashlib.sha256("|".join(sorted(catalog_hash_parts)).encode()).hexdigest()
 
         with self._connection() as conn:
@@ -220,6 +232,12 @@ class RegistryPersistenceLayer:
                     "INSERT OR REPLACE INTO _meta VALUES (?, ?)",
                     ("schema_version", _SCHEMA_VERSION),
                 )
+                conn.execute("DELETE FROM _meta WHERE key = 'discovery_manifest_id'")
+                if discovery_manifest_id is not None:
+                    conn.execute(
+                        "INSERT INTO _meta VALUES (?, ?)",
+                        ("discovery_manifest_id", discovery_manifest_id),
+                    )
                 conn.commit()
             except sqlite3.Error:
                 conn.rollback()
@@ -238,10 +256,59 @@ class RegistryPersistenceLayer:
         """
         if not self.is_cache_valid():
             return 0
+        return self._register_rows(registry, self._fetch_all_entries())
 
-        rows = self._fetch_all_entries()
+    def restore_admitted_registry(
+        self, admitted_registry: MethodRegistry, *, discovery_manifest_id: str
+    ) -> MethodRegistry | None:
+        """Restore current declarations under the factories of one live admission."""
+        from polisyos.foundry.methods.selection.registry import registry_scope
+
+        with admitted_registry.snapshot_scope() as snapshot:
+            factories: dict[str, MethodFactory] = {}
+            for row in snapshot.entries():
+                entry = admitted_registry.get_entry(row.fqn)
+                if entry is None or row.persistable_import_target is None:
+                    return None
+                factories[row.fqn] = entry.factory
+            policy = admitted_registry.get_default_policy()
+            current_hash = self._compute_catalog_hash(snapshot)
+            # Pin the SQLite generation before validating or fetching its rows.
+            with self._connection() as conn:
+                conn.execute("BEGIN")
+                try:
+                    profile = conn.execute(
+                        "SELECT value FROM _meta WHERE key = 'discovery_manifest_id'"
+                    ).fetchone()
+                    if (
+                        profile is None
+                        or profile[0] != discovery_manifest_id
+                        or self._validated_catalog_hash(conn) != current_hash
+                    ):
+                        return None
+                    rows = conn.execute(_SELECT_ENTRIES).fetchall()
+                finally:
+                    conn.rollback()
+
+        if {row[0] for row in rows} != factories.keys():
+            return None
+        with registry_scope() as restored:
+            restored.set_default_policy(policy)
+            if self._register_rows(restored, rows, factories) == len(factories):
+                return restored
+        return None
+
+    @staticmethod
+    def _register_rows(
+        registry: Any, rows: list[tuple], admitted_factories: dict[str, MethodFactory] | None = None
+    ) -> int:
+        def _make_factory(mod: str, cls: str) -> MethodFactory:
+            def _factory() -> type:
+                return _resolve_import_target(mod, cls)
+
+            return _factory
+
         restored = 0
-
         for row in rows:
             module = row[1]
             class_name = row[2]
@@ -254,16 +321,13 @@ class RegistryPersistenceLayer:
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
 
-            # Build lazy factory
-            def _make_factory(mod: str, cls: str) -> Any:
-                def _factory() -> type:
-                    return _resolve_import_target(mod, cls)
-
-                return _factory
-
             if not module or not class_name:
                 continue
-            factory = _make_factory(module, class_name)
+            factory = (
+                _make_factory(module, class_name)
+                if admitted_factories is None
+                else admitted_factories[row[0]]
+            )
 
             try:
                 registry.register_lazy(
@@ -292,26 +356,23 @@ class RegistryPersistenceLayer:
 
         try:
             with self._connection() as conn:
-                row = conn.execute(
-                    "SELECT value FROM _meta WHERE key = 'schema_version'"
-                ).fetchone()
-                if row is None or row[0] != _SCHEMA_VERSION:
-                    return False
-
-                stored = conn.execute(
-                    "SELECT value FROM _meta WHERE key = 'catalog_hash'"
-                ).fetchone()
-                if stored is None:
-                    return False
-
-                persisted_hash = self._compute_stored_catalog_hash(conn)
-                if persisted_hash is None or stored[0] != persisted_hash:
-                    return False
-                if registry is None:
-                    return True
-                return stored[0] == self._compute_catalog_hash(registry)
+                stored_hash = self._validated_catalog_hash(conn)
+            return stored_hash is not None and (
+                registry is None or stored_hash == self._compute_catalog_hash(registry.snapshot())
+            )
         except (sqlite3.Error, TypeError, ValueError):
             return False
+
+    @staticmethod
+    def _validated_catalog_hash(conn: sqlite3.Connection) -> str | None:
+        row = conn.execute("SELECT value FROM _meta WHERE key = 'schema_version'").fetchone()
+        if row is None or row[0] != _SCHEMA_VERSION:
+            return None
+        stored = conn.execute("SELECT value FROM _meta WHERE key = 'catalog_hash'").fetchone()
+        if stored is None:
+            return None
+        persisted_hash = RegistryPersistenceLayer._compute_stored_catalog_hash(conn)
+        return persisted_hash if stored[0] == persisted_hash else None
 
     def all_records(self) -> list[CachedMethodRecord]:
         """Return cached registry rows for diagnostics and catalog tooling."""
@@ -365,17 +426,12 @@ class RegistryPersistenceLayer:
 
     def _fetch_all_entries(self) -> list[tuple]:
         with self._connection() as conn:
-            return conn.execute(
-                "SELECT fqn, module, class_name, signature_json, "
-                "signature_hash, metadata_json, registered_at "
-                "FROM method_entries ORDER BY fqn"
-            ).fetchall()
+            return conn.execute(_SELECT_ENTRIES).fetchall()
 
     @staticmethod
-    def _compute_catalog_hash(registry: Any) -> str:
+    def _compute_catalog_hash(snapshot: RegistrySnapshot) -> str:
         """Compute a complete semantic snapshot hash for persistable entries."""
         parts: list[str] = []
-        snapshot = registry.snapshot()
         for entry in snapshot.entries():
             import_target = entry.persistable_import_target
             if import_target is None or not _is_import_target_syntactically_valid(*import_target):
@@ -439,7 +495,7 @@ class RegistryPersistenceLayer:
                         abi_hash=abi_hash,
                     )
                 )
-            except (KeyError, TypeError, ValueError, IndexError, OverflowError):
+            except (AttributeError, KeyError, TypeError, ValueError, IndexError, OverflowError):
                 return None
         return hashlib.sha256("|".join(sorted(parts)).encode()).hexdigest()
 

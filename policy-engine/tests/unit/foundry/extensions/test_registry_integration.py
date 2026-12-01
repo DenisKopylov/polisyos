@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,6 +96,131 @@ def test_family_bootstrap_uses_canonical_component_bridge() -> None:
         assert report.components_total == 5
         assert "mechanism.runtime.queue@1.0.0" in report.registered
         assert registry.get("mechanism.runtime.queue@1.0.0").signature.name == "queue"
+
+
+def test_controlled_registry_cache_reopens_current_declarations_in_fresh_processes(
+    tmp_path: Path,
+) -> None:
+    """Use the owned cache through the builtin admission, exact selector and restricted NumPy dispatch."""
+    script = r"""
+import json
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+
+from polisyos.foundry.methods import (
+    controlled_builtin_foundry_method_registry_scope,
+    resolve_selected_method,
+    resolve_selected_method_entry,
+)
+from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
+from polisyos.foundry.methods.backends.numpy_runner import NumpyRunner
+from polisyos.foundry.methods.catalog.policy.accounting import PeriodFlowToStock
+from polisyos.foundry.methods.catalog.policy.evaluation import ExAnteSimulationEstimator
+from polisyos.foundry.methods.exceptions import LawViolationError
+from polisyos.foundry.methods.registry import get_registry
+
+path, phase = Path(sys.argv[1]), sys.argv[2]
+original_signature = PeriodFlowToStock.signature
+metadata_changed = phase in {"metadata_drift", "bounds_drift", "read_drift"}
+bounds_changed = phase in {"bounds_drift", "read_drift"}
+if metadata_changed:
+    PeriodFlowToStock.metadata = replace(
+        PeriodFlowToStock.metadata, when_to_use="Changed method selection guidance"
+    )
+if bounds_changed:
+    (slot,) = original_signature.input_slots
+    PeriodFlowToStock.signature = replace(
+        original_signature, input_slots=frozenset({replace(slot, bounds=(-8.0, 8.0))})
+    )
+assert PeriodFlowToStock.signature.stable_digest() == original_signature.stable_digest()
+
+cache_hit = phase in {"read", "read_drift"}
+with controlled_builtin_foundry_method_registry_scope(registry_cache_path=path) as (registry, report):
+    assert get_registry() is registry
+    assert report.success and report.discovery_manifest.is_bound
+    assert len(registry) == len(report.discovery_manifest.components) > 0
+    fqn = "policy.accounting.period_flow_to_stock@1.0.0"
+    entry = resolve_selected_method_entry(fqn, registry=registry)
+    assert entry is not None
+    assert entry.metadata.when_to_use == PeriodFlowToStock.metadata.when_to_use
+    assert entry.signature == PeriodFlowToStock.signature
+    assert (entry.signature is not PeriodFlowToStock.signature) == cache_hit
+    (selected_slot,) = entry.signature.input_slots
+    assert selected_slot.bounds == ((-8.0, 8.0) if bounds_changed else (None, None))
+    assert entry.signature.patch_targets == PeriodFlowToStock.signature.patch_targets
+    assert entry.signature.patch_targets
+    method = resolve_selected_method(fqn, registry=registry)
+    assert method is PeriodFlowToStock
+
+    if cache_hit:
+        assert method.pure_step(
+            {"period_flow": np.float64(4.25)}, {"target_slot": "stock"}
+        ) == {"result": 4.25, "patch_records": {"stock": [{"delta": 4.25}]}}
+        ex_ante_fqn = ExAnteSimulationEstimator.signature.fqn
+        ex_ante = resolve_selected_method(ex_ante_fqn, registry=registry)
+        ex_ante_signature = registry.get_signature(ex_ante_fqn)
+        assert ex_ante is ExAnteSimulationEstimator and ex_ante_signature is not ex_ante.signature
+        dispatcher = MethodDispatcher(enable_runtime_selection=False)
+        dispatcher.register_runner(NumpyRunner())
+        result = dispatcher.dispatch(
+            method_class=ex_ante,
+            signature=ex_ante_signature,
+            state={
+                "baseline": np.asarray([10.0, 20.0, 40.0]),
+                "scenario": np.asarray([11.0, 18.0, 44.0]),
+            },
+            params={},
+            seed=7,
+        )
+        assert result.output["result"]["mean_change"] == 1.0
+        assert result.restricted_invocation.status == "verified"
+        try:
+            method.pure_step(entry.signature, {})
+        except LawViolationError as exc:
+            assert exc.law == "F"
+        else:
+            raise AssertionError("strict runtime accepted a Foundry signature as method input")
+
+    print(json.dumps({
+        "status": report.registry_cache_status,
+        "discovery": report.discovery_manifest.manifest_id,
+        "registry_count": len(registry),
+    }))
+"""
+    product_root = Path(__file__).resolve().parents[4]
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(product_root / "src"),
+        "POLISYOS_STRICT": "1",
+        "FOUNDRY_SHAPE_CHECK": "0",
+    }
+    path = tmp_path / "registry.sqlite"
+    manifest_id = None
+    for phase, expected in (
+        ("write", "refreshed"),
+        ("read", "hit"),
+        ("metadata_drift", "refreshed"),
+        ("bounds_drift", "refreshed"),
+        ("read_drift", "hit"),
+    ):
+        run = subprocess.run(  # noqa: S603 - fixed Python and local fixture paths
+            [sys.executable, "-B", "-c", script, str(path), phase],
+            cwd=product_root,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        summary = json.loads(run.stdout.splitlines()[-1])
+        assert summary["status"] == expected
+        if manifest_id is None:
+            manifest_id = summary["discovery"]
+        assert summary["discovery"] == manifest_id
 
 
 def test_component_for_method_is_external_author_contract() -> None:

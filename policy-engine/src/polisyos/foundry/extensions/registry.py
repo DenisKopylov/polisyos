@@ -10,7 +10,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from polisyos.core.components import (
     ComponentDiscoveryManifest,
@@ -48,6 +48,7 @@ class FoundryExtensionRegistryReport:
     preexisting_method_fqns: tuple[str, ...] = ()
     registry_fqns: tuple[str, ...] = ()
     registry_binding_sha256: str | None = None
+    registry_cache_status: Literal["hit", "refreshed", "unavailable"] | None = None
 
     @property
     def success(self) -> bool:
@@ -287,16 +288,19 @@ def bootstrap_foundry_method_registry(
 
 
 @contextmanager
-def controlled_builtin_foundry_method_registry_scope() -> Iterator[
-    tuple[MethodRegistry, FoundryExtensionRegistryReport]
-]:
+def controlled_builtin_foundry_method_registry_scope(
+    *, registry_cache_path: Path | None = None
+) -> Iterator[tuple[MethodRegistry, FoundryExtensionRegistryReport]]:
     """Yield a fresh registry whose governed basis is bound builtins only.
+
+    Args:
+        registry_cache_path: Optional SQLite snapshot for this controlled catalog.
+            The current component bridge also runs when a snapshot is reused.
 
     Raises:
         UnboundFoundryDiscoveryInputError: If the controlled discovery basis is
             unbound or its component bridge cannot be admitted completely.
     """
-
     with registry_scope() as registry:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             report = bootstrap_foundry_method_registry(
@@ -306,9 +310,55 @@ def controlled_builtin_foundry_method_registry_scope() -> Iterator[
                 include_dev_scan=False,
                 require_bound_discovery_manifest=True,
             )
-        if not report.success:
-            raise UnboundFoundryDiscoveryInputError("controlled_foundry_registry_bootstrap_failed")
-        yield registry, report
+            if not report.success:
+                raise UnboundFoundryDiscoveryInputError(
+                    "controlled_foundry_registry_bootstrap_failed"
+                )
+            restored = (
+                _cached_controlled_registry(registry_cache_path, registry, report)
+                if registry_cache_path is not None
+                else None
+            )
+        if restored is not None:
+            with registry_scope(restored):
+                yield restored, report
+        else:
+            yield registry, report
+
+
+def _cached_controlled_registry(
+    path: Path, registry: MethodRegistry, report: FoundryExtensionRegistryReport
+) -> MethodRegistry | None:
+    """Reuse a complete snapshot for the newly admitted builtin catalog."""
+    import sqlite3
+
+    from polisyos.foundry.methods.selection.cache import RegistryPersistenceLayer
+
+    report.registry_cache_status = "unavailable"
+    manifest = report.discovery_manifest
+    if (
+        manifest is None
+        or not manifest.is_bound
+        or tuple(sorted(row.component_id for row in manifest.components)) != report.registry_fqns
+    ):
+        return None
+
+    try:
+        with RegistryPersistenceLayer(path) as cache:
+            restored = cache.restore_admitted_registry(
+                registry, discovery_manifest_id=manifest.manifest_id
+            )
+            refreshed = restored is None and cache.snapshot_from(
+                registry, discovery_manifest_id=manifest.manifest_id
+            ) == len(registry)
+    except (OSError, sqlite3.Error):
+        return None
+
+    if restored is not None:
+        report.registry_cache_status = "hit"
+    elif refreshed:
+        report.registry_cache_status = "refreshed"
+    return restored
 
 
 def _method_registry_snapshot_binding_sha256(snapshot: RegistrySnapshot) -> str:

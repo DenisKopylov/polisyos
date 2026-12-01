@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
-from polisyos.core.artifacts.ids import ArtifactID
+from polisyos.core.artifacts import ArtifactID, is_artifact_id
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     InputRef,
@@ -315,11 +315,12 @@ def load_quarantine_record(
     """Load one quarantine record from CAS."""
     from polisyos.core.artifacts import load_core_json_artifact
 
-    aid = (
-        artifact_id
-        if isinstance(artifact_id, ArtifactID)
-        else _artifact_ref_from_str(str(artifact_id))
-    )
+    if is_artifact_id(artifact_id):
+        aid = artifact_id
+    elif type.__subclasscheck__(str, type(artifact_id)):
+        aid = _artifact_ref_from_str(str.__str__(cast("str", artifact_id)))
+    else:
+        raise TypeError("quarantine artifact id must be a Core ArtifactID or string")
     payload = load_core_json_artifact(store, aid)
     if not isinstance(payload, dict):
         raise TypeError("quarantine record payload must be a JSON object")

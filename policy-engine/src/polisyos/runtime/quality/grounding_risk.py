@@ -272,7 +272,7 @@ class GroundingRunBudget:
             # Historical replay enumerated only selector-free default views.
             # Typed views remain in the stable inventory but do not represent
             # additional run events for this chain.
-            if not isinstance(entry.artifact_ref, artifacts.ArtifactID):
+            if not artifacts.is_artifact_id(entry.artifact_ref):
                 continue
             artifact_id = entry.artifact_ref
             manifest = entry.manifest

@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
+from polisyos.core.artifacts import ArtifactID
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.observability import get_metrics
 from polisyos.fabric.data_plane.cli import main as quarantine_cli_main
@@ -10,6 +13,7 @@ from polisyos.fabric.data_plane.quarantine import (
     QuarantineRecord,
     build_quarantine_report,
     list_quarantine_records,
+    load_quarantine_record,
     persist_quarantine_record,
     reprocess_quarantine_records,
 )
@@ -129,6 +133,56 @@ def test_quarantine_roundtrip_report_and_reprocess(tmp_path):
     assert result.succeeded == 1
     assert result.failed == 0
     assert len(result.result_refs) == 1
+
+
+def test_load_quarantine_record_rejects_text_proxy_before_string_or_cas_access(
+    tmp_path, monkeypatch
+) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    record = QuarantineRecord.new(
+        reason="proxy_guard",
+        severity="warning",
+        source="connector.fetch:test.conn:proxy",
+        schema_version="1.0.0",
+    )
+    ref = persist_quarantine_record(
+        store,
+        record=record,
+        raw_payload={"value": 1},
+    )
+    assert load_quarantine_record(store, str(ref.artifact_id)).record_id == record.record_id
+    callbacks: list[str] = []
+    store_calls: list[str] = []
+
+    class TextualArtifactID(str):
+        def __str__(self) -> str:
+            callbacks.append("text.__str__")
+            return "not-an-artifact-id"
+
+    class ForeignArtifactProxy:
+        @property
+        def __class__(self) -> type[ArtifactID]:
+            callbacks.append("__class__")
+            return ArtifactID
+
+        def __str__(self) -> str:
+            callbacks.append("__str__")
+            return str(ref.artifact_id)
+
+    def deny_cas_read(*_args: object, **_kwargs: object) -> object:
+        store_calls.append("load")
+        raise AssertionError("foreign artifact proxy reached CAS")
+
+    assert load_quarantine_record(store, TextualArtifactID(str(ref.artifact_id))).record_id == (
+        record.record_id
+    )
+    assert callbacks == []
+    monkeypatch.setattr("polisyos.core.artifacts.load_core_json_artifact", deny_cas_read)
+    with pytest.raises(TypeError, match="must be a Core ArtifactID or string"):
+        load_quarantine_record(store, ForeignArtifactProxy())  # type: ignore[arg-type]
+
+    assert callbacks == []
+    assert store_calls == []
 
 
 def test_quarantine_cli_report_and_reprocess(tmp_path, monkeypatch, capsys):

@@ -172,7 +172,7 @@ def _promotion_owner_query_context_projection(
 def _promotion_owner_query_v2_pre_001b_raw_value(value: object) -> object:
     """Recreate the v2 walk from before ArtifactRef could select manifest views."""
 
-    if isinstance(value, artifacts.ArtifactID):
+    if artifacts.is_artifact_id(value):
         return str(value)
     if isinstance(value, Enum):
         return value.value
@@ -1928,8 +1928,8 @@ class ArtifactPromotionCandidateDenominatorOwner:
                     status="not_established",
                     code="promotion_candidate_inventory_unavailable",
                 )
-            if not isinstance(manifest, artifacts.ArtifactManifest) or not isinstance(
-                entry_ref, (ArtifactID, ArtifactRef)
+            if not isinstance(manifest, artifacts.ArtifactManifest) or not (
+                artifacts.is_artifact_id(entry_ref) or isinstance(entry_ref, ArtifactRef)
             ):
                 return PromotionOwnerQueryContextNonReceipt(
                     status="not_established",

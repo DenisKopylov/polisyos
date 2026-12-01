@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from polisyos.core.artifacts import is_artifact_id
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.protocol import ArtifactStore
@@ -244,7 +245,7 @@ def _coerce_timestamp(value: str | None) -> datetime | None:
 
 
 def _coerce_artifact_id(ref: str | ArtifactRef | ArtifactID) -> ArtifactID:
-    if isinstance(ref, ArtifactID):
+    if is_artifact_id(ref):
         return ref
     if isinstance(ref, ArtifactRef):
         return ref.artifact_id

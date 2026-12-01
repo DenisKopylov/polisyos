@@ -24,6 +24,7 @@ import duckdb
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import polisyos.core as core
+from polisyos.core.artifacts import ArtifactID, ArtifactRef, is_artifact_id
 from polisyos.pdc import SubstrateLayer, gy_content_hash
 
 if TYPE_CHECKING:
@@ -34,8 +35,6 @@ if TYPE_CHECKING:
         ResolvedMeasurementRootEvidence,
     )
 
-ArtifactID = core.artifacts.ArtifactID
-ArtifactRef = core.artifacts.ArtifactRef
 epoch_contract = core.contracts.epoch
 
 SUBSTRATE_REGISTRY_SCHEMA_VERSION = "policyos.runtime.substrate_registry.v1"
@@ -1905,11 +1904,11 @@ def load_substrate_registry(
     """Load a persisted registry, optionally checking its direct lineage."""
 
     artifacts = core.artifacts
-    if isinstance(ref, artifacts.ArtifactRef | artifacts.ArtifactID):
+    if isinstance(ref, ArtifactRef) or is_artifact_id(ref):
         read_ref = ref
     else:
         read_ref = ArtifactID.model_validate(ref)
-    if not isinstance(read_ref, artifacts.ArtifactRef) or read_ref.manifest_profile_sha256 is None:
+    if not isinstance(read_ref, ArtifactRef) or read_ref.manifest_profile_sha256 is None:
         raise SubstrateRegistryError("substrate_registry_profile_selector_missing")
     if (
         read_ref.kind != SUBSTRATE_REGISTRY_ARTIFACT_KIND

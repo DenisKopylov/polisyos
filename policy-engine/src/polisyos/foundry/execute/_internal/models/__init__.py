@@ -14,6 +14,7 @@ from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts import (
     ArtifactStore,
     CoreJSONArtifactStore,
+    is_artifact_id,
     require_return_selected_profile_writer,
     validate_return_selected_profile,
 )
@@ -186,7 +187,7 @@ def artifact_id(value: ArtifactRef | ArtifactID | str) -> ArtifactID:
     """Normalize artifact refs and strings into an ArtifactID instance."""
     if isinstance(value, ArtifactRef):
         return value.artifact_id
-    if isinstance(value, ArtifactID):
+    if is_artifact_id(value):
         return value
     return ArtifactID.model_validate(value)
 

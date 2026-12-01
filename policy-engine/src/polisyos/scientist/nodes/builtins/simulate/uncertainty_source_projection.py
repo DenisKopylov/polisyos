@@ -19,7 +19,7 @@ from pydantic import (
     model_validator,
 )
 
-from polisyos.core.artifacts import FileSystemCAS, profile_bound_ref
+from polisyos.core.artifacts import FileSystemCAS, is_artifact_id, profile_bound_ref
 from polisyos.core.artifacts.canonical_profile import (
     read_core_manifest_profile,
     validate_core_model_json_artifact,
@@ -432,7 +432,7 @@ class PropagationReportV13(_PropagationReportFields):
 
 def _simulation_result_ref(selector: object) -> SimulationResultRef:
     """Normalize a caller selector to the Core-owned typed SimulationResult ref."""
-    if isinstance(selector, (str, ArtifactID)):
+    if isinstance(selector, str) or is_artifact_id(selector):
         return SimulationResultRef(artifact_id=ArtifactID.model_validate(selector))
     if isinstance(selector, BaseModel):
         payload: object = selector.model_dump(mode="python")

@@ -2470,13 +2470,6 @@
       "source_module": "polisyos.fabric.data_plane.quarantine",
       "source_root": "fabric",
       "source_file": "src/polisyos/fabric/data_plane/quarantine.py",
-      "target_module": "polisyos.core.artifacts.ids",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.fabric.data_plane.quarantine",
-      "source_root": "fabric",
-      "source_file": "src/polisyos/fabric/data_plane/quarantine.py",
       "target_module": "polisyos.core.artifacts.manifest",
       "target_root": "core"
     },
@@ -14014,13 +14007,6 @@
       "source_root": "scientist",
       "source_file": "src/polisyos/scientist/governance/passes/citation_validator_pass.py",
       "target_module": "polisyos.core.governance.passes.base",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.scientist.governance.passes.confidence_pass",
-      "source_root": "scientist",
-      "source_file": "src/polisyos/scientist/governance/passes/confidence_pass.py",
-      "target_module": "polisyos.core.artifacts.ids",
       "target_root": "core"
     },
     {

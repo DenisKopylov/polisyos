@@ -2858,7 +2858,7 @@ class CanonicalAcquisitionAuthority:
         artifact_id = getattr(ref, "artifact_id", None)
         kind = getattr(ref, "kind", None)
         media_type = getattr(ref, "media_type", None)
-        if not isinstance(artifact_id, ArtifactID):
+        if not artifacts.is_artifact_id(artifact_id):
             raise AcquisitionAuthorityError("live_artifact_ref_invalid")
         selected_profile = getattr(ref, "manifest_profile_sha256", None)
         selected = (

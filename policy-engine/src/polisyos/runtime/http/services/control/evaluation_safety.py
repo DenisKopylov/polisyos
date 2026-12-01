@@ -1619,9 +1619,12 @@ class EvaluationSafetyPersistenceService:
                         raise ValueError("eval_safety_selection_not_established")
                     if (
                         not isinstance(manifest_entry.manifest, core_artifacts.ArtifactManifest)
-                        or not isinstance(
-                            manifest_entry.artifact_ref,
-                            (core_artifacts.ArtifactID, core_artifacts.ArtifactRef),
+                        or not (
+                            core_artifacts.is_artifact_id(manifest_entry.artifact_ref)
+                            or isinstance(
+                                manifest_entry.artifact_ref,
+                                core_artifacts.ArtifactRef,
+                            )
                         )
                         or manifest_entry.manifest.kind != identity.kind
                         or type(manifest_entry.manifest_profile_sha256) is not str
@@ -1685,9 +1688,12 @@ class EvaluationSafetyPersistenceService:
                 raise ValueError("eval_safety_selection_not_established")
             if not isinstance(full_entry.manifest, core_artifacts.ArtifactManifest):
                 raise ValueError("eval_safety_selection_not_established")
-            if not isinstance(
-                full_entry.artifact_ref,
-                (core_artifacts.ArtifactID, core_artifacts.ArtifactRef),
+            if not (
+                core_artifacts.is_artifact_id(full_entry.artifact_ref)
+                or isinstance(
+                    full_entry.artifact_ref,
+                    core_artifacts.ArtifactRef,
+                )
             ):
                 raise ValueError("eval_safety_selection_not_established")
             artifact_id = (

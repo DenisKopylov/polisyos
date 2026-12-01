@@ -7,9 +7,32 @@ import jsonschema
 import pytest
 from pydantic import ValidationError
 
-from polisyos.core.artifacts.ids import ArtifactID
+from polisyos.core.artifacts import ArtifactID, is_artifact_id
 
 DIGEST = "a" * 64
+
+
+def test_artifact_id_guard_uses_nominal_runtime_type() -> None:
+    class DerivedArtifactID(ArtifactID):
+        pass
+
+    class SpoofedArtifactID:
+        @property
+        def __class__(self) -> type[ArtifactID]:
+            callbacks.append("__class__")
+            return ArtifactID
+
+    callbacks: list[str] = []
+    artifact_id = ArtifactID.model_validate(f"sha256:{DIGEST}")
+    derived = DerivedArtifactID.model_validate(f"sha256:{DIGEST}")
+    spoofed = SpoofedArtifactID()
+
+    assert is_artifact_id(artifact_id)
+    assert is_artifact_id(derived)
+    assert isinstance(spoofed, ArtifactID)
+    assert callbacks == ["__class__"]
+    assert not is_artifact_id(spoofed)
+    assert callbacks == ["__class__"]
 
 
 def test_prefix_subclass_cannot_change_normalized_artifact_text() -> None:

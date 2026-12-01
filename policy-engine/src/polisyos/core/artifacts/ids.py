@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Any, ClassVar
+from typing import Annotated, Any, ClassVar, TypeIs
 
 from pydantic import ConfigDict, RootModel, WithJsonSchema, field_validator
 
@@ -143,3 +143,19 @@ class ArtifactID(
     def __str__(self) -> str:
         """Return the canonical wire representation used by APIs and manifests."""
         return self.root
+
+
+def is_artifact_id(value: object) -> TypeIs[ArtifactID]:
+    """Check nominal ArtifactID membership without consulting ``value.__class__``.
+
+    Args:
+        value: Value to check.
+
+    Returns:
+        Whether the value's actual runtime type derives from ``ArtifactID``.
+
+    This deliberately uses the actual runtime type instead of ``isinstance``'s
+    spoofable ``__class__`` fallback. It also avoids dispatching to a custom
+    metaclass hook while keeping subclass membership.
+    """
+    return type.__subclasscheck__(ArtifactID, type(value))

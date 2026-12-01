@@ -13,6 +13,7 @@ from typing import Any, ClassVar
 from uuid import UUID, uuid4
 
 from polisyos.common.logger import get_logger
+from polisyos.core.artifacts import is_artifact_id
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import (
     ArtifactManifest,
@@ -48,7 +49,7 @@ logger = get_logger(__name__)
 
 
 def _to_artifact_id(value: str | ArtifactID) -> ArtifactID:
-    if isinstance(value, ArtifactID):
+    if is_artifact_id(value):
         return value
     if value.startswith(ArtifactID.prefix):
         return ArtifactID.model_validate(value)

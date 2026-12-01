@@ -8,9 +8,12 @@ from typing import Any
 from pydantic import ValidationError
 
 from polisyos.core.artifacts import (
+    ArtifactID,
+    is_artifact_id,
+)
+from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
-from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.contracts.foundry import SimulationResult, SimulationResultRef
 from polisyos.core.contracts.lex import ComplianceIssue, IssueSeverity
@@ -305,7 +308,7 @@ def _resolve_simulation_result_ref(
         ref = state.get("simulation_result_ref")
     if ref is None:
         return None
-    if isinstance(ref, (str, ArtifactID)):
+    if isinstance(ref, str) or is_artifact_id(ref):
         return ArtifactID.model_validate(str(ref))
     selector = SimulationResultRef.model_validate(normalize_artifact_ref(ref))
     if selector.kind != "foundry.simulation_result":

@@ -33,6 +33,7 @@ from polisyos.core.artifacts import (
     VerificationReport,
     artifact_manifest_profile_sha256,
     input_ref_from_artifact_ref,
+    is_artifact_id,
     read_core_input_manifest_profile_bounded,
     read_core_json_artifact_bounded,
     read_core_manifest_profile_bounded,
@@ -2224,7 +2225,7 @@ class _BoundedSemanticInputView:
     def _selector(value: ArtifactID | ArtifactRef | str) -> ArtifactID | ArtifactRef:
         if isinstance(value, ArtifactRef):
             return _core_artifact_ref(value)
-        if isinstance(value, ArtifactID):
+        if is_artifact_id(value):
             return value
         if type(value) is str:
             return ArtifactID.model_validate(value)

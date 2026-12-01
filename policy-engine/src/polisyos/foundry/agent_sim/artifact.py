@@ -25,7 +25,7 @@ from decimal import Decimal, InvalidOperation
 from math import isfinite
 from typing import Any, Generic, Literal, TypeVar, get_args, get_type_hints
 
-from polisyos.core.artifacts import ArtifactStore
+from polisyos.core.artifacts import ArtifactStore, is_artifact_id
 from polisyos.core.artifacts.ids import ArtifactID
 from polisyos.core.artifacts.manifest import ArtifactRef, InputRef, SchemaInfo
 from polisyos.core.artifacts.store import PutOptions
@@ -699,7 +699,7 @@ def _load_artifact_from_cas(
 ) -> AgentPolicyArtifact:
     manifest_reference = (
         manifest_ref
-        if isinstance(manifest_ref, (ArtifactRef, ArtifactID))
+        if isinstance(manifest_ref, ArtifactRef) or is_artifact_id(manifest_ref)
         else ArtifactID.model_validate(manifest_ref)
     )
     manifest_payload = _load_payload(cas, manifest_reference)
@@ -742,7 +742,7 @@ def _load_payload(
 ) -> dict[str, Any]:
     from polisyos.core.artifacts import load_core_json_artifact
 
-    if isinstance(ref, (ArtifactRef, ArtifactID)):
+    if isinstance(ref, ArtifactRef) or is_artifact_id(ref):
         artifact_reference = ref
     else:
         artifact_reference = ArtifactID.model_validate(ref)

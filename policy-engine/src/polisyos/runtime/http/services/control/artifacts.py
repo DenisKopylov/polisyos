@@ -830,7 +830,7 @@ def _existing_authority_result_for_visible_views(
         if manifest.authority is None:
             continue
         candidate_ref = getattr(entry, "artifact_ref", None)
-        if isinstance(candidate_ref, core_artifacts.ArtifactID):
+        if core_artifacts.is_artifact_id(candidate_ref):
             candidate_ref = _make_artifact_ref(
                 str(candidate_ref),
                 kind=manifest.kind,

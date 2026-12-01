@@ -338,7 +338,7 @@ def _source_leaves(
     material_fields = _MATERIAL_FIELDS if version == "v1" else _MATERIAL_FIELDS_V2
 
     def walk(node: object, path: tuple[str | int, ...], reference: bool = False) -> None:
-        if isinstance(node, artifacts.ArtifactID):
+        if artifacts.is_artifact_id(node):
             if not reference:
                 raise GovernedPublicRecordError("source_schema_profile_unsupported")
             leaves[path] = str(node)

@@ -57,7 +57,7 @@ from .graph import (
     NodeStatus,
     resolve_dependency_graph,
 )
-from .ids import ArtifactID
+from .ids import ArtifactID, is_artifact_id
 from .manifest import (
     ArtifactAuthorityInfo as ArtifactAuthorityInfo,
 )
@@ -457,6 +457,7 @@ __all__ = [
     "expected_artifact_manifest_for_write",
     "fsync_directory",
     "input_ref_from_artifact_ref",
+    "is_artifact_id",
     "legacy_default_artifact_id",
     "load_core_json_artifact",
     "load_core_json_frame_records",

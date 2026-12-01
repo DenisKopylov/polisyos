@@ -13,13 +13,13 @@ from pydantic import ValidationError
 
 from polisyos.common import timestamps
 from polisyos.core.artifacts import (
-    ArtifactID,
     ArtifactRef,
     ArtifactWriteOptions,
     CoreJSONArtifactStore,
     ProducerInfo,
     SchemaInfo,
     input_ref_from_artifact_ref,
+    is_artifact_id,
     matches_runtime_protocol_definition,
 )
 from polisyos.core.artifacts import (
@@ -102,7 +102,7 @@ def _as_mapping(value: Any) -> dict[str, Any]:
 def _identity_value(value: Any) -> Any:
     if isinstance(value, Enum):
         value = value.value
-    if isinstance(value, ArtifactID):
+    if is_artifact_id(value):
         return str(value)
     return value
 

@@ -327,11 +327,8 @@ def _prepare_native_model_input_use_historical_approval(
 ) -> Callable[[], None]:
     """Verify original DS9 and PA2 against the actual physical time coordinates."""
     from polisyos.core.artifacts import artifact_ref_for_manifest, load_core_json_artifact
+    from polisyos.runtime.quality import DelegationContract, HumanDecisionRecord
     from polisyos.runtime.quality.agent_action_authority import AgentActionAuthorityDecision
-    from polisyos.runtime.quality.design_axes.mandate_bounded_delegation import (
-        DelegationContract,
-        HumanDecisionRecord,
-    )
 
     from ..model_input_successor_action import ModelInputSuccessorActionError
 

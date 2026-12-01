@@ -40,6 +40,7 @@ from polisyos.runtime.http.resilience import (
 from polisyos.runtime.http.services.control.production_data import (
     production_data_bundle_path,
 )
+from polisyos.runtime.quality import DiagnosticEventPayloadPolicy, RuntimeDiagnosticEventLog
 from polisyos.runtime.quality.attestation import (
     ATTESTATION_SCHEMA_VERSION,
     DIAGNOSTIC_ATTESTATION_SCHEMA_VERSION,
@@ -64,10 +65,6 @@ from polisyos.runtime.quality.diagnostic_events import (
     DIAGNOSTIC_EVENT_SCHEMA_VERSION,
     DiagnosticEvent,
     validate_diagnostic_event,
-)
-from polisyos.runtime.quality.event_log import (
-    DiagnosticEventPayloadPolicy,
-    RuntimeDiagnosticEventLog,
 )
 
 NORMATIVE_APPLICABILITY_REPORT_KIND = "lex.normative_applicability_report"

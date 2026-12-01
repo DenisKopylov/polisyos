@@ -12,9 +12,7 @@ from typing import Any
 from polisyos.fabric.catalog.source_selection_audit import (
     build_fabric_source_selection_trace,
 )
-from polisyos.runtime.quality.data_quality import (
-    build_production_data_quality_report,
-)
+from polisyos.runtime.quality import build_production_data_quality_report
 from polisyos.runtime.quality.production_data_contract_index import (
     ProductionDataContractIndex,
 )

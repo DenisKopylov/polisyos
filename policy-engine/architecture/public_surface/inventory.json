@@ -23096,8 +23096,101 @@
                 "path": "src/polisyos/data_forge/read_api/academic.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 23241,
-                "sha256": "54ddabe3e04821d8a9bde6eb65b5db01c25a613a9e0a74d995e9e477880a754d"
+                "bytes": 15884,
+                "sha256": "2177b63052183af3a94f608a5d43bfc49c51ab6f04c9acc0c8b7bdae9cdde63f"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/academic",
@@ -23527,8 +23620,101 @@
                 "path": "src/polisyos/data_forge/read_api/legal.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 18866,
-                "sha256": "6bcdec489c643fbb30633b2691be147f02ec36bd3bdbcb598c832ee3a0f797ff"
+                "bytes": 14052,
+                "sha256": "3f485e81accaf44fb3c96a3d13cd5cdba4503eeb373543b2b0e9f62fdfabcca8"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/legal",
@@ -23651,8 +23837,46 @@
                 "path": "src/polisyos/data_forge/read_api/ukraine.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 61238,
-                "sha256": "515d5ecf0df543837454a1f238696c7344b115cfbbc016eea737f6d91ba7bce6"
+                "bytes": 58258,
+                "sha256": "93978f6f8109c8a0ca2a1dd42a62d96af572db1a73159726c869a5c4ed543bd5"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/data_forge/read_api/_lazy.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 28942,
+                "sha256": "b3fb4a4c3f462146e7beaee6fc356fa6f5f87c6daf11438a32b3ed0aae769266"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/ukraine",

@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, SupportsFloat, SupportsIndex
 
-from ._lazy import lazy_dir, load_lazy_export
+from polisyos.ir.api import lazy_dir, resolve_lazy_export
+
+from ._lazy import LEGAL_EXPORTS as _EXPORTS
 
 if TYPE_CHECKING:
     import duckdb
@@ -189,74 +191,6 @@ if TYPE_CHECKING:
         generation_basis_matches_members as generation_basis_matches_members,
     )
 
-_LEGAL_DOMAIN = "polisyos.data_forge.domains.legal"
-_LEGAL_SOURCE_RELATION_MODULE = f"{_LEGAL_DOMAIN}.source_relation"
-_EXPORTS = {
-    "CURRENT_LEGAL_SOURCE_RELATION_DISPOSITION": _LEGAL_SOURCE_RELATION_MODULE,
-    "LEGAL_SOURCE_RELATION_REFUSAL": _LEGAL_SOURCE_RELATION_MODULE,
-    "LEGAL_SOURCE_RELATION_REFUSAL_CODE": _LEGAL_SOURCE_RELATION_MODULE,
-    "LegalCandidateTrustTier": _LEGAL_SOURCE_RELATION_MODULE,
-    "LegalSourceRelationDisposition": _LEGAL_SOURCE_RELATION_MODULE,
-    "LegalSourceRelationRefusal": _LEGAL_SOURCE_RELATION_MODULE,
-    "LegalSourceRelationRefusalCode": _LEGAL_SOURCE_RELATION_MODULE,
-    "LegalSourceRelationStatus": _LEGAL_SOURCE_RELATION_MODULE,
-    "LegalSourceRelationVerificationMissingError": _LEGAL_SOURCE_RELATION_MODULE,
-    "current_legal_source_relation_disposition": _LEGAL_SOURCE_RELATION_MODULE,
-    "require_legal_source_relation_verification": _LEGAL_SOURCE_RELATION_MODULE,
-    "BatchConfig": "polisyos.data_forge.domains.legal.batch.config",
-    "EmbeddingGenerationRef": "polisyos.data_forge.kernel.embeddings",
-    "LEGAL_EMBEDDING_PROJECTION_RULE_VERSION": (
-        "polisyos.data_forge.domains.legal.embedding_projection"
-    ),
-    "GenerationIdentity": "polisyos.data_forge.kernel.io.generation_basis",
-    "LegalSearchBenchmarkCase": ("polisyos.data_forge.domains.legal.batch.benchmark_fixtures"),
-    "LEGAL_RUNTIME_MATERIAL_RULE_VERSION": ("polisyos.data_forge.domains.legal.runtime_material"),
-    "LegalRuntimeMaterialError": ("polisyos.data_forge.domains.legal.runtime_material"),
-    "LegalRuntimeMaterialHandle": ("polisyos.data_forge.domains.legal.runtime_material"),
-    "LegalRuntimeMaterialOwner": ("polisyos.data_forge.domains.legal.runtime_material"),
-    "DocSourcePropsV1": "polisyos.data_forge.domains.legal.corpus.index",
-    "GonkaClientPool": "polisyos.data_forge.domains.legal.batch.spo_client",
-    "LEGAL_BATCH_RUNTIME_MODULE": _LEGAL_DOMAIN,
-    "ThresholdAtom": "polisyos.data_forge.domains.legal.contracts",
-    "LegalShadowArtifact": _LEGAL_DOMAIN,
-    "LegalShadowBundle": _LEGAL_DOMAIN,
-    "LegalShadowDiff": _LEGAL_DOMAIN,
-    "LegalStageManifest": _LEGAL_DOMAIN,
-    "NPADocument": "polisyos.data_forge.domains.legal.batch.xml_parser",
-    "ProgressTracker": "polisyos.data_forge.domains.legal.batch.progress",
-    "ProvisionEntryV1": "polisyos.data_forge.domains.legal.corpus.index",
-    "ProvisionIndexV1": "polisyos.data_forge.domains.legal.corpus.index",
-    "SPO_LIGHT_BATCH_SYSTEM_PROMPT": "polisyos.data_forge.domains.legal.batch.spo_prompts",
-    "SPO_LIGHT_SYSTEM_PROMPT": "polisyos.data_forge.domains.legal.batch.spo_prompts",
-    "VersionEntryV1": "polisyos.data_forge.domains.legal.corpus.index",
-    "VersionIndexV1": "polisyos.data_forge.domains.legal.corpus.index",
-    "_group_items_by_request_budget": "polisyos.data_forge.domains.legal.batch.spo_utils",
-    "build_spo_light_batch_user_prompt": "polisyos.data_forge.domains.legal.batch.spo_prompts",
-    "build_spo_light_user_prompt": "polisyos.data_forge.domains.legal.batch.spo_prompts",
-    "compare_lex_shadow_bundles": _LEGAL_DOMAIN,
-    "collect_amendment_quality_metrics": (
-        "polisyos.data_forge.domains.legal.batch.amendment_metrics"
-    ),
-    "derive_encoder_identity": "polisyos.data_forge.kernel.embeddings",
-    "embedding_generation_matches_encoder": "polisyos.data_forge.kernel.embeddings",
-    "generation_basis_matches_members": "polisyos.data_forge.kernel.io.generation_basis",
-    "entity_embedding_text": "polisyos.data_forge.domains.legal.embedding_projection",
-    "fact_embedding_text": "polisyos.data_forge.domains.legal.embedding_projection",
-    "export_normative_claim_sets": "polisyos.data_forge.domains.legal.batch.claim_bridge",
-    "iter_documents": "polisyos.data_forge.domains.legal.batch.xml_parser",
-    "legal_search_benchmark_cases": ("polisyos.data_forge.domains.legal.batch.benchmark_fixtures"),
-    "load_doc_source_props": "polisyos.data_forge.domains.legal.corpus.index",
-    "load_lex_shadow_bundle": _LEGAL_DOMAIN,
-    "load_provision_index": "polisyos.data_forge.domains.legal.corpus.index",
-    "load_version_index": "polisyos.data_forge.domains.legal.corpus.index",
-    "hnsw_index_matches_vectors": "polisyos.data_forge.kernel.embeddings",
-    "legal_embedding_generator_rule_version": "polisyos.data_forge.kernel.embeddings",
-    "provision_embedding_text": "polisyos.data_forge.domains.legal.embedding_projection",
-    "resolve_embedding_generation": "polisyos.data_forge.kernel.embeddings",
-    "resolve_active_version": "polisyos.data_forge.domains.legal.corpus.versioning",
-    "run_batch_pipeline": "polisyos.data_forge.domains.legal.batch.pipeline",
-}
-
 _FACT_SELECT_FIELDS: tuple[tuple[str, str], ...] = (
     ("fact_id", "''"),
     ("subject_en", "''"),
@@ -306,7 +240,7 @@ class LegalKnowledgeGraphFact:
 
 def __getattr__(name: str) -> object:
     """Lazily resolve legal exports without importing domain internals at module import."""
-    return load_lazy_export(name, exports=_EXPORTS, module_name=__name__, namespace=globals())
+    return resolve_lazy_export(name, exports=_EXPORTS, namespace=globals())
 
 
 def __dir__() -> list[str]:
@@ -322,17 +256,11 @@ def search_legal_knowledge_graph(
 ) -> list[LegalKnowledgeGraphFact]:
     """Search a published Legal knowledge graph without importing legacy Lex facades."""
 
-    require_relation = load_lazy_export(
-        "require_legal_source_relation_verification",
-        exports={
-            "require_legal_source_relation_verification": (
-                "polisyos.data_forge.domains.legal.source_relation"
-            )
-        },
-        module_name=__name__,
-        namespace=globals(),
+    from polisyos.data_forge.domains.legal.source_relation import (
+        require_legal_source_relation_verification,
     )
-    require_relation()
+
+    require_legal_source_relation_verification()
 
     import duckdb
 

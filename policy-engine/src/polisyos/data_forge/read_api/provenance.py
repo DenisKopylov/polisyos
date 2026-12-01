@@ -4,21 +4,19 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._lazy import lazy_dir, load_lazy_export
+from polisyos.ir.api import lazy_dir, resolve_lazy_export
+
+from ._lazy import PROVENANCE_EXPORTS as _EXPORTS
 
 if TYPE_CHECKING:
     from polisyos.data_forge._impl.provenance_manifest import (
         OfficialSnapshotAnswer as OfficialSnapshotAnswer,
     )
 
-_EXPORTS = {
-    "OfficialSnapshotAnswer": "polisyos.data_forge._impl.provenance_manifest",
-}
-
 
 def __getattr__(name: str) -> object:
     """Resolve a provenance DTO only when the consumer requests it."""
-    return load_lazy_export(name, exports=_EXPORTS, module_name=__name__, namespace=globals())
+    return resolve_lazy_export(name, exports=_EXPORTS, namespace=globals())
 
 
 def __dir__() -> list[str]:

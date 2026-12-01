@@ -10,16 +10,15 @@ import os
 import sys
 from pathlib import Path
 from queue import Empty
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 READ_API_MODULES = (
     "polisyos.data_forge.read_api",
     "polisyos.data_forge.read_api.academic",
     "polisyos.data_forge.read_api.catalog",
     "polisyos.data_forge.read_api.legal",
+    "polisyos.data_forge.read_api.provenance",
     "polisyos.data_forge.read_api.ukraine",
 )
 
@@ -248,7 +247,7 @@ def test_conflicting_static_bindings_fail_for_every_mapped_export() -> None:
         for public_name, (owner, attribute) in exports.items():
             wrong_owner = "polisyos.data_forge.read_api"
             if wrong_owner == owner:
-                wrong_owner = "polisyos.data_forge.read_api._lazy"
+                wrong_owner = "polisyos.ir.api"
             for scope in scope_modes:
                 for variant in binding_variants:
                     if variant == "wrong_owner":
@@ -369,7 +368,9 @@ def _cold_import_probe_worker(module_name: str, product_root: Path, result_queue
     result_queue.put({"facade": module_name, "checked": len(resolved)})
 
 
+@pytest.mark.parametrize("module_name", READ_API_MODULES)
 def test_every_mapped_export_stays_lazy_and_preserves_owner_identity(
+    module_name: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     product_root = _product_root()
@@ -379,28 +380,25 @@ def test_every_mapped_export_stays_lazy_and_preserves_owner_identity(
     )
     monkeypatch.setenv("PYTHONPATH", python_path)
     context = multiprocessing.get_context("spawn")
-    for module_name in READ_API_MODULES:
-        result_queue = context.Queue()
-        process = context.Process(
-            target=_cold_import_probe_worker,
-            args=(module_name, product_root, result_queue),
-        )
-        process.start()
-        process.join(timeout=60)
-        if process.is_alive():
-            process.terminate()
-            process.join()
-            raise AssertionError(f"cold import probe timed out for {module_name}")
-        assert process.exitcode == 0
-        try:
-            receipt = result_queue.get(timeout=2)
-        except Empty as error:
-            raise AssertionError(
-                f"cold import probe returned no receipt for {module_name}"
-            ) from error
-        finally:
-            result_queue.close()
-        assert receipt == {
-            "facade": module_name,
-            "checked": len(_module_exports(module_name)),
-        }
+    result_queue = context.Queue()
+    process = context.Process(
+        target=_cold_import_probe_worker,
+        args=(module_name, product_root, result_queue),
+    )
+    process.start()
+    process.join(timeout=60)
+    if process.is_alive():
+        process.terminate()
+        process.join()
+        raise AssertionError(f"cold import probe timed out for {module_name}")
+    assert process.exitcode == 0
+    try:
+        receipt = result_queue.get(timeout=2)
+    except Empty as error:
+        raise AssertionError(f"cold import probe returned no receipt for {module_name}") from error
+    finally:
+        result_queue.close()
+    assert receipt == {
+        "facade": module_name,
+        "checked": len(_module_exports(module_name)),
+    }

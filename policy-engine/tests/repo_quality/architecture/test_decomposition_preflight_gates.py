@@ -8993,6 +8993,38 @@ def test_dynamic_import_postponed_annotated_assignment_preserves_fail_closed_con
     assert registry_path.read_bytes() == registered_bytes
 
 
+def test_dynamic_import_qualifies_data_forge_academic_seed_through_its_selected_map() -> None:
+    """The actual Academic export requires both the declared map and the selected seed."""
+    facade = REPO_ROOT / "src/polisyos/data_forge/read_api/academic.py"
+    map_owner = REPO_ROOT / "src/polisyos/data_forge/read_api/_lazy.py"
+    seed = REPO_ROOT / "src/polisyos/data_forge/domains/academic/knowledge/canonical_seed.py"
+    resolver = REPO_ROOT / "src/polisyos/ir/api.py"
+    module = "polisyos.data_forge.read_api.academic"
+    provider = "polisyos.data_forge.domains.academic.knowledge.canonical_seed"
+    paths = (facade, map_owner, seed, resolver)
+    context = preflight._dynamic_read_source_context(paths, repo_root=REPO_ROOT)
+    bindings = preflight._DynamicImportSourceBindings(paths, source_context=context)
+    selected = bindings.import_binding(module, "CANONICAL_VARIABLES")
+    assert selected.kind not in {"unknown", "ambiguous"}
+    assert selected == bindings.import_binding(provider, "CANONICAL_VARIABLES")
+    assert not preflight._is_guarded_importer_binding(selected)
+    member = context.member_for_path(facade)
+    assert member is not None
+    scanner = preflight._DynamicImportSourceScanner(
+        member.path,
+        relative_path=member.relative_path,
+        source_bindings=bindings,
+        source_context=context,
+    )
+    assert scanner.scan(context.tree_for(member)) == []
+
+    for removed in (map_owner, seed):
+        remaining = tuple(path for path in paths if path != removed)
+        pruned = preflight._dynamic_read_source_context(remaining, repo_root=REPO_ROOT)
+        incomplete = preflight._DynamicImportSourceBindings(remaining, source_context=pruned)
+        assert incomplete.import_binding(module, "CANONICAL_VARIABLES").kind == "ambiguous"
+
+
 def test_dynamic_import_source_bindings_map_every_curated_lazy_facade_export(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

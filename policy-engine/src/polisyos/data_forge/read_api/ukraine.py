@@ -23,8 +23,9 @@ from polisyos.core import artifacts as core_artifacts
 from polisyos.data_forge._ukraine_release_contracts import (
     D5ReleaseHandoffRequest as D5ReleaseHandoffRequest,
 )
+from polisyos.ir.api import lazy_dir, resolve_lazy_export
 
-from ._lazy import lazy_dir, load_lazy_export
+from ._lazy import UKRAINE_EXPORTS as _EXPORTS
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -61,9 +62,6 @@ if TYPE_CHECKING:
     )
     from polisyos.data_forge.domains.ukraine import (
         DemographyRoleProjection as DemographyRoleProjection,
-    )
-    from polisyos.data_forge.domains.ukraine import (
-        DemographySourceEvidence as DemographySourceEvidence,
     )
     from polisyos.data_forge.domains.ukraine import (
         DemographySourceRequest as DemographySourceRequest,
@@ -152,6 +150,9 @@ if TYPE_CHECKING:
     from polisyos.data_forge.domains.ukraine.contracts import (
         RealBacktestBundleContract as RealBacktestBundleContract,
     )
+    from polisyos.data_forge.domains.ukraine.demography.source_inventory import (
+        DemographySourceEvidence as DemographySourceEvidence,
+    )
     from polisyos.data_forge.domains.ukraine.manifests import (
         ArtifactRecord as ArtifactRecord,
     )
@@ -177,63 +178,9 @@ if TYPE_CHECKING:
         load_manifest as load_manifest,
     )
 
-_UKRAINE_DOMAIN = "polisyos.data_forge.domains.ukraine"
-_UKRAINE_OBSERVATION = "polisyos.data_forge.domains.ukraine.builders.observation"
 REAL_BACKTEST_BUNDLE_CONTRACT_FQN = (
     "polisyos.data_forge.domains.ukraine.contracts.RealBacktestBundleContract"
 )
-_EXPORTS = {
-    "UKRAINE_ASSET_GROUP": _UKRAINE_DOMAIN,
-    "UKRAINE_DEMOGRAPHY_DONOR_POOL_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_DEMOGRAPHY_PRIORS_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_DEMOGRAPHY_SOURCE_INVENTORY_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_DEMOGRAPHY_TARGETS_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_NORMALIZED_SOURCES_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_RAW_SOURCES_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_READINESS_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_SOURCE_CONFIG_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_STATIC_AGING_INPUTS_KEY": _UKRAINE_DOMAIN,
-    "UKRAINE_PERIOD_PROJECTION_VERSION": _UKRAINE_OBSERVATION,
-    "project_ukraine_observation_periods": _UKRAINE_OBSERVATION,
-    "DemographyRoleProjection": _UKRAINE_DOMAIN,
-    "DemographySourceEvidence": "polisyos.data_forge.domains.ukraine.demography.source_inventory",
-    "DemographySourceRequest": _UKRAINE_DOMAIN,
-    "HistoricalLayoutRequest": _UKRAINE_DOMAIN,
-    "InventorySourceRequest": _UKRAINE_DOMAIN,
-    "SourceResolutionRefusalError": _UKRAINE_DOMAIN,
-    "UkraineDemographyArtifacts": _UKRAINE_DOMAIN,
-    "UkraineLexPreShardDiff": _UKRAINE_DOMAIN,
-    "UkraineLexPreShardSummary": _UKRAINE_DOMAIN,
-    "UkraineLexShardEntry": _UKRAINE_DOMAIN,
-    "UkraineLexShardPassSummary": _UKRAINE_DOMAIN,
-    "UkraineReadinessSummary": _UKRAINE_DOMAIN,
-    "UkraineShadowArtifact": _UKRAINE_DOMAIN,
-    "UkraineShadowBundle": _UKRAINE_DOMAIN,
-    "UkraineShadowDiff": _UKRAINE_DOMAIN,
-    "UkraineSourceSummary": _UKRAINE_DOMAIN,
-    "CalibrationBundleManifest": "polisyos.data_forge.domains.ukraine.manifests",
-    "ReleaseManifest": "polisyos.data_forge.domains.ukraine.manifests",
-    "ArtifactRecord": "polisyos.data_forge.domains.ukraine.manifests",
-    "D5ReleaseHandoffRequest": "polisyos.data_forge._ukraine_release_contracts",
-    "HouseholdDiagnosticPanelBasis": "polisyos.data_forge.domains.ukraine.manifests",
-    "NormalizedArtifactManifest": "polisyos.data_forge.domains.ukraine.manifests",
-    "SourceSnapshotManifest": "polisyos.data_forge.domains.ukraine.manifests",
-    "directory_tree_entries": "polisyos.data_forge.domains.ukraine.manifests",
-    "build_household_diagnostic_panel": "polisyos.data_forge.domains.ukraine.builders.demography",
-    "RealBacktestBundleContract": "polisyos.data_forge.domains.ukraine.contracts",
-    "compare_lex_pre_shard_summaries": _UKRAINE_DOMAIN,
-    "compare_ukraine_shadow_bundles": _UKRAINE_DOMAIN,
-    "infer_lex_snapshot_label": _UKRAINE_DOMAIN,
-    "lex_pre_shard_index": _UKRAINE_DOMAIN,
-    "lex_pre_shard_pass_name": _UKRAINE_DOMAIN,
-    "load_demography_artifacts": _UKRAINE_DOMAIN,
-    "load_donor_pool": _UKRAINE_DOMAIN,
-    "load_lex_pre_shard_summary": _UKRAINE_DOMAIN,
-    "load_manifest": "polisyos.data_forge.domains.ukraine.manifests",
-    "load_reconciled_targets": _UKRAINE_DOMAIN,
-    "load_transition_priors": _UKRAINE_DOMAIN,
-    "load_ukraine_shadow_bundle": _UKRAINE_DOMAIN,
-}
 
 
 def _validate_sha256_reference(value: str) -> str:
@@ -1407,7 +1354,7 @@ def load_demography_candidate_artifacts(
 
 def __getattr__(name: str) -> object:
     """Lazily resolve Ukraine exports without importing domain internals at module import."""
-    return load_lazy_export(name, exports=_EXPORTS, module_name=__name__, namespace=globals())
+    return resolve_lazy_export(name, exports=_EXPORTS, namespace=globals())
 
 
 def __dir__() -> list[str]:

@@ -36,9 +36,9 @@
     "docs/research/policy-operations/int-r5/survey-source-manifest.md": "23b6d00e4ae97da1dd1225219532ab6ef99da0f7b67d70787ca91fd24be683f9",
     "docs/research/policy-operations/int-r6/05-red-first-fixtures-and-phased-deployment.md": "9588951ae3c4e095d2060198a104607302a11dfdfb8104fa6b6228fb53023a05",
     "docs/research/policy-operations/ops-r5-monitoring-diagnosis-and-adaptation.md": "9d675431ac3f556f5511be2990a5a7d2fdef2ae3a6df88c2033be33acb7c8918",
-    "src/polisyos/fabric/evidence/ceiling_relations.py": "2ae399ddc29f4145852590c047ec305a612e9ac02d21830d19dadabcd20b11dd",
+    "src/polisyos/fabric/evidence/ceiling_relations.py": "0a9d217bfd44b444e816ed9e351534330600313d414c41950781b10e8de1cc5a",
     "src/polisyos/fabric/evidence/ceiling_vocabulary.json": "1cee5fd826dbc917fbf604b67cd55f3e7ad4579da216ebe81b31d52538a0324b",
-    "src/polisyos/fabric/evidence/non_data_acquisition.py": "92c64d1f4e29b2f8ccf58de2362f0fdd1c943e39258d80cd699bc75411fd1910"
+    "src/polisyos/fabric/evidence/non_data_acquisition.py": "faaf1210dd495cb729f8120913da791a3b6538d61e795be46cd69d8cece64404"
   },
   "vocabularies": [
     {

@@ -27,11 +27,16 @@ export function ComparisonFramePanel({
             {frame.run_a} {t("pages.runs.policyDiff.to")} {frame.run_b}
           </h2>
           <p className="text-muted mt-1 text-sm">
-            {t("pages.runs.policyDiff.comparableMetrics", {
-              count: frame.metric_set?.length ?? 0,
-            })}{" "}
-            · {frame.population ?? t("pages.runs.policyDiff.populationUnknown")}{" "}
-            · {frame.unit_policy}
+            {comparability.status === "compatible" ? (
+              <>
+                {t("pages.runs.policyDiff.comparableMetrics", {
+                  count: frame.metric_set?.length ?? 0,
+                })}
+                {" · "}
+              </>
+            ) : null}
+            {frame.population ?? t("pages.runs.policyDiff.populationUnknown")} ·{" "}
+            {frame.unit_policy}
           </p>
         </div>
         <Badge kind="neutral">{comparability.status}</Badge>

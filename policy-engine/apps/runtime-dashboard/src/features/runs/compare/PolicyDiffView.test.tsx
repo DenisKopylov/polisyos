@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { CompareRunsPayload } from "@/api/validators";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { server } from "@/test/msw/server";
@@ -10,11 +11,17 @@ import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
 import { renderWithProviders } from "@/test/render";
 
 import { PolicyDiffView } from "./PolicyDiffView";
+import type { CompareRunsDelta } from "./compare-types";
 import { policyDiffFixture } from "./fixtures";
 import { toDisplayDeltas } from "./useDiffData";
 
 const { exportJsonMock } = vi.hoisted(() => ({
   exportJsonMock: vi.fn(),
+}));
+
+vi.mock("@/shared/lib/constants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/shared/lib/constants")>()),
+  API_BASE_URL: window.location.origin,
 }));
 
 vi.mock("@/shared/ui", async (importOriginal) => {
@@ -197,6 +204,11 @@ describe("PolicyDiffView", () => {
 
     expect(await screen.findByTestId("policy-diff-view")).toBeInTheDocument();
     expect(await screen.findByText("Comparison frame")).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole("region", { name: "Comparison frame" }),
+      ).getByText(/2 comparable metrics/i),
+    ).toBeVisible();
     expect(screen.getByText("Causal deltas")).toBeInTheDocument();
     expect(screen.getAllByText("Employment rate").length).toBeGreaterThan(0);
     expect(screen.getByText("Provenance drift")).toBeInTheDocument();
@@ -253,6 +265,197 @@ describe("PolicyDiffView", () => {
     expect(distribution.getByText("p90")).toBeVisible();
     expect(distribution.getByRole("definition")).toHaveTextContent("0");
     expect(distribution.queryByText("Unavailable")).not.toBeInTheDocument();
+  });
+
+  describe("FG-06 mounted comparison", () => {
+    const frame: CompareRunsPayload["comparison_frame"] = {
+      ...policyDiffFixture.comparison_frame,
+      metric_set: ["unemployment_rate"],
+      population: null,
+      temporal_scope: null,
+      assumption_set: [],
+    };
+    const unbound: CompareRunsPayload = {
+      ...policyDiffFixture,
+      comparison_frame: frame,
+      temporal_scope: null,
+      comparability: {
+        status: "warning",
+        warnings: [
+          "population_not_established",
+          "measurement_period_not_established",
+          "measurement_method_not_established",
+          "desired_direction_not_established",
+        ],
+        blocked_reasons: [],
+      },
+      deltas: [],
+    };
+
+    function readComparison(payload: CompareRunsPayload) {
+      const requests: string[][] = [];
+      server.use(
+        http.get("*/api/v1/runs/compare", ({ request }) => {
+          const url = new URL(request.url);
+          requests.push([
+            url.pathname,
+            url.searchParams.get("a") ?? "",
+            url.searchParams.get("b") ?? "",
+          ]);
+          return HttpResponse.json(payload);
+        }),
+      );
+      renderPolicyDiffView();
+      return requests;
+    }
+
+    function unemploymentDelta(
+      marginalIntervals?: readonly [[number, number], [number, number]],
+    ): CompareRunsDelta {
+      const [template] = policyDiffFixture.deltas ?? [];
+      if (!template?.a || !template.b || !template.delta_absolute) {
+        throw new Error("Comparison fixture must provide its quantity fields");
+      }
+      const unit = { code: "%", system: "ucum", display: "percent" } as const;
+      const uncertainty = (bounds: [number, number] | undefined) =>
+        bounds
+          ? {
+              ci_95: bounds,
+              method: "bootstrap",
+              identifiability: "estimated" as const,
+              quantiles: { "0.5": 5 },
+              disputed: false,
+            }
+          : null;
+      const a = {
+        ...template.a,
+        metric_id: "unemployment_rate",
+        label: "Unemployment rate",
+        point: 10,
+        time: null,
+        uncertainty: uncertainty(marginalIntervals?.[0]),
+        unit,
+      };
+      const b = {
+        ...template.b,
+        metric_id: "unemployment_rate",
+        label: "Unemployment rate",
+        point: 14,
+        time: null,
+        uncertainty: uncertainty(marginalIntervals?.[1]),
+        unit,
+      };
+      const deltaAbsolute = {
+        ...template.delta_absolute,
+        metric_id: "unemployment_rate.delta_absolute",
+        label: "Unemployment rate absolute delta",
+        point: 4,
+        time: null,
+        uncertainty: null,
+        unit,
+      };
+      return {
+        ...template,
+        metric_id: "unemployment_rate",
+        label: "Unemployment rate",
+        a,
+        b,
+        delta_absolute: deltaAbsolute,
+        delta_relative: {
+          ...deltaAbsolute,
+          metric_id: "unemployment_rate.delta_relative",
+          label: "Unemployment rate relative delta",
+          point: 0.4,
+          unit: { code: "1", system: "ucum", display: "ratio" },
+        },
+        delta_distribution: {
+          ci_overlap: marginalIntervals ? true : null,
+          mean_shift: null,
+          median_shift: marginalIntervals ? 0 : null,
+          quantiles: marginalIntervals ? { "0.5": 0 } : {},
+        },
+        significance: "uncertain",
+        dominance: "none",
+      };
+    }
+
+    it("keeps the +4 unemployment change numeric without direction or intervals", async () => {
+      const requests = readComparison({
+        ...unbound,
+        deltas: [unemploymentDelta()],
+      });
+
+      const outcome = await screen.findByRole("article", {
+        name: "Unemployment rate uncertain",
+      });
+      expect(within(outcome).getByText("+4.00", { exact: true })).toBeVisible();
+      expect(
+        screen.getByText("desired_direction_not_established"),
+      ).toBeVisible();
+      const summary = within(
+        screen.getByRole("region", { name: "Comparison frame" }),
+      );
+      expect(summary.getByText("warning", { exact: true })).toBeVisible();
+      expect(
+        summary.queryByText(/1 comparable metric/i),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/^improved$/i)).not.toBeInTheDocument();
+      expect(
+        within(
+          screen.getByRole("region", { name: "Distribution delta" }),
+        ).getByText("Unavailable"),
+      ).toBeVisible();
+      expect(requests).toEqual([["/api/v1/runs/compare", "run-a", "run-b"]]);
+    });
+
+    it("distinguishes overlap, nonzero point change and an observed zero quantile difference", async () => {
+      const requests = readComparison({
+        ...unbound,
+        deltas: [
+          unemploymentDelta([
+            [9, 12],
+            [11, 15],
+          ]),
+        ],
+      });
+
+      const distribution = within(
+        await screen.findByRole("region", { name: "Distribution delta" }),
+      );
+      expect(distribution.getByText("CI overlaps")).toBeVisible();
+      expect(distribution.getByText("0.5", { selector: "dt" })).toBeVisible();
+      expect(distribution.getByRole("definition")).toHaveTextContent(/^0$/);
+      expect(
+        within(
+          screen.getByRole("article", { name: "Unemployment rate uncertain" }),
+        ).getByText("+4.00", { exact: true }),
+      ).toBeVisible();
+      expect(screen.queryByText(/^improved$/i)).not.toBeInTheDocument();
+      expect(requests).toEqual([["/api/v1/runs/compare", "run-a", "run-b"]]);
+    });
+
+    it("does not advertise a comparable metric when the only matching metric has incompatible units", async () => {
+      const requests = readComparison({
+        ...unbound,
+        comparability: {
+          ...unbound.comparability,
+          status: "blocked",
+          blocked_reasons: ["no_compatible_metric_units"],
+        },
+      });
+
+      expect(await screen.findByText("No safe deltas to render")).toBeVisible();
+      const summary = within(
+        screen.getByRole("region", { name: "Comparison frame" }),
+      );
+      expect(summary.getByText("blocked", { exact: true })).toBeVisible();
+      expect(summary.getByText("no_compatible_metric_units")).toBeVisible();
+      expect(screen.queryByText("Causal deltas")).not.toBeInTheDocument();
+      expect(
+        summary.queryByText(/1 comparable metric/i),
+      ).not.toBeInTheDocument();
+      expect(requests).toEqual([["/api/v1/runs/compare", "run-a", "run-b"]]);
+    });
   });
 
   it("keeps a seventh populated quantile row after six empty rows", async () => {

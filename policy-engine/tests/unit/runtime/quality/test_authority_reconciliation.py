@@ -56,6 +56,7 @@ from polisyos.runtime.quality.authority import (
 from polisyos.runtime.quality.authority_reconciliation import (
     AuthorityReconciliationError,
     _capture_bytes_read,
+    _safe_sha256_hex,
     reconcile_authority_event,
     reconcile_authority_ref,
     resolve_authority_diagnostic_event_ref,
@@ -2815,3 +2816,17 @@ def test_read_retry_policy_leaves_custom_backend_and_cas_writes_single_call(
         release.set()
         assert finished.wait(timeout=1.0)
         guarded.close()
+
+
+def test_safe_sha256_hex_keeps_none_and_malformed_mapping() -> None:
+    class _TextSubclass(str):
+        def __str__(self) -> str:
+            raise AssertionError("custom string conversion must not run")
+
+        def lower(self) -> str:
+            raise AssertionError("custom lowercase conversion must not run")
+
+    assert _safe_sha256_hex(_TextSubclass("A" * 64)) == "a" * 64
+    assert _safe_sha256_hex("g" * 64) is None
+    assert _safe_sha256_hex(None) is None
+    assert _safe_sha256_hex(object()) is None

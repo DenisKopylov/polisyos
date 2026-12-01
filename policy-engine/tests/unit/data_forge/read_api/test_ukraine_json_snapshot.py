@@ -20,6 +20,7 @@ from polisyos.data_forge.read_api.ukraine import (
     VerifiedUkraineReleaseArtifacts,
     VerifiedUkraineStageArtifact,
     VerifiedUkraineStageArtifacts,
+    _validate_sha256_hex,
     read_ukraine_json_snapshot,
 )
 
@@ -360,3 +361,17 @@ def test_selected_profile_and_content_digest_fields_keep_distinct_canonical_form
         assert model(**fields)
         with pytest.raises(ValidationError):
             model(**{**fields, digest_field: f"sha256:{digest}"})
+
+
+def test_content_digest_conversion_uses_native_text_and_canonical_core_id() -> None:
+    class _TextSubclass(str):
+        def __str__(self) -> str:
+            raise AssertionError("custom string conversion must not run")
+
+        def __format__(self, format_spec: str) -> str:
+            raise AssertionError("custom string formatting must not run")
+
+        def lower(self) -> str:
+            raise AssertionError("custom lowercase conversion must not run")
+
+    assert _validate_sha256_hex(_TextSubclass("A" * 64)) == "a" * 64

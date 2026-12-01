@@ -321,7 +321,7 @@ def normalize_artifact_id(value: str) -> ArtifactID:
     if _SHA256_PREF_RE.fullmatch(value):
         return ArtifactID.model_validate(value)
     if _SHA256_HEX_RE.fullmatch(value):
-        return ArtifactID.from_sha256_hex(value)
+        return ArtifactID(f"sha256:{str.__str__(value)}")
     raise ValueError(f"Invalid artifact reference: {value}")
 
 

@@ -16703,8 +16703,8 @@
                 "path": "src/polisyos/scientist/replay/deterministic.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 46725,
-                "sha256": "3de4c7c386b7f2b5c976240f6958a11c00c911d117f54dfc4d9ff18caa647ffa"
+                "bytes": 46734,
+                "sha256": "eb4a3ad1605f8244ac46717089df63d324e20bd965883944fff5561a9d6bacf1"
               },
               {
                 "path": "src/polisyos/scientist/replay/deterministic",
@@ -24029,8 +24029,8 @@
                 "path": "src/polisyos/data_forge/read_api/ukraine.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 58258,
-                "sha256": "93978f6f8109c8a0ca2a1dd42a62d96af572db1a73159726c869a5c4ed543bd5"
+                "bytes": 58267,
+                "sha256": "d3c1c18d366388ed7c1f878c59caa8059a18ee7595290820f125d351bdb58109"
               },
               {
                 "path": "src/polisyos/data_forge/read_api/_lazy.py",

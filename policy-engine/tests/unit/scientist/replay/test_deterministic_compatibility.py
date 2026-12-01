@@ -4,6 +4,14 @@ import importlib
 import importlib.util
 import inspect
 
+import pytest
+
+from polisyos.core.artifacts.ids import ArtifactID
+from polisyos.scientist.replay.deterministic import (
+    normalize_artifact_id,
+    try_parse_artifact_id,
+)
+
 EXPECTED_PUBLIC_SYMBOLS = (
     "CompletenessLevel",
     "CompletenessReport",
@@ -80,3 +88,25 @@ def test_scientist_replay_consumers_bind_to_the_canonical_owner() -> None:
         verification._measure_replayable_audit_bundle_admission
         is canonical._measure_replayable_audit_bundle_admission
     )
+
+
+def test_artifact_id_normalizers_preserve_wire_and_failure_mapping() -> None:
+    digest = "a" * 64
+    expected = ArtifactID(f"sha256:{digest}")
+
+    assert normalize_artifact_id(digest) == expected
+    assert normalize_artifact_id(str(expected)) == expected
+    assert try_parse_artifact_id(digest) == expected
+    assert try_parse_artifact_id(str(expected)) == expected
+
+    invalid_values = (
+        "A" * 64,
+        f"sha256:{'A' * 64}",
+        f"sha256:{'g' * 64}",
+        "not-an-id",
+    )
+    for invalid in invalid_values:
+        with pytest.raises(ValueError, match="Invalid artifact reference"):
+            normalize_artifact_id(invalid)
+        assert try_parse_artifact_id(invalid) is None
+    assert try_parse_artifact_id(object()) is None

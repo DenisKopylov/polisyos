@@ -190,7 +190,7 @@ def _validate_sha256_reference(value: str) -> str:
 
 def _validate_sha256_hex(value: str) -> str:
     """Validate a bare SHA-256 content digest with Core's canonical parser."""
-    return core_artifacts.ArtifactID.from_sha256_hex(value).hex
+    return core_artifacts.ArtifactID(f"sha256:{str.__str__(value)}").hex
 
 
 # Selected references/profile digests include their canonical algorithm prefix.

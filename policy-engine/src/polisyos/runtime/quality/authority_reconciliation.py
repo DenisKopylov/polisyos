@@ -180,7 +180,7 @@ def _safe_sha256_hex(value: str | None) -> str | None:
     if not isinstance(value, str):
         return None
     try:
-        return ArtifactID.from_sha256_hex(value).hex
+        return ArtifactID(f"sha256:{str.__str__(value)}").hex
     except (TypeError, ValueError):
         return None
 

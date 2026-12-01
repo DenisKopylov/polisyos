@@ -235,9 +235,7 @@ describe("DashboardPage", () => {
       screen.getByPlaceholderText(toolbar.viewNamePlaceholder),
       "My queue order",
     );
-    await user.click(
-      screen.getByRole("button", { name: toolbar.save, exact: true }),
-    );
+    await user.click(screen.getByRole("button", { name: toolbar.save }));
     expect(localStorage.getItem(analystLayoutStorageKey)).toContain(
       "My queue order",
     );

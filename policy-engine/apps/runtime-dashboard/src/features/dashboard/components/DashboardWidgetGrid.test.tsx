@@ -98,7 +98,7 @@ describe("DashboardWidgetGrid keyboard layout", () => {
 
     await user.click(screen.getByRole("button", { name: "Save view" }));
     await user.type(screen.getByPlaceholderText("View name"), "Keyboard order");
-    await user.click(screen.getByRole("button", { name: "Save", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
     await user.click(
       screen.getByRole("button", { name: "Hide Action queue widget" }),
     );

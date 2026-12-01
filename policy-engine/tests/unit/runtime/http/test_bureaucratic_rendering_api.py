@@ -150,6 +150,10 @@ def test_bureaucratic_render_resolves_the_exact_selected_manifest_profile(
 def test_bureaucratic_render_supports_all_first_class_genres(runtime_api_env) -> None:
     client = runtime_api_env["client"]
     packet_id = runtime_api_env["decision_packet_artifact_id"]
+    store = runtime_api_env["app"].state.runtime_api_ctx.store
+    artifact_id = ArtifactID.model_validate(packet_id)
+    selected_manifest = _runtime_api_request(runtime_api_env, store.get_manifest, artifact_id)
+    selected_profile = artifact_manifest_profile_sha256(selected_manifest)
     genres = {
         "postanova_kmu": "ua.kmu.postanova.v1",
         "zakonoproekt": "ua.rada.zakonoproekt.v1",
@@ -158,9 +162,22 @@ def test_bureaucratic_render_supports_all_first_class_genres(runtime_api_env) ->
     }
 
     for genre, template_id in genres.items():
+        request_body = {"genre": genre, "jurisdiction": "ua", "trust_view": False}
+        if genre == "zakonoproekt":
+            request_body.update(
+                {
+                    "manifest_profile_sha256": selected_profile,
+                    "template_version": template_id,
+                    "temporal_scope": {
+                        "valid_at": "2026-02-11T12:00:00Z",
+                        "tx_at": "2026-02-11T12:05:00Z",
+                    },
+                    "trust_view": True,
+                }
+            )
         response = client.post(
             f"/api/v1/artifacts/{packet_id}/render",
-            json={"genre": genre, "jurisdiction": "ua", "trust_view": False},
+            json=request_body,
         )
 
         assert response.status_code == 200
@@ -168,6 +185,23 @@ def test_bureaucratic_render_supports_all_first_class_genres(runtime_api_env) ->
         assert document["genre"] == genre
         assert document["template"]["id"] == template_id
         assert document["blocks"]
+        if genre == "zakonoproekt":
+            assert document["packet_id"] == packet_id
+            assert packet_id == f"sha256:{document['packet_hash']}"
+            assert document["metadata"]["source_artifact_kind"] == "scientist.decision_packet"
+            assert document["metadata"]["source_media_type"] == "application/json"
+            assert document["metadata"]["source_manifest_profile_sha256"] == selected_profile
+            assert document["trust_view"] is True
+            assert document["temporal_scope"]["valid_at"] == "2026-02-11T12:00:00Z"
+            assert document["temporal_scope"]["tx_at"] == "2026-02-11T12:05:00Z"
+            assert "temporal_semantics" not in document
+            cost = next(
+                block for block in document["blocks"] if block["id"] == "quantity_policy_cost"
+            )
+            assert cost["quantity"]["quantity_class"] == "decision"
+            assert cost["quantity"]["point"] == 100.0
+            assert cost["quantity"]["time"]["valid_at"] == "2026-02-11T12:00:00Z"
+            assert cost["quantity"]["time"]["tx_at"] == "2026-02-11T12:05:00Z"
 
 
 def test_bureaucratic_export_reuses_ast_and_includes_machine_watermark(runtime_api_env) -> None:

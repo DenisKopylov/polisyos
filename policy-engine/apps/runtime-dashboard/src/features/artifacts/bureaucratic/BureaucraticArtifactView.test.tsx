@@ -141,6 +141,145 @@ describe("BureaucraticArtifactView", () => {
     ).toHaveTextContent("unknown");
   });
 
+  it("renders selected Zakonoproekt quantities without source Epoch", async () => {
+    const packetId =
+      "sha256:9836fd27dedc46ca60fa8a3939d39d8d4e5c99280149a8e16ada1791a7a2bc62";
+    const packetHash = packetId.slice("sha256:".length);
+    const manifestProfileSha256 =
+      "sha256:f3065f5bb048656ceb4877dbc4838bcc623bf9f712a82bc5db0681aa06bec563";
+    const temporalScope = {
+      tx_at: "2026-02-11T12:05:00Z",
+      valid_at: "2026-02-11T12:00:00Z",
+    };
+    const { temporal_semantics: _sourceEpoch, ...baseDocument } =
+      fixtureDocument("zakonoproekt");
+    const selectedResponse = bureaucraticRenderSchema.parse({
+      meta: {
+        generated_at: "2026-12-01T01:00:59Z",
+        request_id: "request-zakonoproekt-selected-packet",
+      },
+      document: {
+        ...baseDocument,
+        id: "doc_zakonoproekt_9836fd27dedc46ca",
+        packet_id: packetId,
+        genre: "zakonoproekt",
+        template: {
+          ...baseDocument.template,
+          id: "ua.rada.zakonoproekt.v1",
+          genre: "zakonoproekt",
+        },
+        title: "Проект Закону України про реалізацію рішення R_core_api_001",
+        render_timestamp: "2026-12-01T01:00:59Z",
+        packet_hash: packetHash,
+        temporal_scope: temporalScope,
+        trust_view: true,
+        metadata: {
+          source_artifact_kind: "scientist.decision_packet",
+          source_media_type: "application/json",
+          source_manifest_profile_sha256: manifestProfileSha256,
+        },
+        blocks: baseDocument.blocks.map((block) =>
+          block.id === "quantity_policy_cost" && block.quantity
+            ? {
+                ...block,
+                quantity: {
+                  ...block.quantity,
+                  time: temporalScope,
+                },
+              }
+            : block,
+        ),
+      },
+    });
+    const selectedDocument = selectedResponse.document;
+    const artifactRef = {
+      artifact_id: packetId,
+      kind: "scientist.decision_packet",
+      media_type: "application/json",
+      manifest_profile_sha256: manifestProfileSha256,
+    };
+    expect(artifactRef).toEqual({
+      artifact_id: selectedDocument.packet_id,
+      kind: selectedDocument.metadata?.source_artifact_kind,
+      media_type: selectedDocument.metadata?.source_media_type,
+      manifest_profile_sha256:
+        selectedDocument.metadata?.source_manifest_profile_sha256,
+    });
+    useBureaucraticRenderMock.mockImplementation(
+      (
+        _artifactRef: unknown,
+        options: { genre: string; trustView: boolean },
+      ) => ({
+        data:
+          options.genre === "zakonoproekt" && options.trustView
+            ? selectedResponse
+            : { document: fixtureDocument("postanova_kmu") },
+        isError: false,
+        isLoading: false,
+      }),
+    );
+
+    const user = userEvent.setup();
+    render(<BureaucraticArtifactView artifactRef={artifactRef} />);
+    await user.click(screen.getByRole("radio", { name: /Draft law/ }));
+    await user.click(screen.getByLabelText("Trust View"));
+
+    const documentView = screen.getByRole("article", {
+      name: `Законопроект: ${selectedDocument.title}`,
+    });
+    const selectedView = within(documentView);
+    expect(documentView).toHaveAttribute(
+      "data-template-id",
+      "ua.rada.zakonoproekt.v1",
+    );
+    expect(selectedView.getByText(packetId)).toBeInTheDocument();
+    expect(
+      selectedView.getByText("100", {
+        selector:
+          '[data-block-id="quantity_policy_cost"] [data-testid="quantity"]',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      selectedView.getByText(
+        new Date(selectedDocument.render_timestamp).toLocaleString(),
+      ),
+    ).toBeInTheDocument();
+    expect(selectedDocument).not.toHaveProperty("temporal_semantics");
+    expect(
+      selectedView.getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent(/not established/iu);
+    expect(selectedView.getByTestId("time-semantics-epoch")).toHaveTextContent(
+      /not established/iu,
+    );
+    expect(
+      selectedView.getByTestId("time-semantics-valid-at"),
+    ).toHaveTextContent("unknown");
+    expect(selectedView.getByTestId("time-semantics-tx-at")).toHaveTextContent(
+      "unknown",
+    );
+    expect(selectedDocument.temporal_scope).toEqual(temporalScope);
+    const selectedPolicyCostBlock = selectedDocument.blocks.find(
+      (block): block is Record<string, unknown> =>
+        typeof block === "object" &&
+        block !== null &&
+        "id" in block &&
+        block.id === "quantity_policy_cost",
+    );
+    expect(selectedPolicyCostBlock?.quantity).toMatchObject({
+      point: 100,
+      time: temporalScope,
+    });
+    expect(useBureaucraticRenderMock).toHaveBeenLastCalledWith(artifactRef, {
+      genre: "zakonoproekt",
+      jurisdiction: "ua",
+      temporalScope: {
+        txAt: "2026-02-11T12:05:00Z",
+        validAt: "2026-02-11T12:00:00Z",
+      },
+      trustView: true,
+    });
+  });
+
   it("preserves packet content while switching genre and trust view", async () => {
     const user = userEvent.setup();
     render(<BureaucraticArtifactView artifactId="sha256:abc" />);

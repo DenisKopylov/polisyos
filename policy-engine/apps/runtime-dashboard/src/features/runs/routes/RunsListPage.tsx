@@ -80,6 +80,8 @@ export default function RunsList() {
   const { label, locale, t } = useI18n();
   const navigate = useNavigate();
   const explorerRef = useRef<HTMLDivElement | null>(null);
+  const skipExplorerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const pendingExplorerFocusRef = useRef(false);
   const pendingFocusRowIndexRef = useRef<number | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const parsedSearch = parseRunsListSearchParams(searchParams);
@@ -136,6 +138,8 @@ export default function RunsList() {
   );
 
   const runsQuery = useRuns(runsFilters);
+  const runsLoading = runsQuery.isLoading;
+  const runsFetching = runsQuery.isFetching;
   const displayedRuns = runsQuery.data?.runs ?? [];
   const firstDisplayedRunId = displayedRuns[0]?.run_id ?? null;
   const activeRunIsVisible = activeRunId
@@ -343,6 +347,46 @@ export default function RunsList() {
     return () => window.cancelAnimationFrame(frameId);
   }, [activeRunId]);
 
+  useEffect(() => {
+    if (!pendingExplorerFocusRef.current) {
+      return;
+    }
+
+    const skipExplorerButton = skipExplorerButtonRef.current;
+    const focusActiveRowWhenReady = () => {
+      if (!pendingExplorerFocusRef.current) {
+        return;
+      }
+      if (
+        !skipExplorerButton ||
+        document.activeElement !== skipExplorerButton
+      ) {
+        pendingExplorerFocusRef.current = false;
+        return;
+      }
+
+      const activeRow = explorerRef.current?.querySelector<HTMLElement>(
+        "[data-run-row-id][tabindex='0']",
+      );
+      if (activeRow) {
+        pendingExplorerFocusRef.current = false;
+        activeRow.focus();
+        return;
+      }
+
+      if (displayedRuns.length === 0 && !runsLoading && !runsFetching) {
+        pendingExplorerFocusRef.current = false;
+      }
+    };
+
+    focusActiveRowWhenReady();
+    if (!pendingExplorerFocusRef.current) {
+      return;
+    }
+    const frameId = window.requestAnimationFrame(focusActiveRowWhenReady);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [activeRunId, displayedRuns.length, runsFetching, runsLoading]);
+
   function moveSelection(delta: number) {
     if (displayedRuns.length === 0) {
       return;
@@ -404,17 +448,24 @@ export default function RunsList() {
   }
 
   function focusActiveExplorerRow() {
-    const activeRow =
-      explorerRef.current?.querySelector<HTMLElement>(
-        "[data-run-row-id][tabindex='0']",
-      ) ?? null;
+    const explorer = explorerRef.current;
+    if (!explorer) {
+      pendingExplorerFocusRef.current = runsLoading || runsFetching;
+      return;
+    }
+
+    const activeRow = explorer.querySelector<HTMLElement>(
+      "[data-run-row-id][tabindex='0']",
+    );
 
     if (activeRow) {
+      pendingExplorerFocusRef.current = false;
       activeRow.focus();
       return;
     }
 
-    explorerRef.current?.focus();
+    pendingExplorerFocusRef.current = false;
+    explorer.focus();
   }
 
   function updateParams(next: {
@@ -496,9 +547,13 @@ export default function RunsList() {
   return (
     <div className="space-y-4" data-testid="runs-list-page">
       <button
+        ref={skipExplorerButtonRef}
         type="button"
         className="border-line bg-panel text-text sr-only top-4 left-4 z-50 rounded-full border px-4 py-2 text-sm font-semibold focus:not-sr-only focus:absolute"
         onClick={focusActiveExplorerRow}
+        onBlur={() => {
+          pendingExplorerFocusRef.current = false;
+        }}
       >
         {t("pages.runs.skipToExplorer")}
       </button>

@@ -51,8 +51,8 @@ function LocationProbe() {
   );
 }
 
-function renderRunsListPage(initialEntry = "/runs") {
-  return render(
+function createRunsListPageTree(initialEntry = "/runs") {
+  return (
     <MemoryRouter initialEntries={[initialEntry]}>
       <NetworkStatusProvider>
         <Routes>
@@ -68,8 +68,12 @@ function renderRunsListPage(initialEntry = "/runs") {
           <Route path="/runs/:runId/overview" element={<div>Opened run</div>} />
         </Routes>
       </NetworkStatusProvider>
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function renderRunsListPage(initialEntry = "/runs") {
+  return render(createRunsListPageTree(initialEntry));
 }
 
 function readExport(blob: Blob): Promise<string> {
@@ -203,6 +207,122 @@ describe("RunsListPage", () => {
 
     expect(firstRow).toHaveAttribute("tabindex", "0");
     expect(secondRow).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("hands Skip focus to the active row when runs finish loading", async () => {
+    const user = userEvent.setup();
+    const loadedRunsQuery = useRunsMock.getMockImplementation()?.({});
+    expect(loadedRunsQuery).toBeDefined();
+
+    let runsResolved = false;
+    useRunsMock.mockImplementation(() =>
+      runsResolved
+        ? loadedRunsQuery
+        : {
+            data: undefined,
+            error: null,
+            isError: false,
+            isLoading: true,
+          },
+    );
+
+    const view = renderRunsListPage();
+    const skipExplorerButton = screen.getByRole("button", {
+      name: "pages.runs.skipToExplorer",
+    });
+
+    await user.tab();
+    expect(skipExplorerButton).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(skipExplorerButton).toHaveFocus();
+
+    runsResolved = true;
+    view.rerender(createRunsListPageTree());
+
+    const activeRow = await screen.findByRole("row", { name: /run-001/i });
+    await waitFor(() => expect(activeRow).toHaveFocus());
+    expect(activeRow).toHaveAttribute("tabindex", "0");
+  });
+
+  it("does not steal focus when the user leaves Skip before runs finish loading", async () => {
+    const user = userEvent.setup();
+    const loadedRunsQuery = useRunsMock.getMockImplementation()?.({});
+    expect(loadedRunsQuery).toBeDefined();
+
+    let runsResolved = false;
+    useRunsMock.mockImplementation(() =>
+      runsResolved
+        ? loadedRunsQuery
+        : {
+            data: undefined,
+            error: null,
+            isError: false,
+            isLoading: true,
+          },
+    );
+
+    const view = renderRunsListPage();
+    const skipExplorerButton = screen.getByRole("button", {
+      name: "pages.runs.skipToExplorer",
+    });
+
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(skipExplorerButton).toHaveFocus();
+
+    const searchInput = screen.getByPlaceholderText(
+      "pages.runs.searchPlaceholder",
+    );
+    await user.click(searchInput);
+
+    runsResolved = true;
+    view.rerender(createRunsListPageTree());
+
+    await screen.findByRole("row", { name: /run-001/i });
+    expect(searchInput).toHaveFocus();
+  });
+
+  it("does not defer Skip from a settled empty list into a later refresh", async () => {
+    const user = userEvent.setup();
+    const loadedRunsQuery = useRunsMock.getMockImplementation()?.({});
+    expect(loadedRunsQuery).toBeDefined();
+
+    let runsRefreshed = false;
+    useRunsMock.mockImplementation(() =>
+      runsRefreshed
+        ? loadedRunsQuery
+        : {
+            data: {
+              page: {
+                count: 0,
+                cursor: null,
+                limit: 50,
+                next_cursor: null,
+                total: 0,
+              },
+              runs: [],
+            },
+            error: null,
+            isError: false,
+            isFetching: false,
+            isLoading: false,
+          },
+    );
+
+    const view = renderRunsListPage();
+    const skipExplorerButton = screen.getByRole("button", {
+      name: "pages.runs.skipToExplorer",
+    });
+
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(skipExplorerButton).toHaveFocus();
+
+    runsRefreshed = true;
+    view.rerender(createRunsListPageTree());
+
+    await screen.findByRole("row", { name: /run-001/i });
+    expect(skipExplorerButton).toHaveFocus();
   });
 
   it("keeps run labels opaque and leaves lifecycle counts unavailable", async () => {

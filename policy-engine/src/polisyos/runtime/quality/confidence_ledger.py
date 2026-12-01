@@ -7320,6 +7320,14 @@ def _source_locked_optional_arms(tree: ast.Module) -> dict[str, _SourceLockedOpt
     return arms
 
 
+@dataclass(frozen=True, slots=True)
+class _ReconciledLockedOptionalSite:
+    importer_relative: Path
+    wrapper_relative: Path
+    arm: _SourceLockedOptionalArm
+    edge: _InitializerImportEdge
+
+
 class _N5LockedOptionalImports:
     """Reconcile selected Python imports from one live N5 capture."""
 
@@ -7343,6 +7351,9 @@ class _N5LockedOptionalImports:
                 self.events.setdefault((event.importer_name, event.provider_name), []).append(event)
         self.members: dict[str, tuple[_LockedPythonMember, ast.Module]] = {}
         self.chains: dict[tuple[str, str], _LockedSymbolImportChain] = {}
+        self.locked_optional_sites: dict[
+            _LexicalOptionalImportSite, _ReconciledLockedOptionalSite
+        ] = {}
         self.reset_optional_banks: dict[
             str, tuple[Path, dict[str, ast.Try], _InitializerImportEdge, str]
         ] = {}
@@ -7738,14 +7749,23 @@ class _N5LockedOptionalImports:
         }
 
     def _locked_symbol_chain(
-        self, wrapper: str, node: ast.ImportFrom, alias: ast.alias, *, reset_bank: bool = False
+        self,
+        wrapper: str,
+        node: ast.ImportFrom,
+        alias: ast.alias,
+        *,
+        reset_bank: bool = False,
+        refresh: bool = False,
     ) -> _LockedSymbolImportChain:
         local = alias.asname or alias.name
         key = wrapper, local
-        if not reset_bank and key in self.chains:
+        if not reset_bank and not refresh and key in self.chains:
             return self.chains[key]
         provider = cast("str", node.module)  # Source arm admits only absolute from imports.
-        edges = [self._initializer_edge(wrapper, provider, node, alias, exact_fromlist=reset_bank)]
+        exact_fromlist = reset_bank or refresh
+        edges = [
+            self._initializer_edge(wrapper, provider, node, alias, exact_fromlist=exact_fromlist)
+        ]
         selected = self.capture.completed_binding(wrapper, local)
         if not isinstance(selected, type) and not (
             reset_bank and type(selected) is types.FunctionType
@@ -7803,7 +7823,7 @@ class _N5LockedOptionalImports:
                 break
             edges.append(
                 self._initializer_edge(
-                    provider, target, statement, binding, exact_fromlist=reset_bank
+                    provider, target, statement, binding, exact_fromlist=exact_fromlist
                 )
             )
             provider, symbol = target, binding.name
@@ -7859,7 +7879,7 @@ class _N5LockedOptionalImports:
         }
 
     @staticmethod
-    def _reset_optional_site(
+    def _lexical_optional_site(
         importer: str, wrapper: str, node: ast.ImportFrom, alias: ast.alias
     ) -> _LexicalOptionalImportSite:
         return (
@@ -7947,7 +7967,7 @@ class _N5LockedOptionalImports:
             self.rows[anchor] = proof
             self.reset_optional_banks[wrapper] = group
         self.rows[edge] = row
-        key = self._reset_optional_site(importer, wrapper, node, alias)
+        key = self._lexical_optional_site(importer, wrapper, node, alias)
         self.reset_optional_sites[key] = _ReconciledResetOptionalSite(
             importer_relative, node, alias, scope, edge
         )
@@ -7962,7 +7982,7 @@ class _N5LockedOptionalImports:
         scope: tuple[str, str],
     ) -> bool:
         site = self.reset_optional_sites.get(
-            self._reset_optional_site(importer, wrapper, node, alias)
+            self._lexical_optional_site(importer, wrapper, node, alias)
         )
         if site is None:
             return False
@@ -8043,6 +8063,27 @@ class _N5LockedOptionalImports:
             or _module_scope_direct_binding_sites(tree, handler.id)
         ):
             raise ValueError("n5_optional_wrapper_binding_not_established")
+        edge, proof = self._prove_locked_optional_import(
+            importer, importer_relative, node, alias, wrapper, relative, arm
+        )
+        self.rows[edge] = proof
+        key = self._lexical_optional_site(importer, wrapper, node, alias)
+        self.locked_optional_sites[key] = _ReconciledLockedOptionalSite(
+            importer_relative, relative, arm, edge
+        )
+
+    def _prove_locked_optional_import(
+        self,
+        importer: str,
+        importer_relative: Path,
+        node: ast.ImportFrom,
+        alias: ast.alias,
+        wrapper: str,
+        relative: Path,
+        arm: _SourceLockedOptionalArm,
+        *,
+        refresh: bool = False,
+    ) -> tuple[_InitializerImportEdge, dict[str, object]]:
         execution = self.capture.completed(wrapper)
         if (
             execution.relative_path != relative.as_posix()
@@ -8053,19 +8094,58 @@ class _N5LockedOptionalImports:
             raise ValueError("n5_optional_wrapper_success_not_established")
         if self.capture.completed(importer).relative_path != importer_relative.as_posix():
             raise ValueError("n5_optional_importer_path_changed")
-        edge = self._initializer_edge(importer, wrapper, node, alias)
+        edge = self._initializer_edge(importer, wrapper, node, alias, exact_fromlist=refresh)
         selected_imports = (
             tuple(arm.imports.values()) if alias.name == arm.flag else (arm.imports[alias.name],)
         )
-        self.rows[edge] = {
+        chains = tuple(
+            self._locked_symbol_chain(wrapper, source_node, source_alias, refresh=refresh)
+            for source_node, source_alias in selected_imports
+        )
+        if refresh:
+            members = {
+                member for _local, _edges, chain_members in chains for member in chain_members
+            }
+            if any(self.member(member[0]) != member for member in sorted(members)):
+                raise ValueError("n5_optional_locked_python_member_changed")
+        return edge, {
             "consumer_import": edge,
             "wrapper_source_sha256": execution.source_sha256,
             "wrapper_availability_export": arm.flag,
-            "locked_class_imports": tuple(
-                self._locked_symbol_chain(wrapper, source_node, source_alias)
-                for source_node, source_alias in selected_imports
-            ),
+            "locked_class_imports": chains,
         }
+
+    def locked_optional_site_is_reconciled(
+        self,
+        importer: str,
+        importer_relative: Path,
+        wrapper: str,
+        node: ast.ImportFrom,
+        alias: ast.alias,
+        scope: tuple[str, str],
+    ) -> bool:
+        """Reopen a closure-selected availability import before consuming its proof."""
+
+        site = self.locked_optional_sites.get(
+            self._lexical_optional_site(importer, wrapper, node, alias)
+        )
+        if site is None:
+            return False
+        if scope != ("module", "<module>") or site.importer_relative != importer_relative:
+            raise ValueError("n5_locked_optional_import_site_not_current")
+        edge, proof = self._prove_locked_optional_import(
+            importer,
+            importer_relative,
+            node,
+            alias,
+            wrapper,
+            site.wrapper_relative,
+            site.arm,
+            refresh=True,
+        )
+        if edge != site.edge or self.rows.get(edge) != proof:
+            raise ValueError("n5_locked_optional_import_row_changed")
+        return True
 
 
 def _n5_locked_optional_imports(
@@ -12587,6 +12667,16 @@ def _source_facade_runtime_projection(
                     raise ConfidenceLedgerError(
                         "canonical_loaded_runtime_mismatch",
                         f"reset optional import site is unqualified: {importer}.{export_name}",
+                    ) from exc
+                try:
+                    if n5_recorded_optional_imports.locked_optional_site_is_reconciled(
+                        importer, Path(closure_by_name[importer]), facade_name, node, alias, scope
+                    ):
+                        return None
+                except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+                    raise ConfidenceLedgerError(
+                        "canonical_loaded_runtime_mismatch",
+                        f"locked optional import site is unqualified: {importer}.{export_name}",
                     ) from exc
             candidate = _source_module_import_route_candidate(
                 repo_root,

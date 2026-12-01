@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib
 import json
@@ -416,6 +417,95 @@ def test_n11_finds_the_causal_interference_contracts_source_child() -> None:
         is None
     )
     assert not any(name.startswith(package) for name in sys.modules.keys() - before)
+
+
+@pytest.mark.integration
+def test_retained_calibration_availability_reaches_facade_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Consume the real held scikit-learn branch without reinterpreting its flag."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    calibration = importlib.import_module("polisyos.calibration.recalibration")
+    wrapper = importlib.import_module(f"{calibration.__name__}._sklearn_compat")
+    sklearn = importlib.import_module("sklearn.linear_model")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    assert calibration.SKLEARN_AVAILABLE is wrapper.SKLEARN_AVAILABLE is True
+    assert (
+        calibration.LogisticRegression is wrapper.LogisticRegression is sklearn.LogisticRegression
+    )
+    importer_name, wrapper_name = calibration.__name__, wrapper.__name__
+    importer_relative = Path(calibration.__file__).relative_to(root)
+    wrapper_relative = Path(wrapper.__file__).relative_to(root)
+    tree = analysis.source_tree(root / importer_relative)
+    wrapper_tree = analysis.source_tree(root / wrapper_relative)
+    (statement,) = (
+        node
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and node.module == wrapper_name
+    )
+    arms = ledger._source_locked_optional_arms(wrapper_tree)
+    closure = (
+        (importer_name, importer_relative.as_posix()),
+        (wrapper_name, wrapper_relative.as_posix()),
+    )
+
+    def project() -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=observed
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    # This mirrors the closure resolver selecting the actual initializer site.
+    for alias in statement.names:
+        observed.reconcile(
+            importer_name,
+            importer_relative,
+            statement,
+            alias,
+            wrapper_name,
+            wrapper_relative,
+            wrapper_tree,
+            arms[alias.name],
+        )
+    rows = observed.rows.copy()
+    assert len(rows) == 2
+    flag_edge = next(edge for edge in rows if edge[-2] == "SKLEARN_AVAILABLE")
+    ((symbol, _edges, members),) = rows[flag_edge]["locked_class_imports"]
+    assert symbol == "LogisticRegression"
+    assert tuple(member[0] for member in members) == (
+        "sklearn.linear_model",
+        "sklearn.linear_model._logistic",
+    )
+    first = project()
+    assert project() == first
+    assert observed.rows == rows
+
+    refused = r"locked optional import site is unqualified: .*\.SKLEARN_AVAILABLE"
+    with monkeypatch.context() as mutation:
+        mutation.delitem(observed.rows, flag_edge)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused) as missing_row:
+            project()
+        assert str(missing_row.value.__cause__) == "n5_locked_optional_import_row_changed"
+    with monkeypatch.context() as mutation:
+        mutation.delitem(observed.events, (wrapper_name, sklearn.__name__))
+        assert wrapper.SKLEARN_AVAILABLE is True
+        assert wrapper.LogisticRegression is sklearn.LogisticRegression
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused) as missing_provider:
+            project()
+        assert (
+            str(missing_provider.value.__cause__) == "n5_optional_initializer_edge_not_established"
+        )
+    assert project() == first
 
 
 @pytest.mark.integration

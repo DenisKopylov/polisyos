@@ -158,6 +158,61 @@ describe("i18n formatters", () => {
     ).toThrow(TypeError);
   });
 
+  it("inspects only the own option snapshot and reads own getters once", () => {
+    const date = new Date(TIMESTAMP);
+    let inheritedMonthReads = 0;
+    class InheritedMonthOptions implements Intl.DateTimeFormatOptions {
+      readonly timeZone = "UTC";
+
+      get month(): "short" {
+        inheritedMonthReads += 1;
+        return "short";
+      }
+    }
+
+    const inheritedOptions: Intl.DateTimeFormatOptions =
+      new InheritedMonthOptions();
+    expect(
+      Object.prototype.hasOwnProperty.call(inheritedOptions, "month"),
+    ).toBe(false);
+    expect(formatDate(TIMESTAMP, "en", inheritedOptions)).toBe(
+      new Intl.DateTimeFormat("en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "UTC",
+      }).format(date),
+    );
+    expect(inheritedMonthReads).toBe(0);
+
+    let ownMonthReads = 0;
+    const ownGetterOptions = Object.defineProperty(
+      {
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "UTC",
+      },
+      "month",
+      {
+        enumerable: true,
+        get: () => {
+          ownMonthReads += 1;
+          return "short";
+        },
+      },
+    ) as Intl.DateTimeFormatOptions;
+    expect(formatDate(TIMESTAMP, "en", ownGetterOptions)).toBe(
+      new Intl.DateTimeFormat("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: "UTC",
+      }).format(date),
+    );
+    expect(ownMonthReads).toBe(1);
+  });
+
   it("formats relative time boundaries", () => {
     expect(
       formatRelativeTime("2026-04-22T14:29:30Z", "en", "2026-04-22T14:30:00Z"),

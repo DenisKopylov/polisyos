@@ -100,7 +100,13 @@ test("@smoke native Clerk stream follows the selected conversation through reloa
     await page.getByRole("button", { name: "New Conversation" }).click();
     await stream.waitForDisconnect(oldRunId);
     await expect(input).toBeEnabled();
-    await page.getByRole("button", { name: "Close" }).click();
+    const historyHeader = page
+      .getByTestId("app-shell")
+      .getByRole("heading", { name: "Conversation History", exact: true })
+      .locator("xpath=../..");
+    await historyHeader
+      .getByRole("button", { name: "Close", exact: true })
+      .click();
 
     await input.fill(currentPrompt);
     await page.getByRole("button", { name: "Analyze" }).click();

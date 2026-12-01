@@ -34,11 +34,13 @@ export function formatDate(
     return fallbackDateValue(value);
   }
 
+  const optionOverrides: Intl.DateTimeFormatOptions = { ...options };
   const hasGranularOptions = granularDateTimeOptionKeys.some(
-    (key) => options?.[key] !== undefined,
+    (key) => optionOverrides[key] !== undefined,
   );
   const hasExplicitStyle =
-    options?.dateStyle !== undefined || options?.timeStyle !== undefined;
+    optionOverrides.dateStyle !== undefined ||
+    optionOverrides.timeStyle !== undefined;
   const defaults: Intl.DateTimeFormatOptions =
     hasGranularOptions && !hasExplicitStyle
       ? {}
@@ -46,7 +48,7 @@ export function formatDate(
 
   return new Intl.DateTimeFormat(resolveIntlLocale(locale), {
     ...defaults,
-    ...options,
+    ...optionOverrides,
   }).format(date);
 }
 

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from polisyos.core.canon import truncated_hash
 
+from ._env_utils import fingerprint_system_libraries, format_xla_flags
 from .manifest import ArtifactRef
 
 __all__ = [
@@ -263,8 +264,6 @@ class EnvironmentManifest(BaseModel):
         Generate a compact fingerprint for quick equality checks.
         Includes only fields that affect reproducibility.
         """
-        from ._env_utils import fingerprint_system_libraries, format_xla_flags
-
         lib_fingerprint = fingerprint_system_libraries(self.system_libraries)
         xla_flags = format_xla_flags(self.jax.xla_flags)
         critical_fields = [
@@ -298,25 +297,28 @@ class EnvironmentManifest(BaseModel):
         Returns:
             float: 1.0 = identical, 0.0 = completely incompatible
         """
-        from ._env_comparison import compare_environments
-        from ._env_utils import risk_order
+        return _compatibility_score(self, other)
 
-        if self.fingerprint == other.fingerprint:
-            return 1.0
 
-        diffs = compare_environments(self, other)
-        if not diffs:
-            return 1.0
+def _compatibility_score(left: EnvironmentManifest, right: EnvironmentManifest) -> float:
+    from ._env_comparison import compare_environments
 
-        risk_weights = {
-            RiskLevel.CRITICAL: 0.0,
-            RiskLevel.HIGH: 0.3,
-            RiskLevel.MEDIUM: 0.7,
-            RiskLevel.LOW: 0.9,
-            RiskLevel.INFO: 1.0,
-        }
-        worst_risk = min(diffs, key=lambda diff: risk_order(diff.risk_level)).risk_level
-        return risk_weights[worst_risk]
+    if left.fingerprint == right.fingerprint:
+        return 1.0
+
+    differences = compare_environments(left, right)
+    if not differences:
+        return 1.0
+
+    risk_weights = {
+        RiskLevel.CRITICAL: 0.0,
+        RiskLevel.HIGH: 0.3,
+        RiskLevel.MEDIUM: 0.7,
+        RiskLevel.LOW: 0.9,
+        RiskLevel.INFO: 1.0,
+    }
+    # compare_environments orders the most severe difference first.
+    return risk_weights[differences[0].risk_level]
 
 
 class EnvironmentManifestRef(ArtifactRef):

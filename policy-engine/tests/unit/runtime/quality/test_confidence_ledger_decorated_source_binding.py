@@ -3218,6 +3218,107 @@ def test_retained_run_context_lock_factories_and_context_methods(
 
 
 @pytest.mark.integration
+def test_retained_environment_compatibility_source_routes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the ordered comparison through the real environment facade and source owners."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    facade = importlib.import_module("polisyos.core.artifacts.environment")
+    models = importlib.import_module("polisyos.core.artifacts._env_models")
+    utils = importlib.import_module("polisyos.core.artifacts._env_utils")
+    comparison = importlib.import_module("polisyos.core.artifacts._env_comparison")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (models, utils, comparison)
+    )
+
+    def project(
+        references: list[ledger._FacadeRuntimeBindingReference] | None = None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root,
+                closure,
+                runtime_binding_references=references,
+                n5_recorded_optional_imports=observed,
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    assert facade.EnvironmentManifest is models.EnvironmentManifest
+    assert facade.compare_environments is comparison.compare_environments
+    assert comparison.risk_order is utils.risk_order is utils._risk_order
+    assert models.fingerprint_system_libraries is utils.fingerprint_system_libraries
+    assert models.format_xla_flags is utils.format_xla_flags
+    references: list[ledger._FacadeRuntimeBindingReference] = []
+    first = project(references)
+    assert any(
+        ref[3] == comparison.__name__
+        and ref[5] == "compare_environments"
+        and ref[6] is comparison.compare_environments
+        and ref[7] == models.__name__
+        and ref[8] == "compare_environments"
+        and ref[10] == "function_local"
+        and ref[11] == "_compatibility_score"
+        and ref[13] is models._compatibility_score
+        for ref in references
+    )
+
+    original = facade.EnvironmentManifest(
+        captured_at=datetime(2026, 1, 2, tzinfo=UTC),
+        cpu=models.CPUInfo(
+            architecture="x86_64", model_name="fixture", core_count=4, thread_count=8
+        ),
+        gpu=models.GPUInfo(),
+        os=models.OSInfo(system="Linux", release="test", version="test"),
+        python=models.PythonInfo(version="3.14.3", implementation="CPython", compiler="test"),
+        jax=models.JAXInfo(),
+    )
+    high = original.model_copy(update={"cpu": original.cpu.model_copy(update={"has_avx2": True})})
+    critical = original.model_copy(
+        update={"cpu": original.cpu.model_copy(update={"architecture": "arm64", "has_avx2": True})}
+    )
+    assert original.model_dump(by_alias=True)["fingerprint"] == original.fingerprint
+    assert original.compatibility_score(original) == 1.0
+    assert original.compatibility_score(high) == 0.3
+    assert [diff.risk_level for diff in facade.compare_environments(original, critical)] == [
+        models.RiskLevel.CRITICAL,
+        models.RiskLevel.HIGH,
+    ]
+    assert original.compatibility_score(critical) == 0.0
+
+    calls = []
+
+    def unqualified(*_args: object) -> None:
+        calls.append("unexpected invocation")
+        raise AssertionError("source reconciliation must not invoke the replacement")
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(models, "_compatibility_score", unqualified)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=r"selected importer owner differs from pinned source: .*\._compatibility_score",
+        ):
+            project()
+    with monkeypatch.context() as mutation:
+        mutation.setattr(utils, "fingerprint_system_libraries", unqualified)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=r"cached source facade binding differs: .*\.fingerprint_system_libraries",
+        ):
+            project()
+    assert calls == []
+    assert project() == first
+
+
+@pytest.mark.integration
 def test_retained_transfer_report_imported_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

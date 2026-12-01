@@ -1,9 +1,10 @@
 import type { PropsWithChildren } from "react";
 
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, vi } from "vitest";
 
+import { queryKeys } from "@/api/queryKeys";
 import { renderWithProviders } from "@/test/render";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 
@@ -122,7 +123,7 @@ describe("SimulationResultsViewer", () => {
         { step: 2, value: 1 },
       ];
 
-      renderWithProviders(
+      const rendered = renderWithProviders(
         <SimulationResultsViewer
           artifactKind="foundry.calibration_report"
           preview={{
@@ -144,10 +145,18 @@ describe("SimulationResultsViewer", () => {
         />,
       );
 
-      expect(lineChartData.mock.calls).toHaveLength(3);
-      expect(lineChartData.mock.calls[0]?.[0]).toEqual(historyPoints);
-      expect(lineChartData.mock.calls[1]?.[0]).toEqual(historyPoints);
-      expect(lineChartData.mock.calls[2]?.[0]).toEqual(comparisonPoints);
+      await waitFor(() =>
+        expect(
+          rendered.queryClient.getQueryState(queryKeys.authMe())?.fetchStatus,
+        ).toBe("idle"),
+      );
+
+      const chartCallsAtAuthReady = lineChartData.mock.calls.length;
+      const settledChartCalls = lineChartData.mock.calls.slice(-3);
+      expect(settledChartCalls).toHaveLength(3);
+      expect(settledChartCalls[0]?.[0]).toEqual(historyPoints);
+      expect(settledChartCalls[1]?.[0]).toEqual(historyPoints);
+      expect(settledChartCalls[2]?.[0]).toEqual(comparisonPoints);
       expect(
         screen.getAllByRole("img", { name: stepAxisLabel }).length,
       ).toBeGreaterThan(0);
@@ -188,12 +197,13 @@ describe("SimulationResultsViewer", () => {
       }
       await user.selectOptions(metricsSeriesSelect, "gdp_invalid_axis");
 
-      expect(lineChartData.mock.calls).toHaveLength(4);
-      expect(lineChartData.mock.calls[3]?.[0]).toEqual(invalidAxisPoints);
+      expect(lineChartData.mock.calls).toHaveLength(chartCallsAtAuthReady + 1);
+      expect(lineChartData.mock.calls.at(-1)?.[0]).toEqual(invalidAxisPoints);
       await user.selectOptions(calibrationSeriesSelect, "gdp_invalid_axis");
 
-      expect(lineChartData.mock.calls.map((call) => call[0])).toContainEqual(
-        calibrationInvalidAxisPoints,
+      expect(lineChartData.mock.calls).toHaveLength(chartCallsAtAuthReady + 3);
+      expect(lineChartData.mock.calls.slice(-2).map((call) => call[0])).toEqual(
+        [historyPoints, calibrationInvalidAxisPoints],
       );
     },
   );

@@ -1,6 +1,7 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { queryKeys } from "@/api/queryKeys";
 import UncertaintyOverlay from "@/features/artifacts/components/simulation/UncertaintyOverlay";
 import { renderWithProviders } from "@/test/render";
 
@@ -10,7 +11,7 @@ describe("UncertaintyOverlay", () => {
     const onMethodChange = vi.fn();
     const onToggle = vi.fn();
 
-    renderWithProviders(
+    const rendered = renderWithProviders(
       <UncertaintyOverlay
         enabled
         onToggle={onToggle}
@@ -18,6 +19,12 @@ describe("UncertaintyOverlay", () => {
         selectedMethod="auto"
         onMethodChange={onMethodChange}
       />,
+    );
+
+    await waitFor(() =>
+      expect(
+        rendered.queryClient.getQueryState(queryKeys.authMe())?.fetchStatus,
+      ).toBe("idle"),
     );
 
     const toggleButton = screen.getByRole("button", {

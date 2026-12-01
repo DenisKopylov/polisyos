@@ -6,7 +6,12 @@ import pytest
 
 from polisyos.ir.kernel.time_semantics import TimeSemantics
 from polisyos.runtime.quality.assurance_case import build_policy_intent_envelope
-from polisyos.runtime.quality.design_problem import DesignProblem, OutcomeOfInterest
+from polisyos.runtime.quality.design_problem import (
+    CandidateAcquisitionIntentV1,
+    CandidateAcquisitionTimeRoleV1,
+    DesignProblem,
+    OutcomeOfInterest,
+)
 
 
 def _sha(char: str) -> str:
@@ -549,3 +554,242 @@ def test_optional_outcome_query_fields_preserve_legacy_bytes_and_exact_declared_
         )
     with pytest.raises(ValueError, match="outcome_measurement_unit_not_canonical"):
         OutcomeOfInterest.model_validate({**declared, "measurement_unit": " USD "})
+
+
+def _candidate_acquisition_intent_for_text_checks(
+    *,
+    geography_value: str = "UA",
+    geography_excerpt: str = "in Ukraine",
+    coordinate_overrides: dict[str, tuple[str, str]] | None = None,
+) -> CandidateAcquisitionIntentV1:
+    coordinates = {
+        "construct_ref": ("economic.gdp", "economic.gdp"),
+        "population": ("national_economy", "national economy"),
+        "time_start": ("2024-01-01", "2024-01-01"),
+        "time_end": ("2024-12-31", "2024-12-31"),
+        "granularity": ("annual", "annual"),
+        "period_basis": ("calendar_year", "calendar year"),
+        "measurement_unit": ("USD/person", "USD/person"),
+        "entity_scope": ("country", "country"),
+    }
+    if coordinate_overrides:
+        coordinates.update(coordinate_overrides)
+    intent_payload: dict[str, Any] = {
+        "need_id": "gdp_measurement",
+        "construct_ref": {
+            "value": coordinates["construct_ref"][0],
+            "source_excerpt": coordinates["construct_ref"][1],
+        },
+        "geography": {"value": geography_value, "source_excerpt": geography_excerpt},
+        "population": {
+            "value": coordinates["population"][0],
+            "source_excerpt": coordinates["population"][1],
+        },
+        "time_start": {
+            "value": coordinates["time_start"][0],
+            "source_excerpt": coordinates["time_start"][1],
+        },
+        "time_end": {
+            "value": coordinates["time_end"][0],
+            "source_excerpt": coordinates["time_end"][1],
+        },
+        "time_role": {"value": "observation_time", "source_excerpt": "observation time"},
+        "granularity": {
+            "value": coordinates["granularity"][0],
+            "source_excerpt": coordinates["granularity"][1],
+        },
+        "period_basis": {
+            "value": coordinates["period_basis"][0],
+            "source_excerpt": coordinates["period_basis"][1],
+        },
+        "measurement_unit": {
+            "value": coordinates["measurement_unit"][0],
+            "source_excerpt": coordinates["measurement_unit"][1],
+        },
+        "entity_scope": {
+            "value": coordinates["entity_scope"][0],
+            "source_excerpt": coordinates["entity_scope"][1],
+        },
+    }
+    return CandidateAcquisitionIntentV1.model_validate(intent_payload)
+
+
+_CANDIDATE_SCOPE_REQUEST = (
+    "Measure economic.gdp for national economy in Ukraine as annual observation time "
+    "from 2024-01-01 through 2024-12-31 on a calendar year basis in USD/person at country level."
+)
+
+
+@pytest.mark.parametrize(
+    ("geography_value", "geography_excerpt", "request_phrase", "error"),
+    [
+        ("UA", "in Ukraine", "in Ukraine", None),
+        ("UA", "in Ukraine.", "in Ukraine.", None),
+        ("UKR", "in Ukrayina", "in Ukrayina", None),
+        (
+            "USA",
+            "in the United States of America",
+            "in the United States of America",
+            None,
+        ),
+        (
+            "Atlantis",
+            "in Atlantis",
+            "in Atlantis",
+            "candidate_acquisition_geography_value_not_supported",
+        ),
+        (
+            "UA",
+            "in Poland",
+            "in Poland",
+            "candidate_acquisition_geography_excerpt_mismatch",
+        ),
+    ],
+)
+def test_candidate_acquisition_geography_uses_registered_country_mentions(
+    geography_value: str,
+    geography_excerpt: str,
+    request_phrase: str,
+    error: str | None,
+) -> None:
+    intent = _candidate_acquisition_intent_for_text_checks(
+        geography_value=geography_value,
+        geography_excerpt=geography_excerpt,
+    )
+    request = _CANDIDATE_SCOPE_REQUEST.replace("in Ukraine", request_phrase)
+    if error is None:
+        intent.validate_request_support(request)
+    else:
+        with pytest.raises(ValueError, match=error):
+            intent.validate_request_support(request)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value", "excerpt", "error"),
+    [
+        (
+            "construct_ref",
+            "economic.gdp",
+            "economic.gdp_growth",
+            "candidate_acquisition_value_not_in_excerpt:construct_ref",
+        ),
+        (
+            "population",
+            "national_economy",
+            "local economy",
+            "candidate_acquisition_value_not_in_excerpt:population",
+        ),
+        (
+            "time_start",
+            "2024",
+            "20240",
+            "candidate_acquisition_value_not_in_excerpt:time_start",
+        ),
+        (
+            "time_start",
+            "2024",
+            "FY2024-01-01",
+            "candidate_acquisition_value_not_in_excerpt:time_start",
+        ),
+        (
+            "time_end",
+            "2024-12-31",
+            "2024-12-310",
+            "candidate_acquisition_value_not_in_excerpt:time_end",
+        ),
+        (
+            "granularity",
+            "annual",
+            "biannual",
+            "candidate_acquisition_value_not_in_excerpt:granularity",
+        ),
+        (
+            "period_basis",
+            "calendar_year",
+            "fiscal year",
+            "candidate_acquisition_value_not_in_excerpt:period_basis",
+        ),
+        (
+            "measurement_unit",
+            "USD/person",
+            "USD/personality",
+            "candidate_acquisition_value_not_in_excerpt:measurement_unit",
+        ),
+        (
+            "entity_scope",
+            "country",
+            "counterpart",
+            "candidate_acquisition_value_not_in_excerpt:entity_scope",
+        ),
+        (
+            "time_role",
+            "observation_time",
+            "publication time",
+            "candidate_acquisition_value_not_in_excerpt:time_role",
+        ),
+    ],
+)
+def test_candidate_acquisition_coordinates_require_exact_excerpt_values(
+    field_name: str,
+    value: str,
+    excerpt: str,
+    error: str,
+) -> None:
+    request = f"{_CANDIDATE_SCOPE_REQUEST} The request also says ({excerpt})."
+    if field_name == "time_role":
+        intent = _candidate_acquisition_intent_for_text_checks()
+        intent = intent.model_copy(
+            update={
+                "time_role": CandidateAcquisitionTimeRoleV1(
+                    value=value,
+                    source_excerpt=excerpt,
+                )
+            }
+        )
+    else:
+        intent = _candidate_acquisition_intent_for_text_checks(
+            coordinate_overrides={field_name: (value, excerpt)}
+        )
+    with pytest.raises(ValueError, match=error):
+        intent.validate_request_support(request)
+
+
+@pytest.mark.parametrize("time_excerpt", ["2024", "2024-01-01"])
+def test_candidate_acquisition_year_matches_standalone_year_or_iso_date(
+    time_excerpt: str,
+) -> None:
+    intent = _candidate_acquisition_intent_for_text_checks(
+        coordinate_overrides={"time_start": ("2024", time_excerpt)}
+    )
+    intent.validate_request_support(f"{_CANDIDATE_SCOPE_REQUEST} The year is {time_excerpt}.")
+
+
+@pytest.mark.parametrize(
+    ("unit", "excerpt", "phrase", "error"),
+    [
+        ("%", "5%", "5%", None),
+        ("kg", "10kg", "10kg", None),
+        ("kg", "kg", "0.5kg", None),
+        ("kg", "AB10kg", "AB10kg", "candidate_acquisition_value_not_in_excerpt"),
+        ("kg", "10kg/m²", "10kg/m²", "candidate_acquisition_value_not_in_excerpt"),
+    ],
+)
+def test_candidate_acquisition_unit_can_follow_a_number(
+    unit: str, excerpt: str, phrase: str, error: str | None
+) -> None:
+    intent = _candidate_acquisition_intent_for_text_checks(
+        coordinate_overrides={"measurement_unit": (unit, excerpt)}
+    )
+    request = f"{_CANDIDATE_SCOPE_REQUEST} The measurement note gives {phrase}."
+    if error is None:
+        intent.validate_request_support(request)
+    else:
+        with pytest.raises(ValueError, match=f"{error}:measurement_unit"):
+            intent.validate_request_support(request)
+
+
+def test_candidate_acquisition_metric_excerpt_accepts_sentence_punctuation() -> None:
+    intent = _candidate_acquisition_intent_for_text_checks(
+        coordinate_overrides={"construct_ref": ("economic.gdp", "economic.gdp.")}
+    )
+    intent.validate_request_support(f"{_CANDIDATE_SCOPE_REQUEST} economic.gdp.")

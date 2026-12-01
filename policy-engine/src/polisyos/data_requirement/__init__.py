@@ -35,6 +35,9 @@ if TYPE_CHECKING:
     )
 
     from .compiler import (
+        CandidateScopeOccurrence as CandidateScopeOccurrence,
+    )
+    from .compiler import (
         ClaimConstructDeclarationInputError,
         DataRequirementCompiler,
         ScenarioDomainInputError,
@@ -43,6 +46,7 @@ if TYPE_CHECKING:
         data_requirement_compilation_audit_surface,
         parse_data_requirement_compilation_report,
         persist_model_input_compilation_report,
+        verify_candidate_scope_occurrence_profile,
         verify_model_input_compilation_report,
         write_data_requirement_compilation_report,
     )
@@ -52,6 +56,10 @@ if TYPE_CHECKING:
     from .model_input_requirements import ModelInputCompilationReport as ModelInputCompilationReport
 
 _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "CandidateScopeOccurrence": (
+        "polisyos.data_requirement.compiler",
+        "CandidateScopeOccurrence",
+    ),
     "PolicyGrammarConceptSpineRefs": (
         "polisyos.policy_grammar",
         "PolicyGrammarConceptSpineRefs",
@@ -94,6 +102,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.data_requirement.compiler",
         "verify_model_input_compilation_report",
     ),
+    "verify_candidate_scope_occurrence_profile": (
+        "polisyos.data_requirement.compiler",
+        "verify_candidate_scope_occurrence_profile",
+    ),
     "write_data_requirement_compilation_report": (
         "polisyos.data_requirement.compiler",
         "write_data_requirement_compilation_report",
@@ -125,6 +137,7 @@ __all__ = [
     "DATA_REQUIREMENT_COMPILATION_SCHEMA_VERSION",
     "DATA_REQUIREMENT_COMPILATION_V1_SCHEMA_VERSION",
     "DATA_REQUIREMENT_SPEC_SCHEMA_VERSION",
+    "CandidateScopeOccurrence",
     "CapabilityBindingSnapshot",
     "CapabilityRequirementResolution",
     "ClaimConstructDeclarationInputError",
@@ -145,6 +158,7 @@ __all__ = [
     "data_requirement_compilation_event_ref",
     "parse_data_requirement_compilation_report",
     "persist_model_input_compilation_report",
+    "verify_candidate_scope_occurrence_profile",
     "verify_model_input_compilation_report",
     "write_data_requirement_compilation_report",
 ]

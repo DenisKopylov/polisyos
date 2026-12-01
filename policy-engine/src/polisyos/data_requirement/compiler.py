@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -154,6 +155,23 @@ class _ScenarioScopeProfile:
     unrepresented_fields: tuple[str, ...] = ()
     required_constructs: tuple[str, ...] = ()
     candidate_construct_proposals: tuple[str, ...] = ()
+    candidate_occurrence: CandidateScopeOccurrence | None = None
+
+
+@dataclass(frozen=True)
+class CandidateScopeOccurrence:
+    """Candidate-only need identity bound to the exact compiler profile content."""
+
+    schema_version: str
+    need_id: str
+    scope_content_sha256: str
+    measurement_unit: str | None = None
+    period_basis: str | None = None
+
+
+_CANDIDATE_SCOPE_OCCURRENCE_SCHEMA_VERSION = (
+    "policyos.data_requirement.candidate_scope_occurrence.v1"
+)
 
 
 class ScenarioScopeProfileInputError(ValueError):
@@ -657,6 +675,10 @@ class DataRequirementCompiler:
                             f"{capability_binding.requirement_id}:"
                             f"{capability_binding.construct_ref}"
                         )
+                    binding_identity = _candidate_scope_binding_identity(
+                        scope_profile,
+                        binding_identity=binding_identity,
+                    )
                     specs.append(
                         _spec_for_claim_family(
                             run_id=run_id,
@@ -684,6 +706,10 @@ class DataRequirementCompiler:
                             f"{capability_binding.requirement_id}:"
                             f"{capability_binding.construct_ref}"
                         )
+                    binding_identity = _candidate_scope_binding_identity(
+                        scope_profile,
+                        binding_identity=binding_identity,
+                    )
                     specs.append(
                         _spec_for_claim_family(
                             run_id=run_id,
@@ -1511,14 +1537,21 @@ def _spec_for_claim_family(
         metadata["construct_ref"] = capability_binding.construct_ref
         metadata["capability_index_ref"] = capability_binding.capability_index_ref
         metadata["binding_status"] = capability_binding.status
+    requirement_id = _requirement_id(
+        run_id=run_id,
+        scenario_id=scenario_id,
+        claim_id=claim_id,
+        family=family,
+        binding_identity=binding_identity,
+    )
+    candidate_occurrence = scope_profile.candidate_occurrence if scope_profile is not None else None
+    if candidate_occurrence is not None:
+        requirement_id = (
+            f"{requirement_id}:candidate:{candidate_occurrence.need_id}:"
+            f"{candidate_occurrence.scope_content_sha256}"
+        )
     return DataRequirementSpec(
-        requirement_id=_requirement_id(
-            run_id=run_id,
-            scenario_id=scenario_id,
-            claim_id=claim_id,
-            family=family,
-            binding_identity=binding_identity,
-        ),
+        requirement_id=requirement_id,
         claim_id=claim_id,
         claim_family=_enum_value(getattr(claim, "claim_family", None)),
         claim_type=_enum_value(getattr(claim, "claim_type", None)),
@@ -1570,7 +1603,138 @@ def _scenario_scope_profile_metadata(
         metadata["entity_scope"] = scope_profile.entity_scope
     if scope_profile.unrepresented_fields:
         metadata["unrepresented_fields"] = list(scope_profile.unrepresented_fields)
+    if scope_profile.candidate_occurrence is not None:
+        occurrence = scope_profile.candidate_occurrence
+        occurrence_metadata: dict[str, str] = {
+            "schema_version": _CANDIDATE_SCOPE_OCCURRENCE_SCHEMA_VERSION,
+            "need_id": occurrence.need_id,
+            "scope_content_sha256": occurrence.scope_content_sha256,
+        }
+        if occurrence.measurement_unit is not None:
+            occurrence_metadata["measurement_unit"] = occurrence.measurement_unit
+        if occurrence.period_basis is not None:
+            occurrence_metadata["period_basis"] = occurrence.period_basis
+        metadata["candidate_occurrence"] = occurrence_metadata
     return metadata
+
+
+def _candidate_scope_occurrence_from_profile(
+    raw_occurrence: object,
+    *,
+    source: str,
+    profile_id: str,
+    jurisdiction: str | None,
+    time_start: str | None,
+    time_end: str | None,
+    time_role: str | None,
+    granularity: str | None,
+    population: str | None,
+    entity_scope: str | None,
+    required_constructs: tuple[str, ...],
+    candidate_construct_proposals: tuple[str, ...],
+    unrepresented_fields: tuple[str, ...],
+) -> CandidateScopeOccurrence | None:
+    """Bind a candidate need ID to the parsed, exact scope profile bytes."""
+
+    if raw_occurrence is None:
+        return None
+    if not isinstance(raw_occurrence, Mapping):
+        raise ScenarioScopeProfileInputError("candidate_occurrence_wrong_type", source)
+    allowed_fields = {
+        "schema_version",
+        "need_id",
+        "scope_content_sha256",
+        "measurement_unit",
+        "period_basis",
+    }
+    if set(raw_occurrence) - allowed_fields:
+        raise ScenarioScopeProfileInputError("candidate_occurrence_fields_unrecognized", source)
+    if raw_occurrence.get("schema_version") != _CANDIDATE_SCOPE_OCCURRENCE_SCHEMA_VERSION:
+        raise ScenarioScopeProfileInputError("candidate_occurrence_schema_version_invalid", source)
+    need_id = raw_occurrence.get("need_id")
+    if (
+        not isinstance(need_id, str)
+        or not need_id.strip()
+        or re.fullmatch(r"[a-z][a-z0-9_]*", need_id) is None
+    ):
+        raise ScenarioScopeProfileInputError("candidate_occurrence_need_id_invalid", source)
+    if not profile_id.startswith("candidate_acquisition_intent_") or not profile_id.endswith(
+        f"_{need_id}"
+    ):
+        raise ScenarioScopeProfileInputError("candidate_occurrence_profile_id_mismatch", source)
+
+    coordinate_values: dict[str, str | None] = {}
+    for field in ("measurement_unit", "period_basis"):
+        value = raw_occurrence.get(field)
+        if value is not None and (
+            not isinstance(value, str) or not value.strip() or value != value.strip()
+        ):
+            raise ScenarioScopeProfileInputError(
+                "candidate_occurrence_coordinate_invalid",
+                f"{source}.{field}",
+            )
+        coordinate_values[field] = value
+
+    digest_payload = {
+        "schema_version": _CANDIDATE_SCOPE_OCCURRENCE_SCHEMA_VERSION,
+        "need_id": need_id,
+        "profile_id": profile_id,
+        "jurisdiction": jurisdiction,
+        "time_window": {"start": time_start, "end": time_end},
+        "time_role": time_role,
+        "granularity": granularity,
+        "population": population,
+        "entity_scope": entity_scope,
+        "required_constructs": required_constructs,
+        "candidate_construct_proposals": candidate_construct_proposals,
+        "unrepresented_fields": unrepresented_fields,
+        "measurement_unit": coordinate_values["measurement_unit"],
+        "period_basis": coordinate_values["period_basis"],
+    }
+    computed_digest = _sha256_json_value(digest_payload)
+    supplied_digest = raw_occurrence.get("scope_content_sha256")
+    if supplied_digest is not None and supplied_digest != computed_digest:
+        raise ScenarioScopeProfileInputError("candidate_occurrence_scope_digest_mismatch", source)
+    return CandidateScopeOccurrence(
+        schema_version=_CANDIDATE_SCOPE_OCCURRENCE_SCHEMA_VERSION,
+        need_id=need_id,
+        scope_content_sha256=computed_digest,
+        measurement_unit=coordinate_values["measurement_unit"],
+        period_basis=coordinate_values["period_basis"],
+    )
+
+
+def verify_candidate_scope_occurrence_profile(
+    profile: Mapping[str, Any],
+) -> CandidateScopeOccurrence | None:
+    """Replay one compiler-owned candidate occurrence and its exact scope digest.
+
+    Profiles without a candidate occurrence remain compatible with the historical
+    schema. A present occurrence is strictly parsed and checked against the
+    normalized profile content by the same owner used during compilation.
+    """
+
+    parsed = _parse_scenario_scope_profile(
+        profile,
+        source="candidate_scope_occurrence_profile",
+    )
+    return parsed.candidate_occurrence
+
+
+def _candidate_scope_binding_identity(
+    scope_profile: _ScenarioScopeProfile | None,
+    *,
+    binding_identity: str | None,
+) -> str | None:
+    """Append the exact candidate occurrence only when explicitly selected."""
+
+    occurrence = scope_profile.candidate_occurrence if scope_profile is not None else None
+    if occurrence is None:
+        return binding_identity
+    occurrence_identity = f"candidate_need:{occurrence.need_id}:{occurrence.scope_content_sha256}"
+    if binding_identity is None:
+        return occurrence_identity
+    return f"{occurrence_identity}:{binding_identity}"
 
 
 def _minimal_spec(
@@ -1585,8 +1749,18 @@ def _minimal_spec(
         if scope_profile is not None
         else {}
     )
+    legacy_requirement_id = f"data-requirement:scenario-{scenario_id}:{family}"
+    candidate_occurrence = scope_profile.candidate_occurrence if scope_profile is not None else None
+    requirement_id = (
+        legacy_requirement_id
+        if candidate_occurrence is None
+        else (
+            f"{legacy_requirement_id}:candidate:{candidate_occurrence.need_id}:"
+            f"{candidate_occurrence.scope_content_sha256}"
+        )
+    )
     return DataRequirementSpec(
-        requirement_id=f"data-requirement:scenario-{scenario_id}:{family}",
+        requirement_id=requirement_id,
         claim_id=f"scenario:{scenario_id}:legacy-data-claim",
         claim_family="context_only",
         claim_type="source_quality",
@@ -2540,8 +2714,9 @@ def _data_requirement_input_content_hash(
                 "metadata": metadata,
             }
         )
-    scope = (
-        {
+    scope: dict[str, Any] | None = None
+    if scope_profile is not None:
+        scope = {
             "profile_id": scope_profile.profile_id,
             "jurisdiction": scope_profile.jurisdiction,
             "time_start": scope_profile.time_start,
@@ -2554,9 +2729,15 @@ def _data_requirement_input_content_hash(
             "required_constructs": scope_profile.required_constructs,
             "candidate_construct_proposals": scope_profile.candidate_construct_proposals,
         }
-        if scope_profile is not None
-        else None
-    )
+        occurrence = scope_profile.candidate_occurrence
+        if occurrence is not None:
+            scope["candidate_occurrence"] = {
+                "schema_version": occurrence.schema_version,
+                "need_id": occurrence.need_id,
+                "scope_content_sha256": occurrence.scope_content_sha256,
+                "measurement_unit": occurrence.measurement_unit,
+                "period_basis": occurrence.period_basis,
+            }
     rows = [row.model_dump(mode="json", by_alias=True) for row in scenario_family_construct_rows]
     capability_rows = [
         item.model_dump(mode="json", by_alias=True) for item in capability_resolutions
@@ -3015,6 +3196,7 @@ def _scenario_scope_profile(
         primary.granularity,
         primary.population,
         primary.entity_scope,
+        primary.candidate_occurrence,
     )
     if any(
         (
@@ -3026,6 +3208,7 @@ def _scenario_scope_profile(
             profile.granularity,
             profile.population,
             profile.entity_scope,
+            profile.candidate_occurrence,
         )
         != primary_scope
         for profile in parsed[1:]
@@ -3043,6 +3226,7 @@ def _scenario_scope_profile(
         granularity=primary.granularity,
         population=primary.population,
         entity_scope=primary.entity_scope,
+        candidate_occurrence=primary.candidate_occurrence,
         unrepresented_fields=tuple(
             sorted({field for profile in parsed for field in profile.unrepresented_fields})
         ),
@@ -3214,6 +3398,7 @@ def _parse_scenario_scope_profile(
         "granularity",
         "population",
         "entity_scope",
+        "candidate_occurrence",
         *_SCENARIO_PROFILE_REQUIRED_CONSTRUCT_ALIASES,
         *_SCENARIO_PROFILE_CANDIDATE_CONSTRUCT_ALIASES,
     }
@@ -3242,6 +3427,21 @@ def _parse_scenario_scope_profile(
             for key in interval
             if key not in {"start", "from", "end", "to"}
         )
+    candidate_occurrence = _candidate_scope_occurrence_from_profile(
+        raw_profile.get("candidate_occurrence"),
+        source=f"{source}.candidate_occurrence",
+        profile_id=profile_id,
+        jurisdiction=jurisdiction,
+        time_start=time_start,
+        time_end=time_end,
+        time_role=time_role,
+        granularity=granularity,
+        population=population,
+        entity_scope=entity_scope,
+        required_constructs=required_constructs,
+        candidate_construct_proposals=candidate_construct_proposals,
+        unrepresented_fields=tuple(sorted(set(unrepresented_fields))),
+    )
     return _ScenarioScopeProfile(
         profile_id=profile_id,
         jurisdiction=jurisdiction,
@@ -3254,6 +3454,7 @@ def _parse_scenario_scope_profile(
         unrepresented_fields=tuple(sorted(set(unrepresented_fields))),
         required_constructs=required_constructs,
         candidate_construct_proposals=candidate_construct_proposals,
+        candidate_occurrence=candidate_occurrence,
     )
 
 
@@ -3489,6 +3690,7 @@ def _slug(value: str) -> str:
 
 
 __all__ = [
+    "CandidateScopeOccurrence",
     "ClaimConstructDeclarationInputError",
     "DataRequirementCompiler",
     "ScenarioDomainInputError",
@@ -3496,5 +3698,6 @@ __all__ = [
     "compiled_requirements_for_world_slot",
     "data_requirement_compilation_audit_surface",
     "parse_data_requirement_compilation_report",
+    "verify_candidate_scope_occurrence_profile",
     "write_data_requirement_compilation_report",
 ]

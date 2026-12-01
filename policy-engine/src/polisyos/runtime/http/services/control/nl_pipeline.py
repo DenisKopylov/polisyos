@@ -77,7 +77,10 @@ from polisyos.runtime.quality.attestation import (
     serialize_attestation_record,
 )
 from polisyos.runtime.quality.design_problem import (
+    DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY,
     DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
+    NL_COMPILER_CANDIDATE_ACQUISITION_FIELD,
+    CandidateAcquisitionIntentEnvelopeV1,
     DesignProblem,
     DesignProblemAuthorityError,
 )
@@ -576,6 +579,13 @@ async def build_design_problem_from_nl_request(
                 "conditioning_variables and measurement_unit; omit them when not declared. "
                 "Conditioning is a candidate query, not proof of a causal adjustment set. "
                 "Do not infer a unit or add covariates from a catalog or method preference. "
+                "Emit candidate_acquisition_intent only for existing required evidence needs; "
+                "include an entry keyed by each need_id, preserving each occurrence as its "
+                "own scope even when constructs repeat. Every supplied coordinate must include "
+                "a literal source_excerpt from raw_request. Excerpts show where a candidate "
+                "value was stated, not that its meaning is validated. Leave unknown coordinates "
+                "absent. Never emit source paths, connector/profile selection, credentials, "
+                "grants, or an n7_scope_profile runtime hint. "
                 + design_problem_compiler_source_semantics_invariant()
             ),
             user=json.dumps(
@@ -778,6 +788,13 @@ def design_problem_provider_constraint_schema() -> dict[str, Any]:
         "const": DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION,
         "type": "string",
     }
+    schema_properties[NL_COMPILER_CANDIDATE_ACQUISITION_FIELD] = {
+        **_inline_json_schema_refs(CandidateAcquisitionIntentEnvelopeV1.model_json_schema()),
+        "description": (
+            "Optional candidate-only declarations keyed by existing required need IDs. Each "
+            "need preserves its own scope; declarations grant no source permission."
+        ),
+    }
     required_fields = schema.get("required")
     if not isinstance(required_fields, list):
         raise ValueError("design_problem_provider_required_fields_invalid")
@@ -906,6 +923,53 @@ def _merge_design_problem_runtime_context(
     trusted_source_context: Mapping[str, Any | None] | None = None,
 ) -> dict[str, Any]:
     merged = dict(payload)
+    _reject_unowned_candidate_acquisition_inputs(context)
+    sidecar_payload = merged.pop(NL_COMPILER_CANDIDATE_ACQUISITION_FIELD, None)
+    raw_runtime_hints = merged.get("runtime_hints", {})
+    if not isinstance(raw_runtime_hints, Mapping):
+        raise DesignProblemAuthorityError("design_problem_runtime_hints_invalid")
+    runtime_hints = dict(raw_runtime_hints)
+    if DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY in runtime_hints:
+        raise DesignProblemAuthorityError(
+            "candidate_acquisition_intent_not_compiler_owned",
+            "The typed sidecar must arrive through the dedicated compiler output field.",
+        )
+    if "n7_scope_profile" in runtime_hints:
+        raise DesignProblemAuthorityError(
+            "n7_scope_profile_tool_hint_refused",
+            "New compiler output cannot select an N7 scope through a raw runtime hint.",
+        )
+    if sidecar_payload is not None:
+        try:
+            sidecar = CandidateAcquisitionIntentEnvelopeV1.model_validate(sidecar_payload)
+            for intent in sidecar.intents:
+                intent.validate_request_support(nl_request)
+        except (TypeError, ValueError) as exc:
+            raise DesignProblemAuthorityError(
+                "candidate_acquisition_intent_invalid", str(exc)
+            ) from exc
+        needs_payload = merged.get("evidence_acquisition_needs")
+        raw_needs = needs_payload.get("needs") if isinstance(needs_payload, Mapping) else None
+        need_rows = (
+            raw_needs
+            if isinstance(raw_needs, Sequence)
+            and not isinstance(raw_needs, (str, bytes, bytearray))
+            else ()
+        )
+        needs_by_id: dict[str, list[Mapping[str, Any]]] = {}
+        for need in need_rows:
+            if isinstance(need, Mapping) and isinstance(need.get("need_id"), str):
+                needs_by_id.setdefault(need["need_id"], []).append(need)
+        for intent in sidecar.intents:
+            matching_needs = needs_by_id.get(intent.need_id, ())
+            if len(matching_needs) != 1:
+                raise DesignProblemAuthorityError("candidate_acquisition_need_binding_not_unique")
+            if matching_needs[0].get("status", "required") != "required":
+                raise DesignProblemAuthorityError("candidate_acquisition_need_not_required")
+        runtime_hints[DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY] = (
+            sidecar.model_dump(mode="json")
+        )
+        merged["runtime_hints"] = runtime_hints
     supplied_schema_version = merged.get("schema_version")
     if supplied_schema_version != DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION:
         raise DesignProblemAuthorityError(
@@ -988,6 +1052,34 @@ def _merge_design_problem_runtime_context(
     jurisdiction_time.setdefault("data_time", str(context.get("data_time") or "unspecified"))
     merged["jurisdiction_time"] = jurisdiction_time
     return merged
+
+
+def _reject_unowned_candidate_acquisition_inputs(context: Mapping[str, Any]) -> None:
+    """Refuse request/context paths that bypass the selected NL compiler output."""
+
+    forbidden = {
+        NL_COMPILER_CANDIDATE_ACQUISITION_FIELD,
+        DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY,
+        "n7_scope_profile",
+    }
+    seen: set[int] = set()
+
+    def visit(value: object) -> bool:
+        identity = id(value)
+        if identity in seen:
+            return False
+        if isinstance(value, Mapping):
+            seen.add(identity)
+            if forbidden.intersection(value):
+                return True
+            return any(visit(item) for item in value.values())
+        if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
+            seen.add(identity)
+            return any(visit(item) for item in value)
+        return False
+
+    if visit(context):
+        raise DesignProblemAuthorityError("candidate_acquisition_request_context_input_refused")
 
 
 def _design_problem_authority_level(value: object) -> str:

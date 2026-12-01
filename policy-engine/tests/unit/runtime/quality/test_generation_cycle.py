@@ -16745,6 +16745,216 @@ def test_n7_unbound_empty_input_without_compiler_binding_cannot_complete() -> No
         )
 
 
+def test_n7_ambiguous_compiler_needs_preserve_a_blocked_plan(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    n7_complete_catalog_source: tuple[Path, Any],
+) -> None:
+    """A live verified NL job still needs one selected acquisition occurrence."""
+    import asyncio
+
+    from polisyos.runtime.quality.acquisition_planner import load_acquisition_planner_report
+    from polisyos.runtime.quality.cycle_substrate import cycle_job_design_problem_ref
+    from polisyos.runtime.quality.design_problem import (
+        DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY,
+        DESIGN_PROBLEM_V3_SCHEMA_VERSION,
+        CandidateAcquisitionIntentEnvelopeV1,
+        CandidateAcquisitionIntentV1,
+    )
+    from polisyos.runtime.quality.substrate_registry import (
+        build_substrate_registry_from_existing_catalogs,
+    )
+    from tests.unit.remediation import test_acq_01 as acq01
+
+    class _UnexpectedOwner:
+        def acquire(self, **kwargs: object) -> None:
+            raise AssertionError("ambiguous candidate scope reached the acquisition owner")
+
+    original = _problem("n7_ambiguous_candidate_scope")
+    raw_request = (
+        "Compare firm_survival for firms in Ukraine in 2025 and 2026, "
+        "using annual observation time."
+    )
+    first_need = original.evidence_acquisition_needs.needs[0]
+    second_need = first_need.model_copy(update={"need_id": "comparator_data"})
+    intent_payload = {
+        "need_id": first_need.need_id,
+        "construct_ref": {"value": "firm_survival", "source_excerpt": "firm_survival"},
+        "geography": {"value": "UA", "source_excerpt": "Ukraine"},
+        "population": {"value": "firms", "source_excerpt": "firms"},
+        "time_start": {"value": "2026", "source_excerpt": "2026"},
+        "time_end": {"value": "2026", "source_excerpt": "2026"},
+        "time_role": {"value": "observation_time", "source_excerpt": "observation time"},
+        "granularity": {"value": "annual", "source_excerpt": "annual"},
+    }
+    first_intent = CandidateAcquisitionIntentV1.model_validate(intent_payload)
+    second_intent = CandidateAcquisitionIntentV1.model_validate(
+        {
+            **intent_payload,
+            "need_id": second_need.need_id,
+            "time_start": {"value": "2025", "source_excerpt": "2025"},
+            "time_end": {"value": "2025", "source_excerpt": "2025"},
+        }
+    )
+    envelope = CandidateAcquisitionIntentEnvelopeV1(intents=(first_intent, second_intent))
+    for intent in envelope.intents:
+        intent.validate_request_support(raw_request)
+    problem = original.model_copy(
+        update={
+            "schema_version": DESIGN_PROBLEM_V3_SCHEMA_VERSION,
+            "problem_statement": raw_request,
+            "domain": "fiscal_credit",
+            "nl_provenance": original.nl_provenance.model_copy(update={"raw_request": raw_request}),
+            "jurisdiction_time": original.jurisdiction_time.model_copy(update={"region": "UA-30"}),
+            "candidate_lever_space": original.candidate_lever_space.model_copy(
+                update={
+                    "candidate_levers": [
+                        original.candidate_lever_space.candidate_levers[0].model_copy(
+                            update={"target_slot": "government.balance"}
+                        )
+                    ]
+                },
+            ),
+            "evidence_acquisition_needs": original.evidence_acquisition_needs.model_copy(
+                update={"needs": [first_need, second_need]}
+            ),
+            "runtime_hints": {
+                DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY: envelope.model_dump(mode="json")
+            },
+        }
+    )
+    problem = DesignProblem.model_validate(problem.model_dump(mode="python"))
+    source_root, catalog_source = n7_complete_catalog_source
+    assert current_catalog_serving_source() is catalog_source
+    monkeypatch.setattr(acq01, "REPO_ROOT", source_root)
+
+    with acq01._acq01_verified_job_execution(tmp_path, problem) as job:
+        scope = job.verified_scope
+        problem = problem.model_copy(
+            update={
+                "nl_provenance": problem.nl_provenance.model_copy(
+                    update={
+                        "source_context": {
+                            "job_id": scope.job_id,
+                            "run_id": scope.run_id,
+                            "tenant_id": scope.tenant_id,
+                            "cell_id": scope.cell_id,
+                        }
+                    }
+                )
+            }
+        )
+        observer = _UnexpectedOwner()
+        controller = GenerationCycleController(
+            generation_port=_CgfGenerationPort(target_world_slots=("government.balance",)),
+            value_port=_DataGapValuePort(),
+            authority_scope="contract_testing",
+            repo_root=source_root,
+            catalog_serving_source=catalog_source,
+            artifact_store=job.store,
+            acquisition_owner_gateway=observer,
+            generated_at=datetime(2026, 10, 30, tzinfo=UTC),
+        )
+        run = asyncio.run(controller.run(problem, budget_state=_budget(), max_cycles=1))
+        cycle = run.cycles[0]
+        assert cycle.terminal_kind == "acquisition_required"
+        assert cycle.acquisition_routing_report is not None
+        assert cycle.acquisition_routing_report.authority_boundary[
+            "candidate_scope_limitations"
+        ] == ("candidate_acquisition_intent_owner_not_established",)
+        request = cycle.revision_request.strategy_payload["acquisition_request"]
+        assert "candidate_acquisition_need_id" not in request
+        source_gap, source_refusal = generation_cycle_module._n7_cycle_source_gap(
+            problem, cycle=cycle, acquisition_request=request
+        )
+        assert source_gap is not None and source_refusal is None
+
+        registry = build_substrate_registry_from_existing_catalogs(source_root)
+        entry_hashes = tuple(entry.entry_content_hash for entry in registry.entries)
+        world = generation_cycle_module._build_boundary_world_model_record(
+            repo_root=source_root,
+            problem=problem,
+            outcome=problem.outcome_of_interest.target_variable,
+            policy_slot_ids=("government.balance",),
+            substrate_registry=registry,
+            selected_registry_entry_hashes=entry_hashes,
+        )
+        context = build_cycle_substrate_context(
+            design_problem_ref=cycle_job_design_problem_ref(problem),
+            domain=problem.domain,
+            substrate_registry=registry,
+            selected_registry_entry_hashes=entry_hashes,
+            world_model_record=world,
+            intervention_substrate=None,
+            candidate_levers=(),
+            transport_context=None,
+            source_pack_content_hash=None,
+            substrate_input_content_hash=None,
+        )
+        scoped_controller = GenerationCycleController(
+            authority_scope="contract_testing",
+            repo_root=source_root,
+            catalog_serving_source=catalog_source,
+            artifact_store=job.store,
+            acquisition_owner_gateway=observer,
+            cycle_substrate_context=context,
+            candidate_cycle_verified_nl_job_scope=scope,
+        )
+
+        planned = scoped_controller._plan_n7_requirement_gap_if_requested(problem, cycle=cycle)
+        assert planned is not None
+        reason = "candidate_acquisition_intent_selection_ambiguous"
+        assert planned.basis.routing_limitation_code == reason
+        assert planned.basis.routed_source_gap is None
+        assert planned.basis.routed_compiler_gaps == ()
+        assert planned.cost_basis is None
+        fresh = FileSystemCAS(job.store.root).for_tenant(scope.tenant_id, scope.cell_id)
+        report = load_acquisition_planner_report(fresh, planned.report_ref)
+        assert report == planned.report
+        assert report.status == "blocked"
+        assert report.basis_limitation_code == "unbound_requirement_input_refused"
+        assert report.cost_estimation_status == "not_estimated"
+        assert report.acquisition_records == ()
+        assert report.authority_boundary["candidate_scope_limitations"] == (reason,)
+        assert "acquisition_dispatch" in report.authority_boundary["may_not_use_for"]
+        assert (
+            scoped_controller._run_n7_acquisition_if_requested(
+                problem, cycle=cycle, planned_route=planned
+            )
+            is None
+        )
+
+        for selected_id, expected_limitation in (
+            ("nonexistent_need", "candidate_acquisition_intent_not_selected"),
+            (None, "candidate_acquisition_intent_need_selection_unbound"),
+            (first_need.need_id, None),
+        ):
+            selected_request = {**request, "candidate_acquisition_need_id": selected_id}
+            selected_revision = cycle.revision_request.model_copy(
+                update={
+                    "strategy_payload": {
+                        **cycle.revision_request.strategy_payload,
+                        "acquisition_request": selected_request,
+                    }
+                }
+            )
+            selected_cycle = cycle.model_copy(update={"revision_request": selected_revision})
+            profile, limitation = scoped_controller._n7_candidate_acquisition_scope_profile(
+                problem,
+                envelope.intents,
+                acquisition_request=selected_request,
+                cycle=selected_cycle,
+                request_binding_refused=False,
+            )
+            assert limitation == expected_limitation
+            if expected_limitation is None:
+                assert profile is not None
+                assert profile["candidate_occurrence"]["need_id"] == first_need.need_id
+                assert profile["time_window"] == {"start": "2026", "end": "2026"}
+            else:
+                assert profile is None
+
+
 @pytest.mark.asyncio
 async def test_n7_blocked_candidate_plan_does_not_cost_or_dispatch(
     tmp_path: Path,

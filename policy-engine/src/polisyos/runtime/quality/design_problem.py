@@ -9,6 +9,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from polisyos.data_requirement.compiler import DataRequirementTimeRole
 from polisyos.ir import SLOT_ID_PATTERN
 from polisyos.ir.kernel.time_semantics import TimeSemantics
 
@@ -20,6 +21,8 @@ DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION = DESIGN_PROBLEM_V3_SCHEMA_VERSION
 DESIGN_PROBLEM_PROJECTION_SCHEMA_VERSION = "policyos.runtime.design_problem.projection.v1"
 _DESIGN_PROBLEM_PROJECTION_KEY = "design_problem_projection"
 _DESIGN_PROBLEM_PROJECTION_NOTE_PREFIX = "design_problem_projection:"
+NL_COMPILER_CANDIDATE_ACQUISITION_FIELD = "candidate_acquisition_intent"
+DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY = "candidate_acquisition_intent_v1"
 _PROJECTION_LOSSY_FIELDS: dict[str, tuple[str, ...]] = {
     "policy_intent_envelope": (),
     "scientist_problem_frame": (),
@@ -28,6 +31,74 @@ _PROJECTION_LOSSY_FIELDS: dict[str, tuple[str, ...]] = {
     "policy_request_frame": (),
 }
 _LEGACY_TARGET_SLOT_PATTERN = r"^[a-z][a-z0-9_]*$"
+_CANDIDATE_TEXT_CONTINUATION = r"\w./:%-"
+_CANDIDATE_NATURAL_ENUM_FIELDS = frozenset(
+    {"population", "time_role", "granularity", "period_basis", "entity_scope"}
+)
+_CANDIDATE_MAGNITUDE = re.compile(r"(?<![\w./:%-])[+-]?\d+(?:[.,]\d+)*(?:[eE][+-]?\d+)?")
+
+
+def _candidate_phrase_pattern(value: str, *, after_magnitude: bool = False) -> re.Pattern[str]:
+    """Build a case-insensitive phrase matcher with identifier-aware boundaries."""
+
+    normalized = " ".join(value.strip().split())
+    escaped = re.escape(normalized).replace(r"\ ", r"\s+")
+    left_boundary = "" if after_magnitude else rf"(?<![{_CANDIDATE_TEXT_CONTINUATION}])"
+    return re.compile(
+        left_boundary + escaped + r"(?![\w/:%-]|\.\w)",
+        flags=re.IGNORECASE,
+    )
+
+
+def _candidate_phrase_is_present(value: str, text: str) -> bool:
+    """Match an exact phrase while preserving metric and unit punctuation."""
+
+    return _candidate_phrase_pattern(value).search(text) is not None
+
+
+def _candidate_coordinate_is_present(value: str, text: str, *, field_name: str) -> bool:
+    """Match a declared coordinate and its supported textual representation."""
+
+    variants = {value}
+    if field_name in _CANDIDATE_NATURAL_ENUM_FIELDS and "_" in value:
+        variants.add(value.replace("_", " "))
+    if any(_candidate_phrase_is_present(variant, text) for variant in variants):
+        return True
+    if field_name == "measurement_unit":
+        unit = _candidate_phrase_pattern(value, after_magnitude=True)
+        return any(
+            unit.match(text, magnitude.end()) for magnitude in _CANDIDATE_MAGNITUDE.finditer(text)
+        )
+    if field_name in {"time_start", "time_end"} and re.fullmatch(r"\d{4}", value):
+        # A four-digit year is a complete temporal coordinate when it is the
+        # year component of one ISO date, but not a digit substring or fiscal
+        # year suffix of another identifier.
+        year_date = re.compile(
+            rf"(?<![\w-]){re.escape(value)}"
+            rf"(?:-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))?"
+            r"(?![\w-])"
+        )
+        return year_date.search(text) is not None
+    return False
+
+
+def _country_codes_in_candidate_text(text: str) -> frozenset[str]:
+    """Resolve country mentions through the existing country-code owner."""
+
+    from polisyos.data_forge.read_api.catalog import normalize_country_code
+
+    tokens = tuple(re.finditer(r"[^\W_]+(?:[\u2019'][^\W_]+)*", text, flags=re.UNICODE))
+    found: set[str] = set()
+    # The current country-code owner includes names up to four tokens long.
+    # Scan bounded contiguous spans so surrounding prose such as "in Ukraine"
+    # remains harmless without treating arbitrary long request text as a code.
+    for start in range(len(tokens)):
+        for stop in range(start + 1, min(start + 4, len(tokens)) + 1):
+            phrase = text[tokens[start].start() : tokens[stop - 1].end()]
+            country_code = normalize_country_code(phrase)
+            if country_code:
+                found.add(country_code)
+    return frozenset(found)
 
 
 def _add_versioned_target_slot_json_schema(schema: dict[str, Any]) -> None:
@@ -277,6 +348,189 @@ class EvidenceNeed(_StrictModel):
     artifact_ref: str | None = None
 
 
+class CandidateAcquisitionCoordinateV1(_StrictModel):
+    """One candidate coordinate and a literal excerpt where it was stated."""
+
+    value: str = Field(..., min_length=1, strict=True)
+    source_excerpt: str = Field(..., min_length=1, strict=True)
+
+    @field_validator("value", "source_excerpt")
+    @classmethod
+    def _nonblank_coordinate(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("candidate_acquisition_coordinate_empty")
+        return normalized
+
+
+class CandidateAcquisitionTimeRoleV1(_StrictModel):
+    """Candidate time role using the existing DataRequirement vocabulary."""
+
+    value: DataRequirementTimeRole
+    source_excerpt: str = Field(..., min_length=1, strict=True)
+
+    @field_validator("source_excerpt")
+    @classmethod
+    def _nonblank_excerpt(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("candidate_acquisition_coordinate_empty")
+        return normalized
+
+
+class CandidateAcquisitionIntentV1(_StrictModel):
+    """Candidate-only, per-need query coordinates emitted by the NL compiler.
+
+    The intent contains no source locator, connector, profile grant, or authority
+    decision. Missing coordinates remain absent; the consumer can refuse a
+    route that the existing DataRequirement/Catalog owners cannot represent.
+    """
+
+    schema_version: Literal["policyos.runtime.candidate_acquisition_intent.v1"] = (
+        "policyos.runtime.candidate_acquisition_intent.v1"
+    )
+    authority_purpose: Literal["candidate_acquisition_routing_only"] = (
+        "candidate_acquisition_routing_only"
+    )
+    need_id: str = Field(..., pattern=r"^[a-z][a-z0-9_]*$")
+    construct_ref: CandidateAcquisitionCoordinateV1
+    geography: CandidateAcquisitionCoordinateV1 | None = None
+    population: CandidateAcquisitionCoordinateV1 | None = None
+    time_start: CandidateAcquisitionCoordinateV1 | None = None
+    time_end: CandidateAcquisitionCoordinateV1 | None = None
+    time_role: CandidateAcquisitionTimeRoleV1 | None = None
+    granularity: CandidateAcquisitionCoordinateV1 | None = None
+    period_basis: CandidateAcquisitionCoordinateV1 | None = None
+    measurement_unit: CandidateAcquisitionCoordinateV1 | None = None
+    entity_scope: CandidateAcquisitionCoordinateV1 | None = None
+
+    def to_scope_profile(self, *, design_problem_id: str) -> dict[str, Any] | None:
+        """Project one complete supported scope through the existing N7 profile shape."""
+
+        geography = self.geography
+        population = self.population
+        time_start = self.time_start
+        time_end = self.time_end
+        time_role = self.time_role
+        granularity = self.granularity
+        if (
+            geography is None
+            or population is None
+            or time_start is None
+            or time_end is None
+            or time_role is None
+            or granularity is None
+        ):
+            return None
+        # The current DataRequirement→Catalog projection can route only source
+        # observation time. Keep other valid DataRequirement roles typed, but
+        # do not silently reinterpret them as an observation-time query.
+        if time_role.value != "observation_time":
+            return None
+        profile: dict[str, Any] = {
+            "profile_id": f"candidate_acquisition_intent_{design_problem_id}_{self.need_id}",
+            "jurisdiction": geography.value,
+            "population": population.value,
+            "time_window": {
+                "start": time_start.value,
+                "end": time_end.value,
+            },
+            "time_role": time_role.value,
+            "granularity": granularity.value,
+            "required_constructs": [self.construct_ref.value],
+            "candidate_construct_proposals": [],
+            "candidate_occurrence": {
+                "schema_version": "policyos.data_requirement.candidate_scope_occurrence.v1",
+                "need_id": self.need_id,
+            },
+        }
+        if self.entity_scope is not None:
+            profile["entity_scope"] = self.entity_scope.value
+        occurrence = profile["candidate_occurrence"]
+        if self.measurement_unit is not None:
+            occurrence["measurement_unit"] = self.measurement_unit.value
+        if self.period_basis is not None:
+            occurrence["period_basis"] = self.period_basis.value
+        return profile
+
+    def validate_request_support(self, raw_request: str) -> None:
+        """Check excerpt membership and declared-value support at token boundaries.
+
+        This check establishes candidate text provenance only. It is not a
+        semantic entailment verifier or source-authority decision.
+        """
+
+        coordinates = (
+            ("construct_ref", self.construct_ref),
+            ("geography", self.geography),
+            ("population", self.population),
+            ("time_start", self.time_start),
+            ("time_end", self.time_end),
+            ("granularity", self.granularity),
+            ("period_basis", self.period_basis),
+            ("measurement_unit", self.measurement_unit),
+            ("entity_scope", self.entity_scope),
+        )
+        for field_name, coordinate in coordinates:
+            if coordinate is not None:
+                if not _candidate_coordinate_is_present(
+                    coordinate.source_excerpt,
+                    raw_request,
+                    field_name=field_name if field_name == "measurement_unit" else "",
+                ):
+                    raise ValueError(
+                        f"candidate_acquisition_source_excerpt_not_in_request:{field_name}"
+                    )
+                if field_name == "geography":
+                    from polisyos.data_forge.read_api.catalog import normalize_country_code
+
+                    value_country = normalize_country_code(coordinate.value)
+                    if not value_country:
+                        raise ValueError("candidate_acquisition_geography_value_not_supported")
+                    excerpt_countries = _country_codes_in_candidate_text(coordinate.source_excerpt)
+                    if excerpt_countries != frozenset({value_country}):
+                        raise ValueError("candidate_acquisition_geography_excerpt_mismatch")
+                elif not _candidate_coordinate_is_present(
+                    coordinate.value, coordinate.source_excerpt, field_name=field_name
+                ):
+                    raise ValueError(f"candidate_acquisition_value_not_in_excerpt:{field_name}")
+        if self.time_role is not None:
+            if not _candidate_phrase_is_present(self.time_role.source_excerpt, raw_request):
+                raise ValueError("candidate_acquisition_source_excerpt_not_in_request:time_role")
+            if not _candidate_coordinate_is_present(
+                self.time_role.value, self.time_role.source_excerpt, field_name="time_role"
+            ):
+                raise ValueError("candidate_acquisition_value_not_in_excerpt:time_role")
+
+
+class CandidateAcquisitionIntentEnvelopeV1(_StrictModel):
+    """Compiler-owned declarations for multiple, independently scoped evidence needs."""
+
+    schema_version: Literal["policyos.runtime.candidate_acquisition_intents.v1"] = (
+        "policyos.runtime.candidate_acquisition_intents.v1"
+    )
+    authority_purpose: Literal["candidate_acquisition_routing_only"] = (
+        "candidate_acquisition_routing_only"
+    )
+    intents: tuple[CandidateAcquisitionIntentV1, ...] = Field(..., min_length=1)
+
+    @field_validator("intents")
+    @classmethod
+    def _unique_need_ids(
+        cls, value: tuple[CandidateAcquisitionIntentV1, ...]
+    ) -> tuple[CandidateAcquisitionIntentV1, ...]:
+        need_ids = tuple(intent.need_id for intent in value)
+        if len(need_ids) != len(set(need_ids)):
+            raise ValueError("candidate_acquisition_need_id_duplicate")
+        return value
+
+    def intent_for(self, need_id: str) -> CandidateAcquisitionIntentV1 | None:
+        """Return the unique declared occurrence for one existing need ID."""
+
+        matches = tuple(intent for intent in self.intents if intent.need_id == need_id)
+        return matches[0] if len(matches) == 1 else None
+
+
 class EvidenceAcquisitionNeeds(_StrictModel):
     """Represent grounding demands carried into GY-N3/GY-N7."""
 
@@ -354,6 +608,27 @@ class DesignProblem(_StrictModel):
     def validate_admissibility(self) -> DesignProblem:
         """Validate structural admissibility fields without granting authority."""
 
+        raw_candidate_intent = self.runtime_hints.get(
+            DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY
+        )
+        if raw_candidate_intent is not None:
+            if self.schema_version != DESIGN_PROBLEM_V3_SCHEMA_VERSION:
+                raise ValueError("candidate_acquisition_intent_requires_design_problem_v3")
+            if "n7_scope_profile" in self.runtime_hints:
+                raise ValueError("candidate_acquisition_intent_duplicate_scope_source")
+            candidate_intents = CandidateAcquisitionIntentEnvelopeV1.model_validate(
+                raw_candidate_intent
+            )
+            needs_by_id: dict[str, list[EvidenceNeed]] = {}
+            for need in self.evidence_acquisition_needs.needs:
+                needs_by_id.setdefault(need.need_id, []).append(need)
+            for candidate_intent in candidate_intents.intents:
+                matching_needs = needs_by_id.get(candidate_intent.need_id, ())
+                if len(matching_needs) != 1:
+                    raise ValueError("candidate_acquisition_need_binding_not_unique")
+                if matching_needs[0].status != "required":
+                    raise ValueError("candidate_acquisition_need_not_required")
+
         if (
             self.outcome_of_interest.query_coordinate_status is not None
             and self.schema_version != DESIGN_PROBLEM_V3_SCHEMA_VERSION
@@ -425,6 +700,19 @@ class DesignProblem(_StrictModel):
             "lossy_fields": list(self.projection_lossy_fields(owner)),
             "design_problem": self.model_dump(mode="json"),
         }
+
+    @property
+    def candidate_acquisition_intents(self) -> CandidateAcquisitionIntentEnvelopeV1 | None:
+        """Return the typed candidate sidecar carried in the persisted V3 map.
+
+        The value is content, not proof of compiler ownership. Runtime consumers
+        must bind it to the active verified NL job before using it.
+        """
+
+        raw = self.runtime_hints.get(DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY)
+        if raw is None:
+            return None
+        return CandidateAcquisitionIntentEnvelopeV1.model_validate(raw)
 
     @classmethod
     def _from_projection_payload(cls, payload: object) -> DesignProblem | None:
@@ -981,12 +1269,18 @@ def _enum_value(enum_type: object, value: str, *, default: object) -> object:
 
 
 __all__ = [
+    "DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY",
     "DESIGN_PROBLEM_CURRENT_SCHEMA_VERSION",
     "DESIGN_PROBLEM_PROJECTION_SCHEMA_VERSION",
     "DESIGN_PROBLEM_SCHEMA_VERSION",
     "DESIGN_PROBLEM_V2_SCHEMA_VERSION",
     "DESIGN_PROBLEM_V3_SCHEMA_VERSION",
+    "NL_COMPILER_CANDIDATE_ACQUISITION_FIELD",
     "AuthorityProfile",
+    "CandidateAcquisitionCoordinateV1",
+    "CandidateAcquisitionIntentEnvelopeV1",
+    "CandidateAcquisitionIntentV1",
+    "CandidateAcquisitionTimeRoleV1",
     "CandidateLever",
     "CandidateLeverSpace",
     "DesignConstraint",

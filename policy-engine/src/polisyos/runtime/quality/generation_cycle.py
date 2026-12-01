@@ -234,6 +234,7 @@ from polisyos.runtime.quality.confidence_ledger import (
 )
 from polisyos.runtime.quality.data_forge_binding import MeasurementRootExecutionBinding
 from polisyos.runtime.quality.design_problem import (
+    CandidateAcquisitionIntentV1,
     DesignProblem,
     _QualifiedOutcomeOfInterestV3,
 )
@@ -599,6 +600,19 @@ GENERATION_CYCLE_CONTROLLER_REF = (
 _N7_ACQ01_ROUTE_SCHEMA_VERSION = "policyos.runtime.acq01_route.v1"
 # Reader-first rollout: enable only after cross-version and consumer controls.
 _N7_SOURCE_SEMANTIC_EMISSION_ENABLED = False
+_N7_CANDIDATE_ACQUISITION_SCOPE_REFUSALS = frozenset(
+    {
+        "candidate_acquisition_intent_payload_mismatch",
+        "candidate_acquisition_intent_owner_not_established",
+        "candidate_acquisition_intent_scope_mismatch",
+        "candidate_acquisition_intent_scope_override_refused",
+        "candidate_acquisition_intent_need_selection_unbound",
+        "candidate_acquisition_intent_selection_ambiguous",
+        "candidate_acquisition_intent_not_selected",
+        "candidate_acquisition_intent_need_not_required",
+        "candidate_acquisition_intent_scope_incomplete",
+    }
+)
 ENGINE_SIMPLE_OWNER_REF = (
     "polisyos.scientist.orchestration.workflows.engine_simple.SimpleLoopEngine"
 )
@@ -14710,11 +14724,12 @@ class GenerationCycleController:
             _N7_SOURCE_DESCRIPTOR_JOIN_RULE,
             _N7_CANDIDATE_N5_L1_OBLIGATIONS_RULE,
         }
-        if (
+        descriptor_join_unestablished = (
             descriptor_join
             and not candidate_l1_join
             and not self._n7_descriptor_source_join_qualified(problem, cycle=cycle)
-        ):
+        )
+        if descriptor_join_unestablished and problem.candidate_acquisition_intents is None:
             raise GenerationCycleError(
                 "n7_requirement_gap_invalid", "descriptor_join_unestablished"
             )
@@ -14747,6 +14762,22 @@ class GenerationCycleController:
             problem,
             acquisition_request=normalized_request,
             cycle=cycle,
+        )
+        candidate_scope_refusal = (
+            basis.routing_limitation_code
+            if basis.routing_limitation_code in _N7_CANDIDATE_ACQUISITION_SCOPE_REFUSALS
+            else None
+        )
+        if descriptor_join_unestablished and candidate_scope_refusal is None:
+            raise GenerationCycleError(
+                "n7_requirement_gap_invalid", "descriptor_join_unestablished"
+            )
+        # One candidate-scope refusal is a known absence of a bound route. Keep
+        # its exact reason while preserving the planner's blocked-report contract.
+        route_limitation = (
+            "unbound_requirement_input_refused"
+            if candidate_scope_refusal is not None
+            else basis.routing_limitation_code
         )
         artifact_store = self._n7_runtime_artifact_store()
         if artifact_store is None:
@@ -14857,16 +14888,16 @@ class GenerationCycleController:
             )
             if planner_input_values.planner_content_hash() != context_hash:
                 raise GenerationCycleError("retained_planner_actual_input_mismatch")
-        if basis.routing_limitation_code not in {
+        if route_limitation not in {
             None,
             "requirement_gap_not_compiled",
             "unbound_requirement_input_refused",
         }:
             raise GenerationCycleError("n7_planner_report_binding_refused")
-        if basis.unbound_input_fields or basis.routing_limitation_code is not None or not gaps:
+        if basis.unbound_input_fields or route_limitation is not None or not gaps:
             if (
                 basis.unbound_input_fields
-                or basis.routing_limitation_code == "unbound_requirement_input_refused"
+                or route_limitation == "unbound_requirement_input_refused"
             ):
                 limitation = "unbound_requirement_input_refused"
                 route_scope = "selected_requirement_input_not_bound"
@@ -14878,6 +14909,17 @@ class GenerationCycleController:
                 # proof that no compiler requirement exists.
                 limitation = "unbound_requirement_input_refused"
                 route_scope = "source_compiler_route_completeness_not_established"
+            authority_boundary: dict[str, tuple[str, ...]] = {
+                "authoritative_for": ("planner_report_record_set_empty",),
+                "may_not_use_for": ("source_compiler_route_absence", "acquisition_dispatch"),
+                "provided_gap_set": (
+                    "empty" if not gaps else "withheld_due_to_refusal",
+                    route_scope,
+                ),
+                "cost_estimation": ("not_estimated",),
+            }
+            if candidate_scope_refusal is not None:
+                authority_boundary["candidate_scope_limitations"] = (candidate_scope_refusal,)
             report = AcquisitionPlannerReport(
                 run_id=run_id,
                 generated_at=planning_generated_at,
@@ -14893,15 +14935,7 @@ class GenerationCycleController:
                     "acquire": 0,
                     "rerun": 0,
                 },
-                authority_boundary={
-                    "authoritative_for": ("planner_report_record_set_empty",),
-                    "may_not_use_for": ("source_compiler_route_absence", "acquisition_dispatch"),
-                    "provided_gap_set": (
-                        "empty" if not gaps else "withheld_due_to_refusal",
-                        route_scope,
-                    ),
-                    "cost_estimation": ("not_estimated",),
-                },
+                authority_boundary=authority_boundary,
                 requirement_basis_binding=basis_binding,
                 basis_limitation_code=limitation,
                 cost_estimation_status="not_estimated",
@@ -15147,11 +15181,25 @@ class GenerationCycleController:
         raw_context = acquisition_request.get("context")
         if "context" in acquisition_request and not isinstance(raw_context, Mapping):
             raise GenerationCycleError("n7_cycle_substrate_context_invalid", "context_untyped")
+        candidate_intents = problem.candidate_acquisition_intents
+        candidate_scope_profile: Mapping[str, Any] | None = None
+        candidate_intent_limitation: str | None = None
+        if candidate_intents is not None:
+            candidate_scope_profile, candidate_intent_limitation = (
+                self._n7_candidate_acquisition_scope_profile(
+                    problem,
+                    candidate_intents.intents,
+                    acquisition_request=acquisition_request,
+                    cycle=cycle,
+                    request_binding_refused=request_binding_refused,
+                )
+            )
         context_profile_supplied = isinstance(raw_context, Mapping) and any(
             key in raw_context for key in ("scenario_profile", "pilot_profile", "scope_profile")
         )
         explicit_profile_supplied = (
-            any(key in acquisition_request for key in profile_aliases)
+            candidate_intents is not None
+            or any(key in acquisition_request for key in profile_aliases)
             or context_profile_supplied
             or "n7_scope_profile" in problem.runtime_hints
         )
@@ -15175,24 +15223,27 @@ class GenerationCycleController:
             scenario_payload["expected_evidence_contract"] = {
                 "admissible_data_source_families": list(families),
             }
-        for key in (
-            *profile_aliases,
-            "required_constructs",
-            "construct_refs",
-            "candidate_construct_proposals",
-        ):
-            if key in acquisition_request:
-                scenario_payload[key] = acquisition_request[key]
+        if candidate_intents is None:
+            for key in (
+                *profile_aliases,
+                "required_constructs",
+                "construct_refs",
+                "candidate_construct_proposals",
+            ):
+                if key in acquisition_request:
+                    scenario_payload[key] = acquisition_request[key]
         profile_context = (
             {
                 key: raw_context[key]
                 for key in ("scenario_profile", "pilot_profile", "scope_profile")
                 if key in raw_context
             }
-            if isinstance(raw_context, Mapping)
+            if isinstance(raw_context, Mapping) and candidate_intents is None
             else {}
         )
-        runtime_profile_supplied = "n7_scope_profile" in problem.runtime_hints
+        runtime_profile_supplied = (
+            "n7_scope_profile" in problem.runtime_hints and candidate_intents is None
+        )
         if runtime_profile_supplied:
             runtime_profile = problem.runtime_hints["n7_scope_profile"]
             free_context_alias = next(
@@ -15219,7 +15270,9 @@ class GenerationCycleController:
         explicit_profile_supplied = explicit_profile_supplied or bool(profile_context)
         if profile_context:
             scenario_payload["context"] = profile_context
-        if not explicit_profile_supplied:
+        if candidate_intents is not None and candidate_scope_profile is not None:
+            scenario_payload["scenario_profile"] = dict(candidate_scope_profile)
+        elif candidate_intents is None and not explicit_profile_supplied:
             scenario_payload["scenario_profile"] = self._n7_scope_profile(
                 problem,
                 acquisition_request=acquisition_request,
@@ -15249,6 +15302,8 @@ class GenerationCycleController:
             ) from exc
         if type(report) is not DataRequirementCompilationReport:
             raise GenerationCycleError("n7_compiler_report_binding_refused", "report_untyped")
+        if candidate_intent_limitation is not None:
+            routing_limitation_code = candidate_intent_limitation
         routed_compiler_gaps: tuple[AcquisitionRequirementGap, ...] = ()
         selected_request = (
             cycle.revision_request.strategy_payload.get("acquisition_request")
@@ -15295,7 +15350,11 @@ class GenerationCycleController:
             capability_resolutions=report.capability_requirement_resolutions,
             compilation_report=report,
             unbound_input_fields=unbound_input_fields,
-            routed_source_gap=None if request_binding_refused else source_gap,
+            routed_source_gap=(
+                None
+                if request_binding_refused or candidate_intent_limitation is not None
+                else source_gap
+            ),
             routed_compiler_gaps=routed_compiler_gaps,
             routing_limitation_code=routing_limitation_code,
             source_route_diagnostic=(
@@ -15307,6 +15366,7 @@ class GenerationCycleController:
                 if (
                     descriptor_join
                     and source_gap is not None
+                    and candidate_intent_limitation is None
                     and not request_binding_refused
                     and not unbound_input_fields
                     and routing_limitation_code is not None
@@ -15387,6 +15447,96 @@ class GenerationCycleController:
                 profile["required_constructs"] = value
                 break
         return profile
+
+    def _n7_candidate_acquisition_scope_profile(
+        self,
+        problem: DesignProblem,
+        intents: Sequence[CandidateAcquisitionIntentV1],
+        *,
+        acquisition_request: Mapping[str, Any],
+        cycle: GenerationCycleRecord | None,
+        request_binding_refused: bool,
+    ) -> tuple[Mapping[str, Any] | None, str | None]:
+        """Select one compiler-owned need under the active verified NL job."""
+
+        from polisyos.runtime.quality.cycle_substrate import (
+            VerifiedNLJobScope,
+            cycle_job_design_problem_ref,
+        )
+
+        problem_intents = problem.candidate_acquisition_intents
+        if problem_intents is None or tuple(intents) != problem_intents.intents:
+            return None, "candidate_acquisition_intent_payload_mismatch"
+
+        verified_scope = self._candidate_cycle_verified_nl_job_scope
+        substrate_context = self._cycle_substrate_context
+        if (
+            type(verified_scope) is not VerifiedNLJobScope
+            or not verified_scope._was_issued_by_verified_nl_execution_owner
+            or substrate_context is None
+            or substrate_context.design_problem_ref != cycle_job_design_problem_ref(problem)
+        ):
+            return None, "candidate_acquisition_intent_owner_not_established"
+        provenance = problem.nl_provenance.source_context
+        for field_name in ("job_id", "run_id", "tenant_id", "cell_id"):
+            if provenance.get(field_name) != getattr(verified_scope, field_name):
+                return None, "candidate_acquisition_intent_scope_mismatch"
+
+        profile_aliases = ("scenario_profile", "pilot_profile", "scope_profile", "profile")
+        raw_context = acquisition_request.get("context")
+        construct_aliases = (
+            "required_constructs",
+            "construct_refs",
+            "candidate_construct_proposals",
+        )
+        if any(
+            key in acquisition_request
+            for key in (*profile_aliases, "n7_scope_profile", *construct_aliases)
+        ) or (
+            isinstance(raw_context, Mapping)
+            and any(
+                key in raw_context
+                for key in (*profile_aliases, "n7_scope_profile", *construct_aliases)
+            )
+        ):
+            return None, "candidate_acquisition_intent_scope_override_refused"
+
+        if "candidate_acquisition_need_id" in acquisition_request:
+            requested_need_id = acquisition_request["candidate_acquisition_need_id"]
+            if (
+                not isinstance(requested_need_id, str)
+                or not requested_need_id.strip()
+                or type(cycle) is not GenerationCycleRecord
+                or request_binding_refused
+            ):
+                return None, "candidate_acquisition_intent_need_selection_unbound"
+            selected_request = cycle.revision_request.strategy_payload.get("acquisition_request")
+            if (
+                not isinstance(selected_request, Mapping)
+                or selected_request.get("candidate_acquisition_need_id") != requested_need_id
+            ):
+                return None, "candidate_acquisition_intent_need_selection_unbound"
+            matches = tuple(intent for intent in intents if intent.need_id == requested_need_id)
+        else:
+            matches = tuple(intents)
+        if len(matches) != 1:
+            return None, (
+                "candidate_acquisition_intent_selection_ambiguous"
+                if matches
+                else "candidate_acquisition_intent_not_selected"
+            )
+        selected = matches[0]
+        need_matches = tuple(
+            need
+            for need in problem.evidence_acquisition_needs.needs
+            if need.need_id == selected.need_id
+        )
+        if len(need_matches) != 1 or need_matches[0].status != "required":
+            return None, "candidate_acquisition_intent_need_not_required"
+        profile = selected.to_scope_profile(design_problem_id=problem.design_problem_id)
+        if profile is None:
+            return None, "candidate_acquisition_intent_scope_incomplete"
+        return profile, None
 
     def _n7_world_snapshot(
         self,

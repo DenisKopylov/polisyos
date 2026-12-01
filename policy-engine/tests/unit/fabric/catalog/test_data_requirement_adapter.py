@@ -9,6 +9,7 @@ from polisyos.core.contracts.control import FetchPlan
 from polisyos.data_requirement import (
     CapabilityBindingSnapshot,
     CapabilityRequirementResolution,
+    DataRequirementCompiler,
     DataRequirementSpec,
 )
 from polisyos.fabric import project_data_requirement_to_catalog_needs
@@ -303,6 +304,75 @@ def test_catalog_projection_refuses_unrepresentable_time_role() -> None:
     assert needs == ()
     assert report["disposition"] == "refused"
     assert report["reason_codes"] == ["catalog_time_role_unrepresentable"]
+
+
+def test_candidate_occurrence_projection_replays_compiler_scope_and_withholds_unit_basis() -> None:
+    """Use the compiler owner digest and refuse removed or altered occurrence data."""
+
+    scenario = {
+        "scenario_id": "candidate-occurrence-adapter",
+        "domain": "fiscal",
+        "text": "Measure economic.gdp for the national economy.",
+        "expected_evidence_contract": {
+            "admissible_data_source_families": ["economic.gdp"]
+        },
+        "scenario_profile": {
+            "profile_id": "candidate_acquisition_intent_case_ua_gdp",
+            "jurisdiction": "UA",
+            "population": "national economy",
+            "time_window": {"start": "2024", "end": "2026"},
+            "time_role": "observation_time",
+            "granularity": "annual",
+            "required_constructs": ["economic.gdp"],
+            "candidate_construct_proposals": [],
+            "candidate_occurrence": {
+                "schema_version": "policyos.data_requirement.candidate_scope_occurrence.v1",
+                "need_id": "ua_gdp",
+                "measurement_unit": "percent",
+                "period_basis": "calendar_year",
+            },
+        },
+    }
+    compiled = DataRequirementCompiler().compile_for_scenario(scenario)
+    matches = tuple(
+        spec for spec in compiled.specs if spec.required_data_families == ("economic.gdp",)
+    )
+    assert len(matches) == 1
+    spec = matches[0]
+    occurrence = spec.metadata["scope_profile"]["candidate_occurrence"]
+
+    needs, report = project_data_requirement_to_catalog_needs(
+        compiled_requirement_spec=spec.model_dump(mode="json")
+    )
+    assert len(needs) == 1
+    assert report["source_scope"]["candidate_occurrence"] == occurrence
+    assert "candidate_measurement_unit_not_enforced_by_catalog_query" in report["limitations"]
+    assert "candidate_period_basis_not_enforced_by_catalog_query" in report["limitations"]
+    assert "compiled_requirement_fields_not_enforced_by_catalog_query" in report["limitations"]
+
+    removed = spec.model_dump(mode="json")
+    removed["metadata"]["scope_profile"].pop("candidate_occurrence")
+    needs, report = project_data_requirement_to_catalog_needs(compiled_requirement_spec=removed)
+    assert needs == ()
+    assert report["reason_codes"] == ["candidate_scope_occurrence_missing"]
+
+    changed_marker = spec.model_dump(mode="json")
+    changed_marker["metadata"]["scope_profile"]["candidate_occurrence"][
+        "measurement_unit"
+    ] = "usd"
+    needs, report = project_data_requirement_to_catalog_needs(
+        compiled_requirement_spec=changed_marker
+    )
+    assert needs == ()
+    assert report["reason_codes"] == ["candidate_scope_occurrence_invalid"]
+    assert "candidate_occurrence_scope_digest_mismatch" in report["detail"]
+
+    changed = spec.model_dump(mode="json")
+    changed["metadata"]["scope_profile"]["jurisdiction"] = "CA"
+    needs, report = project_data_requirement_to_catalog_needs(compiled_requirement_spec=changed)
+    assert needs == ()
+    assert report["reason_codes"] == ["candidate_scope_occurrence_invalid"]
+    assert "candidate_occurrence_scope_digest_mismatch" in report["detail"]
 
 
 def test_catalog_projection_refuses_interval_without_an_explicit_time_role() -> None:

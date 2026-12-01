@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, get_args
 
 from polisyos.core.contracts import DataNeed
 from polisyos.data_requirement import (
+    CandidateScopeOccurrence,
     CapabilityRequirementResolution,
     DataRequirementScope,
     DataRequirementSpec,
+    verify_candidate_scope_occurrence_profile,
 )
 
 if TYPE_CHECKING:
@@ -84,6 +87,7 @@ def project_data_requirement_to_catalog_needs(
         "unrepresented_fields",
         "population",
         "entity_scope",
+        "candidate_occurrence",
     }
     unknown_profile_fields = sorted(set(profile) - profile_fields)
     raw_unrepresented_fields = profile.get("unrepresented_fields", ())
@@ -110,6 +114,39 @@ def project_data_requirement_to_catalog_needs(
     if not profile_id:
         return (), _catalog_projection_refusal(
             "scope_profile_identity_missing",
+            requirement_id=requirement.requirement_id,
+        )
+
+    candidate_occurrence: CandidateScopeOccurrence | None = None
+    raw_candidate_occurrence = profile.get("candidate_occurrence")
+    candidate_requirement = _candidate_occurrence_requirement_identity(
+        requirement.requirement_id
+    )
+    if raw_candidate_occurrence is not None:
+        if candidate_requirement is None:
+            return (), _catalog_projection_refusal(
+                "candidate_scope_occurrence_requirement_binding_missing",
+                requirement_id=requirement.requirement_id,
+            )
+        try:
+            candidate_occurrence = verify_candidate_scope_occurrence_profile(profile)
+        except (TypeError, ValueError) as exc:
+            return (), _catalog_projection_refusal(
+                "candidate_scope_occurrence_invalid",
+                detail=str(exc),
+                requirement_id=requirement.requirement_id,
+            )
+        if candidate_occurrence is None or (
+            candidate_occurrence.need_id,
+            candidate_occurrence.scope_content_sha256,
+        ) != candidate_requirement:
+            return (), _catalog_projection_refusal(
+                "candidate_scope_occurrence_requirement_mismatch",
+                requirement_id=requirement.requirement_id,
+            )
+    elif candidate_requirement is not None:
+        return (), _catalog_projection_refusal(
+            "candidate_scope_occurrence_missing",
             requirement_id=requirement.requirement_id,
         )
 
@@ -383,6 +420,16 @@ def project_data_requirement_to_catalog_needs(
         "metadata.scope_profile.population",
         "metadata.scope_profile.entity_scope",
     }
+    if candidate_occurrence is not None:
+        mapped_paths.update(
+            {
+                "metadata.scope_profile.candidate_occurrence.need_id",
+                "metadata.scope_profile.candidate_occurrence.schema_version",
+                "metadata.scope_profile.candidate_occurrence.scope_content_sha256",
+                "metadata.scope_profile.candidate_occurrence.measurement_unit",
+                "metadata.scope_profile.candidate_occurrence.period_basis",
+            }
+        )
     unrepresented = sorted(
         path
         for path, value in _catalog_requirement_leaf_paths(requirement.model_dump(mode="json"))
@@ -399,6 +446,19 @@ def project_data_requirement_to_catalog_needs(
         limitations.append("time_role_not_established")
     if not geography:
         limitations.append("geography_not_established")
+    candidate_scope: dict[str, str | None] | None = None
+    if candidate_occurrence is not None:
+        candidate_scope = {
+            "schema_version": candidate_occurrence.schema_version,
+            "need_id": candidate_occurrence.need_id,
+            "scope_content_sha256": candidate_occurrence.scope_content_sha256,
+            "measurement_unit": candidate_occurrence.measurement_unit,
+            "period_basis": candidate_occurrence.period_basis,
+        }
+        if candidate_occurrence.measurement_unit is not None:
+            limitations.append("candidate_measurement_unit_not_enforced_by_catalog_query")
+        if candidate_occurrence.period_basis is not None:
+            limitations.append("candidate_period_basis_not_enforced_by_catalog_query")
     if unrepresented:
         limitations.append("compiled_requirement_fields_not_enforced_by_catalog_query")
     limitations.extend(discovery_limitations)
@@ -441,6 +501,8 @@ def project_data_requirement_to_catalog_needs(
     }
     if profile.get("entity_scope") is not None:
         report["source_scope"]["entity_scope"] = profile["entity_scope"]
+    if candidate_scope is not None:
+        report["source_scope"]["candidate_occurrence"] = candidate_scope
     if discovery_present:
         report["candidate_source_constraints"] = candidate_sources
         report["candidate_discovery_satisfies_claim_evidence"] = False
@@ -1054,6 +1116,20 @@ def _coerce_spec(spec: DataRequirementSpec | Mapping[str, Any]) -> DataRequireme
     if isinstance(spec, DataRequirementSpec):
         return spec
     return DataRequirementSpec.model_validate(spec)
+
+
+def _candidate_occurrence_requirement_identity(
+    requirement_id: str,
+) -> tuple[str, str] | None:
+    """Read the exact compiler-owned candidate occurrence identity suffix."""
+
+    match = re.search(
+        r":candidate:([a-z][a-z0-9_]*):(sha256:[0-9a-f]{64})$",
+        requirement_id,
+    )
+    if match is None:
+        return None
+    return match.group(1), match.group(2)
 
 
 def _count(bindings: Sequence[Mapping[str, Any]], status: str) -> int:

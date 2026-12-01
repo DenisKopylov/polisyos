@@ -997,6 +997,150 @@ def test_source_family_list_is_derived_from_compiled_requirements_not_legacy_fix
     assert "datasets" not in report.legacy_admissible_data_source_families
 
 
+def test_candidate_need_profile_scopes_compiler_requirement_identity() -> None:
+    """Candidate occurrence IDs bind each exact scope while legacy IDs stay stable."""
+
+    from polisyos.fabric import project_data_requirement_to_catalog_needs
+
+    def profile(
+        *,
+        need_id: str,
+        geography: str,
+        start: str,
+        end: str,
+        measurement_unit: str,
+        period_basis: str = "calendar_year",
+    ) -> dict[str, Any]:
+        return {
+            "profile_id": f"candidate_acquisition_intent_case_{need_id}",
+            "jurisdiction": geography,
+            "population": "national economy",
+            "time_window": {"start": start, "end": end},
+            "time_role": "observation_time",
+            "granularity": "annual",
+            "required_constructs": ["economic.gdp"],
+            "candidate_construct_proposals": [],
+            "candidate_occurrence": {
+                "schema_version": "policyos.data_requirement.candidate_scope_occurrence.v1",
+                "need_id": need_id,
+                "measurement_unit": measurement_unit,
+                "period_basis": period_basis,
+            },
+        }
+
+    def compile(candidate_profile: dict[str, Any] | None) -> DataRequirementSpec:
+        scenario: dict[str, Any] = {
+            "scenario_id": "f1-candidate-occurrence",
+            "domain": "fiscal",
+            "text": "Measure economic.gdp for the stated national economy.",
+            "expected_evidence_contract": {"admissible_data_source_families": ["economic.gdp"]},
+        }
+        if candidate_profile is not None:
+            scenario["scenario_profile"] = candidate_profile
+        report = DataRequirementCompiler().compile_for_scenario(scenario)
+        matches = tuple(
+            spec for spec in report.specs if spec.required_data_families == ("economic.gdp",)
+        )
+        assert len(matches) == 1
+        return matches[0]
+
+    ua_profile = profile(
+        need_id="ua_gdp",
+        geography="UA",
+        start="2024",
+        end="2026",
+        measurement_unit="percent",
+    )
+    ca_profile = profile(
+        need_id="ca_gdp",
+        geography="CA",
+        start="2020",
+        end="2022",
+        measurement_unit="usd",
+    )
+    ua_spec = compile(ua_profile)
+    ca_spec = compile(ca_profile)
+    assert ua_spec.requirement_id != ca_spec.requirement_id
+    ua_occurrence = ua_spec.metadata["scope_profile"]["candidate_occurrence"]
+    ca_occurrence = ca_spec.metadata["scope_profile"]["candidate_occurrence"]
+    assert ua_occurrence["need_id"] == "ua_gdp"
+    assert ca_occurrence["need_id"] == "ca_gdp"
+    assert ua_occurrence["scope_content_sha256"] != ca_occurrence["scope_content_sha256"]
+
+    projected = []
+    for spec in (ua_spec, ca_spec):
+        needs, projection = project_data_requirement_to_catalog_needs(
+            compiled_requirement_spec=spec.model_dump(mode="json")
+        )
+        assert len(needs) == 1
+        assert needs[0].metric == "economic.gdp"
+        assert projection["disposition"] == "candidate_only"
+        assert (
+            "compiled_requirement_fields_not_enforced_by_catalog_query" in projection["limitations"]
+        )
+        projected.append(needs[0].model_dump(mode="json"))
+    assert projected[0]["metric"] == projected[1]["metric"]
+    assert projected[0]["geography"] == "UA"
+    assert projected[1]["geography"] == "CA"
+    assert projected[0]["time_start"] == "2024"
+    assert projected[1]["time_start"] == "2020"
+
+    persisted_profile = dict(ua_spec.metadata["scope_profile"])
+    persisted_profile["jurisdiction"] = "CA"
+    with pytest.raises(ValueError, match="candidate_occurrence_scope_digest_mismatch"):
+        compile(persisted_profile)
+
+    legacy_first = compile(None)
+    legacy_second = compile(None)
+    assert legacy_first.requirement_id == legacy_second.requirement_id
+    assert "candidate_occurrence" not in legacy_first.metadata.get("scope_profile", {})
+
+    def compiler_input_hash(candidate_profile: dict[str, Any] | None) -> str:
+        parsed_profile = (
+            compiler_module._parse_scenario_scope_profile(
+                candidate_profile,
+                source="candidate_scope_hash_test",
+            )
+            if candidate_profile is not None
+            else None
+        )
+        report = DataRequirementCompiler().compile_for_claim_ledger(
+            run_id="run-f1-candidate-occurrence-hash",
+            scenario_id="f1-candidate-occurrence-hash",
+            claim_ledger={"claims": []},
+            facet_snapshots=(),
+            scope_profile=parsed_profile,
+        )
+        return report.input_content_hash
+
+    same_scope = profile(
+        need_id="ua_gdp",
+        geography="UA",
+        start="2024",
+        end="2026",
+        measurement_unit="usd",
+    )
+    changed_unit = profile(
+        need_id="ua_gdp",
+        geography="UA",
+        start="2024",
+        end="2026",
+        measurement_unit="percent",
+    )
+    changed_basis = profile(
+        need_id="ua_gdp",
+        geography="UA",
+        start="2024",
+        end="2026",
+        measurement_unit="usd",
+        period_basis="fiscal_year",
+    )
+    same_scope_hash = compiler_input_hash(same_scope)
+    assert same_scope_hash != compiler_input_hash(changed_unit)
+    assert same_scope_hash != compiler_input_hash(changed_basis)
+    assert compiler_input_hash(None) == compiler_input_hash(None)
+
+
 def test_missing_resolver_does_not_load_runtime_fixture_when_fallback_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

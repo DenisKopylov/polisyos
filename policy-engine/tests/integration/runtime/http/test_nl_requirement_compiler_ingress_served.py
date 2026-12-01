@@ -11,6 +11,11 @@ from typing import Any
 
 import pytest
 
+from polisyos.runtime.quality.design_problem import (
+    DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY,
+    NL_COMPILER_CANDIDATE_ACQUISITION_FIELD,
+    CandidateAcquisitionIntentEnvelopeV1,
+)
 from tests._helpers.control_worker import dispatch_one_control_job, stop_embedded_control_worker
 from tests._helpers.controlled_candidate_profile import (
     ControlledCandidateGateway,
@@ -43,10 +48,11 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Prove the component-level N7 basis/report chain after ordinary NL candidate persistence.
+    """Prove typed NL persistence and the unowned-scope refusal at the N7 basis boundary.
 
-    This ends at the canonical basis and report-reader boundary. It does not claim that
-    the served job invokes N7 terminal/planner orchestration or performs acquisition.
+    This candidate-only route has no active simulate-only VerifiedNLJobScope, so its
+    compiler-owned coordinates must remain unselected after fresh CAS readback. It does
+    not claim that the served job invokes terminal/planner orchestration or acquisition.
     """
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
@@ -67,29 +73,59 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
     target_variable = base_problem.outcome_of_interest.target_variable
     assert target_variable == "employment_retention"
     required_construct = "economic.gdp"
-    scope_profile = {
-        "profile_id": "scope:canada-2024:requirement-ingress-v1",
-        "jurisdiction": "Canada",
-        "population": "national_economy",
-        "entity_scope": "country",
-        "time_window": {"start": "2024-01-01", "end": "2024-12-31"},
-        "time_role": "observation_time",
-        "granularity": "annual",
-        "required_constructs": [required_construct],
+    candidate_intents = {
+        "schema_version": "policyos.runtime.candidate_acquisition_intents.v1",
+        "authority_purpose": "candidate_acquisition_routing_only",
+        "intents": [
+            {
+                "schema_version": "policyos.runtime.candidate_acquisition_intent.v1",
+                "authority_purpose": "candidate_acquisition_routing_only",
+                "need_id": "effect_grounding",
+                "construct_ref": {
+                    "value": required_construct,
+                    "source_excerpt": required_construct,
+                },
+                "geography": {"value": "Poland", "source_excerpt": "Poland"},
+                "population": {
+                    "value": "national_economy",
+                    "source_excerpt": "national economy",
+                },
+                "entity_scope": {"value": "country", "source_excerpt": "country"},
+                "time_start": {
+                    "value": "2024-01-01",
+                    "source_excerpt": "2024-01-01",
+                },
+                "time_end": {
+                    "value": "2024-12-31",
+                    "source_excerpt": "2024-12-31",
+                },
+                "time_role": {
+                    "value": "observation_time",
+                    "source_excerpt": "observation time",
+                },
+                "granularity": {"value": "annual", "source_excerpt": "annual"},
+            }
+        ],
     }
+    candidate_intents = CandidateAcquisitionIntentEnvelopeV1.model_validate(
+        candidate_intents
+    ).model_dump(mode="json")
     request_cases = (
         (
             "education_policy",
             "opaque_education_case_41",
-            "Assess education policy effects on employment retention in Canada during 2024; "
-            "all proposals remain candidate-only.",
+            "Assess education policy effects on employment retention using economic.gdp for "
+            "Poland's national economy as annual observation time values from 2024-01-01 "
+            "through 2024-12-31 at the country level; all proposals remain candidate-only.",
             False,
         ),
         (
             "unmapped:regional-support-policy",
             "opaque_scenario_case_73",
-            "Assess the regional support policy effect on employment retention in Canada "
-            "during 2024; all proposals remain candidate-only.",
+            "Assess the regional support policy effect on employment retention using "
+            "economic.gdp for Poland's national economy as annual observation time values "
+            "from 2024-01-01 through 2024-12-31 at the country level; all proposals remain "
+            "candidate-only.",
             True,
         ),
     )
@@ -144,7 +180,9 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                 assert isinstance(provenance, dict)
                 provenance["raw_request"] = raw_request
                 payload["problem_statement"] = raw_request
-                runtime_hints: dict[str, object] = {"n7_scope_profile": scope_profile}
+                runtime_hints: dict[str, object] = {
+                    DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY: candidate_intents
+                }
                 if poison_specs:
                     # Caller/compiler-carried specs are an unbound hint. N7 must keep
                     # the compiler denominator derived from the typed scenario.
@@ -153,6 +191,12 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                     ]
                 payload["runtime_hints"] = runtime_hints
                 expected_problem = type(base_problem).model_validate(payload)
+                expected_intents = expected_problem.candidate_acquisition_intents
+                assert expected_intents is not None
+                candidate_scope_profile = expected_intents.intents[0].to_scope_profile(
+                    design_problem_id=scenario_id
+                )
+                assert candidate_scope_profile is not None
                 controlled_recording = _controlled_procurement_recording(
                     recording,
                     outcome_variable=target_variable,
@@ -175,7 +219,14 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                     # boundary. This proves transport, product parsing, and persistence,
                     # not that a model inferred these fields correctly from the text.
                     assert _compiler_raw_request(request_body) == expected_raw_request
-                    return copy.deepcopy(reply)
+                    compiler_reply = copy.deepcopy(reply)
+                    reply_hints = compiler_reply.get("runtime_hints")
+                    assert isinstance(reply_hints, dict)
+                    compiler_owned_intents = reply_hints.pop(
+                        DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY
+                    )
+                    compiler_reply[NL_COMPILER_CANDIDATE_ACQUISITION_FIELD] = compiler_owned_intents
+                    return compiler_reply
 
                 gateway.set_fixture(
                     controlled_recording,
@@ -235,7 +286,11 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                 assert proposal.problem.nl_provenance.raw_request == raw_request
                 assert proposal.problem.design_problem_id == scenario_id
                 assert proposal.problem.domain == domain
-                assert proposal.problem.runtime_hints["n7_scope_profile"] == scope_profile
+                assert (
+                    DESIGN_PROBLEM_CANDIDATE_ACQUISITION_RUNTIME_KEY
+                    in proposal.problem.runtime_hints
+                )
+                assert "n7_scope_profile" not in proposal.problem.runtime_hints
                 compiled_problems.append(proposal.problem)
                 captured_compiler_bodies.extend(gateway.compiler_request_bodies())
 
@@ -258,6 +313,12 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
             for problem, (domain, scenario_id, raw_request, poison_specs) in zip(
                 compiled_problems, request_cases, strict=True
             ):
+                problem_intents = problem.candidate_acquisition_intents
+                assert problem_intents is not None
+                candidate_scope_profile = problem_intents.intents[0].to_scope_profile(
+                    design_problem_id=scenario_id
+                )
+                assert candidate_scope_profile is not None
                 assert (
                     _compiler_raw_request(json.loads(captured_compiler_bodies.pop(0)))
                     == raw_request
@@ -276,21 +337,20 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                     assert resolution["status"] == "unresolved"
                 assert basis.compilation_report.scenario_id == scenario_id
                 assert "ua_2022" not in scenario_id
-                selected = next(
-                    row
-                    for row in basis.capability_resolutions or ()
-                    if row.query.construct == required_construct
+                assert basis.routing_limitation_code == (
+                    "candidate_acquisition_intent_owner_not_established"
                 )
-                assert selected.scope_profile_id == scope_profile["profile_id"]
-                assert selected.query.construct == required_construct
-                assert selected.query.geography == "Canada"
-                assert selected.query.population_filter == {"type": "national_economy"}
-                assert selected.query.entity_scope == "country"
-                assert selected.query.time_window.start == "2024-01-01"
-                assert selected.query.time_window.end == "2024-12-31"
-                assert selected.candidate_discovery is not None
-                assert selected.candidate_discovery.query == selected.query
-                assert selected.candidate_discovery.satisfies_claim_evidence is False
+                assert basis.capability_resolutions == ()
+                assert candidate_scope_profile["jurisdiction"] == "Poland"
+                assert candidate_scope_profile["population"] == "national_economy"
+                assert candidate_scope_profile["entity_scope"] == "country"
+                assert candidate_scope_profile["time_window"] == {
+                    "start": "2024-01-01",
+                    "end": "2024-12-31",
+                }
+                assert candidate_scope_profile["required_constructs"] == [required_construct]
+                assert candidate_scope_profile["time_role"] == "observation_time"
+                assert candidate_scope_profile["granularity"] == "annual"
 
                 if poison_specs:
                     clean_problem = problem.model_copy(
@@ -315,9 +375,6 @@ def test_persisted_ordinary_nl_candidate_compiles_to_n7_basis_and_report_readbac
                     assert tuple(row.query for row in basis.capability_resolutions or ()) == tuple(
                         row.query for row in clean.capability_resolutions or ()
                     )
-                    assert required_construct in {
-                        row.query.construct for row in basis.capability_resolutions or ()
-                    }
                     assert "forged.unbound.denominator" not in {
                         row.query.construct for row in basis.capability_resolutions or ()
                     }

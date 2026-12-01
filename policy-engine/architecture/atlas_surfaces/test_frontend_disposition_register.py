@@ -2767,10 +2767,33 @@ class DS6RegisterTransitionTests(unittest.TestCase):
                     mutated_journal,
                 )
 
+        current_refs = set(checker.C06_CONTRAST_CURRENT_EVIDENCE_SHA256)
+        self.assertEqual(  # noqa: PT009 - unittest suite
+            current_refs,
+            checker.C06_CONTRAST_CURRENT_FIXTURE_REFS,
+        )
+        self.assertEqual(  # noqa: PT009 - unittest suite
+            set(checker.C06_CONTRAST_EVIDENCE_SHA256),
+            set(checker.C04_RENDERED_CONTRAST_EVIDENCE_REFS),
+        )
         current_evidence = {
-            source_ref: (checker.REPO_ROOT / source_ref).read_bytes()
-            for source_ref in checker.C04_RENDERED_CONTRAST_EVIDENCE_REFS
+            source_ref: (checker.REPO_ROOT / source_ref).read_bytes() for source_ref in current_refs
         }
+        current_rows = checker._c04_rendered_contrast_source_rows(
+            current_evidence[checker.C04_RENDERED_CONTRAST_SOURCE_REF].decode("utf-8")
+        )
+        self.assertEqual(  # noqa: PT009 - unittest suite
+            [row["sourceId"] for row in current_rows],
+            [
+                "badge-neutral",
+                "provenance-popover",
+                "provenance-mini-graph",
+                "time-semantics-label",
+                "candidate-frame",
+                "negative-certificate-card",
+                "weakest-link-explainer",
+            ],
+        )
         for source_ref, source_bytes in current_evidence.items():
             mutation = dict(current_evidence)
             mutation[source_ref] = source_bytes + b"\n// drift\n"
@@ -2782,6 +2805,16 @@ class DS6RegisterTransitionTests(unittest.TestCase):
                 ),
             ):
                 checker._c06_verify_c16_contrast_evidence(mutation)
+            missing = dict(current_evidence)
+            missing.pop(source_ref)
+            with (
+                self.subTest(removed_current_evidence=source_ref),
+                self.assertRaisesRegex(  # noqa: PT027 - unittest suite
+                    ValueError,
+                    "C16 contrast current evidence drift",
+                ),
+            ):
+                checker._c06_verify_c16_contrast_evidence(missing)
 
     def test_c06_transition_is_surgical_idempotent_and_rejects_bypass(self) -> None:
         finding_id = "baseline-test-a11y-rendered-contrast-incomplete-debt"

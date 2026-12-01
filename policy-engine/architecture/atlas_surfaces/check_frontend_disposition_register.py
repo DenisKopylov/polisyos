@@ -674,15 +674,24 @@ C06_CONTRAST_EVIDENCE_SHA256 = {
 }
 C06_CONTRAST_CURRENT_EVIDENCE_SHA256 = {
     C04_RENDERED_CONTRAST_SOURCE_REF: (
-        "c54524c59102c38e02eafdf6cc690ca8896dd1a0262b243138f71e271aa0d225"
+        "3c25489d60a9ff3df8d6ff3cc6f52292e17c094b263c6f2c81292f771978a267"
     ),
     "apps/runtime-dashboard/src/test/a11y/opaqueBackgroundContrast.test.ts": (
-        "7659dac8e09ea2aa51876fda6358d543af45bf16819ac4a4ecb66db4168ebda3"
+        "b8e742f0109b89dbc7a44556f82ebf0248b82fc551fb2c53422507236cfe09f2"
     ),
     "apps/runtime-dashboard/src/test/a11y/OpaqueBackgroundContrast.stories.tsx": (
-        "805007c4ccefc4fb9ea682afc894ac8765dcbc9fba82e7bc13ce582596e56cbf"
+        "6410eeacb6eaec3e100b0490609af5466a16bb5cc3d1f62c1a3103e16f78d916"
+    ),
+    "apps/runtime-dashboard/src/test/fixtures/depthNCycleBoard.ts": (
+        "bf01e06c24b688138dea8ac3dd0525c5069d5ed9f3b646c793c7c52230085ee0"
     ),
 }
+C06_CONTRAST_CURRENT_FIXTURE_REFS = frozenset(
+    {
+        *C04_RENDERED_CONTRAST_EVIDENCE_REFS,
+        "apps/runtime-dashboard/src/test/fixtures/depthNCycleBoard.ts",
+    }
+)
 C06_RENDERED_CONTRAST_FINDING_ID = "baseline-test-a11y-rendered-contrast-incomplete-debt"
 C13_RECEIPT_START = "<!-- TASK-P-C13-PRINT-RECEIPT-REISSUE:START -->"
 C13_RECEIPT_END = "<!-- TASK-P-C13-PRINT-RECEIPT-REISSUE:END -->"
@@ -13824,8 +13833,10 @@ def _c03_verify_c16_git_provenance(
         )
     ):
         raise ValueError("C16 complete source-delta denominator drift")
+    # Preserve the historical binary-diff hash across Git abbreviation defaults.
     source_delta = _c03_git_bytes(
         "diff",
+        "--abbrev=9",
         "--binary",
         str(provenance["entry_revision"]),
         C03_REPAIR_COMMIT,
@@ -14022,19 +14033,115 @@ def _c06_verify_c04_admission() -> None:
         raise ValueError("C04 admission predecessor row drift")
 
 
+_C06_TYPESCRIPT_TOKENS_SCRIPT = r"""
+import { createHash } from "node:crypto";
+import ts from "typescript";
+
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+const input = JSON.parse(raw);
+const sourceFile = ts.createSourceFile(
+  input.sourcePath,
+  input.source,
+  ts.ScriptTarget.Latest,
+  true,
+  input.sourcePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+);
+if (sourceFile.parseDiagnostics.length > 0) {
+  throw new Error("typescript source has parse diagnostics");
+}
+const variant = input.sourcePath.endsWith(".tsx")
+  ? ts.LanguageVariant.JSX
+  : ts.LanguageVariant.Standard;
+const comments = [];
+const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, variant, input.source);
+for (;;) {
+  const kind = scanner.scan();
+  if (kind === ts.SyntaxKind.EndOfFileToken) break;
+  if (
+    kind === ts.SyntaxKind.SingleLineCommentTrivia
+    || kind === ts.SyntaxKind.MultiLineCommentTrivia
+    || kind === ts.SyntaxKind.ShebangTrivia
+  ) {
+    comments.push([kind, scanner.getTokenText()]);
+  }
+}
+function nodeValue(node) {
+  if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
+    return ["identifier", String(node.escapedText)];
+  }
+  if (ts.isStringLiteralLike(node) || node.kind === ts.SyntaxKind.JsxText) {
+    return ["string", node.text, node.rawText ?? null];
+  }
+  if (
+    ts.isNumericLiteral(node)
+    || node.kind === ts.SyntaxKind.BigIntLiteral
+    || node.kind === ts.SyntaxKind.RegularExpressionLiteral
+  ) {
+    return ["literal", node.text];
+  }
+  return null;
+}
+function serialize(node) {
+  const children = [];
+  ts.forEachChild(node, child => children.push(serialize(child)));
+  return [node.kind, node.flags, nodeValue(node), children];
+}
+const ast = serialize(sourceFile);
+process.stdout.write(JSON.stringify({
+  astSha256: createHash("sha256").update(JSON.stringify({ ast, comments })).digest("hex"),
+}));
+"""
+
+
+@lru_cache(maxsize=32)
+def _c06_typescript_ast_sha256(source_ref: str, source_text: str) -> str:
+    """Return a comment-bound TypeScript AST digest that ignores printer layout."""
+    completed = subprocess.run(  # noqa: S603 - fixed local TypeScript parser argument vector
+        [
+            _resolve_executable("node"),
+            "--input-type=module",
+            "-e",
+            _C06_TYPESCRIPT_TOKENS_SCRIPT,
+        ],
+        cwd=REPO_ROOT / "apps/runtime-dashboard",
+        input=json.dumps({"sourcePath": source_ref, "source": source_text}),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if completed.returncode != 0:
+        raise ValueError("typescript source AST parse failed")
+    try:
+        value = json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError("typescript AST result invalid") from exc
+    digest = value.get("astSha256") if isinstance(value, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError("typescript AST digest invalid")
+    return digest
+
+
 def _c06_verify_c16_contrast_evidence(
     current_evidence_bytes: Mapping[str, bytes] | None = None,
 ) -> None:
-    """Bind current C04 evidence inputs to the exact landed C16 Git objects."""
+    """Keep the immutable C16 release separate from the pinned current fixture."""
     _c03_c16_receipt()
-    expected_refs = set(C04_RENDERED_CONTRAST_EVIDENCE_REFS)
+    historical_refs = set(C04_RENDERED_CONTRAST_EVIDENCE_REFS)
+    current_refs = set(C06_CONTRAST_CURRENT_EVIDENCE_SHA256)
+    if set(C06_CONTRAST_EVIDENCE_SHA256) != historical_refs:
+        raise ValueError("C16 contrast historical evidence drift:population")
+    if current_refs != C06_CONTRAST_CURRENT_FIXTURE_REFS:
+        raise ValueError("C16 contrast current evidence drift:population")
     if current_evidence_bytes is None:
         current_evidence_bytes = {
-            source_ref: (REPO_ROOT / source_ref).read_bytes()
-            for source_ref in C04_RENDERED_CONTRAST_EVIDENCE_REFS
+            source_ref: (REPO_ROOT / source_ref).read_bytes() for source_ref in current_refs
         }
-    if set(current_evidence_bytes) != expected_refs:
+    if set(current_evidence_bytes) != current_refs:
         raise ValueError("C16 contrast current evidence drift:population")
+    for source_ref, expected_sha256 in C06_CONTRAST_CURRENT_EVIDENCE_SHA256.items():
+        if hashlib.sha256(current_evidence_bytes[source_ref]).hexdigest() != expected_sha256:
+            raise ValueError(f"C16 contrast current evidence drift:{source_ref}")
 
     changed_paths = set(
         _c03_git_text(
@@ -14047,11 +14154,14 @@ def _c06_verify_c16_contrast_evidence(
     )
     story_ref = C04_RENDERED_CONTRAST_EVIDENCE_REFS[2]
     changed_evidence_refs = {
-        source_ref for source_ref in expected_refs if f"policy-engine/{source_ref}" in changed_paths
+        source_ref
+        for source_ref in historical_refs
+        if f"policy-engine/{source_ref}" in changed_paths
     }
     if changed_evidence_refs != {story_ref}:
         raise ValueError("C16 contrast historical evidence drift:changed paths")
 
+    test_ref = C04_RENDERED_CONTRAST_EVIDENCE_REFS[1]
     historical: dict[str, bytes] = {}
     for source_ref, expected_sha256 in C06_CONTRAST_EVIDENCE_SHA256.items():
         source_bytes = _c03_git_bytes(
@@ -14061,20 +14171,39 @@ def _c06_verify_c16_contrast_evidence(
         historical[source_ref] = source_bytes
         if hashlib.sha256(source_bytes).hexdigest() != expected_sha256:
             raise ValueError(f"C16 contrast historical evidence drift:{source_ref}")
-        current_bytes = current_evidence_bytes.get(source_ref, b"")
-        if (
-            hashlib.sha256(current_bytes).hexdigest()
-            != C06_CONTRAST_CURRENT_EVIDENCE_SHA256[source_ref]
-        ):
-            raise ValueError(f"C16 contrast current evidence drift:{source_ref}")
 
     current_delta_refs = {
         source_ref
-        for source_ref in expected_refs
+        for source_ref in historical_refs
         if current_evidence_bytes[source_ref] != historical[source_ref]
     }
-    if current_delta_refs != {story_ref}:
+    if current_delta_refs != {
+        C04_RENDERED_CONTRAST_SOURCE_REF,
+        test_ref,
+        story_ref,
+    }:
         raise ValueError("C16 contrast current evidence drift:declared delta")
+
+    try:
+        historical_test_ast = _c06_typescript_ast_sha256(
+            test_ref,
+            historical[test_ref].decode("utf-8"),
+        )
+        current_test_ast = _c06_typescript_ast_sha256(
+            test_ref,
+            current_evidence_bytes[test_ref].decode("utf-8"),
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("C16 contrast current evidence drift:test syntax") from exc
+    if current_test_ast != historical_test_ast:
+        raise ValueError("C16 contrast current evidence drift:test semantics")
+
+    try:
+        _c04_rendered_contrast_source_rows(
+            current_evidence_bytes[C04_RENDERED_CONTRAST_SOURCE_REF].decode("utf-8")
+        )
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise ValueError("C16 contrast current evidence drift:source registry") from exc
 
     for unchanged_ref in C04_RENDERED_CONTRAST_EVIDENCE_REFS[:2]:
         parent_bytes = _c03_git_bytes(

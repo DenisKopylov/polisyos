@@ -39,11 +39,12 @@ def _port(tmp_path, *, budget_error=False):
     port.require_route_ready = lambda _: events.append("readiness")
     port._runtime_artifact_store_root = lambda: tmp_path
 
-    def reserve(_):
+    def reserve(_closure, *, paid=None):
         events.append("reserve")
+        assert paid is True
         raise _BeforeTransportError
 
-    port.reserve_route_binding = reserve
+    port._reserve_current_route_attempt = reserve
     return port, events
 
 

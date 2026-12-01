@@ -537,16 +537,17 @@ def _verify_state_slot_draws(
     result: PersistedUncertaintySubjectProjection,
 ) -> tuple[ArtifactRef, tuple[str, ...]] | None:
     """Reopen the exact source and replay local draws without physical executions."""
+    import polisyos.foundry.uncertainty as foundry_uncertainty
     from polisyos.foundry.calibration.identifiability import load_execute_response_basis_candidate
-    from polisyos.foundry.uncertainty import PropagationDispatcher
 
-    if PropagationDispatcher is None:
+    if foundry_uncertainty.PropagationDispatcher is None:
         raise ImportError("Foundry uncertainty dispatcher is unavailable")
 
     from polisyos.foundry.uncertainty import MonteCarloDrawOutcomeLedger
     from polisyos.scientist.nodes.builtins.simulate.propagate_uncertainty import (
         _DRAW_LEDGER_PRODUCER,
         _DRAW_LEDGER_ROLE,
+        PropagationDispatcher,
         _build_execute_response_state_projection_fn,
         _input_ref,
         _load_calibration_response_source,

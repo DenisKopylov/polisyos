@@ -995,8 +995,8 @@ def _refusal_capture_from_exception(
     )
     if any(value is not None and (type(value) is not int or value < 0) for value in usage):
         raise ValueError("owned_attempt_refusal_usage_field_invalid")
-    source_usage_complete = error.source_usage_complete
-    payload_integrity_verified = error.payload_integrity_verified
+    source_usage_complete = getattr(error, "source_usage_complete", None)
+    payload_integrity_verified = getattr(error, "payload_integrity_verified", None)
     if type(source_usage_complete) is not bool or type(payload_integrity_verified) is not bool:
         raise ValueError("owned_attempt_refusal_usage_status_invalid")
     failure_code = error.code

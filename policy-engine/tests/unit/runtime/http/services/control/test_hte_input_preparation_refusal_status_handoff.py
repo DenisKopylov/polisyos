@@ -46,6 +46,14 @@ def test_runtime_capture_refuses_missing_usage_completeness_status() -> None:
         _refusal_capture_from_exception(refusal)
 
 
+def test_runtime_capture_refuses_missing_payload_integrity_status() -> None:
+    refusal = HTEInputPreparationRefusal("selected_source_read_refused")
+    del refusal.payload_integrity_verified
+
+    with pytest.raises(ValueError, match="owned_attempt_refusal_usage_status_invalid"):
+        _refusal_capture_from_exception(refusal)
+
+
 def test_runtime_capture_refuses_non_bool_usage_completeness_status() -> None:
     refusal = HTEInputPreparationRefusal("selected_source_read_refused")
     refusal.source_usage_complete = 1

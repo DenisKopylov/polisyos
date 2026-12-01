@@ -44,6 +44,13 @@ jobs:
           uv run python -c "import fastapi, jwt"
           opa version
 
+      - name: Test canonical and packaged OPA policies
+        run: |
+          opa check --strict ops/policy/policies
+          opa test --fail-on-empty ops/policy/policies
+          opa check --strict ops/cloud/helm/polisyos-cell/policies
+          opa test --fail-on-empty ops/cloud/helm/polisyos-cell/policies ops/policy/policies/*_test.rego
+
       - name: Run runtime HTTP suite
         run: |
           mkdir -p _build/.tmp/test-reports

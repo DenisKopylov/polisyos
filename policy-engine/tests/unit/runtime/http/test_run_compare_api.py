@@ -76,6 +76,10 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
     run_b_id = runtime_api_env["core_run_id_secondary"]
     ctx = runtime_api_env["app"].state.runtime_api_ctx
     original_get_run = ctx.run_index.get_run
+    source_intervals = {
+        "unemployment_rate": ((9.0, 11.0), (13.0, 15.0)),
+        "overlapping_measurements": ((9.0, 12.0), (11.0, 15.0)),
+    }
 
     def get_run(run_id):
         run = original_get_run(run_id)
@@ -88,25 +92,28 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
     def fake_inventory(run):
         is_b = run.run_id == run_b_id
         point = 14.0 if is_b else 10.0
-        unemployment_rate = QuantityValue(
-            point=point,
-            unit=UnitRef(code="%", system="ucum", display="percent"),
-            metric_id="unemployment_rate",
-            label="Unemployment rate",
-            lineage=LineageRef(
-                id=f"lin_{run.run_id}_unemployment_rate",
-                status="verified",
-                freshness="current",
-                summary={"source": run.run_id, "method": "fixture"},
-            ),
-            uncertainty=QuantityUncertainty(
-                ci_95=(13.0, 15.0) if is_b else (9.0, 11.0),
-                quantiles={"0.5": 5.0},
-                method="bootstrap",
-                identifiability="estimated",
-            ),
-            quantity_class="decision",
-        )
+        measurements = [
+            QuantityValue(
+                point=point,
+                unit=UnitRef(code="%", system="ucum", display="percent"),
+                metric_id=metric_id,
+                label=metric_id.replace("_", " ").capitalize(),
+                lineage=LineageRef(
+                    id=f"lin_{run.run_id}_{metric_id}",
+                    status="verified",
+                    freshness="current",
+                    summary={"source": run.run_id, "method": "fixture"},
+                ),
+                uncertainty=QuantityUncertainty(
+                    ci_95=right_interval if is_b else left_interval,
+                    quantiles={"0.5": 5.0},
+                    method="bootstrap",
+                    identifiability="estimated",
+                ),
+                quantity_class="decision",
+            )
+            for metric_id, (left_interval, right_interval) in source_intervals.items()
+        ]
         incompatible = QuantityValue(
             point=2.0 if is_b else 1.0,
             unit=UnitRef(
@@ -123,7 +130,7 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
             ),
             quantity_class="decision",
         )
-        quantities = [unemployment_rate, incompatible]
+        quantities = [*measurements, incompatible]
         entries = [
             QuantityCoverageEntry(
                 path=f"fixture.{quantity.metric_id}",
@@ -136,7 +143,9 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
         ]
         return (
             quantities,
-            QuantityCoverageSummary(total=2, decision=2, traced=2),
+            QuantityCoverageSummary(
+                total=len(quantities), decision=len(quantities), traced=len(quantities)
+            ),
             entries,
         )
 
@@ -166,14 +175,20 @@ def test_compare_runs_keeps_unbound_numeric_shift_descriptive(
         "incompatible_units:incompatible_metric",
     } <= warnings
 
-    assert [item["metric_id"] for item in payload["deltas"]] == ["unemployment_rate"]
-    delta = payload["deltas"][0]
-    assert delta["delta_absolute"]["point"] == 4.0
-    assert delta["delta_distribution"]["mean_shift"] is None
-    assert delta["delta_distribution"]["ci_overlap"] is False
-    assert delta["delta_distribution"]["median_shift"] == 0.0
-    assert delta["significance"] == "uncertain"
-    assert delta["dominance"] == "none"
+    by_metric = {item["metric_id"]: item for item in payload["deltas"]}
+    assert by_metric.keys() == source_intervals.keys()
+    for metric_id, (left_interval, right_interval) in source_intervals.items():
+        delta = by_metric[metric_id]
+        assert delta["a"]["uncertainty"]["ci_95"] == list(left_interval)
+        assert delta["b"]["uncertainty"]["ci_95"] == list(right_interval)
+        assert delta["delta_absolute"]["point"] == 4.0
+        assert delta["delta_absolute"]["uncertainty"] is None
+        assert delta["delta_distribution"]["mean_shift"] is None
+        assert delta["delta_distribution"]["median_shift"] == 0.0
+        assert delta["significance"] == "uncertain"
+        assert delta["dominance"] == "none"
+    assert by_metric["unemployment_rate"]["delta_distribution"]["ci_overlap"] is False
+    assert by_metric["overlapping_measurements"]["delta_distribution"]["ci_overlap"] is True
 
 
 def test_compare_runs_denies_cross_tenant_run(runtime_api_env) -> None:

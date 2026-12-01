@@ -15,7 +15,6 @@ from polisyos.core.contracts.runtime import (
     LineageCompactSummaryItem,
     LineageDelta,
     LineageRef,
-    QuantityUncertainty,
     QuantityValue,
     TemporalRef,
     TemporalScope,
@@ -243,7 +242,6 @@ def _delta_for_metric(
             a=a,
             b=b,
             temporal_scope=temporal_scope,
-            uncertainty=_delta_uncertainty(a, b),
         )
         if delta_point is not None
         else None
@@ -258,7 +256,6 @@ def _delta_for_metric(
             a=a,
             b=b,
             temporal_scope=temporal_scope,
-            uncertainty=None,
         )
         if relative_point is not None
         else None
@@ -295,15 +292,15 @@ def _delta_quantity(
     a: QuantityValue,
     b: QuantityValue,
     temporal_scope: TemporalScope | None,
-    uncertainty: QuantityUncertainty | None,
 ) -> QuantityValue:
+    # Marginal intervals belong to the source quantities. A confidence interval
+    # for their difference requires a joint uncertainty basis.
     return QuantityValue(
         point=point,
         unit=unit,
         metric_id=metric_id,
         label=label,
         lineage=_delta_lineage(metric_id=metric_id, a=a, b=b),
-        uncertainty=uncertainty,
         time=_temporal_ref_from_scope(temporal_scope) or b.time or a.time,
         quantity_class="decision",
     )
@@ -394,33 +391,6 @@ def _relative_delta(a: float | None, b: float | None) -> float | None:
     if delta is None or a in {None, 0}:
         return None
     return delta / abs(a)
-
-
-def _delta_uncertainty(a: QuantityValue, b: QuantityValue) -> QuantityUncertainty | None:
-    a_ci = a.uncertainty.ci_95 if a.uncertainty else None
-    b_ci = b.uncertainty.ci_95 if b.uncertainty else None
-    if a_ci is None and b_ci is None:
-        return None
-    if a_ci is not None and b_ci is not None:
-        ci_95 = (b_ci[0] - a_ci[1], b_ci[1] - a_ci[0])
-    else:
-        ci_95 = None
-    return QuantityUncertainty(
-        ci_95=ci_95,
-        method="analytic",
-        identifiability=_combined_identifiability(a, b),
-        disputed=bool(
-            (a.uncertainty.disputed if a.uncertainty else False)
-            or (b.uncertainty.disputed if b.uncertainty else False)
-        ),
-    )
-
-
-def _combined_identifiability(a: QuantityValue, b: QuantityValue) -> str:
-    order = {"identified": 3, "estimated": 2, "assumed": 1, "unknown": 0}
-    left = a.uncertainty.identifiability if a.uncertainty else "unknown"
-    right = b.uncertainty.identifiability if b.uncertainty else "unknown"
-    return left if order.get(left, 0) <= order.get(right, 0) else right
 
 
 def _delta_distribution(

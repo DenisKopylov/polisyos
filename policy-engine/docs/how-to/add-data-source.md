@@ -3,7 +3,7 @@
 > Add a Fabric source connector, a reusable profile, a schema contract, and
 > fixture-backed tests for verifiable connector-level behavior.
 
-Freshness: 2026-10-14
+Freshness: 2026-12-01
 
 ## Inputs
 
@@ -14,9 +14,8 @@ Freshness: 2026-10-14
 
 ## Outputs
 
-- a connector class under `src/polisyos/fabric/connectors/sources/`;
-- an export from `sources/__init__.py`;
-- a built-in `SourceProfile` and, when needed, a schema contract;
+- a connector class and source export when a new transport or representation family is needed;
+- an installed `SourceProfile`, Catalog binding and applicable schema contract;
 - source-specific tests and schema-governance evidence.
 
 ## Commands
@@ -70,6 +69,34 @@ connection's attempt budget to each page. Its single-response version can use
 ETag or Last-Modified. Paginated results use content identity over all selected
 pages. Rate metadata failures and exhausted attempts report a `FetchError`
 at the ingestion boundary, and cancellation still reaches the caller.
+
+### Reuse an installed family
+
+For a new source in a supported family, install its typed `SourceProfile`, add
+the matching source and distribution to Catalog, and register the applicable
+`ConnectorSchemaContract`. The existing family adapter supplies the normalized
+rows. The selected Catalog plan carries the connector, profile and concrete
+dataset identity.
+
+For retained scalar measurements, `measurement_observation_roles` declares
+the value and metric fields, the metric identifier source, the geography code
+system and the observation time role. The schema supplies the geography and
+time dimensions. A profile can also declare unit and population fields. The
+current retained measurement check covers country codes and calendar years.
+Use the exact selected schema revision for both capture and readback.
+
+Source permission and currentness have their own checks. Runtime can replay a
+verified retained capture for an allowed candidate calculation and report
+`source_currentness_not_established`. A new connector call needs the applicable
+source authorization. The default registry installs built-in profiles. Managed
+production installation of additional profile metadata requires an approved
+deployment-owned input.
+
+The integration test at
+`tests/integration/core_runtime/test_fabric_semantic_model_input.py` exercises
+two installed FileTabular profiles through the same Foundry port. It reopens
+both saved results without a new source call and refuses a different field
+carrying the same value.
 
 If you need a new custom connector, start with the scaffold:
 

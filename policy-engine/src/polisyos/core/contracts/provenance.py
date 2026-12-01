@@ -170,6 +170,10 @@ class ProvenanceEdge:
         return (self.source_id, self.target_id, self.relation.value)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
 @dataclass
 class ProvenanceCoreGraph:
     """
@@ -184,7 +188,7 @@ class ProvenanceCoreGraph:
     activities: dict[str, ProvenanceActivity] = field(default_factory=dict)
     agents: dict[str, ProvenanceAgent] = field(default_factory=dict)
     edges: list[ProvenanceEdge] = field(default_factory=list)
-    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    created_at: datetime = field(default_factory=_utc_now)
     metadata: dict[str, str] = field(default_factory=dict)
 
     # --- Node Registration (O(1) insertion) ---

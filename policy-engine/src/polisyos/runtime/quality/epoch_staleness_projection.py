@@ -8,8 +8,9 @@ evidence cannot become production authority.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from polisyos.core import artifacts as core_artifacts
 from polisyos.core.contracts import (
@@ -71,6 +72,139 @@ from .open_world_risk import (
 _RECOMPUTE_OWNER_MODULE = "polisyos.runtime.quality.derived_observations"
 _RECOMPUTE_OWNER_PATH = "src/polisyos/runtime/quality/derived_observations.py"
 _EpochDependencyKey = tuple[str, str, str, str, str, str, str, str]
+_NO_MANIFEST_INVENTORY = object()
+
+
+class _CASManifestInventoryEntry(Protocol):
+    """Structural view of a visible manifest without payload verification."""
+
+    artifact_ref: core_artifacts.ArtifactID | core_artifacts.ArtifactRef
+    manifest: core_artifacts.ArtifactManifest
+    manifest_profile_sha256: str
+    manifest_sha256: str
+    manifest_byte_size: int
+
+
+class _CASManifestInventorySnapshot(Protocol):
+    """Structural view of a stable, kind-scoped manifest inventory."""
+
+    verdict: Literal["pass", "fail", "UNRUN"]
+    inputs: tuple[str, ...]
+    unresolved_by_construction: tuple[str, ...]
+    owner_generation_sha256: str | None
+    entries: tuple[_CASManifestInventoryEntry, ...]
+    reason: str | None
+
+
+class _KindScopedCASManifestInventory(Protocol):
+    """Optional CAS inventory capability; the full-scan port remains the fallback."""
+
+    def manifest_inventory_snapshot(self, *, kind: str) -> _CASManifestInventorySnapshot: ...
+
+
+def _default_artifact_ids_for_kind(
+    artifact_store: core_artifacts.ArtifactStore,
+    *,
+    kind: str,
+) -> tuple[core_artifacts.ArtifactID, ...] | None:
+    """Read exact-kind default IDs from a stable manifest view when supported.
+
+    ``None`` means the optional capability is absent and the caller should retain
+    the full inventory path. A present but incomplete snapshot is an integrity
+    failure; retrying it through the full path could hide a broken inventory.
+    """
+    inventory_method = getattr(
+        artifact_store,
+        "manifest_inventory_snapshot",
+        _NO_MANIFEST_INVENTORY,
+    )
+    if inventory_method is _NO_MANIFEST_INVENTORY:
+        return None
+    if not callable(inventory_method) or not core_artifacts.matches_runtime_protocol(
+        artifact_store,
+        _KindScopedCASManifestInventory,  # type: ignore[type-abstract]
+    ):
+        raise core_artifacts.ArtifactIntegrityError("cas_kind_manifest_inventory_not_established")
+
+    snapshot = inventory_method(kind=kind)
+    required_inputs = {
+        "complete canonical CAS root member names",
+        "all active-scope manifest bytes, identities, and profiles",
+        "signed ownership-index generation",
+        f"all visible manifests with exact kind {kind!r}",
+    }
+    required_unresolved = {
+        "all payload blob bytes and digests; selected payloads require consumer verification",
+        "detached signature contents",
+        "other tenant views hidden by the active tenant scope",
+        "direct filesystem writers outside the CAS lease protocol",
+    }
+    if (
+        not core_artifacts.matches_runtime_protocol(
+            snapshot,
+            _CASManifestInventorySnapshot,  # type: ignore[type-abstract]
+        )
+        or snapshot.verdict != "pass"
+        or type(snapshot.inputs) is not tuple
+        or not all(type(item) is str for item in snapshot.inputs)
+        or not required_inputs.issubset(snapshot.inputs)
+        or type(snapshot.unresolved_by_construction) is not tuple
+        or not all(type(item) is str for item in snapshot.unresolved_by_construction)
+        or not required_unresolved.issubset(snapshot.unresolved_by_construction)
+        or type(snapshot.owner_generation_sha256) is not str
+        or re.fullmatch(r"sha256:[0-9a-f]{64}", snapshot.owner_generation_sha256) is None
+        or type(snapshot.entries) is not tuple
+        or snapshot.reason is not None
+    ):
+        raise core_artifacts.ArtifactIntegrityError("cas_kind_manifest_inventory_not_established")
+
+    artifact_ids: list[core_artifacts.ArtifactID] = []
+    seen_default_ids: set[str] = set()
+    for entry in snapshot.entries:
+        if (
+            not core_artifacts.matches_runtime_protocol(
+                entry,
+                _CASManifestInventoryEntry,  # type: ignore[type-abstract]
+            )
+            or type(entry.artifact_ref)
+            not in (core_artifacts.ArtifactID, core_artifacts.ArtifactRef)
+            or type(entry.manifest) is not core_artifacts.ArtifactManifest
+            or entry.manifest.kind != kind
+            or type(entry.manifest_profile_sha256) is not str
+            or re.fullmatch(r"sha256:[0-9a-f]{64}", entry.manifest_profile_sha256) is None
+            or type(entry.manifest_sha256) is not str
+            or re.fullmatch(r"sha256:[0-9a-f]{64}", entry.manifest_sha256) is None
+            or type(entry.manifest_byte_size) is not int
+            or entry.manifest_byte_size < 1
+        ):
+            raise core_artifacts.ArtifactIntegrityError("cas_kind_manifest_inventory_entry_invalid")
+        artifact_id = (
+            entry.artifact_ref.artifact_id
+            if type(entry.artifact_ref) is core_artifacts.ArtifactRef
+            else entry.artifact_ref
+        )
+        selected_ref = core_artifacts.artifact_ref_for_manifest(entry.manifest)
+        if (
+            entry.manifest.artifact_id != artifact_id
+            or entry.manifest_profile_sha256 != selected_ref.manifest_profile_sha256
+            or (
+                type(entry.artifact_ref) is core_artifacts.ArtifactRef
+                and entry.artifact_ref != selected_ref
+            )
+        ):
+            raise core_artifacts.ArtifactIntegrityError(
+                "cas_kind_manifest_inventory_entry_identity_invalid"
+            )
+        if type(entry.artifact_ref) is core_artifacts.ArtifactRef:
+            continue
+        artifact_id = entry.artifact_ref
+        if str(artifact_id) in seen_default_ids:
+            raise core_artifacts.ArtifactIntegrityError(
+                "cas_kind_manifest_inventory_default_duplicate"
+            )
+        seen_default_ids.add(str(artifact_id))
+        artifact_ids.append(artifact_id)
+    return tuple(sorted(artifact_ids, key=str))
 
 
 def _dependency_key(
@@ -123,7 +257,14 @@ class EpochInheritanceRecomputeProjectionReader:
             ]
         ] = []
         store = cast("core_artifacts.FileSystemCAS", self._artifact_store)
-        for artifact_id in sorted(self._artifact_store.iter_artifact_ids(), key=str):
+        kind_scoped_ids = _default_artifact_ids_for_kind(
+            self._artifact_store,
+            kind=EPOCH_INHERITANCE_RECOMPUTE_RECEIPT_KIND,
+        )
+        artifact_ids = (
+            self._artifact_store.iter_artifact_ids() if kind_scoped_ids is None else kind_scoped_ids
+        )
+        for artifact_id in sorted(artifact_ids, key=str):
             manifest = self._artifact_store.get_manifest(artifact_id)
             if manifest.kind != EPOCH_INHERITANCE_RECOMPUTE_RECEIPT_KIND:
                 continue

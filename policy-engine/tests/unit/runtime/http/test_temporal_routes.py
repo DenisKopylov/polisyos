@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import polisyos.core.artifacts.store as cas_store_module
+from polisyos.core.artifacts import ArtifactID, ArtifactIntegrityError
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
@@ -27,6 +29,7 @@ from polisyos.runtime.http.services.temporal import TemporalService
 from polisyos.runtime.quality import derived_observations as derived_observations_runtime
 from polisyos.runtime.quality import epoch_validity_cascade as epoch_validity_runtime
 from polisyos.runtime.quality.epoch_staleness_projection import (
+    EpochInheritanceRecomputeProjectionReader,
     compile_epoch_staleness_projection,
 )
 from polisyos.runtime.quality.epoch_validity_cascade import (
@@ -38,6 +41,9 @@ from polisyos.scientist.governance.continuous.monitors import (
     GOVERNANCE_MONITOR_EVENT_KIND,
     GOVERNANCE_MONITOR_EVENT_SCHEMA_NAME,
     GOVERNANCE_MONITOR_EVENT_SCHEMA_VERSION,
+    GovernanceMonitorEvent,
+    IncidentPerturbation,
+    persist_governance_monitor_event,
 )
 from tests._helpers.runtime_http import _record_fixture_owner, _runtime_api_tenant_scope
 from tests.unit.runtime.http.test_runtime_api_authz import (
@@ -627,6 +633,247 @@ def test_temporal_service_exact_reads_completed_recompute_at_requested_coordinat
     assert other_coordinate.decision_validity_status is None
     assert other_coordinate.revalidation_required is False
     assert "derived_recompute_status_not_established" in other_coordinate.limitations
+
+
+def test_epoch_recompute_reader_uses_kind_inventory_with_legacy_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep exact receipt selection while avoiding unrelated CAS payload scans."""
+    setup = _temporal_recompute_setup(tmp_path, run_id="run-kind-inventory-recompute")
+    store = setup.fixture.store
+    reader = EpochInheritanceRecomputeProjectionReader(artifact_store=store)
+    original_snapshot = store.manifest_inventory_snapshot
+    original_iter = store.iter_artifact_ids
+    snapshots = []
+    iterator_calls = []
+
+    def record_snapshot(*, kind: str):
+        snapshot = original_snapshot(kind=kind)
+        snapshots.append(snapshot)
+        return snapshot
+
+    def record_iter():
+        iterator_calls.append(True)
+        return original_iter()
+
+    monkeypatch.setattr(store, "manifest_inventory_snapshot", record_snapshot)
+    monkeypatch.setattr(store, "iter_artifact_ids", record_iter)
+
+    exact = reader.resolve(
+        requested_query_context_ref=setup.requested_query_context_ref,
+        authority_purpose="decision_validity",
+    )
+    mismatched = reader.resolve(
+        requested_query_context_ref=_digest("different-recompute-coordinate"),
+        authority_purpose="decision_validity",
+    )
+
+    assert exact.complete is True
+    assert len(exact.receipts) == 1
+    assert mismatched.complete is False
+    assert mismatched.receipts == {}
+    assert mismatched.recomputes == {}
+    assert [snapshot.verdict for snapshot in snapshots] == ["pass", "pass"]
+    assert all(
+        len([entry for entry in snapshot.entries if type(entry.artifact_ref) is ArtifactID]) == 1
+        for snapshot in snapshots
+    )
+    assert all(
+        any(type(entry.artifact_ref) is not ArtifactID for entry in snapshot.entries)
+        for snapshot in snapshots
+    )
+    assert all(
+        entry.manifest.kind == derived_observations_runtime.EPOCH_INHERITANCE_RECOMPUTE_RECEIPT_KIND
+        for snapshot in snapshots
+        for entry in snapshot.entries
+    )
+    assert iterator_calls == []
+
+    class LegacyArtifactStore:
+        """Delegate the old store surface while omitting the optional inventory port."""
+
+        def __getattr__(self, name: str):
+            if name == "manifest_inventory_snapshot":
+                raise AttributeError(name)
+            return getattr(store, name)
+
+    legacy = EpochInheritanceRecomputeProjectionReader(
+        artifact_store=LegacyArtifactStore(),  # type: ignore[arg-type]
+    ).resolve(
+        requested_query_context_ref=setup.requested_query_context_ref,
+        authority_purpose="decision_validity",
+    )
+    assert legacy == exact
+    assert iterator_calls == [True]
+
+    for verdict in ("fail", "UNRUN"):
+        with monkeypatch.context() as scoped:
+            scoped.setattr(
+                store,
+                "manifest_inventory_snapshot",
+                lambda *, kind, selected_verdict=verdict: replace(
+                    original_snapshot(kind=kind),
+                    verdict=selected_verdict,
+                    reason="test_inventory_not_established",
+                ),
+            )
+            scoped.setattr(
+                store,
+                "iter_artifact_ids",
+                lambda: pytest.fail("an unavailable present snapshot must not retry full scan"),
+            )
+            with pytest.raises(
+                ArtifactIntegrityError,
+                match="manifest_inventory_not_established",
+            ):
+                reader.resolve(
+                    requested_query_context_ref=setup.requested_query_context_ref,
+                    authority_purpose="decision_validity",
+                )
+
+    valid_snapshot = original_snapshot(
+        kind=derived_observations_runtime.EPOCH_INHERITANCE_RECOMPUTE_RECEIPT_KIND
+    )
+    selected_index = next(
+        index
+        for index, entry in enumerate(valid_snapshot.entries)
+        if type(entry.artifact_ref) is ArtifactID
+    )
+    selected_entry = valid_snapshot.entries[selected_index]
+    mismatched_entry = replace(
+        selected_entry,
+        artifact_ref=ArtifactID.model_validate(_digest("wrong-recompute-default-id")),
+    )
+    mismatched_entries = list(valid_snapshot.entries)
+    mismatched_entries[selected_index] = mismatched_entry
+    mismatched_snapshot = replace(valid_snapshot, entries=tuple(mismatched_entries))
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            store,
+            "manifest_inventory_snapshot",
+            lambda *, kind: mismatched_snapshot,
+        )
+        scoped.setattr(
+            store,
+            "get_manifest",
+            lambda *_args, **_kwargs: pytest.fail(
+                "a mismatched default artifact ID must fail before owner reads"
+            ),
+        )
+        scoped.setattr(
+            store,
+            "get_bytes",
+            lambda *_args, **_kwargs: pytest.fail(
+                "a mismatched default artifact ID must fail before payload reads"
+            ),
+        )
+        with pytest.raises(
+            ArtifactIntegrityError,
+            match="manifest_inventory_entry_identity_invalid",
+        ):
+            reader.resolve(
+                requested_query_context_ref=setup.requested_query_context_ref,
+                authority_purpose="decision_validity",
+            )
+
+
+def test_temporal_monitor_kind_inventory_preserves_legacy_results_and_skips_unrelated_payloads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use stable kind metadata while still verifying the selected monitor payload."""
+    setup = _temporal_recompute_setup(tmp_path, run_id="run-monitor-kind-inventory")
+    store = setup.fixture.store
+    temporal = setup.temporal
+    packet_ref = ArtifactRef(
+        artifact_id=_digest("monitor-kind-inventory-packet"),
+        kind="scientist.decision_packet",
+        media_type="application/json",
+    )
+    incident_ref = ArtifactRef(
+        artifact_id=_digest("monitor-kind-inventory-incident"),
+        kind="scientist.incident_report",
+        media_type="application/json",
+    )
+    persisted = persist_governance_monitor_event(
+        store,
+        GovernanceMonitorEvent(
+            event_id="monitor-kind-inventory-positive",
+            decision_packet_ref=packet_ref,
+            event_type="incident",
+            severity="warning",
+            affected_claim_ids=["claim-monitor-kind-inventory"],
+            reason="A locally persisted owner event for the selected packet.",
+            perturbation=IncidentPerturbation(incident_report_ref=incident_ref),
+            advisory_posture="review_required",
+        ),
+    )
+    source_blob_hex = str(setup.fixture.transition_ref.artifact_id).removeprefix("sha256:")
+    streamed_blob_hexes: dict[str, list[str]] = {"legacy": [], "candidate": []}
+    current_mode = ["legacy"]
+    inventory_results = []
+    iterator_modes: list[str] = []
+    selected_payload_bytes: dict[str, int] = {"legacy": 0, "candidate": 0}
+
+    stream_type = cas_store_module._VerifiedCASMemberStream
+    original_stream_read = stream_type.read
+    original_inventory = store.manifest_inventory_snapshot
+    original_iterator = store.iter_artifact_ids
+    original_get_bytes = store.get_bytes
+
+    def count_stream_read(stream, size: int = -1) -> bytes:
+        payload = original_stream_read(stream, size)
+        if payload and stream._member.endswith(".blob"):
+            member_hex = stream._member.rsplit("/", maxsplit=1)[-1].split(".", maxsplit=1)[0]
+            streamed_blob_hexes[current_mode[0]].append(member_hex)
+        return payload
+
+    def record_inventory(*, kind: str):
+        snapshot = original_inventory(kind=kind)
+        inventory_results.append((kind, snapshot))
+        return snapshot
+
+    def record_iterator():
+        iterator_modes.append(current_mode[0])
+        return original_iterator()
+
+    def count_selected_payload(ref):
+        payload = original_get_bytes(ref)
+        selected_payload_bytes[current_mode[0]] += len(payload)
+        return payload
+
+    class LegacyArtifactStore:
+        """Expose the older store protocol without the optional inventory method."""
+
+        def __getattr__(self, name: str):
+            if name == "manifest_inventory_snapshot":
+                raise AttributeError(name)
+            return getattr(store, name)
+
+    monkeypatch.setattr(stream_type, "read", count_stream_read)
+    monkeypatch.setattr(store, "manifest_inventory_snapshot", record_inventory)
+    monkeypatch.setattr(store, "iter_artifact_ids", record_iterator)
+    monkeypatch.setattr(store, "get_bytes", count_selected_payload)
+
+    monkeypatch.setattr(temporal, "_artifact_store", LegacyArtifactStore())
+    legacy = temporal._monitor_events_for_packet(packet_ref)
+    current_mode[0] = "candidate"
+    monkeypatch.setattr(temporal, "_artifact_store", store)
+    candidate = temporal._monitor_events_for_packet(packet_ref)
+
+    assert legacy == candidate == (persisted,)
+    assert len(inventory_results) == 1
+    kind, snapshot = inventory_results[0]
+    assert kind == GOVERNANCE_MONITOR_EVENT_KIND
+    assert snapshot.verdict == "pass"
+    assert sum(type(entry.artifact_ref) is ArtifactID for entry in snapshot.entries) == 1
+    assert any(type(entry.artifact_ref) is ArtifactRef for entry in snapshot.entries)
+    assert iterator_modes == ["legacy"]
+    assert selected_payload_bytes["legacy"] == selected_payload_bytes["candidate"]
+    assert source_blob_hex in streamed_blob_hexes["legacy"]
+    assert source_blob_hex not in streamed_blob_hexes["candidate"]
 
 
 def test_temporal_service_rejects_corrupt_same_coordinate_recompute_receipt(

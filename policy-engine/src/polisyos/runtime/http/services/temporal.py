@@ -35,6 +35,7 @@ from polisyos.runtime.quality.authority import (
 from polisyos.runtime.quality.derived_observations import DerivationRefusalError
 from polisyos.runtime.quality.epoch_staleness_projection import (
     EpochInheritanceRecomputeProjectionReader,
+    _default_artifact_ids_for_kind,
     compile_epoch_staleness_projection,
 )
 from polisyos.runtime.quality.epoch_validity_cascade import (
@@ -513,7 +514,14 @@ class TemporalService:
         if self._artifact_store is None or packet_ref is None:
             return ()
         events: list[PersistedGovernanceMonitorEvent] = []
-        for artifact_id in sorted(self._artifact_store.iter_artifact_ids(), key=str):
+        kind_scoped_ids = _default_artifact_ids_for_kind(
+            self._artifact_store,
+            kind=GOVERNANCE_MONITOR_EVENT_KIND,
+        )
+        artifact_ids = (
+            self._artifact_store.iter_artifact_ids() if kind_scoped_ids is None else kind_scoped_ids
+        )
+        for artifact_id in sorted(artifact_ids, key=str):
             manifest = self._artifact_store.get_manifest(artifact_id)
             if manifest.kind != GOVERNANCE_MONITOR_EVENT_KIND:
                 continue

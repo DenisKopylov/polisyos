@@ -1,6 +1,11 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import type { ReactElement } from "react";
 
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 import { createPerformanceBudgetDisplayState } from "@/shared/lib/domain/agents";
 
@@ -53,6 +58,13 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
 import AgentPipelinePanel from "@/features/runs/components/AgentPipelinePanel";
 import GovernanceReport from "@/features/runs/components/GovernanceReport";
 import WorkflowDagPanel from "@/features/runs/components/WorkflowDagPanel";
+
+function renderInAgentsWorkspace(panel: ReactElement) {
+  renderWithProviders(
+    <WorkspaceBoundary workspaceKey="runsDecisions">{panel}</WorkspaceBoundary>,
+    { initialEntries: ["/runs/run-1/agents"] },
+  );
+}
 
 describe("pipeline surfaces", () => {
   const containerWithText = (role: "listitem" | "group", text: string) => {
@@ -392,9 +404,11 @@ describe("pipeline surfaces", () => {
     });
 
     const user = userEvent.setup();
-    renderWithProviders(<AgentPipelinePanel payload={{}} />);
+    renderInAgentsWorkspace(<AgentPipelinePanel payload={{}} />);
 
-    expect(screen.getByText("Fallback lane engaged")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Fallback lane engaged"),
+    ).toBeInTheDocument();
     expect(
       screen.getByText("panels.agentPipeline.performanceBudget"),
     ).toBeInTheDocument();
@@ -540,7 +554,21 @@ describe("pipeline surfaces", () => {
       actual.normalizeAgentPipeline,
     );
     const user = userEvent.setup();
-    renderWithProviders(
+    const ownerScope = 'panels.agentPipeline.ownerAttemptScope:{"attempt":2}';
+    const authRequested = vi.fn();
+    let finishAuthRead!: () => void;
+    const currentAuth = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await currentAuth;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+
+    renderInAgentsWorkspace(
       <AgentPipelinePanel
         payload={{
           owner_control_job_attempt: 2,
@@ -649,6 +677,14 @@ describe("pipeline surfaces", () => {
       />,
     );
 
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(screen.queryByText(ownerScope)).not.toBeInTheDocument();
+      expect(normalizeAgentPipelineMock).not.toHaveBeenCalled();
+    } finally {
+      finishAuthRead();
+    }
+    expect(await screen.findByText(ownerScope)).toBeInTheDocument();
     expect(
       screen.getByText("panels.agentPipeline.unattributedCostScalars"),
     ).toBeInTheDocument();
@@ -656,9 +692,6 @@ describe("pipeline surfaces", () => {
       screen.getByText("step_summary.cost_usd", { exact: false }),
     ).toBeInTheDocument();
     expect(screen.getByText("shared-owner-variant")).toBeInTheDocument();
-    expect(
-      screen.getByText('panels.agentPipeline.ownerAttemptScope:{"attempt":2}'),
-    ).toBeInTheDocument();
     expect(
       screen.getByText("panels.agentPipeline.reportedCost: $0.01"),
     ).toBeInTheDocument();
@@ -713,7 +746,7 @@ describe("pipeline surfaces", () => {
       actual.normalizeAgentPipeline,
     );
     const user = userEvent.setup();
-    renderWithProviders(
+    renderInAgentsWorkspace(
       <AgentPipelinePanel
         payload={{
           cost_usd: 0.99,
@@ -751,7 +784,7 @@ describe("pipeline surfaces", () => {
     );
 
     expect(
-      screen.getByText("panels.agentPipeline.ownerAttemptUnknown"),
+      await screen.findByText("panels.agentPipeline.ownerAttemptUnknown"),
     ).toBeInTheDocument();
     expect(
       screen.getByText("panels.agentPipeline.costUnknown"),

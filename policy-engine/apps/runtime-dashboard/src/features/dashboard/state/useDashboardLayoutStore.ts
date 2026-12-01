@@ -1,192 +1,198 @@
-import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { z } from "zod";
+import { createStore } from "zustand";
 
-// ---------------------------------------------------------------------------
-// Widget layout types
-// ---------------------------------------------------------------------------
+import type { AuthorityLocalScope } from "@/app/offline/authorityLocalState";
 
-export type WidgetSize = "sm" | "md" | "lg" | "xl";
+const WIDGET_IDS = [
+  "action-queue",
+  "hero-metrics",
+  "quick-insights",
+  "status-chart",
+  "duration-trend",
+  "source-coverage",
+  "promotions",
+] as const;
 
-export type WidgetConfig = {
-  id: string;
-  type: string;
-  title: string;
-  size: WidgetSize;
-  visible: boolean;
-  order: number;
-  settings?: Record<string, unknown>;
+export type WidgetId = (typeof WIDGET_IDS)[number];
+
+export const DASHBOARD_WIDGETS = {
+  "action-queue": { titleKey: "pages.dashboard.actionQueueTitle", size: "lg" },
+  "hero-metrics": { titleKey: "pages.dashboard.indexFreshness", size: "lg" },
+  "quick-insights": { titleKey: "pages.dashboard.narrativeTitle", size: "lg" },
+  "status-chart": { titleKey: "pages.dashboard.statusChartTitle", size: "md" },
+  "duration-trend": { titleKey: "pages.dashboard.trendTitle", size: "md" },
+  "source-coverage": { titleKey: "pages.dashboard.coverageTitle", size: "md" },
+  promotions: { titleKey: "pages.dashboard.promotionsTitle", size: "md" },
+} as const satisfies Record<WidgetId, { titleKey: string; size: "md" | "lg" }>;
+
+const widgetSchema = z
+  .object({ id: z.enum(WIDGET_IDS), visible: z.boolean() })
+  .strict();
+
+const widgetsSchema = z
+  .array(widgetSchema)
+  .length(WIDGET_IDS.length)
+  .refine(
+    (widgets) =>
+      new Set(widgets.map(({ id }) => id)).size === WIDGET_IDS.length,
+  );
+
+const savedViewSchema = z
+  .object({
+    id: z.string().min(1),
+    label: z.string().trim().min(1),
+    widgets: widgetsSchema,
+  })
+  .strict();
+
+const layoutSchema = z
+  .object({
+    widgets: widgetsSchema,
+    savedViews: z
+      .array(savedViewSchema)
+      .refine(
+        (views) => new Set(views.map(({ id }) => id)).size === views.length,
+      ),
+  })
+  .strict();
+
+const persistedLayoutSchema = z
+  .object({ version: z.literal(1), state: layoutSchema })
+  .strict();
+
+export type WidgetConfig = z.infer<typeof widgetSchema>;
+type DashboardLayout = z.infer<typeof layoutSchema>;
+
+const DEFAULT_WIDGETS = WIDGET_IDS.map((id) => ({ id, visible: true }));
+const INITIAL_LAYOUT: DashboardLayout = {
+  widgets: DEFAULT_WIDGETS,
+  savedViews: [],
 };
+const STORAGE_KEY = "polisyos.runtime.dashboard-layout";
 
-export type SavedView = {
-  id: string;
-  label: string;
-  widgets: WidgetConfig[];
-  createdAt: number;
-};
+export function isDefaultDashboardLayout(widgets: readonly WidgetConfig[]) {
+  return (
+    widgets.length === WIDGET_IDS.length &&
+    widgets.every(
+      (widget, index) => widget.id === WIDGET_IDS[index] && widget.visible,
+    )
+  );
+}
 
-// ---------------------------------------------------------------------------
-// Default widgets
-// ---------------------------------------------------------------------------
+function readLayout(storageKey: string | null): DashboardLayout {
+  if (!storageKey) return INITIAL_LAYOUT;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return INITIAL_LAYOUT;
+    const result = persistedLayoutSchema.safeParse(JSON.parse(raw));
+    return result.success ? result.data.state : INITIAL_LAYOUT;
+  } catch {
+    return INITIAL_LAYOUT;
+  }
+}
 
-const DEFAULT_WIDGETS: WidgetConfig[] = [
-  {
-    id: "hero-metrics",
-    type: "hero_metrics",
-    title: "Key Metrics",
-    size: "xl",
-    visible: true,
-    order: 0,
-  },
-  {
-    id: "action-queue",
-    type: "action_queue",
-    title: "Action Queue",
-    size: "lg",
-    visible: true,
-    order: 1,
-  },
-  {
-    id: "status-chart",
-    type: "status_chart",
-    title: "Runs by Status",
-    size: "md",
-    visible: true,
-    order: 2,
-  },
-  {
-    id: "duration-trend",
-    type: "duration_trend",
-    title: "Duration Trend",
-    size: "md",
-    visible: true,
-    order: 3,
-  },
-  {
-    id: "source-coverage",
-    type: "source_coverage",
-    title: "Source Coverage",
-    size: "md",
-    visible: true,
-    order: 4,
-  },
-  {
-    id: "promotions",
-    type: "promotions",
-    title: "Promotion Candidates",
-    size: "md",
-    visible: true,
-    order: 5,
-  },
-  {
-    id: "quick-insights",
-    type: "quick_insights",
-    title: "Quick Insights",
-    size: "lg",
-    visible: true,
-    order: 6,
-  },
-];
-
-// ---------------------------------------------------------------------------
-// Store
-// ---------------------------------------------------------------------------
-
-type DashboardLayoutState = {
-  widgets: WidgetConfig[];
-  savedViews: SavedView[];
+type DashboardLayoutState = DashboardLayout & {
   isEditing: boolean;
-
-  // Actions
-  setWidgets: (widgets: WidgetConfig[]) => void;
+  setEditing: (isEditing: boolean) => void;
   reorderWidget: (activeId: string, overId: string) => void;
-  toggleWidgetVisibility: (id: string) => void;
-  resizeWidget: (id: string, size: WidgetSize) => void;
-  updateWidgetSettings: (id: string, settings: Record<string, unknown>) => void;
-  setEditing: (editing: boolean) => void;
+  toggleWidgetVisibility: (id: WidgetId) => void;
   resetToDefault: () => void;
-  saveView: (label: string) => void;
+  saveView: (label: string) => boolean;
   loadView: (viewId: string) => void;
   deleteView: (viewId: string) => void;
 };
 
-export const useDashboardLayoutStore = create<DashboardLayoutState>()(
-  persist(
-    (set, get) => ({
-      widgets: DEFAULT_WIDGETS,
-      savedViews: [],
+export function createDashboardLayoutStore(scope: AuthorityLocalScope | null) {
+  const storageKey =
+    scope?.tenantId.trim() && scope.userId.trim()
+      ? [STORAGE_KEY, scope.tenantId, scope.userId]
+          .map(encodeURIComponent)
+          .join(":")
+      : null;
+
+  return createStore<DashboardLayoutState>()((set, get) => {
+    function updateLayout(next: DashboardLayout) {
+      if (!storageKey) return false;
+      try {
+        window.localStorage.setItem(
+          storageKey,
+          JSON.stringify({ version: 1, state: next }),
+        );
+      } catch {
+        return false;
+      }
+      set(next);
+      return true;
+    }
+
+    return {
+      ...readLayout(storageKey),
       isEditing: false,
-
-      setWidgets: (widgets) => set({ widgets }),
-
+      setEditing: (isEditing) => {
+        if (storageKey) set({ isEditing });
+      },
       reorderWidget: (activeId, overId) => {
-        set((state) => {
-          const items = [...state.widgets];
-          const activeIdx = items.findIndex((w) => w.id === activeId);
-          const overIdx = items.findIndex((w) => w.id === overId);
-          if (activeIdx === -1 || overIdx === -1) return state;
+        const { widgets, savedViews, isEditing } = get();
+        if (!isEditing || activeId === overId) return;
+        const from = widgets.findIndex(
+          (widget) => widget.id === activeId && widget.visible,
+        );
+        const to = widgets.findIndex(
+          (widget) => widget.id === overId && widget.visible,
+        );
+        const moved = widgets[from];
+        if (!moved || to < 0) return;
 
-          const [moved] = items.splice(activeIdx, 1);
-          items.splice(overIdx, 0, moved);
-          return { widgets: items.map((w, i) => ({ ...w, order: i })) };
+        const orderedWidgets = [...widgets];
+        orderedWidgets.splice(from, 1);
+        orderedWidgets.splice(to, 0, moved);
+        updateLayout({ widgets: orderedWidgets, savedViews });
+      },
+      toggleWidgetVisibility: (id) => {
+        const { widgets, savedViews, isEditing } = get();
+        if (!isEditing) return;
+        updateLayout({
+          widgets: widgets.map((widget) =>
+            widget.id === id ? { ...widget, visible: !widget.visible } : widget,
+          ),
+          savedViews,
         });
       },
-
-      toggleWidgetVisibility: (id) => {
-        set((state) => ({
-          widgets: state.widgets.map((w) =>
-            w.id === id ? { ...w, visible: !w.visible } : w,
-          ),
-        }));
+      resetToDefault: () => {
+        updateLayout({
+          widgets: DEFAULT_WIDGETS,
+          savedViews: get().savedViews,
+        });
       },
-
-      resizeWidget: (id, size) => {
-        set((state) => ({
-          widgets: state.widgets.map((w) => (w.id === id ? { ...w, size } : w)),
-        }));
-      },
-
-      updateWidgetSettings: (id, settings) => {
-        set((state) => ({
-          widgets: state.widgets.map((w) =>
-            w.id === id
-              ? { ...w, settings: { ...w.settings, ...settings } }
-              : w,
-          ),
-        }));
-      },
-
-      setEditing: (isEditing) => set({ isEditing }),
-
-      resetToDefault: () => set({ widgets: DEFAULT_WIDGETS }),
-
       saveView: (label) => {
-        const view: SavedView = {
-          id: `view-${Date.now()}`,
-          label,
-          widgets: get().widgets,
-          createdAt: Date.now(),
-        };
-        set((state) => ({
-          savedViews: [...state.savedViews, view],
-        }));
-      },
+        const name = label.trim();
+        if (!name) return false;
 
-      loadView: (viewId) => {
-        const view = get().savedViews.find((v) => v.id === viewId);
-        if (view) {
-          set({ widgets: view.widgets });
-        }
+        const { savedViews, widgets } = get();
+        return updateLayout({
+          widgets,
+          savedViews: [
+            ...savedViews,
+            { id: crypto.randomUUID(), label: name, widgets },
+          ],
+        });
       },
+      loadView: (id) => {
+        const { savedViews } = get();
+        const view = savedViews.find((candidate) => candidate.id === id);
+        if (view) updateLayout({ widgets: view.widgets, savedViews });
+      },
+      deleteView: (id) => {
+        const { savedViews, widgets } = get();
+        updateLayout({
+          widgets,
+          savedViews: savedViews.filter((view) => view.id !== id),
+        });
+      },
+    };
+  });
+}
 
-      deleteView: (viewId) => {
-        set((state) => ({
-          savedViews: state.savedViews.filter((v) => v.id !== viewId),
-        }));
-      },
-    }),
-    {
-      name: "polisyos.runtime.dashboard-layout",
-      version: 1,
-    },
-  ),
-);
+export type DashboardLayoutStore = ReturnType<
+  typeof createDashboardLayoutStore
+>;

@@ -16,32 +16,35 @@ import {
   rectSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { useStore } from "zustand";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
 
-import type { WidgetConfig } from "../state/useDashboardLayoutStore";
-import { useDashboardLayoutStore } from "../state/useDashboardLayoutStore";
+import {
+  DASHBOARD_WIDGETS,
+  type DashboardLayoutStore,
+  type WidgetId,
+} from "../state/useDashboardLayoutStore";
 import { WidgetContainer } from "./WidgetContainer";
 
-type WidgetRendererMap = Record<string, (config: WidgetConfig) => ReactNode>;
-
 type DashboardWidgetGridProps = {
-  renderers: WidgetRendererMap;
-  className?: string;
+  panels: Record<WidgetId, ReactNode>;
+  store: DashboardLayoutStore;
 };
 
 function SortableWidget({
-  config,
+  id,
   isEditing,
-  onRemove,
+  onHide,
   children,
 }: {
-  config: WidgetConfig;
+  id: WidgetId;
   isEditing: boolean;
-  onRemove: () => void;
+  onHide: () => void;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const {
     attributes,
     listeners,
@@ -50,24 +53,24 @@ function SortableWidget({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id: config.id });
+  } = useSortable({ id });
 
-  const style = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-  };
+  const { size, titleKey } = DASHBOARD_WIDGETS[id];
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div
+      ref={setNodeRef}
+      className={cn(size === "lg" && "md:col-span-2")}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+    >
       <WidgetContainer
-        title={config.title}
-        size={config.size}
+        title={t(titleKey)}
         isEditing={isEditing}
         isDragging={isDragging}
         dragHandleAttributes={attributes}
         dragHandleListeners={listeners}
         setDragHandleNodeRef={setActivatorNodeRef}
-        onRemove={onRemove}
+        onHide={onHide}
       >
         {children}
       </WidgetContainer>
@@ -76,17 +79,12 @@ function SortableWidget({
 }
 
 export function DashboardWidgetGrid({
-  renderers,
-  className,
+  panels,
+  store,
 }: DashboardWidgetGridProps) {
-  const { t } = useI18n();
   const { widgets, isEditing, reorderWidget, toggleWidgetVisibility } =
-    useDashboardLayoutStore();
-
-  const visibleWidgets = widgets
-    .filter((w) => w.visible)
-    .sort((a, b) => a.order - b.order);
-
+    useStore(store);
+  const visibleWidgets = widgets.filter((widget) => widget.visible);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(KeyboardSensor, {
@@ -95,11 +93,8 @@ export function DashboardWidgetGrid({
   );
 
   const handleDragEnd = useCallback(
-    (event: DragEndEvent) => {
-      const { active, over } = event;
-      if (over && active.id !== over.id) {
-        reorderWidget(String(active.id), String(over.id));
-      }
+    ({ active, over }: DragEndEvent) => {
+      if (over) reorderWidget(String(active.id), String(over.id));
     },
     [reorderWidget],
   );
@@ -111,37 +106,24 @@ export function DashboardWidgetGrid({
       onDragEnd={handleDragEnd}
     >
       <SortableContext
-        items={visibleWidgets.map((w) => w.id)}
+        items={visibleWidgets.map(({ id }) => id)}
         strategy={rectSortingStrategy}
         disabled={!isEditing}
       >
         <div
-          className={cn(
-            "grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3",
-            className,
-          )}
+          className="grid gap-5 md:grid-cols-2"
+          data-testid="dashboard-widget-grid"
         >
-          {visibleWidgets.map((config) => {
-            const render = renderers[config.type];
-            return (
-              <SortableWidget
-                key={config.id}
-                config={config}
-                isEditing={isEditing}
-                onRemove={() => toggleWidgetVisibility(config.id)}
-              >
-                {render ? (
-                  render(config)
-                ) : (
-                  <p className="text-muted text-sm">
-                    {t("features.dashboard.widgets.unknownType", {
-                      type: config.type,
-                    })}
-                  </p>
-                )}
-              </SortableWidget>
-            );
-          })}
+          {visibleWidgets.map(({ id }) => (
+            <SortableWidget
+              key={id}
+              id={id}
+              isEditing={isEditing}
+              onHide={() => toggleWidgetVisibility(id)}
+            >
+              {panels[id]}
+            </SortableWidget>
+          ))}
         </div>
       </SortableContext>
     </DndContext>

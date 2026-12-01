@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useReducedMotion } from "motion/react";
 import {
   Bar,
@@ -12,7 +12,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { useStore } from "zustand";
 
+import { useMaybeAuthz } from "@/app/authz/AuthzProvider";
+import type { AuthorityLocalScope } from "@/app/offline/authorityLocalState";
 import { PrefetchLink } from "@/app/routes/PrefetchLink";
 import { useSuspenseDataIndexStats } from "@/api/hooks/useDataIndexStats";
 import { useSuspenseDataPromotionCandidates } from "@/api/hooks/useDataPromotionCandidates";
@@ -42,6 +45,14 @@ import {
   PanelSkeleton,
 } from "@polisyos/atlas-ui";
 import { DataFreshnessBadge, chartTheme } from "@/shared/ui";
+
+import { DashboardToolbar } from "../components/DashboardToolbar";
+import { DashboardWidgetGrid } from "../components/DashboardWidgetGrid";
+import {
+  createDashboardLayoutStore,
+  isDefaultDashboardLayout,
+  type WidgetId,
+} from "../state/useDashboardLayoutStore";
 
 function DashboardMetric({
   label,
@@ -509,45 +520,34 @@ function DashboardPromotionsContent() {
   );
 }
 
-export default function DashboardPage() {
+function DashboardContent({ scope }: { scope: AuthorityLocalScope | null }) {
   const { t } = useI18n();
+  const [store] = useState(() => createDashboardLayoutStore(scope));
+  const { widgets, isEditing } = useStore(store);
+  const usesCustomLayout = isEditing || !isDefaultDashboardLayout(widgets);
 
-  return (
-    <div className="space-y-5" data-testid="dashboard-page">
-      <section className="grid gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(320px,1fr)]">
-        <Card>
-          <FeatureAsyncBoundary
-            feature="dashboard.hero"
-            title={t("pages.dashboard.runsLoadError")}
-            body={t("common.pageErrorBody")}
-            loading={
-              <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
-            }
-          >
-            <DashboardHeroContent />
-          </FeatureAsyncBoundary>
-        </Card>
-
-        <Card className="space-y-4">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">{t("pages.dashboard.actionQueueTitle")}</p>
-              <h2>{t("pages.dashboard.actionQueueHeading")}</h2>
-            </div>
+  const panels: Record<WidgetId, ReactNode> = {
+    "action-queue": (
+      <Card className="space-y-4">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">{t("pages.dashboard.actionQueueTitle")}</p>
+            <h2>{t("pages.dashboard.actionQueueHeading")}</h2>
           </div>
-          <FeatureAsyncBoundary
-            feature="dashboard.actionQueue"
-            title={t("pages.dashboard.queueLoadError")}
-            body={t("common.pageErrorBody")}
-            loading={
-              <PanelSkeleton rows={3} className="border-0 bg-transparent p-0" />
-            }
-          >
-            <DashboardActionQueueContent />
-          </FeatureAsyncBoundary>
-        </Card>
-      </section>
-
+        </div>
+        <FeatureAsyncBoundary
+          feature="dashboard.actionQueue"
+          title={t("pages.dashboard.queueLoadError")}
+          body={t("common.pageErrorBody")}
+          loading={
+            <PanelSkeleton rows={3} className="border-0 bg-transparent p-0" />
+          }
+        >
+          <DashboardActionQueueContent />
+        </FeatureAsyncBoundary>
+      </Card>
+    ),
+    "hero-metrics": (
       <FeatureAsyncBoundary
         feature="dashboard.metrics"
         title={t("pages.dashboard.runsLoadError")}
@@ -556,7 +556,8 @@ export default function DashboardPage() {
       >
         <DashboardMetricsContent />
       </FeatureAsyncBoundary>
-
+    ),
+    "quick-insights": (
       <Card className="space-y-4">
         <div className="panel-header">
           <div>
@@ -575,86 +576,149 @@ export default function DashboardPage() {
           <DashboardNarrativeContent />
         </FeatureAsyncBoundary>
       </Card>
-
-      <section className="grid gap-5 xl:grid-cols-2">
-        <Card className="space-y-4">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">{t("pages.dashboard.statusChartTitle")}</p>
-              <h2>{t("pages.dashboard.statusChartHeading")}</h2>
-            </div>
+    ),
+    "status-chart": (
+      <Card className="space-y-4">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">{t("pages.dashboard.statusChartTitle")}</p>
+            <h2>{t("pages.dashboard.statusChartHeading")}</h2>
           </div>
+        </div>
+        <FeatureAsyncBoundary
+          feature="dashboard.statusChart"
+          title={t("pages.dashboard.runsLoadError")}
+          body={t("common.pageErrorBody")}
+          loading={
+            <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
+          }
+        >
+          <DashboardStatusChartContent />
+        </FeatureAsyncBoundary>
+      </Card>
+    ),
+    "duration-trend": (
+      <Card className="space-y-4">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">{t("pages.dashboard.trendTitle")}</p>
+            <h2>{t("pages.dashboard.trendHeading")}</h2>
+          </div>
+        </div>
+        <FeatureAsyncBoundary
+          feature="dashboard.durationTrend"
+          title={t("pages.dashboard.runsLoadError")}
+          body={t("common.pageErrorBody")}
+          loading={
+            <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
+          }
+        >
+          <DashboardDurationTrendContent />
+        </FeatureAsyncBoundary>
+      </Card>
+    ),
+    "source-coverage": (
+      <Card className="space-y-4">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">{t("pages.dashboard.coverageTitle")}</p>
+            <h2>{t("pages.dashboard.coverageHeading")}</h2>
+          </div>
+        </div>
+        <FeatureAsyncBoundary
+          feature="dashboard.sourceCoverage"
+          title={t("pages.dashboard.coverageLoadError")}
+          body={t("common.pageErrorBody")}
+          loading={
+            <PanelSkeleton rows={4} className="border-0 bg-transparent p-0" />
+          }
+        >
+          <DashboardCoverageContent />
+        </FeatureAsyncBoundary>
+      </Card>
+    ),
+    promotions: (
+      <Card className="space-y-4">
+        <div className="panel-header">
+          <div>
+            <p className="eyebrow">{t("pages.dashboard.promotionsTitle")}</p>
+            <h2>{t("pages.dashboard.promotionsHeading")}</h2>
+          </div>
+        </div>
+        <FeatureAsyncBoundary
+          feature="dashboard.promotions"
+          title={t("pages.dashboard.promotionsLoadError")}
+          body={t("common.pageErrorBody")}
+          loading={
+            <PanelSkeleton rows={4} className="border-0 bg-transparent p-0" />
+          }
+        >
+          <DashboardPromotionsContent />
+        </FeatureAsyncBoundary>
+      </Card>
+    ),
+  };
+
+  return (
+    <div className="space-y-5" data-testid="dashboard-page">
+      <section
+        className={
+          usesCustomLayout
+            ? undefined
+            : "grid gap-5 xl:grid-cols-[minmax(0,1.8fr)_minmax(320px,1fr)]"
+        }
+      >
+        <Card>
           <FeatureAsyncBoundary
-            feature="dashboard.statusChart"
+            feature="dashboard.hero"
             title={t("pages.dashboard.runsLoadError")}
             body={t("common.pageErrorBody")}
             loading={
               <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
             }
           >
-            <DashboardStatusChartContent />
+            <DashboardHeroContent />
           </FeatureAsyncBoundary>
         </Card>
-
-        <Card className="space-y-4">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">{t("pages.dashboard.trendTitle")}</p>
-              <h2>{t("pages.dashboard.trendHeading")}</h2>
-            </div>
-          </div>
-          <FeatureAsyncBoundary
-            feature="dashboard.durationTrend"
-            title={t("pages.dashboard.runsLoadError")}
-            body={t("common.pageErrorBody")}
-            loading={
-              <PanelSkeleton rows={5} className="border-0 bg-transparent p-0" />
-            }
-          >
-            <DashboardDurationTrendContent />
-          </FeatureAsyncBoundary>
-        </Card>
+        {!usesCustomLayout && panels["action-queue"]}
       </section>
-
-      <section className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)]">
-        <Card className="space-y-4">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">{t("pages.dashboard.coverageTitle")}</p>
-              <h2>{t("pages.dashboard.coverageHeading")}</h2>
-            </div>
-          </div>
-          <FeatureAsyncBoundary
-            feature="dashboard.sourceCoverage"
-            title={t("pages.dashboard.coverageLoadError")}
-            body={t("common.pageErrorBody")}
-            loading={
-              <PanelSkeleton rows={4} className="border-0 bg-transparent p-0" />
-            }
-          >
-            <DashboardCoverageContent />
-          </FeatureAsyncBoundary>
-        </Card>
-
-        <Card className="space-y-4">
-          <div className="panel-header">
-            <div>
-              <p className="eyebrow">{t("pages.dashboard.promotionsTitle")}</p>
-              <h2>{t("pages.dashboard.promotionsHeading")}</h2>
-            </div>
-          </div>
-          <FeatureAsyncBoundary
-            feature="dashboard.promotions"
-            title={t("pages.dashboard.promotionsLoadError")}
-            body={t("common.pageErrorBody")}
-            loading={
-              <PanelSkeleton rows={4} className="border-0 bg-transparent p-0" />
-            }
-          >
-            <DashboardPromotionsContent />
-          </FeatureAsyncBoundary>
-        </Card>
-      </section>
+      {scope && <DashboardToolbar store={store} />}
+      {usesCustomLayout ? (
+        <DashboardWidgetGrid panels={panels} store={store} />
+      ) : (
+        <>
+          {panels["hero-metrics"]}
+          {panels["quick-insights"]}
+          <section className="grid gap-5 xl:grid-cols-2">
+            {panels["status-chart"]}
+            {panels["duration-trend"]}
+          </section>
+          <section className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(320px,0.9fr)]">
+            {panels["source-coverage"]}
+            {panels.promotions}
+          </section>
+        </>
+      )}
     </div>
+  );
+}
+
+export default function DashboardPage() {
+  const authz = useMaybeAuthz();
+  const { tenant_id: tenantId, user_id: userId } = authz?.user ?? {};
+  const scope =
+    authz?.decision.kind === "verified" &&
+    authz.decision.isWorkspaceAllowed("commandCenter") &&
+    authz.user?.principal_type === "user" &&
+    tenantId &&
+    userId
+      ? { tenantId, userId }
+      : null;
+
+  return (
+    <DashboardContent
+      key={scope ? JSON.stringify([scope.tenantId, scope.userId]) : undefined}
+      scope={scope}
+    />
   );
 }

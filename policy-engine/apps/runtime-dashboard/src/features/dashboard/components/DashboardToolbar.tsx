@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import { useStore } from "zustand";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@polisyos/atlas-ui";
 
-import { useDashboardLayoutStore } from "../state/useDashboardLayoutStore";
+import type { DashboardLayoutStore } from "../state/useDashboardLayoutStore";
 
 type DashboardToolbarProps = {
   className?: string;
+  store: DashboardLayoutStore;
 };
 
-export function DashboardToolbar({ className }: DashboardToolbarProps) {
+export function DashboardToolbar({ className, store }: DashboardToolbarProps) {
   const { t } = useI18n();
   const {
     isEditing,
@@ -22,10 +24,11 @@ export function DashboardToolbar({ className }: DashboardToolbarProps) {
     deleteView,
     toggleWidgetVisibility,
     resetToDefault,
-  } = useDashboardLayoutStore();
+  } = useStore(store);
 
   const [showSaveDialog, setShowSaveDialog] = useState(false);
   const [viewName, setViewName] = useState("");
+  const [saveFailed, setSaveFailed] = useState(false);
   const [showViewPicker, setShowViewPicker] = useState(false);
   const viewNameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -79,7 +82,10 @@ export function DashboardToolbar({ className }: DashboardToolbarProps) {
         <Button
           type="button"
           variant="ghost"
-          onClick={() => setShowSaveDialog(!showSaveDialog)}
+          onClick={() => {
+            setSaveFailed(false);
+            setShowSaveDialog(!showSaveDialog);
+          }}
         >
           {t("pages.dashboard.toolbar.saveView")}
         </Button>
@@ -97,12 +103,14 @@ export function DashboardToolbar({ className }: DashboardToolbarProps) {
               <Button
                 type="button"
                 variant="primary"
+                disabled={!viewName.trim()}
                 onClick={() => {
-                  if (viewName.trim()) {
-                    saveView(viewName.trim());
-                    setViewName("");
-                    setShowSaveDialog(false);
+                  if (!saveView(viewName)) {
+                    setSaveFailed(true);
+                    return;
                   }
+                  setViewName("");
+                  setShowSaveDialog(false);
                 }}
               >
                 {t("pages.dashboard.toolbar.save")}
@@ -115,6 +123,7 @@ export function DashboardToolbar({ className }: DashboardToolbarProps) {
                 {t("common.cancel")}
               </Button>
             </div>
+            {saveFailed && <p role="status">{t("common.unavailable")}</p>}
           </div>
         )}
       </div>

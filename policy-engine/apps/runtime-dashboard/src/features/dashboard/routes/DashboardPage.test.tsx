@@ -1,10 +1,18 @@
 import type { PropsWithChildren, ReactNode } from "react";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
+import { queryKeys } from "@/api/queryKeys";
+import { ModeAwareHome } from "@/app/routes/ModeAwareHome";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import en from "@/shared/i18n/locales/en.json";
 import uk from "@/shared/i18n/locales/uk.json";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
+import { renderWithProviders } from "@/test/render";
 
 const { axisProps, barChartProps, tooltipProps } = vi.hoisted(() => ({
   axisProps: vi.fn(),
@@ -135,12 +143,188 @@ function renderDashboard() {
   );
 }
 
+function renderAnalystHome() {
+  return renderWithProviders(
+    <WorkspaceBoundary workspaceKey="commandCenter">
+      <ModeAwareHome />
+    </WorkspaceBoundary>,
+  );
+}
+
+const analystLayoutStorageKey = [
+  "polisyos.runtime.dashboard-layout",
+  TEST_AUTH_ME_RESPONSE.tenant_id,
+  TEST_AUTH_ME_RESPONSE.user_id,
+].join(":");
+
 describe("DashboardPage", () => {
   afterEach(() => {
     axisProps.mockClear();
     barChartProps.mockClear();
     tooltipProps.mockClear();
     localStorage.removeItem(LOCALE_STORAGE_KEY);
+    localStorage.removeItem(analystLayoutStorageKey);
+  });
+
+  it("mounts the editor on the verified analyst Home and reopens its saved keyboard order", async () => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, "en");
+    server.use(
+      http.get("*/api/v1/auth/me", () =>
+        HttpResponse.json(TEST_AUTH_ME_RESPONSE),
+      ),
+    );
+    const user = userEvent.setup();
+    const home = renderAnalystHome();
+    const { toolbar } = en.pages.dashboard;
+    const customize = () =>
+      screen.getByRole("button", { name: toolbar.customize });
+
+    expect(await screen.findByTestId("dashboard-page")).toBeVisible();
+    expect(customize()).toBeVisible();
+    expect(
+      screen.queryByTestId("dashboard-widget-grid"),
+    ).not.toBeInTheDocument();
+    const hero = screen.getByRole("heading", {
+      level: 1,
+      name: en.pages.dashboard.title,
+    });
+    await user.click(customize());
+    expect(hero).toBeVisible();
+
+    const grid = screen.getByTestId("dashboard-widget-grid");
+    const order = () =>
+      within(screen.getByTestId("dashboard-widget-grid"))
+        .getAllByRole("region")
+        .map((panel) => panel.getAttribute("aria-label"));
+
+    // dnd-kit measures the sortable children; JSDOM has no layout boxes.
+    // eslint-disable-next-line testing-library/no-node-access
+    const items = Array.from(grid.children);
+    const boxes = items.map((item) =>
+      vi.spyOn(item, "getBoundingClientRect").mockImplementation(() => {
+        // eslint-disable-next-line testing-library/no-node-access
+        const index = Array.from(grid.children).indexOf(item);
+        return new DOMRect(0, index * 100, 320, 80);
+      }),
+    );
+    const initialOrder = order();
+    const actionQueue = en.pages.dashboard.actionQueueTitle;
+    const metrics = en.pages.dashboard.indexFreshness;
+    expect(initialOrder.slice(0, 2)).toEqual([actionQueue, metrics]);
+    expect(initialOrder).toHaveLength(7);
+
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    const firstHandle = within(grid).getByRole("button", {
+      name: `${en.features.dashboard.widgets.dragToReorder} ${actionQueue}`,
+    });
+    expect(firstHandle).toHaveFocus();
+    await user.keyboard("[Space]");
+    await waitFor(() =>
+      expect(firstHandle).toHaveAttribute("aria-pressed", "true"),
+    );
+    await user.keyboard("{ArrowDown}[Space]");
+    const chosenOrder = [metrics, actionQueue, ...initialOrder.slice(2)];
+    await waitFor(() => expect(order()).toEqual(chosenOrder));
+    expect(screen.getByText(/was dropped/u)).toBeInTheDocument();
+    boxes.forEach((box) => box.mockRestore());
+
+    await user.click(screen.getByRole("button", { name: toolbar.saveView }));
+    await user.type(
+      screen.getByPlaceholderText(toolbar.viewNamePlaceholder),
+      "My queue order",
+    );
+    await user.click(
+      screen.getByRole("button", { name: toolbar.save, exact: true }),
+    );
+    expect(localStorage.getItem(analystLayoutStorageKey)).toContain(
+      "My queue order",
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: `Hide ${actionQueue} widget` }),
+    );
+    expect(order()).toEqual(
+      chosenOrder.filter((panel) => panel !== actionQueue),
+    );
+    await user.click(screen.getByRole("button", { name: "+ Add widget (1)" }));
+    expect(order()).toEqual(chosenOrder);
+    expect(
+      screen.getByText(en.pages.dashboard.actionQueueHeading),
+    ).toBeVisible();
+
+    // Leave in edit mode and recreate the Home's providers and store.
+    home.unmount();
+    const reopened = renderAnalystHome();
+    expect(
+      await screen.findByRole("button", { name: toolbar.customize }),
+    ).toBeVisible();
+    expect(order()).toEqual(chosenOrder);
+    await user.click(customize());
+    await user.click(screen.getByRole("button", { name: toolbar.reset }));
+    expect(order()).toEqual(initialOrder);
+    await user.click(screen.getByRole("button", { name: "Views (1)" }));
+    await user.click(screen.getByRole("button", { name: "My queue order" }));
+    expect(order()).toEqual(chosenOrder);
+
+    let admit: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => {
+      admit = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        await pending;
+        return HttpResponse.json({
+          ...TEST_AUTH_ME_RESPONSE,
+          user_id: "another-analyst",
+        });
+      }),
+    );
+    const refresh = reopened.queryClient.invalidateQueries({
+      queryKey: queryKeys.authMe(),
+    });
+    try {
+      expect(
+        await screen.findByText(en.shell.header.workspaceAccessChecking),
+      ).toBeVisible();
+      expect(screen.queryByTestId("dashboard-page")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Views (1)" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      admit();
+    }
+    await refresh;
+    expect(
+      await screen.findByRole("button", { name: toolbar.customize }),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("dashboard-widget-grid"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Views (1)" }),
+    ).not.toBeInTheDocument();
+    reopened.unmount();
+
+    server.use(
+      http.get("*/api/v1/auth/me", () =>
+        HttpResponse.json({
+          ...TEST_AUTH_ME_RESPONSE,
+          tenant_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        }),
+      ),
+    );
+    renderAnalystHome();
+    expect(
+      await screen.findByRole("button", { name: toolbar.customize }),
+    ).toBeVisible();
+    expect(
+      screen.queryByTestId("dashboard-widget-grid"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Views (1)" }),
+    ).not.toBeInTheDocument();
   });
 
   beforeEach(() => {

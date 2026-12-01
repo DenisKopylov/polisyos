@@ -7,6 +7,16 @@ describe("TimeSemanticsLabel", () => {
     const { rerender } = render(
       <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />,
     );
+    const temporalList = screen.getByTestId("time-semantics");
+    expect(temporalList).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(temporalList).toHaveClass("text-muted-foreground");
+    expect(temporalList).toHaveClass("border-[var(--color-status-warning)]");
+    expect(temporalList).toHaveClass(
+      "bg-[color-mix(in_srgb,var(--color-status-warning)_8%,transparent)]",
+    );
     expect(screen.getByTestId("time-semantics-revalidation")).toHaveTextContent(
       /Revalidation:\s*not established/u,
     );
@@ -32,6 +42,15 @@ describe("TimeSemanticsLabel", () => {
         }}
       />,
     );
+    expect(temporalList).toHaveAttribute(
+      "data-epoch-status",
+      "not_established",
+    );
+    expect(temporalList).toHaveClass("text-muted-foreground");
+    expect(temporalList).toHaveClass("border-[var(--color-status-warning)]");
+    expect(temporalList).toHaveClass(
+      "bg-[color-mix(in_srgb,var(--color-status-warning)_8%,transparent)]",
+    );
     expect(screen.getByTestId("time-semantics-revalidation")).toHaveTextContent(
       /Revalidation:\s*not established/u,
     );
@@ -53,6 +72,12 @@ describe("TimeSemanticsLabel", () => {
           validityStatus: "active",
         }}
       />,
+    );
+    expect(temporalList).toHaveAttribute("data-epoch-status", "current");
+    expect(temporalList).toHaveClass("text-muted-foreground");
+    expect(temporalList).toHaveClass("border-[var(--color-status-approved)]");
+    expect(temporalList).not.toHaveClass(
+      "bg-[color-mix(in_srgb,var(--color-status-warning)_8%,transparent)]",
     );
     expect(screen.getByTestId("time-semantics-revalidation")).toHaveTextContent(
       /Revalidation:\s*not required/u,

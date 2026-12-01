@@ -76,7 +76,7 @@ export function TimeSemanticsLabel({
   return (
     <dl
       className={cn(
-        "text-muted grid gap-1 border-l-2 pl-2 text-xs",
+        "text-muted-foreground grid gap-1 border-l-2 pl-2 text-xs",
         epoch.status === "current"
           ? "border-[var(--color-status-approved)]"
           : "border-[var(--color-status-warning)] bg-[color-mix(in_srgb,var(--color-status-warning)_8%,transparent)]",
@@ -85,6 +85,7 @@ export function TimeSemanticsLabel({
       data-cache-age-presentation={cacheAge.classification}
       data-epoch-presentation={epoch.kind}
       data-epoch-status={epoch.status}
+      data-testid="time-semantics"
     >
       <TimeEntry
         label={t("epochChrome.validAt")}

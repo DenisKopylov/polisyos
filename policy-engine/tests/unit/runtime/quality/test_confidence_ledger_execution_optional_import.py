@@ -778,6 +778,115 @@ def test_retained_berl_inherited_dataclass_override(
 
 
 @pytest.mark.integration
+def test_retained_artifact_store_protocol_uses_captured_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bind the real shared CAS protocol to its recorded source and live consumer."""
+    from importlib.machinery import SourceFileLoader
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    consumer = importlib.import_module("polisyos.berl.persistence")
+    facade = importlib.import_module("polisyos.core.artifacts")
+    protocol = importlib.import_module("polisyos.core.artifacts.protocol")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    assert consumer.CoreArtifactStore is facade.ArtifactStore is protocol.ArtifactStore
+    assert protocol.ArtifactStore.__bases__[0] is protocol.ArtifactReader
+    spec = protocol.__spec__
+    assert spec is not None
+    assert type(spec.loader) is not SourceFileLoader
+    assert observed.capture.completed(protocol.__name__).loader is spec.loader
+
+    selected_proto = protocol.ArtifactStore
+    expected_members = {
+        "has",
+        "get_bytes",
+        "get_manifest",
+        "put_bytes",
+        "put_json",
+        "verify",
+        "iter_artifact_ids",
+    }
+    assert protocol.runtime_protocol_requirements(selected_proto) == dict.fromkeys(
+        expected_members, True
+    )
+    cas_root = tmp_path / "cas"
+    writer = facade.FileSystemCAS(cas_root)
+    assert protocol.matches_runtime_protocol(writer, selected_proto)
+    payload = b"selected ArtifactStore protocol"
+    ref = writer.put_bytes(
+        payload,
+        facade.PutOptions(
+            kind="test.artifact_store_protocol", media_type="application/octet-stream"
+        ),
+        return_selected_profile=True,
+    )
+    assert ref.manifest_profile_sha256 is not None
+    reader = facade.FileSystemCAS.open_existing_read_only(cas_root)
+    assert protocol.matches_runtime_protocol(reader, protocol.ArtifactReader)
+    assert not protocol.matches_runtime_protocol(reader, selected_proto)
+    assert reader.get_bytes(ref) == payload and reader.verify(ref).ok
+
+    def route(name: str) -> tuple[str, str, str | None] | None:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_module_import_route(
+                root,
+                protocol.__name__,
+                name,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=observed
+                ),
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    protocols = (
+        "ArtifactStore",
+        "ArtifactReader",
+        "VerifiableArtifactReader",
+        "RootedArtifactStore",
+        "CoreJSONArtifactProfileReader",
+        "CoreJSONArtifactStore",
+        "AsyncArtifactStore",
+        "CoreJSONArtifactBoundedMemberAttempt",
+    )
+    assert all(route(name) == ("symbol", protocol.__name__, name) for name in protocols)
+    (consumer_event,) = [
+        event
+        for event in observed.events[(consumer.__name__, facade.__name__)]
+        if "ArtifactStore" in event.requested_exports
+    ]
+    observed.capture.assert_import_binding(
+        consumer_event, importer_attribute="CoreArtifactStore", provider_export="ArtifactStore"
+    )
+
+    failure = (
+        r"decorated direct source binding is unresolved: "
+        r"polisyos\.core\.artifacts\.protocol\.ArtifactStore"
+    )
+    with monkeypatch.context() as mutation:
+        mutation.delattr(protocol.ArtifactReader, "has")
+        with pytest.raises(ledger.ConfidenceLedgerError, match=failure):
+            route("ArtifactStore")
+    assert route("ArtifactStore") == ("symbol", protocol.__name__, "ArtifactStore")
+
+    replacement = SourceFileLoader(protocol.__name__, protocol.__file__)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(spec, "loader", replacement)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=failure):
+            route("ArtifactStore")
+    assert observed.capture.failure_reason == "retained_module_changed"
+
+
+@pytest.mark.integration
 def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bind the real compile/execute maps, cache objects, and callable package classes."""
     host = sys.modules.get("_polisyos_early_host")

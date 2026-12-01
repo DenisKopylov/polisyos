@@ -21985,12 +21985,11 @@ def _source_python_protocol_binding_supported_body(
     namespace = vars(module)
     if len(namespace) > 10000 or any(type(name) is not str for name in namespace):
         return False
-    source_path = analysis.bind_source_path(repo_root / relative)
-    origins = _source_loaded_module_origin_fields(module, expected_name=module_name)
-    if origins is None or any(
-        analysis.bind_source_path(Path(value)) != source_path for value in origins
+    if not _source_optional_repository_origin_matches(
+        repo_root, module, module_name, relative, analysis
     ):
         return False
+    source_path = analysis.bind_source_path(repo_root / relative)
     source = analysis.source_bytes(repo_root / relative)
     current_tree = analysis.tree_for_bytes(source, filename=str(source_path))
     if ast.dump(tree, include_attributes=True) != ast.dump(current_tree, include_attributes=True):
@@ -22708,11 +22707,11 @@ def _source_optional_repository_origin_matches(
     module_name: str,
     relative: Path,
     analysis: _IntegrityAnalysisContext,
-    source_index: _AuthorityImportClosureSourceIndex,
+    source_index: _AuthorityImportClosureSourceIndex | None = None,
 ) -> bool:
     """Use the N5 or retained host recorder before the exact native loader path."""
 
-    recorded = source_index.n5_recorded_optional_imports
+    recorded = source_index.n5_recorded_optional_imports if source_index is not None else None
     if recorded is not None:
         return recorded.root == repo_root and recorded.retains_repository_source(
             module, module_name, relative

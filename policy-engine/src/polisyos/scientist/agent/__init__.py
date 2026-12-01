@@ -7,6 +7,8 @@ Exports protocol interfaces, mock implementations, and legacy helpers.
 
 from __future__ import annotations
 
+import importlib as _importlib
+from types import MappingProxyType as _MappingProxyType
 from typing import TYPE_CHECKING
 
 # =============================================================================
@@ -247,18 +249,8 @@ __all__ = [
 
 __version__ = "2.0.0"
 
-
-def __getattr__(name: str) -> object:
-    """
-    Lazy export resolver.
-
-    This package historically re-exported many implementations (LLM agents, mocks, legacy nodes).
-    Importing them eagerly creates circular imports with orchestrator/state. We resolve them on
-    demand instead.
-    """
-    import importlib
-
-    mapping = {
+_LAZY_IMPORTS = _MappingProxyType(
+    {
         # critic
         "LLMCriticAgent": ("polisyos.scientist.agent.critic", "LLMCriticAgent"),
         "MockCriticAgent": ("polisyos.scientist.agent.critic", "MockCriticAgent"),
@@ -473,10 +465,20 @@ def __getattr__(name: str) -> object:
         "AgentFallbackChain": ("polisyos.scientist.agent.router", "AgentFallbackChain"),
         "ParallelAgentRunner": ("polisyos.scientist.agent.router", "ParallelAgentRunner"),
     }
+)
 
-    if name in mapping:
-        module_name, attr = mapping[name]
-        module = importlib.import_module(module_name)
+
+def __getattr__(name: str) -> object:
+    """
+    Lazy export resolver.
+
+    This package historically re-exported many implementations (LLM agents, mocks, legacy nodes).
+    Importing them eagerly creates circular imports with orchestrator/state. We resolve them on
+    demand instead.
+    """
+    if name in _LAZY_IMPORTS:
+        module_name, attr = _LAZY_IMPORTS[name]
+        module = _importlib.import_module(module_name)
         value = getattr(module, attr)
         globals()[name] = value
         return value

@@ -3,7 +3,9 @@ import { Link } from "react-router-dom";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { cn } from "@/shared/lib/utils";
+import { exportJson } from "@/shared/ui/dataExport";
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -15,9 +17,14 @@ import type {
   LineageGraphNode,
   LineageGraphView,
   ProfileBindingContext,
+  ProfileBindingStatus,
   QuantityValue,
   TemporalRef,
 } from "./quantity.types";
+import {
+  quantityHasExactProfileTrust,
+  sameProfileBindingContext,
+} from "./useLineageBatch";
 
 type ProvenanceDeepDiveDialogProps = {
   open: boolean;
@@ -26,6 +33,7 @@ type ProvenanceDeepDiveDialogProps = {
   lineage?: LineageGraphView | null;
   temporalScope?: TemporalRef | null;
   profileBindingContext?: ProfileBindingContext | null;
+  profileBindingStatus?: ProfileBindingStatus;
 };
 
 export function ProvenanceDeepDiveDialog({
@@ -35,6 +43,7 @@ export function ProvenanceDeepDiveDialog({
   lineage,
   temporalScope,
   profileBindingContext,
+  profileBindingStatus,
 }: ProvenanceDeepDiveDialogProps) {
   const { t } = useI18n();
   const graph = lineage ?? lineageFromQuantity(quantity);
@@ -43,6 +52,11 @@ export function ProvenanceDeepDiveDialog({
       ? profileBindingContext
       : (quantity.profile_binding_context ?? null);
   const rawSources = graph.nodes?.filter(isRawSourceNode) ?? [];
+  const requiresSelectedProfile =
+    profileBindingStatus !== undefined ||
+    quantity.profile_binding_status !== undefined ||
+    boundProfileContext !== null;
+  const selectedAudit = selectedLineageAudit(quantity, profileBindingContext);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -183,28 +197,73 @@ export function ProvenanceDeepDiveDialog({
           <h3 className="text-sm font-semibold">
             {t("shared.ui.quantity.deepDive.exports")}
           </h3>
-          {boundProfileContext ? (
-            <p
-              className="text-muted mt-1 text-xs"
-              data-testid="provenance-profile-export-generic"
-            >
-              {t("shared.ui.trustView.profileBindingExportGeneric")}
-            </p>
-          ) : null}
           <div className="mt-2 flex flex-wrap gap-2">
-            <ExportLink
-              href={withTemporalQuery(graph.exports.openlineage, temporalScope)}
-              label={t("shared.ui.quantity.deepDive.openlineage")}
-            />
-            <ExportLink
-              href={withTemporalQuery(graph.exports.prov, temporalScope)}
-              label={t("shared.ui.quantity.deepDive.prov")}
-            />
+            {selectedAudit ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() =>
+                  exportJson("selected-lineage-audit.json", selectedAudit)
+                }
+              >
+                {t("common.exportJson")}
+              </Button>
+            ) : requiresSelectedProfile ? (
+              <p className="text-muted text-sm" role="status">
+                {t("common.unavailable")}
+              </p>
+            ) : (
+              <>
+                <ExportLink
+                  href={withTemporalQuery(
+                    graph.exports.openlineage,
+                    temporalScope,
+                  )}
+                  label={t("shared.ui.quantity.deepDive.openlineage")}
+                />
+                <ExportLink
+                  href={withTemporalQuery(graph.exports.prov, temporalScope)}
+                  label={t("shared.ui.quantity.deepDive.prov")}
+                />
+              </>
+            )}
           </div>
         </section>
       </DialogContent>
     </Dialog>
   );
+}
+
+function selectedLineageAudit(
+  quantity: QuantityValue,
+  currentBinding: ProfileBindingContext | null | undefined,
+) {
+  const quantityBinding = quantity.profile_binding_context;
+  const verification = quantity.lineage.trust_metadata;
+  if (
+    !currentBinding ||
+    !quantityBinding ||
+    !verification ||
+    !quantityHasExactProfileTrust(quantity) ||
+    !sameProfileBindingContext(currentBinding, quantityBinding)
+  ) {
+    return null;
+  }
+
+  return {
+    lineage_id: currentBinding.lineageId,
+    selected_artifact_ref: currentBinding.selectedArtifactRef,
+    source_run_id: currentBinding.sourceRunId,
+    artifact_ref_provenance: currentBinding.origin,
+    temporal_scope: currentBinding.temporalScope,
+    profile_binding_status: currentBinding.status,
+    reported_source_status: quantity.lineage.status,
+    reported_source_freshness: quantity.lineage.freshness,
+    lineage_verification: verification,
+    estimate_disputed: quantity.uncertainty?.disputed ?? null,
+    verification_scope: "selected_runtime_lineage",
+    external_edition_verification: "not_established",
+  };
 }
 
 function InfoBlock({ title, value }: { title: string; value: string }) {

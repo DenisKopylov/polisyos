@@ -78,6 +78,111 @@ afterEach(() => {
 });
 
 describe("run overview profile lineage admission", () => {
+  it("downloads the exact admitted profile and withholds export after its withdrawal", async () => {
+    const user = userEvent.setup();
+    const getSpy = mockRuntimeGetSuccess(fabricDecisionDataPayload());
+    const postSpy = mockRuntimePostSuccess(batchResponse("verified"));
+    const objectUrl = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:fg12-audit");
+    const save = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => undefined);
+    const { queryClient } = renderSelectedOverview();
+    const row = await screen.findByTestId("overview-decision-quantity");
+    await waitFor(() =>
+      expect(row).toHaveAttribute("data-profile-binding-status", "verified"),
+    );
+    const quantity = within(row).getByTestId("quantity");
+    await user.tab();
+    expect(quantity).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(
+      await screen.findByTestId("popover-profile-binding-status"),
+    ).toHaveTextContent("verified");
+    await user.keyboard("d");
+    const deepDive = await screen.findByRole("dialog", {
+      name: "Provenance deep dive",
+    });
+
+    await user.click(
+      within(deepDive).getByRole("button", { name: "Export JSON" }),
+    );
+
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(objectUrl).toHaveBeenCalledTimes(1);
+    const blob = objectUrl.mock.calls[0]?.[0];
+    expect(blob).toBeInstanceOf(Blob);
+    if (!(blob instanceof Blob)) throw new Error("Expected a JSON download");
+    expect(blob.type).toBe("application/json;charset=utf-8");
+    const exported = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(new Error(reader.error?.message ?? "Failed to read audit JSON"));
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(blob);
+    });
+    expect(JSON.parse(exported)).toEqual({
+      lineage_id: lineageId,
+      selected_artifact_ref: selectedArtifactRef,
+      source_run_id: runId,
+      artifact_ref_provenance: "reader_materialized",
+      temporal_scope: temporalScope,
+      profile_binding_status: "verified",
+      reported_source_status: "pending",
+      reported_source_freshness: "unknown",
+      lineage_verification: declaredTrustMetadata,
+      estimate_disputed: null,
+      verification_scope: "selected_runtime_lineage",
+      external_edition_verification: "not_established",
+    });
+    expect(
+      within(deepDive).queryByRole("link", { name: /openlineage|prov/i }),
+    ).toBeNull();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(deepDive).toBeVisible();
+
+    postSpy.mockResolvedValueOnce(
+      runtimePostSuccess(mismatchedBatchResponse("profile")),
+    );
+    await queryClient.refetchQueries({ queryKey: ["quantity-lineage-batch"] });
+
+    await waitFor(() =>
+      expect(row).toHaveAttribute(
+        "data-profile-binding-status",
+        "not_established",
+      ),
+    );
+    expect(deepDive).not.toBeInTheDocument();
+    await user.click(within(row).getByTestId("quantity"));
+    expect(
+      await screen.findByTestId("popover-profile-binding-status"),
+    ).toHaveTextContent("Profile binding not established");
+    await user.keyboard("d");
+    const unavailableDialog = await screen.findByRole("dialog", {
+      name: "Provenance deep dive",
+    });
+    expect(within(unavailableDialog).getByRole("status")).toHaveTextContent(
+      "Unavailable",
+    );
+    expect(
+      within(unavailableDialog).queryByRole("button", { name: "Export JSON" }),
+    ).toBeNull();
+    expect(
+      within(unavailableDialog).queryByRole("link", {
+        name: /openlineage|prov/i,
+      }),
+    ).toBeNull();
+    expect(objectUrl).toHaveBeenCalledTimes(1);
+    expect(postSpy).toHaveBeenCalledTimes(2);
+    expect(
+      getSpy.mock.calls.some(
+        ([path]: readonly unknown[]) =>
+          typeof path === "string" && path.startsWith("/api/v1/lineage/"),
+      ),
+    ).toBe(false);
+  });
+
   it("uses one exact Inspector subject from both profile quantity openers", async () => {
     const user = userEvent.setup();
     mockRuntimeGetSuccess(fabricDecisionDataPayload());

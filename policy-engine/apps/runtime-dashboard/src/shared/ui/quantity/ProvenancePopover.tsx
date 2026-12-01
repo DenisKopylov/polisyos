@@ -390,6 +390,7 @@ function ProvenancePopoverShell({
         lineage={lineage}
         temporalScope={scope}
         profileBindingContext={profileBindingContext}
+        profileBindingStatus={profileBindingStatus}
       />
     </>
   );

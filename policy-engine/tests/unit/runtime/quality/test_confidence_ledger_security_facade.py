@@ -263,7 +263,8 @@ def test_retained_security_proxy_binds_runtime_access_scope(
     with monkeypatch.context() as mutation:
         mutation.setattr(wrapper, "RuntimeAccessScope", object())
         with pytest.raises(
-            ledger.ConfidenceLedgerError, match="cached source facade binding differs"
+            ledger.ConfidenceLedgerError,
+            match=r"selected importer binding differs: polisyos\.runtime\.http\.dependencies\.RuntimeAccessScope",
         ):
             verify(observed)
     assert verify(observed) == first

@@ -631,6 +631,8 @@ Each row keeps its original FG IDs, with the deciding evidence described in the 
 
 The original files contain 15 packages, 67 FG findings, 29 UX criteria, 14 S scenarios and 12 Night scenarios. The initial map preserves 110 FG/UX/S package assignments and 27 Night package references. The 72 trace predecessor rows account for 145 separate package-reference occurrences. The audit register has 116 distinct IDs over 115 mechanisms. The 25 lane-assigned, 60 corrective and 31 conditional audit dispositions cover all 116 IDs in both original JSON and CSV. The archive criteria remain separate from the 606 canonical E02 requirements.
 
+**Current count, 1 December.** The disposition records explicit remaining acceptance work for 33 of 67 distinct ZIP FG cards. They are `FG-01/02/03/06/09/10/11/12/18/20/23/24/25/26/30/32/33/34/35/37/38/39/40/41/42/45/47/48/50/55/58/63/67`. The count includes cards with partial local evidence and a conditional, target or external prerequisite. Ten of the 14 S scenarios retain an explicit remaining input or criterion (`S02/03/05/06/07/08/09/12/13/14)). The 29 UX rows and 12 Night IDs have no complete current per-ID acceptance count. The known Night coverage gaps are nine slots under `N01` and two under `N10`. Shared mechanisms and duplicate package references retain their source links.
+
 | Package and exact cards | Files, owners and independently decidable outcome |
 | --- | --- |
 | A00 · UX-01 | The coordinator rebinds each archive card to product owner, reachable route, exact build/profile/flags, and a current result or an explicit reason to withhold. Use `01_Пакети.csv` and `07_Трасування_знахідок.csv`, keeping all 72 predecessor occurrences. |
@@ -654,6 +656,8 @@ N01–N12 route through the source `05_Покриття_нічної_прогр�
 ## 11 November audit execution map
 
 Use `01_Registry/ALL_FINDINGS.json` inside the tracked audit archive for the source title, owner, acceptance and activation conditions of each row. Read the current evidence before assigning a repair. Changed bytes alone leave a row in recheck. The current Native overlay is outside the committed baseline, so findings that touch it require a separate source pin. Existing [lane dispositions](E02-WORK-PLAN.md#independent-audit-integration--11-november) take precedence over the preliminary executor's historical status.
+
+**Current count, 1 December.** The source JSON and CSV agree on the same 116 ordered audit IDs. Of these, 56 have qualifying evidence in the named scope, 18 have a concrete unfinished criterion, 41 are conditional, preservation or changed-consumer dispositions, and one needs an acceptance-scope review. The 13 known implementation or verification gaps are `DC-01`, audit `FG-03`, `MA-01`, `NS-04`, `TC-03`, `STR-02`, `AB-02`, `RR-03`, `semantic-matching::F1`, `semantic-matching::F2`, `UI-01`, `UI-02` and `AB-03`. The five cards waiting for a named actual profile or input are `REL-01/02/03` and `DST-01/02`. `MA-02` needs its distinct persisted history attribution reconciled, bringing the current queue to 19 including that recheck. The 41 conditional and preservation rows retain their own activation conditions.
 
 ### Lane-assigned cards (25)
 

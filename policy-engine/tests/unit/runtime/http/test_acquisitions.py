@@ -488,8 +488,12 @@ def test_configured_ordinary_offers_keep_signed_acceptance_after_expiry(
         AcquisitionWorldGrowthConfig,
         AcquisitionWorldGrowthRoute,
     )
+    from polisyos.runtime.quality.substrate_registry import catalog_serving_source_scope
     from polisyos.scientist import BudgetState
     from tests._helpers.acquisition_epoch_production import production_admission_inputs
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_catalog_serving_source,
+    )
     from tests.unit.runtime.quality.test_acquisition_planner_source_offers import (
         _controlled_supplier_refs,
     )
@@ -504,6 +508,11 @@ def test_configured_ordinary_offers_keep_signed_acceptance_after_expiry(
     install_fixture_wdi_cost_basis(monkeypatch)
     substrate = tmp_path / "substrate"
     _write_substrate_catalog_fixture(substrate)
+    catalog_selection, _catalog_source = build_candidate_cycle_catalog_serving_source(substrate)
+    catalog_selection = catalog_selection.model_copy(
+        update={"source_owner_root": substrate.resolve(strict=True)}
+    )
+    repo_root = substrate
     trust = served_fixture._ExternalTrust(tmp_path)
     subjects = ("acquisition-operator", "acquisition-operator-2")
     trust.raw["service_principals"].append(
@@ -528,6 +537,9 @@ def test_configured_ordinary_offers_keep_signed_acceptance_after_expiry(
             ),
             enable_security_middlewares=True,
             enable_csrf_protection=False,
+            catalog_run_profile=catalog_selection.catalog_run_profile,
+            catalog_source_selection=catalog_selection,
+            repo_root=repo_root,
         )
 
     def reader(control, **kwargs):
@@ -552,15 +564,16 @@ def test_configured_ordinary_offers_keep_signed_acceptance_after_expiry(
     try:
         with TestClient(app()) as client:
             control = client.app.state.runtime_container.control_service
-            original, original_request = asyncio.run(
-                persist_wdi_route(
-                    control,
-                    tenant_id=tenant_id,
-                    cell_id=cell_id,
-                    run_id=run_id,
-                    generation_cycle_repo_root=substrate,
+            with catalog_serving_source_scope(control.catalog_serving_source):
+                original, original_request = asyncio.run(
+                    persist_wdi_route(
+                        control,
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                        run_id=run_id,
+                        generation_cycle_repo_root=substrate,
+                    )
                 )
-            )
             store = control._artifact_store
             with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
                 authority, (left_ref, right_ref, _, _) = _controlled_supplier_refs(

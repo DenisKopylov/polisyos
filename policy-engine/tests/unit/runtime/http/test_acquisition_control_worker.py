@@ -256,6 +256,8 @@ async def _worker_harness(
         owner_ref=owner_ref,
         job_id=job_id,
     )
+    # `object.__new__` skips the constructor; match the ordinary no-production-owner state.
+    service._production_execution_port = None
     control.bind_acquisition_job_handler(service.handle_job)
     operation, invocation, intent = service._action_tuple(closure, request)
     payload = {
@@ -383,10 +385,20 @@ async def test_worker_missing_durable_decision_fails_before_owner_effect(
         )
 
         failed = control._control_store.get_job(requested.job_id)
-        assert failed is not None
-        assert failed.state == "failed"
-        assert calls == ["load-decision"]
         head = control.acquisition_route_sink.get_head(requested)
+        assert failed is not None, {"calls": tuple(calls)}
+        progress = failed.progress if isinstance(failed.progress, dict) else {}
+        diagnostic = {
+            "state": failed.state,
+            "error_message": failed.error_message,
+            "progress_state": progress.get("state"),
+            "progress_phase": progress.get("phase"),
+            "failure_code": progress.get("failure_code"),
+            "calls": tuple(calls),
+            "action_head_phase": head.receipt_phase if head is not None else None,
+        }
+        assert failed.state == "failed", diagnostic
+        assert calls == ["load-decision"], diagnostic
         assert head is not None
         assert head.receipt_phase == "executing"
 
@@ -416,10 +428,20 @@ async def test_worker_loads_durable_decision_before_sealed_effect_and_terminal(
         worker._run_with_lease_heartbeat(job)
 
         completed = store.get_job(requested.job_id)
-        assert completed is not None
-        assert completed.state == "completed"
-        assert calls == ["load-decision", "execute-bound-effect", "effect"]
         head = control.acquisition_route_sink.get_head(requested)
+        assert completed is not None, {"calls": tuple(calls)}
+        progress = completed.progress if isinstance(completed.progress, dict) else {}
+        diagnostic = {
+            "state": completed.state,
+            "error_message": completed.error_message,
+            "progress_state": progress.get("state"),
+            "progress_phase": progress.get("phase"),
+            "failure_code": progress.get("failure_code"),
+            "calls": tuple(calls),
+            "action_head_phase": head.receipt_phase if head is not None else None,
+        }
+        assert completed.state == "completed", diagnostic
+        assert calls == ["load-decision", "execute-bound-effect", "effect"]
         assert head is not None
         assert head.receipt_phase == "terminal"
         assert head.recovery_state == "complete"

@@ -1093,11 +1093,13 @@ def test_fallback_with_alternate_metric_uses_parent_request_scope(tmp_path) -> N
     assert "catalog_scope_incompatible:scope_metric:catalog-fallback-bad" in outcome.warnings
 
 
-def test_fallback_without_matching_request_scope_is_unverified(tmp_path) -> None:
+def test_unrequested_legacy_plan_is_omitted_but_requested_unknown_fallback_remains(
+    tmp_path,
+) -> None:
     curated_dir = tmp_path / "curated"
     curated_dir.mkdir()
     plan = FetchPlan(
-        plan_id="unmatched-request-fallback",
+        plan_id="unrequested-metric-plan",
         metric_id="unrequested_metric",
         connector_id="worldbank.wdi",
         dataset_id="primary-dataset",
@@ -1114,27 +1116,41 @@ def test_fallback_without_matching_request_scope_is_unverified(tmp_path) -> None
         fastlane=_SelectedPlanFastLane(plan),
     )
 
-    outcome = service.resolve(
-        DataResolveRequest(
-            data_needs=[
-                DataNeed(
-                    metric="scope_metric",
-                    geography="DEU",
-                    time_start="2025",
-                    time_end="2025",
-                )
-            ],
-            mode="fastlane",
-            allow_explore_fallback=False,
-        ),
-        run_profile="prod_full",
+    request = DataResolveRequest(
+        data_needs=[
+            DataNeed(
+                metric="scope_metric",
+                geography="DEU",
+                time_start="2025",
+                time_end="2025",
+            )
+        ],
+        mode="fastlane",
+        allow_explore_fallback=False,
     )
+    outcome = service.resolve(request, run_profile="prod_full")
 
-    assert len(outcome.fetch_plans) == 1
-    assert [fallback.dataset_id for fallback in outcome.fetch_plans[0].fallbacks] == [
+    assert outcome.fetch_plans == []
+    assert outcome.candidates == []
+    assert "fastlane_occurrence_not_established:unrequested_metric" in outcome.warnings
+
+    # A fallback may use an alternate metric without a direct need of its own:
+    # the requested primary supplies its scope, while unknown catalog coverage
+    # remains advisory instead of dropping the fallback.
+    matching_service = RetrievalService(
+        curated_dir=curated_dir,
+        fastlane=_SelectedPlanFastLane(plan.model_copy(update={"metric_id": "scope_metric"})),
+    )
+    matching_outcome = matching_service.resolve(request, run_profile="prod_full")
+
+    assert len(matching_outcome.fetch_plans) == 1
+    assert [fallback.dataset_id for fallback in matching_outcome.fetch_plans[0].fallbacks] == [
         "fallback-dataset"
     ]
-    assert "catalog_scope_unverified:unrequested_metric:request_scope_unmatched" in outcome.warnings
+    assert (
+        "catalog_scope_unverified:scope_metric:catalog_identity_unresolved"
+        in matching_outcome.warnings
+    )
 
 
 def test_known_incompatible_fallback_is_removed_but_unknown_fallback_remains(

@@ -18875,7 +18875,7 @@ def _source_dataclass_class_namespace_matches(
     expected_namespace: Mapping[str, object],
     expected_class: object,
     *,
-    generic_base_reconciled: bool = False,
+    generic_outputs: frozenset[str] = frozenset(),
 ) -> bool:
     """Match a source-replayed class namespace, allowing only its recomputed slot cache."""
     namespace_type = type(type.__dict__)
@@ -18886,11 +18886,9 @@ def _source_dataclass_class_namespace_matches(
         return False
     actual_names = set(actual_namespace)
     expected_names = set(expected_namespace)
-    if generic_base_reconciled:
-        typing_names = {"__orig_bases__", "__parameters__"}
-        if expected_names & typing_names:
-            return False
-        expected_names.update(typing_names)
+    if expected_names & generic_outputs:
+        return False
+    expected_names.update(generic_outputs)
     if "__slotnames__" in actual_names and "__slotnames__" not in expected_names:
         expected_annotations = expected_namespace.get("__annotations__")
         if type(expected_annotations) is dict and "__slotnames__" in expected_annotations:
@@ -18976,7 +18974,7 @@ def _source_python_dataclass_binding_supported_body(
 ) -> bool:
     """Admit a dataclass only when its complete safe source projection matches runtime output."""
 
-    if statement.keywords or getattr(statement, "type_params", ()):
+    if statement.keywords:
         return False
     resolved = _source_dataclass_transform_options(tree, statement)
     if resolved is None:
@@ -19039,9 +19037,25 @@ def _source_python_dataclass_binding_supported_body(
         return False
     inherited_base: type | None = None
     inherited_edge: _InitializerImportEdge | None = None
-    generic_base_reconciled = False
-    replay_statement = statement
-    if statement.bases:
+    generic_outputs: frozenset[str] = frozenset()
+    if statement.type_params:
+        if (
+            recorded_imports is None
+            or ordering_name is not None
+            or options.get("slots", False)
+            or not _source_dataclass_inline_type_parameters_match(
+                source_module,
+                transformed,
+                relative,
+                tree,
+                statement,
+                decorator_name,
+                recorded_imports,
+            )
+        ):
+            return False
+        generic_outputs = frozenset({"__orig_bases__", "__parameters__", "__type_params__"})
+    elif statement.bases:
         if isinstance(statement.bases[0], ast.Subscript):
             if (
                 options
@@ -19052,21 +19066,7 @@ def _source_python_dataclass_binding_supported_body(
                 )
             ):
                 return False
-            # The replay establishes this class's own dataclass fields and methods.
-            # The observed native Generic base and its two outputs were checked
-            # separately, so no alias/subclass protocol runs during replay.
-            generic_base_reconciled = True
-            replay_statement = ast.copy_location(
-                ast.ClassDef(
-                    name=statement.name,
-                    bases=[],
-                    keywords=[],
-                    body=statement.body,
-                    decorator_list=statement.decorator_list,
-                    type_params=[],
-                ),
-                statement,
-            )
+            generic_outputs = frozenset({"__orig_bases__", "__parameters__"})
         else:
             inherited_base = _source_dataclass_fieldless_base(
                 repo_root, source_module, transformed, tree, statement
@@ -19090,6 +19090,21 @@ def _source_python_dataclass_binding_supported_body(
                 if inherited is None:
                     return False
                 inherited_base, inherited_edge = inherited
+    replay_statement = statement
+    if generic_outputs:
+        # The native generic layout has been checked. Replay just the
+        # dataclass transform without invoking the generic subclass protocol.
+        replay_statement = ast.copy_location(
+            ast.ClassDef(
+                name=statement.name,
+                bases=[],
+                keywords=[],
+                body=statement.body,
+                decorator_list=statement.decorator_list,
+                type_params=[],
+            ),
+            statement,
+        )
     if not _source_future_annotations_enabled(tree):
         return False
     declared: list[tuple[str, ast.expr]] = []
@@ -19356,7 +19371,7 @@ def _source_python_dataclass_binding_supported_body(
         actual_field_tuple = tuple(actual_fields)
     except (AttributeError, NameError, RuntimeError, SyntaxError, TypeError, ValueError):
         return False
-    if generic_base_reconciled:
+    if generic_outputs:
         if not _source_native_class_bases_match(expected_class, object):
             return False
     elif not _source_dataclass_class_layout_matches(transformed, expected_class):
@@ -19367,7 +19382,7 @@ def _source_python_dataclass_binding_supported_body(
         transformed_namespace,
         expected_namespace,
         expected_class,
-        generic_base_reconciled=generic_base_reconciled,
+        generic_outputs=generic_outputs,
     ):
         return False
     if tuple(expected_namespace.get("__annotations__", {})) != field_names:
@@ -19429,7 +19444,11 @@ def _source_python_dataclass_binding_supported_body(
 
 
 def _source_dataclass_typevar_matches(
-    parameter: object, owner: type, name: str, module_name: str, native_typing: types.ModuleType
+    parameter: object,
+    owner: type,
+    name: str,
+    module_name: str | None,
+    native_typing: types.ModuleType,
 ) -> bool:
     """Reopen the native state of an unconstrained TypeVar without any evaluator."""
     if not (
@@ -19445,23 +19464,39 @@ def _source_dataclass_typevar_matches(
         return False
     for slot_name in ("__covariant__", "__contravariant__", "__infer_variance__"):
         slot = _native_owned_member(owner, slot_name)
-        if slot is _SOURCE_DERIVATION_FAILED or slot.__get__(parameter, owner) is not False:
+        inferred = slot_name == "__infer_variance__" and module_name is None
+        if slot is _SOURCE_DERIVATION_FAILED or slot.__get__(parameter, owner) is not inferred:
             return False
 
     # TypeVar has a managed instance namespace despite its absent __dict__ slot.
     # Use the immutable object's native reader, not an instance-supplied hook.
     state = object.__getstate__(parameter)
-    module = _passive_capture_lookup(state, "__module__")
-    if not (
-        type(state) is dict and len(state) == 1 and type(module) is str and module == module_name
-    ):
-        return False
-    no_default = _passive_capture_lookup(vars(native_typing), "NoDefault")
+    expected: tuple[object, ...]
+    if module_name is None:
+        # An inline CPython TypeVar carries no managed instance attributes or
+        # explicit NoDefault object. Bound/default evaluators add referents.
+        if state is not None:
+            return False
+        expected = (owner, typed_name)
+    else:
+        module = _passive_capture_lookup(state, "__module__")
+        if not (
+            type(state) is dict
+            and len(state) == 1
+            and type(module) is str
+            and module == module_name
+        ):
+            return False
+        no_default = _passive_capture_lookup(vars(native_typing), "NoDefault")
+        if not (
+            _native_immutable_type_identity(type(no_default), "builtins", "NoDefaultType")
+            and _passive_capture_lookup(vars(typing), "NoDefault") is no_default
+        ):
+            return False
+        expected = (owner, typed_name, no_default, module)
     referents = gc.get_referents
     if not (
-        _native_immutable_type_identity(type(no_default), "builtins", "NoDefaultType")
-        and _passive_capture_lookup(vars(typing), "NoDefault") is no_default
-        and type(referents) is types.BuiltinFunctionType
+        type(referents) is types.BuiltinFunctionType
         and referents.__self__ is gc
         and referents.__name__ == "get_referents"
     ):
@@ -19470,9 +19505,113 @@ def _source_dataclass_typevar_matches(
     # An installed bound, constraint tuple, default or lazy evaluator adds a
     # reference or replaces NoDefault. No typing-owned callable is evaluated.
     observed = referents(parameter)
-    expected = (owner, typed_name, no_default, module)
     return len(observed) == len(expected) and all(
         value is source for value, source in zip(observed, expected, strict=True)
+    )
+
+
+def _source_dataclass_native_generic_provider() -> (
+    tuple[types.ModuleType, type, type, type, types.GetSetDescriptorType] | None
+):
+    """Open the supported native Generic, TypeVar and stored alias readers."""
+    typing_state = _typing_literal_provider_state()
+    native_typing = _passive_capture_lookup(sys.modules, "_typing")
+    native_spec = _source_native_module_spec_namespace(native_typing)
+    native_name = _passive_capture_lookup(native_spec, "name")
+    native_origin = _passive_capture_lookup(native_spec, "origin")
+    if not (
+        typing_state is not None
+        and type(native_typing) is types.ModuleType
+        and type(native_name) is str
+        and native_name == "_typing"
+        and type(native_origin) is str
+        and native_origin == "built-in"
+        and _passive_capture_lookup(native_spec, "loader") is BuiltinImporter
+    ):
+        return None
+    generic = _passive_capture_lookup(vars(native_typing), "Generic")
+    typevar = _passive_capture_lookup(vars(native_typing), "TypeVar")
+    for export, expected in (("Generic", generic), ("TypeVar", typevar)):
+        if not (
+            type(expected) is type
+            and _source_native_class_field(expected, "__qualname__") == export
+            and _source_native_class_field(expected, "__module__") == "typing"
+            and _source_native_class_bases_match(expected, object)
+            and _passive_capture_lookup(vars(typing), export) is expected
+        ):
+            return None
+    generic_namespace = vars(generic)
+    required = {"__class_getitem__", "__init_subclass__", "__doc__", "__module__"}
+    optional = {"__annotate_func__", "__annotations_cache__"}
+    if not (
+        required <= set(generic_namespace) <= required | optional
+        and type(generic_namespace["__doc__"]) is str
+        and generic_namespace.get("__annotate_func__") is None
+        and (
+            "__annotations_cache__" not in generic_namespace
+            or (
+                type(generic_namespace["__annotations_cache__"]) is dict
+                and not generic_namespace["__annotations_cache__"]
+            )
+        )
+    ):
+        return None
+    for slot_name in ("__class_getitem__", "__init_subclass__"):
+        slot = generic_namespace[slot_name]
+        if not (
+            type(slot) is types.ClassMethodDescriptorType
+            and slot.__objclass__ is generic
+            and slot.__name__ == slot_name
+        ):
+            return None
+    literal_alias_type = typing_state[1]
+    dictionary = cast("types.GetSetDescriptorType", typing_state[2])
+    return native_typing, generic, typevar, literal_alias_type.__bases__[0], dictionary
+
+
+def _source_dataclass_generic_layout_matches(
+    actual: type,
+    generic: type,
+    alias_type: type,
+    dictionary: types.GetSetDescriptorType,
+    parameters: tuple[object, ...],
+) -> bool:
+    """Match original alias, class parameters and native bases by identity."""
+    if not (
+        _source_native_class_bases_match(actual, generic)
+        and _source_native_class_field(actual, "__mro__") == (actual, generic, object)
+    ):
+        return False
+    actual_namespace = vars(actual)
+    original_bases = _passive_capture_lookup(actual_namespace, "__orig_bases__")
+    if not (
+        type(original_bases) is tuple
+        and len(original_bases) == 1
+        and type(original_bases[0]) is alias_type
+    ):
+        return False
+    alias_namespace = dictionary.__get__(original_bases[0], alias_type)
+    return bool(
+        type(alias_namespace) is dict
+        and all(type(key) is str for key in alias_namespace)
+        and set(alias_namespace)
+        == {"_inst", "_name", "__origin__", "__slots__", "__args__", "__parameters__", "__module__"}
+        and alias_namespace["_inst"] is True
+        and alias_namespace["_name"] is None
+        and alias_namespace["__origin__"] is generic
+        and alias_namespace["__slots__"] is None
+        and type(alias_namespace["__module__"]) is str
+        and alias_namespace["__module__"] == "typing"
+        and all(
+            type(items) is tuple
+            and len(items) == len(parameters)
+            and all(a is b for a, b in zip(items, parameters, strict=True))
+            for items in (
+                alias_namespace["__args__"],
+                alias_namespace["__parameters__"],
+                _passive_capture_lookup(actual_namespace, "__parameters__"),
+            )
+        )
     )
 
 
@@ -19514,37 +19653,18 @@ def _source_dataclass_generic_base_matches(
                 pass
             case _:
                 return False
-        typing_state = _typing_literal_provider_state()
-        native_typing = _passive_capture_lookup(sys.modules, "_typing")
-        native_spec = _source_native_module_spec_namespace(native_typing)
-        native_name = _passive_capture_lookup(native_spec, "name")
-        native_origin = _passive_capture_lookup(native_spec, "origin")
-        if not (
-            typing_state is not None
-            and type(native_typing) is types.ModuleType
-            and type(native_name) is str
-            and native_name == "_typing"
-            and type(native_origin) is str
-            and native_origin == "built-in"
-            and _passive_capture_lookup(native_spec, "loader") is BuiltinImporter
-            and recorded.retains_repository_source(module, module_name, relative)
-            and recorded.capture.completed_binding(module_name, statement.name) is actual
+        provider = _source_dataclass_native_generic_provider()
+        if (
+            provider is None
+            or not recorded.retains_repository_source(module, module_name, relative)
+            or recorded.capture.completed_binding(module_name, statement.name) is not actual
         ):
             return False
-        generic = _passive_capture_lookup(vars(native_typing), "Generic")
-        typevar = _passive_capture_lookup(vars(native_typing), "TypeVar")
+        native_typing, generic, typevar, alias_type, dictionary = provider
         for local, export, before, expected in (
             (origin, "Generic", statement.lineno, generic),
             (constructor, "TypeVar", declaration.lineno, typevar),
         ):
-            if not (
-                type(expected) is type
-                and _source_native_class_field(expected, "__qualname__") == export
-                and _source_native_class_field(expected, "__module__") == "typing"
-                and _source_native_class_bases_match(expected, object)
-                and _passive_capture_lookup(vars(typing), export) is expected
-            ):
-                return False
             match _module_scope_direct_binding_sites(tree, local):
                 case (
                     ("import_from", ast.ImportFrom(module="typing", level=0) as site, alias),
@@ -19557,75 +19677,84 @@ def _source_dataclass_generic_base_matches(
                 case _:
                     return False
 
-        generic_namespace = vars(generic)
-        required = {"__class_getitem__", "__init_subclass__", "__doc__", "__module__"}
-        optional = {"__annotate_func__", "__annotations_cache__"}
-        if not (
-            required <= set(generic_namespace) <= required | optional
-            and type(generic_namespace["__doc__"]) is str
-            and generic_namespace.get("__annotate_func__") is None
-            and (
-                "__annotations_cache__" not in generic_namespace
-                or (
-                    type(generic_namespace["__annotations_cache__"]) is dict
-                    and not generic_namespace["__annotations_cache__"]
-                )
-            )
-            and _source_native_class_bases_match(actual, generic)
-            and _source_native_class_field(actual, "__mro__") == (actual, generic, object)
-        ):
-            return False
-        for slot_name in ("__class_getitem__", "__init_subclass__"):
-            slot = generic_namespace[slot_name]
-            if not (
-                type(slot) is types.ClassMethodDescriptorType
-                and slot.__objclass__ is generic
-                and slot.__name__ == slot_name
-            ):
-                return False
         parameter = recorded.capture.completed_binding(module_name, parameter_name)
         if not _source_dataclass_typevar_matches(
             parameter, typevar, parameter_name, module_name, native_typing
         ):
             return False
 
-        actual_namespace = vars(actual)
-        original_bases = _passive_capture_lookup(actual_namespace, "__orig_bases__")
-        literal_alias_type, dictionary = typing_state[1:3]
-        alias_type = literal_alias_type.__bases__[0]
+        return _source_dataclass_generic_layout_matches(
+            actual, generic, alias_type, dictionary, (parameter,)
+        )
+    except (AttributeError, ConfidenceLedgerError, ImportError, OSError, TypeError, ValueError):
+        return False
+
+
+def _source_dataclass_inline_type_parameters_match(
+    module: types.ModuleType,
+    actual: type,
+    relative: Path,
+    tree: ast.Module,
+    statement: ast.ClassDef,
+    decorator_name: str,
+    recorded: _N5LockedOptionalImports,
+) -> bool:
+    """Verify a retained field-only class with compiler-created plain TypeVars."""
+    if statement.bases or not all(
+        (
+            isinstance(item, ast.AnnAssign)
+            and item.value is None
+            and isinstance(item.target, ast.Name)
+        )
+        or (
+            isinstance(item, ast.Expr)
+            and isinstance(item.value, ast.Constant)
+            and type(item.value.value) is str
+        )
+        for item in statement.body
+    ):
+        return False
+    names: list[str] = []
+    for parameter in statement.type_params:
         if not (
-            type(original_bases) is tuple
-            and len(original_bases) == 1
-            and type(original_bases[0]) is alias_type
+            isinstance(parameter, ast.TypeVar)
+            and parameter.bound is None
+            and parameter.default_value is None
+            and parameter.name not in names
         ):
             return False
-        alias_namespace = dictionary.__get__(original_bases[0], alias_type)
-        return bool(
-            type(alias_namespace) is dict
-            and all(type(key) is str for key in alias_namespace)
-            and set(alias_namespace)
-            == {
-                "_inst",
-                "_name",
-                "__origin__",
-                "__slots__",
-                "__args__",
-                "__parameters__",
-                "__module__",
-            }
-            and alias_namespace["_inst"] is True
-            and alias_namespace["_name"] is None
-            and alias_namespace["__origin__"] is generic
-            and alias_namespace["__slots__"] is None
-            and type(alias_namespace["__module__"]) is str
-            and alias_namespace["__module__"] == "typing"
+        names.append(parameter.name)
+    module_name = module.__name__
+    try:
+        provider = _source_dataclass_native_generic_provider()
+        if (
+            provider is None
+            or not recorded.retains_repository_source(module, module_name, relative)
+            or recorded.capture.completed_binding(module_name, statement.name) is not actual
+        ):
+            return False
+        native_typing, generic, typevar, alias_type, dictionary = provider
+        ((_kind, decorator, alias),) = _module_scope_direct_binding_sites(tree, decorator_name)
+        if not isinstance(decorator, ast.ImportFrom) or alias is None:
+            return False
+        recorded._initializer_edge(
+            module_name,
+            "dataclasses",
+            decorator,
+            alias,
+            expected_export=_dataclasses.dataclass,
+            exact_fromlist=True,
+        )
+        parameters = _passive_capture_lookup(vars(actual), "__type_params__")
+        return (
+            type(parameters) is tuple
+            and len(parameters) == len(names)
             and all(
-                type(items) is tuple and len(items) == 1 and items[0] is parameter
-                for items in (
-                    alias_namespace["__args__"],
-                    alias_namespace["__parameters__"],
-                    _passive_capture_lookup(actual_namespace, "__parameters__"),
-                )
+                _source_dataclass_typevar_matches(parameter, typevar, name, None, native_typing)
+                for parameter, name in zip(parameters, names, strict=True)
+            )
+            and _source_dataclass_generic_layout_matches(
+                actual, generic, alias_type, dictionary, parameters
             )
         )
     except (AttributeError, ConfidenceLedgerError, ImportError, OSError, TypeError, ValueError):

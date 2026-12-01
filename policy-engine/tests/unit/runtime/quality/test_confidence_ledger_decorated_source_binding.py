@@ -2434,6 +2434,32 @@ class ExtraBase(Base[P], object):
 @dataclass
 class OpaqueGeneric(Opaque[P]):
     instant: str = "old"
+
+@dataclass(frozen=True)
+class InlineParameters[A, B]:
+    first: A
+    second: B
+
+@dataclass
+class BoundedInline[A: int]:
+    value: A
+
+@dataclass
+class DefaultedInline[A = int]:
+    value: A
+
+class PlainBase:
+    pass
+
+@dataclass
+class InlineWithBase[A](PlainBase):
+    value: A
+
+@dataclass
+class InlineWithMethod[A]:
+    value: A
+    def current(self):
+        return self.value
 """,
     consumer_name: b"""from __future__ import annotations
 from dataclasses import dataclass, field
@@ -2455,7 +2481,9 @@ capture = recorder.SourceExecutionCapture(
     root,
     roster,
     exports={provider_name: {"stamp", "P", "Q", "R", "LocalGeneric", "Constrained",
-                             "DefaultRebound", "ExtraBase", "OpaqueGeneric"}},
+                             "DefaultRebound", "ExtraBase", "OpaqueGeneric",
+                             "InlineParameters", "BoundedInline", "DefaultedInline",
+                             "InlineWithBase", "InlineWithMethod"}},
 )
 capture.install()
 provider, consumer = (importlib.import_module(name) for name in (provider_name, consumer_name))
@@ -2502,6 +2530,16 @@ assert fields(provider.LocalGeneric)[0].default_factory is provider.stamp
 for unsupported in ("Constrained", "DefaultRebound", "ExtraBase", "OpaqueGeneric"):
     refuse(provider_name, unsupported, observed)
 assert provider.opaque_calls == [provider.P]
+
+inline_route = ("symbol", provider_name, "InlineParameters")
+assert route(provider_name, "InlineParameters", observed) == inline_route
+assert provider.InlineParameters[int, str](1, "x").second == "x"
+refuse(provider_name, "InlineParameters", None)
+for unsupported in ("BoundedInline", "DefaultedInline", "InlineWithBase", "InlineWithMethod"):
+    refuse(provider_name, unsupported, observed)
+without_dataclass = retained()
+without_dataclass.events.pop((provider_name, "dataclasses"))
+refuse(provider_name, "InlineParameters", without_dataclass)
 
 without_typing = retained()
 without_typing.events.pop((provider_name, "typing"))
@@ -2557,6 +2595,99 @@ assert capture.failure_reason == "retained_export_changed"
         timeout=25,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.integration
+def test_retained_linear_migration_dataclass_inline_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind the selected inline-generic class and run a real migration with it."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    engine = importlib.import_module("polisyos.common.migrations._engine")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    selected = engine.LinearMigrationProfile
+    expected = ("symbol", engine.__name__, "LinearMigrationProfile")
+    refusal = r"decorated direct source binding is unresolved: .*\.LinearMigrationProfile"
+
+    def route(
+        recorded: ledger._N5LockedOptionalImports | None,
+    ) -> tuple[str, str, str | None] | None:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_module_import_route(
+                root,
+                engine.__name__,
+                "LinearMigrationProfile",
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded
+                ),
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    assert selected is observed.capture.completed_binding(engine.__name__, "LinearMigrationProfile")
+    assert tuple(parameter.__name__ for parameter in selected.__type_params__) == (
+        "PayloadT",
+        "EdgeT",
+    )
+    assert selected.__type_params__[0] is not engine.PayloadT
+    assert selected.__type_params__[1] is not engine.EdgeT
+    with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+        route(None)
+    assert route(observed) == expected
+
+    profile = selected[list[int], int](
+        prepare=lambda value, _artifact: (value, "1.0"),
+        no_op=list,
+        edge_target=lambda _edge: "2.0",
+        apply_step=lambda value, edge, _artifact, _old, _new: [*value, edge],
+    )
+    assert engine.run_linear_migration(
+        [2],
+        artifact="policy",
+        target_version="2.0",
+        edge_lookup=lambda artifact, source: 7 if (artifact, source) == ("policy", "1.0") else None,
+        profile=profile,
+    ) == [2, 7]
+
+    with monkeypatch.context() as mutation:
+        mutation.delitem(observed.events, (engine.__name__, "dataclasses"))
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route(observed)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(engine, "dataclass", lambda **_kwargs: lambda cls: cls)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route(observed)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(selected, "__type_params__", selected.__type_params__[::-1])
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route(observed)
+    assert route(observed) == expected
+
+    # Even another dataclass with the same field contract is not the retained class.
+    substitute = engine.dataclass(frozen=True)(
+        type(
+            selected.__name__,
+            (),
+            {"__module__": engine.__name__, "__annotations__": dict(selected.__annotations__)},
+        )
+    )
+    assert tuple(item.name for item in fields(substitute)) == tuple(
+        item.name for item in fields(selected)
+    )
+    with monkeypatch.context() as mutation:
+        mutation.setattr(engine, "LinearMigrationProfile", substitute)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route(observed)
+    assert observed.capture.failure_reason == "retained_export_changed"
 
 
 @pytest.mark.integration

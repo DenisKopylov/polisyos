@@ -363,7 +363,7 @@ timestamps
 ## `polisyos.core`
 
 - Classification: `public_stable`
-- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.contracts.variable_binding`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
+- Supported entrypoints: `polisyos.core`, `polisyos.core.artifacts`, `polisyos.core.canon`, `polisyos.core.compiler`, `polisyos.core.components`, `polisyos.core.contracts`, `polisyos.core.contracts.forecast_profile_member`, `polisyos.core.contracts.memory_influence`, `polisyos.core.contracts.variable_binding`, `polisyos.core.derivations`, `polisyos.core.governance`, `polisyos.core.llm`, `polisyos.core.llm.cache_settlement`, `polisyos.core.observability`, `polisyos.core.security`, `polisyos.core.trace`, `polisyos.core.registry`, `polisyos.core.run.custody`, `polisyos.core.run.worker_lifecycle`
 - Facade policy: expected `lazy_facade`, observed `lazy_facade`
 - Owner: `team-polisyos`
 - README: `src/polisyos/core/README.md`
@@ -382,6 +382,7 @@ timestamps
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
 | `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1009 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
+| `polisyos.core.contracts.memory_influence` | `src/polisyos/core/contracts/memory_influence.py` | `eager_exports` | 13 |
 | `polisyos.core.contracts.variable_binding` | `src/polisyos/core/contracts/variable_binding.py` | `eager_exports` | 47 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
@@ -1859,6 +1860,32 @@ VALUE_DATA_PROFILE_KIND
 VALUE_OWNER_PROJECTION_KIND
 ForecastProfileMemberV1
 forecast_profile_observed_series_sha256
+```
+
+</details>
+
+#### `polisyos.core.contracts.memory_influence`
+
+- Source: `src/polisyos/core/contracts/memory_influence.py`
+- Facade: `eager_exports`
+- Summary: Shared contracts and provenance checks for balanced-memory influence.
+
+<details><summary>Entrypoint exports (13)</summary>
+
+```text
+CLAIM_EVIDENCE_SLOT_KEYS
+CORE_FORBIDDEN_CURRENT_USES
+FORBIDDEN_MEMORY_KEY_TOKENS
+MEMORY_FORBIDDEN_CURRENT_USES
+MEMORY_FUTURE_AUTHORITY_USES
+MEMORY_INFLUENCE_ADR_REF
+MEMORY_INFLUENCE_RECORD_KIND
+MEMORY_INFLUENCE_REF_PREFIXES
+MEMORY_INFLUENCE_SCHEMA_VERSION
+MemoryInfluenceRecord
+assert_memory_influence_not_claim_evidence
+build_memory_influence_record
+is_memory_influence_ref
 ```
 
 </details>

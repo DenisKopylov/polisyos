@@ -12,7 +12,7 @@ from time import sleep
 import pytest
 
 import polisyos.scientist.orchestration.engine.executor as sync_executor
-from polisyos.core.artifacts import ArtifactWriteOptions
+from polisyos.core.artifacts import ArtifactWriteOptions, read_core_manifest_profile
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo, artifact_ref_identity_key
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
@@ -604,6 +604,10 @@ def test_executor_persists_runtime_selected_balanced_memory_before_serious_run_n
         fresh_store.get_bytes(authority_ref)
     )
     influence = MemoryInfluenceRecord.model_validate_json(fresh_store.get_bytes(influence_ref))
+    manifest, _profile = read_core_manifest_profile(fresh_store, influence_ref)
+    assert manifest.artifact_schema == SchemaInfo(
+        name="polisyos.runtime.quality.MemoryInfluenceRecord", version="1.0"
+    )
     assert fresh_authority == authority
     assert influence.run_id == initial.run_id
     assert influence.memory_id == authority.selected_memory_refs[0]
@@ -814,7 +818,7 @@ def test_executor_rejects_noncanonical_memory_future_authorities_before_first_in
 
 
 def test_executor_replays_exact_memory_owner_event_after_expiry_and_index_invalidation(
-    tmp_path: Path, scoped_memory_workflow
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scoped_memory_workflow
 ) -> None:
     ctx, _registry, workflow, initial = scoped_memory_workflow
     expires_at = datetime.now(UTC) + timedelta(seconds=3)
@@ -865,6 +869,21 @@ def test_executor_replays_exact_memory_owner_event_after_expiry_and_index_invali
         publication.influence_ref,
     ]
     assert sum(event.event == "MEMORY_AUTHORITY_RECORDED" for event in _memory_trace(ctx.run)) == 1
+
+    schema_provider = sync_executor._memory_influence_artifact_schema
+    schema_checks = []
+
+    def wrong_wire_version() -> SchemaInfo:
+        schema_checks.append("replay compared the selected schema")
+        return schema_provider().model_copy(update={"version": "2.0"})
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(sync_executor, "_memory_influence_artifact_schema", wrong_wire_version)
+        with pytest.raises(ValueError, match="memory_authority_history_not_established"):
+            _ensure_memory_authority_for_serious_output(
+                ctx, produced_state, workflow_id=workflow.workflow_id
+            )
+    assert schema_checks == ["replay compared the selected schema"]
 
     forged_state = produced_state.model_copy(deep=True)
     forged_ref = ArtifactRef.model_validate(forged_state.params["memory_influence_record_ref"])

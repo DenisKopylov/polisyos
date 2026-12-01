@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -87,6 +87,31 @@ TENANT = "fabric-candidate-model-input"
 CELL = "fabric-candidate-cell"
 
 
+@dataclass(frozen=True, slots=True)
+class _FileMeasurement:
+    catalog_id: str
+    value_field: str
+    opening_value: float
+    next_value: float
+    dataset_pattern: str | None = None
+
+    @property
+    def source_id(self) -> str:
+        return self.catalog_id.replace("-", "_")
+
+    @property
+    def profile_id(self) -> str:
+        return f"fabric_{self.source_id}"
+
+    @property
+    def file_name(self) -> str:
+        return f"{self.catalog_id.removesuffix('-fixture')}.csv"
+
+
+_OPENING_STOCK = _FileMeasurement("opening-stock-fixture", "value", 600.0, 640.0, "*")
+_OPENING_CASH = _FileMeasurement("opening-cash-fixture", "open_cash", 900.0, 940.0)
+
+
 def _selected(ref):
     return SelectedVariableBindingRef.model_validate(ref.model_dump(mode="python"))
 
@@ -118,7 +143,7 @@ def _representation_override(store, selected, **updates):
     return VariableRepresentationRef.model_validate(ref.model_dump(mode="python"))
 
 
-def _new_snapshot(tmp_path, store, monkeypatch, fetches):
+def _new_snapshot(tmp_path, store, monkeypatch, fetches, *, selected_source=_OPENING_STOCK):
     from polisyos.fabric.connectors.contracts import (
         DataSchema,
         FieldSpec,
@@ -130,56 +155,52 @@ def _new_snapshot(tmp_path, store, monkeypatch, fetches):
     )
     from polisyos.ir.kernel.units import UnitRef
 
-    path = tmp_path / "opening-stock.csv"
-    path.write_text(
-        "country_code,year,metric_id,value,auxiliary,unit,cohort_code,baseline\n"
-        f"UA,2022,{METRIC},600.0,600.0,usd,population:treasury,100.0\n"
-        f"UA,2023,{METRIC},640.0,640.0,usd,population:treasury,200.0\n",
-        encoding="utf-8",
-    )
     connector_id = FileTabularConnector.connector_id
-    profile_id = "fabric_opening_stock_fixture"
-    registry_file = tmp_path / "source_registry.yaml"
-    registry_file.write_text(
-        json.dumps(
+    connector = ConnectorRegistry()
+    connector.register(FileTabularConnector)
+    profiles = SourceProfileRegistry()
+    contracts = build_builtin_contract_registry()
+    sources = [_OPENING_STOCK]
+    if selected_source != _OPENING_STOCK:
+        sources.append(selected_source)
+    registry_entries = []
+    records = []
+    plans = {}
+    for source in sources:
+        path = tmp_path / source.file_name
+        path.write_text(
+            f"country_code,year,metric_id,{source.value_field},auxiliary,unit,cohort_code,baseline\n"
+            f"UA,2022,{METRIC},{source.opening_value},{source.opening_value},"
+            "usd,population:treasury,100.0\n"
+            f"UA,2023,{METRIC},{source.next_value},{source.next_value},usd,population:treasury,200.0\n",
+            encoding="utf-8",
+        )
+        registry_entries.append(
             {
-                "version": 1,
-                "sources": [
-                    {
-                        "source_id": "opening_stock_fixture",
-                        "family": "files",
-                        "wave": "F1",
-                        "endpoint": str(path),
-                        "enabled": True,
-                        "connector_id": connector_id,
-                        "profile_id": profile_id,
-                        "execution_tier": "transport_ready",
-                        "run_lane": "empirical",
-                        "publish_blocking": False,
-                    }
-                ],
+                "source_id": source.source_id,
+                "family": "files",
+                "wave": "F1",
+                "endpoint": str(path),
+                "enabled": True,
+                "connector_id": connector_id,
+                "profile_id": source.profile_id,
+                "execution_tier": "transport_ready",
+                "run_lane": "empirical",
+                "publish_blocking": False,
             }
-        ),
-        encoding="utf-8",
-    )
-    real_registry_loader = catalog.load_catalog_source_registry
-    monkeypatch.setattr(
-        catalog, "load_catalog_source_registry", lambda: real_registry_loader(registry_file)
-    )
-
-    catalog_path = tmp_path / "catalog.duckdb"
-    build_graph(
-        records=[
+        )
+        distribution_id = f"{source.catalog_id}-csv"
+        records.append(
             DatasetRecord(
-                id="opening-stock-fixture",
+                id=source.catalog_id,
                 title="Controlled nominal opening treasury stock",
                 description="Explicit annual opening-state input for the model fixture.",
                 publisher="PolicyOS fixtures",
-                source="opening_stock_fixture",
+                source=source.source_id,
                 source_portal="files",
                 dataset_id=str(path),
                 source_dataset_id=str(path),
-                variables=["value"],
+                variables=[source.value_field],
                 formats=["CSV"],
                 polisyos_metrics=[METRIC],
                 execution_tier="transport_ready",
@@ -195,37 +216,101 @@ def _new_snapshot(tmp_path, store, monkeypatch, fetches):
                     description_score=1.0,
                     execution_readiness_score=1.0,
                 ),
-                preferred_distribution_id="opening-stock-fixture-csv",
+                preferred_distribution_id=distribution_id,
                 distributions=[
                     DistributionRecord(
-                        id="opening-stock-fixture-csv",
+                        id=distribution_id,
                         format="CSV",
                         url=path.as_uri(),
                         connector_type=connector_id,
                         source_locator=str(path),
-                        profile_id=profile_id,
+                        profile_id=source.profile_id,
                         machine_readable=True,
                         parser_supported=True,
                         quality_score=1.0,
                     ),
                 ],
             )
-        ],
-        db_path=catalog_path,
-    )
-    connector = ConnectorRegistry()
-    connector.register(FileTabularConnector)
-    profiles = SourceProfileRegistry()
-    profiles.register(
-        SourceProfile(
-            profile_id=profile_id,
-            display_name="Opening stock fixture",
-            description="Controlled local nominal stock observations",
-            connector_family="files",
-            base_url=str(path),
-            auth_policy="none",
         )
+        profiles.register(
+            SourceProfile(
+                profile_id=source.profile_id,
+                display_name="Opening stock fixture",
+                description="Controlled local nominal stock observations",
+                connector_family="files",
+                base_url=str(path),
+                auth_policy="none",
+            )
+        )
+        contracts.register(
+            ConnectorSchemaContract(
+                contract_id=f"fixture.fabric.{source.source_id.removesuffix('_fixture')}",
+                connector_id=connector_id,
+                dataset_id=source.dataset_pattern or str(path),
+                schema=DataSchema(
+                    schema_id=make_schema_id(connector_id, str(path)),
+                    version=SchemaVersion(1, 0, 0),
+                    fields=tuple(
+                        FieldSpec(
+                            name=field,
+                            data_type=kind,
+                            nullable=False,
+                            unit=UnitRef(unit_id="usd") if field == source.value_field else None,
+                        )
+                        for field, kind in (
+                            ("country_code", SchemaType.STRING),
+                            ("year", SchemaType.INT64),
+                            ("metric_id", SchemaType.STRING),
+                            (source.value_field, SchemaType.FLOAT64),
+                            ("auxiliary", SchemaType.FLOAT64),
+                            ("unit", SchemaType.STRING),
+                            ("cohort_code", SchemaType.STRING),
+                            ("baseline", SchemaType.FLOAT64),
+                        )
+                    ),
+                    primary_key=("country_code", "year", "metric_id"),
+                    grain_dims=("country_code", "year", "metric_id"),
+                    time_dimension="year",
+                    time_granularity=TimeGranularity.ANNUAL,
+                    geo_dimension="country_code",
+                    geo_granularity=GeoGranularity.COUNTRY,
+                    required_completeness=1.0,
+                ),
+                measurement_observation_roles=MeasurementObservationRoleMap(
+                    value_field=source.value_field,
+                    metric_field="metric_id",
+                    metric_value_source="catalog_metric_id",
+                    geography_code_system="iso3166_alpha2",
+                    population_field="cohort_code",
+                    unit_field="unit",
+                    time_role="observation_time",
+                    period_basis="calendar_year",
+                ),
+            )
+        )
+        plans[source.catalog_id] = FetchPlan(
+            plan_id=f"fabric-{source.catalog_id}",
+            metric_id=METRIC,
+            connector_id=connector_id,
+            dataset_id=str(path),
+            profile_id=source.profile_id,
+            date_start="2022-01-01",
+            date_end="2023-12-31",
+            quality_min=0.5,
+            source_lane="fastlane",
+        )
+
+    registry_file = tmp_path / "source_registry.yaml"
+    registry_file.write_text(
+        json.dumps({"version": 1, "sources": registry_entries}), encoding="utf-8"
     )
+    real_registry_loader = catalog.load_catalog_source_registry
+    monkeypatch.setattr(
+        catalog, "load_catalog_source_registry", lambda: real_registry_loader(registry_file)
+    )
+    catalog_path = tmp_path / "catalog.duckdb"
+    build_graph(records=records, db_path=catalog_path)
+
     actual_fetch = FileTabularConnector.fetch
 
     async def observe_fetch(self, handle, request):
@@ -233,68 +318,12 @@ def _new_snapshot(tmp_path, store, monkeypatch, fetches):
         return await actual_fetch(self, handle, request)
 
     monkeypatch.setattr(FileTabularConnector, "fetch", observe_fetch)
-    contract = ConnectorSchemaContract(
-        contract_id="fixture.fabric.opening_stock",
-        connector_id=connector_id,
-        dataset_id="*",
-        schema=DataSchema(
-            schema_id=make_schema_id(connector_id, str(path)),
-            version=SchemaVersion(1, 0, 0),
-            fields=tuple(
-                FieldSpec(
-                    name=field,
-                    data_type=kind,
-                    nullable=False,
-                    unit=UnitRef(unit_id="usd") if field == "value" else None,
-                )
-                for field, kind in (
-                    ("country_code", SchemaType.STRING),
-                    ("year", SchemaType.INT64),
-                    ("metric_id", SchemaType.STRING),
-                    ("value", SchemaType.FLOAT64),
-                    ("auxiliary", SchemaType.FLOAT64),
-                    ("unit", SchemaType.STRING),
-                    ("cohort_code", SchemaType.STRING),
-                    ("baseline", SchemaType.FLOAT64),
-                )
-            ),
-            primary_key=("country_code", "year", "metric_id"),
-            grain_dims=("country_code", "year", "metric_id"),
-            time_dimension="year",
-            time_granularity=TimeGranularity.ANNUAL,
-            geo_dimension="country_code",
-            geo_granularity=GeoGranularity.COUNTRY,
-            required_completeness=1.0,
-        ),
-        measurement_observation_roles=MeasurementObservationRoleMap(
-            value_field="value",
-            metric_field="metric_id",
-            metric_value_source="catalog_metric_id",
-            geography_code_system="iso3166_alpha2",
-            population_field="cohort_code",
-            unit_field="unit",
-            time_role="observation_time",
-            period_basis="calendar_year",
-        ),
-    )
-    contracts = build_builtin_contract_registry()
-    contracts.register(contract)
     connector.configure_contracts(contracts)
     providers = resolve_retrieval_providers(registry=connector, profiles=profiles)
 
-    plan = FetchPlan(
-        plan_id="fabric-opening-stock-fixture",
-        metric_id=METRIC,
-        connector_id=connector_id,
-        dataset_id=str(path),
-        profile_id=profile_id,
-        date_start="2022-01-01",
-        date_end="2023-12-31",
-        quality_min=0.5,
-        source_lane="fastlane",
-    )
+    plan = plans[selected_source.catalog_id]
     binding = measurement_execution_binding(tmp_path, tenant_id=TENANT, cell_id=CELL)
-    problem = _problem("fabric_opening_stock_fixture")
+    problem = _problem(selected_source.profile_id)
     state = problem.model_dump(mode="json")
     state["problem_statement"] = (
         "Use annual nominal treasury opening stock for the two-year cell fixture."
@@ -311,6 +340,19 @@ def _new_snapshot(tmp_path, store, monkeypatch, fetches):
     problem = type(problem).model_validate(state)
     graph = catalog.DatasetCatalogGraph(catalog_path, tmp_path)
     try:
+        catalog_bindings = {}
+        for catalog_id, candidate in plans.items():
+            catalog_binding = graph.bind_fetch_target(
+                metric_id=candidate.metric_id,
+                connector_id=candidate.connector_id,
+                request_dataset_id=candidate.dataset_id,
+                profile_id=candidate.profile_id,
+                filters=candidate.filters,
+            )
+            assert catalog_binding.target.catalog_dataset_id == catalog_id
+            assert catalog_binding.target.request_dataset_id == candidate.dataset_id
+            assert catalog_binding.target.profile_id == candidate.profile_id
+            catalog_bindings[catalog_id] = catalog_binding
         service = RetrievalService(
             curated_dir=tmp_path, dataset_catalog=graph, artifact_store=store, providers=providers
         )
@@ -318,16 +360,10 @@ def _new_snapshot(tmp_path, store, monkeypatch, fetches):
         assert result.previews[0].preview.coverage_ok, result.previews[0].preview.message
         receipt = result.previews[0].fetch_receipt_ref
         assert receipt is not None
-        catalog_binding = graph.bind_fetch_target(
-            metric_id=METRIC,
-            connector_id=connector_id,
-            request_dataset_id=str(path),
-            profile_id=profile_id,
-            filters=plan.filters,
-        )
-        assert catalog_binding is not None
         requirement = build_fabric_measurement_requirement(
-            catalog=graph, catalog_binding=catalog_binding, design_problem=problem
+            catalog=graph,
+            catalog_binding=catalog_bindings[selected_source.catalog_id],
+            design_problem=problem,
         )
         root = MeasurementRootProducer(
             artifact_store=store, execution_scope_binding=binding
@@ -353,12 +389,25 @@ def _new_snapshot(tmp_path, store, monkeypatch, fetches):
     return snapshot, connector
 
 
-def test_retained_fabric_measurement_reaches_stock_port_without_refetch(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("selected_source", "expected_ending_balance"),
+    [
+        pytest.param(_OPENING_STOCK, 562.5, id="original-file"),
+        pytest.param(_OPENING_CASH, 862.5, id="added-file-metadata"),
+    ],
+)
+def test_retained_fabric_measurement_reaches_stock_port_without_refetch(
+    tmp_path, monkeypatch, selected_source, expected_ending_balance
+):
     fetches = []
     store = FileSystemCAS(tmp_path / "cas")
+    selected_dataset_id = str(tmp_path / selected_source.file_name)
+    selected_source_path = f"{selected_source.value_field}.0"
     with tenant_scope(None, tenant_id=TENANT, cell_id=CELL):
-        snapshot, registry = _new_snapshot(tmp_path, store, monkeypatch, fetches)
-        assert fetches
+        snapshot, registry = _new_snapshot(
+            tmp_path, store, monkeypatch, fetches, selected_source=selected_source
+        )
+        assert {request.dataset_id for request in fetches} == {selected_dataset_id}
         original_count = len(fetches)
         case = prepare_program_graph_tax_subsidy_input_case(
             tmp_path / "program-graph",
@@ -406,8 +455,12 @@ def test_retained_fabric_measurement_reaches_stock_port_without_refetch(tmp_path
         occurrence_ref = catalog.materialize_fabric_measurement_occurrence(store, **kwargs)
         occurrence = load_scoped_measurement_occurrence(store, occurrence_ref)
         assert isinstance(occurrence, FabricMeasurementOccurrence)
-        assert occurrence.canonical_value == "600.0"
-        assert occurrence.source_selection.source_path == "value.0"
+        assert occurrence.canonical_value == str(selected_source.opening_value)
+        assert occurrence.source_selection.source_path == selected_source_path
+        receipt = load_core_json_artifact(store, occurrence.source_selection.fetch_receipt_ref)
+        captured_plan = FetchPlan.model_validate(receipt["used_plan"])
+        assert captured_plan.dataset_id == selected_dataset_id
+        assert captured_plan.profile_id == selected_source.profile_id
         assert len(fetches) == original_count
 
         assessment_args = {
@@ -432,7 +485,7 @@ def test_retained_fabric_measurement_reaches_stock_port_without_refetch(tmp_path
                     model_input_obligation_ref=_selected(obligation_ref),
                     selected_occurrence_ref=occurrence_ref,
                     correspondence_ref=correspondence.correspondence_basis_ref,
-                    source_path="value.0",
+                    source_path=selected_source_path,
                 ),
             ),
             retained_binding_ids=("fabric-baseline",),
@@ -447,7 +500,7 @@ def test_retained_fabric_measurement_reaches_stock_port_without_refetch(tmp_path
         )
         bindings = load_input_bindings(store, bound.input_bindings_ref)
         bound_state = load_state_snapshot(store, snapshot_ref=bindings.bound_state_snapshot_ref)
-        assert float(bound_state.government_balance) == 600
+        assert float(bound_state.government_balance) == selected_source.opening_value
         result = execute_program_graph_tax_subsidy_input_case(
             replace(case, input_bindings_ref=bound.input_bindings_ref)
         )
@@ -465,7 +518,7 @@ def test_retained_fabric_measurement_reaches_stock_port_without_refetch(tmp_path
         after = load_state_snapshot(
             fresh, snapshot_ref=replayed.simulation_result.state_snapshot_ref
         )
-        assert float(after.government_balance) == 600 - 0.125 * (100 + 200)
+        assert float(after.government_balance) == expected_ending_balance
         assert "source_currentness_not_established" in replayed.semantic_input_limitation_codes
         assert len(fetches) == original_count
 
@@ -518,8 +571,8 @@ def test_retained_fabric_measurement_reaches_stock_port_without_refetch(tmp_path
             "country_code": "UA",
             "year": 2022,
             "metric_id": METRIC,
-            "value": 600.0,
-            "auxiliary": 600.0,
+            selected_source.value_field: selected_source.opening_value,
+            "auxiliary": selected_source.opening_value,
             "unit": "usd",
             "cohort_code": "population:treasury",
         }
@@ -534,6 +587,7 @@ def test_retained_fabric_measurement_reaches_stock_port_without_refetch(tmp_path
         assert role_refusal.status == "refused"
         assert role_refusal.refusal_codes == ("fabric_measurement_selected_roles_mismatch",)
         assert role_refusal.correspondence_basis_ref is None
+        assert len(fetches) == original_count
 
         with pytest.raises(ValueError, match=r"^fabric_measurement_capture_not_enabled$"):
             catalog.replay_selected_scoped_measurement_facts(fresh, occurrence_ref)

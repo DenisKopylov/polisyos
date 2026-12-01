@@ -66,9 +66,11 @@ _MEMORY_AUTHORITY_SCHEMA = SchemaInfo(
 )
 _NL_MEMORY_REQUEST_KIND = "runtime.control_job_payload.natural_language_run"
 _MEMORY_SOURCE_KIND = "scientist.search.lesson_card"
-MEMORY_INFLUENCE_SCHEMA = SchemaInfo(
-    name="polisyos.runtime.quality.MemoryInfluenceRecord", version="1.0"
-)
+
+
+def _memory_influence_artifact_schema() -> SchemaInfo:
+    """Return the wire schema used by both publication and replay."""
+    return SchemaInfo(name="polisyos.runtime.quality.MemoryInfluenceRecord", version="1.0")
 
 
 class AuthorizedNLAdvisoryMemoryRequest(BaseModel):
@@ -530,7 +532,7 @@ def prepare_verified_memory_advisory(
         ArtifactWriteOptions(
             kind=MEMORY_INFLUENCE_RECORD_KIND,
             media_type="application/json",
-            schema=MEMORY_INFLUENCE_SCHEMA,
+            schema=_memory_influence_artifact_schema(),
             tenant_context=run_context.artifact_tenant_context(),
             inputs=[
                 input_ref_from_artifact_ref(

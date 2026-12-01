@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from polisyos.core.contracts import (
+from polisyos.core.contracts.memory_influence import (
     CLAIM_EVIDENCE_SLOT_KEYS,
     CORE_FORBIDDEN_CURRENT_USES,
     FORBIDDEN_MEMORY_KEY_TOKENS,

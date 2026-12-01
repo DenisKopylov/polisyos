@@ -13814,6 +13814,7 @@ def _source_facade_runtime_projection(
                             module=provider_module,
                             module_name=provider_name,
                             visited=frozenset({(provider_name, attribute)}),
+                            recorded_imports=source_index.n5_recorded_optional_imports,
                         )
                         if expected_literal is _SOURCE_DERIVATION_FAILED:
                             raise ConfidenceLedgerError(
@@ -17369,7 +17370,12 @@ def _source_immutable_tuple_expression(
     if value_budget is None:
         value_budget = [10000, 1024**2]
 
+    retained_host_present = (
+        _LOADED_EXECUTION_OBSERVATION_SEAL is not None or "_polisyos_loaded_host_v1" in sys.__dict__
+    )
+
     def read(expression: ast.expr, depth: int) -> object:
+        nonlocal recorded_imports
         if depth + len(visited) > 40 or value_budget[0] <= 0:
             return _SOURCE_DERIVATION_FAILED
         if isinstance(expression, ast.Tuple):
@@ -17384,6 +17390,10 @@ def _source_immutable_tuple_expression(
                 values.append(value)
             return tuple(values)
         if isinstance(expression, ast.Name):
+            if recorded_imports is None and retained_host_present:
+                recorded_imports = _n5_locked_optional_imports(repo_root, analysis)
+                if recorded_imports is None:
+                    return _SOURCE_DERIVATION_FAILED
             return _source_dataclass_named_constant(
                 expression.id,
                 repo_root=repo_root,
@@ -17414,11 +17424,20 @@ def _source_immutable_tuple_expression(
         token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     try:
         relative = _repository_module_source(repo_root, module_name)
-        origins = _source_loaded_module_origin_fields(module, expected_name=module_name)
-        if relative is None or origins is None:
+        if relative is None:
             return _SOURCE_DERIVATION_FAILED
-        source_path = analysis.bind_source_path(repo_root / relative)
-        if any(analysis.bind_source_path(Path(path)) != source_path for path in origins):
+        try:
+            if not _source_optional_repository_origin_matches(
+                repo_root,
+                module,
+                module_name,
+                relative,
+                analysis,
+                recorded_imports=recorded_imports,
+                require_current_host=True,
+            ):
+                return _SOURCE_DERIVATION_FAILED
+        except ImportError:
             return _SOURCE_DERIVATION_FAILED
         tree = analysis.source_tree(repo_root / relative)
         # Use the expression in this exact source snapshot, even for a private
@@ -23260,15 +23279,38 @@ def _source_optional_repository_origin_matches(
     relative: Path,
     analysis: _IntegrityAnalysisContext,
     source_index: _AuthorityImportClosureSourceIndex | None = None,
+    *,
+    recorded_imports: _N5LockedOptionalImports | None = None,
+    require_current_host: bool = False,
 ) -> bool:
     """Use the N5 or retained host recorder before the exact native loader path."""
 
-    recorded = source_index.n5_recorded_optional_imports if source_index is not None else None
-    if recorded is not None:
+    recorded = (
+        source_index.n5_recorded_optional_imports if source_index is not None else recorded_imports
+    )
+    retained = _retained_n5_host_capture() if recorded is None or require_current_host else None
+    if require_current_host:
+        if recorded is not None:
+            if (
+                type(recorded) is not _N5LockedOptionalImports
+                or retained is None
+                or recorded.root != repo_root
+                or retained[0].capture is not recorded.capture
+                or retained[0].locked_python_member is not recorded.member
+                or recorded.analysis is not analysis
+                or "retains_repository_source" in vars(recorded)
+                or "_initializer_edge" in vars(recorded)
+            ):
+                return False
+        elif retained is None and (
+            _LOADED_EXECUTION_OBSERVATION_SEAL is not None
+            or "_polisyos_loaded_host_v1" in sys.__dict__
+        ):
+            return False
+    if recorded is not None and not require_current_host:
         return recorded.root == repo_root and recorded.retains_repository_source(
             module, module_name, relative
         )
-    retained = _retained_n5_host_capture()
     if retained is not None:
         capture = retained[0].capture
         try:
@@ -24226,6 +24268,7 @@ def _source_module_direct_binding_route(
                     module=module,
                     module_name=module_name,
                     visited=visited,
+                    recorded_imports=source_index.n5_recorded_optional_imports,
                 )
                 is not _SOURCE_DERIVATION_FAILED
             ):

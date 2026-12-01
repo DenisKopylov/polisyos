@@ -1105,6 +1105,17 @@ or ambiguous coordinates remain visible and can require clarification. Policy ti
 or a source's default unit cannot fill an observation coordinate. The persisted
 compiler selection binds the candidate request to the later Catalog lookup.
 
+Managed installation belongs to server-side Fabric composition. A configured deployment
+selects an approved, versioned set of profiles through the existing profile-registry
+provider. It validates the connector family, transport, applicable schema contract and
+scope before making the profile discoverable. The Catalog selection and currentness
+receipt bind the installed revision. Connector invocation, credential resolution and
+local resource access retain their own scoped grants. Caller-supplied paths and request
+fields carry no installation authority. Retained artifacts keep the historic profile
+identity when a new configuration withdraws it. Built-in and explicitly installed typed
+profiles currently work through the same registry. A normal fresh-process managed
+installation still requires its deployment-owned input and approval contract.
+
 Catalog discovery, permission to acquire, custody of the returned bytes and permission to
 use the resulting observation are distinct. Fabric and the Catalog own the exact selected
 plan, source/profile binding and persisted capture. Runtime owns the active job/attempt and

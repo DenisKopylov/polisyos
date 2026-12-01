@@ -967,6 +967,7 @@
         "polisyos.core.components",
         "polisyos.core.contracts",
         "polisyos.core.contracts.forecast_profile_member",
+        "polisyos.core.contracts.memory_influence",
         "polisyos.core.contracts.variable_binding",
         "polisyos.core.derivations",
         "polisyos.core.governance",
@@ -3668,6 +3669,68 @@
               },
               {
                 "path": "src/polisyos/core/contracts/forecast_profile_member",
+                "operation": "is_dir",
+                "status": "absent",
+                "result": false
+              }
+            ],
+            "unresolved_by_construction": [
+              "Python imports, Git object/ref access, subprocess reads and external services are not observed by this explicit file-reader receipt."
+            ],
+            "complete": true,
+            "selector": "Declared __all__; finite literal sequences/mapping keys and explicitly bound selected declaration dependencies are resolved without executing source. Completeness requires one closed __all__ dependency slice plus one unique direct export binding, an owner-map route visibly selected by the module lazy getter, or the exact lazy-child route. Unrelated imports and function bodies do not affect the selected export slice. Dynamic declarations, opaque writes or aliases, missing bindings, ambiguous owner maps, and unsupported lazy routes remain unresolved. Runtime __all__/getattr confirmation is separate and applies only to the exact installed artifact/environment; logical module names do not establish physical import origin."
+          },
+          "source_export_profiles": []
+        },
+        {
+          "module": "polisyos.core.contracts.memory_influence",
+          "facade_mode_observed": "eager_exports",
+          "export_count": 13,
+          "known_export_count": 13,
+          "exports": [
+            "CLAIM_EVIDENCE_SLOT_KEYS",
+            "CORE_FORBIDDEN_CURRENT_USES",
+            "FORBIDDEN_MEMORY_KEY_TOKENS",
+            "MEMORY_FORBIDDEN_CURRENT_USES",
+            "MEMORY_FUTURE_AUTHORITY_USES",
+            "MEMORY_INFLUENCE_ADR_REF",
+            "MEMORY_INFLUENCE_RECORD_KIND",
+            "MEMORY_INFLUENCE_REF_PREFIXES",
+            "MEMORY_INFLUENCE_SCHEMA_VERSION",
+            "MemoryInfluenceRecord",
+            "assert_memory_influence_not_claim_evidence",
+            "build_memory_influence_record",
+            "is_memory_influence_ref"
+          ],
+          "has___getattr__": false,
+          "has___dir__": false,
+          "source_file": "src/polisyos/core/contracts/memory_influence.py",
+          "summary": "Shared contracts and provenance checks for balanced-memory influence.",
+          "export_resolution": {
+            "complete_verdict": true,
+            "finding_coverage": "explicit file-reader operations only",
+            "inputs": [
+              {
+                "path": "src/polisyos/core/contracts/memory_influence.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/memory_influence/__init__.py",
+                "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/core/contracts/memory_influence.py",
+                "operation": "read_bytes",
+                "status": "read",
+                "bytes": 18026,
+                "sha256": "ce5ff1aac80db9554c673a8ecb59183c796be189ccfdf4db2f6487eb139bf3ee"
+              },
+              {
+                "path": "src/polisyos/core/contracts/memory_influence",
                 "operation": "is_dir",
                 "status": "absent",
                 "result": false

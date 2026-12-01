@@ -125,9 +125,9 @@ from polisyos.scientist.orchestration.engine.telemetry import (
 )
 from polisyos.scientist.orchestration.engine.workflow_spec import ErrorPolicy
 from polisyos.scientist.orchestration.memory.authority import (
-    MEMORY_INFLUENCE_SCHEMA,
     MemoryUseAdmission,
     _load_memory_authority_artifact,
+    _memory_influence_artifact_schema,
     _persist_memory_authority_record,
     _revalidate_memory_authority_record,
     _verify_retained_memory_advisory_source,
@@ -1225,7 +1225,7 @@ def _retained_memory_application_time(
     if (
         manifest.kind != MEMORY_INFLUENCE_RECORD_KIND
         or manifest.media_type != "application/json"
-        or manifest.artifact_schema != MEMORY_INFLUENCE_SCHEMA
+        or manifest.artifact_schema != _memory_influence_artifact_schema()
         or tuple(manifest.inputs or ()) != expected_manifest_inputs
         or influence.run_id != ctx.run.run_manifest.run_id
         or influence.memory_id != selected.memory.memory_id
@@ -1421,7 +1421,7 @@ def _ensure_memory_authority_for_serious_output(
             )
             if (
                 influence_manifest.kind != MEMORY_INFLUENCE_RECORD_KIND
-                or influence_manifest.artifact_schema != MEMORY_INFLUENCE_SCHEMA
+                or influence_manifest.artifact_schema != _memory_influence_artifact_schema()
                 or tuple(influence_manifest.inputs or ()) != expected_manifest_inputs
                 or (influence_record.run_id, influence_record.memory_id)
                 != (state.run_id, memory.memory_id)

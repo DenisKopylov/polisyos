@@ -5758,6 +5758,195 @@ def test_native_type_metadata_source_reaches_real_selected_reader(
 
 
 @pytest.mark.integration
+def test_retained_core_memory_literal_tuples_reach_runtime_calibration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind the actual selected tuples to a current completed owner's bytes."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    core = importlib.import_module("polisyos.core.contracts")
+    owner = importlib.import_module(f"{core.__name__}.memory_influence")
+    runtime = importlib.import_module("polisyos.runtime.quality.memory_influence")
+    calibration = importlib.import_module("polisyos.runtime.quality.calibration_ledger")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    assert ledger._source_loaded_module_origin_fields(owner, expected_name=owner.__name__) is None
+    path = Path(owner.__file__)
+    tree = analysis.source_tree(path)
+    names = (
+        "CLAIM_EVIDENCE_SLOT_KEYS",
+        "CORE_FORBIDDEN_CURRENT_USES",
+        "FORBIDDEN_MEMORY_KEY_TOKENS",
+        "MEMORY_FORBIDDEN_CURRENT_USES",
+        "MEMORY_FUTURE_AUTHORITY_USES",
+        "MEMORY_INFLUENCE_REF_PREFIXES",
+    )
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (core, owner, runtime, calibration)
+    )
+
+    def derive(
+        name: str,
+        module: types.ModuleType = owner,
+        *,
+        recorded: ledger._N5LockedOptionalImports | None = observed,
+    ) -> object:
+        [(_, declaration, _)] = ledger._module_scope_direct_binding_sites(tree, name)
+        assert isinstance(declaration, ast.AnnAssign) and isinstance(declaration.value, ast.Tuple)
+        return ledger._source_immutable_tuple_expression(
+            declaration.value,
+            repo_root=root,
+            tree=tree,
+            module=module,
+            module_name=owner.__name__,
+            recorded_imports=recorded,
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        references: list[ledger._FacadeRuntimeBindingReference] = []
+        ledger._source_facade_runtime_projection(
+            root,
+            closure,
+            runtime_binding_references=references,
+            n5_recorded_optional_imports=observed,
+        )
+        for name in names:
+            selected = getattr(owner, name)
+            assert derive(name) == selected == derive(name, recorded=None)
+            assert getattr(core, name) is selected is getattr(runtime, name)
+            assert any(
+                ref[3] == owner.__name__
+                and ref[5] == name
+                and ref[6] is selected
+                and ref[7] == runtime.__name__
+                and ref[8] == name
+                and ref[10] == "module"
+                for ref in references
+            )
+        name = "CLAIM_EVIDENCE_SLOT_KEYS"
+        selected = getattr(owner, name)
+        assert calibration.CLAIM_EVIDENCE_SLOT_KEYS is selected
+        assert any(
+            ref[3] == owner.__name__ and ref[6] is selected and ref[7] == calibration.__name__
+            for ref in references
+        )
+
+        foreign = types.ModuleType(owner.__name__)
+        specification = importlib.util.spec_from_file_location(owner.__name__, path)
+        assert specification is not None
+        foreign.__spec__ = specification
+        foreign.__loader__ = specification.loader
+        foreign.__file__ = str(path)
+        foreign.CLAIM_EVIDENCE_SLOT_KEYS = tuple(iter(selected))
+        assert selected == foreign.CLAIM_EVIDENCE_SLOT_KEYS
+        assert ledger._source_loaded_module_origin_fields(foreign, expected_name=owner.__name__)
+        assert derive(name, foreign) is ledger._SOURCE_DERIVATION_FAILED
+        attempts = []
+
+        def self_attest(*args: object) -> bool:
+            attempts.append(args)
+            return True
+
+        for method in ("retains_repository_source", "_initializer_edge"):
+            assert method not in vars(observed)
+            with monkeypatch.context() as mutation:
+                mutation.setitem(vars(observed), method, self_attest)
+                assert derive(name) is ledger._SOURCE_DERIVATION_FAILED
+                assert derive(name, foreign) is ledger._SOURCE_DERIVATION_FAILED
+            assert derive(name) == selected
+        assert attempts == []
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.capture._completed, owner.__name__)
+            assert derive(name) is ledger._SOURCE_DERIVATION_FAILED
+            assert derive(name, recorded=None) is ledger._SOURCE_DERIVATION_FAILED
+        with monkeypatch.context() as mutation:
+            mutation.delitem(sys.__dict__, "_polisyos_loaded_host_v1")
+            assert derive(name) is ledger._SOURCE_DERIVATION_FAILED
+            assert derive(name, foreign, recorded=None) is ledger._SOURCE_DERIVATION_FAILED
+        assert observed.capture.completed(owner.__name__).module is owner
+        assert derive(name) == selected
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_tuple_named_provider_refuses_same_value_replacement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ambient retained execution still binds each imported tuple member."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    host.handoff_if_ready()
+    consumer = importlib.import_module("polisyos.scientist.methods.causal.validity")
+    provider = importlib.import_module("polisyos.scientist.nodes.builtins.state_keys")
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, analysis)
+    assert recorded is not None
+    tree = analysis.source_tree(Path(consumer.__file__))
+    [(_, declaration, _)] = ledger._module_scope_direct_binding_sites(tree, "_GRAPH_REF_KEYS")
+    assert isinstance(declaration, ast.AnnAssign)
+    assert isinstance(declaration.value, ast.Tuple)
+    names = ("ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF", "ARTIFACT_LITERATURE_PRIOR_GRAPH_REF")
+    assert all(isinstance(member, ast.Name) for member in declaration.value.elts)
+    assert tuple(member.id for member in declaration.value.elts) == names
+    selected = consumer._GRAPH_REF_KEYS
+    assert selected == tuple(getattr(provider, name) for name in names)
+
+    def derive(
+        *,
+        recorder: ledger._N5LockedOptionalImports | None = None,
+    ) -> object:
+        return ledger._source_immutable_tuple_expression(
+            declaration.value,
+            repo_root=root,
+            tree=tree,
+            module=consumer,
+            module_name=consumer.__name__,
+            recorded_imports=recorder,
+        )
+
+    foreign = types.ModuleType(provider.__name__)
+    source_path = Path(provider.__file__)
+    specification = importlib.util.spec_from_file_location(provider.__name__, source_path)
+    assert specification is not None
+    foreign.__spec__ = specification
+    foreign.__loader__ = specification.loader
+    foreign.__file__ = str(source_path)
+    for name in names:
+        setattr(foreign, name, getattr(provider, name))
+    assert ledger._source_loaded_module_origin_fields(foreign, expected_name=provider.__name__)
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        assert derive(recorder=recorded) == selected
+        with monkeypatch.context() as mutation:
+            mutation.setitem(sys.modules, provider.__name__, foreign)
+            assert ledger._n5_locked_optional_imports(root, analysis) is not None
+            assert ledger._source_optional_repository_origin_matches(
+                root,
+                consumer,
+                consumer.__name__,
+                Path(consumer.__file__).relative_to(root),
+                analysis,
+                require_current_host=True,
+            )
+            assert derive() is ledger._SOURCE_DERIVATION_FAILED
+        assert derive() == selected
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
 def test_retained_common_migration_native_type_aliases(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

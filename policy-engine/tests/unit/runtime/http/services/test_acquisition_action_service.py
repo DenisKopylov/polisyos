@@ -1827,6 +1827,9 @@ def test_carried_and_default_history_reject_new_complete_source_head_conflict(
             _candidate_experiment_projection = staticmethod(
                 AcquisitionActionService._candidate_experiment_projection
             )
+            _reconcile_candidate_experiment_request_origin = (
+                AcquisitionActionService._reconcile_candidate_experiment_request_origin
+            )
             _candidate_experiment_job_id = staticmethod(
                 AcquisitionActionService._candidate_experiment_job_id
             )

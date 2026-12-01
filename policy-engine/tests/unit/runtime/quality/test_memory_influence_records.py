@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 # ruff: noqa: S101
+import sys
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
+from pathlib import Path
 
 import pytest
 from pydantic import Field, ValidationError
@@ -321,3 +324,164 @@ def test_memory_influence_ref_cannot_satisfy_claim_registry_evidence_slot() -> N
 
     assert registry["status"] == "fail"
     assert "memory_influence_ref_not_admissible_as_claim_evidence" in issue_codes
+
+
+@pytest.mark.integration
+def test_retained_memory_contract_consumers_keep_core_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reconcile the actual Runtime and Scientist consumers with the shared leaf."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    runtime_quality = "polisyos.runtime.quality"
+    scientist = "polisyos.scientist.orchestration"
+    memory = f"{scientist}.memory"
+    core = import_module("polisyos.core.contracts")
+    owner = import_module("polisyos.core.contracts.memory_influence")
+    legacy = import_module(f"{runtime_quality}.memory_influence")
+    quality = import_module(runtime_quality)
+    calibration = import_module(f"{runtime_quality}.calibration_ledger")
+    claim_registry = import_module(f"{runtime_quality}.claim_registry")
+    agent_authority = import_module(f"{runtime_quality}.agent_action_authority")
+    scientific_memory = import_module(memory)
+    balanced = import_module(f"{memory}.balanced")
+    authority = import_module(f"{memory}.authority")
+    executor = import_module(f"{scientist}.engine.executor")
+    detector = import_module("polisyos.scientist.governance.continuous.detectors.common")
+    modules = (
+        core,
+        owner,
+        legacy,
+        calibration,
+        claim_registry,
+        agent_authority,
+        scientific_memory,
+        balanced,
+        authority,
+        executor,
+        detector,
+        import_module(f"{memory}.applicability"),
+        import_module(f"{memory}.contracts"),
+    )
+    private_aliases = ("_ProvenancePayloadError", "_payload_path", "_payload_provenance_values")
+    exports = (*owner.__all__, *private_aliases)
+    assert len(set(exports)) == 16
+    for name in exports:
+        expected = getattr(owner, name)
+        assert getattr(core, name) is expected and getattr(legacy, name) is expected
+        if name in quality.__all__:
+            assert getattr(quality, name) is expected
+    assert all(core.__all__.count(name) == 1 for name in owner.__all__)
+
+    scientific_names = ("MEMORY_FORBIDDEN_CURRENT_USES", "MEMORY_FUTURE_AUTHORITY_USES")
+    calibration_names = (
+        "CLAIM_EVIDENCE_SLOT_KEYS",
+        "_ProvenancePayloadError",
+        "_payload_provenance_values",
+    )
+    for module, names in ((calibration, calibration_names), (scientific_memory, scientific_names)):
+        for name in names:
+            assert getattr(module, name) is getattr(owner, name)
+    success = _success_memory()
+    context = detector.balanced_memory_context([success], scope={"domain": "tax"})
+    assert context["applicable_memory_ids"] == [success.memory_id]
+    assert context["authority_boundary"] == {
+        "authoritative_for": list(owner.MEMORY_FUTURE_AUTHORITY_USES),
+        "may_not_use_for": list(owner.MEMORY_FORBIDDEN_CURRENT_USES),
+        "current_run_evidence_effect": "none",
+        "claim_evidence_admissible": False,
+    }
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    measured = ledger._IntegrityAnalysisContext()
+    recorded = ledger._n5_locked_optional_imports(root, measured)
+    assert recorded is not None
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+
+    def project(
+        references: list[ledger._FacadeRuntimeBindingReference] | None = None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(measured)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root,
+                closure,
+                runtime_binding_references=references,
+                n5_recorded_optional_imports=recorded,
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    references: list[ledger._FacadeRuntimeBindingReference] = []
+    first = project(references)
+    selected = {
+        (ref[7], ref[8], ref[10], ref[11])
+        for ref in references
+        if ref[3] == owner.__name__ and ref[5] in exports and ref[6] is getattr(owner, ref[5])
+    }
+    for module, names in (
+        (legacy, exports),
+        (calibration, calibration_names),
+        (scientific_memory, scientific_names),
+        (balanced, scientific_names),
+        (
+            authority,
+            (
+                *scientific_names,
+                "MEMORY_INFLUENCE_RECORD_KIND",
+                "MemoryInfluenceRecord",
+                "assert_memory_influence_not_claim_evidence",
+                "build_memory_influence_record",
+            ),
+        ),
+        (
+            executor,
+            (
+                "MEMORY_INFLUENCE_RECORD_KIND",
+                "MemoryInfluenceRecord",
+                "assert_memory_influence_not_claim_evidence",
+            ),
+        ),
+    ):
+        assert {(module.__name__, name, "module", "<module>") for name in names} <= selected
+    assert {
+        (detector.__name__, name, "function_local", "balanced_memory_context")
+        for name in scientific_names
+    } <= selected
+    for module in (claim_registry, agent_authority):
+        assert any(
+            ref[3] == legacy.__name__
+            and ref[6] is legacy.memory_influence_claim_evidence_issues
+            and ref[7] == module.__name__
+            and ref[8] == "memory_influence_claim_evidence_issues"
+            for ref in references
+        )
+
+    assert any(
+        ref[3] == authority.__name__
+        and ref[5] == "_memory_influence_artifact_schema"
+        and ref[6] is authority._memory_influence_artifact_schema
+        and ref[7] == executor.__name__
+        and ref[8] == "_memory_influence_artifact_schema"
+        and ref[10] == "module"
+        for ref in references
+    )
+
+    equivalent_tuple = tuple(iter(owner.CLAIM_EVIDENCE_SLOT_KEYS))
+    assert equivalent_tuple == owner.CLAIM_EVIDENCE_SLOT_KEYS
+    assert equivalent_tuple is not owner.CLAIM_EVIDENCE_SLOT_KEYS
+    with monkeypatch.context() as mutation:
+        mutation.setattr(calibration, "CLAIM_EVIDENCE_SLOT_KEYS", equivalent_tuple)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=r"cached source facade binding differs: .*calibration_ledger\.CLAIM_EVIDENCE_SLOT_KEYS",
+        ):
+            project()
+    assert project() == first

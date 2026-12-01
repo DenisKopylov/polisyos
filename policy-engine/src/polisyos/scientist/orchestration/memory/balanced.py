@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from polisyos.core.contracts import (
+from polisyos.core.contracts.memory_influence import (
     MEMORY_FORBIDDEN_CURRENT_USES,
     MEMORY_FUTURE_AUTHORITY_USES,
 )

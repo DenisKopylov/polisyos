@@ -20,7 +20,8 @@ hands the final `WorkflowSpec` to the engine runtime.
 - Runtime assembly in [`builder.py`](builder.py): `build_execution_context(...)`, `build_default_registry(...)`, and `build_registry_with_builtin_nodes(...)`
 - Launchers in [`builder.py`](builder.py): `run_default_workflow(...)`, `run_causal_full_workflow(...)`, `run_policy_verified_workflow(...)`, `run_policy_design_workflow(...)`, `run_discovery_workflow(...)`, and `run_selected_workflow(...)`
 - Builtin DAG specs in [`default.py`](default.py), [`discovery.py`](discovery.py), [`causal_full.py`](causal_full.py), [`policy_verified.py`](policy_verified.py), and [`policy_design.py`](policy_design.py)
-- Engine adapters in [`engine_simple.py`](engine_simple.py) and [`engine_langgraph.py`](engine_langgraph.py): choose between the simple loop and legacy LangGraph bridge
+- Runtime's [`GenerationCycleController`](../../../runtime/quality/generation_cycle.py) calls [`SimpleLoopEngine.run_async()`](engine_simple.py) for its ordered stages. The loop's `step()` advances one node.
+- [`LangGraphEngine`](engine_langgraph.py) keeps compatibility for callers that supply a compiled graph. Its `run()` returns the completed graph state. Its `step()` drains the default update stream, merges only the last node update into the input state, and starts a new stream on each call.
 
 ## Governance and evaluation order
 

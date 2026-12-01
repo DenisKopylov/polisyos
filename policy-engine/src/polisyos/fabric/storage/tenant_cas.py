@@ -18,6 +18,7 @@ from polisyos.core.artifacts.backends.config import (
     ArtifactStoreConfig,
     build_artifact_store,
 )
+from polisyos.core.artifacts.protocol import _require_return_selected_profile_writer
 from polisyos.core.canon import CanonSpec, CanonViolation
 from polisyos.core.security import (
     QuotaAccountingError,
@@ -299,10 +300,6 @@ class TenantScopedCAS:
         if type(return_selected_profile) is not bool:
             raise TypeError("return_selected_profile must be a bool")
         if return_selected_profile:
-            from polisyos.core.artifacts.protocol import (
-                _require_return_selected_profile_writer,
-            )
-
             _require_return_selected_profile_writer(self._cas, "put_bytes")
         with self._storage_mutation():
             return (
@@ -326,10 +323,6 @@ class TenantScopedCAS:
             canon_spec, CanonSpec, violation_type=CanonViolation, artifact_writer=True
         )
         if return_selected_profile:
-            from polisyos.core.artifacts.protocol import (
-                _require_return_selected_profile_writer,
-            )
-
             _require_return_selected_profile_writer(self._cas, "put_json")
         spec = canon_spec or CanonSpec()
         if opts.canon is not None and opts.canon != CanonInfo.from_spec(spec):

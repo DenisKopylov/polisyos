@@ -2770,3 +2770,220 @@ def test_retained_environment_subprocess_exports_hold_only_the_module_identity(
         analysis.assert_sources_unchanged()
     finally:
         ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_core_ir_selected_writers_use_the_protocol_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify the two selected writer routes and their single held Protocol owner."""
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    core = importlib.import_module("polisyos.core.artifacts")
+    adapter_module = importlib.import_module("polisyos.core.artifacts.ir_adapter")
+    protocol = importlib.import_module("polisyos.core.artifacts.protocol")
+    canon = importlib.import_module("polisyos.ir.model_layer.canon")
+    cas_root = tmp_path / "cas"
+    writer = core.ensure_ir_artifact_store(core.FileSystemCAS(cas_root))
+    adapter_type = adapter_module.CoreToIRArtifactStoreAdapter
+    assert type(writer) is adapter_type
+    assert core.ensure_ir_artifact_store(writer) is writer
+
+    spec = canon.CanonSpec()
+    options = core.PutOptions(
+        kind="test.retained_ir_selected_write",
+        media_type="application/json",
+        canon=core.CanonInfo.from_spec(spec),
+    )
+    json_ref = writer.put_json({"value": 31}, options, spec, return_selected_profile=True)
+    raw = canon.to_canonical_bytes({"value": 32}, spec)
+    bytes_ref = writer.put_bytes(raw, options, return_selected_profile=True)
+    fresh = core.FileSystemCAS(cas_root)
+    for ref, content in ((json_ref, b'{"value":31}'), (bytes_ref, b'{"value":32}')):
+        assert type(ref) is core.ArtifactRef and ref.manifest_profile_sha256 is not None
+        assert fresh.get_bytes(ref) == content
+        assert core.artifact_manifest_profile_sha256(fresh.get_manifest(ref)) == (
+            ref.manifest_profile_sha256
+        )
+
+    attempted: list[bytes] = []
+
+    class UnsupportedWriter:
+        def put_bytes(self, data: bytes, _options: object) -> None:
+            attempted.append(data)
+
+    unsupported = adapter_type(UnsupportedWriter())
+    with pytest.raises(
+        NotImplementedError, match="artifact_store_return_selected_profile_unsupported"
+    ):
+        unsupported.put_json({"value": 33}, options, spec, return_selected_profile=True)
+    with pytest.raises(
+        NotImplementedError, match="artifact_store_return_selected_profile_unsupported"
+    ):
+        unsupported.put_bytes(raw, options, return_selected_profile=True)
+    assert attempted == []
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (adapter_module, protocol)
+    )
+    wanted = {
+        "CoreArtifactStore": "ArtifactStore",
+        "_require_return_selected_profile_writer": "_require_return_selected_profile_writer",
+        "_validate_return_selected_profile": "_validate_return_selected_profile",
+    }
+    tree = analysis.source_tree(Path(adapter_module.__file__))
+    owner_key = (adapter_module.__name__, protocol.__name__)
+
+    def edge_for(local: str) -> tuple[object, ...]:
+        [(kind, statement, alias)] = ledger._module_scope_direct_binding_sites(tree, local)
+        assert kind == "import_from" and isinstance(statement, ast.ImportFrom) and alias is not None
+        expected = getattr(protocol, wanted[local])
+        assert getattr(adapter_module, local) is expected
+        return observed._initializer_edge(
+            *owner_key, statement, alias, expected_export=expected, exact_fromlist=True
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        projection, _supplemental = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        rows = json.loads(projection)["bindings"]
+        assert set(wanted.values()) <= {
+            row.get("attribute") for row in rows if row["provider"] == protocol.__name__
+        }
+        before = {local: edge_for(local) for local in wanted}
+        for local, symbol in wanted.items():
+            assert before[local][3:] == (protocol.__name__, symbol, local)
+        initializer = observed.capture.completed(adapter_module.__name__).code
+        selected = [
+            event
+            for event in observed.events[owner_key]
+            if set(event.requested_exports).intersection(wanted.values())
+        ]
+        assert selected and all(event.caller_code is initializer for event in selected)
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, owner_key)
+            with pytest.raises(ValueError, match="n5_optional_initializer_edge_not_established"):
+                edge_for("_require_return_selected_profile_writer")
+        assert {local: edge_for(local) for local in wanted} == before
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_namespace_selected_writers_use_the_protocol_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the namespaced wrapper selected writes on the same held Protocol helper."""
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    core = importlib.import_module("polisyos.core.artifacts")
+    canon = importlib.import_module("polisyos.core.canon")
+    security = importlib.import_module("polisyos.core.security")
+    namespace = importlib.import_module("polisyos.core.security.namespace")
+    protocol = importlib.import_module("polisyos.core.artifacts.protocol")
+    assert security.NamespacedArtifactStore is namespace.NamespacedArtifactStore
+    cas_root = tmp_path / "namespace-cas"
+    writer = security.NamespacedArtifactStore(
+        core.FileSystemCAS(cas_root), tenant_id="tenant", cell_id="cell"
+    )
+    assert writer._ns("artifact") == "tenant:cell:artifact"
+    spec = canon.CanonSpec()
+    tenant_context = core.ArtifactTenantContextInfo(tenant_id="tenant", cell_id="cell")
+    options = core.PutOptions(
+        kind="test.retained_namespace_write",
+        media_type="application/json",
+        canon=core.CanonInfo.from_spec(spec),
+        tenant_context=tenant_context,
+    )
+    json_ref = writer.put_json({"value": 41}, options, spec, return_selected_profile=True)
+    data = canon.to_canonical_bytes({"value": 42}, spec)
+    bytes_ref = writer.put_bytes(data, options, return_selected_profile=True)
+    fresh = core.FileSystemCAS(cas_root)
+    for ref, content in ((json_ref, b'{"value":41}'), (bytes_ref, b'{"value":42}')):
+        manifest = fresh.get_manifest(ref)
+        assert ref.manifest_profile_sha256 == core.artifact_manifest_profile_sha256(manifest)
+        assert manifest.tenant_context == tenant_context
+        assert fresh.get_bytes(ref) == content
+
+    attempted: list[str] = []
+
+    class UnsupportedWriter:
+        def put_json(self, _value: object, _options: object, _spec: object) -> None:
+            attempted.append("json")
+
+        def put_bytes(self, _data: bytes, _options: object) -> None:
+            attempted.append("bytes")
+
+    unsupported = security.NamespacedArtifactStore(UnsupportedWriter(), tenant_id="tenant")
+    with pytest.raises(canon.CanonViolation, match="canonical_writer_profile_unavailable"):
+        unsupported.put_json(
+            {"value": 43}, options, canon.CanonSpec(version="0.3.0"), return_selected_profile=True
+        )
+    with pytest.raises(
+        NotImplementedError, match="artifact_store_return_selected_profile_unsupported"
+    ):
+        unsupported.put_json({"value": 43}, options, spec, return_selected_profile=True)
+    with pytest.raises(
+        NotImplementedError, match="artifact_store_return_selected_profile_unsupported"
+    ):
+        unsupported.put_bytes(data, options, return_selected_profile=True)
+    assert attempted == []
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (namespace, protocol)
+    )
+    symbol = "_require_return_selected_profile_writer"
+    tree = analysis.source_tree(Path(namespace.__file__))
+    [(kind, statement, alias)] = ledger._module_scope_direct_binding_sites(tree, symbol)
+    assert kind == "import_from" and isinstance(statement, ast.ImportFrom) and alias is not None
+    helper = protocol._require_return_selected_profile_writer
+    assert namespace._require_return_selected_profile_writer is helper
+    owner_key = (namespace.__name__, protocol.__name__)
+
+    def reconcile() -> tuple[object, ...]:
+        return observed._initializer_edge(
+            *owner_key, statement, alias, expected_export=helper, exact_fromlist=True
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        projection, _supplemental = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        assert any(
+            row["provider"] == protocol.__name__ and row.get("attribute") == symbol
+            for row in json.loads(projection)["bindings"]
+        )
+        actual = reconcile()
+        assert actual[3:] == (protocol.__name__, symbol, symbol)
+        [record] = [
+            event for event in observed.events[owner_key] if symbol in event.requested_exports
+        ]
+        assert record.caller_code is observed.capture.completed(namespace.__name__).code
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, owner_key)
+            with pytest.raises(ValueError, match="n5_optional_initializer_edge_not_established"):
+                reconcile()
+        assert reconcile() == actual
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)

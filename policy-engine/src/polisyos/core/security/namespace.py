@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.common.canonical import _admit_canon_spec
+from polisyos.core.artifacts.protocol import _require_return_selected_profile_writer
 from polisyos.core.canon import CanonSpec, CanonViolation
 
 if TYPE_CHECKING:
@@ -112,10 +113,6 @@ class NamespacedArtifactStore:
         if type(return_selected_profile) is not bool:
             raise TypeError("return_selected_profile must be a bool")
         if return_selected_profile:
-            from polisyos.core.artifacts.protocol import (
-                _require_return_selected_profile_writer,
-            )
-
             _require_return_selected_profile_writer(self._inner, "put_bytes")
             ref = self._inner.put_bytes(data, opts, return_selected_profile=True)
         else:
@@ -137,10 +134,6 @@ class NamespacedArtifactStore:
             canon_spec, CanonSpec, violation_type=CanonViolation, artifact_writer=True
         )
         if return_selected_profile:
-            from polisyos.core.artifacts.protocol import (
-                _require_return_selected_profile_writer,
-            )
-
             _require_return_selected_profile_writer(self._inner, "put_json")
             ref = self._inner.put_json(obj, opts, canon_spec, return_selected_profile=True)
         else:

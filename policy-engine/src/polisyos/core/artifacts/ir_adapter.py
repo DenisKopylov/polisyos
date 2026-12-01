@@ -47,8 +47,13 @@ from .manifest import (
     ArtifactRef as CoreArtifactRef,
 )
 from .protocol import (
+    ArtifactStore as CoreArtifactStore,
+)
+from .protocol import (
     RawManifestBytesReader,
     VerifiableArtifactReader,
+    _require_return_selected_profile_writer,
+    _validate_return_selected_profile,
     matches_runtime_protocol,
     matches_runtime_protocol_definition,
     runtime_protocol_requirements,
@@ -59,7 +64,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from polisyos.core.artifacts._integrity_ops import VerificationReport
-    from polisyos.core.artifacts.protocol import ArtifactStore as CoreArtifactStore
     from polisyos.core.observability import MetricsRegistry, PolicyOSTracer
     from polisyos.ir import ArtifactSelector
     from polisyos.ir.artifacts import ArtifactStore as IRArtifactStore
@@ -1149,8 +1153,6 @@ class CoreToIRArtifactStoreAdapter(_CoreToIRArtifactReadMethods):
     ) -> Any:
         import polisyos.ir.model_layer.canon as ir_canon
 
-        from .protocol import _validate_return_selected_profile
-
         _validate_return_selected_profile(return_selected_profile)
         spec = _admit_canon_spec(
             canon_spec,
@@ -1159,8 +1161,6 @@ class CoreToIRArtifactStoreAdapter(_CoreToIRArtifactReadMethods):
             artifact_writer=True,
         )
         if return_selected_profile:
-            from .protocol import _require_return_selected_profile_writer
-
             _require_return_selected_profile_writer(self.store, "put_bytes")
 
         write_options = (
@@ -1190,12 +1190,8 @@ class CoreToIRArtifactStoreAdapter(_CoreToIRArtifactReadMethods):
         return_selected_profile: bool = False,
     ) -> CoreArtifactRef:
         """Persist caller-owned canonical bytes with complete Core write options."""
-        from .protocol import _validate_return_selected_profile
-
         _validate_return_selected_profile(return_selected_profile)
         if return_selected_profile:
-            from .protocol import _require_return_selected_profile_writer
-
             _require_return_selected_profile_writer(self.store, "put_bytes")
         if not isinstance(data, bytes):
             raise TypeError("IR artifact bytes must be bytes")
@@ -1236,10 +1232,9 @@ def ensure_ir_artifact_store(
 
     if isinstance(store, (CoreToIRArtifactStoreAdapter, _CoreToIRArtifactReaderAdapter)):
         return store
-    from polisyos.core.artifacts.protocol import ArtifactStore as RuntimeCoreArtifactStore
 
     def is_core_store(value: object) -> TypeGuard[CoreArtifactStore]:
-        return matches_runtime_protocol_definition(value, RuntimeCoreArtifactStore)
+        return matches_runtime_protocol_definition(value, CoreArtifactStore)
 
     def is_core_reader(value: object) -> TypeGuard[VerifiableArtifactReader]:
         return matches_runtime_protocol_definition(value, VerifiableArtifactReader)

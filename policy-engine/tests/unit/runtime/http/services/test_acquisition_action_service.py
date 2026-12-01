@@ -85,6 +85,11 @@ async def test_replayed_terminal_job_reads_cas_head_without_repeating_authority_
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
+    from tests._helpers.control_worker import (
+        dispatch_one_control_job,
+        stop_embedded_control_worker,
+    )
+
     install_fixture_wdi_cost_basis(monkeypatch)
     with runtime_api_env["client"]:
         app = runtime_api_env["app"]
@@ -126,6 +131,7 @@ async def test_replayed_terminal_job_reads_cas_head_without_repeating_authority_
                 "intent": intent.model_dump(mode="json"),
             }
 
+            stop_embedded_control_worker(control)
             with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
                 job = control.enqueue_acquisition_job(
                     job_id=job_id,
@@ -175,6 +181,7 @@ async def test_replayed_terminal_job_reads_cas_head_without_repeating_authority_
                     owner_receipt_refs=(owner_ref,),
                 )
                 terminal_head = sink.persist_terminal(terminal)
+                assert job.state == "pending"
 
                 original_port = service._execution_port
                 original_provider = service._authority_provider
@@ -183,24 +190,24 @@ async def test_replayed_terminal_job_reads_cas_head_without_repeating_authority_
                 service._authority_provider = _NeverAuthorityProvider()
                 service._movement_service = None
                 try:
-                    scope = ControlJobExecutionScope(
-                        status="established",
-                        tenant_id=tenant_id,
-                        cell_id=cell_id,
-                        actor_subject="dx0-terminal-replay",
-                        actor_authenticated=True,
-                        actor_roles=("analyst",),
+                    assert dispatch_one_control_job(
+                        store=control._control_store,
+                        handler=control._process_control_job,
+                        expected_job_id=job_id,
+                    ) == job_id
+                    completed = control._control_store.get_job(job_id)
+                    assert completed is not None and completed.state == "completed"
+                    cold_progress = service._terminal_progress(terminal_head)
+                    assert all(
+                        completed.progress.get(key) == value
+                        for key, value in cold_progress.items()
                     )
-                    first = service.handle_job(job, payload, scope)
-                    second = service.handle_job(job, payload, scope)
+                    assert cold_progress["receipt_phase"] == "terminal"
+                    assert cold_progress["terminal_receipt_ref"] == terminal_head.receipt_ref
                 finally:
                     service._execution_port = original_port
                     service._authority_provider = original_provider
                     service._movement_service = original_movement
-
-            assert first == second
-            assert first["receipt_phase"] == "terminal"
-            assert first["terminal_receipt_ref"] == terminal_head.receipt_ref
 
 
 @asynccontextmanager
@@ -1267,6 +1274,10 @@ async def test_execute_retries_bound_requested_and_terminal_action_identity(
     tmp_path,
 ) -> None:
     """HTTP retries bind their deterministic job before selecting route history."""
+    from tests._helpers.control_worker import (
+        dispatch_one_control_job,
+        stop_embedded_control_worker,
+    )
     from tests.unit.runtime.quality.test_agent_action_authority import _proof
 
     install_fixture_wdi_cost_basis(monkeypatch)
@@ -1396,6 +1407,7 @@ async def test_execute_retries_bound_requested_and_terminal_action_identity(
                 )
             assert pending_route.value.code == "acquisition_action_outcome_not_terminal"
 
+            stop_embedded_control_worker(control)
             retried = execute()
             job_id = service._job_id(closure, request)
             assert retried.job_id == job_id
@@ -1441,11 +1453,6 @@ async def test_execute_retries_bound_requested_and_terminal_action_identity(
                     )
                 )
 
-            terminal_retry = execute()
-            assert terminal_retry.job_id == job_id
-            assert terminal_retry.route_id == closure.route_id
-            assert terminal_retry.receipt_phase == "requested"
-
             payload = {
                 "tenant_id": tenant_id,
                 "cell_id": cell_id,
@@ -1459,31 +1466,57 @@ async def test_execute_retries_bound_requested_and_terminal_action_identity(
             }
             job = control._control_store.get_job(job_id)
             assert job is not None
-            scope = ControlJobExecutionScope(
-                status="established",
-                tenant_id=tenant_id,
-                cell_id=cell_id,
-                actor_subject="dx0-requested-retry",
-                actor_authenticated=True,
-                actor_roles=("analyst",),
-            )
-            original_port = service._execution_port
-            original_provider = service._authority_provider
-            service._execution_port = _NeverExecutionPort()
-            service._authority_provider = _NeverAuthorityProvider()
-            try:
-                with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
-                    replay = service.handle_job(job, payload, scope)
-                    wrong_job = replace(job, job_id=f"{job_id}-sibling")
-                    with pytest.raises(AcquisitionActionServiceError) as wrong_identity:
-                        service.handle_job(wrong_job, payload, scope)
-            finally:
-                service._execution_port = original_port
-                service._authority_provider = original_provider
+            assert job.state == "pending"
+            original_handler = control._acquisition_job_handler
+            assert getattr(original_handler, "__self__", None) is service
+            observed_wrong_identity: list[str] = []
 
-            assert replay["receipt_phase"] == "terminal"
-            assert replay["terminal_receipt_ref"] == terminal_head.receipt_ref
-            assert wrong_identity.value.code == "acquisition_job_identity_mismatch"
+            def inspect_wrong_identity_from_worker(
+                leased_job, leased_payload, execution_scope
+            ):
+                assert leased_job.job_id == job_id
+                wrong_job = replace(leased_job, job_id=f"{job_id}-sibling")
+                with pytest.raises(AcquisitionActionServiceError) as wrong_identity:
+                    original_handler(wrong_job, leased_payload, execution_scope)
+                observed_wrong_identity.append(wrong_identity.value.code)
+                return original_handler(leased_job, leased_payload, execution_scope)
+
+            with monkeypatch.context() as terminal_worker:
+                terminal_worker.setattr(service, "_execution_port", _NeverExecutionPort())
+                terminal_worker.setattr(service, "_authority_provider", _NeverAuthorityProvider())
+                terminal_worker.setattr(service, "_movement_service", None)
+                terminal_worker.setattr(
+                    control,
+                    "_acquisition_job_handler",
+                    inspect_wrong_identity_from_worker,
+                )
+                assert dispatch_one_control_job(
+                    store=control._control_store,
+                    handler=control._process_control_job,
+                    expected_job_id=job_id,
+                ) == job_id
+
+            assert observed_wrong_identity == ["acquisition_job_identity_mismatch"]
+            completed = control._control_store.get_job(job_id)
+            assert completed is not None and completed.state == "completed"
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                cold_progress = service._terminal_progress(terminal_head)
+            assert all(
+                completed.progress.get(key) == value for key, value in cold_progress.items()
+            )
+            assert cold_progress["terminal_receipt_ref"] == terminal_head.receipt_ref
+
+            terminal_retry = execute()
+            assert terminal_retry.job_id == job_id
+            assert terminal_retry.route_id == closure.route_id
+            assert terminal_retry.authority_decision_ref == decision_ref
+            assert terminal_retry.receipt_phase == "requested"
+            completed_after_retry = control._control_store.get_job(job_id)
+            assert completed_after_retry is not None and completed_after_retry.state == "completed"
+            assert completed_after_retry.attempt == completed.attempt
+            assert completed_after_retry.progress == completed.progress
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                assert control.acquisition_route_sink.get_head(requested) == terminal_head
             assert payload["request"] == request.model_dump(mode="json")
             assert payload["invocation"] == invocation.model_dump(mode="json")
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
+import duckdb
 import pytest
 
 from polisyos.core.artifacts.ownership import ArtifactOwnershipError
@@ -22,6 +23,7 @@ from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.fabric.connectors import (
     ConnectorRegistry,
+    FileTabularConnector,
     SourceProfileRegistry,
     resolve_connection_config,
 )
@@ -44,6 +46,7 @@ from polisyos.runtime.quality.acquisition_executor import (
     LiveCatalogExecutionConstraints,
     execute_live_catalog_acquisition,
 )
+from tests._helpers import acquisition_production
 from tests._helpers.acquisition_production import (
     _ATTEMPT_ID,
     _CONNECTOR_ID,
@@ -584,6 +587,96 @@ def test_live_executor_requires_the_registered_transport_capability_before_journ
     assert refusal.value.code == "live_transport_capability_unresolved"
     assert not (tmp_path / "journal.jsonl").exists()
     assert not (tmp_path / "cas").exists()
+
+
+def test_live_executor_refuses_registered_file_tabular_without_protected_transport(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_file = tmp_path / "balance.csv"
+    source_file.write_text("country_code,year,value\nUKR,2024,-17.1\n", encoding="utf-8")
+    request_dataset_id = str(source_file)
+    connector_id = FileTabularConnector.connector_id
+    profile_id = "local_file_tabular"
+    fixture_entry = _entry()
+    entry_fields = fixture_entry.model_dump(
+        exclude={"entry_id", "schema_columns", "catalog_raw_variable"}
+    )
+    entry = catalog_read_api.build_authority_entry(
+        **entry_fields,
+        schema_columns=fixture_entry.schema_columns,
+        catalog_raw_variable=request_dataset_id,
+    )
+    build_baseline = acquisition_production._baseline
+
+    def _file_tabular_baseline(root: Path, *, license_id: str) -> Path:
+        baseline = build_baseline(root, license_id=license_id)
+        distribution_coordinates = [
+            connector_id,
+            profile_id,
+            request_dataset_id,
+            entry.source_catalog_distribution_id,
+        ]
+        with duckdb.connect(str(baseline)) as catalog:
+            catalog.execute(
+                "UPDATE ds_distributions SET connector_type = ?, profile_id = ?, "
+                "source_locator = ? WHERE id = ?",
+                distribution_coordinates,
+            )
+            catalog.execute(
+                "UPDATE ds_metric_bindings SET connector_id = ?, profile_id = ?, "
+                "request_dataset_id = ? WHERE distribution_id = ?",
+                distribution_coordinates,
+            )
+            catalog.execute(
+                "UPDATE ds_variable_alignments SET raw_variable = ? WHERE dataset_id = ?",
+                [request_dataset_id, entry.source_catalog_dataset_id],
+            )
+        return baseline
+
+    monkeypatch.setattr(acquisition_production, "_baseline", _file_tabular_baseline)
+    authority, entry = _resolver(tmp_path / "repo", authority_entry=entry)
+    registration = authority.resolve(entry.entry_id).registration
+    assert registration.connector_id == connector_id
+    assert registration.request_dataset_id == request_dataset_id
+
+    registry = ConnectorRegistry()
+    registry.register(FileTabularConnector)
+    assert registry.get_entry(connector_id).connector_class is FileTabularConnector
+    monkeypatch.setattr(
+        ConnectorRegistry,
+        "get_instance",
+        classmethod(lambda _cls, **_kwargs: registry),
+    )
+    scope_entries, permits = _spy_on_journal_permit_scope(monkeypatch)
+
+    def _forbid_ingestion(**_kwargs: object) -> object:
+        pytest.fail("a connector without protected transport must not start physical ingestion")
+
+    monkeypatch.setattr(
+        acquisition_executor_module, "run_orchestrated_ingestion", _forbid_ingestion
+    )
+    journal_path = tmp_path / "journal.jsonl"
+    cas_root = tmp_path / "cas"
+    store = FileSystemCAS(cas_root)
+    cas_before = sorted(cas_root.rglob("*"))
+    with pytest.raises(LiveAcquisitionExecutionError) as refusal:
+        execute_live_catalog_acquisition(
+            authority=authority,
+            entry_id=entry.entry_id,
+            attempt_id=_ATTEMPT_ID,
+            constraints=_constraints(),
+            journal_path=journal_path,
+            cas_root=cas_root,
+            artifact_store=store,
+        )
+
+    assert refusal.value.code == "live_transport_capability_unresolved"
+    assert refusal.value.detail == connector_id
+    assert not registry.get_entry(connector_id).loaded
+    assert scope_entries == permits == []
+    assert not journal_path.exists()
+    assert sorted(cas_root.rglob("*")) == cas_before
 
 
 def test_live_executor_rejects_an_injected_store_with_different_artifact_backing(

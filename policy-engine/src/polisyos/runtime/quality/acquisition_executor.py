@@ -813,10 +813,6 @@ def _prepare_live_catalog_authorization(
     if entry.source_lane != "live_fetch":
         raise LiveAcquisitionExecutionError("live_source_lane_required", entry_id)
     _require_constraints_within_authority_scope(entry, constraints)
-    if registration.connector_id != "worldbank.wdi":
-        raise LiveAcquisitionExecutionError(
-            "live_connector_family_not_implemented", registration.connector_id
-        )
     try:
         transport_selection = fabric_connectors.get_registry()._live_acquisition_transport_for(
             registration.connector_id

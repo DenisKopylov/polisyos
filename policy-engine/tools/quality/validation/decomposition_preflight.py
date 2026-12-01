@@ -974,6 +974,8 @@ _DYNAMIC_BUILTIN_INT = _DynamicImportBinding("builtin_int")
 _DYNAMIC_BUILTIN_FLOAT = _DynamicImportBinding("builtin_float")
 _DYNAMIC_BUILTIN_BYTES = _DynamicImportBinding("builtin_bytes")
 _DYNAMIC_BUILTIN_STR = _DynamicImportBinding("builtin_str")
+_DYNAMIC_NATIVE_UTF8 = replace(_DYNAMIC_BUILTIN_BYTES, origin_name="builtins.str.encode")
+_DYNAMIC_NATIVE_UTF8_LENGTH = replace(_DYNAMIC_BUILTIN_INT, origin_name="builtins.len")
 _DYNAMIC_PASSIVE_COMPILER_ORIGIN = "passive_compiled_code"
 _DYNAMIC_PASSIVE_COMPILED_CODE = _DynamicImportBinding(
     "other",
@@ -1399,6 +1401,24 @@ def _is_unresolved_importer_binding(binding: _DynamicImportBinding) -> bool:
     )
 
 
+def _dynamic_has_no_import_or_execution_provenance(
+    bindings: Sequence[_DynamicImportBinding],
+) -> bool:
+    """Allow uncertain data shape without discarding executable provenance."""
+    return all(
+        not _is_guarded_importer_binding(binding)
+        and not _dynamic_import_namespace_origins(binding)
+        and all(
+            not _dynamic_has_guarded_payload(item)
+            and item.kind != "source_function"
+            and not item.module_registry_origins
+            and not item.callable_result_unresolved
+            for item in _dynamic_binding_nodes(binding)
+        )
+        for binding in bindings
+    )
+
+
 def _dynamic_unresolved_importer_binding(
     origins: Sequence[str],
     *,
@@ -1767,6 +1787,14 @@ def _dynamic_namespace_member_candidate(
     )
 
 
+def _dynamic_unproven_text_method_result() -> _DynamicImportBinding:
+    """Keep the result unresolved while permitting a native text storage check."""
+    return replace(
+        _dynamic_unresolved_importer_binding(tuple(sorted(DYNAMIC_CALL_NAMES))),
+        origin_name="unproven-source-method-text-result",
+    )
+
+
 def _dynamic_attribute_binding(
     binding: _DynamicImportBinding,
     attribute: str,
@@ -1816,6 +1844,8 @@ def _dynamic_attribute_binding(
         if attribute == "st_mode":
             return _DYNAMIC_BUILTIN_INT
         return _DYNAMIC_OTHER
+    if attribute == "encode" and binding == _dynamic_builtin_binding("str"):
+        return _DynamicImportBinding("callable", "builtins.str.encode", receiver=binding)
     if binding.kind in {"string", "builtin_str"} and attribute == "split":
         return _DynamicImportBinding("callable", "builtins.str.split", receiver=binding)
     if binding.kind == "argument_parser":
@@ -4756,6 +4786,8 @@ class _DynamicImportSourceBindings:
         if summary is None:
             return _DYNAMIC_AMBIGUOUS
         actual_result, updated_receiver = summary
+        if declared_result == _DYNAMIC_BUILTIN_STR and actual_result == _DYNAMIC_OTHER:
+            return _dynamic_unproven_text_method_result()
         if not _dynamic_binding_is_proven_nonimporter(actual_result):
             if declared_result is not None and not _is_guarded_importer_binding(actual_result):
                 return _dynamic_unresolved_importer_binding(tuple(sorted(DYNAMIC_CALL_NAMES)))
@@ -8042,6 +8074,44 @@ class _DynamicImportSourceScanner:
         if origins:
             self.source_bindings.invalidate_source_classes(origins)
 
+    def _native_utf8_builtin_is_unchanged(self, name: str) -> bool:
+        """Reopen the builtin and its lexical owner's reached namespace effects."""
+        bindings = self.source_bindings
+        name_reads = (name, "__builtins__")
+        if (
+            bindings is None
+            or bindings.source_context is None
+            or self.module_name is None
+            or not self._module_namespace_complete
+            or any(bound_name in self._module_environment for bound_name in name_reads)
+            or not self._module_possible_rebindings.isdisjoint(name_reads)
+            or not self._module_namespace_written_names.isdisjoint(name_reads)
+            or self._active_code_builtins is not None
+        ):
+            return False
+        for owner, changed in (
+            *(bindings.source_context.module_namespace_effects or ()),
+            *bindings.module_namespace_effects(),
+        ):
+            if owner == "builtins" and (changed is None or name in changed):
+                return False
+            if owner == self.module_name and (
+                changed is None or any(bound_name in changed for bound_name in name_reads)
+            ):
+                return False
+        if not self._source_instance_summary:
+            return True
+
+        # Method summaries start with static declarations. Reopen the exact
+        # module-time namespace to catch globals introduced by reached calls.
+        snapshot = bindings._module_execution_snapshot(self.module_name)
+        return (
+            snapshot is not None
+            and snapshot.namespace_complete
+            and snapshot.written_names.isdisjoint(name_reads)
+            and all(bound_name not in name_reads for bound_name, _ in snapshot.namespace)
+        )
+
     def _native_subclasscheck_call(
         self,
         node: ast.Call,
@@ -9200,6 +9270,43 @@ class _DynamicImportSourceScanner:
                 and argument_bindings[0].kind in {"mapping", "sequence"}
             ):
                 return _DYNAMIC_BUILTIN_INT
+            if (
+                callee.kind == "callable"
+                and callee.name == "builtins.str.encode"
+                and callee.receiver == _dynamic_builtin_binding("str")
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "str"
+                and "str" not in environment
+                and len(node.args) == 2
+                and not node.keywords
+                and not isinstance(node.args[0], ast.Starred)
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "utf-8"
+                and (
+                    argument_bindings[0] == _dynamic_unproven_text_method_result()
+                    or (
+                        argument_bindings[0].kind in {"string", "builtin_str"}
+                        and _dynamic_binding_is_proven_nonimporter(argument_bindings[0])
+                    )
+                )
+                and self._native_utf8_builtin_is_unchanged("str")
+            ):
+                # The native descriptor reads Unicode storage or raises before
+                # the input can dispatch its own method or be used as a callable.
+                return _DYNAMIC_NATIVE_UTF8
+            if (
+                callee.kind == "other"
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "len"
+                and "len" not in environment
+                and len(node.args) == 1
+                and not node.keywords
+                and not isinstance(node.args[0], ast.Starred)
+                and argument_bindings[0] == _DYNAMIC_NATIVE_UTF8
+                and self._native_utf8_builtin_is_unchanged("len")
+            ):
+                return _DYNAMIC_NATIVE_UTF8_LENGTH
             source_method_call = (
                 callee.kind == "callable"
                 and callee.name is not None
@@ -9593,7 +9700,14 @@ class _DynamicImportSourceScanner:
                     result, updated_receiver = transfer, receiver
                 if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
                     environment[node.func.value.id] = updated_receiver
-                resolved = _dynamic_join_with_guarded_origin((receiver, *argument_bindings), result)
+                inputs = (receiver, *argument_bindings)
+                resolved = _dynamic_join_with_guarded_origin(
+                    inputs, result,
+                    trusted_result=(
+                        result == _DYNAMIC_NATIVE_UTF8_LENGTH
+                        and _dynamic_has_no_import_or_execution_provenance(inputs)
+                    ),
+                )
                 if not self._source_instance_summary:
                     self._invalidate_source_class_effects((*argument_bindings, receiver))
                 return resolved

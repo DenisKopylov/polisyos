@@ -412,3 +412,97 @@ def test_actual_core_package_dir_source_scan_composes_known_sequences() -> None:
     )
 
     scanner.scan(tree)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "instance_dispatch",
+        "foreign_text_type",
+        "unknown_text_value",
+        "foreign_encoding",
+        "rebound_text_type",
+        "rebound_length",
+        "owner_text_type_write",
+        "owner_length_write",
+        "owner_builtins_write",
+        "reached_owner_global",
+        "importer_input",
+        "importer_descriptor_operand",
+        "importer_default",
+    ],
+)
+def test_native_utf8_byte_count_requires_plain_descriptor_and_data_flow(
+    tmp_path: Path, change: str
+) -> None:
+    for scope in ("tools", "apps", "packages"):
+        (tmp_path / scope).mkdir()
+    package = tmp_path / "src" / "polisyos"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "target.py").write_text("VALUE = 1\n", encoding="utf-8")
+    codec = """import json
+
+class Store:
+    def encode(self, value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    def encoded_size(self, value: object) -> int:
+        return len(str.encode(self.encode(value), "utf-8"))
+"""
+    consumer = """from importlib import import_module
+from .codec import Store
+
+output_bytes = Store().encoded_size({"label": "Київ 🌿"})
+output_bytes.bit_length()
+import_module("polisyos.target")
+"""
+    codec_path = package / "codec.py"
+    consumer_path = package / "consumer.py"
+    codec_path.write_text(codec, encoding="utf-8")
+    consumer_path.write_text(consumer, encoding="utf-8")
+
+    entries = preflight.collect_dynamic_imports(repo_root=tmp_path)
+    assert [(row["call"], row["pattern"]) for row in entries] == [
+        ("importlib.import_module", "polisyos.target")
+    ]
+
+    if change == "instance_dispatch":
+        codec = codec.replace('str.encode(self.encode(value), "utf-8")', 'self.encode(value).encode("utf-8")')
+    elif change == "foreign_text_type":
+        codec = codec.replace("import json", "import json\nstr = object()")
+    elif change == "unknown_text_value":
+        codec = codec.replace("self.encode(value)", "value")
+        consumer = consumer.replace('{"label": "Київ 🌿"}', "external_text()")
+    elif change == "foreign_encoding":
+        codec = codec.replace('"utf-8"', '"foreign_codec"')
+    elif change == "importer_input":
+        consumer = consumer.replace('"Київ 🌿"', "import_module")
+    elif change == "importer_descriptor_operand":
+        codec = "from importlib import import_module\n" + codec.replace(
+            "self.encode(value)", "import_module"
+        )
+    elif change == "importer_default":
+        codec = "from importlib import import_module\n" + codec.replace(
+            'separators=(",", ":"))', 'separators=(",", ":"), default=import_module)'
+        )
+    elif change == "reached_owner_global":
+        codec += "\ndef setup():\n    global str\n    str = object()\n\nsetup()\n"
+    else:
+        namespace_write = {
+            "rebound_text_type": "import builtins\nbuiltins.str = object()\n",
+            "rebound_length": "import builtins\nbuiltins.len = object()\n",
+            "owner_text_type_write": "import polisyos.codec as codec\ncodec.str = object()\n",
+            "owner_length_write": "import polisyos.codec as codec\ncodec.len = object()\n",
+            "owner_builtins_write": "import polisyos.codec as codec\ncodec.__builtins__ = {}\n",
+        }[change]
+        (package / "later_write.py").write_text(
+            namespace_write, encoding="utf-8"
+        )
+    codec_path.write_text(codec, encoding="utf-8")
+    consumer_path.write_text(consumer, encoding="utf-8")
+    with pytest.raises(
+        preflight.DynamicImportCollectionError,
+        match=r"importer (binding is ambiguous or unresolved|value escapes)",
+    ):
+        preflight.collect_dynamic_imports(repo_root=tmp_path)

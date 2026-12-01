@@ -308,7 +308,7 @@ class StagingStore:
 
     def encoded_size(self, value: Any) -> int:
         """Measure the actual UTF-8 storage representation."""
-        return len(self.encode(value).encode("utf-8"))
+        return len(str.encode(self.encode(value), "utf-8"))
 
     def check(self, limit: str, identity: object, observed: int) -> None:
         """Refuse a measured quantity that exceeds its declared operational bound."""

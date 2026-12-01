@@ -1700,13 +1700,9 @@ def _epoch_statement_manifest_inputs_after_decode(
         "core.chronology.full_prefix.verification_result",
         "core.chronology.native_projection",
     }:
-        from polisyos.core.contracts import chronology as chronology_contract
-
-        if expected_kind == "core.chronology.full_prefix.verification_result":
-            statement = chronology_contract.FullPrefixVerificationStatement.model_validate(decoded)
-            return chronology_contract._full_prefix_verification_manifest_input_refs(statement)
-        statement = chronology_contract.NativeChronologyProjectionStatement.model_validate(decoded)
-        return chronology_contract._native_chronology_projection_manifest_input_refs(statement)
+        return _chronology_statement_manifest_inputs(
+            decoded, full_prefix=expected_kind == "core.chronology.full_prefix.verification_result"
+        )
     if expected_kind == "epoch.prepared":
         stamp = SemanticEpochStamp.model_validate(decoded.get("stamp"))
         return (
@@ -1719,6 +1715,19 @@ def _epoch_statement_manifest_inputs_after_decode(
         receipt = SemanticEpochProductionReceiptStatement.model_validate(decoded)
         return _semantic_epoch_production_receipt_input_refs(receipt)
     raise ValueError("epoch statement has no payload-derived input contract")
+
+
+def _chronology_statement_manifest_inputs(
+    decoded: dict[str, Any], *, full_prefix: bool
+) -> tuple[InputRef, ...]:
+    """Recompute input edges with the owner of the selected chronology statement."""
+    from polisyos.core.contracts import chronology
+
+    if full_prefix:
+        statement = chronology.FullPrefixVerificationStatement.model_validate(decoded)
+        return chronology._full_prefix_verification_manifest_input_refs(statement)
+    projection = chronology.NativeChronologyProjectionStatement.model_validate(decoded)
+    return chronology._native_chronology_projection_manifest_input_refs(projection)
 
 
 def _epoch_owner_manifest_inputs_match(

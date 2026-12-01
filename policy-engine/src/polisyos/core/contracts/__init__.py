@@ -1225,7 +1225,10 @@ _MODULE_SYMBOLS[".memory_influence"] = (
     "is_memory_influence_ref",
 )
 
-_SUBMODULES = frozenset({"chronology", "epoch"})
+_SUBMODULES = {
+    "chronology": "polisyos.core.contracts.chronology",
+    "epoch": "polisyos.core.contracts.epoch",
+}
 
 if TYPE_CHECKING:
     from .backtest import BacktestReportRef as BacktestReportRef
@@ -1986,7 +1989,7 @@ del _rel_mod, _names, _full, _n
 
 def __getattr__(name: str) -> Any:
     if name in _SUBMODULES:
-        module = importlib.import_module(f"polisyos.core.contracts.{name}")
+        module = importlib.import_module(_SUBMODULES[name])
         globals()[name] = module
         return module
     if name not in _LAZY_IMPORTS:

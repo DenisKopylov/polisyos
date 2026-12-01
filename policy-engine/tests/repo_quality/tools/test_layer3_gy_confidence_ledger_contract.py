@@ -3166,7 +3166,7 @@ def test_n11_authority_worker_captures_and_reuses_locked_provider_across_two_pas
     assert result["process_group_clean"] is True
     assert result["worker_pid"] == result["verified_pgid"]
     assert result["bootstrap_verified"] is True
-    assert result["second_pass_started"] is True
+    assert result["second_pass_started"] is True, result["worker_profile"]
     capture_message = result["authority_capture_message"]
     receipt = result["authority_capture_receipt"]
     assert type(capture_message) is dict
@@ -3200,23 +3200,32 @@ def test_n11_authority_worker_captures_and_reuses_locked_provider_across_two_pas
         "provider": "sklearn.linear_model",
         "requested_exports": ["LinearRegression", "LogisticRegression"],
     }
-    closure = dict(tuple(row) for row in first["source_closure"])
-    assert closure["polisyos.foundry.methods.catalog.causal._sklearn_compat"] == (
-        "src/polisyos/foundry/methods/catalog/causal/_sklearn_compat.py"
-    )
-    assert closure["polisyos.foundry.methods.catalog.causal.nuisance_backends"] == (
-        "src/polisyos/foundry/methods/catalog/causal/nuisance_backends.py"
-    )
+    assert first["locked_python_members"] == receipt["locked_python_members"]
+    assert [first["locked_native_member"]] == receipt["locked_native_members"]
+    compat = "polisyos.foundry.methods.catalog.causal._sklearn_compat"
+    wrapper = "polisyos.foundry.methods.catalog.causal.nuisance_backends"
+    expected_routes = []
+    for name in (compat, wrapper):
+        relative = f"src/{name.replace('.', '/')}.py"
+        source_sha256 = hashlib.sha256((POLICY_ENGINE_ROOT / relative).read_bytes()).hexdigest()
+        expected_routes.append([name, relative, source_sha256])
+    assert first["selected_source_routes"] == expected_routes
     optional_import_rows = first["locked_optional_import_rows"]
     assert first["locked_optional_import_rows_sha256"] == adapter._content_sha256(
         tuple(optional_import_rows)
     )
-    optional_imports_by_name = {
-        row["edge"][4]: row["proof"]
-        for row in optional_import_rows
-        if row["edge"][0] == "polisyos.foundry.methods.catalog.causal.nuisance_backends"
-    }
-    assert set(optional_imports_by_name) >= {
+    assert len(optional_import_rows) == 3
+    assert len({row["edge"][1] for row in optional_import_rows}) == 1
+    for row in optional_import_rows:
+        edge, proof = row["edge"], row["proof"]
+        assert edge[0] == wrapper
+        assert edge[2] == expected_routes[1][2]
+        assert edge[3] == compat
+        assert edge[4] == edge[5]
+        assert proof["consumer_import"] == edge
+        assert proof["wrapper_source_sha256"] == expected_routes[0][2]
+    optional_imports_by_name = {row["edge"][4]: row["proof"] for row in optional_import_rows}
+    assert set(optional_imports_by_name) == {
         "SKLEARN_AVAILABLE",
         "LinearRegression",
         "LogisticRegression",

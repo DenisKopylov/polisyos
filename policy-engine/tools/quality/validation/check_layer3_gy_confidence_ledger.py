@@ -8,6 +8,7 @@ from time import perf_counter as _timing_perf_counter
 _TIMING_STARTED_AT = _timing_perf_counter()
 
 import argparse
+import ast
 import copy
 import faulthandler
 import hashlib
@@ -4079,18 +4080,6 @@ def _n11_binding_probe_imports(
 
     compat_name = "polisyos.foundry.methods.catalog.causal._sklearn_compat"
     wrapper_name = "polisyos.foundry.methods.catalog.causal.nuisance_backends"
-    from tools.quality.validation import layer3_gy_confidence_ledger_contract as owner_adapter
-
-    candidate_closure = owner_adapter._owner_source_closure(
-        repo_root,
-        entry_modules=owner_adapter._N11_SKLEARN_IMPORT_SOURCE_ROOTS,
-    )
-    candidate_members = dict(candidate_closure)
-    if any(
-        candidate_members.get(name) is None
-        for name in (compat_name, wrapper_name)
-    ):
-        raise RuntimeError("n11_worker_optional_candidate_closure_incomplete")
     compat = importlib.import_module(compat_name)
     wrapper = importlib.import_module(wrapper_name)
     facade = importlib.import_module("sklearn.linear_model")
@@ -4122,8 +4111,85 @@ def _n11_binding_probe_imports(
         "wrapper_name": wrapper_name,
         "repo_root": repo_root,
         "analysis": analysis,
-        "candidate_closure": candidate_closure,
     }
+
+
+def _n11_binding_probe_source_routes(
+    state: dict[str, object],
+    n5_optional_imports: Any,
+) -> tuple[tuple[str, str, str], ...]:
+    """Reopen the two selected repository sources and their eager import."""
+
+    import polisyos.runtime.quality.confidence_ledger as confidence_ledger
+
+    root = cast("Path", state["repo_root"])
+    compat_name = cast("str", state["compat_name"])
+    wrapper_name = cast("str", state["wrapper_name"])
+    relative_paths: dict[str, Path] = {}
+    routes: list[tuple[str, str, str]] = []
+    for name, module in ((compat_name, state["compat"]), (wrapper_name, state["wrapper"])):
+        relative = confidence_ledger._repository_module_source(root, name)
+        if relative is None or not n5_optional_imports.retains_repository_source(
+            module, name, relative
+        ):
+            raise RuntimeError(f"n11_worker_optional_repository_source_not_current:{name}")
+        relative_paths[name] = relative
+        source_sha256 = n5_optional_imports.capture.completed(name).source_sha256
+        routes.append((name, relative.as_posix(), source_sha256))
+
+    analysis = n5_optional_imports.analysis
+    wrapper_path = relative_paths[wrapper_name]
+    compat_path = relative_paths[compat_name]
+    wrapper_tree = analysis.source_tree(root / wrapper_path)
+    compat_tree = analysis.source_tree(root / compat_path)
+    package = wrapper_name.rpartition(".")[0]
+    sites = [
+        node
+        for node in wrapper_tree.body
+        if isinstance(node, ast.ImportFrom)
+        and confidence_ledger._resolve_import_from_base(node, package) == compat_name
+    ]
+    if len(sites) != 1:
+        raise RuntimeError("n11_worker_optional_source_route_not_established")
+    site = sites[0]
+    exports = ("SKLEARN_AVAILABLE", "LinearRegression", "LogisticRegression")
+    if tuple(alias.name for alias in site.names) != exports or any(
+        alias.asname is not None for alias in site.names
+    ):
+        raise RuntimeError("n11_worker_optional_source_route_not_established")
+    for alias in site.names:
+        binding_sites = confidence_ledger._module_scope_direct_binding_sites(
+            wrapper_tree, alias.name
+        )
+        if binding_sites != (("import_from", site, alias),):
+            raise RuntimeError("n11_worker_optional_source_route_not_established")
+
+    arms = confidence_ledger._source_locked_optional_arms(compat_tree)
+    arm = arms.get("SKLEARN_AVAILABLE")
+    if (
+        arm is None
+        or arm.flag != "SKLEARN_AVAILABLE"
+        or tuple(arm.imports) != ("LinearRegression", "LogisticRegression", "SVC")
+        or any(arms.get(name) is not arm for name in (*exports, "SVC"))
+    ):
+        raise RuntimeError("n11_worker_optional_source_arm_not_established")
+
+    try:
+        n5_optional_imports._initializer_edge(
+            wrapper_name,
+            compat_name,
+            site,
+            site.names[0],
+            expected_export=True,
+            exact_fromlist=True,
+        )
+    except ValueError as exc:
+        raise RuntimeError("n11_worker_optional_initializer_event_not_established") from exc
+    for alias in site.names:
+        n5_optional_imports.reconcile(
+            wrapper_name, wrapper_path, site, alias, compat_name, compat_path, compat_tree, arm
+        )
+    return tuple(routes)
 
 
 def _n11_binding_probe_members(
@@ -4161,7 +4227,7 @@ def _n11_binding_probe_members(
         for event in capture.import_events()
         if event.importer_name == state["compat_name"]
         and event.provider_name == "sklearn.linear_model"
-        and {"LinearRegression", "LogisticRegression"}.issubset(event.requested_exports)
+        and event.requested_exports == ("LinearRegression", "LogisticRegression")
     )
     if len(events) != 1:
         raise RuntimeError("n11_worker_optional_import_event_missing")
@@ -4185,29 +4251,22 @@ def _n11_binding_probe_members(
     if n5_optional_imports is None or n5_optional_imports.capture is not capture:
         raise RuntimeError("n11_worker_optional_source_capture_not_current")
     if remove_initializer_event:
-        n5_optional_imports.events.pop(
+        removed = n5_optional_imports.events.pop(
             (state["wrapper_name"], state["compat_name"]),
             None,
         )
-    try:
-        selected_closure, optional_import_rows = owner_adapter._reconcile_n11_optional_import_closure(
-            state["repo_root"],
-            state["analysis"],
-            state["candidate_closure"],
-            entry_modules=owner_adapter._N11_SKLEARN_IMPORT_SOURCE_ROOTS,
-            n5_optional_imports=n5_optional_imports,
-        )
-    except owner_adapter.OwnerProjectionError as exc:
-        if remove_initializer_event:
-            raise RuntimeError("n11_worker_optional_initializer_event_not_established") from exc
-        raise
+        if removed is None:
+            raise RuntimeError("n11_worker_optional_source_capture_not_current")
+    selected_source_routes = _n11_binding_probe_source_routes(state, n5_optional_imports)
+    optional_import_rows = owner_adapter._canonical_n11_optional_import_rows(n5_optional_imports)
+    owner_adapter._require_n11_locked_sklearn_rows(optional_import_rows)
     optional_import_rows_sha256 = owner_adapter._content_sha256(optional_import_rows)
     return {
         **state,
         "python_members": members,
         "native_member": native_member,
         "events": events,
-        "selected_closure": selected_closure,
+        "selected_source_routes": selected_source_routes,
         "optional_import_rows": optional_import_rows,
         "optional_import_rows_sha256": optional_import_rows_sha256,
     }
@@ -4277,7 +4336,7 @@ def _n11_binding_probe_fit(state: dict[str, object]) -> dict[str, object]:
         ],
         "locked_python_members": [list(member) for member in state["python_members"]],
         "locked_native_member": list(state["native_member"]),
-        "source_closure": [list(member) for member in state["selected_closure"]],
+        "selected_source_routes": [list(route) for route in state["selected_source_routes"]],
         "locked_optional_import_rows": list(state["optional_import_rows"]),
         "locked_optional_import_rows_sha256": state["optional_import_rows_sha256"],
     }

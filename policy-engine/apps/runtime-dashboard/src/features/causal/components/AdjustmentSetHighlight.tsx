@@ -7,6 +7,7 @@ import { NODE_COLORS } from "../types";
 type AdjustmentSetHighlightProps = {
   nodes: CausalNodeData[];
   adjustmentSet: string[];
+  /** Criterion established for this set by the selected method. */
   setType?: "backdoor" | "frontdoor" | "iv";
   className?: string;
 };
@@ -14,12 +15,17 @@ type AdjustmentSetHighlightProps = {
 export function AdjustmentSetHighlight({
   nodes,
   adjustmentSet,
-  setType = "backdoor",
+  setType,
   className,
 }: AdjustmentSetHighlightProps) {
   const { t } = useI18n();
   const setIds = new Set(adjustmentSet);
   const inSet = nodes.filter((n) => setIds.has(n.id));
+  const resolvedSetIds = new Set(inSet.map((node) => node.id));
+  const selectedSetType =
+    resolvedSetIds.size === setIds.size && resolvedSetIds.size === inSet.length
+      ? setType
+      : undefined;
   const setTypeLabels: Record<
     NonNullable<AdjustmentSetHighlightProps["setType"]>,
     string
@@ -37,12 +43,15 @@ export function AdjustmentSetHighlight({
       )}
     >
       <p className="mb-2 font-semibold">
-        {setTypeLabels[setType] ?? t("causal.adjustmentSet.title")}
+        {selectedSetType
+          ? setTypeLabels[selectedSetType]
+          : t("causal.adjustmentSet.title")}
       </p>
 
-      {inSet.length === 0 ? (
+      {!selectedSetType && (
         <p className="text-muted">{t("causal.adjustmentSet.empty")}</p>
-      ) : (
+      )}
+      {selectedSetType && inSet.length > 0 && (
         <div className="space-y-1">
           {inSet.map((node) => (
             <div key={node.id} className="flex items-center gap-2">
@@ -57,11 +66,13 @@ export function AdjustmentSetHighlight({
         </div>
       )}
 
-      <p className="text-muted mt-2">
-        {t("causal.adjustmentSet.conditioningSummary", {
-          count: inSet.length,
-        })}
-      </p>
+      {selectedSetType === "backdoor" && (
+        <p className="text-muted mt-2">
+          {t("causal.adjustmentSet.conditioningSummary", {
+            count: inSet.length,
+          })}
+        </p>
+      )}
     </div>
   );
 }

@@ -10,7 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Dispatch, SetStateAction } from "react";
+import type { ComponentProps } from "react";
 import {
   createMemoryRouter,
   MemoryRouter,
@@ -19,7 +19,6 @@ import {
   Routes,
 } from "react-router-dom";
 
-import type { GraphInteractionState } from "@/features/causal";
 import type { TemporalScope } from "@/shared/lib/domain/temporal";
 import { TemporalRuntimeBridgeProvider } from "@/shared/ui/temporal/TemporalRuntimeBridge";
 import { EpochSemanticsProvider } from "@/shared/ui/temporal/TimeSemanticsLabel";
@@ -85,25 +84,30 @@ vi.mock("@/features/causal", async (importOriginal) => {
         purpose: "interaction_only" as const,
         authorityPurpose: "candidate_display" as const,
       }),
-    AdjustmentSetHighlight: () => null,
     CausalGraphCanvas: ({
       edges,
       interaction,
+      layoutAlgorithm = "hierarchical",
       nodes,
       onEdgeSelect,
       onInteractionChange,
+      onLayoutChange,
       onNodeSelect,
-    }: {
-      edges: Array<Record<string, unknown>>;
-      interaction: GraphInteractionState;
-      nodes: Array<Record<string, unknown>>;
-      onEdgeSelect?: (id: string | null) => void;
-      onInteractionChange?: Dispatch<SetStateAction<GraphInteractionState>>;
-      onNodeSelect?: (id: string | null) => void;
-    }) => {
+      onOverlayChange,
+      overlay = "none",
+    }: ComponentProps<typeof actual.CausalGraphCanvas>) => {
       causalCanvasRenderMock(nodes);
       return (
         <>
+          <actual.CausalGraphControls
+            layout={layoutAlgorithm}
+            overlay={overlay}
+            onLayoutChange={onLayoutChange ?? vi.fn()}
+            onOverlayChange={onOverlayChange ?? vi.fn()}
+            onZoomIn={vi.fn()}
+            onZoomOut={vi.fn()}
+            onFitView={vi.fn()}
+          />
           <output data-testid="causal-draft-nodes">
             {JSON.stringify(nodes)}
           </output>
@@ -116,7 +120,7 @@ vi.mock("@/features/causal", async (importOriginal) => {
               type="button"
               onClick={() => {
                 const next =
-                  interaction.selectedNodeId === String(node.id)
+                  interaction?.selectedNodeId === String(node.id)
                     ? null
                     : String(node.id);
                 onInteractionChange?.((previous) => ({
@@ -134,11 +138,11 @@ vi.mock("@/features/causal", async (importOriginal) => {
             <button
               key={String(edge.id)}
               type="button"
-              aria-pressed={interaction.selectedEdgeId === String(edge.id)}
+              aria-pressed={interaction?.selectedEdgeId === String(edge.id)}
               data-causal-edge-control={String(edge.id)}
               onClick={() => {
                 const next =
-                  interaction.selectedEdgeId === String(edge.id)
+                  interaction?.selectedEdgeId === String(edge.id)
                     ? null
                     : String(edge.id);
                 onInteractionChange?.((previous) => ({
@@ -173,18 +177,24 @@ vi.mock("@/features/causal", async (importOriginal) => {
     NodeDetailPanel: ({ node }: { node: { id: string } }) => (
       <output data-testid="node-detail-panel">{node.id}</output>
     ),
-    PathAnalysisPanel: ({
-      paths,
-    }: {
-      paths: Array<Record<string, unknown>>;
-    }) => (
-      <output data-testid="causal-draft-paths">{JSON.stringify(paths)}</output>
+    PathAnalysisPanel: (
+      props: ComponentProps<typeof actual.PathAnalysisPanel>,
+    ) => (
+      <>
+        <actual.PathAnalysisPanel {...props} />
+        <output data-testid="causal-draft-paths">
+          {JSON.stringify(props.paths)}
+        </output>
+      </>
     ),
     TransportOverlay: () => null,
   };
 });
 
-import { createCausalDraftIdentificationDisplay } from "@/features/causal";
+import {
+  AdjustmentSetHighlight,
+  createCausalDraftIdentificationDisplay,
+} from "@/features/causal";
 import {
   parseRunConditionalTransportCandidateProjection,
   runDetailsSchema,
@@ -923,6 +933,7 @@ describe("CausalTab", () => {
   });
 
   it("keeps confounder and instrument graph structures out of effect classification", async () => {
+    const user = userEvent.setup();
     useRunDetailsMock.mockReturnValue({
       data: {
         run: {
@@ -982,6 +993,55 @@ describe("CausalTab", () => {
     expect(paths.every((path) => path.totalEffect === undefined)).toBe(true);
     expect(paths.map((path) => path.type)).not.toContain("backdoor");
     expect(paths.map((path) => path.type)).not.toContain("frontdoor");
+    expect(
+      screen.getByText("causal.pathAnalysis.structuralOnly"),
+    ).toBeVisible();
+
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "causal.controls.overlay" }),
+      "adjustment_set",
+    );
+    expect(
+      screen.queryByText("causal.adjustmentSet.backdoor"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("causal.adjustmentSet.conditioningSummary"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("causal.adjustmentSet.title")).toBeVisible();
+    expect(screen.getByText("causal.adjustmentSet.empty")).toBeVisible();
+  });
+
+  it("preserves an explicitly selected empty backdoor adjustment set", () => {
+    render(
+      <AdjustmentSetHighlight
+        adjustmentSet={[]}
+        nodes={[]}
+        setType="backdoor"
+      />,
+    );
+
+    expect(screen.getByText("causal.adjustmentSet.backdoor")).toBeVisible();
+    expect(
+      screen.getByText("causal.adjustmentSet.conditioningSummary"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("causal.adjustmentSet.empty"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not treat unresolved adjustment variables as a selected empty set", () => {
+    render(
+      <AdjustmentSetHighlight
+        adjustmentSet={["not-in-the-current-graph"]}
+        nodes={[]}
+        setType="backdoor"
+      />,
+    );
+
+    expect(screen.getByText("causal.adjustmentSet.empty")).toBeVisible();
+    expect(
+      screen.queryByText("causal.adjustmentSet.conditioningSummary"),
+    ).not.toBeInTheDocument();
   });
 
   it("withholds the causal editor while the stable route selector refreshes a cached attempt", () => {

@@ -263,6 +263,16 @@ def _exercise_runtime_stress_intent(
     path = "/api/v1/control/runs"
     with client:
         service = client.app.state.runtime_container.control_service
+        fixture_service = env["app"].state.runtime_container.control_service
+        assert fixture_service is not None
+        assert (
+            fixture_service._control_store.sqlite_lease_renewal_path()
+            == service._control_store.sqlite_lease_renewal_path()
+        )
+        # The secured client and fixture app have separate embedded workers but
+        # share this test's CAS-rooted control database. Stop both so the
+        # explicit dispatch below remains the only worker for the admitted job.
+        stop_embedded_control_worker(fixture_service)
         stop_embedded_control_worker(service)
         with pytest.raises(RuntimeHTTPError) as direct:
             service.launch_workflow_run(

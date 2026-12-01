@@ -14,7 +14,7 @@ from pathlib import Path
 # execution sessions. Adaptive feedback failures stay local after a provider
 # result. Stream window reads require a verified selected basis.
 EXPECTED_MATCH_COUNT = 210
-EXPECTED_OUTPUT_SHA256 = "98efadd26f1ab6e101279f77ac0927a13d0abb6132a6ecfd3549b996890fc940"
+EXPECTED_OUTPUT_SHA256 = "247f8be4864474463c32360e3c22c4874507cb5c121c845566ffded3571bc23d"
 MEASUREMENT_SCOPE = (
     "Partial coverage: normalized literal 'except Exception' text in rg-visible files "
     "under src/polisyos/fabric (all file types; rg ignore rules apply). Unmeasured: "

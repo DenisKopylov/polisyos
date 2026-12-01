@@ -226,7 +226,8 @@ def _build_analysis_limits(packet_payload: dict[str, object]) -> dict[str, objec
     }
 
 
-def _diagnostic_analysis_limit_labels(diagnostics: dict[str, object]) -> list[str]:
+# The facade omits these established internal names from its dynamic export list.
+def __diagnostic_analysis_limit_labels__(diagnostics: dict[str, object]) -> list[str]:  # noqa: N807
     labels: list[str] = []
 
     transport_engine = diagnostics.get("transport_engine")
@@ -251,7 +252,7 @@ def _diagnostic_analysis_limit_labels(diagnostics: dict[str, object]) -> list[st
     return labels
 
 
-def _packet_analysis_limit_labels(
+def __packet_analysis_limit_labels__(  # noqa: N807
     packet_payload: dict[str, object],
     diagnostics: dict[str, object],
     contract_warnings: list[str],
@@ -538,7 +539,7 @@ def _collect_contract_warnings(
     return warnings
 
 
-def _append_link_report_warnings(
+def __append_link_report_warnings__(  # noqa: N807
     ctx: ExecutionContext,
     state: ExperimentState,
     warnings: list[str],
@@ -562,7 +563,7 @@ def _append_link_report_warnings(
                     _append_unique(warnings, code)
 
 
-def _append_compile_report_warnings(
+def __append_compile_report_warnings__(  # noqa: N807
     ctx: ExecutionContext,
     state: ExperimentState,
     warnings: list[str],
@@ -616,7 +617,7 @@ def _load_resolved_fidelity_level(
     return fidelity if isinstance(fidelity, str) else None
 
 
-def _prepare_decision_validity(
+def __prepare_decision_validity__(  # noqa: N807
     ctx: ExecutionContext,
     state: ExperimentState,
     packet_payload: dict[str, object],
@@ -707,22 +708,6 @@ def _prepare_decision_validity(
         issuance_preparation,
         monitoring_contract_ref,
     )
-
-
-__prepare_decision_validity__ = _prepare_decision_validity
-del _prepare_decision_validity
-
-
-__diagnostic_analysis_limit_labels__ = _diagnostic_analysis_limit_labels
-__packet_analysis_limit_labels__ = _packet_analysis_limit_labels
-__append_link_report_warnings__ = _append_link_report_warnings
-__append_compile_report_warnings__ = _append_compile_report_warnings
-del (
-    _diagnostic_analysis_limit_labels,
-    _packet_analysis_limit_labels,
-    _append_link_report_warnings,
-    _append_compile_report_warnings,
-)
 
 
 __all__ = [

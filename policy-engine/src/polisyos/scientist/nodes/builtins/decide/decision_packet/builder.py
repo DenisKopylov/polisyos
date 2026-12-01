@@ -680,7 +680,8 @@ class BuildDecisionPacketNode:
         )
 
 
-def _build_packet_payload(
+# The facade omits these established internal names from its dynamic export list.
+def __build_packet_payload__(  # noqa: N807
     ctx: ExecutionContext,
     state: ExperimentState,
     request: _DecisionPacketBuildRequest,
@@ -1063,7 +1064,7 @@ def _build_packet_payload(
     return packet_payload, governance_report
 
 
-def _run_publication_gates(
+def __run_publication_gates__(  # noqa: N807
     ctx: ExecutionContext,
     state: ExperimentState,
     request: _DecisionPacketBuildRequest,
@@ -1314,8 +1315,3 @@ def _build_decision_packet_request(
         policy_summary=policy_summary,
         intervention_count=intervention_count,
     )
-
-
-__build_packet_payload__ = _build_packet_payload
-__run_publication_gates__ = _run_publication_gates
-del _build_packet_payload, _run_publication_gates

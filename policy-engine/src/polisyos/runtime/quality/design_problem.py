@@ -9,7 +9,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from polisyos.data_requirement.compiler import DataRequirementTimeRole
+from polisyos.data_requirement import DataRequirementTimeRole
 from polisyos.ir import SLOT_ID_PATTERN
 from polisyos.ir.kernel.time_semantics import TimeSemantics
 

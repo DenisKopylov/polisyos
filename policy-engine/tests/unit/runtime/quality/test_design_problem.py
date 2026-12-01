@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from polisyos.data_requirement import DataRequirementTimeRole
 from polisyos.ir.kernel.time_semantics import TimeSemantics
 from polisyos.runtime.quality.assurance_case import build_policy_intent_envelope
 from polisyos.runtime.quality.design_problem import (
@@ -12,6 +13,13 @@ from polisyos.runtime.quality.design_problem import (
     DesignProblem,
     OutcomeOfInterest,
 )
+
+
+def test_candidate_acquisition_time_role_uses_public_data_requirement_owner() -> None:
+    """The shared public vocabulary remains the type used by the runtime DTO."""
+    assert CandidateAcquisitionTimeRoleV1.model_fields["value"].annotation is (
+        DataRequirementTimeRole
+    )
 
 
 def _sha(char: str) -> str:

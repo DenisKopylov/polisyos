@@ -19,6 +19,7 @@ from ._impl.models import (
     DataRequirementCompilationReportV1,
     DataRequirementScope,
     DataRequirementSpec,
+    DataRequirementTimeRole,
     data_requirement_authority_boundary,
     data_requirement_compilation_event_ref,
 )
@@ -149,6 +150,7 @@ __all__ = [
     "DataRequirementCompiler",
     "DataRequirementScope",
     "DataRequirementSpec",
+    "DataRequirementTimeRole",
     "ModelInputCompilationReport",
     "ScenarioDomainInputError",
     "compile_data_requirements_for_scenario",

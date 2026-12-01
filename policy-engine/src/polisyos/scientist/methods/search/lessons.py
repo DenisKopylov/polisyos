@@ -383,7 +383,7 @@ def _load_profiled_search_artifact(
         model = model_type.model_validate(load_core_json_artifact(store, selected_ref))
         if getattr(model, "schema_version", None) != declared_schema.version:
             raise ValueError("search_artifact_payload_schema_mismatch")
-    except (ValidationError, TypeError, ValueError):
+    except (FileNotFoundError, ValidationError, TypeError, ValueError):
         raise _search_source_refusal(ref) from None
     return model
 
@@ -393,9 +393,28 @@ def persist_lesson_card(
     card: LessonCard,
     *,
     inputs: list[InputRef] | None = None,
+    return_selected_profile: bool = False,
 ) -> ArtifactRef:
-    """Persist a reusable lesson card captured from failures, governance issues, or successful runs."""
-    return _write_lesson_card(store, _prepare_lesson_card_for_write(card), inputs=inputs)
+    """Persist one reusable lesson card.
+
+    Args:
+        store: CAS receiving the selected lesson bytes.
+        card: Lesson to persist.
+        inputs: Optional exact lineage inputs for the lesson.
+        return_selected_profile: Return the manifest profile selected by this write.
+
+    Returns:
+        ArtifactRef: Reference to the persisted lesson and optionally its selected profile.
+    """
+    ref = _write_lesson_card(
+        store,
+        _prepare_lesson_card_for_write(card),
+        inputs=inputs,
+        return_selected_profile=return_selected_profile,
+    )
+    if return_selected_profile and ref.manifest_profile_sha256 is None:
+        raise ValueError("lesson_card_selected_profile_missing")
+    return ref
 
 
 def _prepare_lesson_card_for_write(card: LessonCard) -> LessonCard:

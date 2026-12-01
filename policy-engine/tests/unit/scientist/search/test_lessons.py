@@ -17,6 +17,7 @@ from polisyos.scientist.methods.search.lessons import (
     LessonTrustLevel,
     lesson_from_failure_card,
     load_lesson_card,
+    persist_lesson_card,
 )
 from polisyos.scientist.methods.search.transfer_context import (
     TransferContext,
@@ -55,6 +56,53 @@ def test_lesson_registry_dedupes_and_tracks_occurrences(tmp_path) -> None:
     results = registry.query(LessonQuery(tags=["budget"], limit=5))
     assert len(results) == 1
     assert results[0].failure_type == "budget_violation"
+
+
+def test_persist_lesson_card_profile_selection_is_opt_in(tmp_path, monkeypatch) -> None:
+    store, _ = _make_registry(tmp_path)
+    card = LessonCard(
+        kind=LessonKind.OPPORTUNITY,
+        summary="Recheck the owner-bound lever in the current world.",
+        failure_type="n4_advisory_search_cue",
+        stage_name="n4_generation",
+        fidelity_level=1,
+        candidate_hash="selected-candidate",
+        source_run_id="run-selected-card",
+    )
+
+    legacy_ref = persist_lesson_card(store, card)
+    assert legacy_ref.manifest_profile_sha256 is None
+    assert store.verify(legacy_ref).ok
+    assert load_lesson_card(store, legacy_ref).summary == card.summary
+
+    selected_ref = persist_lesson_card(
+        store,
+        card.model_copy(update={"lesson_id": "selected-profile-card"}),
+        return_selected_profile=True,
+    )
+    assert selected_ref.manifest_profile_sha256 is not None
+    assert store.verify(selected_ref).ok
+    assert load_lesson_card(store, selected_ref).lesson_id == "selected-profile-card"
+
+    alternate_ref = selected_ref.model_copy(
+        update={"manifest_profile_sha256": "sha256:" + "0" * 64}
+    )
+    with pytest.raises(TransferScopeRefusedError):
+        load_lesson_card(store, alternate_ref)
+
+    original_put_json = store.put_json
+
+    def drop_selected_profile(*args, **kwargs):
+        kwargs["return_selected_profile"] = False
+        return original_put_json(*args, **kwargs)
+
+    monkeypatch.setattr(store, "put_json", drop_selected_profile)
+    with pytest.raises(ValueError, match="lesson_card_selected_profile_missing"):
+        persist_lesson_card(
+            store,
+            card.model_copy(update={"lesson_id": "missing-selected-profile"}),
+            return_selected_profile=True,
+        )
 
 
 def test_lesson_registry_invalidate_and_gc(tmp_path) -> None:

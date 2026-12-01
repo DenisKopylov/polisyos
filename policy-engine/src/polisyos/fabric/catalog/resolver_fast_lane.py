@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from polisyos.common.logger import get_logger
 from polisyos.core.contracts.control import (
@@ -14,6 +14,7 @@ from polisyos.core.contracts.control import (
     FetchPlanFallback,
     MetricCandidate,
 )
+from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.fabric.catalog.providers import resolve_catalog_providers
 from polisyos.fabric.catalog.registry import DataContractRegistry
 from polisyos.fabric.catalog.search import MetricSearcher
@@ -21,6 +22,7 @@ from polisyos.fabric.catalog.source_bindings import SourceBinding, SourceBinding
 from polisyos.ir.connectors import TrustLevel
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from polisyos.fabric.connectors.registry import ConnectorRegistry
@@ -66,6 +68,7 @@ class _FastLaneOccurrence:
     candidates: tuple[MetricCandidate, ...]
     plan: FetchPlan | None = None
     warning: str | None = None
+    clarification_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -152,37 +155,43 @@ class FastLaneResolver:
     def _resolve_occurrence(
         self, need: DataNeed, *, max_candidates: int, max_fallbacks: int
     ) -> _FastLaneOccurrence:
-        selected_metric, candidates = self._rank_candidates_for_need(
+        selected_metric, candidates, clarification_required = self._rank_candidates_for_need(
             need, max_candidates=max_candidates, prioritize_selected=True
         )
         ranked = tuple(candidate.model_copy(deep=True) for candidate in candidates)
+        if clarification_required:
+            return _FastLaneOccurrence(
+                None,
+                ranked,
+                warning=f"FastLane metric '{need.metric}' needs clarification before execution",
+                clarification_required=True,
+            )
         if not ranked:
             return _FastLaneOccurrence(
                 selected_metric,
                 ranked,
                 warning=f"No FastLane candidates for metric '{need.metric}'",
             )
-        if selected_metric is None:
-            return _FastLaneOccurrence(
-                selected_metric,
-                ranked,
-                warning=f"FastLane metric '{need.metric}' needs clarification before execution",
-            )
-        executable = [item for item in candidates if item.metric_id == selected_metric]
+        executable = [
+            (item, filters)
+            for item in candidates
+            if item.metric_id == selected_metric
+            and (filters := self._build_filters(need=need, candidate=item)) is not None
+        ]
         if not executable:
             return _FastLaneOccurrence(
                 selected_metric,
                 ranked,
                 warning=f"No FastLane binding for selected metric '{selected_metric}'",
             )
-        primary = executable[0]
+        primary, primary_filters = executable[0]
         fallbacks = [
             FetchPlanFallback(
                 connector_id=item.connector_id,
                 dataset_id=item.dataset_id,
                 metric_id=item.metric_id,
                 profile_id=item.profile_id,
-                filters=_copy_filters_template(item.filters_template),
+                filters=filters,
                 metadata={
                     "match_reason": item.match_reason,
                     "resolution_route": str(item.metadata.get("resolution_route", "")),
@@ -190,7 +199,7 @@ class FastLaneResolver:
                     "rank": item.rank,
                 },
             )
-            for item in executable[1 : max_fallbacks + 1]
+            for item, filters in executable[1 : max_fallbacks + 1]
         ]
         plan = FetchPlan(
             plan_id=_stable_id("plan", need.metric, primary.connector_id, primary.dataset_id),
@@ -198,7 +207,7 @@ class FastLaneResolver:
             connector_id=primary.connector_id,
             dataset_id=primary.dataset_id,
             profile_id=primary.profile_id,
-            filters=self._build_filters(need=need, candidate=primary),
+            filters=primary_filters,
             date_start=need.time_start,
             date_end=need.time_end,
             granularity=need.granularity,
@@ -234,7 +243,7 @@ class FastLaneResolver:
         max_candidates: int = 5,
     ) -> list[MetricCandidate]:
         """Return the ranked source candidates for this need."""
-        _, ranked = self._rank_candidates_for_need(need, max_candidates=max_candidates)
+        _, ranked, _ = self._rank_candidates_for_need(need, max_candidates=max_candidates)
         return ranked
 
     def _rank_candidates_for_need(
@@ -243,8 +252,10 @@ class FastLaneResolver:
         *,
         max_candidates: int,
         prioritize_selected: bool = False,
-    ) -> tuple[str | None, list[MetricCandidate]]:
-        selected_metric, metric_candidates = self._resolve_metric_candidates(need.metric)
+    ) -> tuple[str | None, list[MetricCandidate], bool]:
+        selected_metric, metric_candidates, clarification_required = (
+            self._resolve_metric_candidates(need.metric)
+        )
         ranked: list[MetricCandidate] = []
         for metric_candidate in metric_candidates:
             metric_id = metric_candidate.metric_id
@@ -304,63 +315,75 @@ class FastLaneResolver:
             )
         )
 
-        return selected_metric, [
-            candidate.model_copy(update={"rank": rank}, deep=True)
-            for rank, candidate in enumerate(ranked[:max_candidates], start=1)
-        ]
+        return (
+            selected_metric,
+            [
+                candidate.model_copy(update={"rank": rank}, deep=True)
+                for rank, candidate in enumerate(ranked[:max_candidates], start=1)
+            ],
+            clarification_required,
+        )
 
     def _resolve_metric_candidates(
         self, metric_query: str
-    ) -> tuple[str | None, list[ResolvedMetricCandidate]]:
+    ) -> tuple[str | None, list[ResolvedMetricCandidate], bool]:
         query = metric_query.strip()
         if not query:
-            return None, []
+            return None, [], False
         if query in self._bindings.list_metric_ids():
-            return query, [
-                ResolvedMetricCandidate(
-                    metric_id=query,
-                    confidence=1.0,
-                    route="manual_binding",
-                    match_reason="source_binding_metric_id_exact",
-                    metadata={
-                        "search_plan": [
-                            {
-                                "step": "binding_registry_exact",
-                                "route": "manual_binding",
-                                "status": "matched",
-                                "candidate_count": 1,
-                            }
-                        ],
-                        "search_explanations": [
-                            "Metric resolved directly from curated source binding registry."
-                        ],
-                        "matched_alias": query,
-                    },
-                )
-            ]
+            return (
+                query,
+                [
+                    ResolvedMetricCandidate(
+                        metric_id=query,
+                        confidence=1.0,
+                        route="manual_binding",
+                        match_reason="source_binding_metric_id_exact",
+                        metadata={
+                            "search_plan": [
+                                {
+                                    "step": "binding_registry_exact",
+                                    "route": "manual_binding",
+                                    "status": "matched",
+                                    "candidate_count": 1,
+                                }
+                            ],
+                            "search_explanations": [
+                                "Metric resolved directly from curated source binding registry."
+                            ],
+                            "matched_alias": query,
+                        },
+                    )
+                ],
+                False,
+            )
         if query in self._contracts:
-            return query, [
-                ResolvedMetricCandidate(
-                    metric_id=query,
-                    confidence=1.0,
-                    route="lexical",
-                    match_reason="contract_metric_id_exact",
-                    metadata={
-                        "search_plan": [
-                            {
-                                "step": "contract_metric_exact",
-                                "route": "lexical",
-                                "status": "matched",
-                                "candidate_count": 1,
-                            }
-                        ],
-                        "search_explanations": [
-                            "Metric resolved directly from contract metric_id."
-                        ],
-                        "matched_alias": query,
-                    },
-                )
-            ]
+            return (
+                query,
+                [
+                    ResolvedMetricCandidate(
+                        metric_id=query,
+                        confidence=1.0,
+                        route="lexical",
+                        match_reason="contract_metric_id_exact",
+                        metadata={
+                            "search_plan": [
+                                {
+                                    "step": "contract_metric_exact",
+                                    "route": "lexical",
+                                    "status": "matched",
+                                    "candidate_count": 1,
+                                }
+                            ],
+                            "search_explanations": [
+                                "Metric resolved directly from contract metric_id."
+                            ],
+                            "matched_alias": query,
+                        },
+                    )
+                ],
+                False,
+            )
         response = self._searcher.search(query)
         ranked = [
             ResolvedMetricCandidate(
@@ -380,7 +403,7 @@ class FastLaneResolver:
         ]
         if ranked:
             selected = response.best_match if not response.needs_disambiguation else None
-            return selected.contract.metric_id if selected else None, ranked
+            return selected.contract.metric_id if selected else None, ranked, selected is None
         wildcard_bindings = self._bindings.search(query, limit=10)
         seen: set[str] = set()
         fallback: list[ResolvedMetricCandidate] = []
@@ -411,7 +434,7 @@ class FastLaneResolver:
                     },
                 )
             )
-        return None, fallback
+        return None, fallback, bool(fallback)
 
     def _score_binding(
         self,
@@ -469,9 +492,25 @@ class FastLaneResolver:
         }
 
     @staticmethod
-    def _build_filters(*, need: DataNeed, candidate: MetricCandidate) -> dict[str, list[str]]:
+    def _build_filters(
+        *, need: DataNeed, candidate: MetricCandidate
+    ) -> dict[str, list[str]] | None:
         filters = {key: list(values) for key, values in candidate.filters_template.items()}
         geography = (need.geography or "").strip()
-        if geography and "geo" not in filters and "country" not in filters:
+        if not geography:
+            return filters
+        geography_keys = [key for key in ("geo", "country") if key in filters]
+        if not geography_keys:
             filters["geo"] = [geography]
+            return filters
+        normalize_country = cast("Callable[[object], str]", catalog_read_api.normalize_country_code)
+        requested_country = normalize_country(geography)
+        for key in geography_keys:
+            declared_values = [value for value in filters[key] if value.strip()]
+            if not declared_values:
+                filters[key] = [geography]
+            elif requested_country and any(
+                normalize_country(value) != requested_country for value in declared_values
+            ):
+                return None
         return filters

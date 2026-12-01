@@ -75,12 +75,19 @@ class ResolveOutcome:
     telemetry: dict[str, object]
 
 
+@dataclass(frozen=True, slots=True)
+class _RetrievalOccurrence:
+    need: DataNeed
+    selected_metric_id: str | None = None
+    clarification_required: bool = False
+
+
 @dataclass(slots=True)
 class _ScopedResolveResult:
     plans: list[FetchPlan] = field(default_factory=list)
     candidates: list[tuple[MetricCandidate, DataNeed | None]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    unresolved: list[tuple[DataNeed, str | None]] = field(default_factory=list)
+    unresolved: list[_RetrievalOccurrence] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -960,7 +967,7 @@ class RetrievalService:
                     fallbacks.append(fallback)
                 elif bound_fallback_metric == bound_metric:
                     fallbacks.append(fallback.model_copy(update={"metric_id": bound_metric}))
-            if bound_metric is not None:
+            if bound_metric is not None and bound_metric != plan.metric_id:
                 plan = plan.model_copy(
                     update={
                         "metric_id": bound_metric,
@@ -1005,13 +1012,14 @@ class RetrievalService:
 
     def _scope_occurrence_results(
         self,
-        needs: Sequence[tuple[DataNeed, str | None]],
+        needs: Sequence[_RetrievalOccurrence],
         outputs: Sequence[tuple[list[FetchPlan], list[MetricCandidate]]],
         *,
         run_profile: CatalogRunProfile | None,
     ) -> _ScopedResolveResult:
         result = _ScopedResolveResult()
-        for (need, canonical_metric), (plans, candidates) in zip(needs, outputs, strict=True):
+        for occurrence, (plans, candidates) in zip(needs, outputs, strict=True):
+            need = occurrence.need
             retained_plans, retained_candidates, warnings = (
                 self._filter_known_incompatible_catalog_outputs(
                     plans, candidates, [need], run_profile=run_profile, originating_need=need
@@ -1020,8 +1028,8 @@ class RetrievalService:
             result.plans.extend(retained_plans)
             result.candidates.extend((candidate, need) for candidate in retained_candidates)
             result.warnings.extend(warnings)
-            if not retained_plans:
-                result.unresolved.append((need, canonical_metric))
+            if not retained_plans and not occurrence.clarification_required:
+                result.unresolved.append(occurrence)
         return result
 
     def _scope_fastlane_results(
@@ -1035,7 +1043,9 @@ class RetrievalService:
         if occurrences:
             result = self._scope_occurrence_results(
                 [
-                    (need, occurrence.selected_metric_id)
+                    _RetrievalOccurrence(
+                        need, occurrence.selected_metric_id, occurrence.clarification_required
+                    )
                     for need, occurrence in zip(data_needs, occurrences, strict=True)
                 ],
                 [
@@ -1061,7 +1071,9 @@ class RetrievalService:
                 candidates=[(candidate, None) for candidate in candidates],
                 warnings=warnings,
                 unresolved=[
-                    (need, None) for need in data_needs if need.metric not in served_metrics
+                    _RetrievalOccurrence(need)
+                    for need in data_needs
+                    if need.metric not in served_metrics
                 ],
             )
             result.warnings.extend(
@@ -1099,9 +1111,7 @@ class RetrievalService:
             fastlane_enabled = _flag("POLISYOS_RETRIEVAL_FASTLANE_ENABLED", default=True)
             explore_enabled = _flag("POLISYOS_RETRIEVAL_EXPLORE_ENABLED", default=True)
 
-            unresolved: list[tuple[DataNeed, str | None]] = [
-                (need, None) for need in request.data_needs
-            ]
+            unresolved = [_RetrievalOccurrence(need) for need in request.data_needs]
             if request.mode in {"fastlane", "hybrid"} and fastlane_enabled:
                 phase_start = time.perf_counter()
                 fast = self._scope_fastlane_results(request.data_needs, run_profile=run_profile)
@@ -1165,19 +1175,19 @@ class RetrievalService:
                 else:
                     phase_start = time.perf_counter()
                     metric_selections: dict[str, set[str | None]] = {}
-                    for need, metric_id in unresolved:
-                        metric_selections.setdefault(need.metric, set()).add(metric_id)
+                    for occurrence in unresolved:
+                        metric_selections.setdefault(occurrence.need.metric, set()).add(
+                            occurrence.selected_metric_id
+                        )
                     selected_metric_ids = {
                         query: metric
                         for query, selections in metric_selections.items()
-                        if len(selections) == 1
-                        and (metric := next(iter(selections))) is not None
-                        and metric != query
+                        if len(selections) == 1 and (metric := next(iter(selections))) is not None
                     }
                     explore_needs = (
                         request.data_needs
                         if request.mode == "explorelane"
-                        else [need for need, _ in unresolved]
+                        else [occurrence.need for occurrence in unresolved]
                     )
                     discover_outcome = self.discover(data_needs=explore_needs)
                     warnings.extend(discover_outcome.warnings)
@@ -1196,10 +1206,26 @@ class RetrievalService:
                     warnings.extend(scope_warnings)
                     explore_candidates = scoped_discovery_candidates
                     existing_metric_ids = {plan.metric_id for plan in fetch_plans}
+                    plan_candidates = explore_candidates
                     if request.mode == "hybrid":
                         existing_metric_ids.difference_update(need.metric for need in explore_needs)
+                        # Descriptor similarity can suggest a source, but a hybrid
+                        # request can auto-select only an exact binding to its metric.
+                        plan_candidates = [
+                            candidate
+                            for candidate in explore_candidates
+                            if (metric_id := selected_metric_ids.get(candidate.metric_id))
+                            and self._catalog_dataset_id_for_target(
+                                metric_id=metric_id,
+                                connector_id=candidate.connector_id,
+                                request_dataset_id=candidate.dataset_id,
+                                profile_id=candidate.profile_id,
+                                run_profile=run_profile,
+                            )
+                            is not None
+                        ]
                     explore_plans = self._build_plans_from_discovery(
-                        candidates=explore_candidates,
+                        candidates=plan_candidates,
                         existing_metric_ids=existing_metric_ids,
                         data_needs=explore_needs,
                     )
@@ -1906,7 +1932,7 @@ class RetrievalService:
 
     def _resolve_via_catalog(
         self,
-        unresolved: list[tuple[DataNeed, str | None]],
+        unresolved: list[_RetrievalOccurrence],
         *,
         run_profile: CatalogRunProfile | None = None,
         warnings: list[str] | None = None,
@@ -1929,9 +1955,9 @@ class RetrievalService:
         return [
             self._resolve_via_catalog_rows(
                 [
-                    need.model_copy(update={"metric": canonical_metric})
-                    if canonical_metric
-                    else need
+                    occurrence.need.model_copy(update={"metric": occurrence.selected_metric_id})
+                    if occurrence.selected_metric_id
+                    else occurrence.need
                 ],
                 run_profile=run_profile,
                 warnings=warnings,
@@ -1939,7 +1965,7 @@ class RetrievalService:
                 source_reason=reason,
                 plan_admission=admit,
             )
-            for need, canonical_metric in unresolved
+            for occurrence in unresolved
         ]
 
     def _resolve_via_catalog_rows(

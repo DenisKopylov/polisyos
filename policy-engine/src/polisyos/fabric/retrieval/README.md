@@ -100,6 +100,19 @@ plans or imply a run-profile admission. The country normalizer is reused through
 the catalog read API facade. This does not prove fetched-row scope or scientific
 availability.
 
+FastLane carries a clarification decision with its originating need. Hybrid
+resolution keeps the ranked alternatives advisory and skips later source
+selection for that need. A true miss may still discover metadata candidates.
+An automatic ExploreLane plan requires an exact Catalog target for the
+selected metric. Hybrid requests can disable discovery with
+`allow_explore_fallback=false`. Explicit `explorelane` mode remains available.
+FastLane uses each selected source template for its own request. An explicit
+country request fills an empty declared geography field. A nonempty fixed
+value must establish the same country before FastLane uses that template for
+an automatic primary or fallback plan. Templates without a geographic field
+still use the generic `geo` request filter. Connector-specific interpretation
+of that default requires its own verification.
+
 ## Purpose
 
 Use this package when you need the bridge between catalog knowledge and actual

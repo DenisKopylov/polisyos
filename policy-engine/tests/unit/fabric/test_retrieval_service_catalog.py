@@ -1443,11 +1443,8 @@ def test_retrieval_service_reports_resolution_route_breakdown(tmp_path) -> None:
     assert outcome.telemetry["resolution_routes"]["selected"] == {"semantic": 1}
 
 
-def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Exercise the same selected curated owner through FastLane and RetrievalService."""
-    monkeypatch.setenv("POLISYOS_RETRIEVAL_FASTLANE_ENABLED", "true")
+@pytest.fixture
+def labour_curated_dir(tmp_path: Path) -> tuple[Path, str, str]:
     adult = "local.labour.adult"
     youth = "local.labour.youth"
     curated_metrics = (
@@ -1495,6 +1492,15 @@ def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
     )
     (tmp_path / "data_contracts.json").write_text(contracts.model_dump_json(), encoding="utf-8")
     (tmp_path / "source_bindings.json").write_text(bindings.model_dump_json(), encoding="utf-8")
+    return tmp_path, adult, youth
+
+
+def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
+    labour_curated_dir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the same selected curated owner through FastLane and RetrievalService."""
+    monkeypatch.setenv("POLISYOS_RETRIEVAL_FASTLANE_ENABLED", "true")
+    tmp_path, adult, youth = labour_curated_dir
     fastlane = FastLaneResolver(curated_dir=tmp_path)
     retrieval = RetrievalService(curated_dir=tmp_path, cas_root=tmp_path / "cas", fastlane=fastlane)
 
@@ -1720,53 +1726,306 @@ def test_real_repeated_needs_keep_scopes_and_unresolved_occurrences(
     assert len(candidate_ids) == len(set(candidate_ids)) == 2
 
 
+class _RecordedRouteRegistry:
+    def __init__(
+        self,
+        descriptors: dict[str, str],
+        *,
+        connector_id: str = "worldbank.wdi",
+        rejected_previews: tuple[str, ...] = (),
+    ) -> None:
+        self.descriptors = descriptors
+        self.connector_id = connector_id
+        self.rejected_previews = rejected_previews
+        self.browse_calls: list[str] = []
+        self.requests: list[FetchRequest] = []
+
+    async def list_datasets(self, handle: str):
+        self.browse_calls.append(handle)
+        for dataset_id, name in self.descriptors.items():
+            yield SimpleNamespace(
+                dataset_id=dataset_id, name=name, description="", tags=(), supports_filters=("geo",)
+            )
+
+    async def get_dataset_schema(self, handle: str, dataset_id: str):
+        assert handle == self.connector_id
+        assert dataset_id in self.descriptors
+        return {}
+
+    async def fetch(self, handle: str, request: FetchRequest) -> FetchResult[dict[str, object]]:
+        assert handle == self.connector_id
+        self.requests.append(request)
+        stamp = datetime(2026, 1, 1, tzinfo=UTC)
+        return FetchResult(
+            data=[{"value": 1}],
+            row_count=1,
+            schema_id="schema.recorded",
+            schema_version="1.0",
+            version=DataVersion(
+                strategy=VersionStrategy.TIMESTAMP, value="recorded", timestamp=stamp
+            ),
+            fetched_at=stamp,
+            completeness=0.1 if request.dataset_id in self.rejected_previews else 1.0,
+            quality_tier=QualityTier.SILVER,
+            quality_flags=[],
+        )
+
+    def query_entries(self, *, capabilities):
+        return [
+            SimpleNamespace(
+                short_id=self.connector_id,
+                metadata=SimpleNamespace(
+                    namespace=self.connector_id.split(".", 1)[0], observed_latency_ms=20
+                ),
+            )
+        ]
+
+    def get(self, connector_id: str, *, enable_cache: bool = False):
+        assert connector_id == self.connector_id
+        return self
+
+    def get_default_config(self, connector_id: str) -> ConnectionConfig:
+        return ConnectionConfig(url="https://example.test/recorded-data")
+
+    async def get_connection(self, connector_id: str, config: ConnectionConfig) -> str:
+        return connector_id
+
+    async def release_connection(self, connector_id: str, handle: str) -> None:
+        assert connector_id == handle
+
+
+def test_hybrid_keeps_clarification_through_catalog_and_live_discovery(
+    labour_curated_dir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    curated, adult, youth = labour_curated_dir
+    monkeypatch.setenv("POLISYOS_RETRIEVAL_FASTLANE_ENABLED", "true")
+    monkeypatch.setenv("POLISYOS_RETRIEVAL_EXPLORE_ENABLED", "true")
+    profiles = _install_builtin_worldbank_profile_scope(monkeypatch)
+    catalog = _actual_scope_catalog(curated, profile_registry=profiles)
+    registry = _RecordedRouteRegistry(
+        {"scope_dataset": "Survey employment adult participation context volcanic tephra"}
+    )
+    catalog_queries: list[str] = []
+    read_bindings = catalog.resolve_metric_bindings
+
+    def observe_bindings(metric_name: str, *, top_k: int | None = 20):
+        catalog_queries.append(metric_name)
+        return read_bindings(metric_name, top_k=top_k)
+
+    monkeypatch.setattr(catalog, "resolve_metric_bindings", observe_bindings)
+    service = RetrievalService(
+        curated_dir=curated,
+        dataset_catalog=catalog,
+        profiles=profiles,
+        registry=registry,  # type: ignore[arg-type]
+    )
+    ambiguous = DataNeed(metric="survey employment")
+    below_threshold = DataNeed(metric="participation context")
+    unmatched = DataNeed(metric="volcanic tephra")
+    try:
+        result = service.resolve(
+            DataResolveRequest(data_needs=[ambiguous, below_threshold, unmatched])
+        )
+        assert result.fetch_plans == []
+        assert catalog_queries == [unmatched.metric]
+        assert registry.browse_calls == ["worldbank.wdi"]
+        assert {item.metric_id for item in result.candidates if item.source_lane == "fastlane"} == {
+            adult,
+            youth,
+        }
+        assert [
+            (item.metric_id, item.dataset_id)
+            for item in result.candidates
+            if item.source_lane == "explorelane"
+        ] == [(unmatched.metric, "scope_dataset")]
+        for need in (ambiguous, below_threshold):
+            assert f"FastLane metric '{need.metric}' needs clarification before execution" in (
+                result.warnings
+            )
+
+        disabled = service.resolve(
+            DataResolveRequest(data_needs=[unmatched], allow_explore_fallback=False)
+        )
+        assert disabled.candidates == disabled.fetch_plans == []
+        assert registry.browse_calls == ["worldbank.wdi"]
+        explicit = service.resolve(DataResolveRequest(data_needs=[unmatched], mode="explorelane"))
+        assert [item.dataset_id for item in explicit.fetch_plans] == ["scope_dataset"]
+        assert registry.browse_calls == ["worldbank.wdi"] * 2
+
+        no_bindings = RetrievalService(
+            curated_dir=curated,
+            dataset_catalog=catalog,
+            profiles=profiles,
+            registry=registry,  # type: ignore[arg-type]
+            fastlane=FastLaneResolver(
+                curated_dir=curated,
+                bindings_filename="no_bindings.json",
+                connector_registry=registry,  # type: ignore[arg-type]
+            ),
+        )
+        catalog_queries.clear()
+        no_transport = no_bindings.resolve(DataResolveRequest(data_needs=[ambiguous]))
+        assert no_transport.candidates == no_transport.fetch_plans == []
+        assert f"FastLane metric '{ambiguous.metric}' needs clarification before execution" in (
+            no_transport.warnings
+        )
+        assert catalog_queries == []
+        assert registry.browse_calls == ["worldbank.wdi"] * 2
+
+        selected = DataNeed(metric="adult participation")
+        unbound = no_bindings.resolve(DataResolveRequest(data_needs=[selected]))
+        assert unbound.fetch_plans == []
+        assert [(item.metric_id, item.source_lane) for item in unbound.candidates] == [
+            (selected.metric, "explorelane")
+        ]
+        assert catalog_queries == [adult]
+        assert registry.browse_calls == ["worldbank.wdi"] * 3
+        assert registry.requests == []
+    finally:
+        catalog.close()
+
+
+@pytest.mark.parametrize("include_conflicting_templates", [False, True])
+def test_fastlane_preview_fallback_keeps_exact_requested_geography_and_dates(
+    labour_curated_dir,
+    include_conflicting_templates: bool,
+) -> None:
+    curated, metric, _ = labour_curated_dir
+    connector_id = "recorded.labour"
+    source_templates = [("primary", {"country": ["DE"], "estimate": ["primary"]})]
+    if include_conflicting_templates:
+        source_templates.extend(
+            [
+                ("foreign", {"country": ["FRA"], "estimate": ["wrong"]}),
+                ("multi_country", {"country": ["DEU", "FRA"], "estimate": ["broad"]}),
+                ("unknown_country", {"country": ["Atlantis"], "estimate": ["unverified"]}),
+            ]
+        )
+    source_templates.append(("fallback", {"estimate": ["secondary"]}))
+    bindings = SourceBindingCollection(
+        bindings=[
+            SourceBinding(
+                metric_id=metric,
+                connector_id=connector_id,
+                dataset_id=dataset_id,
+                filters_template=filters,
+                priority=priority,
+            )
+            for priority, (dataset_id, filters) in enumerate(source_templates, start=1)
+        ]
+    )
+    (curated / "source_bindings.json").write_text(bindings.model_dump_json(), encoding="utf-8")
+    registry = _RecordedRouteRegistry({}, connector_id=connector_id, rejected_previews=("primary",))
+    service = RetrievalService(curated_dir=curated, registry=registry)  # type: ignore[arg-type]
+    need = DataNeed(metric=metric, geography="DEU", time_start="2022-01-01", time_end="2022-12-31")
+    outcome = service.resolve(DataResolveRequest(data_needs=[need], mode="fastlane"))
+    (plan,) = outcome.fetch_plans
+    assert plan.metric_id == metric
+    assert [fallback.metric_id for fallback in plan.fallbacks] == [metric]
+    assert [fallback.dataset_id for fallback in plan.fallbacks] == ["fallback"]
+
+    strict = service.preview(plan, allow_fallback=False)
+    assert not strict.preview.coverage_ok and not strict.fallback_used
+    assert [request.dataset_id for request in registry.requests] == ["primary"]
+    registry.requests.clear()
+
+    selected = service.preview(plan)
+    assert selected.fallback_used and selected.preview.coverage_ok
+    assert selected.used_plan.metric_id == metric
+    assert [request.dataset_id for request in registry.requests] == ["primary", "fallback"]
+    assert [dict(request.filters) for request in registry.requests] == [
+        {"country": ("DE",), "estimate": ("primary",)},
+        {"geo": ("DEU",), "estimate": ("secondary",)},
+    ]
+    assert all(
+        (request.date_start, request.date_end)
+        == (datetime(2022, 1, 1, tzinfo=UTC), datetime(2022, 12, 31, tzinfo=UTC))
+        for request in registry.requests
+    )
+
+
+def test_worldbank_preview_fallback_fills_declared_empty_country_filter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.fabric.connectors.registry import ConnectorRegistry
+    from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
+
+    metric = "fixture.worldbank.nominal_gdp_per_capita"
+    indicator = "NY.GDP.PCAP.CD"
+    bindings = SourceBindingCollection(
+        bindings=[
+            SourceBinding(
+                metric_id=metric,
+                connector_id="worldbank.wdi",
+                dataset_id=indicator,
+                filters_template={"country": countries, "frequency": ["Y"], "mrnev": [limit]},
+                priority=priority,
+            )
+            for priority, (countries, limit) in enumerate(((["DE"], "1"), ([], "2")), start=1)
+        ]
+    )
+    (tmp_path / "source_bindings.json").write_text(bindings.model_dump_json(), encoding="utf-8")
+    contacts: list[tuple[str, str, str, str]] = []
+
+    async def replay_json(self, handle, url: str, *, params: dict[str, str]):
+        rows = []
+        if "page" in params:
+            contacts.append((url, params["date"], params["frequency"], params["mrnev"]))
+            if params["mrnev"] == "1":
+                refusal = {"message": "recorded provider refusal"}
+                return refusal, {}, json.dumps(refusal).encode("utf-8")
+            rows.append(
+                {
+                    "indicator": {"id": indicator, "value": "GDP per capita (current US$)"},
+                    "country": {"id": "DE", "value": "Germany"},
+                    "countryiso3code": "DEU",
+                    "date": "2022",
+                    "value": 42.0,
+                    "unit": "",
+                    "obs_status": "",
+                    "decimal": 1,
+                }
+            )
+        body = [{"page": 1, "pages": 1, "total": len(rows)}, rows]
+        return body, {}, json.dumps(body).encode("utf-8")
+
+    monkeypatch.setattr(WorldBankConnector, "_resilient_request_json", replay_json)
+    registry = ConnectorRegistry()
+    endpoint = "https://example.test/worldbank"
+    registry.register(WorldBankConnector, config=ConnectionConfig(url=endpoint))
+    service = RetrievalService(curated_dir=tmp_path, registry=registry)
+    outcome = service.resolve(
+        DataResolveRequest(
+            mode="fastlane",
+            data_needs=[
+                DataNeed(
+                    metric=metric, geography="DE", time_start="2022-01-01", time_end="2022-12-31"
+                )
+            ],
+        )
+    )
+    (plan,) = outcome.fetch_plans
+    result = service.preview(plan)
+    assert result.preview.coverage_ok and result.fallback_used
+    assert result.preview.row_count == 1
+    assert (result.used_plan.metric_id, result.used_plan.dataset_id) == (metric, indicator)
+    assert contacts == [
+        (f"{endpoint}/country/DE/indicator/{indicator}", "2022:2022", "Y", limit)
+        for limit in ("1", "2")
+    ]
+
+
 def test_real_explore_descriptor_uses_selected_canonical_catalog_scope(
     scoped_alias_retrieval,
 ) -> None:
     scoped = scoped_alias_retrieval
     curated = scoped._fastlane.binding_registry.curated_dir
-    browse_calls: list[str] = []
-
-    class _DescriptorConnector:
-        async def list_datasets(self, handle: str):
-            browse_calls.append(handle)
-            for dataset_id in ("scope_dataset", "alternate_dataset"):
-                yield SimpleNamespace(
-                    dataset_id=dataset_id,
-                    name="Scoped economy scope metric",
-                    description="GDP by country and year",
-                    tags=(),
-                    supports_filters=("country",),
-                )
-
-        async def get_dataset_schema(self, handle: str, dataset_id: str):
-            assert handle == "worldbank.wdi"
-            assert dataset_id in {"scope_dataset", "alternate_dataset"}
-            return {}
-
-    class _DescriptorRegistry:
-        def query_entries(self, *, capabilities):
-            return [
-                SimpleNamespace(
-                    short_id="worldbank.wdi",
-                    metadata=SimpleNamespace(namespace="worldbank", observed_latency_ms=20),
-                )
-            ]
-
-        def get(self, connector_id, *, enable_cache=False):
-            assert connector_id == "worldbank.wdi"
-            return _DescriptorConnector()
-
-        def get_default_config(self, connector_id):
-            return ConnectionConfig(url="https://example.test/worldbank")
-
-        async def get_connection(self, connector_id, config):
-            return connector_id
-
-        async def release_connection(self, connector_id, handle):
-            assert connector_id == handle
-
-    registry = _DescriptorRegistry()
+    registry = _RecordedRouteRegistry(
+        {
+            "scope_dataset": "Scoped economy scope metric",
+            "alternate_dataset": "Scoped economy scope metric",
+        }
+    )
     service = RetrievalService(
         curated_dir=curated,
         dataset_catalog=scoped._dataset_catalog,
@@ -1816,7 +2075,7 @@ def test_real_explore_descriptor_uses_selected_canonical_catalog_scope(
             ]
             if metric != plan.metric_id:
                 assert plan.metadata["matched_alias"] == metric
-    assert browse_calls == ["worldbank.wdi"] * 4
+    assert registry.browse_calls == ["worldbank.wdi"] * 4
 
 
 def test_legacy_fastlane_result_does_not_adopt_a_disputed_occurrence(tmp_path: Path) -> None:

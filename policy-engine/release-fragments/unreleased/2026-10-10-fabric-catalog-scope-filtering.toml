@@ -22,8 +22,11 @@ evidence = [
   "tests/unit/fabric/test_retrieval_service_catalog.py::test_resolve_filters_explore_candidates_and_preserves_raw_index",
   "tests/unit/data_forge/read_api/test_catalog_graph_builders.py::test_country_normalizer_is_exported_by_catalog_read_api",
   "tests/unit/fabric/test_retrieval_service_catalog.py::test_explore_lane_cannot_reselect_known_incompatible_catalog_target",
+  "tests/unit/fabric/test_retrieval_service_catalog.py::test_hybrid_keeps_clarification_through_catalog_and_live_discovery",
+  "tests/unit/fabric/test_retrieval_service_catalog.py::test_fastlane_preview_fallback_keeps_exact_requested_geography_and_dates",
+  "tests/unit/fabric/test_retrieval_service_catalog.py::test_worldbank_preview_fallback_fills_declared_empty_country_filter",
 ]
-compatibility = "DataNeed, FetchPlan, and ResolveOutcome schemas are unchanged. Known-incompatible targets are removed from selected plans, public ResolveOutcome candidates, and plan fallbacks. Partial overlap, identity ambiguity, and missing coverage remain unverified; C05 reconciliation, profile-admission, and exact material-read refusals propagate. The standalone discovery endpoint remains candidate-only and has no selected run-profile."
+compatibility = "DataNeed, FetchPlan, and ResolveOutcome schemas are unchanged. Known-incompatible targets are removed from selected plans, public ResolveOutcome candidates, and plan fallbacks. Partial overlap, identity ambiguity, and missing coverage remain unverified. C05 reconciliation, profile-admission, and exact material-read refusals propagate. The standalone discovery endpoint remains candidate-only and has no selected run-profile. A FastLane clarification prevents hybrid source selection for that need. Unbound discoveries remain advisory in hybrid mode. FastLane checks fixed geographic filters for an exact country request and fills empty declared geography fields."
 change_class = "runtime-selection-behavior"
 surface_classification = "public_stable: polisyos.fabric.retrieval ResolveOutcome warnings, fetch plans, and candidates; public_experimental: polisyos.data_forge.read_api.catalog.normalize_country_code"
 public_surface_inventory_reviewed = false

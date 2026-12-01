@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 const { useRunsSampleMock } = vi.hoisted(() => ({
@@ -56,11 +56,16 @@ vi.mock("@/shared/i18n/LocaleProvider", () => ({
     setLocale: vi.fn(),
     t: (key: string) => key,
   }),
+  useOptionalI18n: () => ({ t: (key: string) => key }),
 }));
 vi.mock("@/shared/ui/trust-view", () => ({
   TrustViewToggle: () => null,
 }));
 
+import {
+  EpochSemanticsProvider,
+  type EpochSemantics,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import Header from "./Header";
 
 function renderHeader() {
@@ -69,6 +74,31 @@ function renderHeader() {
       <Header />
     </MemoryRouter>,
   );
+}
+
+function renderHeaderWithParentEpoch(epoch: EpochSemantics) {
+  return render(
+    <MemoryRouter initialEntries={["/runs"]}>
+      <EpochSemanticsProvider value={epoch}>
+        <Header />
+      </EpochSemanticsProvider>
+    </MemoryRouter>,
+  );
+}
+
+function expectReviewEpochNonreceipt() {
+  const readout = screen.getByTestId("header-review-required-readout");
+  const limitation = within(readout).getByTestId(
+    "header-review-epoch-limitation",
+  );
+  expect(
+    within(limitation).getByText("epochChrome.notEstablished", {
+      selector: "summary",
+    }),
+  ).toBeInTheDocument();
+  expect(
+    within(limitation).getByTestId("time-semantics-epoch-status"),
+  ).toHaveTextContent("epochChrome.status.not_established");
 }
 
 describe("Header", () => {
@@ -88,6 +118,7 @@ describe("Header", () => {
     expect(
       screen.queryByText("shell.header.queueStable"),
     ).not.toBeInTheDocument();
+    expectReviewEpochNonreceipt();
   });
 
   it("derives review-required and sample-clear labels only from complete owner facts", () => {
@@ -108,6 +139,7 @@ describe("Header", () => {
     });
     expect(review).toHaveAttribute("data-presentation-tone", "warn");
     expect(review).toHaveTextContent("shell.header.runsInReview");
+    expectReviewEpochNonreceipt();
 
     useRunsSampleMock.mockReturnValue({
       data: {
@@ -127,6 +159,7 @@ describe("Header", () => {
     expect(review).toHaveTextContent(
       "shell.header.noRunsRequireReviewInSample",
     );
+    expectReviewEpochNonreceipt();
   });
 
   it("keeps unrecognized owner values out of both current review totals", () => {
@@ -150,6 +183,7 @@ describe("Header", () => {
     expect(
       screen.queryByText("shell.header.noRunsRequireReviewInSample"),
     ).not.toBeInTheDocument();
+    expectReviewEpochNonreceipt();
   });
 
   it("keeps a partial sample unknown but preserves an observed positive review", () => {
@@ -180,6 +214,7 @@ describe("Header", () => {
     expect(
       screen.queryByText("shell.header.queueStable"),
     ).not.toBeInTheDocument();
+    expectReviewEpochNonreceipt();
 
     useRunsSampleMock.mockReturnValue({
       data: {
@@ -204,5 +239,35 @@ describe("Header", () => {
     });
     expect(review).toHaveAttribute("data-authority-recognition", "recognized");
     expect(review).toHaveAttribute("data-presentation-tone", "warn");
+    expectReviewEpochNonreceipt();
+  });
+
+  it("keeps the review sample epoch unestablished under an unrelated current parent", () => {
+    const epochRef = `sha256:${"a".repeat(64)}`;
+    useRunsSampleMock.mockReturnValue({
+      data: {
+        runs: [{ decision_review_required: true }],
+        page: { count: 1, total: 1, next_cursor: null },
+      },
+    });
+
+    renderHeaderWithParentEpoch({
+      asOf: "2026-12-01T12:00:00Z",
+      asOfReason: null,
+      currentEpochRef: epochRef,
+      epochRefs: [epochRef],
+      kind: "admitted",
+      projectionSemanticHash: `sha256:${"b".repeat(64)}`,
+      revalidationRequired: false,
+      status: "current",
+      validityStatus: "active",
+    });
+
+    expect(
+      screen.getByText("shell.header.runsInReview", {
+        selector: '[data-authority-source="review_required_aggregate"]',
+      }),
+    ).toHaveAttribute("data-presentation-tone", "warn");
+    expectReviewEpochNonreceipt();
   });
 });

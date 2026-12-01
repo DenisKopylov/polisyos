@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
 
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
+
 import { AccessibilityEvidence } from "../components/AccessibilityEvidence";
 import { ClaimPostureRegister } from "../components/ClaimPostureRegister";
 import { PostureMethodology } from "../components/PostureMethodology";
@@ -95,6 +100,10 @@ export default function TrustPosturePage() {
               </button>
             </div>
 
+            <TimeSemanticsLabel
+              epochSemantics={epochNonreceipt()}
+              payloadAsOf={result.register.register_as_of}
+            />
             <ClaimPostureRegister
               audience={audience}
               register={result.register}

@@ -4,11 +4,19 @@ import { resolve } from "node:path";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  EpochSemanticsProvider,
+  useEpochSemantics,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { renderWithProviders } from "@/test/render";
 
 const artifactBytes = readFileSync(
   resolve(process.cwd(), "public/atlas/trust-claim-posture.v1.json"),
 );
+const artifactValue = JSON.parse(artifactBytes.toString("utf8")) as {
+  claims: Array<{ effective_state: string; subject: string | null }>;
+  register_as_of: string;
+};
 const identityDocument = readFileSync(
   resolve(
     process.cwd(),
@@ -37,6 +45,25 @@ function deriveRatifiedIdentity() {
 }
 
 const ratifiedIdentity = deriveRatifiedIdentity();
+const enclosingCurrentEpoch = {
+  asOf: "2026-12-01T00:00:00Z",
+  asOfReason: null,
+  currentEpochRef: `sha256:${"c".repeat(64)}`,
+  epochRefs: [`sha256:${"c".repeat(64)}`],
+  kind: "admitted",
+  projectionSemanticHash: `sha256:${"d".repeat(64)}`,
+  revalidationRequired: false,
+  status: "current",
+  validityStatus: "active",
+} as const;
+
+function EnclosingEpochStatusProbe() {
+  return (
+    <output data-testid="enclosing-epoch-status">
+      {useEpochSemantics().status}
+    </output>
+  );
+}
 
 describe("TrustPosturePage", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -50,11 +77,18 @@ describe("TrustPosturePage", () => {
       ),
     );
     const { default: TrustPosturePage } = await import("./TrustPosturePage");
-    const view = renderWithProviders(<TrustPosturePage />, {
-      initialEntries: ["/trust"],
-    });
+    const view = renderWithProviders(
+      <EpochSemanticsProvider value={enclosingCurrentEpoch}>
+        <EnclosingEpochStatusProbe />
+        <TrustPosturePage />
+      </EpochSemanticsProvider>,
+      { initialEntries: ["/trust"] },
+    );
 
     expect(await screen.findByTestId("trust-posture-page")).toBeInTheDocument();
+    expect(screen.getByTestId("enclosing-epoch-status")).toHaveTextContent(
+      "current",
+    );
     await waitFor(() =>
       expect(
         view.container.querySelectorAll("[data-trust-claim-row]").length,
@@ -64,10 +98,34 @@ describe("TrustPosturePage", () => {
       "aria-pressed",
       "true",
     );
+    expect(
+      screen.getByTestId("time-semantics-payload-as-of"),
+    ).toHaveTextContent(artifactValue.register_as_of);
+    expect(screen.getByTestId("time-semantics-epoch-status")).toHaveTextContent(
+      /not established/i,
+    );
+    expect(screen.getByTestId("time-semantics-revalidation")).toHaveTextContent(
+      /not established/i,
+    );
 
     const claimBearingBefore = [
       ...view.container.querySelectorAll("[data-trust-claim-bearing]"),
     ].map((node) => node.textContent);
+    const selectedSystemIdentity = artifactValue.claims.find(
+      (claim) => claim.subject === "system_identity",
+    );
+    expect(selectedSystemIdentity).toBeDefined();
+    const systemIdentityRow = [
+      ...view.container.querySelectorAll("[data-trust-claim-row]"),
+    ].find(
+      (row) =>
+        row.querySelector("[data-trust-subject]")?.textContent ===
+        selectedSystemIdentity!.subject,
+    );
+    expect(systemIdentityRow).toBeDefined();
+    expect(
+      systemIdentityRow?.querySelector("[data-trust-effective-state]"),
+    ).toHaveTextContent(selectedSystemIdentity!.effective_state);
     expect(
       view.container.querySelectorAll("[data-trust-evidence-detail]"),
     ).toHaveLength(0);
@@ -92,6 +150,12 @@ describe("TrustPosturePage", () => {
       ratifiedIdentity.statement,
     );
     expect(
+      screen.getByTestId("time-semantics-payload-as-of"),
+    ).toHaveTextContent(artifactValue.register_as_of);
+    expect(screen.getByTestId("time-semantics-epoch-status")).toHaveTextContent(
+      /not established/i,
+    );
+    expect(
       [...view.container.querySelectorAll("[data-trust-anti-role]")].map(
         (node) => node.textContent,
       ),
@@ -101,17 +165,29 @@ describe("TrustPosturePage", () => {
 
   /* eslint-enable testing-library/no-node-access, testing-library/no-container */
 
-  it("fails visibly unavailable instead of retaining a previous posture", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => Promise.resolve(new Response("{}", { status: 200 }))),
-    );
-    const { default: TrustPosturePage } = await import("./TrustPosturePage");
-    renderWithProviders(<TrustPosturePage />, { initialEntries: ["/trust"] });
+  it.each([
+    ["missing", 404, "not found"],
+    ["corrupt", 200, "{}"],
+  ] as const)(
+    "fails visibly unavailable without temporal semantics for a %s artifact",
+    async (_kind, status, body) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Promise.resolve(new Response(body, { status }))),
+      );
+      const { default: TrustPosturePage } = await import("./TrustPosturePage");
+      renderWithProviders(<TrustPosturePage />, { initialEntries: ["/trust"] });
 
-    expect(
-      await screen.findByTestId("trust-posture-unavailable"),
-    ).toHaveTextContent(/unavailable/i);
-    expect(screen.queryByTestId("trust-posture-register")).toBeNull();
-  });
+      expect(
+        screen.queryByTestId("time-semantics-payload-as-of"),
+      ).not.toBeInTheDocument();
+      expect(
+        await screen.findByTestId("trust-posture-unavailable"),
+      ).toHaveTextContent(/unavailable/i);
+      expect(
+        screen.queryByTestId("time-semantics-payload-as-of"),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId("trust-posture-register")).toBeNull();
+    },
+  );
 });

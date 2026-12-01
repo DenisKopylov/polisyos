@@ -24,6 +24,10 @@ import { JanusGlyph } from "@/shared/brand/JanusGlyph";
 import { Badge, Button } from "@polisyos/atlas-ui";
 import { TrustViewToggle } from "@/shared/ui/trust-view";
 import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
+import {
   authorityStatusBadgeProps,
   issueReviewRequiredPresentation,
 } from "@/shared/ui/AuthorityStatusPresentation";
@@ -136,16 +140,35 @@ export default function Header() {
               {t("shell.header.capabilities")}:{" "}
               {capabilityCount ?? t("common.unknown")}
             </Badge>
-            <Badge {...authorityStatusBadgeProps(reviewPresentation)}>
-              {reviewRuns > 0
-                ? sampleComplete
-                  ? t("shell.header.runsInReview", { count: reviewRuns })
-                  : t("shell.header.runsInReviewSample", { count: reviewRuns })
-                : sampleComplete &&
-                    reviewPresentation.recognition === "recognized"
-                  ? t("shell.header.noRunsRequireReviewInSample")
-                  : t("shell.header.reviewSampleUnknown")}
-            </Badge>
+            <div
+              className="grid gap-1"
+              data-testid="header-review-required-readout"
+            >
+              <Badge {...authorityStatusBadgeProps(reviewPresentation)}>
+                {reviewRuns > 0
+                  ? sampleComplete
+                    ? t("shell.header.runsInReview", { count: reviewRuns })
+                    : t("shell.header.runsInReviewSample", {
+                        count: reviewRuns,
+                      })
+                  : sampleComplete &&
+                      reviewPresentation.recognition === "recognized"
+                    ? t("shell.header.noRunsRequireReviewInSample")
+                    : t("shell.header.reviewSampleUnknown")}
+              </Badge>
+              <details
+                className="text-xs"
+                data-testid="header-review-epoch-limitation"
+              >
+                <summary className="text-muted cursor-pointer">
+                  {t("epochChrome.notEstablished")}
+                </summary>
+                <TimeSemanticsLabel
+                  className="mt-2"
+                  epochSemantics={epochNonreceipt()}
+                />
+              </details>
+            </div>
           </>
         )}
         <Button

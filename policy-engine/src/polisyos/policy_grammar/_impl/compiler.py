@@ -40,7 +40,7 @@ class PolicyGrammarCompiler:
         concept_spine_refs: PolicyGrammarConceptSpineRefs,
     ) -> UniversalPolicyDesignCase:
         """Compile intent, authority profile, and concept-spine refs into W6.A facets."""
-        if intent.policy_spec is not None and len(intent.policy_spec.interventions) > 1:
+        if intent.policy_spec is not None and len(intent.policy_spec.interventions) != 1:
             return self._compile_components(
                 intent=intent,
                 authority_profile=authority_profile,
@@ -121,6 +121,14 @@ class PolicyGrammarCompiler:
         if policy is None:
             raise ValueError("component compilation requires PolicySpec")
         blockers: list[UniversalPolicyGrammarBlocker] = []
+        if not policy.interventions:
+            blockers.append(
+                UniversalPolicyGrammarBlocker(
+                    code="policy_grammar_explicit_empty_action_set",
+                    message="The supplied PolicySpec declares no actions to compile.",
+                    pattern_refs=("P04", "P10", "P33"),
+                )
+            )
         unsupported = []
         if intent.candidate is not None:
             unsupported.append("shared candidate target")
@@ -143,7 +151,9 @@ class PolicyGrammarCompiler:
                     missing_capability_label="bridge_missing",
                 )
             )
-        if intent.text or intent.problem_frame is not None or policy.description or policy.labels:
+        if policy.interventions and (
+            intent.text or intent.problem_frame is not None or policy.description or policy.labels
+        ):
             blockers.append(
                 UniversalPolicyGrammarBlocker(
                     code="policy_grammar_shared_context_not_component_scoped",

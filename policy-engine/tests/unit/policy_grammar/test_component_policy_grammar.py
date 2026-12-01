@@ -321,6 +321,42 @@ def test_singleton_v1_wire_keeps_legacy_shape_and_reader(tmp_path: Path) -> None
     assert require_compiled_universal_policy_design_case(loaded).facets == saved.case.facets
 
 
+def test_explicit_empty_action_set_cannot_borrow_lexical_actions(tmp_path: Path) -> None:
+    text = "Create a concessional credit programme for MSMEs in 2026 to preserve employment."
+    problem = ProblemFrame(problem_id="shared_problem", domain=ProblemDomain.CUSTOM, narrative=text)
+    intent = PolicyGrammarIntent(
+        intent_id="action_set_intent", text=text, domain=problem.domain, problem_frame=problem
+    )
+    lexical = _compile(intent)
+    assert lexical.status == "compiled"
+    assert lexical.facets is not None
+    assert lexical.facets.instrument_type.value == "credit"
+
+    empty_policy = PolicySpec(policy_id="explicit_empty_actions", interventions=[])
+    explicit = PolicyGrammarIntent.from_problem_policy(
+        intent_id=intent.intent_id, problem_frame=problem, policy_spec=empty_policy
+    )
+    cas_root = tmp_path / "cas"
+    saved = PolicyGrammarCompiler().compile_and_persist(
+        store=FileSystemCAS(cas_root),
+        intent=explicit,
+        authority_profile=_authority(),
+        concept_spine_refs=_refs(),
+    )
+    fresh = FileSystemCAS.open_existing_read_only(cas_root)
+    loaded = load_universal_policy_design_case(fresh, saved.artifact_ref)
+    assert loaded == saved.case
+    assert loaded.status == "blocked"
+    assert loaded.schema_version == "policyos.universal_policy_design_case.v2"
+    assert loaded.source_intent_sha256 is not None
+    assert loaded.case_id != lexical.case_id
+    assert loaded.facets is None
+    assert loaded.components == ()
+    assert loaded.audit_surface.blocker_codes == ("policy_grammar_explicit_empty_action_set",)
+    with pytest.raises(PolicyGrammarConsumerError, match="is blocked"):
+        facet_snapshots_for_obligation_graph(loaded)
+
+
 def test_component_reader_refuses_same_payload_under_legacy_schema_profile(tmp_path: Path) -> None:
     store = FileSystemCAS(tmp_path / "cas")
     case = _compile()

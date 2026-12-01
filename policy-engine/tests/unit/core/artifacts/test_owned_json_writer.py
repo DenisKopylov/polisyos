@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import ast
+import json
+import sys
 from dataclasses import replace
+from importlib import import_module
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
@@ -12,6 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core.artifacts import PutOptions
 from polisyos.core.artifacts._manifest_lifecycle import ManifestLifecycle
+from polisyos.core.artifacts.manifest import ArtifactManifest
 from polisyos.core.artifacts.owned_json import (
     declare_core_json_writer_policy,
     put_core_json_artifact_bounded,
@@ -29,6 +34,119 @@ from tests._helpers.method_artifact_writer import (
     produce,
     selected_ref,
 )
+
+
+@pytest.mark.integration
+def test_retained_store_projects_the_bounded_writer_and_local_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reconcile all local Store imports after real custody reads and writes."""
+    from polisyos.core.artifacts import owned_json
+    from polisyos.core.artifacts import store as store_module
+    from polisyos.core.artifacts.backends import config
+    from polisyos.core.security import tenant_context
+    from polisyos.ir.artifacts import ArtifactID as IRArtifactID
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    monkeypatch.setenv("POLISYOS_HPC_OBSERVABILITY_ENABLED", "false")
+    writer = local_store(tmp_path / "cas")
+    capture, occurrence = capture_fixture(writer)
+    ref = selected_ref(produce(writer, capture, occurrence, {"sidecar": {"value": 1}}))
+    assert read_method_artifact_output_bounded(writer, ref, max_bytes=65536).value["payload"] == {
+        "value": 1
+    }
+    assert writer.has_stock_component_types()
+    assert type(writer.artifact_store_config()) is config.ArtifactStoreConfig
+    foreign_id = IRArtifactID.model_validate(str(ref.artifact_id))
+    assert writer.get_bytes(foreign_id) == writer.get_bytes(ref)
+    ambient = writer.with_ambient_ownership_enforcement()
+    with tenant_context.tenant_scope(None, tenant_id="tenant", cell_id="cell"):
+        options = PutOptions(kind="test.store", media_type="text/plain")
+        normal = ambient.put_bytes(b"tenant owner", options)
+        assert ambient.get_bytes(normal) == b"tenant owner"
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    tree = analysis.source_tree(Path(store_module.__file__))
+    scopes, _, _ = ledger._runtime_import_scope_index(tree)
+    local_providers: set[str] = set()
+    local_routes = set()
+    for node in ledger._runtime_ast_nodes(tree):
+        if isinstance(node, ast.Import):
+            assert not any(alias.name.startswith("polisyos.") for alias in node.names)
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        source = ledger._resolve_import_from_base(node, store_module.__package__)
+        if source is None or not source.startswith("polisyos."):
+            continue
+        kind, owner_name = scopes[id(node)]
+        if not kind.startswith("function_local"):
+            continue
+        assert kind == "function_local"
+        local_providers.add(source)
+        caller = store_module
+        for part in owner_name.split("."):
+            caller = getattr(caller, part)
+        provider = import_module(source)
+        events = observed.events[(store_module.__name__, source)]
+        for alias in node.names:
+            [event] = {
+                id(event): event
+                for event in events
+                if event.caller_code is caller.__code__
+                and alias.name in event.requested_exports
+                and event.caller_line == node.lineno
+            }.values()
+            observed.capture._check_import_event_anchor(event)
+            assert event.provider is provider
+            assert event.retained_exports[alias.name] is getattr(provider, alias.name)
+            local_routes.add((source, alias.name, alias.asname or alias.name, owner_name))
+    assert len(local_routes) == 9
+
+    def project(names: set[str]) -> dict[str, Any]:
+        modules = [store_module, *(import_module(name) for name in sorted(names))]
+        closure = []
+        for module in modules:
+            relative = Path(module.__file__).relative_to(root)
+            assert observed.retains_repository_source(module, module.__name__, relative)
+            closure.append((module.__name__, relative.as_posix()))
+        payload, _ = ledger._source_facade_runtime_projection(
+            root, tuple(closure), n5_recorded_optional_imports=observed
+        )
+        return json.loads(payload)
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        narrow = {owned_json.__name__}
+        assert project(narrow)["bindings"]
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                store_module.FileSystemCAS,
+                "_bounded_core_json_manifest_bytes",
+                lambda *args, **kwargs: b"",
+            )
+            with pytest.raises(
+                ledger.ConfidenceLedgerError,
+                match=r"selected importer owner differs.*FileSystemCAS\._bounded_core_json_manifest_bytes",
+            ):
+                project(narrow)
+        binding_rows = project(local_providers)["bindings"]
+        selected_routes = {
+            (row["facade"], row["export"], importer["name"], importer["owner"])
+            for row in binding_rows
+            for importer in row["importers"]
+            if importer["module"] == store_module.__name__ and importer["scope"] == "function_local"
+        }
+        assert selected_routes == local_routes
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 def test_unbound_policy_refused_before_payload_walk(
@@ -220,6 +338,44 @@ def test_stock_backend_method_shadows_refuse_before_callback_or_effect(
     rows = produce(store, capture, occurrence, {"sidecar": {"answer": 1}})
     assert rows[0][0].status == "unavailable"
     assert cas_content(tmp_path / "cas") == before
+
+
+def test_bounded_store_refuses_manifest_helper_shadow_added_during_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("POLISYOS_HPC_OBSERVABILITY_ENABLED", "false")
+    store = local_store(tmp_path / "cas")
+    capture, occurrence = capture_fixture(store)
+    before = cas_content(tmp_path / "cas")
+    original_build = ManifestLifecycle.build
+    builds = []
+
+    def shadow(*args: Any, **kwargs: Any) -> bytes:
+        pytest.fail("instance shadow ran after the source manifest was built")
+
+    with monkeypatch.context() as mutation:
+
+        def build_and_shadow(**kwargs: Any) -> ArtifactManifest:
+            manifest = original_build(**kwargs)
+            dry_run = "created_at" in kwargs
+            builds.append(("dry_run" if dry_run else "publication", manifest.artifact_id))
+            if not dry_run:
+                mutation.setitem(vars(store), "_bounded_core_json_manifest_bytes", shadow)
+            return manifest
+
+        mutation.setattr(ManifestLifecycle, "build", staticmethod(build_and_shadow))
+        rows = produce(store, capture, occurrence, {"sidecar": {"value": 1}})
+
+    assert [stage for stage, _ in builds] == ["dry_run", "publication"]
+    assert builds[0][1] == builds[1][1]
+    assert rows[0][0].status == "unavailable"
+    assert rows[0][0].limitation == (
+        "method_artifact_capture_failed:core_json_writer_backend_callbacks_unqualified"
+    )
+    assert cas_content(tmp_path / "cas") == before
+    assert capture.sidecar_refs_used == 0
+    assert "_bounded_core_json_manifest_bytes" not in vars(store)
+    assert selected_ref(produce(store, capture, occurrence, {"sidecar": {"value": 1}}))
 
 
 def _declare_like_source(model: type[BaseModel], **changes: Any) -> Any:

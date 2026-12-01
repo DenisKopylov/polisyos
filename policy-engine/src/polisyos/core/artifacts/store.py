@@ -3561,6 +3561,26 @@ class FileSystemCAS:
             signing_error,
         )
 
+    def _admit_prepared_core_json_options(self, prepared: _PreparedCoreJsonWrite) -> PutOptions:
+        """Recompute write options using the bounded JSON owner."""
+        from .owned_json import _validate_prepared_core_json_write
+
+        return _validate_prepared_core_json_write(self, prepared)
+
+    def _bounded_core_json_manifest_bytes(
+        self, prepared: _PreparedCoreJsonWrite, manifest: ArtifactManifest
+    ) -> bytes:
+        """Validate the manifest projection and serialized bytes under publication."""
+        from .owned_json import (
+            _preflight_prepared_core_json_manifest,
+            _validate_prepared_core_json_manifest,
+        )
+
+        _preflight_prepared_core_json_manifest(self, prepared, manifest)
+        raw_manifest = self._manifests.to_bytes(manifest)
+        _validate_prepared_core_json_manifest(self, prepared, manifest, raw_manifest)
+        return raw_manifest
+
     def _put_blob_and_manifest_once(
         self,
         *,
@@ -3573,9 +3593,9 @@ class FileSystemCAS:
     ) -> tuple[bool, str | None, str, DetachedSignature | None, Exception | None]:
         """Publish one blob/view and return its profiles and pre-admitted signature."""
         if _json_write_admission is not None:
-            from .owned_json import _validate_prepared_core_json_write
-
-            admitted_options = _validate_prepared_core_json_write(self, _json_write_admission)
+            admitted_options = FileSystemCAS._admit_prepared_core_json_options(
+                self, _json_write_admission
+            )
             if admitted_options != opts:
                 raise CanonicalProfileRefusalError("core_json_writer_publication_options_mismatch")
         blob_path, default_manifest_path = self._paths(aid)
@@ -3656,16 +3676,11 @@ class FileSystemCAS:
                 sha=sha,
                 opts=opts,
             )
-            if _json_write_admission is not None:
-                from .owned_json import _preflight_prepared_core_json_manifest
-
-                _preflight_prepared_core_json_manifest(self, _json_write_admission, manifest)
-            manifest_bytes = self._manifests.to_bytes(manifest)
-            if _json_write_admission is not None:
-                from .owned_json import _validate_prepared_core_json_manifest
-
-                _validate_prepared_core_json_manifest(
-                    self, _json_write_admission, manifest, manifest_bytes
+            if _json_write_admission is None:
+                manifest_bytes = self._manifests.to_bytes(manifest)
+            else:
+                manifest_bytes = FileSystemCAS._bounded_core_json_manifest_bytes(
+                    self, _json_write_admission, manifest
                 )
             profile_sha256 = self._manifests.profile_sha256(manifest)
 
@@ -4021,9 +4036,7 @@ class FileSystemCAS:
 
     def _put_bounded_core_json_write(self, prepared: _PreparedCoreJsonWrite) -> ArtifactRef:
         """Publish only Core's sealed owner/vector/reader-admitted representation."""
-        from .owned_json import _validate_prepared_core_json_write
-
-        opts = _validate_prepared_core_json_write(self, prepared)
+        opts = FileSystemCAS._admit_prepared_core_json_options(self, prepared)
         data = prepared.data
         sha = content_hash(data)
         aid = ArtifactID.model_validate("sha256:" + sha)

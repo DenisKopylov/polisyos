@@ -252,7 +252,7 @@ class _RegisteredSourceAdmissionOwner:
             _ACTIVE_SOURCE_ACQUISITION.reset(token)
             fence.finish()
 
-    def _require_runtime_backend(self, backend: FileSystemCAS) -> None:
+    def _require_runtime_backend(self, backend: ArtifactStore) -> None:
         """Check the exact local backend without handing it to the caller."""
         if (
             type(backend) is not FileSystemCAS
@@ -262,7 +262,7 @@ class _RegisteredSourceAdmissionOwner:
             raise ValueError("source_admission_storage_profile_not_established")
 
     def _require_runtime_binding(
-        self, backend: FileSystemCAS, *, decision_owner: object, guarded_store: object
+        self, backend: ArtifactStore, *, decision_owner: object, guarded_store: object
     ) -> None:
         self._require_runtime_backend(backend)
         if (

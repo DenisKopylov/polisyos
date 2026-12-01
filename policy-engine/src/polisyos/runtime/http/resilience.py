@@ -38,7 +38,6 @@ if TYPE_CHECKING:
         SignatureVerificationResult,
         SignatureVerifyingArtifactStore,
     )
-    from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.scientist.validation.source_admission_owner import _RegisteredSourceAdmissionOwner
 
 from polisyos.common import logger as common_logger
@@ -57,18 +56,15 @@ T = TypeVar("T")
 _RuntimeCasGuardFailureKind = Literal["timeout", "os_error", "dependency_unavailable"]
 _MIN_BLOCKING_TIMEOUT_SECONDS = 0.1
 logger = common_logger.get_logger(__name__)
-_CAS_OPERATION_METHOD_LABELS = (
-    ("get_bytes", "cas_get_bytes"),
-    ("get_manifest", "cas_get_manifest"),
-    ("get_manifest_by_profile", "cas_get_manifest_by_profile"),
-    ("get_raw_manifest_bytes", "cas_get_raw_manifest_bytes"),
-    ("get_raw_manifest_bytes_bounded", "cas_get_raw_manifest_bytes_bounded"),
-    (
-        "get_raw_manifest_bytes_bounded_for_input",
-        "cas_get_raw_manifest_bytes_bounded_for_input",
-    ),
-    ("get_manifest_bytes", "cas_get_manifest_bytes"),
-)
+_CAS_OPERATION_METHOD_LABELS = {
+    "get_bytes": "cas_get_bytes",
+    "get_manifest": "cas_get_manifest",
+    "get_manifest_by_profile": "cas_get_manifest_by_profile",
+    "get_raw_manifest_bytes": "cas_get_raw_manifest_bytes",
+    "get_raw_manifest_bytes_bounded": "cas_get_raw_manifest_bytes_bounded",
+    "get_raw_manifest_bytes_bounded_for_input": "cas_get_raw_manifest_bytes_bounded_for_input",
+    "get_manifest_bytes": "cas_get_manifest_bytes",
+}
 _CAS_ERROR_LABELS: tuple[tuple[type[BaseException], _RuntimeCasGuardFailureKind, str], ...] = (
     (NotADirectoryError, "os_error", "not_a_directory"),
     (IsADirectoryError, "os_error", "is_a_directory"),
@@ -125,17 +121,11 @@ def _safe_guard_timeout_seconds(value: object) -> float | None:
 
 
 def _runtime_cas_operation_label(func: object) -> str:
-    """Return a fixed label only for a canonical FileSystemCAS read method."""
-    target = MethodType.__getattribute__(func, "__func__") if type(func) is MethodType else func
-    if type(target) is not FunctionType:
-        return "not_established"
-    from polisyos.core.artifacts.store import FileSystemCAS
+    """Label only a read method identified by the defining Core owner."""
+    from polisyos.core.artifacts.store import _filesystem_cas_read_method_name
 
-    namespace = type.__getattribute__(FileSystemCAS, "__dict__")
-    for method_name, label in _CAS_OPERATION_METHOD_LABELS:
-        if namespace.get(method_name) is target:
-            return label
-    return "not_established"
+    method = _filesystem_cas_read_method_name(func, _CAS_OPERATION_METHOD_LABELS)
+    return _CAS_OPERATION_METHOD_LABELS[method] if method is not None else "not_established"
 
 
 def _runtime_cas_error_details(
@@ -667,6 +657,7 @@ class GuardedDependencyProxy:
     ) -> Any:
         """Retry one registered ambient CAS read after its exact guard timeout."""
         from polisyos.core.artifacts import ArtifactID, ArtifactRef, artifact_reference_parts
+        from polisyos.core.artifacts.store import _filesystem_cas_ambient_read_scope
 
         def ordinary() -> Any:
             return _run_guarded_dependency(self._guard, reader, selector, *args, **kwargs)
@@ -695,13 +686,6 @@ class GuardedDependencyProxy:
         if binding is None:
             return ordinary()
         backend = binding.backend
-        bound_reader = getattr(backend, operation)
-        if (
-            getattr(reader, "__self__", None) is not backend
-            or getattr(reader, "__func__", None) is not getattr(type(backend), operation)
-            or bound_reader != reader
-        ):
-            return ordinary()
         try:
             aid, selector_profile, ref = artifact_reference_parts(selector)
         except (TypeError, ValueError):
@@ -715,30 +699,7 @@ class GuardedDependencyProxy:
         snapshot = ref or aid
         return_text = type(selector) is str
 
-        def current_scope() -> tuple[Any, ...] | None:
-            if (
-                not backend.has_stock_component_types()
-                or backend._ownership_enforced is not True
-                or backend._tenant_id is not None
-                or backend._cell_id is not None
-                or getattr(backend, operation) != reader
-            ):
-                return None
-            try:
-                owner = backend._resolve_owner(required=False)
-            except Exception:
-                return None
-            if owner[0] is None:
-                return None
-            return (
-                backend._ownership_enforced,
-                backend._ownership_requires_scope,
-                backend._tenant_id,
-                backend._cell_id,
-                owner,
-            )
-
-        scope = current_scope()
+        scope = _filesystem_cas_ambient_read_scope(backend, operation, reader)
         if scope is None:
             return ordinary()
 
@@ -766,7 +727,7 @@ class GuardedDependencyProxy:
             try:
                 if (
                     _require_runtime_filesystem_guard(self) is not binding
-                    or current_scope() != scope
+                    or _filesystem_cas_ambient_read_scope(backend, operation, reader) != scope
                 ):
                     raise error
             except Exception:
@@ -930,7 +891,7 @@ def build_runtime_opa_async_guard() -> AsyncDependencyGuard:
 
 @dataclass(frozen=True, slots=True)
 class _RuntimeFilesystemGuardBinding:
-    backend: FileSystemCAS
+    backend: ArtifactStore
     guard: BlockingDependencyGuard
     snapshot: _BlockingGuardSnapshot
     breaker: object
@@ -967,7 +928,7 @@ _RUNTIME_FILESYSTEM_GUARDS_LOCK = threading.RLock()
 def _require_runtime_filesystem_guard(
     guarded_store: object,
 ) -> _RuntimeFilesystemGuardBinding:
-    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.artifacts.store import _is_exact_filesystem_cas
 
     if type(guarded_store) is not GuardedDependencyProxy:
         raise ValueError("registered_sql_guard_binding_not_established")
@@ -976,7 +937,7 @@ def _require_runtime_filesystem_guard(
     if binding is None:
         raise ValueError("registered_sql_guard_binding_not_established")
     if (
-        type(binding.backend) is not FileSystemCAS
+        not _is_exact_filesystem_cas(binding.backend)
         or type(binding.guard) is not BlockingDependencyGuard
         or guarded_store._target is not binding.backend
         or guarded_store._guard is not binding.guard
@@ -995,12 +956,10 @@ def _require_runtime_filesystem_guard(
 
 def _require_runtime_ambient_ownership(guarded_store: object) -> None:
     """Require the installed exact CAS to enforce the caller's tenant context."""
+    from polisyos.core.artifacts.store import _has_ambient_filesystem_cas_ownership
+
     binding = _require_runtime_filesystem_guard(guarded_store)
-    if (
-        binding.backend._ownership_enforced is not True
-        or binding.backend._tenant_id is not None
-        or binding.backend._cell_id is not None
-    ):
+    if not _has_ambient_filesystem_cas_ownership(binding.backend):
         raise ValueError("registered_sql_ambient_ownership_not_established")
 
 
@@ -1162,7 +1121,7 @@ def _bind_registered_source_owner(*, owner: object, guarded_store: object) -> No
 
 
 def guard_runtime_cas(target: Any) -> GuardedDependencyProxy:
-    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.artifacts.store import _is_exact_filesystem_cas
 
     factory = build_runtime_cas_guard
     uses_owned_factory = factory is _RUNTIME_CAS_GUARD_FACTORY
@@ -1171,7 +1130,7 @@ def guard_runtime_cas(target: Any) -> GuardedDependencyProxy:
     guard = _build_runtime_cas_guard() if uses_owned_factory else factory()
     proxy = GuardedDependencyProxy(target=target, guard=guard)
     if (
-        type(target) is FileSystemCAS
+        _is_exact_filesystem_cas(target)
         and uses_owned_factory
         and type(guard) is BlockingDependencyGuard
         and type(guard._breaker) is CircuitBreaker

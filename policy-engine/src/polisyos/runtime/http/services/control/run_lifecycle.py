@@ -8263,14 +8263,14 @@ def _injected_artifact_store_backend(
     signature_verifier: SignatureVerifyingArtifactStore | None,
 ) -> tuple[str | None, SignatureVerifyingArtifactStore | None]:
     """Select a filesystem backend only from a concrete store or bound verifier."""
-    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.artifacts.store import _is_exact_filesystem_cas
 
     if signature_verifier is not None and (
         not callable(getattr(signature_verifier, "verify_signature", None))
         or getattr(signature_verifier, "guarded_store", None) is not artifact_store
     ):
         raise ValueError("control_signature_verifier_store_mismatch")
-    if type(artifact_store) is FileSystemCAS:
+    if _is_exact_filesystem_cas(artifact_store):
         selected_verifier = signature_verifier or build_guarded_signature_verifier(
             backend="filesystem",
             guarded_store=artifact_store,

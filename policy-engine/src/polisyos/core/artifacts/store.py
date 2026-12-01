@@ -18,7 +18,7 @@ from datetime import datetime
 from functools import wraps
 from inspect import signature
 from pathlib import Path, PurePosixPath
-from types import UnionType
+from types import FunctionType, MethodType, UnionType
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -27,6 +27,7 @@ from typing import (
     Literal,
     ParamSpec,
     TypedDict,
+    TypeGuard,
     TypeVar,
     Union,
     cast,
@@ -967,6 +968,59 @@ def _transactional_read(
     return decorate
 
 
+def _is_exact_filesystem_cas(store: object) -> TypeGuard[FileSystemCAS]:
+    """Identify the native filesystem owner by exact type."""
+    return type(store) is FileSystemCAS
+
+
+def _has_ambient_filesystem_cas_ownership(store: object) -> TypeGuard[FileSystemCAS]:
+    """Identify the exact CAS configured to enforce the ambient owner."""
+    return (
+        _is_exact_filesystem_cas(store)
+        and store._ownership_enforced is True
+        and store._tenant_id is None
+        and store._cell_id is None
+    )
+
+
+def _filesystem_cas_read_method_name(reader: object, names: Iterable[str]) -> str | None:
+    """Identify a requested CAS operation through the defining class method."""
+    target = (
+        MethodType.__getattribute__(reader, "__func__") if type(reader) is MethodType else reader
+    )
+    if type(target) is not FunctionType:
+        return None
+    namespace = type.__getattribute__(FileSystemCAS, "__dict__")
+    return next((name for name in names if namespace.get(name) is target), None)
+
+
+def _filesystem_cas_ambient_read_scope(
+    store: object, operation: str, reader: object
+) -> tuple[bool, str, str | None] | None:
+    """Observe the current owner of an exact, stock, bound CAS read."""
+    if (
+        not _has_ambient_filesystem_cas_ownership(store)
+        or not FileSystemCAS.has_stock_component_types(store)
+        or type(reader) is not MethodType
+        or MethodType.__getattribute__(reader, "__self__") is not store
+        or _filesystem_cas_read_method_name(reader, (operation,)) is None
+    ):
+        return None
+    bound_reader = getattr(store, operation, None)
+    if type(bound_reader) is not MethodType or bound_reader != reader:
+        return None
+    instance_namespace = object.__getattribute__(store, "__dict__")
+    if "_resolve_owner" in instance_namespace or "has_stock_component_types" in instance_namespace:
+        return None
+    try:
+        tenant_id, cell_id = FileSystemCAS._resolve_owner(store, required=False)
+    except Exception:
+        return None
+    if tenant_id is None:
+        return None
+    return store._ownership_requires_scope, tenant_id, cell_id
+
+
 def _filesystem_read_owner_refusal(
     store: object, *, tenant_id: str | None, cell_id: str | None
 ) -> (
@@ -978,7 +1032,7 @@ def _filesystem_read_owner_refusal(
     | None
 ):
     """Check the exact filesystem resolver against a caller-established read scope."""
-    if type(store) is not FileSystemCAS:
+    if not _is_exact_filesystem_cas(store):
         return "owner_resolution_not_established"
     effective_owner = FileSystemCAS._resolve_owner(store, required=False)
     if effective_owner != (tenant_id, cell_id):
@@ -1000,7 +1054,7 @@ def _stock_filesystem_enforcement_refusal(
     | None
 ):
     """Check the complete stock enforcement relation before protected reads."""
-    if type(store) is not FileSystemCAS:
+    if not _is_exact_filesystem_cas(store):
         return "cas_provider_not_stock"
     if not FileSystemCAS.has_stock_component_types(store):
         return "enforcement_provider_not_stock"

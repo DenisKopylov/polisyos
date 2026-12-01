@@ -887,6 +887,83 @@ def test_guarded_store_ambient_enforcement_retains_runtime_guard(tmp_path) -> No
     assert with_ambient_ownership_enforcement_if_supported(ambient_guard) is ambient_guard
 
 
+@pytest.mark.parametrize("changed_owner", [False, True])
+def test_stock_cas_read_retries_only_with_the_same_effective_owner(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, changed_owner: bool
+) -> None:
+    """Time out one actual CAS read, then observe the rechecked caller scope."""
+    from polisyos.core.artifacts import ArtifactWriteOptions
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.security import AccessScope
+    from polisyos.core.security.tenant_context import (
+        clear_tenant_context,
+        reset_current_access_scope,
+        set_current_access_scope,
+        tenant_scope,
+    )
+    from polisyos.runtime.http import resilience
+
+    monkeypatch.setenv("POLISYOS_RUNTIME_CAS_TIMEOUT_SECONDS", "0.75")
+    backend = FileSystemCAS(tmp_path / "cas").with_ambient_ownership_enforcement()
+    guarded = resilience.guard_runtime_cas(backend)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    reads: list[None] = []
+    owner_tokens = []
+    original_read = backend._read_verified_blob
+    original_log = resilience._log_runtime_cas_guard_failure
+
+    def hold_first_read(*args: Any, **kwargs: Any) -> bytes:
+        reads.append(None)
+        first = len(reads) == 1
+        try:
+            if first:
+                started.set()
+                assert release.wait(5)
+            return original_read(*args, **kwargs)
+        finally:
+            if first:
+                finished.set()
+
+    def observe_timeout(snapshot, func, *, error=None, timed_out=False) -> None:
+        original_log(snapshot, func, error=error, timed_out=timed_out)
+        if timed_out:
+            assert started.is_set()
+            if changed_owner:
+                owner_tokens.append(
+                    set_current_access_scope(
+                        AccessScope.for_service(
+                            tenant_id="tenant-b", cell_id="cell-b", spiffe_id="spiffe://test/read"
+                        )
+                    )
+                )
+            release.set()
+
+    monkeypatch.setattr(backend, "_read_verified_blob", hold_first_read)
+    monkeypatch.setattr(resilience, "_log_runtime_cas_guard_failure", observe_timeout)
+    with clear_tenant_context(), tenant_scope(None, tenant_id="tenant-a", cell_id="cell-a"):
+        ref = backend.put_bytes(
+            b"owned by A",
+            ArtifactWriteOptions(kind="test.ambient_retry", media_type="text/plain"),
+            return_selected_profile=True,
+        )
+        try:
+            if changed_owner:
+                with pytest.raises(RuntimeDependencyTimeoutError) as refused:
+                    guarded.get_bytes(ref)
+                assert refused.value.code == "content_addressed_storage_timeout"
+                assert len(reads) == 1
+            else:
+                assert guarded.get_bytes(ref) == b"owned by A"
+                assert len(reads) == 2
+        finally:
+            release.set()
+            for token in reversed(owner_tokens):
+                reset_current_access_scope(token)
+            guarded.close()
+            if started.is_set():
+                assert finished.wait(5)
+
+
 def test_runtime_cas_guard_logs_bounded_failures_and_ignores_missing_artifact(tmp_path) -> None:
     import shutil
     from io import StringIO

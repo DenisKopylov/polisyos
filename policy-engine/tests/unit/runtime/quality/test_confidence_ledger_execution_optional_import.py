@@ -657,6 +657,126 @@ def test_retained_berl_initializer_imports_bind_local_definitions(
 
 
 @pytest.mark.integration
+def test_retained_berl_inherited_dataclass_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bind the real TreeSHAP class, inherited slots, and executed base import."""
+    from collections.abc import Mapping
+    from dataclasses import fields, replace
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    facade = importlib.import_module("polisyos.berl.adapters")
+    child = importlib.import_module("polisyos.berl.adapters.shap_tree")
+    base = importlib.import_module("polisyos.berl.adapters.shap_kernel")
+    consumer = importlib.import_module("polisyos.berl.service.results")
+    service = importlib.import_module("polisyos.berl.service")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (facade, child, base, consumer)
+    )
+
+    selected = child.TreeSHAPAdapter
+    adapter = service.default_adapters()["tree_shap"]
+    assert type(adapter) is selected is facade.TreeSHAPAdapter is consumer.TreeSHAPAdapter
+    assert selected.__bases__ == (base.KernelSHAPAdapter,)
+    assert selected.__slots__ == ()
+    assert [(item.name, item.default) for item in fields(selected)] == [
+        ("method_id", "tree_shap"),
+        ("max_exact_features", 10),
+    ]
+    assert replace(adapter, max_exact_features=2).max_exact_features == 2
+
+    def model(values: Mapping[str, float]) -> float:
+        return 2 * values["x1"] + 3 * values["x2"]
+
+    explanation = adapter.explain(
+        model,
+        {"x1": 1.0, "x2": 2.0},
+        facade.ExplanationContext(
+            feature_names=("x1", "x2"),
+            output_scale="score",
+            perturbation_distribution="conditional_empirical_local",
+            feature_dependence_policy="marginal_interventional",
+            params={"background_rows": ({"x1": 0.0, "x2": 0.0},)},
+        ),
+    )
+    assert explanation.attributions == {"x1": 2.0, "x2": 6.0}
+    assert explanation.requested_method_id == "tree_shap"
+    assert explanation.effective_method_id == "kernel_shap"
+    assert explanation.fallback and explanation.fallback_reason == child.TREE_SHAP_FALLBACK_REASON
+    assert explanation.assumptions["tree_exactness_claimed"] is False
+
+    def project(
+        recorded: ledger._N5LockedOptionalImports | None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root, closure, n5_recorded_optional_imports=recorded
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    failure = (
+        r"decorated direct source binding is unresolved: "
+        r"polisyos\.berl\.adapters\.shap_tree\.TreeSHAPAdapter"
+    )
+    with pytest.raises(ledger.ConfidenceLedgerError, match=failure):
+        project(None)
+    projected = project(observed)
+    assert {
+        site["module"]
+        for row in json.loads(projected[0])["bindings"]
+        if row["provider"] == child.__name__ and row["attribute"] == selected.__name__
+        for site in row["importers"]
+    } == {facade.__name__, consumer.__name__}
+    (edge,) = observed.first_party_direct_rows[(child.__name__, "KernelSHAPAdapter")]
+    assert (edge[0], *edge[3:]) == (
+        child.__name__,
+        base.__name__,
+        "KernelSHAPAdapter",
+        "KernelSHAPAdapter",
+    )
+    assert project(observed) == projected
+
+    without_edge = ledger._n5_locked_optional_imports(root, analysis)
+    assert without_edge is not None
+    assert without_edge.events.pop((child.__name__, base.__name__))
+    with pytest.raises(ledger.ConfidenceLedgerError, match=failure):
+        project(without_edge)
+    assert (child.__name__, "KernelSHAPAdapter") not in without_edge.first_party_direct_rows
+
+    with monkeypatch.context() as mutation:
+        mutation.setitem(selected.__dataclass_fields__, "extra", fields(selected)[0])
+        with pytest.raises(ledger.ConfidenceLedgerError, match=failure):
+            project(observed)
+
+    def forbidden_hook(_cls: type) -> None:
+        raise AssertionError("an unqualified subclass hook executed")
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(
+            base.KernelSHAPAdapter, "__init_subclass__", classmethod(forbidden_hook), raising=False
+        )
+        with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+            project(observed)
+
+    with monkeypatch.context() as mutation:
+        foreign = type("KernelSHAPAdapter", (), {"__module__": base.__name__})
+        mutation.setattr(child, "KernelSHAPAdapter", foreign)
+        with pytest.raises(ledger.ConfidenceLedgerError, match="decorated direct source binding"):
+            project(observed)
+
+
+@pytest.mark.integration
 def test_retained_callable_foundry_facade_maps(monkeypatch: pytest.MonkeyPatch) -> None:
     """Bind the real compile/execute maps, cache objects, and callable package classes."""
     host = sys.modules.get("_polisyos_early_host")

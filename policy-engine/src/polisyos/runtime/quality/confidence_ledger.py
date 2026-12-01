@@ -18948,6 +18948,7 @@ def _source_python_dataclass_binding_supported_body(
     ):
         return False
     inherited_base: type | None = None
+    inherited_edge: _InitializerImportEdge | None = None
     generic_base_reconciled = False
     replay_statement = statement
     if statement.bases:
@@ -18981,7 +18982,24 @@ def _source_python_dataclass_binding_supported_body(
                 repo_root, source_module, transformed, tree, statement
             )
             if inherited_base is None:
-                return False
+                if (
+                    recorded_imports is None
+                    or options != {"frozen": True, "slots": True}
+                    or ordering_name is not None
+                ):
+                    return False
+                inherited = _source_dataclass_slotted_override_base(
+                    repo_root,
+                    source_module,
+                    transformed,
+                    relative,
+                    tree,
+                    statement,
+                    recorded=recorded_imports,
+                )
+                if inherited is None:
+                    return False
+                inherited_base, inherited_edge = inherited
     if not _source_future_annotations_enabled(tree):
         return False
     declared: list[tuple[str, ast.expr]] = []
@@ -19086,10 +19104,13 @@ def _source_python_dataclass_binding_supported_body(
     if tuple(field.name for field in actual_fields) != all_field_names:
         return False
     if inherited_base is not None and not _source_dataclass_fields_match(
-        tuple(actual_fields), tuple(inherited_fields)
+        tuple(item for item in actual_fields if item.name not in field_names),
+        tuple(item for item in inherited_fields if item.name not in field_names),
     ):
         return False
-    for field_value in actual_fields if inherited_base is None else ():
+    for field_value in actual_fields:
+        if inherited_base is not None and field_value.name not in field_names:
+            continue
         if field_value.type != annotations.get(field_value.name):
             return False
         expected_default = source_defaults.get(field_value.name, _dataclasses.MISSING)
@@ -19124,8 +19145,8 @@ def _source_python_dataclass_binding_supported_body(
     if options.get("weakref_slot") is True:
         return False
     slots_enabled = options.get("slots", False)
-    expected_slots = field_names if slots_enabled else transformed_namespace.get("__slots__")
     if slots_enabled:
+        expected_slots = field_names if inherited_base is None else ()
         if (
             type(transformed_namespace.get("__slots__")) is not tuple
             or tuple(transformed_namespace["__slots__"]) != expected_slots
@@ -19310,6 +19331,10 @@ def _source_python_dataclass_binding_supported_body(
             bounded_code=ordering_provider is not None,
         ):
             return False
+    if inherited_edge is not None and recorded_imports is not None:
+        recorded_imports.first_party_direct_rows[(module_name, inherited_edge[5])] = (
+            inherited_edge,
+        )
     return True
 
 
@@ -19629,6 +19654,121 @@ def _source_dataclass_fieldless_base(
     except (ConfidenceLedgerError, OSError, ValueError, TypeError, SyntaxError):
         return None
     return None
+
+
+def _source_dataclass_slotted_override_base(
+    repo_root: Path,
+    module: types.ModuleType,
+    actual: type,
+    relative: Path,
+    tree: ast.Module,
+    statement: ast.ClassDef,
+    *,
+    recorded: _N5LockedOptionalImports,
+) -> tuple[type, _InitializerImportEdge] | None:
+    """Bind one literal field override to an executed import of a source-owned base."""
+    analysis = _active_integrity_analysis()
+    if (
+        analysis is None
+        or recorded.analysis is not analysis
+        or recorded.root != repo_root
+        or len(statement.bases) != 1
+        or not isinstance(statement.bases[0], ast.Name)
+    ):
+        return None
+    overrides = tuple(member for member in statement.body if isinstance(member, ast.AnnAssign))
+    if len(overrides) != 1:
+        return None
+    (override,) = overrides
+    if (
+        not isinstance(override.target, ast.Name)
+        or override.simple != 1
+        or not isinstance(override.value, ast.Constant)
+        or not _source_dataclass_safe_literal(override.value.value)
+    ):
+        return None
+
+    base_name = statement.bases[0].id
+    sites = _module_scope_direct_binding_sites(tree, base_name)
+    if len(sites) != 1:
+        return None
+    kind, node, alias = sites[0]
+    if kind != "import_from" or not isinstance(node, ast.ImportFrom) or node not in tree.body:
+        return None
+    if alias is None:
+        return None
+    module_name = module.__name__
+    package = module_name if relative.name == "__init__.py" else module_name.rpartition(".")[0]
+    provider_name = _resolve_import_from_base(node, package)
+    if provider_name is None or provider_name == module_name:
+        return None
+    provider_path = _repository_module_source(repo_root, provider_name, directory_entries={})
+    provider = _passive_capture_lookup(sys.modules, provider_name)
+    base = _source_import_binding(
+        base_name, tree=tree, module=module, module_name=module_name, repo_root=repo_root
+    )
+    if (
+        provider_path is None
+        or provider_path.name == "__init__.py"
+        or type(provider) is not types.ModuleType
+        or type(base) is not type
+        or base.__mro__ != (base, object)
+        or actual.__bases__ != (base,)
+        or actual.__mro__ != (actual, base, object)
+        or "__init_subclass__" in vars(base)
+    ):
+        return None
+
+    try:
+        if (
+            not recorded.retains_repository_source(module, module_name, relative)
+            or not recorded.retains_repository_source(provider, provider_name, provider_path)
+            or recorded.capture.completed_binding(provider_name, alias.name) is not base
+        ):
+            return None
+        edge = recorded._initializer_edge(
+            module_name, provider_name, node, alias, expected_export=base, exact_fromlist=True
+        )
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+    provider_tree = analysis.source_tree(repo_root / provider_path)
+    declarations = _module_scope_direct_binding_sites(provider_tree, alias.name)
+    if len(declarations) != 1:
+        return None
+    kind, declaration, _alias = declarations[0]
+    if (
+        kind != "local"
+        or not isinstance(declaration, ast.ClassDef)
+        or declaration not in provider_tree.body
+        or declaration.bases
+    ):
+        return None
+    options = _source_dataclass_transform_options(provider_tree, declaration)
+    if (
+        options is None
+        or options[1:] != ({"frozen": True, "slots": True}, None)
+        or not _source_python_dataclass_binding_supported(
+            repo_root,
+            provider_name,
+            alias.name,
+            provider_path,
+            provider_tree,
+            declaration,
+            recorded_imports=recorded,
+        )
+    ):
+        return None
+    field = next(
+        (item for item in _dataclasses.fields(base) if item.name == override.target.id), None
+    )
+    if (
+        field is None
+        or type(field.type) is not str
+        or field.type != ast.unparse(override.annotation)
+    ):
+        return None
+    return base, edge
 
 
 @functools.lru_cache(maxsize=4)

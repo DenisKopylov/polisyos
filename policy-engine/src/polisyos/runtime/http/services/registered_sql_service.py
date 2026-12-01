@@ -24,6 +24,11 @@ from polisyos.runtime.http.authorization import (
     ResourceBindingSpec,
     require_action_permission,
 )
+from polisyos.runtime.http.container import (
+    get_runtime_container,
+    resolve_control_service,
+    resolve_runtime_api_context,
+)
 from polisyos.runtime.http.deployment_security import require_installed_deployment_security
 from polisyos.runtime.http.errors import forbidden, service_unavailable, unprocessable_entity
 from polisyos.runtime.http.permissions import RuntimePermission
@@ -142,9 +147,9 @@ def _require_selected_content(
 
 def _installed_owner(request: Request) -> tuple[DecisionValidityService, ArtifactStore]:
     """Join the installed control service, debug reader, and exact CAS owner."""
-    container = getattr(request.app.state, "runtime_container", None)
-    control = getattr(container, "control_service", None)
-    context = getattr(container, "runtime_api_context", None)
+    container = get_runtime_container(request)
+    control = resolve_control_service(request)
+    context = resolve_runtime_api_context(request)
     owner = getattr(control, "_decision_validity_service", None)
     store = getattr(context, "store", None)
     debug = getattr(context, "debug", None)
@@ -156,7 +161,6 @@ def _installed_owner(request: Request) -> tuple[DecisionValidityService, Artifac
         or store is None
         or owner._store is not store
         or getattr(control, "_artifact_store", None) is not store
-        or getattr(request.app.state, "_control_service", None) is not control
     ):
         raise service_unavailable(
             "The installed validity owner cannot be established",

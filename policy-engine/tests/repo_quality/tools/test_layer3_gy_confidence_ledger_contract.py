@@ -3403,7 +3403,8 @@ def test_confidence_ledger_authority_entry_dispatches_with_explicit_locked_profi
         ("wrong-digest", "provider_wheel_digest_mismatch", (1, 1, 0)),
         ("changed-member", "provider_installed_source_mismatch", (1, 1, 1)),
         ("over-local-cap", "provider_locked_wheel_unavailable", (0, 0, 0)),
-        ("over-total-budget", "provider_wheel_budget_unavailable", (0, 0, 0)),
+        ("over-local-budget", "provider_wheel_budget_unavailable", (0, 0, 0)),
+        ("over-network-budget", "provider_wheel_budget_unavailable", (0, 0, 0)),
         ("network-profile", "provider_locked_wheel_unavailable", (0, 0, 0)),
         ("native-profile", "provider_locked_wheel_unavailable", (0, 0, 0)),
     ],
@@ -3456,12 +3457,16 @@ wheels = [
     {{ url = "https://fixtures.invalid/{archive.name}", hash = "{declared_hash}", size = {declared_size} }},
 ]
 """.encode()
-    small_limit = len(payload) if case == "small-local" else len(payload) - 1
+    small_limit = (
+        len(payload) if case in {"small-local", "over-network-budget"} else len(payload) - 1
+    )
     local_limit = declared_size - 1 if case == "over-local-cap" else declared_size
-    total_limit = declared_size - 1 if case == "over-total-budget" else declared_size
+    local_budget = declared_size - 1 if case == "over-local-budget" else declared_size
+    network_budget = declared_size if case == "over-local-budget" else declared_size - 1
     monkeypatch.setattr(authority_bootstrap, "_MAX_PROVIDER_WHEEL_BYTES", small_limit)
     monkeypatch.setattr(authority_bootstrap, "_MAX_LOCAL_PYTHON_WHEEL_BYTES", local_limit)
-    monkeypatch.setattr(authority_bootstrap, "_MAX_PROVIDER_TOTAL_BYTES", total_limit)
+    monkeypatch.setattr(authority_bootstrap, "_MAX_LOCAL_PROVIDER_TOTAL_BYTES", local_budget)
+    monkeypatch.setattr(authority_bootstrap, "_MAX_PROVIDER_TOTAL_BYTES", network_budget)
     monkeypatch.setattr(authority_bootstrap, "_WHEEL_STREAM_CHUNK_BYTES", 17)
 
     opened: list[int] = []
@@ -3496,8 +3501,9 @@ wheels = [
     monkeypatch.setattr(
         authority_bootstrap._LockedWheelSourceSelector, "_archive_bytes", refuse_network
     )
+    network_profile = case in {"network-profile", "over-network-budget"}
     selector = authority_bootstrap._LockedWheelSourceSelector(
-        tmp_path, site, lock, wheel_directory=None if case == "network-profile" else wheel_dir
+        tmp_path, site, lock, wheel_directory=None if network_profile else wheel_dir
     )
     result = (
         selector.select_native(name, str(site / f"{name}.so"))

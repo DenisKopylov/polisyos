@@ -63,6 +63,7 @@ _MAX_MESSAGE = 8 * 1024 * 1024
 _MAX_PROVIDER_WHEEL_BYTES = 32 * 1024 * 1024
 _MAX_LOCAL_PYTHON_WHEEL_BYTES = 96 * 1024 * 1024
 _MAX_PROVIDER_TOTAL_BYTES = 128 * 1024 * 1024
+_MAX_LOCAL_PROVIDER_TOTAL_BYTES = 224 * 1024 * 1024
 _WHEEL_STREAM_CHUNK_BYTES = 1024 * 1024
 _LOCKED_NATIVE_MODULES = frozenset({"pydantic_core._pydantic_core"})
 _OWNER_CAPTURE_EXPORTS = frozenset(
@@ -630,7 +631,11 @@ class _LockedWheelSourceSelector:
         self._wheel_failures: dict[Path, str] = {}
         self._selected: dict[str, tuple[str, str, str]] = {}
         self._refused: dict[str, str] = {}
-        self._remaining_bytes = _MAX_PROVIDER_TOTAL_BYTES
+        self._remaining_bytes = (
+            _MAX_PROVIDER_TOTAL_BYTES
+            if wheel_directory is None
+            else _MAX_LOCAL_PROVIDER_TOTAL_BYTES
+        )
         self._network_unavailable = False
 
     @staticmethod

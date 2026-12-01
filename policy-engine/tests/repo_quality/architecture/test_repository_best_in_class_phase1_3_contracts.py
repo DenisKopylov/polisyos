@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import copy
 import datetime as dt
 import json
@@ -14,6 +15,47 @@ import pytest
 from tools.quality.validation import architecture_report_only_contracts as phase1_3
 
 REPO_ROOT = phase1_3.REPO_ROOT
+
+
+def test_report_dispatch_registry_covers_consumers_and_keeps_live_patch_bindings(
+    monkeypatch: Any,
+) -> None:
+    operation_names: set[str] = set()
+    validation_root = REPO_ROOT / "tools" / "quality" / "validation"
+    for path in validation_root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "dispatch"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "_services"
+            ):
+                continue
+            assert node.args and isinstance(node.args[0], ast.Constant)
+            assert isinstance(node.args[0].value, str)
+            operation_names.add(node.args[0].value)
+
+    bindings = phase1_3._report_dispatch_bindings()
+    assert operation_names
+    assert set(bindings) == operation_names
+    assert {name: resolve().__name__ for name, resolve in bindings.items()} == {
+        name: name for name in operation_names
+    }
+
+    services = phase1_3._report_services()
+    result = object()
+    monkeypatch.setattr(phase1_3, "_validate_list_contract", lambda *_args, **_kwargs: result)
+    assert services.dispatch("_validate_list_contract") is result
+
+    with monkeypatch.context() as remove_binding:
+        remove_binding.delattr(phase1_3, "_validate_list_contract")
+        with pytest.raises(NameError, match="_validate_list_contract"):
+            services.dispatch("_validate_list_contract")
+
+    with pytest.raises(KeyError, match=r"Unregistered Phase 1\.3 report operation"):
+        services.dispatch("_unregistered_operation")
 
 
 def test_phase1_3_package_contracts_are_primary_and_mirrored() -> None:

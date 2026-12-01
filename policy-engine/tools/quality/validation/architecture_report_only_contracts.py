@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 import tomllib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -119,19 +120,119 @@ def _read_toml(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text(encoding="utf-8"))
 
 
-def _dispatch_report_function(name: str, *args: object, **kwargs: object) -> object:
-    """Dispatch through the facade so existing private monkeypatch seams remain live."""
-    return globals()[name](*args, **kwargs)
+def _dispatch_report_function(
+    bindings: Mapping[str, Callable[[], Callable[..., Any]]],
+    name: str,
+    args: tuple[object, ...],
+    kwargs: Mapping[str, object],
+) -> object:
+    """Dispatch one operation through the captured typed report registry."""
+    try:
+        operation = bindings[name]()
+    except KeyError:
+        raise KeyError(f"Unregistered Phase 1.3 report operation: {name}") from None
+    return operation(*args, **kwargs)
+
+
+def _report_dispatch_bindings() -> dict[str, Callable[[], Callable[..., Any]]]:
+    """Declare lazy accessors for the bounded facade-owned operations."""
+    return {
+        "_admit_package_mirror_family_registry": lambda: _admit_package_mirror_family_registry,
+        "_aggregate_package_modules": lambda: _aggregate_package_modules,
+        "_boundary_packages": lambda: _boundary_packages,
+        "_build_import_boundary_summary": lambda: _build_import_boundary_summary,
+        "_collect_forbidden_package_edges": lambda: _collect_forbidden_package_edges,
+        "_collect_hidden_import_edges": lambda: _collect_hidden_import_edges,
+        "_compare_boolean": lambda: _compare_boolean,
+        "_compare_list": lambda: _compare_list,
+        "_compare_optional_list": lambda: _compare_optional_list,
+        "_compare_optional_scalar": lambda: _compare_optional_scalar,
+        "_compare_scalar": lambda: _compare_scalar,
+        "_compare_typed_value": lambda: _compare_typed_value,
+        "_dynamic_imports_summary": lambda: _dynamic_imports_summary,
+        "_family_registry_findings": lambda: _family_registry_findings,
+        "_import_boundary_delta_errors": lambda: _import_boundary_delta_errors,
+        "_import_boundary_findings": lambda: _import_boundary_findings,
+        "_import_boundary_rule": lambda: _import_boundary_rule,
+        "_import_cycles_summary": lambda: _import_cycles_summary,
+        "_inline_override_counts": lambda: _inline_override_counts,
+        "_is_public_target": lambda: _is_public_target,
+        "_load_deep_import_baseline": lambda: _load_deep_import_baseline,
+        "_load_package_contracts": lambda: _load_package_contracts,
+        "_load_public_surface_packages": lambda: _load_public_surface_packages,
+        "_matches_any_validation_scope": lambda: _matches_any_validation_scope,
+        "_matches_dependency": lambda: _matches_dependency,
+        "_matches_validation_scope": lambda: _matches_validation_scope,
+        "_mirror_value_matches_domain": lambda: _mirror_value_matches_domain,
+        "_mirror_value_type": lambda: _mirror_value_type,
+        "_normalize_contract_root": lambda: _normalize_contract_root,
+        "_package_boundary_findings": lambda: _package_boundary_findings,
+        "_package_boundary_forbidden_errors": lambda: _package_boundary_forbidden_errors,
+        "_package_boundary_forbidden_summary": lambda: _package_boundary_forbidden_summary,
+        "_package_contract_paths": lambda: _package_contract_paths,
+        "_package_contract_summary_id": lambda: _package_contract_summary_id,
+        "_package_edge_sets": lambda: _package_edge_sets,
+        "_package_for_module": lambda: _package_for_module,
+        "_package_mirror_family": lambda: _package_mirror_family,
+        "_package_mirror_output_paths": lambda: _package_mirror_output_paths,
+        "_package_pair": lambda: _package_pair,
+        "_phase6_1_summary": lambda: _phase6_1_summary,
+        "_preflight_errors": lambda: _preflight_errors,
+        "_public_surface_import_contract_summary": lambda: _public_surface_import_contract_summary,
+        "_read_declared_active_component_index": lambda: _read_declared_active_component_index,
+        "_read_import_exceptions": lambda: _read_import_exceptions,
+        "_record_malformed_mirror_value": lambda: _record_malformed_mirror_value,
+        "_registered_import_exception_id": lambda: _registered_import_exception_id,
+        "_relative": lambda: _relative,
+        "_shim_debt_summary": lambda: _shim_debt_summary,
+        "_structure_gate_findings": lambda: _structure_gate_findings,
+        "_structure_gate_summary": lambda: _structure_gate_summary,
+        "_summarize_dynamic_imports": lambda: _summarize_dynamic_imports,
+        "_summary": lambda: _summary,
+        "_valid_future_or_today": lambda: _valid_future_or_today,
+        "_validate_directory_contracts": lambda: _validate_directory_contracts,
+        "_validate_directory_hygiene_assets": lambda: _validate_directory_hygiene_assets,
+        "_validate_dynamic_imports_contract": lambda: _validate_dynamic_imports_contract,
+        "_validate_dynamic_imports_gate": lambda: _validate_dynamic_imports_gate,
+        "_validate_extension_points_contract": lambda: _validate_extension_points_contract,
+        "_validate_generated_artifact_contracts": lambda: _validate_generated_artifact_contracts,
+        "_validate_import_cycles_gate": lambda: _validate_import_cycles_gate,
+        "_validate_import_exception_metadata": lambda: _validate_import_exception_metadata,
+        "_validate_import_reports": lambda: _validate_import_reports,
+        "_validate_legacy_operability_routes": lambda: _validate_legacy_operability_routes,
+        "_validate_list_contract": lambda: _validate_list_contract,
+        "_validate_mirror_value": lambda: _validate_mirror_value,
+        "_validate_module_size_budget": lambda: _validate_module_size_budget,
+        "_validate_package_contracts": lambda: _validate_package_contracts,
+        "_validate_package_extension_points": lambda: _validate_package_extension_points,
+        "_validate_package_mirror_projection": lambda: _validate_package_mirror_projection,
+        "_validate_public_surface_import_contracts": lambda: _validate_public_surface_import_contracts,
+        "_validate_public_surface_inventory_contract": lambda: _validate_public_surface_inventory_contract,
+        "_validate_reexport_shim_shape_gate": lambda: _validate_reexport_shim_shape_gate,
+        "_validate_report_only_gates": lambda: _validate_report_only_gates,
+        "_validate_root_transition": lambda: _validate_root_transition,
+        "_validate_shim_expiry_contract": lambda: _validate_shim_expiry_contract,
+        "_validate_static_analysis_overrides": lambda: _validate_static_analysis_overrides,
+        "_validate_validation_tooling_budget_coverage": lambda: _validate_validation_tooling_budget_coverage,
+        "_validate_validation_tooling_budget_entry": lambda: _validate_validation_tooling_budget_entry,
+        "_validate_validation_tooling_defaults": lambda: _validate_validation_tooling_defaults,
+        "_validation_tooling_paths": lambda: _validation_tooling_paths,
+    }
 
 
 def _report_services() -> ArchitectureReportServices:
     """Capture the facade's current readers and path admissions for one owner call."""
+    bindings = _report_dispatch_bindings()
+
+    def dispatch(name: str, *args: object, **kwargs: object) -> object:
+        return _dispatch_report_function(bindings, name, args, kwargs)
+
     return ArchitectureReportServices(
         finding=Finding,
         read_toml=_read_toml,
         path_pattern_exists=_path_pattern_exists,
         resolve_admitted_path=resolve_admitted_path,
-        dispatch=_dispatch_report_function,
+        dispatch=dispatch,
         reports=REPORTS,
     )
 

@@ -350,34 +350,39 @@ def _exercise(
     selection = CatalogServingSourceSelection(
         snapshot_root=owner / "snapshot", source_owner_root=owner, catalog_run_profile="prod_full"
     )
-    env = build_runtime_api_env(
-        root / "runtime-env",
-        include_test_client=False,
-        app_kwargs={
-            "repo_root": code,
-            "catalog_source_selection": selection,
-            "process_worker_capacity": 1,
-            "process_worker_profile_revision": revision,
-        },
-    )
     patch = pytest.MonkeyPatch()
 
-    def app_factory(**kwargs: Any) -> Any:
-        kwargs.setdefault("repo_root", code)
-        kwargs.setdefault("catalog_source_selection", selection)
-        kwargs["process_worker_capacity"] = 1
-        kwargs["process_worker_profile_revision"] = revision
-        return create_runtime_api_app(**kwargs)
+    with pytest.MonkeyPatch.context() as worker_backend_config:
+        # This fixture dispatches one job through its own instrumented worker.
+        # Keep the app's ordinary embedded poller out of that single-worker test.
+        worker_backend_config.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
+        env = build_runtime_api_env(
+            root / "runtime-env",
+            include_test_client=False,
+            app_kwargs={
+                "repo_root": code,
+                "catalog_source_selection": selection,
+                "process_worker_capacity": 1,
+                "process_worker_profile_revision": revision,
+            },
+        )
 
-    patch.setattr(authz, "create_runtime_api_app", app_factory)
-    client, cell, provider = authz._build_secure_client(
-        env,
-        opa_client=authz._AllowOPA(),
-        claims_by_token={},
-        raise_server_exceptions=False,
-        repo_root=code,
-        catalog_source_selection=selection,
-    )
+        def app_factory(**kwargs: Any) -> Any:
+            kwargs.setdefault("repo_root", code)
+            kwargs.setdefault("catalog_source_selection", selection)
+            kwargs["process_worker_capacity"] = 1
+            kwargs["process_worker_profile_revision"] = revision
+            return create_runtime_api_app(**kwargs)
+
+        patch.setattr(authz, "create_runtime_api_app", app_factory)
+        client, cell, provider = authz._build_secure_client(
+            env,
+            opa_client=authz._AllowOPA(),
+            claims_by_token={},
+            raise_server_exceptions=False,
+            repo_root=code,
+            catalog_source_selection=selection,
+        )
     tenant = env["tenant_a"]
     bearer = authz._fixture_bearer("c96-real-saturation-authorized")
     foreign = authz._fixture_bearer("c96-real-saturation-foreign")
@@ -449,8 +454,13 @@ def _exercise(
         with client:
             service = client.app.state.runtime_container.control_service
             assert service is not None
-            if service._worker is not None:
-                service._worker.stop()
+            worker_backend = service._policy_resolver.worker_backend
+            observed["runtime_worker_configuration"] = {
+                "worker_backend": worker_backend,
+                "embedded_worker_present": service._worker is not None,
+            }
+            assert worker_backend == "external"
+            assert service._worker is None
             store = service._control_store
             raw = store._target
             reader = ControlPlaneStore(backend="sqlite", sqlite_path=raw._sqlite_path)

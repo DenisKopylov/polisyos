@@ -987,7 +987,7 @@ def observe_atomic_bank():
 
     def refuse(binding, reason):
         try:
-            closure(binding)
+            closure(binding, discover=binding is not None)
         except ledger.ConfidenceLedgerError as exc:
             assert exc.code == "canonical_loaded_runtime_mismatch", exc
             assert str(exc.__cause__) == reason, exc.__cause__
@@ -1002,8 +1002,33 @@ def observe_atomic_bank():
     assert consumer.observed() == 25
     refuse(None, "None")
 
+    strict = fresh_binding()
+    assert closure(strict) == declared
+    # These sources each fit but cannot both remain in the recorded replay cache.
+    cache_limit = max(
+        (root / relative).stat().st_size,
+        (root / "tools/_e02_atomic_wrapper.py").stat().st_size,
+    )
+    ledger._OWNER_CLOSURE_AST_CACHE_SOURCE_BYTES = cache_limit
     recorded = fresh_binding()
-    assert closure(recorded) == declared
+    parsed_sources = set()
+    original_parse = ledger._AuthorityImportClosureSourceIndex.parse
+
+    def observe_parse(index, content, *, filename):
+        tree = original_parse(index, content, filename=filename)
+        if index.n5_recorded_optional_imports is recorded:
+            assert index.max_cached_source_bytes == cache_limit
+            assert sum(map(len, index.parsed_by_content)) <= cache_limit
+            parsed_sources.add(content)
+        return tree
+
+    ledger._AuthorityImportClosureSourceIndex.parse = observe_parse
+    try:
+        assert closure(recorded, discover=True) == declared
+    finally:
+        ledger._AuthorityImportClosureSourceIndex.parse = original_parse
+    assert sum(map(len, parsed_sources)) > cache_limit
+    assert recorded.rows == strict.rows
     ((owner_edge, group),) = (
         (edge, row) for edge, row in recorded.rows.items()
         if "locked_reset_optional_imports" in row

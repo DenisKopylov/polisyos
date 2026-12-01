@@ -6359,7 +6359,7 @@ class _LiteralModuleGetattrProviderIndex:
     module_providers_by_export: Mapping[str, frozenset[str]] | None = None
 
 
-_OWNER_CANDIDATE_AST_CACHE_SOURCE_BYTES = 5 * 1024 * 1024
+_OWNER_CLOSURE_AST_CACHE_SOURCE_BYTES = 5 * 1024 * 1024
 
 
 @dataclass(slots=True)
@@ -8558,8 +8558,8 @@ def _resolve_authority_import_closure(
         _n5_optional_imports,
         source_closure_candidate=_allow_unrecorded_optional_import_candidates,
         max_cached_source_bytes=(
-            _OWNER_CANDIDATE_AST_CACHE_SOURCE_BYTES
-            if _allow_unrecorded_optional_import_candidates and _n5_optional_imports is None
+            _OWNER_CLOSURE_AST_CACHE_SOURCE_BYTES
+            if _allow_unrecorded_optional_import_candidates
             else None
         ),
     )

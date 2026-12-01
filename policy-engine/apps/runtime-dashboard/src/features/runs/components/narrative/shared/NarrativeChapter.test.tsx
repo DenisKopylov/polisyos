@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 
 import { renderWithProviders } from "@/test/render";
 
@@ -11,6 +11,7 @@ vi.mock("motion/react", () => ({
   },
 }));
 
+import { RunNarrativeView } from "../RunNarrativeView";
 import { NarrativeChapter, type ChapterStatus } from "./NarrativeChapter";
 
 describe("NarrativeChapter", () => {
@@ -25,6 +26,44 @@ describe("NarrativeChapter", () => {
       screen.getByRole("heading", { level: 2, name: "Results" }),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText(/^Status:/u)).not.toBeInTheDocument();
+  });
+
+  it("shows all seven narrative headings without implying stage completion", () => {
+    renderWithProviders(
+      <RunNarrativeView
+        narrative={{
+          runId: "narrative-fixture",
+          question: { question: "What should the review consider?" },
+          data: { sources: [] },
+          method: { methodology: "Illustrative method", rationale: "Draft" },
+          findings: { estimate: 1, summary: "Candidate estimate" },
+          robustness: { summary: "Diagnostic pending" },
+          governance: {
+            verdict: "review_required",
+            passCount: 0,
+            failCount: 0,
+          },
+          recommendation: { headline: "Review required" },
+        }}
+      />,
+    );
+
+    const chapters = screen.getAllByRole("region", { name: /^Chapter \d+:/u });
+    expect(chapters.map((chapter) => chapter.id)).toEqual([
+      "question",
+      "data",
+      "method",
+      "findings",
+      "robustness",
+      "governance",
+      "recommendation",
+    ]);
+    for (const chapter of chapters) {
+      expect(
+        within(chapter).getByRole("heading", { level: 2 }),
+      ).toBeInTheDocument();
+    }
+    expect(screen.queryAllByLabelText(/^Status:/u)).toHaveLength(0);
   });
 
   it.each<[ChapterStatus, string]>([

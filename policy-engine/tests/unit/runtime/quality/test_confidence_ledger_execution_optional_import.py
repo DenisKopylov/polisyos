@@ -2560,3 +2560,111 @@ def test_retained_traceback_alias_preserves_discovery_failure_identity(
         analysis.assert_sources_unchanged()
     finally:
         ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_core_async_reader_uses_the_common_profile_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bind actual async reads and the active refusal type to one Common import."""
+
+    import asyncio
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    core = importlib.import_module("polisyos.core.artifacts")
+    reader = importlib.import_module("polisyos.core.artifacts.canonical_profile")
+    owner = importlib.import_module("polisyos.common.canonical_profile")
+    canon = importlib.import_module("polisyos.core.canon")
+    refusal = owner.CanonicalProfileRefusalError
+    assert reader.CanonicalProfileRefusalError is refusal
+    assert core.aload_core_json_artifact is reader.aload_core_json_artifact
+    assert refusal.__module__ == owner.__name__ and issubclass(refusal, ValueError)
+
+    store = core.FileSystemCAS(tmp_path / "cas")
+    spec = canon.CanonSpec(forbid_floats=False, exclude_none=False)
+    ref = store.put_bytes(
+        canon.to_canonical_bytes({"value": 11}, spec),
+        core.PutOptions(
+            kind="test.retained_async_profile",
+            media_type="application/json",
+            canon=core.CanonInfo.from_spec(spec),
+        ),
+    )
+    adapter = core.AsyncArtifactStoreAdapter(store, timeout_seconds=5.0)
+    assert asyncio.run(core.aload_core_json_artifact(adapter, ref)) == {"value": 11}
+
+    raw_selectors: list[tuple[object, str | None]] = []
+
+    class MalformedProfile:
+        async def get_raw_manifest_bytes(
+            self, selector: object, *, manifest_profile_sha256: str | None = None
+        ) -> bytes:
+            raw_selectors.append((selector, manifest_profile_sha256))
+            return b'{"canon":{}}'
+
+        async def get_manifest(self, _selector: object) -> None:
+            raise AssertionError("malformed raw profiles must not reach the typed manifest read")
+
+        async def get_bytes(self, _selector: object) -> None:
+            raise AssertionError("malformed raw profiles must not reach the payload read")
+
+    with pytest.raises(refusal, match="canon_profile_incomplete") as rejected:
+        asyncio.run(core.aload_core_json_artifact(MalformedProfile(), ref))
+    assert type(rejected.value) is refusal and rejected.value.code == "canon_profile_incomplete"
+    assert raw_selectors == [(ref, ref.manifest_profile_sha256)]
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+        for module in (owner, reader)
+    )
+    for (name, relative), module in zip(closure, (owner, reader), strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+
+    tree = analysis.source_tree(Path(reader.__file__))
+    [(kind, statement, alias)] = ledger._module_scope_direct_binding_sites(tree, refusal.__name__)
+    assert kind == "import_from" and isinstance(statement, ast.ImportFrom) and alias is not None
+
+    def reconcile() -> tuple[object, ...]:
+        return observed._initializer_edge(
+            reader.__name__,
+            owner.__name__,
+            statement,
+            alias,
+            expected_export=refusal,
+            exact_fromlist=True,
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        projection, _supplemental = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        assert any(
+            row["provider"] == owner.__name__ and row["attribute"] == refusal.__name__
+            for row in json.loads(projection)["bindings"]
+        )
+        edge = reconcile()
+        assert edge[3:] == (owner.__name__, refusal.__name__, refusal.__name__)
+        importer = observed.capture.completed(reader.__name__)
+        key = (reader.__name__, owner.__name__)
+        assert [
+            event.caller_code is importer.code
+            for event in observed.events[key]
+            if refusal.__name__ in event.requested_exports
+        ] == [True]
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, key)
+            assert reader.CanonicalProfileRefusalError is refusal
+            with pytest.raises(ValueError, match="n5_optional_initializer_edge_not_established"):
+                reconcile()
+        assert reconcile() == edge
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)

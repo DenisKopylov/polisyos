@@ -2916,8 +2916,6 @@ async def aload_core_json_artifact(
     selector: object,
 ) -> Any:
     """Asynchronously verify and decode one selected Core JSON artifact."""
-    from polisyos.common.canonical_profile import CanonicalProfileRefusalError
-
     raw_reader = getattr(store, "get_raw_manifest_bytes", None)
     manifest_reader = getattr(store, "get_manifest", None)
     payload_reader = getattr(store, "get_bytes", None)

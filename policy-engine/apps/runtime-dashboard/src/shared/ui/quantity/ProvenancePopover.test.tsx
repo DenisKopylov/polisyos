@@ -6,7 +6,7 @@ import {
   mockRuntimeGetSuccess,
   mockRuntimePostSuccess,
 } from "@/test/runtimeApi";
-import { renderWithProviders } from "@/test/render";
+import { renderWithProviders, waitForObservedAuthMe } from "@/test/render";
 import {
   lineageBatchFixture,
   lineageGraphFixture,
@@ -273,6 +273,7 @@ describe("ProvenancePopover", () => {
       </ProvenancePopover>,
     );
 
+    await waitForObservedAuthMe(queryClient);
     expect(
       await screen.findByText(/Unable to load full lineage/i),
     ).toBeVisible();
@@ -312,7 +313,7 @@ describe("ProvenancePopover", () => {
   it("shows compact provenance and opens deep dive", async () => {
     const user = userEvent.setup();
     mockRuntimeGetSuccess({ meta, temporal_scope: null, lineage });
-    renderWithProviders(
+    const { queryClient } = renderWithProviders(
       <ProvenancePopover
         quantity={quantity}
         open
@@ -322,6 +323,7 @@ describe("ProvenancePopover", () => {
       </ProvenancePopover>,
     );
 
+    await waitForObservedAuthMe(queryClient);
     expect(await screen.findByText("Provenance")).toBeInTheDocument();
     expect(screen.getByText("QES 2024 Q3")).toBeInTheDocument();
     expect(screen.getByText("95% CI 0.15 to 0.31")).toBeInTheDocument();

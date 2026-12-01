@@ -3,13 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { ReproduceRunButton } from "@/features/runs/components/ReproduceRunButton";
-import { renderWithProviders } from "@/test/render";
+import { renderWithProviders, waitForObservedAuthMe } from "@/test/render";
 
 describe("ReproduceRunButton component contract", () => {
   it("requires confirmation and permits cancellation without starting a run", async () => {
     const user = userEvent.setup();
     let requests = 0;
-    renderWithProviders(
+    const { queryClient } = renderWithProviders(
       <ReproduceRunButton
         runId="source-run"
         onReproduce={async () => {
@@ -18,6 +18,7 @@ describe("ReproduceRunButton component contract", () => {
         }}
       />,
     );
+    await waitForObservedAuthMe(queryClient);
     await user.click(screen.getByRole("button", { name: /Reproduce run/ }));
     expect(
       screen.getByText("Re-run source-run with same parameters?"),
@@ -34,7 +35,7 @@ describe("ReproduceRunButton component contract", () => {
     const pending = new Promise<{ runId: string }>((resolve) => {
       finish = resolve;
     });
-    renderWithProviders(
+    const { queryClient } = renderWithProviders(
       <ReproduceRunButton
         runId="source-run"
         parameters={{ seed: 42, scenario: "tax-credit" }}
@@ -44,6 +45,7 @@ describe("ReproduceRunButton component contract", () => {
         }}
       />,
     );
+    await waitForObservedAuthMe(queryClient);
     await user.click(screen.getByRole("button", { name: /Reproduce run/ }));
     await user.click(screen.getByRole("button", { name: "Confirm" }));
     const submitting = screen.getByRole("button", { name: "Submitting..." });
@@ -67,7 +69,7 @@ describe("ReproduceRunButton component contract", () => {
 
   it("exposes a failed reproduction and allows dismissal before retry", async () => {
     const user = userEvent.setup();
-    renderWithProviders(
+    const { queryClient } = renderWithProviders(
       <ReproduceRunButton
         runId="source-run"
         onReproduce={async () => {
@@ -75,6 +77,7 @@ describe("ReproduceRunButton component contract", () => {
         }}
       />,
     );
+    await waitForObservedAuthMe(queryClient);
     await user.click(screen.getByRole("button", { name: /Reproduce run/ }));
     await user.click(screen.getByRole("button", { name: "Confirm" }));
     expect(

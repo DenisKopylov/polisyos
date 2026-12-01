@@ -131,6 +131,17 @@ vi.mock("@/shared/i18n/LocaleProvider", () => ({
     t: (key: string, payload?: Record<string, unknown>) =>
       payload ? `${key}:${JSON.stringify(payload)}` : key,
   }),
+  useOptionalI18n: () => ({
+    label: (
+      _namespace: string,
+      value: string | null | undefined,
+      fallback: string,
+    ) => fallback ?? value ?? "",
+    locale: "en",
+    setLocale: setLocaleMock,
+    t: (key: string, payload?: Record<string, unknown>) =>
+      payload ? `${key}:${JSON.stringify(payload)}` : key,
+  }),
 }));
 
 import AppShell from "@/app/layout/AppShell";

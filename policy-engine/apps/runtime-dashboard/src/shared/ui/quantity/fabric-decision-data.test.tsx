@@ -1,8 +1,8 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
-import { renderWithProviders } from "@/test/render";
+import { renderWithProviders, waitForObservedAuthMe } from "@/test/render";
 import {
   fabricDecisionDataPayloadToQuantities,
   fabricDecisionDataToQuantityValue,
@@ -130,17 +130,24 @@ describe("Fabric decision data quantity adapter", () => {
       payload.decision_data![0],
     );
 
-    renderWithProviders(
-      <>
-        <Quantity value={quantity!} provenanceMode="always" />
-      </>,
+    const { queryClient } = renderWithProviders(
+      <Quantity value={quantity!} provenanceMode="always" />,
     );
+    await waitForObservedAuthMe(queryClient);
 
     expect(screen.getByText("100")).toBeInTheDocument();
     expect(screen.getByText("USD")).toBeInTheDocument();
     await user.click(screen.getByTestId("quantity"));
-    expect(screen.getByText(/sha256:abc/)).toBeInTheDocument();
-    expect(screen.queryByTestId("trust-verification-status")).toBeNull();
+    const provenance = await screen.findByRole("dialog", {
+      name: "Provenance",
+    });
+    expect(within(provenance).getByText("sha256:abc")).toBeInTheDocument();
+    expect(
+      within(provenance).getByTestId("popover-profile-binding-status"),
+    ).toHaveTextContent("Profile binding not established");
+    expect(
+      within(provenance).queryByTestId("trust-verification-status"),
+    ).toBeNull();
   });
 
   it("does not convert non-quantity Fabric rows into naked decision values", () => {

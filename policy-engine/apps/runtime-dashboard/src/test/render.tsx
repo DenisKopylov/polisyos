@@ -1,9 +1,12 @@
 import type { PropsWithChildren, ReactElement } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
-import { render } from "@testing-library/react";
+import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import { render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { expect } from "vitest";
 
+import { readAuthMeSessionGeneration } from "@/api/hooks/useAuthMe";
 import { queryKeys } from "@/api/queryKeys";
+import type { AuthMePayload } from "@/api/validators";
 import { AuthSessionProvider } from "@/app/auth/AuthSessionProvider";
 import { AuthzProvider } from "@/app/authz/AuthzProvider";
 import { AlertDialogProvider } from "@/app/providers/AlertDialogProvider";
@@ -67,6 +70,20 @@ export function createAppRenderHarness() {
     queryClient,
     baseWrapper: BaseProviders,
   };
+}
+
+/**
+ * Wait for the Runtime-backed identity that mounts the scoped workspace.
+ * Query seed data renders the pending tree, which is replaced after verification.
+ */
+export async function waitForObservedAuthMe(queryClient: QueryClient) {
+  await waitFor(() => {
+    const key = queryKeys.authMe();
+    expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
+    expect(
+      readAuthMeSessionGeneration(queryClient.getQueryData<AuthMePayload>(key)),
+    ).not.toBeNull();
+  });
 }
 
 export function renderWithProviders(

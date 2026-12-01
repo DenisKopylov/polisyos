@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { VerificationMetadata } from "@polisyos/runtime-api-client";
 import { TrustInspector } from "@/shared/ui/trust-view";
-import { renderWithProviders } from "@/test/render";
+import { renderWithProviders, waitForObservedAuthMe } from "@/test/render";
 
 import type { BureaucraticBlock } from "../../ast/bureaucratic-document-ast";
 import { BureaucraticBlockView } from "./BaseBureaucraticRenderer";
@@ -49,19 +49,22 @@ describe("BureaucraticBlockView Trust View authority", () => {
     } satisfies VerificationMetadata;
     block.quantity.lineage.trust_metadata = ownerMetadata;
 
-    renderWithProviders(
+    const { queryClient } = renderWithProviders(
       <>
         <BureaucraticBlockView block={block} />
         <TrustInspector />
       </>,
     );
+    await waitForObservedAuthMe(queryClient);
 
     const quantityOpener = screen.getByRole("button", {
       name: "Policy cost 100 USD, verified provenance available",
     });
     expect(quantityOpener).toHaveAttribute("data-lineage-status", "verified");
     await user.click(quantityOpener);
-    const provenancePopover = await screen.findByRole("dialog");
+    const provenancePopover = await screen.findByRole("dialog", {
+      name: "Provenance",
+    });
     expect(
       within(provenancePopover).getByTestId("lineage-verification-status"),
     ).toHaveTextContent("verified");

@@ -126,6 +126,11 @@ vi.mock("@/shared/i18n/LocaleProvider", () => ({
     setLocale: vi.fn(),
     t: (key: string) => key,
   }),
+  useOptionalI18n: () => ({
+    locale: "en",
+    setLocale: vi.fn(),
+    t: (key: string) => key,
+  }),
 }));
 
 vi.mock("@/shared/ui/trust-view", () => ({

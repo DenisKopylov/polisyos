@@ -1,9 +1,8 @@
-import { screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
 import { SearchableList } from "@/shared/ui/patterns/SearchableList";
-import { renderWithProviders } from "@/test/render";
 
 const items = [
   { id: "alpha", label: "Alpha policy" },
@@ -32,23 +31,29 @@ function SearchableListHarness() {
 describe("SearchableList", () => {
   it("renders and filters matching items", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<SearchableListHarness />);
+    render(<SearchableListHarness />);
 
-    expect(screen.getByPlaceholderText("Search records")).toBeInTheDocument();
+    const search = screen.getByRole("textbox");
+    expect(search).toHaveAttribute("placeholder", "Search records");
     expect(screen.getByText("Alpha policy")).toBeInTheDocument();
     expect(screen.getByText("Beta report")).toBeInTheDocument();
 
-    await user.type(screen.getByPlaceholderText("Search records"), "alp");
+    await user.type(search, "AlP");
 
+    expect(search).toHaveValue("AlP");
     await waitFor(() => {
       expect(screen.getByText("Alpha policy")).toBeInTheDocument();
       expect(screen.queryByText("Beta report")).not.toBeInTheDocument();
     });
+
+    await user.clear(search);
+    expect(search).toHaveValue("");
+    expect(await screen.findByText("Beta report")).toBeInTheDocument();
   });
 
   it("shows the empty state when no items match the query", async () => {
     const user = userEvent.setup();
-    renderWithProviders(<SearchableListHarness />);
+    render(<SearchableListHarness />);
 
     await user.type(screen.getByPlaceholderText("Search records"), "zzz");
 

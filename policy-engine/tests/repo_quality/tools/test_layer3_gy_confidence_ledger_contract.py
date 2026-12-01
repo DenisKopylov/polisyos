@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import faulthandler
+import hashlib
 import json
 import os
 import signal
@@ -10,6 +11,7 @@ import struct
 import sys
 import time
 import types
+import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import asdict, replace
@@ -2772,9 +2774,7 @@ def test_n11_owner_closure_uses_cold_first_party_optional_candidates(
         confidence_ledger.ConfidenceLedgerError,
         match="unsupported direct source binding: tools\\._e02_observability\\.get_metrics",
     ):
-        confidence_ledger._resolve_authority_import_closure(
-            root, consumer, include_tools=True
-        )
+        confidence_ledger._resolve_authority_import_closure(root, consumer, include_tools=True)
 
     closure = adapter._owner_source_closure(root)
     assert consumer not in sys.modules
@@ -3185,16 +3185,12 @@ def test_n11_authority_worker_captures_and_reuses_locked_provider_across_two_pas
     assert receipt["source_frame"]["tree"] == capture_message["source_tree"]
     assert receipt["lock_sha256"] == capture_message["lock_sha256"]
     assert receipt["target_source_sha256"] == capture_message["target_source_sha256"]
-    assert {
-        row[0] for row in receipt["locked_python_members"]
-    } == {
+    assert {row[0] for row in receipt["locked_python_members"]} == {
         "sklearn.linear_model",
         "sklearn.linear_model._base",
         "sklearn.linear_model._logistic",
     }
-    assert {row[0] for row in receipt["locked_native_members"]} == {
-        "numpy._core._multiarray_umath"
-    }
+    assert {row[0] for row in receipt["locked_native_members"]} == {"numpy._core._multiarray_umath"}
     assert result["first_bytes"] == result["second_bytes"]
     first = json.loads(result["first_bytes"])
     second = json.loads(result["second_bytes"])
@@ -3226,8 +3222,7 @@ def test_n11_authority_worker_captures_and_reuses_locked_provider_across_two_pas
         "LogisticRegression",
     }
     assert {
-        row[0]
-        for row in optional_imports_by_name["SKLEARN_AVAILABLE"]["locked_class_imports"]
+        row[0] for row in optional_imports_by_name["SKLEARN_AVAILABLE"]["locked_class_imports"]
     } == {"LinearRegression", "LogisticRegression", "SVC"}
     assert first["propensity_backend"] == "logistic"
     probabilities = first["propensity_probabilities"]
@@ -3377,16 +3372,19 @@ def test_confidence_ledger_authority_entry_dispatches_with_explicit_locked_profi
         lambda mode, args, **kwargs: calls.append((mode, args, kwargs)) or 0,
     )
 
-    assert authority_bootstrap.main(
-        [
-            "--wheel-dir",
-            str(tmp_path),
-            "--native-profile",
-            "locked-wheel-providers",
-            "confidence-ledger",
-            "--check",
-        ]
-    ) == 0
+    assert (
+        authority_bootstrap.main(
+            [
+                "--wheel-dir",
+                str(tmp_path),
+                "--native-profile",
+                "locked-wheel-providers",
+                "confidence-ledger",
+                "--check",
+            ]
+        )
+        == 0
+    )
     assert calls == [
         (
             "confidence-ledger",
@@ -3394,6 +3392,136 @@ def test_confidence_ledger_authority_entry_dispatches_with_explicit_locked_profi
             {"wheel_directory": tmp_path, "native_profile": "locked_wheel_providers"},
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("case", "refusal", "io_counts"),
+    [
+        ("large-local", None, (1, 1, 1)),
+        ("small-local", None, (1, 0, 1)),
+        ("wrong-length", "provider_wheel_size_mismatch", (1, 0, 0)),
+        ("wrong-digest", "provider_wheel_digest_mismatch", (1, 1, 0)),
+        ("changed-member", "provider_installed_source_mismatch", (1, 1, 1)),
+        ("over-local-cap", "provider_locked_wheel_unavailable", (0, 0, 0)),
+        ("over-total-budget", "provider_wheel_budget_unavailable", (0, 0, 0)),
+        ("network-profile", "provider_locked_wheel_unavailable", (0, 0, 0)),
+        ("native-profile", "provider_locked_wheel_unavailable", (0, 0, 0)),
+    ],
+)
+def test_authority_large_wheel_uses_only_verified_local_python_archive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    refusal: str | None,
+    io_counts: tuple[int, int, int],
+) -> None:
+    """Check locked local selection, digest custody and resource lifetime."""
+    from tools import authority_bootstrap
+
+    name = "capture_provider"
+    payloads = {f"{name}.py": b"answer = 42\n", f"{name}.so": b"native selector fixture"}
+    info_name = f"{name}-1.0.dist-info"
+    metadata = {
+        "METADATA": b"Metadata-Version: 2.1\nName: capture-provider\nVersion: 1.0\n",
+        "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    site = tmp_path / "site"
+    info = site / info_name
+    info.mkdir(parents=True)
+    for label, data in metadata.items():
+        (info / label).write_bytes(data)
+    for member, data in payloads.items():
+        (site / member).write_bytes(data)
+    (info / "RECORD").write_text("".join(f"{member},,\n" for member in payloads), encoding="utf-8")
+    wheel_dir = tmp_path / "wheels"
+    wheel_dir.mkdir()
+    archive = wheel_dir / f"{name}-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(archive, "w") as wheel:
+        for label, data in metadata.items():
+            wheel.writestr(f"{info_name}/{label}", data)
+        for member, data in payloads.items():
+            wheel.writestr(member, data)
+    source = site / f"{name}.py"
+    if case == "changed-member":
+        source.write_bytes(b"answer = 41\n")
+    payload = archive.read_bytes()
+    archive_hash = f"sha256:{hashlib.sha256(payload).hexdigest()}"
+    declared_size = len(payload) + 1 if case == "wrong-length" else len(payload)
+    declared_hash = f"sha256:{'0' * 64}" if case == "wrong-digest" else archive_hash
+    lock = f"""
+[[package]]
+name = "capture-provider"
+version = "1.0"
+wheels = [
+    {{ url = "https://fixtures.invalid/{archive.name}", hash = "{declared_hash}", size = {declared_size} }},
+]
+""".encode()
+    small_limit = len(payload) if case == "small-local" else len(payload) - 1
+    local_limit = declared_size - 1 if case == "over-local-cap" else declared_size
+    total_limit = declared_size - 1 if case == "over-total-budget" else declared_size
+    monkeypatch.setattr(authority_bootstrap, "_MAX_PROVIDER_WHEEL_BYTES", small_limit)
+    monkeypatch.setattr(authority_bootstrap, "_MAX_LOCAL_PYTHON_WHEEL_BYTES", local_limit)
+    monkeypatch.setattr(authority_bootstrap, "_MAX_PROVIDER_TOTAL_BYTES", total_limit)
+    monkeypatch.setattr(authority_bootstrap, "_WHEEL_STREAM_CHUNK_BYTES", 17)
+
+    opened: list[int] = []
+    snapshots = []
+    inspected = []
+    open_file = os.open
+    temporary_file = authority_bootstrap.tempfile.TemporaryFile
+    open_zip = zipfile.ZipFile
+
+    def checked_open(path, flags, *args, **kwargs):
+        fd = open_file(path, flags, *args, **kwargs)
+        if path == archive:
+            assert flags & os.O_NOFOLLOW
+            opened.append(fd)
+        return fd
+
+    def checked_snapshot(*args, **kwargs):
+        snapshot = temporary_file(*args, **kwargs)
+        snapshots.append(snapshot)
+        return snapshot
+
+    def checked_zip(verified, *args, **kwargs):
+        inspected.append(verified)
+        return open_zip(verified, *args, **kwargs)
+
+    def refuse_network(*_args, **_kwargs):
+        pytest.fail("large network wheel reached download")
+
+    monkeypatch.setattr(authority_bootstrap.os, "open", checked_open)
+    monkeypatch.setattr(authority_bootstrap.tempfile, "TemporaryFile", checked_snapshot)
+    monkeypatch.setattr(authority_bootstrap.zipfile, "ZipFile", checked_zip)
+    monkeypatch.setattr(
+        authority_bootstrap._LockedWheelSourceSelector, "_archive_bytes", refuse_network
+    )
+    selector = authority_bootstrap._LockedWheelSourceSelector(
+        tmp_path, site, lock, wheel_directory=None if case == "network-profile" else wheel_dir
+    )
+    result = (
+        selector.select_native(name, str(site / f"{name}.so"))
+        if case == "native-profile"
+        else selector.select(name, str(source))
+    )
+    if refusal is None:
+        member_digest = hashlib.sha256(payloads[source.name]).hexdigest()
+        relative = source.relative_to(tmp_path).as_posix()
+        assert result == (relative, member_digest)
+        assert selector._selected[name] == (relative, member_digest, archive_hash)
+        assert selector.select(name, str(source), _retained_only=True) == result
+        assert selector._remaining_bytes == 0
+    else:
+        assert result is None
+        assert selector._refused[name] == refusal
+    assert selector._native_wheel_archives == {}
+    assert (len(opened), len(snapshots), len(inspected)) == io_counts
+    if snapshots and inspected:
+        assert inspected[0] is snapshots[0]
+    assert all(snapshot.closed for snapshot in snapshots)
+    for descriptor in opened:
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
 
 
 def test_authority_worker_exit_observation_keeps_the_process_group_id_owned(

@@ -28,20 +28,21 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import urllib.parse
 import urllib.request
 import zipfile
 from collections import Counter
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path, PurePosixPath
 from types import CodeType, FunctionType, GetSetDescriptorType, MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-    from typing import Any, Protocol
+    from collections.abc import Iterator, Sequence
+    from typing import Any, BinaryIO, Protocol
 
     import pytest
 
@@ -60,7 +61,9 @@ _HOST_SLOT = "_polisyos_loaded_host_v1"
 _HOST_SESSION: object | None = None
 _MAX_MESSAGE = 8 * 1024 * 1024
 _MAX_PROVIDER_WHEEL_BYTES = 32 * 1024 * 1024
+_MAX_LOCAL_PYTHON_WHEEL_BYTES = 96 * 1024 * 1024
 _MAX_PROVIDER_TOTAL_BYTES = 128 * 1024 * 1024
+_WHEEL_STREAM_CHUNK_BYTES = 1024 * 1024
 _LOCKED_NATIVE_MODULES = frozenset({"pydantic_core._pydantic_core"})
 _OWNER_CAPTURE_EXPORTS = frozenset(
     {
@@ -684,7 +687,8 @@ class _LockedWheelSourceSelector:
             raise ValueError("provider_wheel_size_mismatch")
         return content
 
-    def _local_archive_bytes(self, directory: Path, url: str, size: int) -> bytes:
+    @contextmanager
+    def _open_local_archive(self, directory: Path, url: str, size: int) -> Iterator[BinaryIO]:
         parsed = urllib.parse.urlsplit(url)
         name = PurePosixPath(parsed.path).name
         if parsed.scheme != "https" or not parsed.hostname or not self._safe_member(name):
@@ -698,14 +702,82 @@ class _LockedWheelSourceSelector:
                 if info.st_size != size:
                     raise ValueError("provider_wheel_size_mismatch")
                 with os.fdopen(descriptor, "rb", closefd=False) as archive:
-                    content = archive.read(size + 1)
+                    yield archive
             finally:
                 os.close(descriptor)
         except OSError as exc:
             raise ValueError("provider_local_wheel_unavailable") from exc
+
+    def _local_archive_bytes(self, directory: Path, url: str, size: int) -> bytes:
+        with self._open_local_archive(directory, url, size) as archive:
+            content = archive.read(size + 1)
         if len(content) != size:
             raise ValueError("provider_wheel_size_mismatch")
         return content
+
+    @contextmanager
+    def _verified_wheel_stream(
+        self,
+        info: Path,
+        url: str,
+        size: int,
+        expected_hash: str,
+        *,
+        native_member: str | None,
+    ) -> Iterator[tuple[str, BinaryIO]]:
+        content = self._native_wheel_archives.get(info) if native_member is not None else None
+        if content is None and (self._network_unavailable or size > self._remaining_bytes):
+            raise ValueError("provider_wheel_budget_unavailable")
+        if size > _MAX_PROVIDER_WHEEL_BYTES:
+            directory = self._wheel_directory
+            if (
+                directory is None
+                or native_member is not None
+                or size > _MAX_LOCAL_PYTHON_WHEEL_BYTES
+            ):
+                raise ValueError("provider_locked_wheel_unavailable")
+            with ExitStack() as lifetime:
+                with self._open_local_archive(directory, url, size) as source:
+                    self._remaining_bytes -= size
+                    verified = lifetime.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                    digest = hashlib.sha256()
+                    remaining = size
+                    while remaining:
+                        chunk = source.read(min(remaining, _WHEEL_STREAM_CHUNK_BYTES))
+                        if not chunk:
+                            raise ValueError("provider_wheel_size_mismatch")
+                        if verified.write(chunk) != len(chunk):
+                            raise OSError("provider_wheel_spool_write_incomplete")
+                        digest.update(chunk)
+                        remaining -= len(chunk)
+                    if source.read(1):
+                        raise ValueError("provider_wheel_size_mismatch")
+                wheel_hash = f"sha256:{digest.hexdigest()}"
+                if wheel_hash != expected_hash:
+                    raise ValueError("provider_wheel_digest_mismatch")
+                # Only the verified anonymous snapshot is read by the ZIP parser.
+                verified.seek(0)
+                yield wheel_hash, verified
+            return
+
+        if content is None:
+            if self._wheel_directory is not None:
+                content = self._local_archive_bytes(self._wheel_directory, url, size)
+                self._remaining_bytes -= size
+            else:
+                self._remaining_bytes -= size
+                try:
+                    content = self._archive_bytes(url, size)
+                except OSError:
+                    self._network_unavailable = True
+                    raise
+        wheel_hash = f"sha256:{_sha(content)}"
+        if wheel_hash != expected_hash:
+            raise ValueError("provider_wheel_digest_mismatch")
+        if native_member is not None:
+            self._native_wheel_archives[info] = content
+        with io.BytesIO(content) as verified:
+            yield wheel_hash, verified
 
     @staticmethod
     def _wheel_tags(url: str) -> set[str]:
@@ -756,6 +828,11 @@ class _LockedWheelSourceSelector:
             ]
             if len(packages) != 1 or type(packages[0].get("wheels")) is not list:
                 raise ValueError("provider_locked_distribution_unavailable")
+            wheel_size_limit = (
+                _MAX_LOCAL_PYTHON_WHEEL_BYTES
+                if self._wheel_directory is not None and native_member is None
+                else _MAX_PROVIDER_WHEEL_BYTES
+            )
             wheels = [
                 wheel
                 for wheel in packages[0]["wheels"]
@@ -763,34 +840,18 @@ class _LockedWheelSourceSelector:
                 and type(wheel.get("url")) is str
                 and type(wheel.get("hash")) is str
                 and type(wheel.get("size")) is int
-                and 0 < wheel["size"] <= _MAX_PROVIDER_WHEEL_BYTES
+                and 0 < wheel["size"] <= wheel_size_limit
                 and self._wheel_tags(wheel["url"]).intersection(str(tag) for tag in tags)
             ]
             if len(wheels) != 1:
                 raise ValueError("provider_locked_wheel_unavailable")
             wheel = wheels[0]
-            content = self._native_wheel_archives.get(info) if native_member is not None else None
-            if content is None:
-                if self._network_unavailable or wheel["size"] > self._remaining_bytes:
-                    raise ValueError("provider_wheel_budget_unavailable")
-                if self._wheel_directory is not None:
-                    content = self._local_archive_bytes(
-                        self._wheel_directory, wheel["url"], wheel["size"]
-                    )
-                    self._remaining_bytes -= wheel["size"]
-                else:
-                    self._remaining_bytes -= wheel["size"]
-                    try:
-                        content = self._archive_bytes(wheel["url"], wheel["size"])
-                    except OSError:
-                        self._network_unavailable = True
-                        raise
-            wheel_hash = f"sha256:{_sha(content)}"
-            if wheel_hash != wheel["hash"]:
-                raise ValueError("provider_wheel_digest_mismatch")
-            if native_member is not None:
-                self._native_wheel_archives[info] = content
-            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            with (
+                self._verified_wheel_stream(
+                    info, wheel["url"], wheel["size"], wheel["hash"], native_member=native_member
+                ) as (wheel_hash, source),
+                zipfile.ZipFile(source) as archive,
+            ):
                 members = archive.infolist()
                 names_in_archive = [member.filename for member in members]
                 if len(names_in_archive) != len(set(names_in_archive)):

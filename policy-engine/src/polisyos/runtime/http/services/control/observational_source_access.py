@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from polisyos.core.artifacts.manifest import ArtifactTenantContextInfo
-from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.artifacts.store import _filesystem_read_owner_refusal
 from polisyos.core.security.access_scope import AccessScope
 from polisyos.core.security.tenant_context import (
     get_current_access_scope_or_none,
@@ -102,16 +102,35 @@ def _job_source_read_scope(
     return _ObservationalSourceReadScope(scope.tenant_id, scope.cell_id, True)
 
 
-def _require_source_read_owner(store: object, scope: _ObservationalSourceReadScope) -> None:
-    """Compare the concrete Core resolver's owner before any protected artifact read.
+class _SourceReadOwnerAdapterCycleError(ValueError):
+    """The configured adapter chain has no terminal read owner."""
 
-    Known adapters are inspected only. Reads retain their original configured
-    handle, including dependency guards. Unsupported owner carriers fail closed;
-    a caller callback or owner-shaped mapping cannot establish the predicate.
-    """
+
+def _source_read_owner(store: object) -> object:
+    """Inspect the exact known adapters while retaining the guarded I/O handle."""
     from polisyos.core.artifacts.ir_adapter import CoreToIRArtifactStoreAdapter
     from polisyos.runtime.http.resilience import GuardedDependencyProxy
 
+    owner = store
+    seen: set[int] = set()
+    while type(owner) is CoreToIRArtifactStoreAdapter or type(owner) is GuardedDependencyProxy:
+        if id(owner) in seen:
+            raise _SourceReadOwnerAdapterCycleError("observational_source_owner_adapter_cycle")
+        seen.add(id(owner))
+        owner = (
+            cast("CoreToIRArtifactStoreAdapter", owner).store
+            if type(owner) is CoreToIRArtifactStoreAdapter
+            else cast("GuardedDependencyProxy", owner)._target
+        )
+    return owner
+
+
+def _require_source_read_owner(store: object, scope: _ObservationalSourceReadScope) -> None:
+    """Compare Core's effective owner before any protected artifact read.
+
+    Known adapters are inspected only. Reads retain their original configured
+    handle, including dependency guards. Unsupported owner carriers fail closed.
+    """
     if type(scope) is not _ObservationalSourceReadScope:
         raise ValueError("observational_source_expected_scope_invalid")
     active = _current_source_read_scope()
@@ -120,26 +139,11 @@ def _require_source_read_owner(store: object, scope: _ObservationalSourceReadSco
         scope.cell_id,
     ):
         raise ValueError("observational_source_active_scope_mismatch")
-    owner = store
-    seen: set[int] = set()
-    while type(owner) in {CoreToIRArtifactStoreAdapter, GuardedDependencyProxy}:
-        if id(owner) in seen:
-            raise ValueError("observational_source_owner_adapter_cycle")
-        seen.add(id(owner))
-        # Inspect the known guard only; all reads retain the guarded handle.
-        owner = (
-            cast("CoreToIRArtifactStoreAdapter", owner).store
-            if type(owner) is CoreToIRArtifactStoreAdapter
-            else cast("GuardedDependencyProxy", owner)._target
-        )
-    if type(owner) is not FileSystemCAS:
-        raise ValueError("observational_source_owner_resolution_not_established")
-    owner = cast("FileSystemCAS", owner)
-    effective_owner = FileSystemCAS._resolve_owner(owner, required=False)
-    if effective_owner != (scope.tenant_id, scope.cell_id):
-        raise ValueError("observational_source_effective_owner_scope_mismatch")
-    if not owner._ownership_enforced:
-        raise ValueError("observational_source_owner_enforcement_not_established")
+    reason = _filesystem_read_owner_refusal(
+        _source_read_owner(store), tenant_id=scope.tenant_id, cell_id=scope.cell_id
+    )
+    if reason is not None:
+        raise ValueError(f"observational_source_{reason}")
 
 
 def _require_supported_candidate_source(

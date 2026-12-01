@@ -205,6 +205,7 @@ def test_fresh_selection_reader_uses_active_owner_not_configured_foreign_owner(
     # Reopen the real CAS and preserve genuine A claims and all metadata markers.
     fresh = FileSystemCAS(store.root, ownership_enforced=True).for_tenant("source-a", "cell-a")
     reads: list[object] = []
+    instance_resolver_calls: list[None] = []
     original = FileSystemCAS._read_raw_manifest_bytes_bounded_owned
 
     def observed(owner: Any, *args: Any, **kwargs: Any) -> Any:
@@ -212,7 +213,12 @@ def test_fresh_selection_reader_uses_active_owner_not_configured_foreign_owner(
         reads.append(args)
         return result
 
+    def claimed_owner(**_: Any) -> tuple[str, str]:
+        instance_resolver_calls.append(None)
+        return "source-b", "cell-b"
+
     monkeypatch.setattr(FileSystemCAS, "_read_raw_manifest_bytes_bounded_owned", observed)
+    monkeypatch.setattr(fresh, "_resolve_owner", claimed_owner)
     with (
         tenant_scope(None, tenant_id="source-b", cell_id="cell-b"),
         pytest.raises(ValueError, match="observational_source_effective_owner_scope_mismatch"),
@@ -222,6 +228,7 @@ def test_fresh_selection_reader_uses_active_owner_not_configured_foreign_owner(
         )
 
     assert reads == [], "fresh reader transferred private metadata before scope binding"
+    assert instance_resolver_calls == [], "a caller-controlled instance must not select read scope"
 
 
 def test_selected_subclass_profile_is_not_replaced_by_default(

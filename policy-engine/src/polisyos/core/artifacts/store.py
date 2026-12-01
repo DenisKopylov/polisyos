@@ -967,6 +967,80 @@ def _transactional_read(
     return decorate
 
 
+def _filesystem_read_owner_refusal(
+    store: object, *, tenant_id: str | None, cell_id: str | None
+) -> (
+    Literal[
+        "owner_resolution_not_established",
+        "effective_owner_scope_mismatch",
+        "owner_enforcement_not_established",
+    ]
+    | None
+):
+    """Check the exact filesystem resolver against a caller-established read scope."""
+    if type(store) is not FileSystemCAS:
+        return "owner_resolution_not_established"
+    effective_owner = FileSystemCAS._resolve_owner(store, required=False)
+    if effective_owner != (tenant_id, cell_id):
+        return "effective_owner_scope_mismatch"
+    if not store._ownership_enforced:
+        return "owner_enforcement_not_established"
+    return None
+
+
+def _stock_filesystem_enforcement_refusal(
+    store: object,
+) -> (
+    Literal[
+        "cas_provider_not_stock",
+        "enforcement_provider_not_stock",
+        "cas_root_not_canonical",
+        "enforcement_provider_root_or_config_mismatch",
+    ]
+    | None
+):
+    """Check the complete stock enforcement relation before protected reads."""
+    if type(store) is not FileSystemCAS:
+        return "cas_provider_not_stock"
+    if not FileSystemCAS.has_stock_component_types(store):
+        return "enforcement_provider_not_stock"
+    root = store.root
+    path_type = type(Path("."))
+    if type(root) is not path_type or not root.is_absolute() or root.resolve(strict=True) != root:
+        return "cas_root_not_canonical"
+    index, coordinator = store._ownership_index, store._coordinator
+    directory = root / "artifacts" / "ownership"
+    transaction_root = directory / "transactions"
+    # Preserve the constructors' full path and configuration relation.
+    expected_paths = (
+        (index.root, root),
+        (index.directory, directory),
+        (index.path, directory / "index.json"),
+        (index.signature_path, directory / "index.signature.json"),
+        (index._lock_path, directory / "index.lock"),
+        (coordinator.root, root),
+        (coordinator.transaction_root, transaction_root),
+        (coordinator.lock_directory, transaction_root / "locks"),
+        (coordinator.root_lock_path, transaction_root / "root.lock"),
+        (store._layout.root, root),
+        (store._layout.base, root / "artifacts" / "sha256"),
+        (store.base, root / "artifacts" / "sha256"),
+    )
+    if (
+        index._coordinator is not coordinator
+        or type(store._read_only) is not bool
+        or type(index.read_only) is not bool
+        or index.read_only is not store._read_only
+        or store._ownership_enforced is not True
+        or any(
+            type(actual) is not path_type or actual != expected
+            for actual, expected in expected_paths
+        )
+    ):
+        return "enforcement_provider_root_or_config_mismatch"
+    return None
+
+
 class FileSystemCAS:
     """Store immutable artifacts in a sharded filesystem content-addressed store.
 

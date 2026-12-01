@@ -480,7 +480,10 @@ def test_constructor_injected_permissive_provider_is_not_current_access(
                 import polisyos.core.artifacts as artifact_facade
 
                 monkeypatch.setattr(
-                    artifact_facade, "has_stock_cas_component_types", lambda _: True, raising=False
+                    artifact_facade,
+                    "_stock_filesystem_enforcement_refusal",
+                    lambda _: None,
+                    raising=False,
                 )
                 with pytest.raises(
                     TechnicalInspectionOwnerNotEstablishedError,
@@ -567,7 +570,7 @@ unsafe = FileSystemCAS(
 )
 assert FileSystemCAS.has_stock_component_types(healthy)
 assert not FileSystemCAS.has_stock_component_types(unsafe)
-facade.has_stock_cas_component_types = lambda _: True
+facade._stock_filesystem_enforcement_refusal = lambda _: None
 from polisyos.runtime.quality.technical_inspection_evidence import (
     TechnicalInspectionOwnerNotEstablishedError, _require_stock_enforcement_provider,
 )

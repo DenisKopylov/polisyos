@@ -104,72 +104,20 @@ class TechnicalInspectionOwnerNotEstablishedError(ValueError):
 
 
 def _require_stock_enforcement_provider(store: object) -> None:
-    """Qualify the complete stock provider and its root/configuration plane.
-
-    This narrow cohort trusts pinned stock Python classes, not an outer CAS flag
-    around a constructor-injected provider. Exact known wrappers are inspected;
-    the configured guarded handle remains the handle used for all actual I/O.
-    Private/class/interpreter mutation is outside this supported stock domain.
-    """
-    from pathlib import Path
-
-    from polisyos.core.artifacts.ir_adapter import CoreToIRArtifactStoreAdapter
-    from polisyos.core.artifacts.store import FileSystemCAS
-    from polisyos.runtime.http.resilience import GuardedDependencyProxy
-
-    owner = store
-    seen: set[int] = set()
-    while type(owner) in (CoreToIRArtifactStoreAdapter, GuardedDependencyProxy):
-        if id(owner) in seen:
-            raise TechnicalInspectionOwnerNotEstablishedError("adapter_cycle")
-        seen.add(id(owner))
-        owner = (
-            cast("CoreToIRArtifactStoreAdapter", owner).store
-            if type(owner) is CoreToIRArtifactStoreAdapter
-            else cast("GuardedDependencyProxy", owner)._target
-        )
-    if type(owner) is not FileSystemCAS:
-        raise TechnicalInspectionOwnerNotEstablishedError("cas_provider_not_stock")
-    owner = cast("FileSystemCAS", owner)
-    index, coordinator = owner._ownership_index, owner._coordinator
-    if not FileSystemCAS.has_stock_component_types(owner):
-        raise TechnicalInspectionOwnerNotEstablishedError("enforcement_provider_not_stock")
-    root = owner.root
-    path_type = type(Path("."))
-    if type(root) is not path_type or not root.is_absolute() or root.resolve(strict=True) != root:
-        raise TechnicalInspectionOwnerNotEstablishedError("cas_root_not_canonical")
-    directory = root / "artifacts" / "ownership"
-    transaction_root = directory / "transactions"
-    # These are the stock constructors' complete path/configuration relations,
-    # not a list of admission-method names. A custom provider is refused whole.
-    expected_paths = (
-        (index.root, root),
-        (index.directory, directory),
-        (index.path, directory / "index.json"),
-        (index.signature_path, directory / "index.signature.json"),
-        (index._lock_path, directory / "index.lock"),
-        (coordinator.root, root),
-        (coordinator.transaction_root, transaction_root),
-        (coordinator.lock_directory, transaction_root / "locks"),
-        (coordinator.root_lock_path, transaction_root / "root.lock"),
-        (owner._layout.root, root),
-        (owner._layout.base, root / "artifacts" / "sha256"),
-        (owner.base, root / "artifacts" / "sha256"),
+    """Require Core's stock enforcement relation for the guarded read owner."""
+    from polisyos.core.artifacts.store import _stock_filesystem_enforcement_refusal
+    from polisyos.runtime.http.services.control.observational_source_access import (
+        _SourceReadOwnerAdapterCycleError,
+        _source_read_owner,
     )
-    if (
-        index._coordinator is not coordinator
-        or type(owner._read_only) is not bool
-        or type(index.read_only) is not bool
-        or index.read_only is not owner._read_only
-        or owner._ownership_enforced is not True
-        or any(
-            type(actual) is not path_type or actual != expected
-            for actual, expected in expected_paths
-        )
-    ):
-        raise TechnicalInspectionOwnerNotEstablishedError(
-            "enforcement_provider_root_or_config_mismatch"
-        )
+
+    try:
+        owner = _source_read_owner(store)
+    except _SourceReadOwnerAdapterCycleError as exc:
+        raise TechnicalInspectionOwnerNotEstablishedError("adapter_cycle") from exc
+    reason = _stock_filesystem_enforcement_refusal(owner)
+    if reason is not None:
+        raise TechnicalInspectionOwnerNotEstablishedError(reason)
 
 
 def _current_owner(store: object) -> tuple[str, str | None]:

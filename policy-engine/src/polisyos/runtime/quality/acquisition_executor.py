@@ -792,6 +792,7 @@ class _PreparedLiveCatalogAuthorization:
     profile: Any
     connection_config: Any
     family_receipt: object
+    harness_receipt_content_sha256: str
     request: dict[str, Any]
     schema_contract: dict[str, Any]
     authorization: fabric_data_plane.LiveExecutionAuthorization
@@ -915,6 +916,7 @@ def _prepare_live_catalog_authorization(
         profile=profile,
         connection_config=connection_config,
         family_receipt=family_receipt,
+        harness_receipt_content_sha256=harness_receipt.receipt_content_sha256,
         request=request,
         schema_contract=schema_contract,
         authorization=authorization,
@@ -936,6 +938,7 @@ def execute_live_catalog_acquisition(
     cache_namespace: str | None = None,
     registry_providers: ControlRegistryProviders | None = None,
     candidate_unpriced_context: CandidateUnpricedLiveContext | None = None,
+    _expected_authorization: fabric_data_plane.LiveExecutionAuthorization | None = None,
 ) -> LiveSourceExecutionEvidence:
     """Execute one catalog-owned variable through Fabric and return quarantine evidence.
 
@@ -971,6 +974,8 @@ def execute_live_catalog_acquisition(
         constraints=constraints,
         registry_providers=registry_providers,
     )
+    if _expected_authorization is not None and prepared.authorization != _expected_authorization:
+        raise LiveAcquisitionExecutionError("live_route_lease_authorization_drift")
     resolved = prepared.resolved
     registration = resolved.registration
     profile = prepared.profile

@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from polisyos.core import canon
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.data_forge.read_api import catalog as catalog_read_api
@@ -31,7 +32,10 @@ from polisyos.runtime.http.services.acquisition_surface_execution import (
 from polisyos.runtime.http.services.control.run_lifecycle import AcquisitionRouteLoopAuthoritySink
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 from polisyos.runtime.quality import acquisition_executor as acquisition_executor_module
-from polisyos.runtime.quality.acquisition_executor import LiveAcquisitionExecutionError
+from polisyos.runtime.quality.acquisition_executor import (
+    LiveAcquisitionExecutionError,
+    LiveSourceExecutionEvidence,
+)
 from polisyos.runtime.quality.acquisition_world_growth import (
     AcquisitionWorldGrowthBridge,
     AcquisitionWorldGrowthConfig,
@@ -40,10 +44,12 @@ from polisyos.runtime.quality.event_log import RuntimeDiagnosticEventLog
 from polisyos.runtime.quality.open_world_risk import PromotionRuntime
 from tests._helpers.acquisition_production import (
     _ATTEMPT_ID,
+    _TENANT_WDI,
     _entry,
     _family_receipt,
     _resolver,
     _write_family_receipt,
+    intercepted_wdi_transport,
 )
 from tests.unit.runtime.quality.test_live_acquisition_executor import _route_closure
 
@@ -123,6 +129,7 @@ def _port_fixture(
     *,
     with_attempt: bool = True,
     use_default_executor: bool = False,
+    artifact_store: FileSystemCAS | None = None,
 ) -> tuple[WorldBankWDIAcquisitionExecutionPort, _ExecutorObserver, Path]:
     repo_root = tmp_path / "repo"
     entry = _entry()
@@ -144,8 +151,11 @@ def _port_fixture(
     registry = catalog_read_api.AcquisitionAuthorityRegistry.model_validate_json(
         authority.registry_path.read_bytes()
     )
-    runtime_state_root = tmp_path / "runtime-state"
-    artifact_store = FileSystemCAS(runtime_state_root / "cas")
+    if artifact_store is None:
+        runtime_state_root = tmp_path / "runtime-state"
+        artifact_store = FileSystemCAS(runtime_state_root / "cas")
+    else:
+        runtime_state_root = Path(artifact_store.root)
     observer = _ExecutorObserver()
     port_kwargs: dict[str, object] = {}
     if not use_default_executor:
@@ -499,6 +509,161 @@ def test_concrete_port_binds_route_and_governed_storage_before_executor(
         )
     )
     assert len(lease_paths) == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["paid-v2", "retained-v1"])
+def test_selected_paid_route_leases_one_wdi_capture_and_reopens_fresh(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    legacy: bool,
+) -> None:
+    """Execute the actual paid-route owner against a controlled selected WDI route."""
+    cell_id = "cell-wdi"
+    store = FileSystemCAS(tmp_path / "cas").for_tenant(_TENANT_WDI, cell_id=cell_id)
+    closure = SimpleNamespace(
+        **{
+            **vars(_route_closure()),
+            "tenant_id": _TENANT_WDI,
+            "cell_id": cell_id,
+            "native_derivation_leaf_scope": None,
+        },
+    )
+    port, _, runtime_root = _port_fixture(
+        tmp_path / "wdi",
+        use_default_executor=True,
+        artifact_store=store,
+    )
+    transport_calls = intercepted_wdi_transport(monkeypatch)
+    original_executor = acquisition_executor_module.execute_live_catalog_acquisition
+    original_prepare = acquisition_executor_module._prepare_live_catalog_authorization
+    captures: list[LiveSourceExecutionEvidence] = []
+    preparations: list[tuple[str, str]] = []
+
+    def _prepare_and_observe(**kwargs: Any):
+        authorization = original_prepare(**kwargs)
+        preparations.append((kwargs["entry_id"], kwargs["attempt_id"]))
+        return authorization
+
+    monkeypatch.setattr(
+        acquisition_executor_module, "_prepare_live_catalog_authorization", _prepare_and_observe
+    )
+
+    def _execute_and_observe(**kwargs: Any) -> LiveSourceExecutionEvidence:
+        evidence = original_executor(**kwargs)
+        assert kwargs["_expected_authorization"] == evidence.authorization
+        captures.append(evidence)
+        return evidence
+
+    monkeypatch.setattr(
+        acquisition_surface_execution_module,
+        "execute_live_catalog_acquisition",
+        _execute_and_observe,
+    )
+    with tenant_scope(None, tenant_id=_TENANT_WDI, cell_id=cell_id):
+        (selected_binding,) = (
+            acquisition_surface_execution_module.resolve_world_bank_wdi_route_execution_bindings(
+                closure=closure,
+                authority=port._authority,
+                registry=port._registry,
+                provision=port._provision,
+                provision_content_sha256=port._provision_content_sha256,
+                artifact_store=store,
+            )
+        )
+        lease_path = port._lease_path(selected_binding)
+        if legacy:
+            assert port._reserve_first_fresh((selected_binding,)) == selected_binding
+            historical_lease_bytes = lease_path.read_bytes()
+        else:
+            historical_lease_bytes = None
+
+        assert port.reserve_route_binding(closure) == selected_binding
+        reserved_bytes = lease_path.read_bytes()
+        result = port.execute(closure)
+
+    if historical_lease_bytes is not None:
+        assert reserved_bytes == historical_lease_bytes
+    lease = canon.from_canonical_bytes(reserved_bytes)
+    (evidence,) = captures
+    if legacy:
+        assert lease["schema_version"] == "polisyos.runtime.world_bank_wdi_attempt_lease.v1"
+        assert lease["binding"] == selected_binding.model_dump(mode="json")
+    else:
+        assert lease["schema_version"] == "polisyos.runtime.paid_live_attempt_lease.v2"
+        assert lease["binding_id"] == selected_binding.binding_id
+        assert lease["authority_entry_id"] == selected_binding.authority_entry_id
+        assert lease["authorization"] == evidence.authorization.model_dump(mode="json")
+    assert result.owner_receipt_refs[0] == str(evidence.raw_artifact_id)
+    assert preparations == [(selected_binding.authority_entry_id, selected_binding.attempt_id)] * 4
+    assert len(transport_calls) == evidence.call_count == 1
+    assert transport_calls[0][0] == "GET"
+
+    authority = catalog_read_api.CanonicalAcquisitionAuthority.from_provision(
+        repo_root=port._authority.repo_root,
+        baseline_path=port._authority.baseline_path,
+    )
+    cas_store = FileSystemCAS(Path(store.root)).for_tenant(_TENANT_WDI, cell_id=cell_id)
+    fresh_port = WorldBankWDIAcquisitionExecutionPort(
+        authority=authority,
+        registry=port._registry,
+        provision=authority.provision,
+        provision_content_sha256=authority.provision_content_sha256,
+        runtime_state_root=runtime_root,
+        artifact_store=cas_store,
+    )
+    claim_path = port._execution_claim_path(selected_binding)
+    claim_bytes = claim_path.read_bytes()
+    journal_path = Path(evidence.raw_evidence_ref.journal_path)
+    journal_bytes = journal_path.read_bytes()
+    with tenant_scope(None, tenant_id=_TENANT_WDI, cell_id=cell_id):
+        reopened = authority.resolve_live_source_execution(
+            selected_binding.authority_entry_id, evidence, cas_store
+        )
+        assert reopened.row_count == 1
+        assert reopened.data["value"].to_list() == pytest.approx([-17.1])
+        assert reopened.version.content_hash == evidence.raw_body_sha256
+        with pytest.raises(
+            AcquisitionActionServiceError, match="acquisition_live_attempt_exhausted"
+        ):
+            fresh_port.execute(closure)
+
+    assert len(transport_calls) == 1
+    assert lease_path.read_bytes() == reserved_bytes
+    assert claim_path.read_bytes() == claim_bytes
+    assert journal_path.read_bytes() == journal_bytes
+
+
+def test_paid_route_rechecks_leased_authorization_after_claim(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A different recomputed request after reservation cannot reach the journal or HTTP."""
+    port, _, _ = _port_fixture(tmp_path, use_default_executor=True)
+    closure = SimpleNamespace(**vars(_route_closure()), native_derivation_leaf_scope=None)
+    transport_calls = intercepted_wdi_transport(monkeypatch)
+    binding = port.reserve_route_binding(closure)
+    lease_path = port._lease_path(binding)
+    reserved_bytes = lease_path.read_bytes()
+    original_claim = port._claim_reserved_binding
+    original_projection = acquisition_executor_module._live_request_projection
+
+    def _changed_request(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {**original_projection(*args, **kwargs), "post_claim_route_change": True}
+
+    def _claim_and_change_request(current_binding: object) -> None:
+        original_claim(current_binding)
+        monkeypatch.setattr(
+            acquisition_executor_module, "_live_request_projection", _changed_request
+        )
+
+    monkeypatch.setattr(port, "_claim_reserved_binding", _claim_and_change_request)
+    with pytest.raises(LiveAcquisitionExecutionError, match="live_route_lease_authorization_drift"):
+        port.execute(closure)
+
+    assert port._execution_claim_path(binding).is_file()
+    assert lease_path.read_bytes() == reserved_bytes
+    assert not port._governed_journal_path(binding).exists()
+    assert transport_calls == []
 
 
 def test_concrete_port_refuses_replay_and_scope_gaps_before_executor(

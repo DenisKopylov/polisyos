@@ -6,9 +6,9 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, Protocol, Self, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, Protocol, Self, cast
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 import polisyos.fabric.data_plane as fabric_data_plane
 from polisyos.core import canon
@@ -103,6 +103,7 @@ WORLD_BANK_WDI_ROUTE_BINDING_SCHEMA_VERSION = (
     "polisyos.runtime.world_bank_wdi_route_execution_binding.v1"
 )
 WORLD_BANK_WDI_CONNECTOR_ID = "worldbank.wdi"
+_PAID_LIVE_ATTEMPT_LEASE_SCHEMA_VERSION = "polisyos.runtime.paid_live_attempt_lease.v2"
 
 
 class _StrictModel(BaseModel):
@@ -155,6 +156,37 @@ class _WorldBankWDIAttemptLease(_StrictModel):
         "polisyos.runtime.world_bank_wdi_attempt_lease.v1"
     )
     binding: WorldBankWDIRouteExecutionBinding
+
+
+class _PaidLiveAttemptLease(_StrictModel):
+    """One paid route binding and its independently prepared Fabric authorization."""
+
+    schema_version: Literal["polisyos.runtime.paid_live_attempt_lease.v2"] = (
+        _PAID_LIVE_ATTEMPT_LEASE_SCHEMA_VERSION
+    )
+    binding_id: str = Field(pattern=r"^acquisition-route-binding:sha256:[0-9a-f]{64}$")
+    authority_entry_id: str = Field(pattern=r"^acquisition-authority:sha256:[0-9a-f]{64}$")
+    authority_provision_content_sha256: str = Field(pattern=_SHA256_PATTERN)
+    authorization: fabric_data_plane.LiveExecutionAuthorization
+    content_sha256: str = Field(pattern=_SHA256_PATTERN)
+
+    @model_validator(mode="after")
+    def _identity_is_recomputed(self) -> Self:
+        payload = self.model_dump(mode="json", exclude={"content_sha256"})
+        if self.content_sha256 != fabric_data_plane.content_sha256(payload):
+            raise ValueError("paid live attempt lease identity must be recomputed")
+        if not self.authorization.authorized:
+            raise ValueError("paid live attempt lease requires a selected Fabric authorization")
+        return self
+
+
+_ATTEMPT_LEASE_ADAPTER: TypeAdapter[_WorldBankWDIAttemptLease | _PaidLiveAttemptLease] = (
+    TypeAdapter(
+        Annotated[
+            _WorldBankWDIAttemptLease | _PaidLiveAttemptLease, Field(discriminator="schema_version")
+        ]
+    )
+)
 
 
 def resolve_world_bank_wdi_route_execution_bindings(
@@ -774,11 +806,16 @@ class WorldBankWDIAcquisitionExecutionPort:
             if bridge._has_verified_admission_basis(closure):
                 return
             self._raise_attempt_exhausted()
-        if any(
-            not self._lease_path(binding).exists() or self._reserved_binding_is_reusable(binding)
-            for binding in bindings
-        ):
-            return
+        for binding in bindings:
+            if self._execution_claim_path(binding).exists():
+                continue
+            paid_lease = (
+                self._prepare_paid_attempt_lease(binding) if candidate_selection is None else None
+            )
+            if not self._lease_path(binding).exists() or self._reserved_binding_is_reusable(
+                binding, paid_lease=paid_lease
+            ):
+                return
         from polisyos.runtime.http.services.acquisition_action_service import (
             AcquisitionActionServiceError,
         )
@@ -806,6 +843,15 @@ class WorldBankWDIAcquisitionExecutionPort:
     ) -> WorldBankWDIRouteExecutionBinding:
         """Atomically reserve one exact attempt before any authority/provider side effect."""
 
+        binding, _ = self._reserve_current_route_attempt(closure)
+        return binding
+
+    def _reserve_current_route_attempt(
+        self,
+        closure: VerifiedAcquisitionRouteClosure,
+        *,
+        paid: bool | None = None,
+    ) -> tuple[WorldBankWDIRouteExecutionBinding, _PaidLiveAttemptLease | None]:
         self._require_native_quote_or_paid_attempt(closure, allow_paid=False)
         bindings = resolve_world_bank_wdi_route_execution_bindings(
             closure=closure,
@@ -819,7 +865,10 @@ class WorldBankWDIAcquisitionExecutionPort:
             if self._world_growth_bridge is None:
                 raise LiveAcquisitionExecutionError("native_derivation_provider_owner_unavailable")
             self._world_growth_bridge.require_native_derivation_provider_bindings(closure, bindings)
-        return self._reserve_first_fresh(bindings, closure=closure)
+        if paid is None:
+            bridge = self._world_growth_bridge
+            paid = bridge is None or bridge.candidate_source_selection(closure) is None
+        return self._reserve_first_route_attempt(bindings, closure=closure, paid=paid)
 
     def execute(
         self,
@@ -875,7 +924,15 @@ class WorldBankWDIAcquisitionExecutionPort:
                 closure, owner_refs, None, action_phase_ref=action_phase_ref
             )
         cas_root = self._runtime_artifact_store_root()
-        binding = self.reserve_route_binding(closure)
+        if candidate_selection is None:
+            binding, paid_lease = self._reserve_current_route_attempt(closure, paid=True)
+        else:
+            binding = self.reserve_route_binding(closure)
+            paid_lease = None
+        if paid_lease is not None and not self._reserved_binding_is_reusable(
+            binding, paid_lease=paid_lease
+        ):
+            raise LiveAcquisitionExecutionError("live_route_lease_authorization_drift")
         self._require_native_quote_or_paid_attempt(closure, allow_paid=False)
         self._claim_reserved_binding(binding)
         journal_path = self._governed_journal_path(binding)
@@ -894,6 +951,9 @@ class WorldBankWDIAcquisitionExecutionPort:
                 cas_root=cas_root,
                 artifact_store=self._artifact_store,
                 cache_namespace=cache_namespace,
+                _expected_authorization=paid_lease.authorization
+                if paid_lease is not None
+                else None,
             )
         else:
             evidence = self._executor(
@@ -1482,17 +1542,70 @@ class WorldBankWDIAcquisitionExecutionPort:
             self._raise_reentry_not_admitted()
         return self._world_growth_bridge.resume(closure, owner_receipt_refs)
 
+    def _prepare_paid_attempt_lease(
+        self, binding: WorldBankWDIRouteExecutionBinding
+    ) -> _PaidLiveAttemptLease:
+        from polisyos.runtime.quality.acquisition_executor import (
+            _prepare_live_catalog_authorization,
+        )
+
+        prepared = _prepare_live_catalog_authorization(
+            authority=self._authority,
+            entry_id=binding.authority_entry_id,
+            attempt_id=binding.attempt_id,
+            constraints=binding.constraints,
+        )
+        resolved = prepared.resolved
+        authorization = prepared.authorization
+        if (
+            resolved.entry.entry_id != binding.authority_entry_id
+            or resolved.authority_provision_id != binding.authority_provision_id
+            or resolved.authority_provision_content_sha256
+            != binding.authority_provision_content_sha256
+            or resolved.registry_content_sha256 != binding.authority_registry_content_sha256
+            or prepared.harness_receipt_content_sha256 != binding.harness_receipt_content_sha256
+            or authorization.attempt_id != binding.attempt_id
+            or authorization.connector_id != binding.connector_id
+            or authorization.harness.carrier_receipt_sha256 != binding.carrier_receipt_sha256
+        ):
+            raise LiveAcquisitionExecutionError("live_route_lease_authorization_drift")
+        payload = {
+            "schema_version": _PAID_LIVE_ATTEMPT_LEASE_SCHEMA_VERSION,
+            "binding_id": binding.binding_id,
+            "authority_entry_id": binding.authority_entry_id,
+            "authority_provision_content_sha256": binding.authority_provision_content_sha256,
+            "authorization": authorization.model_dump(mode="json"),
+        }
+        return _PaidLiveAttemptLease.model_validate(
+            {**payload, "content_sha256": fabric_data_plane.content_sha256(payload)}
+        )
+
     def _reserve_first_fresh(
         self,
         bindings: tuple[WorldBankWDIRouteExecutionBinding, ...],
         *,
         closure: VerifiedAcquisitionRouteClosure | None = None,
     ) -> WorldBankWDIRouteExecutionBinding:
+        binding, _ = self._reserve_first_route_attempt(bindings, closure=closure, paid=False)
+        return binding
+
+    def _reserve_first_route_attempt(
+        self,
+        bindings: tuple[WorldBankWDIRouteExecutionBinding, ...],
+        *,
+        closure: VerifiedAcquisitionRouteClosure | None,
+        paid: bool,
+    ) -> tuple[WorldBankWDIRouteExecutionBinding, _PaidLiveAttemptLease | None]:
         lease_root = self._runtime_state_root / _RUNTIME_SUBTREE / "attempt-leases"
         lease_root.mkdir(parents=True, exist_ok=True)
         for binding in bindings:
+            if paid and self._execution_claim_path(binding).exists():
+                continue
             lease_path = self._lease_path(binding)
-            lease = _WorldBankWDIAttemptLease(binding=binding)
+            paid_lease = self._prepare_paid_attempt_lease(binding) if paid else None
+            lease = (
+                paid_lease if paid_lease is not None else _WorldBankWDIAttemptLease(binding=binding)
+            )
             encoded = (
                 canon.to_canonical_bytes(
                     lease.model_dump(mode="json"),
@@ -1509,8 +1622,8 @@ class WorldBankWDIAcquisitionExecutionPort:
                     0o400,
                 )
             except FileExistsError:
-                if self._reserved_binding_is_reusable(binding):
-                    return binding
+                if self._reserved_binding_is_reusable(binding, paid_lease=paid_lease):
+                    return binding, paid_lease
                 continue
             try:
                 with os.fdopen(descriptor, "wb") as stream:
@@ -1522,7 +1635,7 @@ class WorldBankWDIAcquisitionExecutionPort:
                 # A partial or malformed lease remains consumed. Reuse would convert an
                 # uncertain persistence outcome into replay authority.
                 raise
-            return binding
+            return binding, paid_lease
         from polisyos.runtime.http.services.acquisition_action_service import (
             AcquisitionActionServiceError,
         )
@@ -1532,16 +1645,20 @@ class WorldBankWDIAcquisitionExecutionPort:
     def _reserved_binding_is_reusable(
         self,
         binding: WorldBankWDIRouteExecutionBinding,
+        *,
+        paid_lease: _PaidLiveAttemptLease | None = None,
     ) -> bool:
         if self._execution_claim_path(binding).exists():
             return False
         try:
-            lease = _WorldBankWDIAttemptLease.model_validate(
+            lease = _ATTEMPT_LEASE_ADAPTER.validate_python(
                 canon.from_canonical_bytes(self._lease_path(binding).read_bytes())
             )
         except (OSError, ValueError):
             return False
-        return lease.binding == binding
+        if isinstance(lease, _WorldBankWDIAttemptLease):
+            return lease.binding == binding
+        return paid_lease is not None and lease == paid_lease
 
     def _require_candidate_experiment_attempt_available(
         self,

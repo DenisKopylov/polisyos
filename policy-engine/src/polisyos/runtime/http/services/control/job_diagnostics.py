@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import uuid
@@ -1873,6 +1874,83 @@ class ControlJobDiagnosticsMixin:
         submitted_by = execution_scope.actor_subject or "anonymous"
         payload = self._attach_job_actor_scope(payload, policy=policy)
         payload = self._enrich_job_payload(payload, request_id=request_id)
+        selected_nl_payload_tenant_context = None
+        if payload.get("memory_use_intent") == "advisory_run_memory.v1":
+            tenant_id = execution_scope.tenant_id
+            cell_id = execution_scope.cell_id
+            if (
+                execution_scope.status != "established"
+                or not execution_scope.actor_authenticated
+                or not execution_scope.actor_subject
+                or not tenant_id
+                or not cell_id
+                or payload.get("tenant_id") != tenant_id
+                or payload.get("cell_id") != cell_id
+                or submitted_by != execution_scope.actor_subject
+            ):
+                raise ValueError("nl_memory_use_selected_payload_scope_not_established")
+            selected_nl_payload_tenant_context = ArtifactTenantContextInfo(
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+            )
+        selected_retention_profile = None
+        selected_retention_selection = None
+        if (
+            job_kind == "natural_language_run"
+            and execution_scope.status == "established"
+            and execution_scope.actor_authenticated
+            and execution_scope.actor_subject
+            and execution_scope.tenant_id
+            and execution_scope.cell_id
+            and submitted_by == execution_scope.actor_subject
+        ):
+            try:
+                from polisyos.core.security.tenant_context import TenantContext
+                from polisyos.runtime.http.services.control.generation_cycle import (
+                    N4AdvisoryMemoryRetentionProfileSelectionV1,
+                )
+                from polisyos.runtime.http.services.control_registry_providers import (
+                    AdvisoryMemoryRetentionProfile,
+                )
+
+                resolved_profile = self._registry_providers.advisory_memory_profile_for(
+                    TenantContext(
+                        tenant_id=execution_scope.tenant_id,
+                        cell_id=execution_scope.cell_id,
+                    )
+                )
+                if type(
+                    resolved_profile
+                ) is AdvisoryMemoryRetentionProfile and resolved_profile.scope == TenantContext(
+                    tenant_id=execution_scope.tenant_id,
+                    cell_id=execution_scope.cell_id,
+                ):
+                    registry = resolved_profile.lesson_registry
+                    registry_root = resolved_profile.lesson_registry_root.resolve(strict=True)
+                    if registry.root.resolve(strict=True) == registry_root:
+                        retention_selection = N4AdvisoryMemoryRetentionProfileSelectionV1(
+                            tenant_id=execution_scope.tenant_id,
+                            cell_id=execution_scope.cell_id,
+                            retention_rule_id=resolved_profile.retention_rule_id,
+                            retention_rule_version=resolved_profile.retention_rule_version,
+                            lesson_registry_root_sha256=(
+                                "sha256:"
+                                + hashlib.sha256(str(registry_root).encode("utf-8")).hexdigest()
+                            ),
+                        )
+                        selected_retention_profile = resolved_profile
+                        selected_retention_selection = retention_selection
+                        selected_nl_payload_tenant_context = ArtifactTenantContextInfo(
+                            tenant_id=execution_scope.tenant_id,
+                            cell_id=execution_scope.cell_id,
+                        )
+            except Exception as exc:
+                # Retention selection is optional; malformed configuration cannot
+                # alter ordinary job admission or its canonical request bytes.
+                logger.warning(
+                    "N4 advisory retention selection withheld error_type=%s",
+                    type(exc).__name__[:80],
+                )
         if prepared_acquisition_action_head is not None:
             publication = prepared_acquisition_action_head
             request_value = payload.get("request")
@@ -1975,14 +2053,38 @@ class ControlJobDiagnosticsMixin:
                 "temporal_scope" in payload
                 or payload.get("joint_interaction_candidate_intent")
                 == "authored_joint_components.v1"
+                or payload.get("memory_use_intent") == "advisory_run_memory.v1"
+                or selected_retention_profile is not None
             ):
-                selected_nl_payload_ref = self._put_json_artifact_ref(
-                    payload,
-                    kind="runtime.control_job_payload.natural_language_run",
-                    schema_name="polisyos.runtime.ControlJobPayload",
-                    schema_version="1.1",
-                )
-                payload_ref = str(selected_nl_payload_ref.artifact_id)
+                try:
+                    selected_nl_payload_ref = self._put_json_artifact_ref(
+                        payload,
+                        kind="runtime.control_job_payload.natural_language_run",
+                        schema_name="polisyos.runtime.ControlJobPayload",
+                        schema_version="1.1",
+                        tenant_context=selected_nl_payload_tenant_context,
+                    )
+                    payload_ref = str(selected_nl_payload_ref.artifact_id)
+                except Exception as exc:
+                    requires_selected_request = (
+                        "temporal_scope" in payload
+                        or payload.get("joint_interaction_candidate_intent")
+                        == "authored_joint_components.v1"
+                        or payload.get("memory_use_intent") == "advisory_run_memory.v1"
+                    )
+                    if selected_retention_profile is None or requires_selected_request:
+                        raise
+                    # Retention alone is optional. If its profiled carrier cannot
+                    # be written, preserve the prior ordinary job-payload route.
+                    logger.warning(
+                        "N4 advisory selected payload withheld job_id=%s error_type=%s",
+                        job_id,
+                        type(exc).__name__[:80],
+                    )
+                    selected_retention_profile = None
+                    selected_retention_selection = None
+                    selected_nl_payload_tenant_context = None
+                    payload_ref = self._persist_job_payload(job_kind=job_kind, payload=payload)
             else:
                 payload_ref = self._persist_job_payload(job_kind=job_kind, payload=payload)
             if prepared_acquisition_action_head is not None:
@@ -2038,6 +2140,10 @@ class ControlJobDiagnosticsMixin:
                     else {}
                 ),
             }
+            if selected_retention_selection is not None and selected_nl_payload_ref is not None:
+                creation_event_payload["n4_advisory_memory_retention_selection"] = (
+                    selected_retention_selection.model_dump(mode="json")
+                )
             if selected_stress_payload_ref is not None:
                 creation_event_payload[_STRESS_INTENT_SELECTED_PAYLOAD_REF_KEY] = (
                     selected_stress_payload_ref.model_dump(mode="json")

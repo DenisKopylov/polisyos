@@ -76,6 +76,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.acquisition_evaluation_dispatch import (
         PreparedCandidateExperimentReentryCustody,
     )
+    from polisyos.runtime.http.services.control_registry_providers import (
+        AdvisoryMemoryRetentionProfile,
+    )
     from polisyos.runtime.quality.acquisition_route_loop import (
         AcquisitionCandidateExperimentTerminalReceipt,
         AcquisitionRouteLoopReceiptV2,
@@ -142,6 +145,14 @@ _PROTECTED_PROMOTION_EFFECT_DDL = """
 """
 
 _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC = "control.decision_validity.hte_source_update"
+_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC = "control.scientist.n4_advisory_memory_retention"
+_CONTROL_ORDERED_OUTBOX_TOPICS = frozenset(
+    {
+        "control.search.hte_completed",
+        _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC,
+        _N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
+    }
+)
 _CANDIDATE_EXPERIMENT_EXECUTE_ACTION_KIND = (
     "runtime.evidence.acquisition.candidate_experiment.execute"
 )
@@ -8056,6 +8067,122 @@ class ControlPlaneStore:
             raise RuntimeError("control_job_completed_outbox_count_not_one")
         return self._row_to_outbox_record(rows[0])
 
+    def _enqueue_n4_advisory_memory_retention_delivery(
+        self,
+        *,
+        profile: AdvisoryMemoryRetentionProfile,
+        completed_event: _ControlJobLifecycleSourceEventRecord,
+        record: ControlJobRecord,
+        fence: tuple[str, int] | None,
+    ) -> ControlOutboxRecord | None:
+        """Durably select one exact server-profiled effect in the completion transaction.
+
+        The optional retention effect never changes the computation's terminal
+        result. Missing or mismatched profile/source selection simply withholds
+        this outbox row; failures to persist an admitted row still roll back the
+        SQL transaction so it cannot be completed without its retry locator.
+        """
+        from polisyos.core.security.tenant_context import TenantContext
+        from polisyos.runtime.http.services.control.generation_cycle import (
+            N4AdvisoryMemoryRetentionDeliveryV1,
+            N4AdvisoryMemoryRetentionProfileSelectionV1,
+        )
+        from polisyos.runtime.http.services.control_registry_providers import (
+            AdvisoryMemoryRetentionProfile,
+        )
+
+        if type(profile) is not AdvisoryMemoryRetentionProfile:
+            return None
+        if (
+            fence is None
+            or record.kind != "natural_language_run"
+            or record.state != "completed"
+            or not record.run_id
+            or record.attempt != fence[1]
+            or completed_event.event_type != "job_completed"
+            or completed_event.job_id != record.job_id
+            or completed_event.payload.get("state") != "completed"
+            or completed_event.payload.get("attempt") != fence[1]
+            or completed_event.payload.get("lease_owner") != fence[0]
+        ):
+            return None
+
+        try:
+            scope, _ = self._reconcile_control_job_creation_envelope(record)
+            created = self._get_job_created_source_event_record(record.job_id).payload
+            retention_selection = N4AdvisoryMemoryRetentionProfileSelectionV1.model_validate(
+                created["n4_advisory_memory_retention_selection"],
+                strict=True,
+            )
+            selected_request_ref = ArtifactRef.model_validate(
+                created["nl_request_payload_artifact_ref"], strict=True
+            )
+            compiled_ref = ArtifactRef.model_validate(
+                record.progress["compiled_recursive_generation_cycle_artifact_ref"],
+                strict=True,
+            )
+            configured_registry = profile.lesson_registry
+            registry_root = profile.lesson_registry_root.resolve(strict=True)
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
+            del exc
+            return None
+
+        if (
+            scope.status != "established"
+            or not scope.actor_authenticated
+            or not scope.actor_subject
+            or not scope.tenant_id
+            or not scope.cell_id
+            or record.payload_ref != str(selected_request_ref.artifact_id)
+            or created.get("payload_ref") != record.payload_ref
+            or profile.scope != TenantContext(tenant_id=scope.tenant_id, cell_id=scope.cell_id)
+            or retention_selection.purpose != profile.purpose
+            or retention_selection.tenant_id != scope.tenant_id
+            or retention_selection.cell_id != scope.cell_id
+            or retention_selection.retention_rule_id != profile.retention_rule_id
+            or retention_selection.retention_rule_version != profile.retention_rule_version
+            or retention_selection.lesson_registry_root_sha256
+            != ("sha256:" + hashlib.sha256(str(registry_root).encode("utf-8")).hexdigest())
+            or configured_registry.root != registry_root
+            or compiled_ref.kind != "runtime.compiled_recursive_generation_cycle"
+            or compiled_ref.media_type != "application/json"
+            or compiled_ref.manifest_profile_sha256 is None
+            or scope.cell_id is None
+        ):
+            return None
+
+        try:
+            delivery = N4AdvisoryMemoryRetentionDeliveryV1(
+                job_id=record.job_id,
+                run_id=record.run_id,
+                attempt=record.attempt,
+                worker_id=fence[0],
+                tenant_id=scope.tenant_id,
+                cell_id=scope.cell_id,
+                actor_subject_sha256=(
+                    "sha256:" + hashlib.sha256(scope.actor_subject.encode("utf-8")).hexdigest()
+                ),
+                completed_event_id=completed_event.event_id,
+                completed_event_payload_sha256=completed_event.payload_sha256,
+                selected_request_ref=selected_request_ref,
+                compiled_artifact_ref=compiled_ref,
+                retention_rule_id=profile.retention_rule_id,
+                retention_rule_version=profile.retention_rule_version,
+                lesson_registry_root_sha256=(
+                    "sha256:" + hashlib.sha256(str(registry_root).encode("utf-8")).hexdigest()
+                ),
+            )
+        except (TypeError, ValueError):
+            return None
+        return self.enqueue_outbox_event(
+            topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
+            event_key=f"{record.job_id}:job_completed:{completed_event.event_id}",
+            job_id=record.job_id,
+            run_id=record.run_id,
+            payload=delivery.model_dump(mode="json"),
+            require_new=True,
+        )
+
     @staticmethod
     def _control_job_lifecycle_event_record_from_row(
         row: Any,
@@ -8499,6 +8626,7 @@ class ControlPlaneStore:
         selected_evaluation_frontier_cas: AcquisitionEvaluationFrontierCAS | None = None,
         generic_model_input_frontier_cas: GenericModelInputEvaluationFrontierCAS | None = None,
         generic_model_input_initial_frontiers: tuple[GenericModelInputInitialFrontierCAS, ...] = (),
+        n4_advisory_memory_retention_profile: AdvisoryMemoryRetentionProfile | None = None,
         expected_lease_owner: str | None = None,
         expected_attempt: int | None = None,
     ) -> AcquisitionEvaluationFrontierRecord | None:
@@ -8569,6 +8697,7 @@ class ControlPlaneStore:
                 selected_evaluation_frontier_cas=selected_evaluation_frontier_cas,
                 generic_model_input_frontier_cas=generic_model_input_frontier_cas,
                 generic_model_input_initial_frontiers=generic_model_input_initial_frontiers,
+                n4_advisory_memory_retention_profile=n4_advisory_memory_retention_profile,
                 fence=fence,
             )
 
@@ -8782,6 +8911,7 @@ class ControlPlaneStore:
         selected_evaluation_frontier_cas: AcquisitionEvaluationFrontierCAS | None,
         generic_model_input_frontier_cas: GenericModelInputEvaluationFrontierCAS | None,
         generic_model_input_initial_frontiers: tuple[GenericModelInputInitialFrontierCAS, ...],
+        n4_advisory_memory_retention_profile: AdvisoryMemoryRetentionProfile | None,
         fence: tuple[str, int] | None,
     ) -> AcquisitionEvaluationFrontierRecord | None:
         """Apply one completion and all of its evidence rows in one transaction."""
@@ -8987,6 +9117,13 @@ class ControlPlaneStore:
                     **event_payload,
                     "progress": dict(progress or record.progress),
                 },
+            )
+        if n4_advisory_memory_retention_profile is not None and record is not None:
+            self._enqueue_n4_advisory_memory_retention_delivery(
+                profile=n4_advisory_memory_retention_profile,
+                completed_event=completed_event,
+                record=record,
+                fence=fence,
             )
         if selection_payload is not None:
             from polisyos.core.contracts.runtime import (
@@ -12360,10 +12497,7 @@ class ControlPlaneStore:
                         if require_matching_payload
                         else "completed_hte_validity_outbox_immutable_conflict"
                     )
-                if topic in {
-                    "control.search.hte_completed",
-                    _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC,
-                }:
+                if topic in _CONTROL_ORDERED_OUTBOX_TOPICS:
                     self._ensure_control_outbox_delivery_order(existing)
                 return existing
         event_id = f"outbox_{uuid.uuid4().hex[:16]}"
@@ -12390,7 +12524,7 @@ class ControlPlaneStore:
         record = self.get_outbox_event(event_id)
         if record is None:
             raise RuntimeError(f"Failed to persist control outbox event {event_id}")
-        if topic in {"control.search.hte_completed", _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC}:
+        if topic in _CONTROL_ORDERED_OUTBOX_TOPICS:
             self._ensure_control_outbox_delivery_order(record)
         return record
 

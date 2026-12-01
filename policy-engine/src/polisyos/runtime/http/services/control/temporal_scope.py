@@ -94,13 +94,109 @@ def read_nl_job_payload(
 ) -> dict[str, Any]:
     """Resolve selected queue bytes, retaining the old reader for legacy jobs."""
     if "nl_request_payload_artifact_ref" not in created:
+        if "n4_advisory_memory_retention_selection" in created:
+            raise ValueError("nl_advisory_memory_selected_queue_ref_missing")
         payload = legacy_reader(job.payload_ref, kind=_NL_PAYLOAD_KIND)
-        if "temporal_scope" in payload or payload.get("joint_interaction_candidate_intent") == (
-            "authored_joint_components.v1"
+        if (
+            "temporal_scope" in payload
+            or payload.get("joint_interaction_candidate_intent") is not None
+            or payload.get("memory_use_intent") is not None
         ):
             raise ValueError("nl_temporal_scope_selected_queue_not_established")
         return payload
-    return _read_selected_nl_job_payload(store=store, job=job, created=created)
+    return _read_retention_selected_nl_job_payload(
+        store=store,
+        job=job,
+        created=created,
+    )
+
+
+def _read_retention_selected_nl_job_payload(
+    *,
+    store: ArtifactStore,
+    job: ControlJobRecord,
+    created: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Read the exact selected queue; retention selection is an optional side effect."""
+    ref = _selected_ref(created.get("nl_request_payload_artifact_ref"), kind=_NL_PAYLOAD_KIND)
+    if (
+        job.kind != "natural_language_run"
+        or job.job_id != created.get("job_id")
+        or job.run_id != created.get("run_id")
+        or job.payload_ref != str(ref.artifact_id)
+        or created.get("payload_ref") != job.payload_ref
+    ):
+        raise ValueError("nl_advisory_memory_selected_queue_binding_mismatch")
+    payload = _read_selected_nl_payload_value(store=store, ref=ref)
+    if (
+        "temporal_scope" in payload
+        or payload.get("joint_interaction_candidate_intent") == "authored_joint_components.v1"
+        or payload.get("memory_use_intent") == "advisory_run_memory.v1"
+    ):
+        # Existing selected-intent paths retain their authorization receipt,
+        # snapshot, and intent checks independently of this retention selector.
+        receipt = _validate_nl_authorization_receipt(payload.get(_NL_AUTHORIZATION_RECEIPT_KEY))
+        _validate_nl_request_snapshot(payload, receipt)
+        return payload
+    if (
+        payload.get("joint_interaction_candidate_intent") is not None
+        or payload.get("memory_use_intent") is not None
+    ):
+        raise ValueError("nl_advisory_memory_selected_queue_intent_invalid")
+
+    raw_scope = created.get("execution_scope")
+    raw_binding = payload.get("execution_intent_binding")
+    event_binding = created.get("execution_intent_binding")
+    if (
+        not isinstance(raw_scope, Mapping)
+        or set(raw_scope)
+        != {
+            "schema_version",
+            "status",
+            "tenant_id",
+            "cell_id",
+            "actor_subject",
+            "actor_authenticated",
+            "actor_roles",
+        }
+        or raw_scope.get("schema_version") != "polisyos.runtime.control_execution_scope.v1"
+        or raw_scope.get("status") != "established"
+        or raw_scope.get("actor_authenticated") is not True
+        or not isinstance(raw_scope.get("actor_subject"), str)
+        or not raw_scope.get("actor_subject")
+        or not isinstance(raw_scope.get("actor_roles"), list)
+        or not all(isinstance(role, str) for role in raw_scope["actor_roles"])
+        or not isinstance(raw_scope.get("tenant_id"), str)
+        or not isinstance(raw_scope.get("cell_id"), str)
+        or created.get("submitted_by") != raw_scope.get("actor_subject")
+        or not isinstance(raw_binding, Mapping)
+        or not isinstance(event_binding, Mapping)
+        or dict(raw_binding) != dict(event_binding)
+        or payload.get("run_id") != job.run_id
+        or payload.get("tenant_id") != raw_scope.get("tenant_id")
+        or payload.get("cell_id") != raw_scope.get("cell_id")
+    ):
+        raise ValueError("nl_advisory_memory_selected_queue_scope_mismatch")
+
+    actor = {
+        "subject": raw_scope["actor_subject"],
+        "authenticated": raw_scope["actor_authenticated"],
+        "roles": raw_scope["actor_roles"],
+        "tenant_id": raw_scope["tenant_id"],
+        "cell_id": raw_scope["cell_id"],
+    }
+    try:
+        recomputed_binding = _build_control_execution_intent_binding(
+            payload,
+            job_id=job.job_id,
+            run_id=str(job.run_id or ""),
+            actor=actor,
+        )
+    except (TypeError, ValueError, KeyError) as exc:
+        raise ValueError("nl_advisory_memory_selected_queue_intent_not_established") from exc
+    if dict(raw_binding) != recomputed_binding:
+        raise ValueError("nl_advisory_memory_selected_queue_intent_mismatch")
+    return payload
 
 
 def _read_selected_nl_job_payload(

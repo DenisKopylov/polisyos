@@ -28,6 +28,7 @@ from polisyos.core.contracts.control import (
 )
 from polisyos.core.security.identity import PolicyOSRole, UserIdentityClaims
 from polisyos.core.security.tenant_context import (
+    TenantContext,
     get_current_cell_id,
     get_current_tenant_id_or_none,
 )
@@ -45,6 +46,7 @@ from polisyos.runtime.http.services.control.evaluation_safety import (
 )
 from polisyos.runtime.http.services.control_plane_store import ControlJobRecord, ControlPlaneStore
 from polisyos.runtime.http.services.control_registry_providers import (
+    AdvisoryMemoryRetentionProfile,
     ControlRegistryProviders,
     resolve_control_registry_providers,
 )
@@ -1932,6 +1934,142 @@ def test_resolve_control_registry_providers_uses_factory_overrides(
     )
 
     assert resolved == providers
+
+
+def test_advisory_memory_retention_profile_is_explicit_and_exactly_scoped(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from polisyos.scientist.methods.search.lessons import LessonRegistry
+    from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+
+    ambient_root = tmp_path / "ambient-search-registry"
+    explicit_root = tmp_path / "tenant-cell-lessons"
+    monkeypatch.setenv("POLISYOS_SEARCH_REGISTRY_ROOT", str(ambient_root))
+    lesson_registry = LessonRegistry(explicit_root, store=FileSystemCAS(tmp_path / "cas"))
+    decay_policy = BalancedMemoryDecayPolicy(
+        default_ttl_days=90,
+        half_life_days=30,
+        minimum_influence_weight=0.1,
+        governed_config_ref="runtime-config:verified-prior-n4-v1",
+    )
+    profile = AdvisoryMemoryRetentionProfile(
+        scope=TenantContext(tenant_id="tenant-a", cell_id="cell-a"),
+        purpose="advisory_run_memory.v1",
+        retention_rule_id="verified_prior_n4_advisory",
+        retention_rule_version="1.0",
+        lesson_registry_root=explicit_root,
+        decay_policy=decay_policy,
+        lesson_registry=lesson_registry,
+    )
+
+    decay_policy.default_ttl_days = 1
+    returned_policy = profile.decay_policy
+    returned_policy.default_ttl_days = 2
+    assert profile.decay_policy.default_ttl_days == 90
+    assert profile.decay_policy.model_fields_set.issuperset(
+        {
+            "default_ttl_days",
+            "half_life_days",
+            "minimum_influence_weight",
+            "governed_config_ref",
+        }
+    )
+
+    default_providers = resolve_control_registry_providers()
+    assert default_providers.advisory_memory_profiles == ()
+    assert (
+        default_providers.advisory_memory_profile_for(
+            TenantContext(tenant_id="tenant-a", cell_id="cell-a")
+        )
+        is None
+    )
+
+    providers = resolve_control_registry_providers(advisory_memory_profiles=(profile,))
+    assert (
+        providers.advisory_memory_profile_for(TenantContext(tenant_id="tenant-a", cell_id="cell-a"))
+        is profile
+    )
+    assert (
+        providers.advisory_memory_profile_for(TenantContext(tenant_id="tenant-b", cell_id="cell-a"))
+        is None
+    )
+    assert profile.lesson_registry is lesson_registry
+    assert explicit_root.is_dir()
+
+    same_root_other_cell = AdvisoryMemoryRetentionProfile(
+        scope=TenantContext(tenant_id="tenant-a", cell_id="cell-b"),
+        purpose="advisory_run_memory.v1",
+        retention_rule_id="verified_prior_n4_advisory",
+        retention_rule_version="1.0",
+        lesson_registry_root=explicit_root,
+        decay_policy=profile.decay_policy,
+        lesson_registry=lesson_registry,
+    )
+    with pytest.raises(
+        ValueError,
+        match="advisory_memory_profile_registry_root_scope_ambiguous",
+    ):
+        resolve_control_registry_providers(
+            advisory_memory_profiles=(profile, same_root_other_cell)
+        )
+
+    ambient_registry = LessonRegistry(store=FileSystemCAS(tmp_path / "ambient-cas"))
+    with pytest.raises(ValueError, match="advisory_memory_profile_registry_root_mismatch"):
+        AdvisoryMemoryRetentionProfile(
+            scope=TenantContext(tenant_id="tenant-b", cell_id="cell-b"),
+            purpose="advisory_run_memory.v1",
+            retention_rule_id="verified_prior_n4_advisory",
+            retention_rule_version="1.0",
+            lesson_registry_root=explicit_root,
+            decay_policy=BalancedMemoryDecayPolicy(
+                default_ttl_days=90,
+                half_life_days=30,
+                minimum_influence_weight=0.1,
+                governed_config_ref="runtime-config:verified-prior-n4-v1",
+            ),
+            lesson_registry=ambient_registry,
+        )
+    assert (ambient_root / "lessons").is_dir()
+
+
+def test_advisory_memory_retention_profiles_reject_duplicate_scope(
+    tmp_path: Path,
+) -> None:
+    from polisyos.scientist.methods.search.lessons import LessonRegistry
+    from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+
+    lesson_registry = LessonRegistry(tmp_path / "lessons", store=FileSystemCAS(tmp_path / "cas"))
+    scope = TenantContext(tenant_id="tenant-a", cell_id="cell-a")
+
+    with pytest.raises(ValueError, match="advisory_memory_profile_decay_policy_not_explicit"):
+        AdvisoryMemoryRetentionProfile(
+            scope=scope,
+            purpose="advisory_run_memory.v1",
+            retention_rule_id="verified_prior_n4_advisory",
+            retention_rule_version="1.0",
+            lesson_registry_root=tmp_path / "lessons",
+            decay_policy=BalancedMemoryDecayPolicy(),
+            lesson_registry=lesson_registry,
+        )
+
+    profile = AdvisoryMemoryRetentionProfile(
+        scope=scope,
+        purpose="advisory_run_memory.v1",
+        retention_rule_id="verified_prior_n4_advisory",
+        retention_rule_version="1.0",
+        lesson_registry_root=tmp_path / "lessons",
+        decay_policy=BalancedMemoryDecayPolicy(
+            default_ttl_days=90,
+            half_life_days=30,
+            minimum_influence_weight=0.1,
+            governed_config_ref="runtime-config:verified-prior-n4-v1",
+        ),
+        lesson_registry=lesson_registry,
+    )
+
+    with pytest.raises(ValueError, match="advisory_memory_profile_scope_ambiguous"):
+        resolve_control_registry_providers(advisory_memory_profiles=(profile, profile))
 
 
 def test_control_registry_providers_accept_only_typed_metric_registry() -> None:

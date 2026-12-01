@@ -1729,6 +1729,35 @@ class ControlNLJobExecutionMixin:
                 compiled.recursive_budget_resolution.model_dump(mode="json")
             )
         self._revalidate_generic_initial_completion(context, generic_initial_seeds)
+        from polisyos.core.security.tenant_context import TenantContext
+        from polisyos.runtime.http.services.control.generation_cycle import (
+            _N4AdvisoryMemoryPublication,
+        )
+
+        publication = compiled._n4_advisory_memory_publication
+        retention_profile = None
+        if (
+            type(publication) is _N4AdvisoryMemoryPublication
+            and publication.verified_scope is not None
+            and publication.verified_scope is context.verified_nl_job_scope
+        ):
+            try:
+                selected_profile = self._registry_providers.advisory_memory_profile_for(
+                    TenantContext(
+                        tenant_id=publication.verified_scope.tenant_id,
+                        cell_id=publication.verified_scope.cell_id,
+                    )
+                )
+                if selected_profile is publication.profile:
+                    retention_profile = selected_profile
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "N4 advisory profile revalidation withheld job_id=%s error_type=%s",
+                    job.job_id,
+                    type(exc).__name__[:80],
+                )
         self._control_store.complete_job(
             job_id=job.job_id,
             run_id=run_id,
@@ -1737,6 +1766,7 @@ class ControlNLJobExecutionMixin:
             generic_model_input_initial_frontiers=tuple(
                 seed.frontier for seed in generic_initial_seeds
             ),
+            n4_advisory_memory_retention_profile=retention_profile,
         )
         self._emit_runtime_diagnostic_event(
             execution_scope=execution_scope,

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+
+from polisyos.core.security.tenant_context import TenantContext
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -26,6 +30,8 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.substrate_registry import (
         CatalogServingSourceSelection,
     )
+    from polisyos.scientist.methods.search.lessons import LessonRegistry
+    from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
 
 
 class ConnectorRegistryLike(Protocol):
@@ -55,6 +61,101 @@ class ModelProfileRegistryLike(Protocol):
     def list_all(self) -> list[Any]: ...
 
 
+@dataclass(frozen=True, slots=True, init=False)
+class AdvisoryMemoryRetentionProfile:
+    """Server-owned lesson retention profile for one exact tenant/cell scope."""
+
+    scope: TenantContext
+    purpose: Literal["advisory_run_memory.v1"]
+    retention_rule_id: str
+    retention_rule_version: str
+    lesson_registry_root: Path
+    _decay_policy_json: str = field(repr=False)
+    _lesson_registry: LessonRegistry = field(repr=False, compare=False)
+
+    def __init__(
+        self,
+        *,
+        scope: TenantContext,
+        purpose: Literal["advisory_run_memory.v1"],
+        retention_rule_id: str,
+        retention_rule_version: str,
+        lesson_registry_root: Path,
+        decay_policy: BalancedMemoryDecayPolicy,
+        lesson_registry: LessonRegistry,
+    ) -> None:
+        """Bind one explicit root and immutable decay-policy snapshot to a scope."""
+        if (
+            type(scope) is not TenantContext
+            or not isinstance(scope.tenant_id, str)
+            or not scope.tenant_id.strip()
+            or not isinstance(scope.cell_id, str)
+            or not scope.cell_id.strip()
+        ):
+            raise ValueError("advisory_memory_profile_scope_invalid")
+        if type(purpose) is not str or purpose != "advisory_run_memory.v1":
+            raise ValueError("advisory_memory_profile_purpose_invalid")
+        if (
+            not isinstance(retention_rule_id, str)
+            or not retention_rule_id.strip()
+            or not isinstance(retention_rule_version, str)
+            or not retention_rule_version.strip()
+        ):
+            raise ValueError("advisory_memory_profile_retention_rule_invalid")
+        if not isinstance(lesson_registry_root, Path) or not lesson_registry_root.is_absolute():
+            raise ValueError("advisory_memory_profile_registry_root_invalid")
+        try:
+            declared_root = lesson_registry_root.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise ValueError("advisory_memory_profile_registry_root_invalid") from exc
+        if not declared_root.is_dir():
+            raise ValueError("advisory_memory_profile_registry_root_invalid")
+
+        from polisyos.scientist.methods.search.lessons import LessonRegistry
+        from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+
+        if type(lesson_registry) is not LessonRegistry:
+            raise ValueError("advisory_memory_profile_lesson_registry_invalid")
+        if type(decay_policy) is not BalancedMemoryDecayPolicy:
+            raise ValueError("advisory_memory_profile_decay_policy_invalid")
+        required_policy_fields = {
+            "default_ttl_days",
+            "half_life_days",
+            "minimum_influence_weight",
+            "governed_config_ref",
+        }
+        if not required_policy_fields.issubset(decay_policy.model_fields_set):
+            raise ValueError("advisory_memory_profile_decay_policy_not_explicit")
+        _require_matching_lesson_registry_root(lesson_registry, declared_root)
+        policy_snapshot = json.dumps(
+            decay_policy.model_dump(mode="json"),
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+
+        object.__setattr__(self, "scope", scope)
+        object.__setattr__(self, "purpose", purpose)
+        object.__setattr__(self, "retention_rule_id", retention_rule_id)
+        object.__setattr__(self, "retention_rule_version", retention_rule_version)
+        object.__setattr__(self, "lesson_registry_root", declared_root)
+        object.__setattr__(self, "_decay_policy_json", policy_snapshot)
+        object.__setattr__(self, "_lesson_registry", lesson_registry)
+
+    @property
+    def decay_policy(self) -> BalancedMemoryDecayPolicy:
+        """Return a fresh validated copy of the immutable selected policy."""
+        from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+
+        return BalancedMemoryDecayPolicy.model_validate(json.loads(self._decay_policy_json))
+
+    @property
+    def lesson_registry(self) -> LessonRegistry:
+        """Return the configured registry only while its owner root remains exact."""
+        _require_matching_lesson_registry_root(self._lesson_registry, self.lesson_registry_root)
+        return self._lesson_registry
+
+
 @dataclass(frozen=True, slots=True)
 class ControlRegistryProviders:
     """Bundle registry dependencies so runtime control paths avoid singleton lookups."""
@@ -73,6 +174,7 @@ class ControlRegistryProviders:
     capability_resolver: CapabilityResolverPort | None = None
     candidate_unpriced_policy_bindings: tuple[CandidateUnpricedPolicyBinding, ...] = ()
     candidate_unpriced_policy_templates: tuple[CandidateUnpricedExperimentPolicyTemplate, ...] = ()
+    advisory_memory_profiles: tuple[AdvisoryMemoryRetentionProfile, ...] = ()
     metric_registry: MetricRegistry | None = None
 
     def __post_init__(self) -> None:
@@ -82,6 +184,7 @@ class ControlRegistryProviders:
         _validate_catalog_source_selection(self.catalog_source_selection)
         _validate_candidate_unpriced_policy_bindings(self.candidate_unpriced_policy_bindings)
         _validate_candidate_unpriced_policy_templates(self.candidate_unpriced_policy_templates)
+        _validate_advisory_memory_profiles(self.advisory_memory_profiles)
         _validate_metric_registry(self.metric_registry)
         if self.catalog_source_selection is not None:
             profile = self.catalog_source_selection.catalog_run_profile
@@ -89,6 +192,37 @@ class ControlRegistryProviders:
                 raise ValueError("catalog_source_selection_profile_mismatch")
             if self.catalog_run_profile is None:
                 object.__setattr__(self, "catalog_run_profile", profile)
+
+    def advisory_memory_profile_for(
+        self,
+        scope: TenantContext,
+    ) -> AdvisoryMemoryRetentionProfile | None:
+        """Return only the profile owned by the exact tenant/cell pair."""
+        if type(scope) is not TenantContext or not scope.cell_id:
+            return None
+        selected = next(
+            (profile for profile in self.advisory_memory_profiles if profile.scope == scope),
+            None,
+        )
+        if selected is None:
+            return None
+        try:
+            selected_root = selected.lesson_registry_root.resolve(strict=True)
+            selected_registry = selected.lesson_registry
+            if selected_registry.root.resolve(strict=True) != selected_root:
+                return None
+            for profile in self.advisory_memory_profiles:
+                if profile is selected:
+                    continue
+                profile_root = profile.lesson_registry_root.resolve(strict=True)
+                if profile_root == selected_root:
+                    return None
+                configured_registry = profile.lesson_registry
+                if configured_registry.root.resolve(strict=True) != profile_root:
+                    return None
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return selected
 
 
 ConnectorRegistryFactory = Callable[[], ConnectorRegistryLike]
@@ -114,6 +248,7 @@ def resolve_control_registry_providers(
     capability_resolver: CapabilityResolverPort | None = None,
     candidate_unpriced_policy_bindings: tuple[CandidateUnpricedPolicyBinding, ...] = (),
     candidate_unpriced_policy_templates: tuple[CandidateUnpricedExperimentPolicyTemplate, ...] = (),
+    advisory_memory_profiles: tuple[AdvisoryMemoryRetentionProfile, ...] = (),
     metric_registry: MetricRegistry | None = None,
     connectors_factory: ConnectorRegistryFactory | None = None,
     source_profiles_factory: SourceProfileRegistryFactory | None = None,
@@ -225,6 +360,7 @@ def resolve_control_registry_providers(
         capability_resolver=capability_resolver,
         candidate_unpriced_policy_bindings=candidate_unpriced_policy_bindings,
         candidate_unpriced_policy_templates=candidate_unpriced_policy_templates,
+        advisory_memory_profiles=advisory_memory_profiles,
         metric_registry=metric_registry,
     )
 
@@ -274,6 +410,39 @@ def _validate_candidate_unpriced_policy_templates(templates: object) -> None:
     )
     if len(set(keys)) != len(keys):
         raise ValueError("candidate_unpriced_policy_template_scope_ambiguous")
+
+
+def _validate_advisory_memory_profiles(profiles: object) -> None:
+    """Require exact, isolated server profiles with no implicit tenant fallback."""
+    if type(profiles) is not tuple:
+        raise ValueError("advisory_memory_profiles_untyped")
+    if any(type(profile) is not AdvisoryMemoryRetentionProfile for profile in profiles):
+        raise ValueError("advisory_memory_profiles_untyped")
+    scopes = tuple((profile.scope.tenant_id, profile.scope.cell_id) for profile in profiles)
+    if len(scopes) != len(set(scopes)):
+        raise ValueError("advisory_memory_profile_scope_ambiguous")
+    roots = tuple(profile.lesson_registry_root for profile in profiles)
+    if len(roots) != len(set(roots)):
+        raise ValueError("advisory_memory_profile_registry_root_scope_ambiguous")
+
+
+def _require_matching_lesson_registry_root(registry: object, expected_root: Path) -> None:
+    """Reject a missing or differently rooted LessonRegistry owner."""
+    from polisyos.scientist.methods.search.lessons import LessonRegistry
+
+    if type(registry) is not LessonRegistry:
+        raise ValueError("advisory_memory_profile_lesson_registry_invalid")
+    actual_root = getattr(registry, "root", None)
+    if not isinstance(actual_root, Path):
+        raise ValueError("advisory_memory_profile_registry_root_unavailable")
+    try:
+        canonical_root = actual_root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("advisory_memory_profile_registry_root_unavailable") from exc
+    if not canonical_root.is_dir():
+        raise ValueError("advisory_memory_profile_registry_root_unavailable")
+    if canonical_root != expected_root:
+        raise ValueError("advisory_memory_profile_registry_root_mismatch")
 
 
 def _validate_capability_resolver(resolver: object | None) -> None:
@@ -405,6 +574,7 @@ def _default_scientist_tool_registry() -> object:
 
 
 __all__ = [
+    "AdvisoryMemoryRetentionProfile",
     "BindingProfileRegistryLike",
     "ConnectorRegistryLike",
     "ControlRegistryProviders",

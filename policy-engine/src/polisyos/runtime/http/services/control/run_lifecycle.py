@@ -312,6 +312,7 @@ from .._control_contracts import (
 )
 from ..control_plane_store import (
     _COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC,
+    _N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
     _WORKFLOW_LAUNCH_PURPOSE,
     _WORKFLOW_LAUNCH_SCOPE,
     AcquisitionActionHeadRecord,
@@ -8948,6 +8949,8 @@ class ControlPlaneService(
         self._search_hte_outbox_watermark: int | None = None
         self._completed_hte_validity_outbox_cursor: int | None = None
         self._completed_hte_validity_outbox_watermark: int | None = None
+        self._n4_advisory_memory_retention_outbox_cursor: int | None = None
+        self._n4_advisory_memory_retention_outbox_watermark: int | None = None
         if self._policy_resolver.worker_backend == "embedded":
             self._worker = ControlWorker(
                 store=self._control_store,
@@ -9048,10 +9051,11 @@ class ControlPlaneService(
         return self._published_signature_custody_watcher.scan_once()
 
     def _run_control_worker_maintenance(self) -> PublishedSignatureCustodyResult:
-        """Run custody maintenance and retry durable HTE validity deliveries."""
+        """Run custody maintenance and retry durable completion effects."""
         result = self.run_published_signature_custody_maintenance()
         self.reconcile_pending_completed_hte_source_validity_events()
         self.reconcile_pending_search_hte_completion_events()
+        self.reconcile_pending_n4_advisory_memory_retention_events()
         return result
 
     def _dispatch_search_hte_completion_for_job(self, *, job_id: str) -> None:
@@ -9324,6 +9328,101 @@ class ControlPlaneService(
                 invocation_guard_binding=physical_n5_budget_scope,
             )
 
+        advisory_memory_retention_profile = None
+        if verified_nl_job_scope is not None:
+            try:
+                from polisyos.core.artifacts import ArtifactRef
+                from polisyos.core.security.tenant_context import TenantContext
+                from polisyos.runtime.http.services.control.generation_cycle import (
+                    N4AdvisoryMemoryRetentionProfileSelectionV1,
+                )
+                from polisyos.runtime.quality.cycle_substrate import VerifiedNLJobScope
+
+                if (
+                    type(verified_nl_job_scope) is VerifiedNLJobScope
+                    and verified_nl_job_scope._was_issued_by_verified_nl_execution_owner
+                ):
+                    admission = self._control_store.current_execution_job_admission()
+                    created = self._control_store.get_job_created_event_payload(
+                        admission.job.job_id
+                    )
+                    tenant_context = TenantContext(
+                        tenant_id=verified_nl_job_scope.tenant_id,
+                        cell_id=verified_nl_job_scope.cell_id,
+                    )
+                    resolved_profile = self._registry_providers.advisory_memory_profile_for(
+                        tenant_context
+                    )
+                    if "n4_advisory_memory_retention_selection" not in created:
+                        if resolved_profile is not None:
+                            logger.warning(
+                                "N4 advisory retention profile selection withheld "
+                                "reason_code=n4_advisory_memory_retention_selection_missing"
+                            )
+                    else:
+                        try:
+                            selected_retention = (
+                                N4AdvisoryMemoryRetentionProfileSelectionV1.model_validate(
+                                    created["n4_advisory_memory_retention_selection"],
+                                    strict=True,
+                                )
+                            )
+                        except (TypeError, ValueError):
+                            logger.warning(
+                                "N4 advisory retention profile selection withheld "
+                                "reason_code=n4_advisory_memory_retention_selection_invalid"
+                            )
+                        else:
+                            if resolved_profile is None:
+                                logger.warning(
+                                    "N4 advisory retention profile selection withheld "
+                                    "reason_code=n4_advisory_memory_retention_profile_not_current"
+                                )
+                            else:
+                                selected_request_ref = ArtifactRef.model_validate(
+                                    created["nl_request_payload_artifact_ref"], strict=True
+                                )
+                                registry_root = resolved_profile.lesson_registry_root.resolve(
+                                    strict=True
+                                )
+                                root_hash = (
+                                    "sha256:"
+                                    + hashlib.sha256(str(registry_root).encode("utf-8")).hexdigest()
+                                )
+                                if (
+                                    admission.job.kind == "natural_language_run"
+                                    and admission.job.state == "running"
+                                    and admission.scope.status == "established"
+                                    and admission.scope.actor_authenticated
+                                    and admission.scope.tenant_id == tenant_context.tenant_id
+                                    and admission.scope.cell_id == tenant_context.cell_id
+                                    and admission.job.payload_ref
+                                    == str(selected_request_ref.artifact_id)
+                                    and selected_retention.tenant_id == tenant_context.tenant_id
+                                    and selected_retention.cell_id == tenant_context.cell_id
+                                    and selected_retention.purpose == resolved_profile.purpose
+                                    and selected_retention.retention_rule_id
+                                    == resolved_profile.retention_rule_id
+                                    and selected_retention.retention_rule_version
+                                    == resolved_profile.retention_rule_version
+                                    and selected_retention.lesson_registry_root_sha256 == root_hash
+                                ):
+                                    advisory_memory_retention_profile = resolved_profile
+                                else:
+                                    logger.warning(
+                                        "N4 advisory retention profile selection withheld "
+                                        "reason_code=n4_advisory_memory_retention_selection_binding_mismatch"
+                                    )
+            except Exception as exc:
+                # Retention is optional. A stale or malformed server profile
+                # must withhold this side effect without blocking N4 itself.
+                logger.warning(
+                    "N4 advisory retention profile selection withheld "
+                    "reason_code=n4_advisory_memory_retention_profile_revalidation_failed "
+                    "error_type=%s",
+                    type(exc).__name__[:80],
+                )
+
         return await run_catalog_source_awaitable(
             self._catalog_serving_source,
             compile_and_run_recursive_generation_cycle(
@@ -9367,6 +9466,7 @@ class ControlPlaneService(
                 ),
                 native_derivation_planning_selector=self.native_derivation_planning_selections,
                 verified_nl_job_scope=verified_nl_job_scope,
+                advisory_memory_retention_profile=advisory_memory_retention_profile,
                 physical_n5_budget_scope=physical_n5_budget_scope,
                 n4_recursive_source=n4_recursive_source,
                 generation_source_repository=GenerationSourceRepository(self._artifact_store),
@@ -16388,6 +16488,261 @@ class ControlPlaneService(
                 delivery.event_id,
             )
             return leave_pending("completed_hte_validity_delivery_failed")
+        return True
+
+    def _dispatch_n4_advisory_memory_retention_for_job(self, *, job_id: str) -> None:
+        """Try the exact effect row after its job-completion transaction commits."""
+        try:
+            terminal = self._control_store.get_job_terminal_source_event_record(job_id)
+            if terminal.event_type != "job_completed":
+                return
+            delivery = self._control_store.get_outbox_topic_event(
+                topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
+                event_key=f"{job_id}:job_completed:{terminal.event_id}",
+                job_id=job_id,
+            )
+            if delivery is not None and delivery.state == "pending":
+                self._deliver_n4_advisory_memory_retention_outbox(delivery)
+        except Exception:
+            logger.exception("N4 advisory memory completion dispatch read failed for %s", job_id)
+
+    def reconcile_pending_n4_advisory_memory_retention_events(self) -> int:
+        """Retry one bounded topic page through Runtime's shared outbox order."""
+        page_size = 25
+        cursor = self._n4_advisory_memory_retention_outbox_cursor
+        watermark = self._n4_advisory_memory_retention_outbox_watermark
+        try:
+            if watermark is None:
+                watermark = self._control_store.get_outbox_topic_delivery_watermark(
+                    topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC
+                )
+                cursor = 0
+            if watermark == 0:
+                self._n4_advisory_memory_retention_outbox_cursor = None
+                self._n4_advisory_memory_retention_outbox_watermark = None
+                return 0
+            page = self._control_store.list_pending_outbox_topic_delivery_page(
+                topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
+                limit=page_size,
+                after_sequence_id=cursor if cursor is not None else 0,
+                through_sequence_id=watermark,
+            )
+        except Exception:
+            logger.exception("N4 advisory memory outbox page read failed")
+            self._n4_advisory_memory_retention_outbox_cursor = None
+            self._n4_advisory_memory_retention_outbox_watermark = None
+            return 0
+        if not page:
+            self._n4_advisory_memory_retention_outbox_cursor = None
+            self._n4_advisory_memory_retention_outbox_watermark = None
+            return 0
+        acknowledged = 0
+        for _, delivery in page:
+            if self._deliver_n4_advisory_memory_retention_outbox(delivery):
+                acknowledged += 1
+        if len(page) == page_size:
+            self._n4_advisory_memory_retention_outbox_cursor = page[-1][0]
+            self._n4_advisory_memory_retention_outbox_watermark = watermark
+        else:
+            self._n4_advisory_memory_retention_outbox_cursor = None
+            self._n4_advisory_memory_retention_outbox_watermark = None
+        return acknowledged
+
+    def _deliver_n4_advisory_memory_retention_outbox(
+        self,
+        delivery_record: ControlOutboxRecord,
+    ) -> bool:
+        """Reconcile a pending N4 request and apply its advisory registry effect."""
+        from pydantic import TypeAdapter
+
+        from polisyos.core.artifacts import read_core_json_artifact, read_core_manifest_profile
+        from polisyos.core.contracts.runtime import _validate_strict_json_wire_payload
+        from polisyos.core.security.tenant_context import TenantContext
+        from polisyos.runtime.http.services.control.generation_cycle import (
+            CompiledRecursiveGenerationCycleRun,
+            N4AdvisoryMemoryRetentionDeliveryV1,
+            N4AdvisoryMemoryRetentionProfileSelectionV1,
+            _publish_n4_owner_bound_search_cue,
+        )
+        from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+
+        def leave_pending(reason_code: str) -> bool:
+            try:
+                self._control_store.record_outbox_delivery_failure(
+                    event_id=delivery_record.event_id,
+                    reason_code=reason_code,
+                )
+            except Exception:
+                logger.exception(
+                    "N4 advisory memory failure receipt was not retained for %s",
+                    delivery_record.event_id,
+                )
+            return False
+
+        if (
+            delivery_record.topic != _N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC
+            or delivery_record.state != "pending"
+            or not delivery_record.job_id
+            or not delivery_record.run_id
+        ):
+            return leave_pending("n4_advisory_memory_outbox_identity_not_established")
+        try:
+            selected = _validate_strict_json_wire_payload(
+                delivery_record.payload,
+                TypeAdapter(N4AdvisoryMemoryRetentionDeliveryV1),
+                invalid_code="n4_advisory_memory_outbox_payload_invalid",
+            )
+        except Exception:
+            return leave_pending("n4_advisory_memory_outbox_payload_invalid")
+        if (
+            selected.job_id != delivery_record.job_id
+            or selected.run_id != delivery_record.run_id
+            or delivery_record.event_key
+            != f"{selected.job_id}:job_completed:{selected.completed_event_id}"
+        ):
+            return leave_pending("n4_advisory_memory_outbox_payload_owner_mismatch")
+
+        try:
+            job = self._control_store.get_job(selected.job_id)
+            if (
+                job is None
+                or job.kind != "natural_language_run"
+                or job.state != "completed"
+                or job.job_id != selected.job_id
+                or job.run_id != selected.run_id
+                or job.attempt != selected.attempt
+                or job.finished_at is None
+                or job.lease_owner is not None
+                or job.lease_expires_at is not None
+            ):
+                return leave_pending("n4_advisory_memory_current_job_not_selected")
+            if job.payload_ref != str(selected.selected_request_ref.artifact_id):
+                return leave_pending("n4_advisory_memory_current_job_payload_ref_mismatch")
+            scope = self._control_store.historical_completed_job_execution_scope(
+                job_id=job.job_id,
+                expected_run_id=selected.run_id,
+            )
+            terminal = self._control_store.get_job_terminal_source_event_record(job.job_id)
+            created = self._control_store.get_job_created_event_payload(job.job_id)
+            completed_outbox = self._control_store.get_job_completed_outbox_event(job.job_id)
+            request_payload = self._load_control_nl_job_payload(job)
+        except Exception:
+            logger.exception(
+                "N4 advisory memory durable owner re-read failed for %s",
+                delivery_record.event_id,
+            )
+            return leave_pending("n4_advisory_memory_durable_owner_read_failed")
+
+        from polisyos.core.artifacts import artifact_ref_identity_key
+
+        try:
+            selected_request_ref = ArtifactRef.model_validate(
+                created.get("nl_request_payload_artifact_ref"), strict=True
+            )
+            selected_retention = N4AdvisoryMemoryRetentionProfileSelectionV1.model_validate(
+                created.get("n4_advisory_memory_retention_selection"),
+                strict=True,
+            )
+        except (TypeError, ValueError):
+            return leave_pending("n4_advisory_memory_creation_selection_invalid")
+        actor_subject_sha256 = (
+            "sha256:" + hashlib.sha256(scope.actor_subject.encode("utf-8")).hexdigest()
+            if scope.actor_subject
+            else None
+        )
+        completed_progress = completed_outbox.payload.get("progress")
+        compiled_ref_data = (
+            completed_progress.get("compiled_recursive_generation_cycle_artifact_ref")
+            if isinstance(completed_progress, Mapping)
+            else None
+        )
+        try:
+            completed_compiled_ref = ArtifactRef.model_validate(compiled_ref_data, strict=True)
+        except (TypeError, ValueError):
+            return leave_pending("n4_advisory_memory_compiled_artifact_not_selected")
+        if (
+            scope.status != "established"
+            or scope.actor_authenticated is not True
+            or scope.tenant_id != selected.tenant_id
+            or scope.cell_id != selected.cell_id
+            or actor_subject_sha256 != selected.actor_subject_sha256
+            or terminal.event_type != "job_completed"
+            or terminal.event_id != selected.completed_event_id
+            or terminal.payload_sha256 != selected.completed_event_payload_sha256
+            or terminal.payload.get("attempt") != selected.attempt
+            or terminal.payload.get("lease_owner") != selected.worker_id
+            or selected_request_ref != selected.selected_request_ref
+            or job.payload_ref != str(selected_request_ref.artifact_id)
+            or selected_retention.tenant_id != selected.tenant_id
+            or selected_retention.cell_id != selected.cell_id
+            or selected_retention.purpose != selected.purpose
+            or selected_retention.retention_rule_id != selected.retention_rule_id
+            or selected_retention.retention_rule_version != selected.retention_rule_version
+            or selected_retention.lesson_registry_root_sha256
+            != selected.lesson_registry_root_sha256
+            or created.get("payload_ref") != job.payload_ref
+            or created.get("run_id") != job.run_id
+            or created.get("submitted_by") != scope.actor_subject
+            or request_payload.get("execution_intent_binding")
+            != created.get("execution_intent_binding")
+            or request_payload.get("run_id") != job.run_id
+            or request_payload.get("tenant_id") != scope.tenant_id
+            or request_payload.get("cell_id") != scope.cell_id
+            or completed_outbox.topic != "control.job.completed"
+            or completed_outbox.event_key != f"{job.job_id}:job_completed"
+            or (completed_outbox.job_id, completed_outbox.run_id)
+            != (job.job_id, job.run_id)
+            or completed_outbox.payload.get("attempt") != selected.attempt
+            or completed_outbox.payload.get("lease_owner") != selected.worker_id
+            or completed_progress != job.progress
+            or artifact_ref_identity_key(completed_compiled_ref)
+            != artifact_ref_identity_key(selected.compiled_artifact_ref)
+        ):
+            return leave_pending("n4_advisory_memory_current_owner_mismatch")
+
+        try:
+            profile = self._registry_providers.advisory_memory_profile_for(
+                TenantContext(tenant_id=scope.tenant_id, cell_id=scope.cell_id)
+            )
+            if profile is None:
+                return leave_pending("n4_advisory_memory_retention_profile_not_current")
+            registry_root = profile.lesson_registry_root.resolve(strict=True)
+            root_hash = "sha256:" + hashlib.sha256(str(registry_root).encode("utf-8")).hexdigest()
+            if (
+                profile.purpose != selected.purpose
+                or profile.retention_rule_id != selected.retention_rule_id
+                or profile.retention_rule_version != selected.retention_rule_version
+                or root_hash != selected.lesson_registry_root_sha256
+            ):
+                return leave_pending("n4_advisory_memory_retention_profile_not_current")
+            configured_registry = profile.lesson_registry
+            if configured_registry.root != registry_root:
+                return leave_pending("n4_advisory_memory_retention_profile_not_current")
+            read_core_manifest_profile(self._artifact_store, selected.compiled_artifact_ref)
+            if not self._artifact_store.verify(selected.compiled_artifact_ref).ok:
+                return leave_pending("n4_advisory_memory_compiled_artifact_integrity_failed")
+            compiled = CompiledRecursiveGenerationCycleRun.model_validate(
+                read_core_json_artifact(
+                    self._artifact_store,
+                    selected.compiled_artifact_ref,
+                ).value
+            )
+            published_ref = _publish_n4_owner_bound_search_cue(
+                profile=profile,
+                delivery=selected,
+                source_repository=GenerationSourceRepository(self._artifact_store),
+                compiled=compiled,
+                repo_root=self._repo_root,
+            )
+            if published_ref is not None and published_ref.manifest_profile_sha256 is None:
+                return leave_pending("n4_advisory_memory_published_ref_unprofiled")
+            self._control_store.mark_outbox_published(event_id=delivery_record.event_id)
+        except Exception:
+            logger.exception(
+                "N4 advisory memory effect delivery failed for %s",
+                delivery_record.event_id,
+            )
+            return leave_pending("n4_advisory_memory_effect_delivery_failed")
         return True
 
     def resolve_completed_method_hte_selection(

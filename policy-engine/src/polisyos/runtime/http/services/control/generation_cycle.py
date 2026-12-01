@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime  # Pydantic resolves at runtime
+from datetime import UTC, datetime, timedelta  # Pydantic resolves at runtime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -75,6 +75,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.http.services.control.nl_pipeline import (
         _DesignProblemGatewayClient,
         _SpanSupportVerifierClient,
+    )
+    from polisyos.runtime.http.services.control_registry_providers import (
+        AdvisoryMemoryRetentionProfile,
     )
     from polisyos.runtime.quality.acquisition_planner import (
         AcquisitionRequirementBasisBinding,
@@ -875,6 +878,85 @@ class _AuthoredJointCandidateRequirements:
     source: AuthoredJointRequirementReportSource
 
 
+@dataclass(frozen=True, slots=True)
+class _N4AdvisoryMemoryPublication:
+    """Carry the selected server profile while the terminal Runtime event is written."""
+
+    profile: AdvisoryMemoryRetentionProfile
+    verified_scope: VerifiedNLJobScope | None
+    source_repository: GenerationSourceRepository | None
+    source_ref: ArtifactRef | None
+    source_run_id: str | None
+    context_job_ref: ArtifactRef | None
+    profile_ref: ArtifactRef | None
+    child_profile_family_ref: ArtifactRef | None
+    repo_root: Path
+
+
+class N4AdvisoryMemoryRetentionProfileSelectionV1(BaseModel):
+    """Immutable server-selected retention rule bound to one creation scope."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.runtime.n4_advisory_memory_retention_selection.v1"] = (
+        "polisyos.runtime.n4_advisory_memory_retention_selection.v1"
+    )
+    purpose: Literal["advisory_run_memory.v1"] = "advisory_run_memory.v1"
+    tenant_id: str = Field(min_length=1, max_length=256)
+    cell_id: str = Field(min_length=1, max_length=256)
+    retention_rule_id: str = Field(min_length=1, max_length=128)
+    retention_rule_version: str = Field(min_length=1, max_length=64)
+    lesson_registry_root_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+
+class N4AdvisoryMemoryRetentionDeliveryV1(BaseModel):
+    """Retry request for one server-profiled N4 advisory retention effect.
+
+    The outbox row is only a durable retry locator. Runtime re-resolves the
+    selected request, terminal event, compiler artifact, and configured profile
+    before the Scientist registry can be changed.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["polisyos.runtime.n4_advisory_memory_retention_delivery.v1"] = (
+        "polisyos.runtime.n4_advisory_memory_retention_delivery.v1"
+    )
+    purpose: Literal["advisory_run_memory.v1"] = "advisory_run_memory.v1"
+    job_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=128)
+    attempt: int = Field(ge=1, strict=True)
+    worker_id: str = Field(min_length=1, max_length=128)
+    tenant_id: str = Field(min_length=1, max_length=256)
+    cell_id: str = Field(min_length=1, max_length=256)
+    actor_subject_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    completed_event_id: int = Field(ge=1, strict=True)
+    completed_event_payload_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    selected_request_ref: ArtifactRef
+    compiled_artifact_ref: ArtifactRef
+    retention_rule_id: str = Field(min_length=1, max_length=128)
+    retention_rule_version: str = Field(min_length=1, max_length=64)
+    lesson_registry_root_sha256: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _require_selected_profiles(self) -> N4AdvisoryMemoryRetentionDeliveryV1:
+        """Require full-profile refs for both selected source artifacts."""
+        selected = self.selected_request_ref
+        compiled = self.compiled_artifact_ref
+        if (
+            type(selected) is not ArtifactRef
+            or selected.kind != "runtime.control_job_payload.natural_language_run"
+            or selected.media_type != "application/json"
+            or selected.manifest_profile_sha256 is None
+            or type(compiled) is not ArtifactRef
+            or compiled.kind != "runtime.compiled_recursive_generation_cycle"
+            or compiled.media_type != "application/json"
+            or compiled.manifest_profile_sha256 is None
+        ):
+            raise ValueError("n4_advisory_memory_delivery_selected_ref_invalid")
+        return self
+
+
 class CompiledRecursiveGenerationCycleRun(BaseModel):
     """Content-bound plain-language problem and its canonical recursive run."""
 
@@ -882,6 +964,7 @@ class CompiledRecursiveGenerationCycleRun(BaseModel):
     _authored_joint_requirement_basis: _AuthoredJointCandidateRequirements | None = PrivateAttr(
         default=None
     )
+    _n4_advisory_memory_publication: _N4AdvisoryMemoryPublication | None = PrivateAttr(default=None)
 
     schema_version: Literal[
         "policyos.runtime.http.compiled_recursive_generation_cycle.v1",
@@ -1968,6 +2051,7 @@ async def compile_and_run_recursive_generation_cycle(
     ]
     | None = None,
     verified_nl_job_scope: VerifiedNLJobScope | None = None,
+    advisory_memory_retention_profile: AdvisoryMemoryRetentionProfile | None = None,
     physical_n5_budget_scope: VerifiedNLJobBudgetScope | None = None,
     generic_cycle_simulation_currentness_resolver: Callable[[], bool] | None = None,
     enable_contract_testing_credal_source_attempts: bool = False,
@@ -2246,6 +2330,8 @@ async def compile_and_run_recursive_generation_cycle(
     n4_recursive_source_tenant_id: str | None = None
     n4_recursive_source_cell_id: str | None = None
     n4_recursive_source_context_job_ref: ArtifactRef | None = None
+    n4_recursive_source_profile_ref: ArtifactRef | None = None
+    n4_recursive_source_child_profile_family_ref: ArtifactRef | None = None
     n4_recursive_source_profile_config_ref: str | None = None
     n4_recursive_source_profile_selection_ref: str | None = None
     n4_recursive_source_result_status: str | None = None
@@ -2681,6 +2767,8 @@ async def compile_and_run_recursive_generation_cycle(
             n4_recursive_source_tenant_id = root_handoff.tenant_id
             n4_recursive_source_cell_id = root_handoff.cell_id
             n4_recursive_source_context_job_ref = root_handoff.context_job_ref
+            n4_recursive_source_profile_ref = root_handoff.profile_ref
+            n4_recursive_source_child_profile_family_ref = root_handoff.n4_child_profile_family_ref
             n4_recursive_source_profile_config_ref = root_handoff.profile.profile_id
             n4_recursive_source_profile_selection_ref = root_handoff.profile.profile_selection_ref
             n4_recursive_source_result_status = loaded_source.generation_result.status
@@ -3522,7 +3610,363 @@ async def compile_and_run_recursive_generation_cycle(
         }
     )
     compiled._authored_joint_requirement_basis = authored_joint_requirement_basis
+    if advisory_memory_retention_profile is not None:
+        compiled._n4_advisory_memory_publication = _N4AdvisoryMemoryPublication(
+            profile=advisory_memory_retention_profile,
+            verified_scope=verified_nl_job_scope,
+            source_repository=generation_source_repository,
+            source_ref=n4_recursive_source_ref,
+            source_run_id=n4_recursive_source_run_id,
+            context_job_ref=n4_recursive_source_context_job_ref,
+            profile_ref=n4_recursive_source_profile_ref,
+            child_profile_family_ref=n4_recursive_source_child_profile_family_ref,
+            repo_root=repo_root or Path.cwd(),
+        )
     return compiled
+
+
+def _require_n4_advisory_selected_lesson_ref(
+    ref: ArtifactRef,
+    *,
+    error_code: Literal[
+        "n4_advisory_memory_preindex_profile_missing",
+        "n4_advisory_memory_selected_profile_missing",
+    ],
+) -> ArtifactRef:
+    """Require the owner-selected CAS profile for an advisory lesson read."""
+    if type(ref) is not ArtifactRef or ref.manifest_profile_sha256 is None:
+        raise ValueError(error_code)
+    return ref
+
+
+def _publish_n4_owner_bound_search_cue(
+    *,
+    profile: AdvisoryMemoryRetentionProfile,
+    delivery: N4AdvisoryMemoryRetentionDeliveryV1,
+    source_repository: GenerationSourceRepository | None,
+    compiled: CompiledRecursiveGenerationCycleRun,
+    repo_root: Path,
+) -> ArtifactRef | None:
+    """Retain one rederived owner lever as future search guidance only.
+
+    The N4 candidate and grounding decisions are preserved as candidate facts;
+    they are never used to select the retained row or upgraded by this writer.
+    """
+    from polisyos.core.artifacts import (
+        artifact_ref_identity_key,
+        input_ref_from_artifact_ref,
+        read_core_manifest_profile,
+    )
+    from polisyos.core.security.tenant_context import TenantContext
+    from polisyos.runtime.http.services.control_registry_providers import (
+        AdvisoryMemoryRetentionProfile,
+    )
+    from polisyos.runtime.quality.design_generation import derive_lever_space_prompt_slice
+    from polisyos.runtime.quality.generation_source import GenerationSourceRepository
+    from polisyos.scientist.methods.search.lessons import (
+        load_lesson_card,
+        persist_lesson_card,
+    )
+    from polisyos.scientist.methods.search.transfer_context import (
+        TransferContext,
+        TransferTenantScopeStatus,
+        anonymize_tenant_id,
+    )
+    from polisyos.scientist.orchestration.memory.balanced import (
+        BalancedMemoryAuthorityBoundary,
+        BalancedMemoryKind,
+        BalancedMemoryRecord,
+        BalancedMemoryScope,
+        MemoryInfluenceMode,
+        MemorySourceKind,
+        MemorySourceStatus,
+        MemoryVisibility,
+        balanced_memory_to_lesson_card,
+    )
+    from polisyos.scientist.orchestration.memory.contamination import (
+        assert_reusable_memory_clean,
+    )
+
+    if (
+        type(profile) is not AdvisoryMemoryRetentionProfile
+        or profile.purpose != "advisory_run_memory.v1"
+        or type(delivery) is not N4AdvisoryMemoryRetentionDeliveryV1
+        or source_repository is None
+        or type(source_repository) is not GenerationSourceRepository
+        or type(compiled) is not CompiledRecursiveGenerationCycleRun
+    ):
+        return None
+
+    expected_scope = TenantContext(
+        tenant_id=delivery.tenant_id,
+        cell_id=delivery.cell_id,
+    )
+    if profile.scope != expected_scope:
+        raise ValueError("n4_advisory_memory_profile_scope_mismatch")
+
+    handoff = compiled.generic_cycle_simulation_handoff
+    source_ref = compiled.n4_recursive_source_ref
+    source_run_id = compiled.n4_recursive_source_run_id
+    context_job_ref = compiled.n4_recursive_source_context_job_ref
+    if (
+        type(handoff) is not GenericCycleSimulationContextHandoffV1
+        or source_ref is None
+        or source_run_id is None
+        or context_job_ref is None
+        or compiled.n4_recursive_source_job_id != delivery.job_id
+        or compiled.n4_recursive_source_run_id != delivery.run_id
+        or compiled.n4_recursive_source_tenant_id != delivery.tenant_id
+        or compiled.n4_recursive_source_cell_id != delivery.cell_id
+        or compiled.n4_recursive_source_context_job_ref != handoff.context_job_ref
+        or compiled.n4_recursive_source_profile_config_ref != handoff.profile.profile_id
+        or compiled.n4_recursive_source_profile_selection_ref
+        != handoff.profile.profile_selection_ref
+        or (handoff.job_id, handoff.run_id, handoff.tenant_id, handoff.cell_id)
+        != (delivery.job_id, delivery.run_id, delivery.tenant_id, delivery.cell_id)
+    ):
+        return None
+    profile_ref = handoff.profile_ref
+    child_profile_family_ref = handoff.n4_child_profile_family_ref
+
+    source = source_repository.load(
+        source_ref,
+        run_id=source_run_id,
+        expected_run_id=delivery.run_id,
+        expected_job_id=delivery.job_id,
+        expected_tenant_id=delivery.tenant_id,
+        expected_cell_id=delivery.cell_id,
+        context_job_ref=context_job_ref,
+        profile_ref=profile_ref,
+        n4_child_profile_family_ref=child_profile_family_ref,
+    )
+    context = source.cycle_substrate_context
+    result = source.generation_result
+    if (
+        source.authority_purpose != "candidate_source_custody"
+        or source.execution_scope != "production"
+        or source.synthetic is not None
+        or context is None
+        or context.intervention_substrate is None
+        or context.candidate_levers
+        or context.source_profile is not None
+        or result.status != "generated"
+        or result.lever_space_prompt_slice.status != "derived"
+    ):
+        return None
+
+    rederived = derive_lever_space_prompt_slice(
+        source.problem,
+        repo_root=repo_root,
+        cycle_substrate_context=context,
+    )
+    if (
+        rederived.status != "derived"
+        or rederived.model_dump(mode="json")
+        != result.lever_space_prompt_slice.model_dump(mode="json")
+        or not rederived.entries
+        or not rederived.non_constraining
+    ):
+        raise ValueError("n4_advisory_memory_prompt_slice_reread_mismatch")
+
+    eligible_rows = tuple(
+        row
+        for row in rederived.entries
+        if row.binding_status == "world_bound"
+        and row.target_world_slots
+        and row.context_binding_hash == context.context_binding_hash
+        and row.substrate_registry_content_hash == context.substrate_registry_content_hash
+        and row.world_model_record_content_hash == context.world_model_record_content_hash
+        and any(reference.startswith("sha256:") for reference in row.source_refs)
+    )
+    if len(eligible_rows) != len(rederived.entries) or not eligible_rows:
+        return None
+
+    # The selected row is the first persisted owner row. Model candidate order,
+    # free text, score, disposition, or N5 output cannot select or alter it.
+    row = eligible_rows[0]
+    now = datetime.now(UTC)
+    decay_policy = profile.decay_policy
+    expires_at = now + timedelta(days=decay_policy.default_ttl_days)
+    tenant_hash = anonymize_tenant_id(delivery.tenant_id)
+    if tenant_hash is None:
+        raise ValueError("n4_advisory_memory_tenant_hash_missing")
+    row_hash = gy_content_hash(row.model_dump(mode="json"))
+    selected_source_identity = artifact_ref_identity_key(source_ref)
+    identity_hash = gy_content_hash(
+        {
+            "job_id": delivery.job_id,
+            "attempt": delivery.attempt,
+            "source_ref": selected_source_identity,
+            "row_hash": row_hash,
+            "retention_rule_id": profile.retention_rule_id,
+            "retention_rule_version": profile.retention_rule_version,
+        }
+    )
+    memory_id = "n4-advisory-" + identity_hash.removeprefix("sha256:")
+    display_slots = ", ".join(row.target_world_slots)
+    record = BalancedMemoryRecord(
+        memory_id=memory_id,
+        kind=BalancedMemoryKind.OPPORTUNITY,
+        summary=(
+            f"Consider the owner-bound {row.operator_kind} lever for future search "
+            f"over {display_slots}."
+        ),
+        pattern_type="n4_owner_bound_search_cue",
+        stage_name="N4",
+        source_run_id=delivery.run_id,
+        candidate_hash=f"owner-row:{row_hash}",
+        scope=BalancedMemoryScope(
+            visibility=MemoryVisibility.TENANT,
+            tenant_hash=tenant_hash,
+            domain=source.problem.domain,
+            task_family="policy",
+            expires_at=expires_at,
+        ),
+        authority_boundary=BalancedMemoryAuthorityBoundary(
+            source_kind=MemorySourceKind.DETERMINISTIC_PRODUCER,
+            source_status=MemorySourceStatus.VERIFIED,
+            producer_verification_ref=source_ref.model_dump_json(),
+        ),
+        created_at=now,
+        confidence=0.5,
+        influence_modes=(MemoryInfluenceMode.GUIDE_SEARCH,),
+        tags=("advisory_run_memory.v1", "n4-owner-row", memory_id),
+        guidance=(
+            "Re-resolve this operator and its target slots against the current world, "
+            "then independently re-ground any new candidate before use."
+        ),
+        contamination_checked=True,
+        metadata={
+            "advisory_memory_purpose": "advisory_run_memory.v1",
+            "retention_rule_id": profile.retention_rule_id,
+            "retention_rule_version": profile.retention_rule_version,
+            "decay_policy": decay_policy.model_dump(mode="json"),
+            "control_job_id": delivery.job_id,
+            "control_attempt": delivery.attempt,
+            "actor_subject_sha256": delivery.actor_subject_sha256,
+            "completed_event_id": delivery.completed_event_id,
+            "completed_event_payload_sha256": delivery.completed_event_payload_sha256,
+            "source_ref": source_ref.model_dump(mode="json"),
+            "context_job_ref": context_job_ref.model_dump(mode="json"),
+            "profile_ref": profile_ref.model_dump(mode="json"),
+            "source_authority_purpose": source.authority_purpose,
+            "source_candidates_statuses": sorted(
+                {candidate.status for candidate in result.candidates}
+            ),
+            "source_grounding_statuses": sorted(
+                {item.status for item in result.grounding_dispositions}
+            ),
+            "source_grounding_dispositions": sorted(
+                {item.disposition for item in result.grounding_dispositions}
+            ),
+            "memory_claim_scope": "owner_bound_lever_availability_only",
+            "effect_or_efficacy_status": "not_established",
+            "owner_row": row.model_dump(mode="json"),
+            "owner_row_content_hash": row_hash,
+            "prompt_slice_content_hash": rederived.content_hash,
+            "world_model_record_content_hash": context.world_model_record_content_hash,
+        },
+    )
+    assert_reusable_memory_clean(record.model_dump(mode="json"))
+    card = balanced_memory_to_lesson_card(record)
+    registry = profile.lesson_registry
+    if registry.root != profile.lesson_registry_root:
+        raise ValueError("n4_advisory_memory_registry_root_changed")
+    tenant_context = TransferContext(
+        task_family="policy",
+        domain=source.problem.domain,
+        run_id=delivery.run_id,
+        tenant_hash=tenant_hash,
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=now,
+    )
+    expected_input = input_ref_from_artifact_ref(source_ref, role="n4_generation_source")
+    selected_entries = tuple(
+        entry
+        for entry in registry.index_snapshot(context=tenant_context).entries
+        if entry.lesson_id == memory_id
+    )
+    if len(selected_entries) > 1:
+        raise ValueError("n4_advisory_memory_duplicate_owner_index_entries")
+    if selected_entries and selected_entries[0].invalidated:
+        return None
+    if selected_entries:
+        # Re-entry after a lost post-completion response returns the original
+        # selected card without incrementing the LessonRegistry occurrence count.
+        stored_ref = selected_entries[0].artifact_ref
+    else:
+        # Validate the exact source-bound card before the registry publishes an
+        # index row. A failed write, manifest read, content read, or lineage
+        # comparison leaves the target registry untouched.
+        preflight_ref = persist_lesson_card(
+            source_repository.store,
+            card,
+            inputs=[expected_input],
+            return_selected_profile=True,
+        )
+        preflight_ref = _require_n4_advisory_selected_lesson_ref(
+            preflight_ref,
+            error_code="n4_advisory_memory_preindex_profile_missing",
+        )
+        read_core_manifest_profile(source_repository.store, preflight_ref)
+        if not source_repository.store.verify(preflight_ref).ok:
+            raise ValueError("n4_advisory_memory_preindex_integrity_failed")
+        preflight_card = load_lesson_card(source_repository.store, preflight_ref)
+        preflight_manifest = source_repository.store.get_manifest(preflight_ref)
+        if (
+            preflight_card.lesson_id != memory_id
+            or preflight_card.metadata.get("balanced_memory_record")
+            != record.model_dump(mode="json")
+            or tuple(preflight_manifest.inputs) != (expected_input,)
+        ):
+            raise ValueError("n4_advisory_memory_preindex_readback_mismatch")
+        stored_ref = registry.record_local(card, context=tenant_context, inputs=[expected_input])
+        # `record_local` writes its CAS card before its index. Do not perform a
+        # fallible read after that index becomes visible; a fresh consumer is
+        # responsible for proving the selected registry entry on read.
+        return stored_ref
+    stored_ref = _require_n4_advisory_selected_lesson_ref(
+        stored_ref,
+        error_code="n4_advisory_memory_selected_profile_missing",
+    )
+    read_core_manifest_profile(source_repository.store, stored_ref)
+    if not source_repository.store.verify(stored_ref).ok:
+        raise ValueError("n4_advisory_memory_fresh_read_integrity_failed")
+    fresh_card = load_lesson_card(source_repository.store, stored_ref)
+    manifest = source_repository.store.get_manifest(stored_ref)
+    expected_input = input_ref_from_artifact_ref(source_ref, role="n4_generation_source")
+    indexed_entries = tuple(
+        entry
+        for entry in registry.index_snapshot(context=tenant_context).entries
+        if entry.lesson_id == memory_id
+    )
+    fresh_record = BalancedMemoryRecord.model_validate(
+        fresh_card.metadata.get("balanced_memory_record")
+    )
+    expected_record_data = record.model_dump(mode="json")
+    fresh_record_data = fresh_record.model_dump(mode="json")
+    expected_record_data["created_at"] = fresh_record_data.get("created_at")
+    if isinstance(expected_record_data.get("scope"), dict) and isinstance(
+        fresh_record_data.get("scope"), dict
+    ):
+        expected_record_data["scope"]["expires_at"] = fresh_record_data["scope"].get("expires_at")
+    created_at = fresh_record.created_at
+    existing_expiry = fresh_record.scope.expires_at
+    if (
+        fresh_card.lesson_id != memory_id
+        or fresh_record_data != expected_record_data
+        or created_at > now
+        or existing_expiry is None
+        or existing_expiry <= now
+        or tuple(manifest.inputs) != (expected_input,)
+        or len(indexed_entries) != 1
+        or indexed_entries[0].invalidated
+        or indexed_entries[0].occurrence_count < 1
+        or artifact_ref_identity_key(stored_ref)
+        != artifact_ref_identity_key(indexed_entries[0].artifact_ref)
+    ):
+        raise ValueError("n4_advisory_memory_producer_readback_mismatch")
+    return stored_ref
 
 
 @dataclass(frozen=True, slots=True)
@@ -3566,6 +4010,8 @@ __all__ = [
     "COMPILED_RECURSIVE_GENERATION_CYCLE_PARTIAL_SCHEMA_VERSION",
     "COMPILED_RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION",
     "CompiledRecursiveGenerationCycleRun",
+    "N4AdvisoryMemoryRetentionDeliveryV1",
+    "N4AdvisoryMemoryRetentionProfileSelectionV1",
     "N4CandidateProposalExecution",
     "compile_and_run_recursive_generation_cycle",
 ]

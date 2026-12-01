@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
-from polisyos.core.security.tenant_context import TenantContext
+from polisyos.core.security import TenantContext
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -30,8 +30,7 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.substrate_registry import (
         CatalogServingSourceSelection,
     )
-    from polisyos.scientist.methods.search.lessons import LessonRegistry
-    from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+    from polisyos.scientist import BalancedMemoryDecayPolicy, LessonRegistry
 
 
 class ConnectorRegistryLike(Protocol):
@@ -111,8 +110,7 @@ class AdvisoryMemoryRetentionProfile:
         if not declared_root.is_dir():
             raise ValueError("advisory_memory_profile_registry_root_invalid")
 
-        from polisyos.scientist.methods.search.lessons import LessonRegistry
-        from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+        from polisyos.scientist import BalancedMemoryDecayPolicy, LessonRegistry
 
         if type(lesson_registry) is not LessonRegistry:
             raise ValueError("advisory_memory_profile_lesson_registry_invalid")
@@ -145,7 +143,7 @@ class AdvisoryMemoryRetentionProfile:
     @property
     def decay_policy(self) -> BalancedMemoryDecayPolicy:
         """Return a fresh validated copy of the immutable selected policy."""
-        from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+        from polisyos.scientist import BalancedMemoryDecayPolicy
 
         return BalancedMemoryDecayPolicy.model_validate(json.loads(self._decay_policy_json))
 
@@ -428,7 +426,7 @@ def _validate_advisory_memory_profiles(profiles: object) -> None:
 
 def _require_matching_lesson_registry_root(registry: object, expected_root: Path) -> None:
     """Reject a missing or differently rooted LessonRegistry owner."""
-    from polisyos.scientist.methods.search.lessons import LessonRegistry
+    from polisyos.scientist import LessonRegistry
 
     if type(registry) is not LessonRegistry:
         raise ValueError("advisory_memory_profile_lesson_registry_invalid")

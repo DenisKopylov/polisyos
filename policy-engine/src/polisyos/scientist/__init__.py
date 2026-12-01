@@ -14,11 +14,18 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from polisyos.scientist.methods.search import (
+        LessonRegistry,
+        TransferContext,
+        TransferTenantScopeStatus,
+        load_lesson_card,
+    )
     from polisyos.scientist.methods.search.blueprint_profile import (
         BlueprintHTEProfile,
         match_blueprint_hte_profile,
         prepare_blueprint_hte_context,
     )
+    from polisyos.scientist.methods.search.transfer_context import anonymize_tenant_id
     from polisyos.scientist.nodes.builtins import (
         DistributionalIncomeUnit,
         DistributionalMeasurementBasis,
@@ -28,6 +35,19 @@ if TYPE_CHECKING:
         resolve_transport_attempt_selection,
     )
     from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
+    from polisyos.scientist.orchestration.memory import (
+        BalancedMemoryAuthorityBoundary,
+        BalancedMemoryDecayPolicy,
+        BalancedMemoryKind,
+        BalancedMemoryRecord,
+        BalancedMemoryScope,
+        MemoryInfluenceMode,
+        MemorySourceKind,
+        MemorySourceStatus,
+        MemoryVisibility,
+        assert_reusable_memory_clean,
+        balanced_memory_to_lesson_card,
+    )
     from polisyos.scientist.orchestration.workflows.selection import resolve_workflow_id
 
 __all__ = [
@@ -285,20 +305,61 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
         "polisyos.scientist.agent.tool_contracts",
         "tool_contract_default_blockers",
     ),
+    # First-party Runtime bindings; intentionally excluded from public __all__.
+    "LessonRegistry": ("polisyos.scientist.methods.search", "LessonRegistry"),
+    "load_lesson_card": ("polisyos.scientist.methods.search", "load_lesson_card"),
+    "TransferContext": ("polisyos.scientist.methods.search", "TransferContext"),
+    "TransferTenantScopeStatus": (
+        "polisyos.scientist.methods.search",
+        "TransferTenantScopeStatus",
+    ),
+    "anonymize_tenant_id": (
+        "polisyos.scientist.methods.search.transfer_context",
+        "anonymize_tenant_id",
+    ),
+    "BalancedMemoryAuthorityBoundary": (
+        "polisyos.scientist.orchestration.memory",
+        "BalancedMemoryAuthorityBoundary",
+    ),
+    "BalancedMemoryDecayPolicy": (
+        "polisyos.scientist.orchestration.memory",
+        "BalancedMemoryDecayPolicy",
+    ),
+    "BalancedMemoryKind": ("polisyos.scientist.orchestration.memory", "BalancedMemoryKind"),
+    "BalancedMemoryRecord": (
+        "polisyos.scientist.orchestration.memory",
+        "BalancedMemoryRecord",
+    ),
+    "BalancedMemoryScope": ("polisyos.scientist.orchestration.memory", "BalancedMemoryScope"),
+    "MemoryInfluenceMode": (
+        "polisyos.scientist.orchestration.memory",
+        "MemoryInfluenceMode",
+    ),
+    "MemorySourceKind": ("polisyos.scientist.orchestration.memory", "MemorySourceKind"),
+    "MemorySourceStatus": ("polisyos.scientist.orchestration.memory", "MemorySourceStatus"),
+    "MemoryVisibility": ("polisyos.scientist.orchestration.memory", "MemoryVisibility"),
+    "assert_reusable_memory_clean": (
+        "polisyos.scientist.orchestration.memory",
+        "assert_reusable_memory_clean",
+    ),
+    "balanced_memory_to_lesson_card": (
+        "polisyos.scientist.orchestration.memory",
+        "balanced_memory_to_lesson_card",
+    ),
 }
 
 
 def __getattr__(name: str) -> Any:
-    """Resolve stable facade exports on first access.
+    """Resolve one explicitly mapped lazy Scientist binding on first access.
 
     Args:
-        name: Public symbol requested from `polisyos.scientist`.
+        name: A public facade symbol or first-party integration binding.
 
     Returns:
         Imported symbol cached in the module global namespace.
 
     Raises:
-        AttributeError: If `name` is not part of the stable facade contract.
+        AttributeError: If `name` is not present in the lazy binding map.
     """
     if name not in _LAZY_IMPORTS:
         raise AttributeError(f"module 'polisyos.scientist' has no attribute '{name}'")
@@ -310,5 +371,5 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    """Return eager globals plus lazy facade exports for interactive discovery."""
+    """Return eager globals plus lazy facade and integration bindings."""
     return sorted(list(globals().keys()) + list(_LAZY_IMPORTS.keys()))

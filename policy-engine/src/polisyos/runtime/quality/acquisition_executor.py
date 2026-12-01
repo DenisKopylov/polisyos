@@ -27,11 +27,17 @@ import polisyos.fabric.data_plane as fabric_data_plane
 import polisyos.fabric.ingestion as fabric_ingestion
 from polisyos.core import artifacts, canon, contracts, scan_secret_and_pii
 from polisyos.data_forge import read_api as data_forge_read_api
-from polisyos.fabric.connectors.live_transport import (
-    LiveAcquisitionTransportCapability,
-    LiveAcquisitionTransportSelection,
-    LiveTransportProjection,
-    LiveTransportValidationError,
+from polisyos.fabric.connectors import (
+    _LiveAcquisitionTransportCapability as LiveAcquisitionTransportCapability,
+)
+from polisyos.fabric.connectors import (
+    _LiveAcquisitionTransportSelection as LiveAcquisitionTransportSelection,
+)
+from polisyos.fabric.connectors import (
+    _LiveTransportProjection as LiveTransportProjection,
+)
+from polisyos.fabric.connectors import (
+    _LiveTransportValidationError as LiveTransportValidationError,
 )
 
 epoch_contract = contracts.epoch
@@ -39,7 +45,7 @@ epoch_contract = contracts.epoch
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from polisyos.fabric.connectors._registry_models import _ConnectorRegistrationBinding
+    from polisyos.fabric.connectors import _ConnectorRegistrationBinding
     from polisyos.runtime.http.services.control_registry_providers import (
         ControlRegistryProviders,
     )

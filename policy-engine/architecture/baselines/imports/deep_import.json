@@ -11458,13 +11458,6 @@
       "source_module": "polisyos.runtime.quality.technical_inspection_evidence",
       "source_root": "runtime",
       "source_file": "src/polisyos/runtime/quality/technical_inspection_evidence.py",
-      "target_module": "polisyos.core.artifacts.ir_adapter",
-      "target_root": "core"
-    },
-    {
-      "source_module": "polisyos.runtime.quality.technical_inspection_evidence",
-      "source_root": "runtime",
-      "source_file": "src/polisyos/runtime/quality/technical_inspection_evidence.py",
       "target_module": "polisyos.core.artifacts.protocol",
       "target_root": "core"
     },

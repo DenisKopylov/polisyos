@@ -50,10 +50,14 @@ from polisyos.fabric.connectors import (
     load_source_metric_unit_declaration,
     verify_selected_cache_payload_ref,
 )
-from polisyos.fabric.connectors.live_transport import (
-    LiveAcquisitionTransportCapability,
-    LiveAcquisitionTransportSelection,
-    LiveTransportValidationError,
+from polisyos.fabric.connectors import (
+    _LiveAcquisitionTransportCapability as LiveAcquisitionTransportCapability,
+)
+from polisyos.fabric.connectors import (
+    _LiveAcquisitionTransportSelection as LiveAcquisitionTransportSelection,
+)
+from polisyos.fabric.connectors import (
+    _LiveTransportValidationError as LiveTransportValidationError,
 )
 from polisyos.fabric.data_plane import parse_datetime_utc
 

@@ -1729,7 +1729,7 @@ class ControlNLJobExecutionMixin:
                 compiled.recursive_budget_resolution.model_dump(mode="json")
             )
         self._revalidate_generic_initial_completion(context, generic_initial_seeds)
-        from polisyos.core.security.tenant_context import TenantContext
+        from polisyos.core.security import TenantContext
         from polisyos.runtime.http.services.control.generation_cycle import (
             _N4AdvisoryMemoryPublication,
         )

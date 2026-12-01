@@ -1905,7 +1905,7 @@ class ControlJobDiagnosticsMixin:
             and submitted_by == execution_scope.actor_subject
         ):
             try:
-                from polisyos.core.security.tenant_context import TenantContext
+                from polisyos.core.security import TenantContext
                 from polisyos.runtime.http.services.control.generation_cycle import (
                     N4AdvisoryMemoryRetentionProfileSelectionV1,
                 )

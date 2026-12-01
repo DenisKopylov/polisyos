@@ -9347,7 +9347,7 @@ class ControlPlaneService(
         if verified_nl_job_scope is not None:
             try:
                 from polisyos.core.artifacts import ArtifactRef
-                from polisyos.core.security.tenant_context import TenantContext
+                from polisyos.core.security import TenantContext
                 from polisyos.runtime.http.services.control.generation_cycle import (
                     N4AdvisoryMemoryRetentionProfileSelectionV1,
                 )
@@ -16572,7 +16572,7 @@ class ControlPlaneService(
 
         from polisyos.core.artifacts import read_core_json_artifact, read_core_manifest_profile
         from polisyos.core.contracts.runtime import _validate_strict_json_wire_payload
-        from polisyos.core.security.tenant_context import TenantContext
+        from polisyos.core.security import TenantContext
         from polisyos.runtime.http.services.control.generation_cycle import (
             CompiledRecursiveGenerationCycleRun,
             N4AdvisoryMemoryRetentionDeliveryV1,

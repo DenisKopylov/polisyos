@@ -8082,7 +8082,7 @@ class ControlPlaneStore:
         this outbox row; failures to persist an admitted row still roll back the
         SQL transaction so it cannot be completed without its retry locator.
         """
-        from polisyos.core.security.tenant_context import TenantContext
+        from polisyos.core.security import TenantContext
         from polisyos.runtime.http.services.control.generation_cycle import (
             N4AdvisoryMemoryRetentionDeliveryV1,
             N4AdvisoryMemoryRetentionProfileSelectionV1,

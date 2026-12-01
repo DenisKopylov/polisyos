@@ -3265,8 +3265,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 110425,
-                "sha256": "e7453a607f51b4d781f04e12373c68612ffa84c1544edb8fda25cad9c7ba46e2"
+                "bytes": 110480,
+                "sha256": "f33ba41ab550bda1f988c265c3c38844e5804d9ac86542e9e7562611e21b6232"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -10731,8 +10731,8 @@
                 "path": "src/polisyos/fabric/connectors/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10015,
-                "sha256": "01bd376a24e61c2a62a0e9f7806776ae4dae4974600d59b9b95cf73dad60c1da"
+                "bytes": 10614,
+                "sha256": "e1426df69924167ff1aa11a122744f424576f50563cce2f334850fb9c9eacbb9"
               },
               {
                 "path": "src/polisyos/fabric/connectors",
@@ -10857,6 +10857,12 @@
               {
                 "path": "src/polisyos/fabric/connectors/ingestion",
                 "operation": "is_dir",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/fabric/connectors/live_transport.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
@@ -15128,8 +15134,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 11680,
-                "sha256": "c59fb974e2cbe0a584a7c114e740a7c05a6e9195fb13e42585a28f87f8eb09e9"
+                "bytes": 14189,
+                "sha256": "96b34eb312a7fd20545e7de51580eae47d3a457ed31c2a0cd99984208f01636a"
               },
               {
                 "path": "src/polisyos/scientist",

@@ -3533,6 +3533,36 @@ def _export_namespace_write_may_change(
                 module_object_aliases.add(target)
                 changed = True
 
+    namespace_mutators = {
+        "__delitem__",
+        "__setitem__",
+        "clear",
+        "pop",
+        "popitem",
+        "setdefault",
+        "update",
+    }
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in namespace_mutators:
+            parent = parents.get(node)
+            if namespace_dict_expression(node.value) and not (
+                isinstance(parent, ast.Call) and parent.func is node
+            ):
+                return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) == 2
+            and namespace_dict_expression(node.args[0])
+        ):
+            try:
+                attribute_name = ast.literal_eval(node.args[1])
+            except (ValueError, TypeError):
+                return True
+            if not isinstance(attribute_name, str) or attribute_name in namespace_mutators:
+                return True
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Global) and selected_names.intersection(node.names):
             return True
@@ -5479,6 +5509,248 @@ def _static_module_name(
     return None
 
 
+def _direct_lazy_submodule_routes(
+    module: str,
+    source: Path,
+    tree: ast.Module,
+    loader: ast.AST,
+    argument: ast.Subscript,
+    *,
+    source_scope: _SelectedSourceScope | None = None,
+) -> dict[str, str] | None:
+    """Resolve a literal child map through its existing static-map verifier."""
+    scope = _selected_source_scope(source_scope)
+    if not (
+        isinstance(loader, ast.Attribute)
+        and loader.attr == "import_module"
+        and isinstance(loader.value, ast.Name)
+        and _import_module_callable_is_stdlib(tree, loader)
+    ):
+        return None
+    loader_name = loader.value.id
+    bindings = list(_module_scope_symbol_bindings(tree, loader_name))
+    if len(bindings) != 1 or bindings[0] not in tree.body or not isinstance(bindings[0], ast.Import):
+        return None
+    slots = [
+        alias
+        for alias in bindings[0].names
+        if (alias.asname or alias.name.split(".", 1)[0]) == loader_name
+    ]
+    if len(slots) != 1 or slots[0].name != "importlib":
+        return None
+
+    assignment = _module_level_assignment(tree, "_SUBMODULES")
+    if assignment is None or not isinstance(assignment.value, ast.Dict):
+        return None
+    routes: dict[str, str] = {}
+    targets: set[str] = set()
+    for key, value in zip(assignment.value.keys, assignment.value.values, strict=True):
+        if key is None:
+            return None
+        try:
+            child_name, child_module = ast.literal_eval(key), ast.literal_eval(value)
+        except (ValueError, TypeError):
+            return None
+        if (
+            not isinstance(child_name, str)
+            or not isinstance(child_module, str)
+            or child_name in routes
+            or child_module != f"{module}.{child_name}"
+            or child_module in targets
+        ):
+            return None
+        routes[child_name] = child_module
+        targets.add(child_module)
+    try:
+        resolved = _StaticExportResolver(source, tree, source_scope=scope)._closed_static_mapping(
+            source, "_SUBMODULES"
+        )
+    except (OSError, ValueError, TypeError, SyntaxError):
+        return None
+    if resolved != routes:
+        return None
+
+    getter = _top_level_function(tree, "__getattr__")
+    if getter is None:
+        return None
+    try:
+        getter_module = compile(ast.Module(body=[getter], type_ignores=[]), str(source), "exec")
+    except (SyntaxError, TypeError, ValueError):
+        return None
+    getter_codes = [
+        value
+        for value in getter_module.co_consts
+        if getattr(value, "co_name", None) == getter.name
+    ]
+    if (
+        len(getter_codes) != 1
+        or {"globals", loader_name}
+        & (set(getter_codes[0].co_varnames) | set(getter_codes[0].co_cellvars))
+    ):
+        return None
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+
+    def enclosing_function(node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+        parent = parents.get(node)
+        while parent is not None:
+            if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return parent
+            parent = parents.get(parent)
+        return None
+
+    def child_route_argument(node: ast.AST, symbol: str) -> bool:
+        return (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == symbol
+            and isinstance(node.slice, ast.Name)
+            and node.slice.id == "name"
+        )
+
+    for call in ast.walk(tree):
+        if not (
+            isinstance(call, ast.Call)
+            and _import_module_callable_is_stdlib(tree, call.func)
+        ):
+            continue
+        if (
+            enclosing_function(call) is not getter
+            or len(call.args) != 1
+            or call.keywords
+            or not (
+                child_route_argument(call.args[0], "_SUBMODULES")
+                or child_route_argument(call.args[0], "_LAZY_IMPORTS")
+            )
+        ):
+            return None
+
+    for call in ast.walk(tree):
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "getattr"
+        ):
+            continue
+        if (
+            call.args
+            and len(call.args) == 2
+            and not call.keywords
+            and isinstance(call.args[0], ast.Name)
+            and call.args[0].id == "module"
+            and isinstance(call.args[1], ast.Name)
+            and call.args[1].id == "name"
+            and enclosing_function(call) is getter
+            and not list(_module_scope_symbol_bindings(tree, "getattr"))
+        ):
+            continue
+        return None
+    if any(
+        isinstance(node, ast.Name)
+        and node.id == "getattr"
+        and isinstance(node.ctx, ast.Load)
+        and not (
+            isinstance(parents.get(node), ast.Call)
+            and parents[node].func is node
+        )
+        for node in ast.walk(tree)
+    ):
+        return None
+
+    membership = [] if getter is None else [
+        node
+        for node in ast.walk(getter)
+        if isinstance(node, ast.Compare)
+        and isinstance(node.left, ast.Name)
+        and node.left.id == "name"
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], ast.In)
+        and len(node.comparators) == 1
+        and isinstance(node.comparators[0], ast.Name)
+        and node.comparators[0].id == "_SUBMODULES"
+    ]
+    map_names = [
+        node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == "_SUBMODULES"
+    ]
+    def global_namespace_uses_are_closed() -> bool:
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Name)
+                and node.id == "globals"
+                and isinstance(node.ctx, ast.Load)
+            ):
+                continue
+            factory = parents.get(node)
+            if (
+                not isinstance(factory, ast.Call)
+                or factory.func is not node
+                or factory.args
+                or factory.keywords
+            ):
+                return False
+            consumer = parents.get(factory)
+            if isinstance(consumer, ast.Subscript) and consumer.value is factory:
+                statement = parents.get(consumer)
+                if not (
+                    isinstance(consumer.ctx, ast.Store)
+                    and isinstance(statement, ast.Assign)
+                    and len(statement.targets) == 1
+                    and statement.targets[0] is consumer
+                    and isinstance(statement.value, ast.Name)
+                ):
+                    return False
+                continue
+            if isinstance(consumer, ast.Attribute) and consumer.value is factory:
+                call = parents.get(consumer)
+                if not isinstance(call, ast.Call) or call.func is not consumer:
+                    return False
+                if consumer.attr in {"update", "setdefault", "pop"}:
+                    if call.keywords:
+                        return False
+                    continue
+                if consumer.attr == "keys" and not call.args and not call.keywords:
+                    current = parents.get(call)
+                    while current is not None and not isinstance(
+                        current, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ):
+                        current = parents.get(current)
+                    if isinstance(current, ast.FunctionDef) and current.name == "__dir__":
+                        continue
+            return False
+        return True
+
+    target = assignment.targets[0] if isinstance(assignment, ast.Assign) else assignment.target
+    target_name = target if isinstance(target, ast.Name) else None
+    if (
+        len(membership) != 1
+        or len(map_names) != 3
+        or target_name is None
+        or set(map_names) != {target_name, argument.value, membership[0].comparators[0]}
+        or list(_module_scope_symbol_bindings(tree, "globals"))
+        or not global_namespace_uses_are_closed()
+        or any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(getter))
+        or any(
+            isinstance(node, ast.Name)
+            and node.id in {"eval", "exec", "__import__", "vars", "locals", "__builtins__"}
+            and isinstance(node.ctx, ast.Load)
+            for node in ast.walk(tree)
+        )
+        or any(
+            (isinstance(node, ast.Import) and any(alias.name.split(".", 1)[0] in {"sys", "builtins"} for alias in node.names))
+            or (isinstance(node, ast.ImportFrom) and node.module in {"sys", "builtins"})
+            or (isinstance(node, ast.Attribute) and node.attr in {"__dict__", "__globals__"})
+            for node in ast.walk(tree)
+        )
+        or _export_namespace_write_may_change(
+            tree,
+            frozenset({"_SUBMODULES", "__getattr__", loader_name, "globals"}),
+            source,
+            source_scope=scope,
+        )
+    ):
+        return None
+    return routes
+
+
 def _function_return_expressions(function: ast.FunctionDef) -> list[ast.AST]:
     body = _function_body_without_docstring(function)
     if len(body) != 1 or not isinstance(body[0], ast.Return) or body[0].value is None:
@@ -5926,6 +6198,17 @@ def _resolve_module_loader_expression(
                 )
                 return None if routes is None else routes.get(alias_name)
             if (
+                isinstance(argument, ast.Subscript)
+                and isinstance(argument.value, ast.Name)
+                and argument.value.id == "_SUBMODULES"
+                and isinstance(argument.slice, ast.Name)
+                and argument.slice.id == "name"
+            ):
+                routes = _direct_lazy_submodule_routes(
+                    module, source, tree, node.func, argument, source_scope=source_scope
+                )
+                return None if routes is None else routes.get(alias_name)
+            if (
                 isinstance(argument, ast.Attribute)
                 and argument.attr == "module"
                 and isinstance(argument.value, ast.Call)
@@ -6276,9 +6559,44 @@ def _facade_lazy_child_target(
     for index, statement in enumerate(body):
         if not isinstance(statement, ast.If):
             return None
-        branch = _condition_for_facade_alias(
-            module, source, tree, statement.test, alias_name, source_scope=scope
+        uses_submodule_map = (
+            (submodule_assignment := _module_level_assignment(tree, "_SUBMODULES")) is not None
+            and isinstance(submodule_assignment.value, ast.Dict)
+            and
+            isinstance(statement.test, ast.Compare)
+            and isinstance(statement.test.left, ast.Name)
+            and statement.test.left.id == "name"
+            and len(statement.test.ops) == 1
+            and isinstance(statement.test.ops[0], ast.In)
+            and len(statement.test.comparators) == 1
+            and isinstance(statement.test.comparators[0], ast.Name)
+            and statement.test.comparators[0].id == "_SUBMODULES"
         )
+        if uses_submodule_map:
+            expected = ast.parse(
+                "if name in _SUBMODULES:\n"
+                "    module = importlib.import_module(_SUBMODULES[name])\n"
+                "    globals()[name] = module\n"
+                "    return module"
+            ).body[0]
+            if ast.dump(statement, include_attributes=False) != ast.dump(
+                expected, include_attributes=False
+            ):
+                return None
+            load = statement.body[0].value
+            routes = _direct_lazy_submodule_routes(
+                module,
+                source,
+                tree,
+                load.func,
+                load.args[0],
+                source_scope=scope,
+            )
+            branch = routes is not None and alias_name in routes
+        else:
+            branch = _condition_for_facade_alias(
+                module, source, tree, statement.test, alias_name, source_scope=scope
+            )
         if branch is None:
             return None
         if branch:

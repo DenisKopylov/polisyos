@@ -62,6 +62,13 @@ def test_lazy_module_facade_children_are_source_proved_and_not_deep_edges() -> N
         if edge.resolution_status == "not_established"
         and edge.resolution_reason == "export_manifest_unresolved"
     }
+    unresolved_children = {
+        edge.target_module
+        for edge in edges
+        if edge.resolution_status == "not_established"
+        and edge.target_module
+        in {"polisyos.core.contracts.chronology", "polisyos.core.contracts.epoch"}
+    }
     expected = {f"{parent}.{name}" for parent, names in LAZY_FACADE_CASES.items() for name in names}
     documented = {
         "polisyos.fabric.connectors",
@@ -74,6 +81,7 @@ def test_lazy_module_facade_children_are_source_proved_and_not_deep_edges() -> N
     intentional_supported = {
         "polisyos.core.registry",
         "polisyos.data_forge.read_api.legal",
+        "polisyos.common.serialization",
     }
     assert expected & supported == intentional_supported
 
@@ -92,6 +100,10 @@ def test_lazy_module_facade_children_are_source_proved_and_not_deep_edges() -> N
     assert "polisyos.scientist.policy_design" in supported
     assert len(expected) == 10
     assert not (unresolved & expected), sorted(unresolved & expected)
+    assert not (
+        unresolved_children
+        & {"polisyos.core.contracts.chronology", "polisyos.core.contracts.epoch"}
+    )
     internal_candidates = {
         "polisyos.fabric.ingestion",
         "polisyos.scientist.policy_design",
@@ -117,6 +129,159 @@ def test_lazy_module_facade_children_are_source_proved_and_not_deep_edges() -> N
             )
             for node in ast.walk(tree)
         ), (source, module_name, alias_name)
+
+
+def test_lazy_submodule_map_requires_exact_consumed_route_and_closed_owner() -> None:
+    """Map values bind the selected child and reject alias, shadow, and reflection escapes."""
+    guardrail_module = _guardrails()
+    module = "polisyos.core.contracts"
+    source = _facade_path("core.contracts")
+    child = "polisyos.core.contracts.epoch"
+
+    def facade_tree(
+        mapping: str,
+        *,
+        loader_argument: str = "_SUBMODULES[name]",
+        getter_tail: str = "    raise AttributeError(name)",
+        module_extra: str = "",
+    ) -> ast.Module:
+        return ast.parse(
+            f"""
+import importlib
+__all__ = ("epoch",)
+_SUBMODULES = {mapping}
+{module_extra}
+def __getattr__(name):
+    if name in _SUBMODULES:
+        module = importlib.import_module({loader_argument})
+        globals()[name] = module
+        return module
+{getter_tail}
+"""
+        )
+
+    def selected_child(tree: ast.Module) -> str | None:
+        return guardrail_module._facade_lazy_child_target(module, source, tree, "epoch")
+
+    exact = '{"epoch": "polisyos.core.contracts.epoch"}'
+    assert selected_child(facade_tree(exact)) == child
+    assert selected_child(
+        facade_tree(exact, module_extra="globals().update({'unrelated': None})")
+    ) == child
+
+    legacy_frozenset = ast.parse(
+        '''
+import importlib
+__all__ = ("epoch",)
+_SUBMODULES = frozenset({"epoch"})
+def __getattr__(name):
+    if name in _SUBMODULES:
+        module = importlib.import_module(f"polisyos.core.contracts.{name}")
+        globals()[name] = module
+        return module
+    if name not in __all__:
+        raise AttributeError(name)
+    return importlib.import_module(f"polisyos.core.contracts.{name}")
+'''
+    )
+    assert selected_child(legacy_frozenset) == child
+
+    assert selected_child(
+        facade_tree(
+            exact,
+            module_extra="globals().update({'unrelated': None}, _SUBMODULES={})",
+        )
+    ) is None
+
+    assert selected_child(
+        facade_tree('{"epoch": "polisyos.core.contracts.other"}')
+    ) is None
+    assert selected_child(
+        facade_tree(
+            '{"epoch": "polisyos.core.contracts.epoch", '
+            '"epoch": "polisyos.core.contracts.other"}'
+        )
+    ) is None
+    assert selected_child(
+        facade_tree(
+            '{"epoch": "polisyos.core.contracts.epoch", '
+            '"epoch_alias": "polisyos.core.contracts.epoch"}'
+        )
+    ) is None
+
+    literal_route = facade_tree(exact, loader_argument='"polisyos.core.contracts.epoch"')
+    assert selected_child(literal_route) is None
+
+    generator_route = facade_tree(exact, getter_tail="    raise AttributeError(name)\n    yield None")
+    compile(generator_route, str(source), "exec")
+    assert selected_child(generator_route) is None
+
+    loader_shadow = facade_tree(
+        exact,
+        getter_tail="    def importlib():\n        return None\n    raise AttributeError(name)",
+    )
+    assert selected_child(loader_shadow) is None
+
+    exception_shadow = facade_tree(
+        exact,
+        getter_tail=(
+            "    try:\n        pass\n"
+            "    except Exception as importlib:\n        pass\n"
+            "    raise AttributeError(name)"
+        ),
+    )
+    assert selected_child(exception_shadow) is None
+
+    escaped_namespace = facade_tree(
+        exact,
+        module_extra=(
+            "namespace = globals()\n"
+            "replace = namespace.__setitem__\n"
+            "replace('_SUBMODULES', {'epoch': 'polisyos.core.contracts.other'})"
+        ),
+    )
+    assert selected_child(escaped_namespace) is None
+
+    aliased_factory = facade_tree(
+        exact,
+        module_extra=(
+            "namespace_factory = globals\n"
+            "namespace = namespace_factory()\n"
+            "namespace['_SUBMODULES'] = {}"
+        ),
+    )
+    assert selected_child(aliased_factory) is None
+
+    escaped_factory_result = facade_tree(
+        exact,
+        module_extra="holder = [globals()]\nholder[0]['_SUBMODULES'] = {}",
+    )
+    assert selected_child(escaped_factory_result) is None
+
+    for dynamic_alias in (
+        "evaluate = eval\nnamespace = evaluate(\"globals()\")\nnamespace['_SUBMODULES'] = {}",
+        "execute = exec\nexecute(\"globals()['_SUBMODULES'] = {}\")",
+        "importer = __import__\nimporter('sys').modules[__name__]._SUBMODULES.clear()",
+    ):
+        assert selected_child(facade_tree(exact, module_extra=dynamic_alias)) is None
+
+    reflected_globals = facade_tree(exact)
+    reflected_globals.body.append(
+        ast.parse("getattr(__getattr__, '__globals__')['_SUBMODULES'] = {}").body[0]
+    )
+    assert selected_child(reflected_globals) is None
+
+    computed_reflected_globals = facade_tree(exact)
+    computed_reflected_globals.body.append(
+        ast.parse("getattr(__getattr__, '__glo' + 'bals__')['_SUBMODULES'] = {}").body[0]
+    )
+    assert selected_child(computed_reflected_globals) is None
+
+    external_loader = facade_tree(
+        exact,
+        module_extra="importlib.import_module('sys').modules[__name__]._SUBMODULES.clear()",
+    )
+    assert selected_child(external_loader) is None
 
 
 def test_forecast_member_leaf_keeps_the_lazy_core_facade_supported() -> None:

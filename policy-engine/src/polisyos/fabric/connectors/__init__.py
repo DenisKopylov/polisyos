@@ -192,6 +192,16 @@ from polisyos.ir.connectors import (
     flags_from_capabilities,
 )
 
+from . import _registry_models as _connector_registry_models
+from . import live_transport as _live_transport
+
+# Internal cross-root ABI re-exports; intentionally excluded from ``__all__``.
+_ConnectorRegistrationBinding = _connector_registry_models._ConnectorRegistrationBinding
+_LiveAcquisitionTransportCapability = _live_transport.LiveAcquisitionTransportCapability
+_LiveAcquisitionTransportSelection = _live_transport.LiveAcquisitionTransportSelection
+_LiveTransportProjection = _live_transport.LiveTransportProjection
+_LiveTransportValidationError = _live_transport.LiveTransportValidationError
+
 __all__ = [
     "API_PROTOCOL_CONNECTOR_CONTRACT",
     "CAPABILITY_METHOD_REQUIREMENTS",

@@ -3657,21 +3657,13 @@ def _publish_n4_owner_bound_search_cue(
         input_ref_from_artifact_ref,
         read_core_manifest_profile,
     )
-    from polisyos.core.security.tenant_context import TenantContext
+    from polisyos.core.security import TenantContext
     from polisyos.runtime.http.services.control_registry_providers import (
         AdvisoryMemoryRetentionProfile,
     )
     from polisyos.runtime.quality.design_generation import derive_lever_space_prompt_slice
     from polisyos.runtime.quality.generation_source import GenerationSourceRepository
-    from polisyos.scientist.methods.search.lessons import (
-        load_lesson_card,
-    )
-    from polisyos.scientist.methods.search.transfer_context import (
-        TransferContext,
-        TransferTenantScopeStatus,
-        anonymize_tenant_id,
-    )
-    from polisyos.scientist.orchestration.memory.balanced import (
+    from polisyos.scientist import (
         BalancedMemoryAuthorityBoundary,
         BalancedMemoryKind,
         BalancedMemoryRecord,
@@ -3680,10 +3672,12 @@ def _publish_n4_owner_bound_search_cue(
         MemorySourceKind,
         MemorySourceStatus,
         MemoryVisibility,
-        balanced_memory_to_lesson_card,
-    )
-    from polisyos.scientist.orchestration.memory.contamination import (
+        TransferContext,
+        TransferTenantScopeStatus,
+        anonymize_tenant_id,
         assert_reusable_memory_clean,
+        balanced_memory_to_lesson_card,
+        load_lesson_card,
     )
 
     if (

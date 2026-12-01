@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from polisyos.ir.governance import ProblemDomain
 from polisyos.ir.observation import IdentificationMode
@@ -16,12 +16,15 @@ if TYPE_CHECKING:
     from .schema import PolicyGrammarIntent
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_ALL_RESIDENTS_PHRASE_RE = re.compile(r"(?<![a-z0-9_])all\s+residents(?![a-z0-9_])", re.IGNORECASE)
 
 
 class NormalizedPolicyIntent(BaseModel):
     """Normalized, non-authoritative view of a policy intent."""
 
     model_config = ConfigDict(extra="forbid")
+    _has_explicit_all_residents_phrase: bool = PrivateAttr(default=False)
+    _has_explicit_all_residents_token: bool = PrivateAttr(default=False)
 
     intent_id: str = Field(min_length=1)
     tokens: tuple[str, ...] = Field(default=())
@@ -31,6 +34,16 @@ class NormalizedPolicyIntent(BaseModel):
     target_region_terms: tuple[str, ...] = Field(default=())
     identification_modes: tuple[IdentificationMode, ...] = Field(default=())
     source_contract_refs: tuple[str, ...] = Field(default=())
+
+    @property
+    def has_explicit_all_residents_phrase(self) -> bool:
+        """Return whether a source text part contained the literal population phrase."""
+        return self._has_explicit_all_residents_phrase
+
+    @property
+    def has_explicit_all_residents_token(self) -> bool:
+        """Return whether a source text part contained the canonical population token."""
+        return self._has_explicit_all_residents_token
 
     def has_any(self, *needles: str) -> bool:
         """Return whether any normalized token contains one of the provided needles."""
@@ -85,7 +98,7 @@ def normalise_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
             text_parts.append(intent.candidate.target_population.geography)
 
     tokens = tuple(_TOKEN_RE.findall(" ".join(text_parts).lower().replace("-", "_")))
-    return NormalizedPolicyIntent(
+    normalized = NormalizedPolicyIntent(
         intent_id=intent.intent_id,
         tokens=tokens,
         domain=intent.domain or (intent.problem_frame.domain if intent.problem_frame else None),
@@ -95,6 +108,56 @@ def normalise_intent(intent: PolicyGrammarIntent) -> NormalizedPolicyIntent:
         identification_modes=tuple(_dedupe(identification_modes)),
         source_contract_refs=_source_contract_refs(intent),
     )
+    phrase_sources = _all_residents_phrase_sources(intent)
+    normalized._has_explicit_all_residents_phrase = any(
+        _ALL_RESIDENTS_PHRASE_RE.search(source) is not None for source in phrase_sources
+    )
+    normalized._has_explicit_all_residents_token = any(
+        "all_residents" in _TOKEN_RE.findall(source.lower().replace("-", "_"))
+        for source in phrase_sources
+    )
+    return normalized
+
+
+def _all_residents_phrase_sources(intent: PolicyGrammarIntent) -> tuple[str, ...]:
+    """Return original free-text parts without joining adjacent contract fields."""
+    sources: list[str] = []
+    if intent.text and intent.text != _structured_text_projection(intent):
+        sources.append(intent.text)
+    if intent.problem_frame is not None:
+        if intent.problem_frame.narrative:
+            sources.append(intent.problem_frame.narrative)
+        sources.extend(intent.problem_frame.labels)
+    if intent.policy_spec is not None:
+        if intent.policy_spec.description:
+            sources.append(intent.policy_spec.description)
+        sources.extend(intent.policy_spec.labels)
+    if intent.candidate is not None:
+        sources.append(intent.candidate.target_population.description)
+    return tuple(sources)
+
+
+def _structured_text_projection(intent: PolicyGrammarIntent) -> str | None:
+    """Recreate the factory's combined text so it cannot erase source boundaries."""
+    problem_frame = intent.problem_frame
+    policy_spec = intent.policy_spec
+    if problem_frame is None or policy_spec is None:
+        return None
+    text_parts = [
+        problem_frame.narrative or "",
+        policy_spec.description or "",
+        " ".join(policy_spec.labels),
+        " ".join(intervention.kind for intervention in policy_spec.interventions),
+        " ".join(
+            intervention.target_population_type or "" for intervention in policy_spec.interventions
+        ),
+        " ".join(
+            region
+            for intervention in policy_spec.interventions
+            for region in intervention.target_region_ids
+        ),
+    ]
+    return " ".join(part for part in text_parts if part).strip() or None
 
 
 def normalise_component_intent(

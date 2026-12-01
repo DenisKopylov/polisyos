@@ -463,8 +463,163 @@ def test_unstructured_competing_population_choices_refuse_hybrid_projection(text
     )
     assert blocker.details["semantic_scope_provenance"] == "not_established"
     assert all(record["matched_terms"] and record["rule_ref"] for record in records)
+    population_records = [
+        record for record in records if record["facet_name"] == "population_predicate"
+    ]
+    assert all(
+        record["rule_ref"].startswith(
+            "policyos.policy_grammar.facet_derivation.v2:population_predicate:"
+        )
+        for record in population_records
+    )
+    assert all(
+        record["rule_ref"].startswith("policyos.policy_grammar.facet_derivation.v1:")
+        for record in records
+        if record["facet_name"] != "population_predicate"
+    )
     with pytest.raises(PolicyGrammarConsumerError, match="blocked"):
         facet_snapshots_for_obligation_graph(case)
+
+
+@pytest.mark.parametrize(
+    ("suffix", "population"),
+    [
+        (" All proposals remain candidate-only.", None),
+        (" Publish proposals for all. Residents may comment.", None),
+        (" Some residents remain affected.", None),
+        (" Apply to all residents.", "all_residents"),
+        (" Apply to all_residents.", "all_residents"),
+        (" Apply to all-residents.", "all_residents"),
+    ],
+)
+def test_unstructured_all_residents_requires_complete_controlled_match(
+    suffix: str, population: str | None
+) -> None:
+    text = (
+        "Create a public service vaccination programme in rural regions in 2026 "
+        "using budget appropriation to improve coverage." + suffix
+    )
+    case = _compile(PolicyGrammarIntent(intent_id="all_residents_scope", text=text))
+
+    if population is None:
+        assert case.facets is None
+        assert case.status == "blocked"
+        assert any(
+            blocker.code == "policy_grammar_facet_derivation_missing" for blocker in case.blockers
+        )
+        return
+
+    assert case.facets is not None
+    assert case.facets.population_predicate.value == population
+    assert (
+        case.facets.population_predicate.derivation_rule_ref
+        == "policyos.policy_grammar.facet_derivation.v2:population_predicate"
+    )
+    assert (
+        case.facets.instrument_type.derivation_rule_ref
+        == "policyos.policy_grammar.facet_derivation.v1:instrument_type"
+    )
+
+
+def test_structured_text_projection_does_not_join_population_phrase_across_fields() -> None:
+    problem_frame = ProblemFrame(
+        problem_id="typed_population_problem",
+        domain=ProblemDomain.CUSTOM,
+        narrative=(
+            "Create a public service vaccination programme in rural regions in 2026 "
+            "using budget appropriation to improve coverage."
+        ),
+    )
+    policy_spec = PolicySpec(
+        policy_id="typed_population_policy",
+        description="Publish proposals for all",
+        labels=["residents"],
+        interventions=[
+            _intervention(
+                "typed_population_action",
+                kind="service",
+                population="children",
+                region="rural",
+                mode=IdentificationMode.POINT_IDENTIFIED,
+            )
+        ],
+    )
+    intent = PolicyGrammarIntent.from_problem_policy(
+        intent_id="field_boundary_population_scope",
+        problem_frame=problem_frame,
+        policy_spec=policy_spec,
+    )
+    case = _compile(intent)
+
+    assert case.facets is not None
+    assert case.facets.population_predicate.value == "children"
+
+
+def test_opaque_policy_identifier_does_not_establish_population() -> None:
+    intent = PolicyGrammarIntent(
+        intent_id="opaque_population_identifier",
+        text=(
+            "Create a public service vaccination programme in rural regions in 2026 "
+            "using budget appropriation to improve coverage."
+        ),
+        policy_spec=PolicySpec(
+            policy_id="all_residents",
+            interventions=[
+                _intervention(
+                    "unclassified_population_action",
+                    kind="service",
+                    population="unclassified",
+                    region="rural",
+                    mode=IdentificationMode.POINT_IDENTIFIED,
+                )
+            ],
+        ),
+    )
+    case = _compile(intent)
+
+    assert case.facets is None
+    assert case.status == "blocked"
+    assert any(
+        blocker.code == "policy_grammar_facet_derivation_missing" for blocker in case.blockers
+    )
+
+
+@pytest.mark.parametrize(
+    "population", ["all", "all_residents", "all residents", "all-residents", "residents"]
+)
+def test_structured_all_residents_aliases_remain_explicit(population: str) -> None:
+    intent = PolicyGrammarIntent(
+        intent_id="typed_all_residents_scope",
+        text=(
+            "Create a public service vaccination programme in rural regions in 2026 "
+            "using budget appropriation to improve coverage."
+        ),
+        policy_spec=PolicySpec(
+            policy_id="typed_population_policy",
+            interventions=[
+                _intervention(
+                    "typed_population_action",
+                    kind="service",
+                    population=population,
+                    region="rural",
+                    mode=IdentificationMode.POINT_IDENTIFIED,
+                )
+            ],
+        ),
+    )
+    case = _compile(intent)
+
+    assert case.facets is not None
+    assert case.facets.population_predicate.value == "all_residents"
+    assert (
+        case.facets.population_predicate.derivation_rule_ref
+        == "policyos.policy_grammar.facet_derivation.v2:population_predicate"
+    )
+    assert not any(
+        blocker.facet_name == "population_predicate"
+        and blocker.code == "policy_grammar_facet_choice_not_scoped"
+        for blocker in case.blockers
+    )
 
 
 @pytest.mark.parametrize(

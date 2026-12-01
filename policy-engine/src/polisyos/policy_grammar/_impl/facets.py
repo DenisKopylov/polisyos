@@ -58,6 +58,7 @@ FACET_NAMES: tuple[UniversalPolicyFacetName, ...] = (
     "time_predicate",
 )
 _FACET_RULE_VERSION = "policyos.policy_grammar.facet_derivation.v1"
+_POPULATION_FACET_RULE_VERSION = "policyos.policy_grammar.facet_derivation.v2:population_predicate"
 _IR_OUTCOME_REF = "polisyos.ir.governance.problem_frame.NormativeOutcomeChannel"
 _IR_AUTHORITY_REF = "polisyos.ir.governance.policy_composition.PolicyLayerLevel"
 _IR_METHOD_REF = "polisyos.ir.observation.contracts.IdentificationMode"
@@ -271,7 +272,7 @@ def derive_facets(
                 value=population,
                 concept_spine_refs=concept_spine_refs.refs_for("population_predicate"),
                 source_vocabulary_refs=(_POLICY_SPEC_REF, _CANDIDATE_REF),
-                derivation_rule_ref=f"{_FACET_RULE_VERSION}:population_predicate",
+                derivation_rule_ref=_facet_derivation_rule_ref("population_predicate"),
             ),
             geography_predicate=UniversalPolicyGeographyPredicateFacet(
                 value=geography,
@@ -372,9 +373,30 @@ def _population_predicate(
     normalized: NormalizedPolicyIntent,
 ) -> UniversalPopulationPredicate | None:
     for value, terms, _fallbacks in _POPULATION_RULES:
-        if normalized.has_any(*terms):
+        if _population_match_terms(normalized, value, terms):
             return value
     return None
+
+
+def _population_match_terms(
+    normalized: NormalizedPolicyIntent,
+    value: UniversalPopulationPredicate,
+    terms: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Match a population without promoting ambiguous universal qualifiers."""
+    if value != "all_residents":
+        return tuple(term for term in terms if normalized.has_any(term))
+
+    for declared in normalized.target_population_terms:
+        alias = " ".join(declared.casefold().replace("_", " ").replace("-", " ").split())
+        if alias in {"all", "all residents", "residents"}:
+            return (f"target_population_terms:{alias}",)
+
+    if normalized.has_explicit_all_residents_token:
+        return ("all_residents",)
+    if normalized.has_explicit_all_residents_phrase:
+        return ("all", "residents")
+    return ()
 
 
 def _selector_disclosures(
@@ -388,7 +410,11 @@ def _selector_disclosures(
     )
     disclosures: list[dict[str, JsonValue]] = []
     for facet_name, value, terms, fallbacks in rule_rows:
-        matched_terms = [term for term in terms if normalized.has_any(term)]
+        matched_terms = (
+            list(_population_match_terms(normalized, value, terms))
+            if facet_name == "population_predicate"
+            else [term for term in terms if normalized.has_any(term)]
+        )
         if (
             facet_name == "instrument_type"
             and value == "service"
@@ -408,11 +434,23 @@ def _selector_disclosures(
                 "facet_name": facet_name,
                 "candidate_value": value,
                 "matched_terms": matched_terms,
-                "rule_ref": f"{_FACET_RULE_VERSION}:{facet_name}:{value}",
+                "rule_ref": _facet_selector_rule_ref(facet_name, value),
                 "evidence_role": role,
             }
         )
     return tuple(disclosures)
+
+
+def _facet_derivation_rule_ref(facet_name: UniversalPolicyFacetName) -> str:
+    if facet_name == "population_predicate":
+        return _POPULATION_FACET_RULE_VERSION
+    return f"{_FACET_RULE_VERSION}:{facet_name}"
+
+
+def _facet_selector_rule_ref(facet_name: str, value: str) -> str:
+    if facet_name == "population_predicate":
+        return f"{_POPULATION_FACET_RULE_VERSION}:{value}"
+    return f"{_FACET_RULE_VERSION}:{facet_name}:{value}"
 
 
 def _ambiguity_warnings(

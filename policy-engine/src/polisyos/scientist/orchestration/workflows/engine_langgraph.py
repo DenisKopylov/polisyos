@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from langgraph.graph.graph import CompiledGraph
+from collections.abc import Callable, Iterable
+from typing import Any, Protocol
 
 from polisyos.scientist.orchestration.kernel.fsm import Phase
+
+
+class _CompiledWorkflowGraph(Protocol):
+    """The graph operations used by the legacy adapter."""
+
+    def invoke(self, state: dict[str, Any], /) -> dict[str, Any]: ...
+
+    def stream(self, state: dict[str, Any], /) -> Iterable[object]: ...
 
 
 class LangGraphEngine:
@@ -17,7 +24,7 @@ class LangGraphEngine:
     `polisyos.scientist.orchestration.workflows.builder`.
     """
 
-    def __init__(self, compiled_graph: CompiledGraph):
+    def __init__(self, compiled_graph: _CompiledWorkflowGraph) -> None:
         self._graph = compiled_graph
         self._current_phase: str = Phase.INTAKE.value
         self._current_node: str | None = None
@@ -81,7 +88,7 @@ class LangGraphEngine:
 class LangGraphEngineFactory:
     """Create `LangGraphEngine` wrappers from a supplied graph builder callback."""
 
-    def __init__(self, build_func=None):
+    def __init__(self, build_func: Callable[[], _CompiledWorkflowGraph] | None = None) -> None:
         self._build_func = build_func
 
     def create(self, config: dict[str, Any] | None = None) -> LangGraphEngine:

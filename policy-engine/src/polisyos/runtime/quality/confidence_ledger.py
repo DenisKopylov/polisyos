@@ -31,6 +31,7 @@ import threading
 import tomllib
 import types
 import typing
+import weakref
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from copy import deepcopy as _deepcopy
@@ -6357,6 +6358,9 @@ class _LiteralModuleGetattrProviderIndex:
     module_providers_by_export: Mapping[str, frozenset[str]] | None = None
 
 
+_OWNER_CANDIDATE_AST_CACHE_SOURCE_BYTES = 5 * 1024 * 1024
+
+
 @dataclass(slots=True)
 class _AuthorityImportClosureSourceIndex:
     """Cache source parses and PEP 562 indexes for one closure computation."""
@@ -6367,20 +6371,52 @@ class _AuthorityImportClosureSourceIndex:
     ]
     diagnostic_unqualified_direct_bindings: set[tuple[str, str]] | None = None
     n5_recorded_optional_imports: _N5LockedOptionalImports | None = None
-    content_by_tree: dict[ast.Module, bytes] = _dataclasses.field(default_factory=dict)
+    content_by_tree: weakref.WeakKeyDictionary[ast.Module, bytes] = _dataclasses.field(
+        default_factory=weakref.WeakKeyDictionary
+    )
     source_closure_candidate: bool = False
     imported_maps_by_content: dict[
         tuple[str, Path, Path, bytes, str, tuple[int, int], bytes], dict[str, object]
     ] = _dataclasses.field(default_factory=dict)
+    max_cached_source_bytes: int | None = None
+    _live_by_content: weakref.WeakValueDictionary[bytes, ast.Module] = _dataclasses.field(
+        default_factory=weakref.WeakValueDictionary, init=False
+    )
+    _cached_source_bytes: int = _dataclasses.field(default=0, init=False)
+
+    def __post_init__(self) -> None:
+        if self.max_cached_source_bytes is not None:
+            self._cached_source_bytes = sum(map(len, self.parsed_by_content))
 
     def parse(self, content: bytes, *, filename: str) -> ast.Module:
-        """Parse exact source bytes once within the current closure computation."""
+        """Reuse a live parse or derive it again from the exact source bytes."""
 
+        limit = self.max_cached_source_bytes
         tree = self.parsed_by_content.get(content)
+        if tree is not None:
+            if limit is not None:
+                self.parsed_by_content[content] = self.parsed_by_content.pop(content)
+            self.content_by_tree[tree] = content
+            return tree
+
+        tree = self._live_by_content.get(content) if limit is not None else None
         if tree is None:
             tree = ast.parse(content, filename=filename)
-            self.parsed_by_content[content] = tree
         self.content_by_tree[tree] = content
+        if limit is None:
+            self.parsed_by_content[content] = tree
+            return tree
+
+        # A caller still holding a tree keeps its exact source identity and structure.
+        self._live_by_content[content] = tree
+        weight = len(content)
+        if weight <= limit:
+            while self._cached_source_bytes + weight > limit:
+                oldest = next(iter(self.parsed_by_content))
+                del self.parsed_by_content[oldest]
+                self._cached_source_bytes -= len(oldest)
+            self.parsed_by_content[content] = tree
+            self._cached_source_bytes += weight
         return tree
 
 
@@ -8249,6 +8285,11 @@ def _resolve_authority_import_closure(
         _diagnostic_unqualified_direct_bindings,
         _n5_optional_imports,
         source_closure_candidate=_allow_unrecorded_optional_import_candidates,
+        max_cached_source_bytes=(
+            _OWNER_CANDIDATE_AST_CACHE_SOURCE_BYTES
+            if _allow_unrecorded_optional_import_candidates and _n5_optional_imports is None
+            else None
+        ),
     )
 
     @functools.cache

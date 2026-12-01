@@ -2086,7 +2086,10 @@ def test_direct_importlib_getattr_dispatch_has_a_finite_source_provider_set(
         ledger_module._resolve_authority_import_closure(repo_root, "polisyos.entry")
 
 
-def test_source_provider_index_cache_preserves_owner_and_mutable_tree(tmp_path: Path) -> None:
+@pytest.mark.parametrize("bounded_cache", [False, True])
+def test_source_provider_index_cache_preserves_owner_and_mutable_tree(
+    tmp_path: Path, bounded_cache: bool
+) -> None:
     """Identical source bytes cannot share package-relative provider owners."""
 
     source = (
@@ -2102,7 +2105,9 @@ def test_source_provider_index_cache_preserves_owner_and_mutable_tree(tmp_path: 
         package = root / "src" / "polisyos" / name
         package.mkdir(parents=True)
         (package / "__init__.py").write_bytes(source)
-    source_index = ledger_module._AuthorityImportClosureSourceIndex({}, {})
+    source_index = ledger_module._AuthorityImportClosureSourceIndex(
+        {}, {}, max_cached_source_bytes=len(source) if bounded_cache else None
+    )
     tree = source_index.parse(source, filename="__init__.py")
     entries: dict[Path, frozenset[str]] = {}
 
@@ -2115,6 +2120,14 @@ def test_source_provider_index_cache_preserves_owner_and_mutable_tree(tmp_path: 
     assert first.providers_by_export["Thing"] == frozenset({"polisyos.first.provider"})
     assert index("first") is first
     assert index("second").providers_by_export["Thing"] == frozenset({"polisyos.second.provider"})
+
+    if bounded_cache:
+        sibling_source = source[:-1] + b" "
+        source_index.parse(sibling_source, filename="sibling.py")
+        assert tuple(source_index.parsed_by_content) == (sibling_source,)
+        assert source_index.content_by_tree[tree] == source
+        assert source_index.parse(source, filename="__init__.py") is tree
+        assert source_index._cached_source_bytes == len(source)
 
     statement = next(node for node in ast.walk(tree) if isinstance(node, ast.ImportFrom))
     statement.module = "other_provider"

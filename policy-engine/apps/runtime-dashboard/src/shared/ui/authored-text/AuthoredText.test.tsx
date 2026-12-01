@@ -1,8 +1,13 @@
-import { screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { afterEach } from "vitest";
 
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 
 import { AuthoredText } from "./AuthoredText";
@@ -187,36 +192,61 @@ describe("AuthoredText", () => {
       const citationTime = "2026-04-22T10:32:00Z";
       const operatorHref = "/runs/run-42/case#operator-note";
       const draftHref = "/runs/run-42/report#candidate-draft";
-      renderWithProviders(
-        <AuthorshipProvider highlightMode="prominent">
-          <AuthoredText
-            author="citation"
-            sourceHref={CITATION_HREF}
-            sourceRef={CITATION_SOURCE}
-            timestamp={citationTime}
-          >
-            The baseline threshold is in section 12.
-          </AuthoredText>
-          <AuthoredText
-            author="human"
-            sourceHref={operatorHref}
-            timestamp={operatorTime}
-          >
-            The operator recorded an implementation window.
-          </AuthoredText>
-          <AuthoredText
-            author="drafter"
-            reviewedByHuman
-            sourceHref={draftHref}
-            timestamp={draftTime}
-          >
-            The draft describes the policy trade-off.
-          </AuthoredText>
-          <AuthorshipTimeline />
-        </AuthorshipProvider>,
+      const authRequested = vi.fn();
+      let finishAuthRead!: () => void;
+      const currentAuth = new Promise<void>((resolve) => {
+        finishAuthRead = resolve;
+      });
+      server.use(
+        http.get("*/api/v1/auth/me", async () => {
+          authRequested();
+          await currentAuth;
+          return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+        }),
       );
+      renderWithProviders(
+        <WorkspaceBoundary workspaceKey="runsDecisions">
+          <AuthorshipProvider highlightMode="prominent">
+            <AuthoredText
+              author="citation"
+              sourceHref={CITATION_HREF}
+              sourceRef={CITATION_SOURCE}
+              timestamp={citationTime}
+            >
+              The baseline threshold is in section 12.
+            </AuthoredText>
+            <AuthoredText
+              author="human"
+              sourceHref={operatorHref}
+              timestamp={operatorTime}
+            >
+              The operator recorded an implementation window.
+            </AuthoredText>
+            <AuthoredText
+              author="drafter"
+              reviewedByHuman
+              sourceHref={draftHref}
+              timestamp={draftTime}
+            >
+              The draft describes the policy trade-off.
+            </AuthoredText>
+            <AuthorshipTimeline />
+          </AuthorshipProvider>
+        </WorkspaceBoundary>,
+        { initialEntries: ["/runs/run-42/overview"] },
+      );
+      try {
+        await waitFor(() => expect(authRequested).toHaveBeenCalled());
+        expect(
+          screen.queryByRole("complementary", { name: title }),
+        ).not.toBeInTheDocument();
+      } finally {
+        finishAuthRead();
+      }
 
-      const timeline = screen.getByRole("complementary", { name: title });
+      const timeline = await screen.findByRole("complementary", {
+        name: title,
+      });
       const toggle = within(timeline).getByRole("button", { name: show });
       expect(toggle).toHaveAttribute("aria-expanded", "false");
 
@@ -261,10 +291,12 @@ describe("AuthoredText", () => {
   it("switches between off, subtle, and prominent highlight modes", async () => {
     const user = userEvent.setup();
 
-    renderWithProviders(
-      <AuthorshipProvider defaultHighlightMode="off">
-        <AuthorshipModeHarness />
-      </AuthorshipProvider>,
+    render(
+      <LocaleProvider>
+        <AuthorshipProvider defaultHighlightMode="off">
+          <AuthorshipModeHarness />
+        </AuthorshipProvider>
+      </LocaleProvider>,
     );
 
     expect(screen.getByTestId("authorship-mode-value")).toHaveTextContent(

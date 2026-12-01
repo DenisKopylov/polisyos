@@ -21,9 +21,6 @@ from polisyos.core.derivations import (
     _CERTIFICATE_SELECTED_VIEW_SCHEMA as _CERTIFICATE_SELECTED_VIEW_SCHEMA,
 )
 from polisyos.core.derivations import (
-    _DEFAULT_UNITS_REGISTRY as _DEFAULT_UNITS_REGISTRY,
-)
-from polisyos.core.derivations import (
     _DERIVATION_PRODUCER as _DERIVATION_PRODUCER,
 )
 from polisyos.core.derivations import (

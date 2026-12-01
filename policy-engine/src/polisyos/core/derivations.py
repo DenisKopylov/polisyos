@@ -25,7 +25,7 @@ from pydantic import (
 from polisyos.common.canonical_profile import CanonicalProfileRefusalError
 from polisyos.core import artifacts, canon
 from polisyos.core.artifacts.protocol import ProfileAddressedManifestStore
-from polisyos.ir import api as ir_api
+from polisyos.ir.kernel import DEFAULT_UNITS_REGISTRY as _DEFAULT_UNITS_REGISTRY
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -121,13 +121,6 @@ _SOURCE_SERIES_PRODUCER = _DERIVATION_PRODUCER
 
 
 _CANON_SPEC = canon.CanonSpec(exclude_none=False)
-
-
-_DEFAULT_UNITS_REGISTRY = ir_api.resolve_lazy_export(
-    "DEFAULT_UNITS_REGISTRY",
-    namespace={},
-    exports=ir_api.KERNEL_FACADE_EXPORTS,
-)
 
 
 class _CertifiedDerivationReader(

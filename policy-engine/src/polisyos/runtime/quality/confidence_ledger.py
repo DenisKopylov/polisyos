@@ -32,6 +32,7 @@ import tomllib
 import types
 import typing
 import weakref
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from copy import deepcopy as _deepcopy
@@ -9173,6 +9174,16 @@ def _literal_facade_provider_target(key: str, value: object) -> tuple[str, str] 
     return None
 
 
+def _walk_facade_source(node: ast.AST) -> Iterable[ast.AST]:
+    """Walk all source descendants without importing the queue on every call."""
+
+    pending = deque([node])
+    while pending:
+        current = pending.popleft()
+        pending.extend(ast.iter_child_nodes(current))
+        yield current
+
+
 def _literal_source_expression(
     node: ast.AST,
     values: Mapping[str, object],
@@ -9183,7 +9194,7 @@ def _literal_source_expression(
 
     if depth > 80:
         return _UNKNOWN_SOURCE_LITERAL
-    if not any(isinstance(child, ast.Dict) for child in ast.walk(node)):
+    if not any(isinstance(child, ast.Dict) for child in _walk_facade_source(node)):
         try:
             return ast.literal_eval(node)
         except (ValueError, TypeError, SyntaxError, MemoryError):
@@ -10014,7 +10025,7 @@ def _static_facade_mapping_values(
 
         # A function can mutate a provider table after its initializer ran. Only
         # stores executed by the bounded module-scope interpreter count as proof.
-        for node in ast.walk(tree):
+        for node in _walk_facade_source(tree):
             if (
                 isinstance(node, ast.Name)
                 and node.id in mapping_names

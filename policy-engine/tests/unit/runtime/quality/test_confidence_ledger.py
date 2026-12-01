@@ -8535,8 +8535,11 @@ def test_authority_import_closure_refuses_unknown_dict_comprehension_source_map(
     assert source.count(literal_map) == 1
     facade.write_text(source.replace(literal_map, dynamic_map, 1), encoding="utf-8")
 
-    with pytest.raises(ConfidenceLedgerError, match="non-literal repository re-export"):
+    with pytest.raises(
+        ConfidenceLedgerError, match=r"unsupported source facade map: polisyos\.facade$"
+    ) as refusal:
         ledger_module._resolve_authority_import_closure(repo, "polisyos.entry")
+    assert refusal.value.code == "canonical_loaded_runtime_mismatch"
 
 
 def test_authority_import_closure_tracks_local_selected_name_alias(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from polisyos.core.audit import (
     ExportProfile,
     SigningPolicy,
     StepStatus,
+    VerificationReport,
     render_markdown,
 )
 from polisyos.core.audit.verifier import _has_cycle
@@ -233,7 +235,7 @@ def test_audit_verify_require_slsa_fails_for_legacy_package(tmp_path: Path) -> N
     assert any(item.code == "SLSA_MISSING" for item in report.failures)
 
 
-def test_audit_export_with_local_slsa_and_verify(tmp_path: Path) -> None:
+def _export_local_slsa_run(tmp_path: Path) -> tuple[Path, Path]:
     store, run_id, trusted_dir = _build_signed_run(tmp_path)
     assembler = AuditPackageAssembler(
         cas=store,
@@ -246,13 +248,133 @@ def test_audit_export_with_local_slsa_and_verify(tmp_path: Path) -> None:
         ),
     )
     result = assembler.export(run_id, tmp_path / "audit_with_slsa")
+    return result.archive_path, trusted_dir
 
+
+def test_audit_export_with_local_slsa_and_verify(tmp_path: Path) -> None:
+    archive_path, trusted_dir = _export_local_slsa_run(tmp_path)
     report = AuditPackageVerifier(
         trusted_keys_dir=trusted_dir,
         require_slsa=True,
-    ).verify(result.archive_path)
+    ).verify(archive_path)
     assert report.overall_status == "PASS"
     assert report.slsa_verification.status == StepStatus.PASS
+
+
+def _slsa_parse_failure(tmp_path: Path, body: str) -> str:
+    slsa_dir = tmp_path / "slsa"
+    slsa_dir.mkdir(parents=True)
+    (slsa_dir / "attestation.json").write_text(body, encoding="utf-8")
+    (slsa_dir / "signature.json").write_text("{bad", encoding="utf-8")
+    report = VerificationReport(package_path=str(tmp_path))
+    step = AuditPackageVerifier(require_slsa=True)._verify_slsa(tmp_path, report, {})
+    assert step.status is StepStatus.FAIL
+    [failure] = report.failures
+    assert failure.path == "slsa/attestation.json"
+    return failure.code
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ("{bad", "SLSA_ATTESTATION_INVALID_JSON"),
+        ("{}", "SLSA_ATTESTATION_INVALID_STRUCTURE"),
+    ],
+)
+def test_audit_verifier_reports_slsa_parse_failures_before_signature(
+    tmp_path: Path, body: str, code: str
+) -> None:
+    assert _slsa_parse_failure(tmp_path, body) == code
+
+
+@pytest.mark.integration
+def test_retained_audit_slsa_statement_uses_its_lexical_import_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.core.audit import verifier
+    from polisyos.core.security.slsa import models
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+
+    def forbidden_parser(payload: object) -> None:
+        pytest.fail(f"unexpected statement parser dispatch for {payload!r}")
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(verifier, "_parse_slsa_statement", forbidden_parser)
+        assert _slsa_parse_failure(tmp_path / "malformed-json", "{bad") == (
+            "SLSA_ATTESTATION_INVALID_JSON"
+        )
+
+    archive_path, trusted_dir = _export_local_slsa_run(tmp_path)
+    report = AuditPackageVerifier(trusted_keys_dir=trusted_dir, require_slsa=True).verify(
+        archive_path
+    )
+    assert report.overall_status == "PASS"
+    assert report.slsa_verification.status is StepStatus.PASS
+
+    root = ledger._loaded_policy_engine_root()
+    modules = (verifier, models)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    parser = verifier._parse_slsa_statement
+    initializer = capture.completed(verifier.__name__).code
+    assert capture._code_belongs_to(initializer, parser.__code__)
+    export = models.InTotoStatement.__name__
+    [event] = [
+        item
+        for item in observed.events[(verifier.__name__, models.__name__)]
+        if export in item.requested_exports
+    ]
+    capture._check_import_event_anchor(event)
+    assert event.caller_code is parser.__code__ and event.provider is models
+    assert event.retained_exports[export] is models.InTotoStatement
+
+    def project() -> str:
+        return ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )[0]
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        first = project()
+        [selected] = [
+            row
+            for row in json.loads(first)["bindings"]
+            if row["provider"] == models.__name__
+            and row["attribute"] == export
+            and row["selected"] == "true"
+        ]
+        assert selected["importers"] == [
+            {
+                "module": verifier.__name__,
+                "name": export,
+                "scope": "function_local",
+                "owner": parser.__name__,
+                "line": str(event.caller_line),
+            }
+        ]
+        with monkeypatch.context() as mutation:
+            mutation.setattr(verifier, "_parse_slsa_statement", forbidden_parser)
+            with pytest.raises(
+                ledger.ConfidenceLedgerError,
+                match=r"selected importer owner differs from pinned source: .*\._parse_slsa_statement",
+            ):
+                project()
+        assert project() == first
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 def test_audit_verify_blocks_path_traversal_archive(tmp_path: Path) -> None:

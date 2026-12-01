@@ -8,7 +8,7 @@ import time
 from contextlib import ExitStack
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -29,6 +29,9 @@ from polisyos.core.canon import content_hash, streaming_hash
 
 from .models import StepResult, StepStatus, VerificationReport
 from .safe_tar import UnsafeArchiveError, safe_extract_tar
+
+if TYPE_CHECKING:
+    from polisyos.core.security.slsa.models import InTotoStatement
 
 logger = get_logger(__name__)
 
@@ -721,9 +724,7 @@ class AuditPackageVerifier:
             return step
 
         try:
-            from polisyos.core.security.slsa.models import InTotoStatement
-
-            statement = InTotoStatement.model_validate(payload)
+            statement = _parse_slsa_statement(payload)
         except (ValueError, TypeError) as exc:
             step.checks_failed += 1
             report.add_failure(
@@ -928,6 +929,12 @@ class AuditPackageVerifier:
         if "os" in payload and isinstance(payload["os"], dict):
             simplified["platform"] = payload["os"].get("system")
         return simplified
+
+
+def _parse_slsa_statement(payload: object) -> InTotoStatement:
+    from polisyos.core.security.slsa.models import InTotoStatement
+
+    return InTotoStatement.model_validate(payload)
 
 
 def _parse_checksums(path: Path) -> dict[str, str]:

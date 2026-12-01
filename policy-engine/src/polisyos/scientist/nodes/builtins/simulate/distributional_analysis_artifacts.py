@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
-from polisyos.core.artifacts import InputRef
+from polisyos.core.artifacts import ArtifactRef, ArtifactStore, InputRef
 from polisyos.core.artifacts import (
     ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
+from polisyos.core.contracts.foundry import FoundryExecutionInputBasis
+from polisyos.core.registry import load_registry_bundle_content
 from polisyos.foundry.methods.causal import (
     ScalarOTDistributionalResult,
     compute_scalar_distributional_effect,
@@ -33,6 +35,8 @@ from polisyos.ir import (
     persist_subgroup_distribution_comparison,
     persist_tail_risk_delta_summary,
 )
+from polisyos.ir.kernel.slots import SlotKind, SlotScope
+from polisyos.ir.kernel.units import MoneyUnit
 from polisyos.scientist.nodes.builtins.simulate.distributional_analysis_justification import (
     _coupling_assumptions,
 )
@@ -69,6 +73,82 @@ class _PersistedScalarArtifacts:
     quantile_shift_ref: Any
     tail_risk_delta_ref: Any
     coupling_diagnostics: CouplingDiagnostics
+
+
+class DistributionalMeasurementBasis(BaseModel):
+    """Describe the modelled quantity carried by one selected income distribution."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    run_id: str
+    tenant_id: str
+    cell_id: str | None
+    role: Literal["baseline", "counterfactual"]
+    slot_id: Literal["agents.income"] = "agents.income"
+    unit_id: str
+    unit: MoneyUnit
+    source_snapshot_ref: ArtifactRef
+
+
+@dataclass(frozen=True)
+class _SelectedIncomeDistributionBasis:
+    baseline: DistributionalMeasurementBasis
+    counterfactual: DistributionalMeasurementBasis
+    inputs: tuple[InputRef, ...]
+
+
+@dataclass(frozen=True)
+class DistributionalIncomeUnit:
+    """Hold the modelled income unit and the exact registry members defining it."""
+
+    unit_id: str
+    unit: MoneyUnit
+    slot_registry_ref: ArtifactRef
+    units_registry_ref: ArtifactRef
+
+
+def resolve_distributional_income_unit(
+    store: ArtifactStore, basis: FoundryExecutionInputBasis
+) -> DistributionalIncomeUnit | None:
+    """Read the income unit for an already admitted Foundry execution basis.
+
+    Args:
+        store: Artifact store holding the execution's selected registry.
+        basis: Typed basis returned by the Foundry source admission owner.
+
+    Returns:
+        The common binding and runtime unit for the per-agent income flow,
+        or None when this source does not establish that measurement.
+    """
+    slot_ref = basis.runtime_registry_members.slot_registry
+    units_ref = basis.runtime_registry_members.units_registry
+    if (
+        units_ref is None
+        or slot_ref.kind != "ir.slot_registry"
+        or units_ref.kind != "ir.units_registry"
+        or slot_ref != basis.binding_registry_members.slot_registry
+        or units_ref != basis.binding_registry_members.units_registry
+        or slot_ref.manifest_profile_sha256 is None
+        or units_ref.manifest_profile_sha256 is None
+        or basis.runtime_registry_ref.manifest_profile_sha256 is None
+    ):
+        return None
+    registry = load_registry_bundle_content(store, basis.runtime_registry_ref)
+    slot = registry.slot_registry.slots.get("agents.income")
+    if (
+        slot is None
+        or slot.state_path != "agents.income"
+        or slot.kind is not SlotKind.FLOW
+        or slot.scope is not SlotScope.PER_AGENT
+        or slot.unit is None
+        or registry.units_registry is None
+    ):
+        return None
+    unit = registry.units_registry.units.get(slot.unit.unit_id)
+    if not isinstance(unit, MoneyUnit):
+        return None
+    return DistributionalIncomeUnit(slot.unit.unit_id, unit, slot_ref, units_ref)
 
 
 def _recommended_n_bins(sample_size: int) -> int:
@@ -225,6 +305,7 @@ def _persist_scalar_artifacts(
     inputs: list[InputRef],
     coupling_assumptions: list[str] | None = None,
     metadata: dict[str, Any] | None = None,
+    selected_income_basis: _SelectedIncomeDistributionBasis | None = None,
 ) -> _PersistedScalarArtifacts:
     artifact_metadata = dict(metadata or {})
     assumptions = list(
@@ -232,15 +313,26 @@ def _persist_scalar_artifacts(
         if coupling_assumptions is not None
         else _coupling_assumptions(weighting_mode=result.weighting_mode)
     )
+    baseline_metadata = {**artifact_metadata, "distribution_role": "baseline"}
+    counterfactual_metadata = {**artifact_metadata, "distribution_role": "counterfactual"}
+    distribution_inputs = inputs
+    if selected_income_basis is not None:
+        baseline_metadata["measurement_basis"] = selected_income_basis.baseline.model_dump(
+            mode="json"
+        )
+        counterfactual_metadata["measurement_basis"] = (
+            selected_income_basis.counterfactual.model_dump(mode="json")
+        )
+        distribution_inputs = list(selected_income_basis.inputs)
     baseline_ref = persist_discrete_distribution_summary(
         _ensure_ir_artifact_store(ctx.store),
         _distribution_summary(
             outcome_name=outcome_name,
             values=baseline_values,
             result_measure=result.baseline_measure,
-            metadata={**artifact_metadata, "distribution_role": "baseline"},
+            metadata=baseline_metadata,
         ),
-        inputs=inputs,
+        inputs=distribution_inputs,
     )
     counterfactual_ref = persist_discrete_distribution_summary(
         _ensure_ir_artifact_store(ctx.store),
@@ -248,9 +340,9 @@ def _persist_scalar_artifacts(
             outcome_name=outcome_name,
             values=counterfactual_values,
             result_measure=result.counterfactual_measure,
-            metadata={**artifact_metadata, "distribution_role": "counterfactual"},
+            metadata=counterfactual_metadata,
         ),
-        inputs=inputs,
+        inputs=distribution_inputs,
     )
     quantile_ref = persist_quantile_shift_summary(
         _ensure_ir_artifact_store(ctx.store),

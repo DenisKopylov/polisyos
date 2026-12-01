@@ -9,14 +9,28 @@ import numpy as np
 from pydantic import ValidationError
 
 from polisyos.core.artifacts import ensure_ir_artifact_store as _ensure_ir_artifact_store
-from polisyos.core.artifacts.manifest import InputRef
+from polisyos.core.artifacts import (
+    validate_core_model_json_artifact,
+)
+from polisyos.core.artifacts.manifest import (
+    ArtifactRef,
+    InputRef,
+    artifact_ref_identity_key,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
 from polisyos.core.contracts.fabric import DataSnapshot
-from polisyos.core.contracts.foundry import FoundryInputBindings, SimulationResult, StateSnapshotRef
+from polisyos.core.contracts.foundry import (
+    FoundryInputBindings,
+    SimulationResult,
+    SimulationResultRef,
+    StateSnapshotRef,
+)
 from polisyos.foundry.analysis.distributional import (
     build_distributional_report,
     build_income_quintile_breakdown,
 )
+from polisyos.foundry.execute import admit_execution_source
 from polisyos.foundry.execute.executor import load_state_snapshot
 from polisyos.foundry.methods.catalog.causal.density_ratio import (
     compute_scalar_distributional_effect,
@@ -26,6 +40,11 @@ from polisyos.ir.analytics.distributional import (
     DistributionalJustification,
     persist_distributional_effect_bundle,
     persist_distributional_report,
+)
+from polisyos.scientist.nodes.builtins.simulate.distributional_analysis_artifacts import (
+    DistributionalMeasurementBasis,
+    _SelectedIncomeDistributionBasis,
+    resolve_distributional_income_unit,
 )
 from polisyos.scientist.nodes.builtins.simulate.distributional_analysis_artifacts import (
     _coupling_diagnostics as _coupling_diagnostics,
@@ -207,10 +226,13 @@ from polisyos.scientist.nodes.builtins.simulate.distributional_analysis_subgroup
 from polisyos.scientist.nodes.builtins.simulate.distributional_analysis_subgroups import (
     _SubgroupSpec as _SubgroupSpec,
 )
+from polisyos.scientist.nodes.builtins.simulate.run_simulation import RunSimulationNode
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_DISTRIBUTIONAL_EFFECT_BUNDLE_REF,
     ARTIFACT_DISTRIBUTIONAL_REPORT_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
+    ARTIFACT_SELECTED_BASELINE_INCOME_DISTRIBUTION_REF,
+    ARTIFACT_SELECTED_COUNTERFACTUAL_INCOME_DISTRIBUTION_REF,
     ARTIFACT_SIMULATION_RESULT_REF,
     INPUT_DATA_SNAPSHOT_REF,
     INPUT_INPUT_BINDINGS_REF,
@@ -229,6 +251,13 @@ from polisyos.scientist.orchestration.engine.state_branching import branch_state
 _DISTRIBUTIONAL_VALIDATION_ERRORS = (TypeError, ValueError, ValidationError)
 _DISTRIBUTIONAL_LOAD_ERRORS = (OSError, RuntimeError, TypeError, ValueError, ValidationError)
 _DISTRIBUTIONAL_EXECUTION_ERRORS = (RuntimeError, TypeError, ValueError, ValidationError)
+_SELECTED_INCOME_DISTRIBUTION_KEYS = (
+    ARTIFACT_SELECTED_BASELINE_INCOME_DISTRIBUTION_REF,
+    ARTIFACT_SELECTED_COUNTERFACTUAL_INCOME_DISTRIBUTION_REF,
+)
+_SELECTED_INCOME_DISTRIBUTION_PATHS = tuple(
+    f"artifacts_index.{key}" for key in _SELECTED_INCOME_DISTRIBUTION_KEYS
+)
 
 _METADATA = ComponentMetadata(
     component_id=ComponentId.parse("scientist.node_run_distributional_analysis@1.0.0"),
@@ -256,6 +285,7 @@ _SPEC = NodeSpec(
     state_writes=[
         f"artifacts_index.{ARTIFACT_DISTRIBUTIONAL_REPORT_REF}",
         f"artifacts_index.{ARTIFACT_DISTRIBUTIONAL_EFFECT_BUNDLE_REF}",
+        *_SELECTED_INCOME_DISTRIBUTION_PATHS,
     ],
     produces=[
         ARTIFACT_DISTRIBUTIONAL_REPORT_REF,
@@ -272,9 +302,27 @@ class RunDistributionalAnalysisNode:
     def spec(self) -> NodeSpec:
         return _SPEC
 
-    def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
-        from polisyos.core.artifacts import validate_core_model_json_artifact
+    def validate_cache_hit(
+        self, ctx: ExecutionContext, state: ExperimentState, cached_outcome: NodeOutcome
+    ) -> bool:
+        """Keep cache replay for reports that require no current histogram receipt."""
+        if any(
+            key in state.artifacts_index or key in cached_outcome.state.artifacts_index
+            for key in _SELECTED_INCOME_DISTRIBUTION_KEYS
+        ):
+            return False
+        simulation_ref = state.artifacts_index.get(ARTIFACT_SIMULATION_RESULT_REF)
+        if simulation_ref is None or simulation_ref.manifest_profile_sha256 is None:
+            return True
+        try:
+            simulation = validate_core_model_json_artifact(
+                SimulationResult, ctx.store, simulation_ref
+            )
+        except _DISTRIBUTIONAL_LOAD_ERRORS:
+            return False
+        return simulation.execution_source_status != "single_step_basis"
 
+    def execute(self, ctx: ExecutionContext, state: ExperimentState) -> NodeOutcome:
         sim_result_ref = state.artifacts_index.get(ARTIFACT_SIMULATION_RESULT_REF)
         if sim_result_ref is None:
             return NodeOutcome(
@@ -369,6 +417,14 @@ class RunDistributionalAnalysisNode:
             simulated_snapshot_ref=sim_result.state_snapshot_ref,
             baseline_snapshot_ref=baseline_ref,
         )
+        selected_income_basis = _selected_income_distribution_basis(
+            ctx,
+            run_id=state.run_id,
+            simulation_ref=sim_result_ref,
+            simulation=sim_result,
+            baseline_ref=baseline_ref,
+            simulated_ref=sim_result.state_snapshot_ref,
+        )
         ordinal_poverty = _maybe_build_ordinal_poverty_report(
             ctx,
             state,
@@ -456,6 +512,7 @@ class RunDistributionalAnalysisNode:
                 inputs=artifact_inputs,
                 coupling_assumptions=justification_resolution.coupling_assumptions,
                 metadata={"scope": "overall", "run_id": state.run_id},
+                selected_income_basis=selected_income_basis,
             )
             subgroup_refs, subgroup_events = _persist_subgroup_artifacts(
                 ctx,
@@ -545,15 +602,32 @@ class RunDistributionalAnalysisNode:
                 ),
             )
 
-        new_state = branch_state(state, write_paths=("artifacts_index",)).state
+        new_state = branch_state(state, write_paths=tuple(_SPEC.state_writes)).state
         new_state.artifacts_index[ARTIFACT_DISTRIBUTIONAL_REPORT_REF] = report_ref
         new_state.artifacts_index[ARTIFACT_DISTRIBUTIONAL_EFFECT_BUNDLE_REF] = bundle_ref
+        selected_income_refs: list[ArtifactRef] = []
+        if selected_income_basis is None:
+            for key in _SELECTED_INCOME_DISTRIBUTION_KEYS:
+                new_state.artifacts_index.pop(key, None)
+        else:
+            for key, leaf_ref in zip(
+                _SELECTED_INCOME_DISTRIBUTION_KEYS,
+                (
+                    overall_refs.baseline_distribution_ref,
+                    overall_refs.counterfactual_distribution_ref,
+                ),
+                strict=True,
+            ):
+                root_ref = ArtifactRef.model_validate(leaf_ref.model_dump(mode="python"))
+                new_state.artifacts_index[key] = root_ref
+                selected_income_refs.append(root_ref)
         return NodeOutcome(
             status="ok",
             state=new_state,
             artifacts=[
                 report_ref,
                 bundle_ref,
+                *selected_income_refs,
                 *([ordinal_poverty.ref] if ordinal_poverty.ref is not None else []),
             ],
             events=[
@@ -568,6 +642,102 @@ class RunDistributionalAnalysisNode:
                 *subgroup_events,
             ],
         )
+
+
+def _selected_income_distribution_basis(
+    ctx: ExecutionContext,
+    *,
+    run_id: str,
+    simulation_ref: ArtifactRef,
+    simulation: SimulationResult,
+    baseline_ref: StateSnapshotRef,
+    simulated_ref: StateSnapshotRef,
+) -> _SelectedIncomeDistributionBasis | None:
+    """Bind histogram coordinates to the selected execution's modelled income unit."""
+    if (
+        simulation.execution_source_status != "single_step_basis"
+        or run_id != ctx.run.run_manifest.run_id
+    ):
+        return None
+    try:
+        scope = ctx.run.artifact_tenant_context()
+        if scope is None:
+            return None
+        simulation_key = artifact_ref_identity_key(simulation_ref)
+        latest_simulation = next(
+            (
+                attempt
+                for attempt in reversed(ctx.run.read_runtime_invocation_attempts())
+                if attempt.basis.node_alias == "run_simulation"
+            ),
+            None,
+        )
+        if (
+            latest_simulation is None
+            or latest_simulation.basis.component_id
+            != str(RunSimulationNode().spec.metadata.component_id)
+            or latest_simulation.outcome is None
+            or latest_simulation.outcome.status != "ok"
+            or latest_simulation.outcome_ref is None
+            or not any(
+                artifact_ref_identity_key(ref) == simulation_key
+                for ref in latest_simulation.outcome.output_refs
+            )
+        ):
+            return None
+        invocation_ref = latest_simulation.outcome_ref
+        admission = admit_execution_source(
+            ctx.store, SimulationResultRef.model_validate(simulation_ref.model_dump())
+        )
+        basis, basis_ref = admission.basis, admission.basis_ref
+        if (
+            admission.mode != "single_step_basis"
+            or admission.simulation_manifest.tenant_context != scope
+            or basis is None
+            or basis_ref is None
+            or artifact_ref_identity_key(basis.base_state_snapshot_ref)
+            != artifact_ref_identity_key(baseline_ref)
+        ):
+            return None
+        income_unit = resolve_distributional_income_unit(ctx.store, basis)
+    except _DISTRIBUTIONAL_LOAD_ERRORS:
+        return None
+
+    if income_unit is None:
+        return None
+    return _SelectedIncomeDistributionBasis(
+        baseline=DistributionalMeasurementBasis(
+            run_id=run_id,
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+            role="baseline",
+            unit_id=income_unit.unit_id,
+            unit=income_unit.unit,
+            source_snapshot_ref=baseline_ref,
+        ),
+        counterfactual=DistributionalMeasurementBasis(
+            run_id=run_id,
+            tenant_id=scope.tenant_id,
+            cell_id=scope.cell_id,
+            role="counterfactual",
+            unit_id=income_unit.unit_id,
+            unit=income_unit.unit,
+            source_snapshot_ref=simulated_ref,
+        ),
+        inputs=(
+            input_ref_from_artifact_ref(simulation_ref, role="simulation_result"),
+            input_ref_from_artifact_ref(baseline_ref, role="baseline_state_snapshot"),
+            input_ref_from_artifact_ref(simulated_ref, role="simulated_state_snapshot"),
+            input_ref_from_artifact_ref(basis_ref, role="execution_input_basis"),
+            input_ref_from_artifact_ref(invocation_ref, role="simulation_invocation_outcome"),
+            input_ref_from_artifact_ref(
+                income_unit.slot_registry_ref, role="outcome_slot_registry"
+            ),
+            input_ref_from_artifact_ref(
+                income_unit.units_registry_ref, role="outcome_units_registry"
+            ),
+        ),
+    )
 
 
 def _distributional_inputs(
@@ -587,8 +757,6 @@ def _resolve_baseline_snapshot_ref(
     ctx: ExecutionContext,
     state: ExperimentState,
 ) -> StateSnapshotRef | None:
-    from polisyos.core.artifacts import validate_core_model_json_artifact
-
     explicit = state.inputs.get(INPUT_STATE_SNAPSHOT_REF)
     if explicit is not None:
         try:

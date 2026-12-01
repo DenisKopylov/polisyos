@@ -213,7 +213,7 @@ from polisyos.runtime.http.step_up import (
     StepUpClass,
     require_step_up,
 )
-from polisyos.runtime.quality.approval import (
+from polisyos.runtime.quality import (
     ProductionApprovalIssuanceInput,
     ProductionApprovalResolutionError,
     build_resolved_production_approval_packet,

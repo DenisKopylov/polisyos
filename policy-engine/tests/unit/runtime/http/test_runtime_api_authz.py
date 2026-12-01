@@ -44,6 +44,7 @@ from polisyos.core.security.delegation import DelegationTokenManager
 from polisyos.core.security.exceptions import TokenValidationError
 from polisyos.core.security.identity import PIIAccessLevel, PolicyOSRole, UserIdentityClaims
 from polisyos.core.security.registry import CellRegistry
+from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.runtime.http.app import (
     _assert_runtime_security_middleware_order,
     create_runtime_api_app,
@@ -3083,24 +3084,6 @@ def test_oversized_authorization_body_denies_before_opa(
 def test_production_approval_cross_run_scorecard_denies_before_opa(
     runtime_api_env,
 ) -> None:
-    store = FileSystemCAS(runtime_api_env["cas_root"])
-    scorecard_ref = store.put_json(
-        {
-            "schema_version": "policyos.quality_scorecard.v1",
-            "run_id": runtime_api_env["cross_tenant_run_id"],
-            "quality_status": "pass",
-            "performance_status": "pass",
-            "conflict_status": "pass",
-            "approval_state": "approval_ready",
-            "quality_gates": [],
-            "evidence_refs": {},
-        },
-        ArtifactWriteOptions(
-            kind="runtime.quality_scorecard",
-            media_type="application/json",
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
-    )
     opa = _CaptureOPA()
     claims_bearer = _fixture_bearer("cross-run-scorecard")
     client, cell, provider = _build_secure_client(
@@ -3109,12 +3092,31 @@ def test_production_approval_cross_run_scorecard_denies_before_opa(
         claims_by_token={},
         raise_server_exceptions=False,
     )
-    store.record_artifact_owner(
-        scorecard_ref.artifact_id,
+    store = client.app.state.runtime_api_ctx.store
+    with tenant_scope(
+        None,
         tenant_id=runtime_api_env["tenant_a"],
         cell_id=cell.cell_id,
-        writer="tests.ds20.authz",
-    )
+    ):
+        scorecard_ref = store.put_json(
+            {
+                "schema_version": "policyos.quality_scorecard.v1",
+                "run_id": runtime_api_env["core_run_id_secondary"],
+                "quality_status": "pass",
+                "performance_status": "pass",
+                "conflict_status": "pass",
+                "approval_state": "approval_ready",
+                "quality_gates": [],
+                "evidence_refs": {},
+            },
+            ArtifactWriteOptions(
+                kind="runtime.quality_scorecard",
+                media_type="application/json",
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    assert scorecard_ref.manifest_profile_sha256 is not None
     provider.put_claim(
         claims_bearer,
         _claims(
@@ -3143,22 +3145,6 @@ def test_production_approval_scorecard_without_run_denies_before_opa(
     runtime_api_env,
 ) -> None:
     store = FileSystemCAS(runtime_api_env["cas_root"])
-    scorecard_ref = store.put_json(
-        {
-            "schema_version": "policyos.quality_scorecard.v1",
-            "quality_status": "pass",
-            "performance_status": "pass",
-            "conflict_status": "pass",
-            "approval_state": "approval_ready",
-            "quality_gates": [],
-            "evidence_refs": {},
-        },
-        ArtifactWriteOptions(
-            kind="runtime.quality_scorecard",
-            media_type="application/json",
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
-    )
     opa = _CaptureOPA()
     claims_bearer = _fixture_bearer("scorecard-without-run")
     client, cell, provider = _build_secure_client(
@@ -3167,12 +3153,30 @@ def test_production_approval_scorecard_without_run_denies_before_opa(
         claims_by_token={},
         raise_server_exceptions=False,
     )
-    store.record_artifact_owner(
-        scorecard_ref.artifact_id,
+    app_store = client.app.state.runtime_api_ctx.store
+    with tenant_scope(
+        None,
         tenant_id=runtime_api_env["tenant_a"],
         cell_id=cell.cell_id,
-        writer="tests.ds20.authz",
-    )
+    ):
+        scorecard_ref = app_store.put_json(
+            {
+                "schema_version": "policyos.quality_scorecard.v1",
+                "quality_status": "pass",
+                "performance_status": "pass",
+                "conflict_status": "pass",
+                "approval_state": "approval_ready",
+                "quality_gates": [],
+                "evidence_refs": {},
+            },
+            ArtifactWriteOptions(
+                kind="runtime.quality_scorecard",
+                media_type="application/json",
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
+            return_selected_profile=True,
+        )
+    assert scorecard_ref.manifest_profile_sha256 is not None
     provider.put_claim(
         claims_bearer,
         _claims(

@@ -742,7 +742,7 @@ def _git_text(appointment: _GitProductRootAppointment, *args: str) -> str:
 def _foundry_authority_source_paths() -> tuple[Path, ...]:
     """Return the complete source denominator declared by the Foundry owner."""
 
-    from polisyos.foundry.methods.catalog import dependency_authority
+    import polisyos.foundry.methods.catalog.dependency_authority as dependency_authority
 
     raw_paths = tuple(dependency_authority._AUTHORITY_SOURCE_PATHS)  # noqa: SLF001
     if not raw_paths or any(type(value) is not str for value in raw_paths):

@@ -1,10 +1,14 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { useLocation } from "react-router-dom";
 
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import { evidenceArtifactRefKey } from "@/features/evidence/domain/context";
 import { LOCALE_STORAGE_KEY, type ProductLocale } from "@/shared/i18n/locale";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { renderRouteWithProviders } from "@/test/routes";
+import { server } from "@/test/msw/server";
 
 const {
   markUiMilestoneMock,
@@ -183,6 +187,27 @@ function renderEvidencePage(
     path: "/evidence",
     initialEntry,
   });
+}
+
+function renderEvidencePageThroughWorkspace(initialEntry = "/evidence") {
+  return renderRouteWithProviders({
+    element: (
+      <>
+        <WorkspaceBoundary workspaceKey="evidenceFabric">
+          <EvidenceFabricPage />
+        </WorkspaceBoundary>
+        <LocationProbe />
+      </>
+    ),
+    path: "/evidence",
+    initialEntry,
+  });
+}
+
+async function renderAuthorizedEvidencePage(initialEntry = "/evidence") {
+  const view = renderEvidencePageThroughWorkspace(initialEntry);
+  await screen.findByTestId("evidence-page");
+  return view;
 }
 
 describe("EvidenceFabricPage", () => {
@@ -648,7 +673,7 @@ describe("EvidenceFabricPage", () => {
   it("switches the production slice between freshness braid and connector cards", async () => {
     const user = userEvent.setup();
 
-    renderEvidencePage();
+    await renderAuthorizedEvidencePage();
 
     await user.click(
       screen.getByRole("button", {
@@ -736,7 +761,7 @@ describe("EvidenceFabricPage", () => {
       isLoading: false,
     });
 
-    renderEvidencePage("/evidence?runId=run-profiled");
+    await renderAuthorizedEvidencePage("/evidence?runId=run-profiled");
 
     const refKeyA = evidenceArtifactRefKey(refA);
     const refKeyB = evidenceArtifactRefKey(refB);
@@ -869,7 +894,7 @@ describe("EvidenceFabricPage", () => {
       isLoading: false,
     });
 
-    renderEvidencePage("/evidence?runId=run-profiled");
+    await renderAuthorizedEvidencePage("/evidence?runId=run-profiled");
 
     const jsonKey = evidenceArtifactRefKey(jsonRef);
     const textKey = evidenceArtifactRefKey(textRef);
@@ -885,6 +910,38 @@ describe("EvidenceFabricPage", () => {
     expect(
       screen.getByTestId("selected-artifact-media-type"),
     ).toHaveTextContent("text/plain");
+  });
+
+  it("holds the mounted page and connector hook until current identity is verified", async () => {
+    let releaseAuth!: () => void;
+    let markAuthStarted!: () => void;
+    const authHeld = new Promise<void>((resolve) => {
+      releaseAuth = resolve;
+    });
+    const authStarted = new Promise<void>((resolve) => {
+      markAuthStarted = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        markAuthStarted();
+        await authHeld;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+
+    try {
+      renderEvidencePageThroughWorkspace();
+      await authStarted;
+
+      expect(screen.queryByTestId("evidence-page")).not.toBeInTheDocument();
+      expect(useConnectorsMock).not.toHaveBeenCalled();
+    } finally {
+      releaseAuth();
+    }
+
+    expect(await screen.findByTestId("evidence-page")).toBeInTheDocument();
+    expect(useConnectorsMock).toHaveBeenCalled();
+    expect(useConnectorsMock).toHaveBeenCalledWith();
   });
 
   it("refuses repeated full-ref selectors instead of selecting the last value", () => {

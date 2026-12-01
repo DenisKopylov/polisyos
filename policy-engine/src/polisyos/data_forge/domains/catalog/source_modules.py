@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from threading import Lock as _Lock
 from typing import Literal
 
 from pydantic import Field
@@ -253,14 +254,24 @@ def build_catalog_source_asset_group(
     return AssetGroup.from_specs(name, specs)
 
 
+_DEFAULT_CATALOG_SOURCE_MODULES_LOCK = _Lock()
+_DEFAULT_CATALOG_SOURCE_MODULES: tuple[CatalogSourceModuleSpec, ...] | None = None
+
+
 def _default_catalog_source_modules() -> tuple[CatalogSourceModuleSpec, ...]:
-    """Return the default source-module view from the canonical YAML registry."""
+    """Share one lazy source-module projection of the checked-in YAML registry."""
     from .registry import (
         _default_catalog_source_registry_view,
         catalog_source_modules_from_registry,
     )
 
-    return catalog_source_modules_from_registry(_default_catalog_source_registry_view())
+    global _DEFAULT_CATALOG_SOURCE_MODULES
+    with _DEFAULT_CATALOG_SOURCE_MODULES_LOCK:
+        if _DEFAULT_CATALOG_SOURCE_MODULES is None:
+            _DEFAULT_CATALOG_SOURCE_MODULES = catalog_source_modules_from_registry(
+                _default_catalog_source_registry_view()
+            )
+        return _DEFAULT_CATALOG_SOURCE_MODULES
 
 
 def __getattr__(name: str) -> object:

@@ -655,6 +655,75 @@ with patch.object(Path, "read_text", guarded_read):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_catalog_facades_publish_one_default_source_tuple_to_cold_readers(tmp_path: Path) -> None:
+    script = r"""
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier, Event
+from unittest.mock import patch
+
+from polisyos.data_forge.domains import catalog
+from polisyos.data_forge.domains.catalog import registry, source_modules
+from polisyos.data_forge.read_api import catalog as read_api
+
+readers = (catalog, source_modules, read_api)
+assert all("CORE_CATALOG_SOURCE_MODULES" not in vars(reader) for reader in readers)
+start = Barrier(len(readers))
+projection_started = Event()
+release_projection = Event()
+duplicate_projection = Event()
+projections = []
+project = registry.catalog_source_modules_from_registry
+
+def hold_projection(selected_registry):
+    projections.append(selected_registry)
+    if len(projections) > 1:
+        duplicate_projection.set()
+    projection_started.set()
+    assert release_projection.wait(timeout=5)
+    return project(selected_registry)
+
+def read_default(reader):
+    start.wait(timeout=5)
+    return reader.CORE_CATALOG_SOURCE_MODULES
+
+with patch.object(registry, "catalog_source_modules_from_registry", hold_projection):
+    with ThreadPoolExecutor(max_workers=len(readers)) as pool:
+        pending = [pool.submit(read_default, reader) for reader in readers]
+        try:
+            assert projection_started.wait(timeout=5)
+            # Let competing cold readers reach the held projection before publication.
+            duplicate_projection.wait(timeout=0.25)
+        finally:
+            release_projection.set()
+        views = [future.result(timeout=5) for future in pending]
+    assert len(projections) == 1, f"cold readers constructed {len(projections)} default views"
+    assert all(view is views[0] for view in views)
+    assert all(reader.CORE_CATALOG_SOURCE_MODULES is views[0] for reader in readers)
+    assert len(projections) == 1
+
+assert views[0] == project(registry.load_catalog_source_registry())
+assert len(views[0]) == 35
+custom = Path(sys.argv[1])
+custom.write_text("version: 1\nsources: []\n", encoding="utf-8")
+first = registry.load_catalog_source_registry(custom)
+custom.write_text("version: 2\nsources: []\n", encoding="utf-8")
+second = registry.load_catalog_source_registry(custom)
+assert first.version == 1 and second.version == 2
+assert project(first) == project(second) == ()
+assert read_api.CORE_CATALOG_SOURCE_MODULES is views[0]
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path / "registry.yaml")],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     "policy_fields",
     [

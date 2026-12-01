@@ -8,7 +8,7 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast
 
 from pydantic import (
     BaseModel,
@@ -44,6 +44,8 @@ from polisyos.runtime.quality.report_registry import (
 )
 
 if TYPE_CHECKING:
+    from typing import overload
+
     from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
     from polisyos.runtime.http.services.control.artifacts import (
         AuthorityArtifactIdentityContext,
@@ -1975,24 +1977,25 @@ def assert_same_input_closure(
     return first
 
 
-@overload
-def seal_consumed_input_set(
-    *,
-    closure: SameInputClosure,
-    members: Iterable[ConsumedInputMember | Mapping[str, Any]],
-    verified_closure: VerifiedSameInputClosure | None = None,
-    purpose: Literal["authority"] = "authority",
-) -> SealedConsumedInputSet: ...
+if TYPE_CHECKING:
 
+    @overload
+    def seal_consumed_input_set(
+        *,
+        closure: SameInputClosure,
+        members: Iterable[ConsumedInputMember | Mapping[str, Any]],
+        verified_closure: VerifiedSameInputClosure | None = None,
+        purpose: Literal["authority"] = "authority",
+    ) -> SealedConsumedInputSet: ...
 
-@overload
-def seal_consumed_input_set(
-    *,
-    closure: SameInputClosure,
-    members: Iterable[ConsumedInputMember | Mapping[str, Any]],
-    verified_closure: VerifiedSameInputClosure | None = None,
-    purpose: Literal["declared_basis_cache_equality"],
-) -> DeclaredBasisCacheSeal: ...
+    @overload
+    def seal_consumed_input_set(
+        *,
+        closure: SameInputClosure,
+        members: Iterable[ConsumedInputMember | Mapping[str, Any]],
+        verified_closure: VerifiedSameInputClosure | None = None,
+        purpose: Literal["declared_basis_cache_equality"],
+    ) -> DeclaredBasisCacheSeal: ...
 
 
 def seal_consumed_input_set(
@@ -2027,26 +2030,27 @@ def seal_consumed_input_set(
     )
 
 
-@overload
-def assert_consumed_input_reuse(
-    sealed: SealedConsumedInputSet,
-    *,
-    closure: SameInputClosure,
-    fresh_members: Iterable[ConsumedInputMember | Mapping[str, Any]],
-    verified_closure: VerifiedSameInputClosure | None = None,
-    purpose: Literal["authority"] = "authority",
-) -> SealedConsumedInputSet: ...
+if TYPE_CHECKING:
 
+    @overload
+    def assert_consumed_input_reuse(
+        sealed: SealedConsumedInputSet,
+        *,
+        closure: SameInputClosure,
+        fresh_members: Iterable[ConsumedInputMember | Mapping[str, Any]],
+        verified_closure: VerifiedSameInputClosure | None = None,
+        purpose: Literal["authority"] = "authority",
+    ) -> SealedConsumedInputSet: ...
 
-@overload
-def assert_consumed_input_reuse(
-    sealed: DeclaredBasisCacheSeal,
-    *,
-    closure: SameInputClosure,
-    fresh_members: Iterable[ConsumedInputMember | Mapping[str, Any]],
-    verified_closure: VerifiedSameInputClosure | None = None,
-    purpose: Literal["declared_basis_cache_equality"],
-) -> DeclaredBasisCacheSeal: ...
+    @overload
+    def assert_consumed_input_reuse(
+        sealed: DeclaredBasisCacheSeal,
+        *,
+        closure: SameInputClosure,
+        fresh_members: Iterable[ConsumedInputMember | Mapping[str, Any]],
+        verified_closure: VerifiedSameInputClosure | None = None,
+        purpose: Literal["declared_basis_cache_equality"],
+    ) -> DeclaredBasisCacheSeal: ...
 
 
 def assert_consumed_input_reuse(

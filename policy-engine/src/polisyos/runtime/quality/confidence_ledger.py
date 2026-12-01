@@ -13756,6 +13756,7 @@ def _source_facade_runtime_projection(
                             module=provider_module,
                             module_name=provider_name,
                             visited=frozenset({(provider_name, attribute)}),
+                            source_index=source_index,
                         )
                         if (
                             type(expected_type) is not _SourceResolvedAnnotation
@@ -23934,21 +23935,24 @@ def _source_module_direct_binding_route(
                 is not _SOURCE_DERIVATION_FAILED
             ):
                 return "symbol", module_name, export_name
-            if (
-                simple_target
-                and value is not None
-                and type(module) is types.ModuleType
-                and _source_type_expression_projection(
+            if simple_target and value is not None and type(module) is types.ModuleType:
+                expected_type = _source_type_expression_projection(
                     value,
                     repo_root=repo_root,
                     tree=tree,
                     module=module,
                     module_name=module_name,
                     visited=visited,
+                    source_index=source_index,
                 )
-                is not _SOURCE_DERIVATION_FAILED
-            ):
-                return "symbol", module_name, export_name
+                if type(expected_type) is _SourceResolvedAnnotation:
+                    actual = _passive_capture_lookup(vars(module), export_name)
+                    if not _source_resolved_annotation_matches(actual, expected_type):
+                        raise ConfidenceLedgerError(
+                            "canonical_loaded_runtime_mismatch",
+                            f"selected source type metadata differs: {module_name}.{export_name}",
+                        ) from exc
+                    return "symbol", module_name, export_name
             if _read_api_surface_source_binding_supported(
                 module_name,
                 export_name,
@@ -26283,6 +26287,81 @@ def _source_pydantic_model_reference_supported(
     return True
 
 
+def _source_typing_any_matches(value: object, analysis: _IntegrityAnalysisContext) -> bool:
+    """Read the supported typing.Any singleton without invoking its metaclass."""
+    origin = _source_loaded_module_origin_fields(typing, expected_name="typing")
+    path = analysis.bind_source_path(Path(sysconfig.get_path("stdlib")) / "typing.py")
+    if (
+        sys.modules.get("typing") is not typing
+        or origin is None
+        or any(analysis.bind_source_path(Path(item)) != path for item in origin)
+    ):
+        return False
+    namespace = vars(typing)
+    metaclass = _passive_capture_lookup(namespace, "_AnyMeta")
+    if not (
+        _passive_capture_lookup(namespace, "Any") is value
+        and type(metaclass) is type
+        and type(value) is metaclass
+        and _source_native_class_bases_match(metaclass, type)
+        and _source_native_class_bases_match(value, object)
+    ):
+        return False
+    tree = analysis.source_tree(path)
+    methods_by_class = (
+        ("_AnyMeta", metaclass, ("__instancecheck__", "__repr__")),
+        ("Any", value, ("__new__",)),
+    )
+    qualified = tuple(
+        f"{name}.{method}" for name, _, methods in methods_by_class for method in methods
+    )
+    hashes = dict(_typing_protocol_source_codes(analysis.source_bytes(path), str(path), qualified))
+    for name, cls, methods in methods_by_class:
+        sites = _module_scope_direct_binding_sites(tree, name)
+        if (
+            len(sites) != 1
+            or sites[0][0] != "local"
+            or not isinstance(sites[0][1], ast.ClassDef)
+            or _source_native_class_field(cls, "__name__") != name
+            or _source_native_class_field(cls, "__qualname__") != name
+            or _source_native_class_field(cls, "__module__") != "typing"
+        ):
+            return False
+        declaration = sites[0][1]
+        members = _source_native_class_field(cls, "__dict__")
+        first_line = _passive_capture_lookup(members, "__firstlineno__")
+        if type(first_line) is not int or first_line != declaration.lineno:
+            return False
+        for member in methods:
+            function = _passive_capture_lookup(members, member)
+            if member == "__new__":
+                if type(function) is not staticmethod:
+                    return False
+                function = function.__func__
+            qualname = f"{name}.{member}"
+            if not (
+                type(function) is types.FunctionType
+                and function.__globals__ is namespace
+                and function.__builtins__ is vars(_builtins)
+                and type(function.__qualname__) is str
+                and function.__qualname__ == qualname
+                and type(function.__code__.co_filename) is str
+                and function.__code__.co_filename == str(path)
+                and _content_hash(
+                    _normalize_code_object(function.__code__, work_budget=[10000, 1024**2])
+                )
+                in hashes[qualname]
+                and function.__defaults__ is None
+                and function.__kwdefaults__ is None
+                and function.__code__.co_freevars == ("__class__",)
+                and function.__closure__ is not None
+                and len(function.__closure__) == 1
+                and function.__closure__[0].cell_contents is cls
+            ):
+                return False
+    return True
+
+
 def _source_type_expression_projection(
     node: ast.expr,
     *,
@@ -26291,6 +26370,7 @@ def _source_type_expression_projection(
     module: types.ModuleType,
     module_name: str,
     visited: frozenset[tuple[str, str]] = frozenset(),
+    source_index: _AuthorityImportClosureSourceIndex | None = None,
 ) -> object:
     """Derive a bounded native type graph without evaluating Python type expressions."""
 
@@ -26302,17 +26382,35 @@ def _source_type_expression_projection(
         analysis = _IntegrityAnalysisContext()
         token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     remaining = [64, 10000, 1024**2]
+    recorded_imports = (
+        source_index.n5_recorded_optional_imports if source_index is not None else None
+    )
 
+    @functools.cache
     def context(name: str) -> tuple[types.ModuleType, Path, ast.Module] | None:
         owner = sys.modules.get(name)
         relative = _repository_module_source(repo_root, name)
-        origins = _source_loaded_module_origin_fields(owner, expected_name=name)
-        if type(owner) is not types.ModuleType or relative is None or origins is None:
+        if type(owner) is not types.ModuleType or relative is None:
             return None
-        path = analysis.bind_source_path(repo_root / relative)
-        if any(analysis.bind_source_path(Path(value)) != path for value in origins):
+        try:
+            if (
+                recorded_imports is not None and recorded_imports.analysis is not analysis
+            ) or not _source_optional_repository_origin_matches(
+                repo_root, owner, name, relative, analysis, source_index
+            ):
+                return None
+            return owner, relative, analysis.source_tree(repo_root / relative)
+        except (
+            ConfidenceLedgerError,
+            AttributeError,
+            ImportError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+            SyntaxError,
+        ):
             return None
-        return owner, relative, analysis.source_tree(repo_root / relative)
 
     def named(
         name: str,
@@ -26357,6 +26455,32 @@ def _source_type_expression_projection(
             package = _source_module_import_package(owner, owner_name, repo_root=repo_root)
             base = _resolve_import_from_base(declaration, package) if package is not None else None
             if base == "builtins" and _native_builtin_type(alias.name, imported):
+                return _SourceTypeState("class", imported)
+            if base == "typing" and alias.name == "Any":
+                try:
+                    if recorded_imports is None or not _source_typing_any_matches(
+                        imported, analysis
+                    ):
+                        return _SOURCE_DERIVATION_FAILED
+                    recorded_imports._initializer_edge(
+                        owner_name,
+                        base,
+                        declaration,
+                        alias,
+                        expected_export=imported,
+                        exact_fromlist=True,
+                    )
+                except (
+                    ConfidenceLedgerError,
+                    ImportError,
+                    OSError,
+                    AttributeError,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                    SyntaxError,
+                ):
+                    return _SOURCE_DERIVATION_FAILED
                 return _SourceTypeState("class", imported)
             if (
                 base in {"collections.abc", "_collections_abc"}
@@ -26499,11 +26623,11 @@ def _source_type_expression_projection(
                 if isinstance(expression.slice, ast.Tuple)
                 else (expression.slice,)
             )
-            if origin.reference is tuple:
+            if origin.reference is tuple or (origin.reference is dict and len(arguments) == 2):
                 states = tuple(read(item, owner_name, seen, depth + 1) for item in arguments)
                 if not states or any(type(item) is not _SourceTypeState for item in states):
                     return _SOURCE_DERIVATION_FAILED
-                return _SourceTypeState("tuple_generic", arguments=states)
+                return _SourceTypeState("builtin_generic", origin.reference, states)
             if (
                 origin.reference is provider.callable_type
                 and len(arguments) == 2
@@ -26581,13 +26705,10 @@ def _source_type_state_matches(
         if type(actual) is not provider.union_type:
             return False
         arguments = provider.union_arguments.__get__(actual, provider.union_type)
-    elif expected.kind in {"tuple_generic", "callable"}:
-        alias_type = (
-            provider.generic_type
-            if expected.kind == "tuple_generic"
-            else provider.callable_alias_type
-        )
-        origin = tuple if expected.kind == "tuple_generic" else provider.callable_type
+    elif expected.kind in {"builtin_generic", "callable"}:
+        builtin = expected.kind == "builtin_generic"
+        alias_type = provider.generic_type if builtin else provider.callable_alias_type
+        origin = expected.reference if builtin else provider.callable_type
         if (
             type(actual) is not alias_type
             or provider.generic_origin.__get__(actual, alias_type) is not origin

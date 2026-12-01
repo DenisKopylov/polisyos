@@ -5153,6 +5153,9 @@ def _native_type_expected(root, module, name="OUTPUT"):
     [
         "CALL | tuple[str, CALL | Choice] | Choice",
         "tuple[str, int]",
+        "dict[str, object]",
+        "dict[str, tuple[object]]",
+        "Callable[[dict[str, int]], dict[str, object]]",
         "Callable[[int, str], object]",
         "str | int | str",
     ],
@@ -5171,6 +5174,209 @@ def test_native_type_metadata_source_reaches_real_selected_reader(
     profile = ledger._native_type_metadata_provider_projection()
     assert profile["initialization_construction_and_behavior"] == "not_established"
     assert profile["independent_transform_verification"] is False
+
+
+@pytest.mark.integration
+def test_retained_common_migration_native_type_aliases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reconcile both migration aliases across their actual source and re-exports."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    public = importlib.import_module("polisyos.common.migrations")
+    base = importlib.import_module(f"{public.__name__}.base")
+    manifest = importlib.import_module(f"{public.__name__}.manifest")
+    engine = importlib.import_module(f"{public.__name__}._engine")
+    ir = importlib.import_module("polisyos.ir.migrations")
+    ir_base = importlib.import_module(f"{ir.__name__}.base")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None, sys.__dict__["_polisyos_loaded_host_v1"]["last_owner_diagnostic"]
+
+    def route(
+        name: str,
+        owner: types.ModuleType = base,
+        *,
+        recorded: ledger._N5LockedOptionalImports | None = observed,
+    ) -> tuple[str, str, str | None] | None:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_module_import_route(
+                root,
+                owner.__name__,
+                name,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded
+                ),
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    def project(
+        *owners: types.ModuleType,
+        references: list[ledger._FacadeRuntimeBindingReference] | None = None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        closure = tuple(
+            (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+            for module in owners
+        )
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root,
+                closure,
+                runtime_binding_references=references,
+                n5_recorded_optional_imports=observed,
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    selected = observed.capture.completed_binding(base.__name__, "ArtifactPayload")
+    assert selected is base.ArtifactPayload is public.ArtifactPayload is manifest.ArtifactPayload
+    assert typing.get_origin(selected) is dict and typing.get_args(selected) == (str, object)
+    expected = ("symbol", base.__name__, "ArtifactPayload")
+    with monkeypatch.context() as mutation:
+        mutation.setattr(ledger, "_retained_n5_host_capture", lambda: None)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError, match=r"side-effecting .*\.ArtifactPayload"
+        ):
+            route("ArtifactPayload", recorded=None)
+    for owner in (base, public, manifest):
+        assert route("ArtifactPayload", owner) == expected
+    assert route("MigrationFn") == ("symbol", base.__name__, "MigrationFn")
+    # This unselected internal alias uses string forward references; its RHS is
+    # outside the supported pattern and must not execute in the verifier.
+    with pytest.raises(ledger.ConfidenceLedgerError, match=r"side-effecting .*MigrationDecorator"):
+        route("MigrationDecorator")
+
+    first = project(public, base, manifest, engine)
+    original = {"schema_version": "0.9", "datasetName": "atlas", "rawHash": "m1"}
+    assert public.migrate_artifact(original, "dataset_manifest", "1.0") == {
+        "schema_version": "1.0",
+        "dataset_name": "atlas",
+        "raw_hash": "m1",
+    }
+    assert original["schema_version"] == "0.9" and "datasetName" in original
+
+    calls = []
+
+    class ForeignOrigin:
+        def __class_getitem__(cls, item: object) -> object:
+            calls.append(item)
+            raise AssertionError("the verifier must not execute the RHS subscription")
+
+    refused = r"selected source type metadata differs: .*\.ArtifactPayload"
+    for wrong in (types.GenericAlias(ForeignOrigin, (str, object)), dict[str, int]):
+        with monkeypatch.context() as mutation:
+            for owner in (base, public, manifest):
+                mutation.setattr(owner, "ArtifactPayload", wrong)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+                route("ArtifactPayload")
+    with monkeypatch.context() as mutation:
+        mutation.setattr(base, "dict", ForeignOrigin, raising=False)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=r"side-effecting .*ArtifactPayload"):
+            route("ArtifactPayload")
+    with monkeypatch.context() as mutation:
+        mutation.delattr(base, "ArtifactPayload")
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refused):
+            route("ArtifactPayload")
+    assert calls == []
+    assert project(public, base, manifest, engine) == first
+
+    selected_ir = observed.capture.completed_binding(ir_base.__name__, "MigrationFn")
+    assert selected_ir is ir_base.MigrationFn is ir.MigrationFn
+    assert ir_base.Any is typing.Any
+    tree = analysis.source_tree(Path(ir_base.__file__))
+    [(kind, statement, alias)] = ledger._module_scope_direct_binding_sites(tree, "Any")
+    assert kind == "import_from" and isinstance(statement, ast.ImportFrom) and alias is not None
+    edge = observed._initializer_edge(
+        ir_base.__name__,
+        "typing",
+        statement,
+        alias,
+        expected_export=typing.Any,
+        exact_fromlist=True,
+    )
+    assert edge[1] == statement.lineno
+    (parameter,), result = typing.get_args(selected_ir)
+    for annotation in (parameter, result):
+        assert typing.get_origin(annotation) is dict
+        key, value = typing.get_args(annotation)
+        assert key is str and value is typing.Any
+    expected_ir = ("symbol", ir_base.__name__, "MigrationFn")
+    assert route("MigrationFn", ir_base) == expected_ir
+    with pytest.raises(
+        ledger.ConfidenceLedgerError,
+        match=r"package initializer namespace effect is unresolved: .*\.MigrationFn",
+    ):
+        route("MigrationFn", ir)
+    references: list[ledger._FacadeRuntimeBindingReference] = []
+    first_ir = project(ir, ir_base, references=references)
+    assert any(
+        reference[2] is ir_base
+        and reference[5] == "MigrationFn"
+        and reference[6] is selected_ir
+        and reference[8] == "MigrationFn"
+        and reference[9] is ir
+        for reference in references
+    )
+
+    unresolved_ir = r"side-effecting .*\.MigrationFn"
+    with pytest.raises(ledger.ConfidenceLedgerError, match=unresolved_ir):
+        route("MigrationFn", ir_base, recorded=None)
+    with monkeypatch.context() as mutation:
+        mutation.delitem(observed.events, (ir_base.__name__, "typing"))
+        with pytest.raises(ledger.ConfidenceLedgerError, match=unresolved_ir):
+            route("MigrationFn", ir_base)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(ir_base, "Any", object)
+        with pytest.raises(ledger.ConfidenceLedgerError, match=unresolved_ir):
+            route("MigrationFn", ir_base)
+    with monkeypatch.context() as mutation:
+        mutation.delitem(sys.modules, "typing")
+        with pytest.raises(ledger.ConfidenceLedgerError, match=unresolved_ir):
+            route("MigrationFn", ir_base)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(typing.__spec__, "origin", str(Path(typing.__file__).with_name("abc.py")))
+        assert ir_base.Any is typing.Any
+        with pytest.raises(ledger.ConfidenceLedgerError, match=unresolved_ir):
+            route("MigrationFn", ir_base)
+    wrong_ir = ir_base.Callable[[dict[str, object]], dict[str, object]]
+    with monkeypatch.context() as mutation:
+        mutation.setattr(ir_base, "MigrationFn", wrong_ir)
+        mutation.setattr(ir, "MigrationFn", wrong_ir)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=r"selected source type metadata differs: .*\.MigrationFn",
+        ):
+            route("MigrationFn", ir_base)
+    with monkeypatch.context() as mutation:
+        mutation.setattr(ir, "MigrationFn", wrong_ir)
+        assert ir_base.MigrationFn is selected_ir
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=r"cached source facade binding differs: .*\.ir\.migrations\.MigrationFn",
+        ):
+            project(ir, ir_base)
+    assert route("MigrationFn", ir_base) == expected_ir
+    assert project(ir, ir_base) == first_ir
+
+
+def test_native_type_metadata_requires_recorded_any_import(tmp_path, monkeypatch):
+    root, module = _load_decorated_case(
+        tmp_path,
+        monkeypatch,
+        _native_type_source("dict[str, Any]", extra="from typing import Any\n"),
+    )
+    assert typing.get_args(module.OUTPUT)[1] is typing.Any
+    assert _native_type_expected(root, module) is ledger._SOURCE_DERIVATION_FAILED
+    with pytest.raises(ledger.ConfidenceLedgerError, match=r"side-effecting .*\.OUTPUT"):
+        _route(root, module, "OUTPUT")
 
 
 def test_native_type_metadata_binds_actual_builtin_loader_spec():
@@ -5283,6 +5489,8 @@ def test_native_type_metadata_never_calls_fake_alias_or_type_operators(tmp_path,
     "expression",
     [
         "list[str]",
+        "dict[str]",
+        "dict[str, int, bool]",
         "Callable[..., object]",
         "Callable['args', object]",
         "tuple[unexecuted()]",

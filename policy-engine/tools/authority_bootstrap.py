@@ -258,6 +258,15 @@ def _source_generic_typevar_candidates(
     }
     if {name for name, _line in typing_names.values()} != {"Generic", "TypeVar"}:
         return set()
+    hashable_imports = {
+        alias.asname or alias.name: statement.lineno
+        for statement in tree.body
+        if isinstance(statement, ast.ImportFrom)
+        and statement.level == 0
+        and statement.module == "collections.abc"
+        for alias in statement.names
+        if alias.name == "Hashable" and direct_import_names[alias.asname or alias.name] == 1
+    }
     assignments: dict[str, list[ast.Assign | ast.AnnAssign | ast.AugAssign]] = {}
     for statement in tree.body:
         if isinstance(statement, ast.Assign):
@@ -272,14 +281,21 @@ def _source_generic_typevar_candidates(
     result: set[str] = set()
     for statement in tree.body:
         match statement:
-            case ast.ClassDef(
-                bases=[ast.Subscript(value=ast.Name(id=origin), slice=ast.Name(id=parameter))],
-                keywords=[],
-                type_params=[],
-            ):
-                pass
+            case ast.ClassDef(bases=bases, keywords=[], type_params=[]):
+                match bases:
+                    case [ast.Subscript() as generic_base]:
+                        exception_base = False
+                    case [ast.Name(id="RuntimeError"), ast.Subscript() as generic_base]:
+                        exception_base = True
+                    case _:
+                        continue
             case _:
                 continue
+        if not (
+            isinstance(generic_base.value, ast.Name) and isinstance(generic_base.slice, ast.Name)
+        ):
+            continue
+        origin, parameter = generic_base.value.id, generic_base.slice.id
         generic_name = typing_names.get(origin)
         if (
             generic_name is None
@@ -294,10 +310,21 @@ def _source_generic_typevar_candidates(
                     value=ast.Call(
                         func=ast.Name(id=constructor),
                         args=[ast.Constant(value=str(literal))],
-                        keywords=[],
+                        keywords=keywords,
                     ),
                 ) as assignment
             ] if literal == parameter and assignment.lineno < statement.lineno:
+                if exception_base:
+                    match keywords:
+                        case [ast.keyword(arg="bound", value=ast.Name(id=bound))] if (
+                            bound in hashable_imports
+                            and hashable_imports[bound] < assignment.lineno
+                        ):
+                            pass
+                        case _:
+                            continue
+                elif keywords:
+                    continue
                 typevar_name = typing_names.get(constructor)
                 if (
                     typevar_name is not None

@@ -20443,6 +20443,49 @@ def _source_retained_dataclass_contextmanager(
     return True
 
 
+def _source_retained_dataclass_runtime_error_base(
+    module: types.ModuleType,
+    actual: type,
+    relative: Path,
+    tree: ast.Module,
+    statement: ast.ClassDef,
+    decorator_name: str,
+    recorded: _N5LockedOptionalImports,
+) -> type | None:
+    """Resolve the implicit native RuntimeError base and hold its decorated subclass."""
+
+    module_name = module.__name__
+    base = _source_import_binding("RuntimeError", tree=tree, module=module, module_name=module_name)
+    if (
+        not _native_builtin_type("RuntimeError", base)
+        or not _native_builtin_type("Exception", Exception)
+        or not _native_builtin_type("BaseException", BaseException)
+        or type(base) is not type
+        or _source_native_class_field(base, "__mro__") != (base, Exception, BaseException, object)
+    ):
+        return None
+    try:
+        if (
+            not recorded.retains_repository_source(module, module_name, relative)
+            or recorded.capture.completed_binding(module_name, statement.name) is not actual
+        ):
+            return None
+        ((_kind, decorator, alias),) = _module_scope_direct_binding_sites(tree, decorator_name)
+        if not (
+            isinstance(decorator, ast.ImportFrom)
+            and decorator in tree.body
+            and decorator.lineno < statement.lineno
+            and alias is not None
+        ):
+            return None
+        recorded._initializer_edge(
+            module_name, "dataclasses", decorator, alias, expected_export=_dataclasses.dataclass
+        )
+    except (AttributeError, ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+    return base
+
+
 def _source_python_dataclass_binding_supported_body(
     repo_root: Path,
     module_name: str,
@@ -20518,6 +20561,7 @@ def _source_python_dataclass_binding_supported_body(
         return False
     inherited_base: type | None = None
     inherited_edge: _InitializerImportEdge | None = None
+    exception_base: type | None = None
     generic_outputs: frozenset[str] = frozenset()
     if statement.type_params:
         if (
@@ -20537,7 +20581,47 @@ def _source_python_dataclass_binding_supported_body(
             return False
         generic_outputs = frozenset({"__orig_bases__", "__parameters__", "__type_params__"})
     elif statement.bases:
-        if isinstance(statement.bases[0], ast.Subscript):
+        first_base = statement.bases[0]
+        if (
+            isinstance(first_base, ast.Name)
+            and first_base.id == "RuntimeError"
+            and not _module_scope_direct_binding_sites(tree, "RuntimeError")
+        ):
+            if (
+                recorded_imports is None
+                or recorded_imports.root != repo_root
+                or recorded_imports.analysis is not _active_integrity_analysis()
+                or options != {"frozen": True}
+                or ordering_name is not None
+            ):
+                return False
+            exception_base = _source_retained_dataclass_runtime_error_base(
+                source_module,
+                transformed,
+                relative,
+                tree,
+                statement,
+                decorator_name,
+                recorded_imports,
+            )
+            if exception_base is None:
+                return False
+            if len(statement.bases) == 1:
+                if not _source_native_class_bases_match(transformed, exception_base):
+                    return False
+            elif _source_dataclass_generic_base_matches(
+                source_module,
+                transformed,
+                relative,
+                tree,
+                statement,
+                recorded_imports,
+                exception_base=exception_base,
+            ):
+                generic_outputs = frozenset({"__orig_bases__", "__parameters__"})
+            else:
+                return False
+        elif isinstance(first_base, ast.Subscript):
             if (
                 options
                 or ordering_name is not None
@@ -20578,7 +20662,7 @@ def _source_python_dataclass_binding_supported_body(
         replay_statement = ast.copy_location(
             ast.ClassDef(
                 name=statement.name,
-                bases=[],
+                bases=statement.bases[:1] if exception_base is not None else [],
                 keywords=[],
                 body=statement.body,
                 decorator_list=statement.decorator_list,
@@ -20917,9 +21001,14 @@ def _source_python_dataclass_binding_supported_body(
     except (AttributeError, NameError, RuntimeError, SyntaxError, TypeError, ValueError):
         return False
     if generic_outputs:
-        if not _source_native_class_bases_match(expected_class, object):
+        if not _source_native_class_bases_match(expected_class, exception_base or object):
             return False
     elif not _source_dataclass_class_layout_matches(transformed, expected_class):
+        return False
+    if exception_base is not None and any(
+        type.__getattribute__(transformed, slot) != type.__getattribute__(expected_class, slot)
+        for slot in ("__basicsize__", "__itemsize__", "__dictoffset__", "__weakrefoffset__")
+    ):
         return False
     if not _source_dataclass_fields_match(actual_field_tuple, expected_fields):
         return False
@@ -20994,8 +21083,10 @@ def _source_dataclass_typevar_matches(
     name: str,
     module_name: str | None,
     native_typing: types.ModuleType,
+    *,
+    bound: object = _NO_EXECUTION_BINDING,
 ) -> bool:
-    """Reopen the native state of an unconstrained TypeVar without any evaluator."""
+    """Read the supported native TypeVar state without invoking an evaluator."""
     if not (
         type(parameter) is owner
         and type.__getattribute__(owner, "__flags__") & (1 << 8)  # Py_TPFLAGS_IMMUTABLETYPE
@@ -21020,7 +21111,7 @@ def _source_dataclass_typevar_matches(
     if module_name is None:
         # An inline CPython TypeVar carries no managed instance attributes or
         # explicit NoDefault object. Bound/default evaluators add referents.
-        if state is not None:
+        if state is not None or bound is not _NO_EXECUTION_BINDING:
             return False
         expected = (owner, typed_name)
     else:
@@ -21038,7 +21129,8 @@ def _source_dataclass_typevar_matches(
             and _passive_capture_lookup(vars(typing), "NoDefault") is no_default
         ):
             return False
-        expected = (owner, typed_name, no_default, module)
+        bound_references = () if bound is _NO_EXECUTION_BINDING else (bound,)
+        expected = (owner, typed_name, *bound_references, no_default, module)
     referents = gc.get_referents
     if not (
         type(referents) is types.BuiltinFunctionType
@@ -21047,8 +21139,7 @@ def _source_dataclass_typevar_matches(
     ):
         return False
     # These are CPython 3.14's direct native references for the finite profile.
-    # An installed bound, constraint tuple, default or lazy evaluator adds a
-    # reference or replaces NoDefault. No typing-owned callable is evaluated.
+    # Any other bound, constraint, default or evaluator changes the tuple.
     observed = referents(parameter)
     return len(observed) == len(expected) and all(
         value is source for value, source in zip(observed, expected, strict=True)
@@ -21120,22 +21211,37 @@ def _source_dataclass_generic_layout_matches(
     alias_type: type,
     dictionary: types.GetSetDescriptorType,
     parameters: tuple[object, ...],
+    *,
+    exception_base: type | None = None,
 ) -> bool:
     """Match original alias, class parameters and native bases by identity."""
+    prefix = () if exception_base is None else (exception_base,)
+    mro_prefix = (
+        () if exception_base is None else type.__getattribute__(exception_base, "__mro__")[:-1]
+    )
+    expected_mro = (actual, *mro_prefix, generic, object)
+    actual_mro = _source_native_class_field(actual, "__mro__")
     if not (
-        _source_native_class_bases_match(actual, generic)
-        and _source_native_class_field(actual, "__mro__") == (actual, generic, object)
+        _source_native_class_bases_match(actual, *prefix, generic)
+        and type(actual_mro) is tuple
+        and len(actual_mro) == len(expected_mro)
+        and all(
+            observed is wanted for observed, wanted in zip(actual_mro, expected_mro, strict=True)
+        )
     ):
         return False
     actual_namespace = vars(actual)
     original_bases = _passive_capture_lookup(actual_namespace, "__orig_bases__")
     if not (
         type(original_bases) is tuple
-        and len(original_bases) == 1
-        and type(original_bases[0]) is alias_type
+        and len(original_bases) == len(prefix) + 1
+        and all(
+            actual is expected for actual, expected in zip(original_bases[:-1], prefix, strict=True)
+        )
+        and type(original_bases[-1]) is alias_type
     ):
         return False
-    alias_namespace = dictionary.__get__(original_bases[0], alias_type)
+    alias_namespace = dictionary.__get__(original_bases[-1], alias_type)
     return bool(
         type(alias_namespace) is dict
         and all(type(key) is str for key in alias_namespace)
@@ -21160,6 +21266,85 @@ def _source_dataclass_generic_layout_matches(
     )
 
 
+def _source_dataclass_hashable_typevar_bound(
+    module: types.ModuleType,
+    tree: ast.Module,
+    declaration: ast.Assign,
+    local: str,
+    recorded: _N5LockedOptionalImports,
+) -> object:
+    """Bind the eager TypeVar bound to the exact retained stdlib Hashable class."""
+
+    provider_name = "collections.abc"
+    match _module_scope_direct_binding_sites(tree, local):
+        case (
+            ("import_from", ast.ImportFrom(module="collections.abc", level=0) as site, alias),
+        ) if (
+            alias is not None
+            and alias.name == "Hashable"
+            and site in tree.body
+            and site.lineno < declaration.lineno
+        ):
+            pass
+        case _:
+            return _NO_EXECUTION_BINDING
+    # Reuse the anchored _collections_abc source/loader and ABC metaclass
+    # profile. Hashable is consumed as an identity, so no ABC operation runs.
+    metadata = _native_type_metadata_provider()
+    provider = _passive_capture_lookup(sys.modules, provider_name)
+    if metadata is None or type(provider) is not types.ModuleType:
+        return _NO_EXECUTION_BINDING
+    namespace = vars(provider)
+    bound = _passive_capture_lookup(namespace, "Hashable")
+    klass = _source_native_class_field(bound, "__dict__")
+    slots = _passive_capture_lookup(klass, "__slots__")
+    subclasshook = _passive_capture_lookup(klass, "__subclasshook__")
+    if not (
+        type(bound) is type(metadata.callable_type)
+        and _source_native_class_field(bound, "__module__") == provider_name
+        and _source_native_class_field(bound, "__qualname__") == "Hashable"
+        and _source_native_class_bases_match(bound, object)
+        and type(slots) is tuple
+        and not slots
+        and type(subclasshook) is classmethod
+        and _source_import_binding(local, tree=tree, module=module, module_name=module.__name__)
+        is bound
+    ):
+        return _NO_EXECUTION_BINDING
+    methods = (
+        ("Hashable.__hash__", _passive_capture_lookup(klass, "__hash__")),
+        ("Hashable.__subclasshook__", subclasshook.__func__),
+    )
+    source_path = Path(sysconfig.get_path("stdlib")) / "_collections_abc.py"
+    path = recorded.analysis.bind_source_path(source_path)
+    source = recorded.analysis.source_bytes(source_path)
+    spec = _source_native_module_spec_namespace(provider)
+    origin = _passive_capture_lookup(spec, "origin")
+    filename = (
+        "<frozen _collections_abc>" if type(origin) is str and origin == "frozen" else str(path)
+    )
+    hashes = dict(
+        _typing_protocol_source_codes(source, str(path), tuple(name for name, _ in methods))
+    )
+    for qualname, function in methods:
+        if not (
+            type(function) is types.FunctionType
+            and function.__globals__ is namespace
+            and function.__builtins__ is vars(_builtins)
+            and _exact_literal_equal(function.__qualname__, qualname)
+            and _exact_literal_equal(function.__code__.co_filename, filename)
+            and function.__defaults__ is None
+            and function.__kwdefaults__ is None
+            and function.__closure__ is None
+            and _content_hash(_normalize_code_object(function.__code__)) in hashes[qualname]
+        ):
+            return _NO_EXECUTION_BINDING
+    recorded._initializer_edge(
+        module.__name__, provider_name, site, alias, expected_export=bound, exact_fromlist=True
+    )
+    return bound
+
+
 def _source_dataclass_generic_base_matches(
     module: types.ModuleType,
     actual: type,
@@ -21167,9 +21352,12 @@ def _source_dataclass_generic_base_matches(
     tree: ast.Module,
     statement: ast.ClassDef,
     recorded: _N5LockedOptionalImports,
+    *,
+    exception_base: type | None = None,
 ) -> bool:
     """Read one retained Generic[TypeVar] base without running the typing protocol."""
-    match statement.bases:
+    generic_bases = statement.bases if exception_base is None else statement.bases[1:]
+    match generic_bases:
         case [ast.Subscript(value=ast.Name(id=origin), slice=ast.Name(id=parameter_name))]:
             pass
         case _:
@@ -21185,7 +21373,7 @@ def _source_dataclass_generic_base_matches(
                         value=ast.Call(
                             func=ast.Name(id=constructor),
                             args=[ast.Constant(value=str(literal))],
-                            keywords=[],
+                            keywords=keywords,
                         ),
                     ) as declaration,
                     None,
@@ -21222,14 +21410,28 @@ def _source_dataclass_generic_base_matches(
                 case _:
                     return False
 
+        bound = _NO_EXECUTION_BINDING
+        if exception_base is not None:
+            match keywords:
+                case [ast.keyword(arg="bound", value=ast.Name(id=local))]:
+                    bound = _source_dataclass_hashable_typevar_bound(
+                        module, tree, declaration, local, recorded
+                    )
+                case _:
+                    return False
+            if bound is _NO_EXECUTION_BINDING:
+                return False
+        elif keywords:
+            return False
+
         parameter = recorded.capture.completed_binding(module_name, parameter_name)
         if not _source_dataclass_typevar_matches(
-            parameter, typevar, parameter_name, module_name, native_typing
+            parameter, typevar, parameter_name, module_name, native_typing, bound=bound
         ):
             return False
 
         return _source_dataclass_generic_layout_matches(
-            actual, generic, alias_type, dictionary, (parameter,)
+            actual, generic, alias_type, dictionary, (parameter,), exception_base=exception_base
         )
     except (AttributeError, ConfidenceLedgerError, ImportError, OSError, TypeError, ValueError):
         return False

@@ -12,7 +12,7 @@ import sys
 import types
 import typing
 from contextlib import nullcontext
-from dataclasses import fields
+from dataclasses import FrozenInstanceError, fields
 from datetime import UTC, datetime
 from functools import wraps
 from itertools import pairwise
@@ -3017,6 +3017,124 @@ def test_retained_agent_policy_artifact_generic_base(
     assert loaded.metrics == artifacts.TrainingMetrics("unknown", 0, 0.0)
     assert loaded.created_at == created and loaded.fingerprint.captured_at == captured
     assert loaded.to_manifest_dict()["created_at"] == created
+
+
+@pytest.mark.integration
+def test_retained_backend_exceptions_bind_the_actual_foundry_unavailable_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify both frozen exception owners and the retained eager TypeVar bound."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    backends = importlib.import_module("polisyos.core.backends")
+    core = importlib.import_module("polisyos.core.backends.dispatcher")
+    foundry = importlib.import_module("polisyos.foundry.methods.backends.dispatch")
+    snapshot = importlib.import_module("polisyos.foundry.methods.catalog.snapshot")
+    export = "BackendNotAvailableError"
+    core_error = core.BackendNotAvailableError
+    foundry_error = foundry.BackendNotAvailableError
+    assert foundry.CoreBackendNotAvailableError is backends.BackendNotAvailableError is core_error
+    assert snapshot.MethodBackendNotAvailableError is foundry_error
+
+    dispatcher = foundry.MethodDispatcher(enable_runtime_selection=False)
+    dispatcher._dispatcher = backends.BackendDispatcher()
+    backend = foundry.ComputeBackend.NUMPY
+    with pytest.raises(foundry_error) as unavailable:
+        dispatcher._resolve_runner(backend)
+    cause = unavailable.value.__cause__
+    assert type(cause) is core_error and isinstance(cause, RuntimeError)
+    assert cause.backend is unavailable.value.backend is backend
+    assert cause.args == unavailable.value.args == (backend,)
+    assert cause.reason == "not registered"
+    assert str(cause) == f"Backend {backend!r} is not available: not registered"
+    with pytest.raises(FrozenInstanceError):
+        cause.reason = "replaced"
+    with monkeypatch.context() as mutation:
+        mutation.setattr(foundry.MethodDispatcher, "_instance", dispatcher)
+        assert snapshot._available_execution_backends() == set()
+
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for importer, provider, name in (
+        (backends, core, export),
+        (foundry, backends, "CoreBackendNotAvailableError"),
+        (snapshot, foundry, "MethodBackendNotAvailableError"),
+    ):
+        relative = Path(importer.__file__).relative_to(root)
+        assert observed.retains_repository_source(importer, importer.__name__, relative)
+        [event] = [
+            item
+            for item in observed.events[(importer.__name__, provider.__name__)]
+            if item.caller_code is capture.completed(importer.__name__).code
+            and export in item.requested_exports
+        ]
+        capture.assert_import_binding(event, importer_attribute=name, provider_export=export)
+    parameter = capture.completed_binding(core.__name__, "K")
+    assert parameter is core.K and parameter.__bound__ is core.Hashable
+    assert core_error.__mro__ == (
+        core_error,
+        RuntimeError,
+        Exception,
+        BaseException,
+        typing.Generic,
+        object,
+    )
+    assert foundry_error.__mro__ == (foundry_error, RuntimeError, Exception, BaseException, object)
+
+    def route(
+        module: types.ModuleType, recorded: ledger._N5LockedOptionalImports | None = observed
+    ):
+        return ledger._source_module_import_route(
+            root,
+            module.__name__,
+            export,
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected_core = ("symbol", core.__name__, export)
+        expected_foundry = ("symbol", foundry.__name__, export)
+        assert route(backends) == expected_core
+        assert route(foundry) == expected_foundry
+
+        core_refusal = (
+            r"decorated direct source binding is unresolved: "
+            r"polisyos\.core\.backends\.dispatcher\.BackendNotAvailableError"
+        )
+        with pytest.raises(ledger.ConfidenceLedgerError, match=core_refusal):
+            route(backends, None)
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (core.__name__, "collections.abc"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=core_refusal):
+                route(backends)
+            assert route(foundry) == expected_foundry
+        foreign = typing.TypeVar("K")
+        with monkeypatch.context() as mutation:
+            mutation.setattr(core_error, "__orig_bases__", (RuntimeError, typing.Generic[foreign]))
+            mutation.setattr(core_error, "__parameters__", (foreign,))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=core_refusal):
+                route(backends)
+        with monkeypatch.context() as mutation:
+            mutation.setattr(foundry, "RuntimeError", ValueError, raising=False)
+            with pytest.raises(
+                ledger.ConfidenceLedgerError,
+                match=r"decorated direct source binding is unresolved: .*\.BackendNotAvailableError",
+            ):
+                route(foundry)
+        assert route(backends) == expected_core
+        assert route(foundry) == expected_foundry
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 @pytest.mark.integration

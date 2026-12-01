@@ -13,6 +13,7 @@ from polisyos_tests_runtime_http_conftest import build_runtime_api_env
 
 import polisyos.runtime.http.routes.runs as runs_routes
 from polisyos.common.job_execution_interrupt import require_current_job_execution_owner
+from polisyos.core.contracts import ArtifactManifestResponse
 from polisyos.core.security.cell import CellSpec, CellTier, TenantSpec
 from polisyos.core.security.registry import CellRegistry
 from polisyos.runtime.http.app import create_runtime_api_app
@@ -79,8 +80,16 @@ class _OpaStub:
 def test_artifact_endpoints_emit_immutable_cache_headers(runtime_api_env) -> None:
     client = runtime_api_env["client"]
     artifact_id = runtime_api_env["workflow_report_artifact_id"]
+    unqualified = client.get(f"/api/v1/artifacts/{artifact_id}")
+    assert unqualified.status_code == 200
+    artifact_view = ArtifactManifestResponse.model_validate(unqualified.json()).artifact
+    selected_profile = artifact_view.manifest_profile_sha256
+    assert selected_profile is not None
 
-    response = client.get(f"/api/v1/artifacts/{artifact_id}")
+    response = client.get(
+        f"/api/v1/artifacts/{artifact_id}",
+        params={"manifest_profile_sha256": selected_profile},
+    )
 
     assert response.status_code == 200
     assert response.headers["Cache-Control"] == "private, max-age=31536000, immutable"
@@ -240,12 +249,24 @@ def test_runtime_security_middlewares_receive_injected_metrics_provider(tmp_path
     ) in metrics.artifact_operations_total.measurements
 
 
-def test_runtime_lifecycle_health_tracks_startup_and_shutdown(tmp_path) -> None:
+def test_runtime_lifecycle_health_tracks_startup_and_shutdown(
+    tmp_path, pytestconfig, runtime_api_env
+) -> None:
     if TestClient is None:  # pragma: no cover
         pytest.skip("fastapi test client is not installed")
 
-    env = build_runtime_api_env(tmp_path, include_test_client=False)
-    app = env["app"]
+    catalog_selection = (
+        runtime_api_env["app"].state.runtime_container.config.catalog_source_selection
+    )
+    assert catalog_selection is not None
+    app = create_runtime_api_app(
+        cas_root=tmp_path / "cas",
+        core_runs_root=tmp_path / "runs",
+        repo_root=Path(pytestconfig.rootpath).resolve(strict=True),
+        allow_fixture_identity=True,
+        catalog_run_profile=catalog_selection.catalog_run_profile,
+        catalog_source_selection=catalog_selection,
+    )
 
     with TestClient(app) as client:
         response = client.get("/api/v1/health")
@@ -259,7 +280,7 @@ def test_runtime_lifecycle_health_tracks_startup_and_shutdown(tmp_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shutdown_path", ["direct", "lifespan", "cancel_lifespan"])
 async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
-    tmp_path, monkeypatch, pytestconfig, shutdown_path: str
+    tmp_path, monkeypatch, pytestconfig, runtime_api_env, shutdown_path: str
 ) -> None:
     control_database = tmp_path / "control.sqlite3"
     monkeypatch.setenv("POLISYOS_EXECUTION_PROFILE", "dev")
@@ -280,11 +301,17 @@ async def test_runtime_shutdown_keeps_live_worker_dependencies_until_drain(
         service._control_store.complete_job(job_id=job.job_id)
 
     monkeypatch.setattr(ControlPlaneService, "_process_control_job", complete_after_release)
+    catalog_selection = (
+        runtime_api_env["app"].state.runtime_container.config.catalog_source_selection
+    )
+    assert catalog_selection is not None
     app = create_runtime_api_app(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
         repo_root=Path(pytestconfig.rootpath),
         allow_fixture_identity=True,
+        catalog_run_profile=catalog_selection.catalog_run_profile,
+        catalog_source_selection=catalog_selection,
     )
     container = app.state.runtime_container
     worker = None

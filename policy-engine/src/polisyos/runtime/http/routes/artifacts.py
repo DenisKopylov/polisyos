@@ -51,6 +51,7 @@ from polisyos.runtime.http.dependencies import (
     enforce_artifact_tenant_access,
     enforce_run_tenant_access,
     get_runtime_api_context,
+    parse_artifact_ids,
     record_data_access_audit,
     require_access_scope,
     set_authz_resource,
@@ -1829,7 +1830,7 @@ def _parse_artifact_id(value: str) -> ArtifactID:
 
 def _parse_artifact_ids(values: list[str]) -> list[ArtifactID]:
     try:
-        return [ArtifactID.model_validate(value) for value in values]
+        return parse_artifact_ids(values)
     except (TypeError, ValueError) as exc:
         raise bad_request(
             "artifact_ids must contain only sha256:<64-hex> references",

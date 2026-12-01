@@ -22,6 +22,7 @@ from polisyos.core.artifacts import (
 from polisyos.core.artifacts.manifest import ProducerInfo
 from polisyos.core.canon.canon_json import CanonSpec
 from polisyos.runtime.http.app import create_runtime_api_app
+from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.services.artifact_inspector import ArtifactInspectorService
 from polisyos.runtime.http.services.bureaucratic_rendering import BureaucraticRenderingService
 from polisyos.runtime.http.services.temporal import (
@@ -953,6 +954,41 @@ def test_batch_counts_duplicate_ids_by_actual_core_manifest_receipts(
     assert budgets[0].requested_id_count == 2
     assert budgets[0].limit_source_bytes == (2 * 2 * artifact_routes.INSPECTOR_MANIFEST_MAX_BYTES)
     assert budgets[0].consumed_source_bytes == sum(actual for _, actual in attempts)
+
+
+def test_batch_maps_malformed_inner_artifact_id_to_bad_request(
+    runtime_api_env,
+    monkeypatch,
+) -> None:
+    client = runtime_api_env["client"]
+    body = {
+        "artifact_ids": [
+            str(runtime_api_env["decision_packet_artifact_id"]),
+            "not-an-artifact-id",
+        ]
+    }
+    manifest_reads = []
+    original_bounded_read = artifact_routes.read_core_manifest_profile_bounded
+
+    def capture_bounded_read(*args, **kwargs):
+        manifest_reads.append(args[1])
+        return original_bounded_read(*args, **kwargs)
+
+    monkeypatch.setattr(
+        artifact_routes,
+        "read_core_manifest_profile_bounded",
+        capture_bounded_read,
+    )
+    stock_response = client.post("/api/v1/artifacts/batch", json=body)
+    assert stock_response.status_code == 400, stock_response.text
+    assert stock_response.json()["code"] == "authorization_binding_artifact_invalid"
+
+    assert manifest_reads == []
+
+    with pytest.raises(RuntimeHTTPError) as exc_info:
+        artifact_routes._parse_artifact_ids(body["artifact_ids"])
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "invalid_artifact_id"
 
 
 def test_batch_manifest_budget_stops_at_core_actual_bytes_before_partial_response(

@@ -48,7 +48,7 @@ from polisyos.fabric.retrieval.explore_lane import (
     ExploreLaneDiscovery,
 )
 from polisyos.fabric.retrieval.providers import RetrievalProviders
-from polisyos.fabric.retrieval.service import RetrievalService
+from polisyos.fabric.retrieval.service import DiscoverOutcome, RetrievalService
 from polisyos.ir.connectors import DataVersion, QualityTier, VersionStrategy
 
 
@@ -198,6 +198,7 @@ def _actual_scope_catalog(
     *,
     coverage: DatasetCoverage | None = None,
     profile_registry: SourceProfileRegistry | None = None,
+    additional_records: tuple[DatasetRecord, ...] = (),
 ) -> DatasetCatalogGraph:
     if profile_registry is not None:
         from polisyos.fabric.connectors.profiles.builtin_profiles import BUILTIN_PROFILES
@@ -254,7 +255,8 @@ def _actual_scope_catalog(
                     coverage=coverage
                     if coverage is not None
                     else DatasetCoverage(countries=["DEU"], time_start="2020", time_end="2030"),
-                )
+                ),
+                *additional_records,
             ]
         ),
         db_path=config.db_path,
@@ -1524,6 +1526,312 @@ def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
             (adult, "adult-fallback")
         ]
     assert {item.metric_id for item in observed.candidates} == {adult, youth}
+
+
+@pytest.fixture
+def scoped_alias_retrieval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    profile_registry = _install_builtin_worldbank_profile_scope(monkeypatch)
+    alternate = DatasetRecord(
+        id="catalog-alternate",
+        title="Scoped GDP in France",
+        source="worldbank",
+        source_dataset_id="alternate_dataset",
+        polisyos_metrics=["scope_metric"],
+        execution_tier="fetchable",
+        distributions=[
+            DistributionRecord(
+                id="dist-alternate",
+                connector_type="worldbank.wdi",
+                source_locator="alternate_dataset",
+                profile_id="worldbank_wdi",
+                machine_readable=True,
+                parser_supported=True,
+            )
+        ],
+        preferred_distribution_id="dist-alternate",
+        coverage=DatasetCoverage(countries=["FRA"], time_start="2020", time_end="2024"),
+    )
+    catalog = _actual_scope_catalog(
+        tmp_path,
+        coverage=DatasetCoverage(countries=["DEU"], time_start="2020", time_end="2024"),
+        profile_registry=profile_registry,
+        additional_records=(alternate,),
+    )
+    curated = tmp_path / "curated"
+    curated.mkdir()
+    contracts = DataContractCollection(
+        schema_version="1.0",
+        contracts=[
+            DataContract(
+                metric_id="scope_metric",
+                display_name="Scoped GDP",
+                description="GDP per country in the selected calendar interval",
+                dtype=DataType.FLOAT,
+                unit="USD",
+                granularity=Granularity.YEARLY,
+                source_system="example",
+                source_table="series",
+                source_column="value",
+                pii_tier=PIITier.NONE,
+                aliases=["scoped economy"],
+            )
+        ],
+    )
+    bindings = SourceBindingCollection(
+        bindings=[
+            SourceBinding(
+                metric_id="scope_metric",
+                connector_id="worldbank.wdi",
+                dataset_id=dataset_id,
+                profile_id="worldbank_wdi",
+                geography_patterns=["*"],
+                granularity=["annual"],
+                priority=priority,
+            )
+            for dataset_id, priority in (("scope_dataset", 10), ("alternate_dataset", 20))
+        ]
+    )
+    (curated / "data_contracts.json").write_text(contracts.model_dump_json(), encoding="utf-8")
+    (curated / "source_bindings.json").write_text(bindings.model_dump_json(), encoding="utf-8")
+    try:
+        yield RetrievalService(
+            curated_dir=curated, dataset_catalog=catalog, profiles=profile_registry
+        )
+    finally:
+        catalog.close()
+
+
+def test_real_alias_uses_canonical_coverage_for_its_request_scope(scoped_alias_retrieval) -> None:
+    service = scoped_alias_retrieval
+    for metric in ("scope_metric", "scoped economy"):
+        for geography, start, end, expected_warning in (
+            ("DEU", "2022", "2022", None),
+            ("UKR", "2022", "2022", "incompatible"),
+            ("DEU", "2030", "2030", "incompatible"),
+            ("DEU", "2019", "2022", "partial_overlap"),
+        ):
+            outcome = service.resolve(
+                DataResolveRequest(
+                    data_needs=[
+                        DataNeed(metric=metric, geography=geography, time_start=start, time_end=end)
+                    ],
+                    mode="fastlane",
+                    allow_explore_fallback=False,
+                ),
+                run_profile="prod_full",
+            )
+            assert not any("request_scope_unmatched" in warning for warning in outcome.warnings)
+            if expected_warning == "incompatible":
+                assert outcome.fetch_plans == []
+                assert outcome.candidates == []
+                assert f"catalog_scope_incompatible:{metric}:catalog-scope" in outcome.warnings
+                continue
+            (plan,) = outcome.fetch_plans
+            assert (plan.metric_id, plan.dataset_id) == ("scope_metric", "scope_dataset")
+            assert plan.filters["geo"] == [geography]
+            assert (plan.date_start, plan.date_end) == (start, end)
+            assert plan.fallbacks == []
+            assert [candidate.dataset_id for candidate in outcome.candidates] == ["scope_dataset"]
+            if expected_warning == "partial_overlap":
+                assert (
+                    f"catalog_scope_unverified:{metric}:time_coverage_partial_overlap"
+                    in outcome.warnings
+                )
+            else:
+                assert not any(
+                    "catalog_scope_unverified:" in warning for warning in outcome.warnings
+                )
+
+
+def test_real_repeated_needs_keep_scopes_and_unresolved_occurrences(
+    scoped_alias_retrieval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = scoped_alias_retrieval
+    discoveries: list[list[DataNeed]] = []
+
+    def record_unresolved(*, data_needs):
+        discoveries.append(list(data_needs))
+        return DiscoverOutcome(candidates=[], docs_fetched_total=0, warnings=[])
+
+    monkeypatch.setattr(service, "discover", record_unresolved)
+    ancestor = DataNeed(
+        metric="scoped economy", geography="DEU", time_start="2021", time_end="2021"
+    )
+    disjoint = ancestor.model_copy(update={"time_start": "2030", "time_end": "2030"})
+    newer = ancestor.model_copy(update={"time_start": "2023", "time_end": "2023"})
+    identical_contact = ancestor.model_copy(
+        update={"time_start": "2021-01-01", "time_end": "2021-01-01"}
+    )
+    baseline = service.resolve(
+        DataResolveRequest(data_needs=[ancestor], mode="hybrid"), run_profile="prod_full"
+    )
+    (baseline_plan,) = baseline.fetch_plans
+    legacy_plan = service._fastlane.resolve([ancestor]).fetch_plans[0]
+    assert baseline_plan.plan_id == legacy_plan.plan_id
+    assert discoveries == []
+    same_contact = service.resolve(
+        DataResolveRequest(data_needs=[ancestor, identical_contact], mode="hybrid"),
+        run_profile="prod_full",
+    )
+    assert [plan.plan_id for plan in same_contact.fetch_plans] == [baseline_plan.plan_id] * 2
+    assert discoveries == []
+
+    needs = [ancestor, disjoint, newer, identical_contact]
+    ids_by_start: dict[str | None, str] = {}
+    for order in (needs, list(reversed(needs))):
+        outcome = service.resolve(
+            DataResolveRequest(data_needs=order, mode="hybrid"), run_profile="prod_full"
+        )
+        assert discoveries[-1] == [disjoint]
+        assert [plan.date_start for plan in outcome.fetch_plans] == [
+            need.time_start for need in order if need != disjoint
+        ]
+        assert len(outcome.candidates) == 3
+        assert len({candidate.candidate_id for candidate in outcome.candidates}) == 3
+        plans = {plan.date_start: plan.plan_id for plan in outcome.fetch_plans}
+        assert plans["2021"] == plans["2021-01-01"] != plans["2023"]
+        assert all(plan.fallbacks == [] for plan in outcome.fetch_plans)
+        if ids_by_start:
+            assert plans == ids_by_start
+        ids_by_start = plans
+        fastlane_phase = next(
+            phase for phase in outcome.telemetry["phases"] if phase["phase"] == "resolve_fast_lane"
+        )
+        assert fastlane_phase["candidates_selected"] == 3
+    assert discoveries == [[disjoint], [disjoint]]
+
+    delimiter_scopes = [
+        ancestor.model_copy(update={"time_start": "2022|2023", "time_end": "2024"}),
+        ancestor.model_copy(update={"time_start": "2022", "time_end": "2023|2024"}),
+    ]
+    before_scoping = service._fastlane.resolve(delimiter_scopes).candidates
+    assert (
+        len({item.candidate_id for item in before_scoping if item.dataset_id == "scope_dataset"})
+        == 1
+    )
+    outcome = service.resolve(
+        DataResolveRequest(data_needs=delimiter_scopes, mode="fastlane"), run_profile="prod_full"
+    )
+    candidate_ids = [
+        candidate.candidate_id
+        for candidate in outcome.candidates
+        if candidate.dataset_id == "scope_dataset"
+    ]
+    assert len(candidate_ids) == len(set(candidate_ids)) == 2
+
+
+def test_real_explore_descriptor_uses_selected_canonical_catalog_scope(
+    scoped_alias_retrieval,
+) -> None:
+    scoped = scoped_alias_retrieval
+    curated = scoped._fastlane.binding_registry.curated_dir
+    browse_calls: list[str] = []
+
+    class _DescriptorConnector:
+        async def list_datasets(self, handle: str):
+            browse_calls.append(handle)
+            for dataset_id in ("scope_dataset", "alternate_dataset"):
+                yield SimpleNamespace(
+                    dataset_id=dataset_id,
+                    name="Scoped economy scope metric",
+                    description="GDP by country and year",
+                    tags=(),
+                    supports_filters=("country",),
+                )
+
+        async def get_dataset_schema(self, handle: str, dataset_id: str):
+            assert handle == "worldbank.wdi"
+            assert dataset_id in {"scope_dataset", "alternate_dataset"}
+            return {}
+
+    class _DescriptorRegistry:
+        def query_entries(self, *, capabilities):
+            return [
+                SimpleNamespace(
+                    short_id="worldbank.wdi",
+                    metadata=SimpleNamespace(namespace="worldbank", observed_latency_ms=20),
+                )
+            ]
+
+        def get(self, connector_id, *, enable_cache=False):
+            assert connector_id == "worldbank.wdi"
+            return _DescriptorConnector()
+
+        def get_default_config(self, connector_id):
+            return ConnectionConfig(url="https://example.test/worldbank")
+
+        async def get_connection(self, connector_id, config):
+            return connector_id
+
+        async def release_connection(self, connector_id, handle):
+            assert connector_id == handle
+
+    registry = _DescriptorRegistry()
+    service = RetrievalService(
+        curated_dir=curated,
+        dataset_catalog=scoped._dataset_catalog,
+        profiles=scoped._profiles,
+        registry=registry,  # type: ignore[arg-type]
+        fastlane=FastLaneResolver(
+            curated_dir=curated,
+            bindings_filename="no_bindings.json",
+            connector_registry=registry,  # type: ignore[arg-type]
+        ),
+    )
+    for metric in ("scope_metric", "scoped economy"):
+        for geography in ("DEU", "UKR"):
+            outcome = service.resolve(
+                DataResolveRequest(
+                    data_needs=[
+                        DataNeed(
+                            metric=metric, geography=geography, time_start="2022", time_end="2022"
+                        )
+                    ],
+                    mode="hybrid",
+                ),
+                run_profile="prod_full",
+            )
+            explore_candidates = [
+                candidate
+                for candidate in outcome.candidates
+                if candidate.source_lane == "explorelane"
+            ]
+            assert f"catalog_scope_incompatible:{metric}:catalog-alternate" in outcome.warnings
+            assert not any("catalog_identity_unresolved" in warning for warning in outcome.warnings)
+            if geography == "UKR":
+                assert f"catalog_scope_incompatible:{metric}:catalog-scope" in outcome.warnings
+                assert outcome.fetch_plans == explore_candidates == []
+                continue
+            (plan,) = outcome.fetch_plans
+            assert plan.source_lane == "explorelane"
+            assert (plan.metric_id, plan.connector_id, plan.dataset_id, plan.profile_id) == (
+                "scope_metric",
+                "worldbank.wdi",
+                "scope_dataset",
+                "worldbank_wdi",
+            )
+            assert (plan.date_start, plan.date_end, plan.fallbacks) == ("2022", "2022", [])
+            assert [(item.metric_id, item.dataset_id) for item in explore_candidates] == [
+                (metric, "scope_dataset")
+            ]
+            if metric != plan.metric_id:
+                assert plan.metadata["matched_alias"] == metric
+    assert browse_calls == ["worldbank.wdi"] * 4
+
+
+def test_legacy_fastlane_result_does_not_adopt_a_disputed_occurrence(tmp_path: Path) -> None:
+    plan = _selected_scope_plan()
+    resolver = RetrievalService(curated_dir=tmp_path, fastlane=_SelectedPlanFastLane(plan))
+    need = DataNeed(metric="scope_metric", geography="DEU")
+    single = resolver.resolve(DataResolveRequest(data_needs=[need], mode="fastlane"))
+    assert single.fetch_plans == [plan]
+    duplicate = resolver.resolve(
+        DataResolveRequest(
+            data_needs=[need, need.model_copy(update={"geography": "UKR"})], mode="fastlane"
+        )
+    )
+    assert duplicate.fetch_plans == []
+    assert "fastlane_occurrence_not_established:scope_metric" in duplicate.warnings
 
 
 def test_fallback_to_plan_updates_metric_id_and_analytics() -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +58,16 @@ def _freshness_score(last_updated: datetime | None) -> float:
     return float(max(0.05, min(1.0, 0.5 ** (age_hours / 24.0))))
 
 
+@dataclass(frozen=True, slots=True)
+class _FastLaneOccurrence:
+    """Selected route and ranked outputs for one original need in input order."""
+
+    selected_metric_id: str | None
+    candidates: tuple[MetricCandidate, ...]
+    plan: FetchPlan | None = None
+    warning: str | None = None
+
+
 @dataclass(frozen=True)
 class FastLaneResolveResult:
     """Ranked FastLane candidates plus concrete fetch plans for a retrieval request."""
@@ -65,6 +75,7 @@ class FastLaneResolveResult:
     fetch_plans: tuple[FetchPlan, ...]
     candidates: tuple[MetricCandidate, ...]
     warnings: tuple[str, ...]
+    occurrences: tuple[_FastLaneOccurrence, ...] = field(default=(), compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -125,76 +136,86 @@ class FastLaneResolver:
         max_candidates_per_need: int = 5,
         max_fallbacks: int = 2,
     ) -> FastLaneResolveResult:
-        fetch_plans: list[FetchPlan] = []
-        all_candidates: list[MetricCandidate] = []
-        warnings: list[str] = []
-
-        for need in data_needs:
-            selected_metric, candidates = self._rank_candidates_for_need(
-                need,
-                max_candidates=max_candidates_per_need,
-                prioritize_selected=True,
+        occurrences = tuple(
+            self._resolve_occurrence(
+                need, max_candidates=max_candidates_per_need, max_fallbacks=max_fallbacks
             )
-            if not candidates:
-                warnings.append(f"No FastLane candidates for metric '{need.metric}'")
-                continue
-            all_candidates.extend(candidates)
-            if selected_metric is None:
-                warnings.append(
-                    f"FastLane metric '{need.metric}' needs clarification before execution"
-                )
-                continue
-            executable = [item for item in candidates if item.metric_id == selected_metric]
-            if not executable:
-                warnings.append(f"No FastLane binding for selected metric '{selected_metric}'")
-                continue
-            primary = executable[0]
-            fallbacks = [
-                FetchPlanFallback(
-                    connector_id=item.connector_id,
-                    dataset_id=item.dataset_id,
-                    metric_id=item.metric_id,
-                    profile_id=item.profile_id,
-                    filters=_copy_filters_template(item.filters_template),
-                    metadata={
-                        "match_reason": item.match_reason,
-                        "resolution_route": str(item.metadata.get("resolution_route", "")),
-                        "confidence": item.confidence,
-                        "rank": item.rank,
-                    },
-                )
-                for item in executable[1 : max_fallbacks + 1]
-            ]
-            plan = FetchPlan(
-                plan_id=_stable_id("plan", need.metric, primary.connector_id, primary.dataset_id),
-                metric_id=primary.metric_id,
-                connector_id=primary.connector_id,
-                dataset_id=primary.dataset_id,
-                profile_id=primary.profile_id,
-                filters=self._build_filters(need=need, candidate=primary),
-                date_start=need.time_start,
-                date_end=need.time_end,
-                granularity=need.granularity,
-                quality_min=need.quality_min,
-                source_lane="fastlane",
-                fallbacks=fallbacks,
+            for need in data_needs
+        )
+        return FastLaneResolveResult(
+            fetch_plans=tuple(item.plan for item in occurrences if item.plan is not None),
+            candidates=tuple(candidate for item in occurrences for candidate in item.candidates),
+            warnings=tuple(item.warning for item in occurrences if item.warning is not None),
+            occurrences=occurrences,
+        )
+
+    def _resolve_occurrence(
+        self, need: DataNeed, *, max_candidates: int, max_fallbacks: int
+    ) -> _FastLaneOccurrence:
+        selected_metric, candidates = self._rank_candidates_for_need(
+            need, max_candidates=max_candidates, prioritize_selected=True
+        )
+        ranked = tuple(candidate.model_copy(deep=True) for candidate in candidates)
+        if not ranked:
+            return _FastLaneOccurrence(
+                selected_metric,
+                ranked,
+                warning=f"No FastLane candidates for metric '{need.metric}'",
+            )
+        if selected_metric is None:
+            return _FastLaneOccurrence(
+                selected_metric,
+                ranked,
+                warning=f"FastLane metric '{need.metric}' needs clarification before execution",
+            )
+        executable = [item for item in candidates if item.metric_id == selected_metric]
+        if not executable:
+            return _FastLaneOccurrence(
+                selected_metric,
+                ranked,
+                warning=f"No FastLane binding for selected metric '{selected_metric}'",
+            )
+        primary = executable[0]
+        fallbacks = [
+            FetchPlanFallback(
+                connector_id=item.connector_id,
+                dataset_id=item.dataset_id,
+                metric_id=item.metric_id,
+                profile_id=item.profile_id,
+                filters=_copy_filters_template(item.filters_template),
                 metadata={
-                    "purpose": need.purpose,
-                    "match_reason": primary.match_reason,
-                    "confidence": primary.confidence,
-                    "resolution_route": primary.metadata.get("resolution_route", "manual_binding"),
-                    "search_plan": primary.metadata.get("search_plan", []),
-                    "search_explanations": primary.metadata.get("search_explanations", []),
-                    "matched_alias": primary.metadata.get("matched_alias"),
+                    "match_reason": item.match_reason,
+                    "resolution_route": str(item.metadata.get("resolution_route", "")),
+                    "confidence": item.confidence,
+                    "rank": item.rank,
                 },
             )
-            fetch_plans.append(plan)
-
-        return FastLaneResolveResult(
-            fetch_plans=tuple(plan.model_copy(deep=True) for plan in fetch_plans),
-            candidates=tuple(candidate.model_copy(deep=True) for candidate in all_candidates),
-            warnings=tuple(warnings),
+            for item in executable[1 : max_fallbacks + 1]
+        ]
+        plan = FetchPlan(
+            plan_id=_stable_id("plan", need.metric, primary.connector_id, primary.dataset_id),
+            metric_id=primary.metric_id,
+            connector_id=primary.connector_id,
+            dataset_id=primary.dataset_id,
+            profile_id=primary.profile_id,
+            filters=self._build_filters(need=need, candidate=primary),
+            date_start=need.time_start,
+            date_end=need.time_end,
+            granularity=need.granularity,
+            quality_min=need.quality_min,
+            source_lane="fastlane",
+            fallbacks=fallbacks,
+            metadata={
+                "purpose": need.purpose,
+                "match_reason": primary.match_reason,
+                "confidence": primary.confidence,
+                "resolution_route": primary.metadata.get("resolution_route", "manual_binding"),
+                "search_plan": primary.metadata.get("search_plan", []),
+                "search_explanations": primary.metadata.get("search_explanations", []),
+                "matched_alias": primary.metadata.get("matched_alias"),
+            },
         )
+        return _FastLaneOccurrence(selected_metric, ranked, plan.model_copy(deep=True))
 
     def search_catalog(
         self,

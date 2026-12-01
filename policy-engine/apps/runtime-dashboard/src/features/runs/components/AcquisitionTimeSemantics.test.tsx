@@ -8,14 +8,23 @@ import type {
 } from "@polisyos/runtime-api-client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
-import type { AcquisitionRouteProjection } from "@/features/runs/api/acquisitionRouteValidators";
+import { humanDecisionGateResponseSchema } from "@/api/validators";
+import {
+  acquisitionRouteProjectionSchema,
+  type AcquisitionRouteProjection,
+} from "@/features/runs/api/acquisitionRouteValidators";
 import { LocaleProvider } from "@/shared/i18n/LocaleProvider";
 import {
   EpochSemanticsProvider,
   type EpochSemantics,
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import {
+  availableHumanDecisionGate,
+  humanDecisionSourceRef,
+} from "@/test/fixtures/humanDecision";
 import { runPaperPacketFixture } from "@/test/fixtures/runPaper";
 
+import { AcquisitionApprovalFlow } from "./AcquisitionApprovalFlow";
 import { AcquisitionExecutionTimeline } from "./AcquisitionExecutionTimeline";
 import { AcquisitionGrowthBacklog } from "./AcquisitionGrowthBacklog";
 import { AcquisitionPassportPanel } from "./AcquisitionPassportPanel";
@@ -334,6 +343,88 @@ describe("acquisition decision-root time semantics", () => {
       revalidate: vi.fn(),
     });
     useHumanDecisionReviewEffectivenessMock.mockReturnValue({ data: null });
+  });
+
+  it("keeps the captured acquisition gate scoped when its enclosing epoch moves", () => {
+    const wire = availableHumanDecisionGate();
+    const packet = humanDecisionGateResponseSchema.parse(wire);
+    const selectedRoute = acquisitionRouteProjectionSchema.parse({
+      ...route(),
+      tenant_id: packet.tenant_id,
+    });
+    const capture = {
+      packet,
+      rawPacketBytes: new TextEncoder().encode(JSON.stringify(wire)),
+    };
+    const gateQuery = {
+      clear: vi.fn(),
+      data: capture,
+      hasSelector: true,
+      isError: false,
+      isLoading: false,
+      revalidate: vi.fn(),
+    };
+    useHumanDecisionGateMock.mockReturnValue(gateQuery);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const search = new URLSearchParams({
+      action_kind: "data_request",
+      source_kind: wire.source_kind,
+      source_ref: humanDecisionSourceRef,
+    });
+    const location = `/runs/${packet.run_id}/case?${search.toString()}`;
+
+    function approvalTree(enclosingEpoch: EpochSemantics) {
+      return tree(
+        enclosingEpoch,
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={[location]}>
+            <AcquisitionApprovalFlow canMutate route={selectedRoute} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    }
+
+    function expectGateTimes(enclosingAsOf: string) {
+      const approval = within(screen.getByTestId("acquisition-approval-flow"));
+      const owner = within(
+        approval.getByTestId("acquisition-approval-time-semantics"),
+      );
+      expect(owner.getByTestId("time-semantics-as-of")).toHaveTextContent(
+        enclosingAsOf,
+      );
+      const gate = approval.getByTestId("human-decision-gate");
+      expect(gate).toHaveTextContent("2026-08-24T12:30:00Z");
+      const semantics = within(
+        within(gate).getByTestId("human-decision-gate-time-semantics"),
+      );
+      expect(
+        semantics.getByTestId("time-semantics-epoch-status"),
+      ).toHaveTextContent("not established");
+      expect(semantics.getByTestId("time-semantics-as-of")).toHaveTextContent(
+        "epoch_projection_not_established",
+      );
+      expect(gate).not.toHaveTextContent(enclosingAsOf);
+    }
+
+    const { rerender } = render(approvalTree(epoch("current")));
+    expect(useHumanDecisionGateMock).toHaveBeenCalledWith(
+      packet.run_id,
+      `?${search.toString()}`,
+    );
+    expectGateTimes("2026-08-29T12:00:00Z");
+
+    rerender(approvalTree(epoch("revalidation_required")));
+    expectGateTimes("2026-08-29T13:00:00Z");
+
+    useHumanDecisionGateMock.mockReturnValue({ ...gateQuery, data: null });
+    rerender(approvalTree(epoch("revalidation_required")));
+    expect(screen.getByTestId("acquisition-approval-flow")).toBeInTheDocument();
+    expect(screen.queryByTestId("human-decision-gate")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("human-decision-gate-time-semantics"),
+    ).not.toBeInTheDocument();
   });
 
   it.each(decisionRoots)(

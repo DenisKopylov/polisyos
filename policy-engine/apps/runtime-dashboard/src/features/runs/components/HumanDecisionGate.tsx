@@ -23,6 +23,10 @@ import {
   issueHumanDecisionEvidencePresentation,
   issueHumanDecisionGatePresentation,
 } from "@/shared/ui/AuthorityStatusPresentation";
+import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 type HumanDecisionGateProps = Readonly<{
   canMutate: boolean;
@@ -168,6 +172,10 @@ export function HumanDecisionGate({
         >
           {gate.status}
         </Badge>
+      </div>
+
+      <div data-testid="human-decision-gate-time-semantics">
+        <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
       </div>
 
       {request ? (

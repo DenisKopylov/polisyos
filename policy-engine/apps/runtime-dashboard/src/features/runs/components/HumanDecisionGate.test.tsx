@@ -47,6 +47,9 @@ function renderGate(body: Record<string, unknown>) {
     http.get("*/api/v1/runs/:runId/case-inspection", () =>
       HttpResponse.json(runPaperPacketFixture()),
     ),
+    http.get("*/api/v1/runs/:runId/acquisition-routes", () =>
+      HttpResponse.json({ routes: [], run_id: "run-1" }),
+    ),
     http.get("*/api/v1/runs/:runId/human-decision-gate", () =>
       HttpResponse.json(body),
     ),
@@ -91,6 +94,21 @@ describe("HumanDecisionGate", () => {
     expect(gate).toHaveTextContent(
       "The server revalidates the exact intersection of every signed deadline immediately before action.",
     );
+
+    const semantics = within(
+      within(gate).getByTestId("human-decision-gate-time-semantics"),
+    );
+    expect(
+      semantics.getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent("not established");
+    expect(semantics.getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "epoch_projection_not_established",
+    );
+    for (const axis of ["valid-at", "tx-at", "source-as-of"]) {
+      expect(semantics.getByTestId(`time-semantics-${axis}`)).toHaveTextContent(
+        "unknown",
+      );
+    }
   });
 
   it("renders every parsed packet fact in its DOM roster", async () => {
@@ -393,8 +411,9 @@ describe("HumanDecisionGate", () => {
 
   it("removes captured authority and MACHINE bytes on an offline transition", async () => {
     renderGate(available);
+    const gate = await screen.findByTestId("human-decision-gate");
     expect(
-      await screen.findByTestId("human-decision-gate"),
+      within(gate).getByTestId("human-decision-gate-time-semantics"),
     ).toBeInTheDocument();
     expect(
       screen.getByTestId("human-decision-machine-export"),
@@ -409,6 +428,9 @@ describe("HumanDecisionGate", () => {
     );
     expect(
       screen.queryByTestId("human-decision-machine-export"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("human-decision-gate-time-semantics"),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /approve/i }),

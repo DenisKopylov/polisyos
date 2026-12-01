@@ -962,6 +962,7 @@ class _DynamicImportFunctionSummary:
     defaults: Mapping[str, _DynamicImportBinding]
     node_locator: _DynamicSourceNodeLocator | None = None
     node_without_source_context: ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    stdlib_lru_cache_wrapper: bool = False
 
 
 _DYNAMIC_UNKNOWN = _DynamicImportBinding("unknown")
@@ -1177,6 +1178,9 @@ def _dynamic_unknown_projection(binding: _DynamicImportBinding) -> _DynamicImpor
 _DYNAMIC_TYPE_CHECKING_MODULE_ORIGIN = "typing-type-checking-module"
 _DYNAMIC_TYPE_CHECKING_VALUE_ORIGIN = "typing-type-checking-value"
 _DYNAMIC_TYPE_CHECKING_MODULES = frozenset({"typing", "typing_extensions"})
+_DYNAMIC_LRU_CACHE_FACTORY = "functools.lru_cache"
+_DYNAMIC_LRU_CACHE_MODULES = frozenset({"functools", "_functools"})
+_DYNAMIC_LRU_CACHE_METHODS = frozenset({"cache_clear", "cache_info"})
 
 
 def _dynamic_type_checking_module_binding(module: str) -> _DynamicImportBinding:
@@ -1222,6 +1226,10 @@ def _dynamic_call_name(name: str) -> str:
 
 def _dynamic_binding_for_import(module: str, name: str | None = None) -> _DynamicImportBinding:
     imported = module if name is None else f"{module}.{name}"
+    if module in _DYNAMIC_LRU_CACHE_MODULES and name is None:
+        return _DynamicImportBinding("module", module)
+    if imported == _DYNAMIC_LRU_CACHE_FACTORY:
+        return _DynamicImportBinding("callable", _DYNAMIC_LRU_CACHE_FACTORY)
     if module == "pathlib":
         if name is None:
             return _DynamicImportBinding("module", "pathlib")
@@ -6338,6 +6346,19 @@ class _DynamicImportSourceBindings:
             for module, names in sorted(self._cross_module_namespace_writes.items())
         )
 
+    def stdlib_lru_cache_provider_is_current(self) -> bool:
+        """Exclude selected shadow modules and reached writes to the cache provider."""
+        if self.source_context is None:
+            return False
+        return (
+            self.module_paths.keys().isdisjoint(_DYNAMIC_LRU_CACHE_MODULES)
+            and self._cross_module_namespace_writes.keys().isdisjoint(_DYNAMIC_LRU_CACHE_MODULES)
+            and all(
+                module not in _DYNAMIC_LRU_CACHE_MODULES
+                for module, _ in self.source_context.module_namespace_effects or ()
+            )
+        )
+
     def _module_environment(
         self,
         module: str,
@@ -8064,6 +8085,20 @@ class _DynamicImportSourceScanner:
             if item.kind in {"source_function", "source_method"} and item.origin_name is not None
         )
 
+    def _has_current_stdlib_cache_wrapper(self, binding: _DynamicImportBinding) -> bool:
+        """Check a witnessed module-local wrapper before observing its native methods."""
+        origin = binding.origin_name
+        if (
+            binding.kind != "source_function"
+            or origin is None
+            or origin in self._invalidated_function_code
+            or _is_guarded_importer_binding(binding)
+            or _dynamic_has_guarded_payload(binding)
+        ):
+            return False
+        summary = self._module_function_summaries.get(origin)
+        return summary is not None and summary.stdlib_lru_cache_wrapper
+
     def _invalidate_source_class_effects(
         self,
         bindings: Iterable[_DynamicImportBinding],
@@ -8396,7 +8431,9 @@ class _DynamicImportSourceScanner:
                     "selected",
                     next(iter(selected_names)),
                 )
-            if selected_names:
+            if len(names) == 1 and names[0] in _DYNAMIC_LRU_CACHE_MODULES:
+                return _DynamicNamespaceOwnerResolution("nonselected", names[0])
+            if selected_names or _DYNAMIC_LRU_CACHE_MODULES.intersection(names):
                 return _DynamicNamespaceOwnerResolution("unresolved")
             return _DynamicNamespaceOwnerResolution("nonselected")
         return _DynamicNamespaceOwnerResolution("not_namespace")
@@ -8430,6 +8467,12 @@ class _DynamicImportSourceScanner:
             return False
         if self.source_bindings is None:
             return False
+        if module == "sys.modules" or (module == "sys" and name in {None, "modules"}):
+            for provider in _DYNAMIC_LRU_CACHE_MODULES:
+                if module == "sys" or name is None or name == provider:
+                    self.source_bindings.record_module_namespace_write(provider, None)
+            if module == "sys.modules":
+                return True
         if module not in self.source_bindings.module_paths:
             self.source_bindings.record_module_namespace_write(module, name)
             return True
@@ -8515,6 +8558,30 @@ class _DynamicImportSourceScanner:
                 return
             if isinstance(key_value, str):
                 self._module_namespace_write(module, key_value, value)
+
+    def _record_module_registry_mutator(
+        self,
+        method: str | None,
+        node: ast.Call,
+        arguments: Sequence[_DynamicImportBinding],
+    ) -> None:
+        """Record which cache-provider entries a reached registry mutation can replace."""
+        registry = "sys.modules"
+        if method == "mapping.update" and len(node.args) <= 1:
+            if node.args:
+                self._record_module_namespace_mapping_update(registry, arguments[0], node.args[0])
+            for keyword, value in zip(node.keywords, arguments[len(node.args) :], strict=True):
+                if keyword.arg is None:
+                    self._record_module_namespace_mapping_update(registry, value, keyword.value)
+                else:
+                    self._module_namespace_write(registry, keyword.arg, value)
+            return
+        key_name = None
+        if method in {"mapping.pop", "mapping.setdefault"} and node.args:
+            known, key = _dynamic_binding_literal_key_value(arguments[0])
+            if known and isinstance(key, str):
+                key_name = key
+        self._module_namespace_write(registry, key_name, None)
 
     def _native_module_values_snapshot_operand(
         self,
@@ -8810,6 +8877,14 @@ class _DynamicImportSourceScanner:
                 scope_info,
                 comprehension_outer=comprehension_outer,
             )
+            if (
+                node.attr in _DYNAMIC_LRU_CACHE_METHODS
+                and not self._source_code_depth
+                and self._has_current_stdlib_cache_wrapper(base)
+            ):
+                # Only classify the bound administration method. Calling the
+                # method remains opaque, including finalizers released by clearing.
+                return _DYNAMIC_OTHER
             if node.attr == "__code__":
                 return self._capture_source_code(base, node)
             if (
@@ -9370,6 +9445,8 @@ class _DynamicImportSourceScanner:
                 "mapping.update",
             }:
                 receiver = callee.receiver
+                if receiver is not None and receiver.origin_name == "sys.modules":
+                    self._record_module_registry_mutator(callee.name, node, argument_bindings)
                 receiver_state_is_modeled = receiver is not None and (
                     receiver.origin_name in {"scope:globals", "scope:locals"}
                     or self._module_namespace_owner(receiver, scope_info) is not None
@@ -9549,6 +9626,22 @@ class _DynamicImportSourceScanner:
                     else:
                         self._module_namespace_write(owner, None, None)
                     return _DYNAMIC_NONE
+            if (
+                (self._module_execution_active or self._active_module_function_stack)
+                and callee.kind in {"ambiguous", "other", "union", "unknown"}
+                and any(
+                    "sys.modules" in item.module_registry_origins
+                    and (
+                        not item.module_registry_names
+                        or not _DYNAMIC_LRU_CACHE_MODULES.isdisjoint(item.module_registry_names)
+                    )
+                    for binding in (callee, *argument_bindings)
+                    for item in _dynamic_binding_nodes(binding)
+                )
+            ):
+                # Opaque calls can use a carried registry receiver after aliasing
+                # or a join has erased the original attribute access.
+                self._module_namespace_write("sys.modules", None, None)
             if callee.kind in {"other", "unknown"}:
                 self._remember_unmodeled_temporal_invocation(
                     node,
@@ -9705,7 +9798,8 @@ class _DynamicImportSourceScanner:
                     environment[node.func.value.id] = updated_receiver
                 inputs = (receiver, *argument_bindings)
                 resolved = _dynamic_join_with_guarded_origin(
-                    inputs, result,
+                    inputs,
+                    result,
                     trusted_result=(
                         result == _DYNAMIC_NATIVE_UTF8_LENGTH
                         and _dynamic_has_no_import_or_execution_provenance(inputs)
@@ -10156,6 +10250,12 @@ class _DynamicImportSourceScanner:
                 if not node.args:
                     return _dynamic_scope_mapping(environment, scope_name="locals")
                 namespace = argument_bindings[0]
+                if any(
+                    self._has_current_stdlib_cache_wrapper(item)
+                    for item in _dynamic_binding_nodes(namespace)
+                ):
+                    # The native wrapper exposes a mutable instance namespace.
+                    self._invalidate_source_function_code((namespace,))
                 if namespace.module_registry_origins:
                     return _DynamicImportBinding(
                         "namespace",
@@ -11735,13 +11835,13 @@ class _DynamicImportSourceScanner:
                     self._module_execution_active or self._active_module_function_stack
                 ):
                     key_known, key_value = _dynamic_binding_literal_key_value(key)
-                    if (
-                        key_known
-                        and isinstance(key_value, str)
-                        and self.source_bindings is not None
-                        and key_value in self.source_bindings.module_paths
-                    ):
-                        self._module_namespace_write(key_value, None, None)
+                    if key_known and isinstance(key_value, str):
+                        self._module_namespace_write("sys.modules", key_value, value)
+                        if (
+                            self.source_bindings is not None
+                            and key_value in self.source_bindings.module_paths
+                        ):
+                            self._module_namespace_write(key_value, None, None)
                     elif not key_known:
                         raise DynamicImportCollectionError(
                             f"{self.relative_path}:{target.lineno}: selected module registry "
@@ -13066,6 +13166,51 @@ class _DynamicImportSourceScanner:
             return self._unknown_binding(bound_name)
         return binding
 
+    def _is_stdlib_lru_cache_declaration(
+        self,
+        decorators: Sequence[ast.expr],
+        environment: Mapping[str, _DynamicImportBinding],
+    ) -> bool:
+        """Prove one lexical stdlib wrapper applied to the current definition."""
+        if len(decorators) != 1 or not self._active_tree_is_selected:
+            return False
+        decorator = decorators[0]
+        if isinstance(decorator, ast.Call):
+            parameters = ("maxsize", "typed")
+            if len(decorator.args) > len(parameters):
+                return False
+            settings = dict(zip(parameters[: len(decorator.args)], decorator.args, strict=True))
+            for keyword in decorator.keywords:
+                if keyword.arg is None or keyword.arg not in parameters or keyword.arg in settings:
+                    return False
+                settings[keyword.arg] = keyword.value
+            maxsize = settings.get("maxsize", ast.Constant(None))
+            typed = settings.get("typed", ast.Constant(False))
+            if (
+                not isinstance(maxsize, ast.Constant)
+                or (maxsize.value is not None and type(maxsize.value) is not int)
+                or not isinstance(typed, ast.Constant)
+                or type(typed.value) is not bool
+            ):
+                return False
+            decorator = decorator.func
+        if isinstance(decorator, ast.Name):
+            factory = self._lookup(decorator.id, environment)
+        elif (
+            isinstance(decorator, ast.Attribute)
+            and isinstance(decorator.value, ast.Name)
+            and self._lookup(decorator.value.id, environment)
+            == _DynamicImportBinding("module", "functools")
+        ):
+            factory = _dynamic_binding_for_import("functools", decorator.attr)
+        else:
+            return False
+        return (
+            factory == _DynamicImportBinding("callable", _DYNAMIC_LRU_CACHE_FACTORY)
+            and self.source_bindings is not None
+            and self.source_bindings.stdlib_lru_cache_provider_is_current()
+        )
+
     def _process_statement(
         self,
         node: ast.stmt,
@@ -13190,6 +13335,9 @@ class _DynamicImportSourceScanner:
                     defaults=defaults,
                     node_locator=node_locator,
                     node_without_source_context=node if node_locator is None else None,
+                    stdlib_lru_cache_wrapper=self._is_stdlib_lru_cache_declaration(
+                        node.decorator_list, environment
+                    ),
                 )
                 environment[node.name] = _DynamicImportBinding(
                     "source_function",
@@ -13763,6 +13911,8 @@ class _DynamicImportSourceScanner:
             value = self._expression_binding(node.value, environment, pending, scope_info)
             if isinstance(node.op, ast.BitOr) and current.kind in {"mapping", "namespace"}:
                 module_owner = self._module_namespace_owner(current, scope_info)
+                if current.origin_name == "sys.modules":
+                    module_owner = "sys.modules"
                 if module_owner is not None:
                     self._record_module_namespace_mapping_update(
                         module_owner,

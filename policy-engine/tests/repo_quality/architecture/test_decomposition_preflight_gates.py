@@ -5723,6 +5723,192 @@ def _dynamic_import_internal_modules_fixture(
     return registry_path
 
 
+_DYNAMIC_CACHE_CONTROL_FIXTURE = """from functools import lru_cache as cache
+from importlib import import_module
+
+@cache(maxsize=4)
+def cached():
+    return import_module("cache_body_fixture")
+
+def load():
+    return cached()
+
+load.cache_clear = cached.cache_clear
+
+def stats():
+    return cached.cache_info()
+"""
+
+
+@pytest.mark.parametrize(
+    ("provider_import", "decorator"),
+    [
+        ("from functools import lru_cache as cache", "@cache(maxsize=4)"),
+        ("import functools as cache", "@cache.lru_cache(4, False)"),
+    ],
+)
+def test_dynamic_import_cache_controls_preserve_inventory_in_wrapped_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_import: str,
+    decorator: str,
+) -> None:
+    source = _DYNAMIC_CACHE_CONTROL_FIXTURE.replace(
+        "from functools import lru_cache as cache", provider_import
+    ).replace("@cache(maxsize=4)", decorator)
+    _dynamic_import_internal_modules_fixture(
+        tmp_path,
+        monkeypatch,
+        {
+            "polisyos.consumer": source,
+            "polisyos.z_registry": "import sys\nupdate = sys.modules.update\n"
+            "update({'other_module': None})\n",
+        },
+    )
+    outside_selector = tmp_path / "tests" / "cache_provider.py"
+    outside_selector.parent.mkdir(exist_ok=True)
+    outside_selector.write_text("import functools\nfunctools.lru_cache = None\n", encoding="utf-8")
+
+    assert [entry["pattern"] for entry in preflight.collect_dynamic_imports()] == [
+        "cache_body_fixture"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old", "changed"),
+    [
+        ("@cache(maxsize=4)\n", ""),
+        ("from functools import", "from foreign_provider import"),
+        ("@cache(maxsize=4)\n", "cache = None\n@cache(maxsize=4)\n"),
+        ("@cache(maxsize=4)", "@cache(maxsize=object())"),
+        (
+            "load.cache_clear = cached.cache_clear",
+            "alias = cached\nalias.cache_clear = None\nload.cache_clear = cached.cache_clear",
+        ),
+        (
+            "load.cache_clear = cached.cache_clear",
+            "setattr(cached, 'cache_clear', None)\nload.cache_clear = cached.cache_clear",
+        ),
+        (
+            "load.cache_clear = cached.cache_clear",
+            "namespace = vars(cached)\nnamespace['cache_clear'] = None\n"
+            "load.cache_clear = cached.cache_clear",
+        ),
+        (
+            "load.cache_clear = cached.cache_clear",
+            "from foreign_provider import retain\nretain(cached)\n"
+            "load.cache_clear = cached.cache_clear",
+        ),
+        (
+            "load.cache_clear = cached.cache_clear",
+            "load.cache_clear = cached.__wrapped__",
+        ),
+    ],
+    ids=[
+        "remove-decorator",
+        "foreign-factory",
+        "rebind-factory",
+        "unproven-factory-argument",
+        "mutate-through-alias",
+        "mutate-reflectively",
+        "mutate-wrapper-vars",
+        "escape-wrapper",
+        "arbitrary-attribute",
+    ],
+)
+def test_dynamic_import_cache_controls_refuse_without_exact_wrapper_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, changed: str
+) -> None:
+    _dynamic_import_internal_modules_fixture(
+        tmp_path,
+        monkeypatch,
+        {"polisyos.consumer": _DYNAMIC_CACHE_CONTROL_FIXTURE.replace(old, changed)},
+    )
+
+    with pytest.raises(
+        preflight.DynamicImportCollectionError,
+        match="guarded importer value escapes through attribute storage",
+    ):
+        preflight.collect_dynamic_imports()
+
+
+@pytest.mark.parametrize(
+    "selected_modules",
+    [
+        {"functools": "def lru_cache(maxsize): return lambda fn: fn\n"},
+        {"polisyos.z_mutate": "import functools\nfunctools._lru_cache_wrapper = None\n"},
+        {"polisyos.z_mutate": "import sys\nsys.modules['functools'] = None\n"},
+        {"polisyos.z_mutate": "import sys\nsys.modules['functools'].lru_cache = None\n"},
+        {"polisyos.z_mutate": "import sys\nvars(sys.modules['functools'])['lru_cache'] = None\n"},
+        {"polisyos.z_mutate": "import sys\nsys.modules.update({'functools': None})\n"},
+        {
+            "polisyos.z_mutate": "import sys\nfrom foreign_provider import replacements\n"
+            "sys.modules.update(replacements)\n",
+        },
+        {
+            "polisyos.z_mutate": "import sys\nregistry = sys.modules\nregistry |= {'functools': None}\n"
+        },
+        {"polisyos.z_mutate": "import sys\nsys.modules.pop('functools', None)\n"},
+        {
+            "polisyos.z_mutate": "import sys\nwrite = sys.modules.__setitem__\n"
+            "alias = write\nalias('functools', None)\n",
+        },
+        {
+            "polisyos.z_mutate": "import sys\nfrom foreign_provider import choose, alternative\n"
+            "write = sys.modules.__setitem__ if choose else alternative\n"
+            "write('functools', None)\n",
+        },
+        {
+            "polisyos.z_mutate": "import sys\nfrom foreign_provider import choose\n"
+            "if choose:\n    write = sys.modules.__setitem__\n"
+            "write('functools', None)\n",
+        },
+    ],
+    ids=[
+        "selected-shadow-module",
+        "selected-provider-write",
+        "selected-registry-replacement",
+        "selected-registry-provider-write",
+        "selected-registry-provider-vars",
+        "selected-registry-update",
+        "selected-registry-unknown-update",
+        "selected-registry-merge",
+        "selected-registry-delete",
+        "selected-registry-opaque-bound-alias",
+        "selected-registry-opaque-union",
+        "selected-registry-unresolved-union",
+    ],
+)
+def test_dynamic_import_cache_controls_refuse_selected_provider_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected_modules: dict[str, str]
+) -> None:
+    _dynamic_import_internal_modules_fixture(
+        tmp_path,
+        monkeypatch,
+        {"polisyos.consumer": _DYNAMIC_CACHE_CONTROL_FIXTURE, **selected_modules},
+    )
+
+    with pytest.raises(
+        preflight.DynamicImportCollectionError,
+        match=r"consumer\.py:.*guarded importer value escapes through attribute storage",
+    ):
+        preflight.collect_dynamic_imports()
+
+
+def test_dynamic_import_cache_control_call_retains_guarded_argument(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _DYNAMIC_CACHE_CONTROL_FIXTURE.replace(
+        "return cached.cache_info()", "return cached.cache_clear(import_module)"
+    )
+    _dynamic_import_internal_modules_fixture(tmp_path, monkeypatch, {"polisyos.consumer": source})
+
+    with pytest.raises(
+        preflight.DynamicImportCollectionError, match="escapes through a call argument"
+    ):
+        preflight.collect_dynamic_imports()
+
+
 def test_dynamic_import_collector_ignores_ambiguous_class_call_and_keeps_import_alias(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

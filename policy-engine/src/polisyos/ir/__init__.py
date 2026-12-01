@@ -15,9 +15,7 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any
 
-from polisyos.ir.api import (
-    install_ir_legacy_module_aliases as _install_ir_legacy_module_aliases,
-)
+from polisyos.ir import api as api
 
 if TYPE_CHECKING:
     from polisyos.ir.analytics.causal_graph import (
@@ -32,9 +30,6 @@ if TYPE_CHECKING:
         OutputContractDeclaration as OutputContractDeclaration,
     )
     from polisyos.ir.observation.contracts import IdentificationMode as IdentificationMode
-
-_install_ir_legacy_module_aliases()
-del _install_ir_legacy_module_aliases
 
 __all__ = [
     "GATE_REQUEST_SCHEMA_VERSION",

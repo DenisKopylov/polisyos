@@ -95,9 +95,9 @@ uncertainty schema unchanged. See the
 [structural causal models](../../../docs/reference/foundry/structural-causal-models.md).
 
 - [`api.py`](./api.py) and [`__init__.py`](./__init__.py) own the stable lazy
-  facade and install the deprecated-import alias hook. The default
-  `_IR_LEGACY_MODULE_ALIASES` and `_IR_LEGACY_AGGREGATE_MODULES` maps are empty,
-  so this configuration registers no legacy module import paths.
+  facade. Importing the root exposes its `api` submodule. The explicit
+  legacy-alias installer is available through `polisyos.ir.api`, where the
+  `_IR_LEGACY_MODULE_ALIASES` and `_IR_LEGACY_AGGREGATE_MODULES` maps are empty.
 - [`_internal/`](./_internal/) is private implementation code. Do not import it
   from other packages.
 - [`registry/public_surface.py`](./registry/public_surface.py) owns the

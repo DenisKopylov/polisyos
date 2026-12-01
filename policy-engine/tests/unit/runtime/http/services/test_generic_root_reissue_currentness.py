@@ -75,6 +75,7 @@ def test_generic_root_reissue_uses_current_ref_and_checks_recipe_before_n4(
     from tests._helpers.controlled_candidate_profile import (
         _build_configured_procurement_profile,
         _problem,
+        _seed_controlled_candidate_l6_source,
     )
     from tests.unit.runtime.http.test_control_job_execution_intent import _valid_intake_for_mode
 
@@ -103,12 +104,14 @@ def test_generic_root_reissue_uses_current_ref_and_checks_recipe_before_n4(
         problem = problem.model_copy(update={"runtime_hints": hints})
     cas_root = tmp_path / "cas"
     api = build_runtime_api_context(cas_root=cas_root, core_runs_root=cas_root / "runs")
+    l6_source_owner_root = _seed_controlled_candidate_l6_source(tmp_path / "controlled-l6-source")
     base, _declaration, world_build = _build_configured_procurement_profile(
         recorded_problem=problem,
         artifact_store=api.store,
         tenant_id=tenant_id,
         cell_id=cell_id,
         tmp_path=tmp_path / "profile",
+        l6_source_owner_root=l6_source_owner_root,
     )
     views = world_model_artifact_views(base.context_inputs.world_model_record)
     fields = {

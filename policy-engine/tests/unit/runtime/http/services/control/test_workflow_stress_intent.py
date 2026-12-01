@@ -239,7 +239,13 @@ def _exercise_runtime_stress_intent(
     tenant_id, foreign_id = env["tenant_a"], env["tenant_b"]
     opa = _CaptureOPA()
     client, cell, identities = _build_secure_client(
-        env, opa_client=opa, claims_by_token={}, repo_root=repo_root
+        env,
+        opa_client=opa,
+        claims_by_token={},
+        repo_root=repo_root,
+        catalog_source_selection=(
+            env["app"].state.runtime_container.config.catalog_source_selection
+        ),
     )
     headers_by_tenant = {}
     for subject_tenant, name in ((tenant_id, "owner"), (foreign_id, "foreign")):

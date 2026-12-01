@@ -1618,6 +1618,7 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
     from polisyos.core.run.context import RunContext
     from polisyos.core.security.access_scope import AccessScope
     from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.foundry.methods.catalog.causal import tmle_core
     from polisyos.foundry.methods.catalog.causal.treatment_effects import TMLEEstimator
     from polisyos.foundry.methods.causal import HTEObservationalData
     from polisyos.ir.analytics.estimand import (
@@ -2051,10 +2052,45 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
         )
         assert (candidate.control_event_count, candidate.control_count) == (8, 40)
         assert (candidate.treated_event_count, candidate.treated_count) == (16, 40)
-        assert candidate.e_value == pytest.approx(3.2308491275122937)
         method_ref = result.state.artifacts_index[ARTIFACT_CAUSAL_METHOD_RESULT_REF]
-        method = artifacts.load_core_json_artifact(fresh_store, method_ref)
-        assert "binary_risk_arms" not in method["result"]
+        method = artifacts.load_core_json_artifact(fresh_store, method_ref)["result"]
+        assert "binary_risk_arms" not in method
+
+        selection = method["selection_manifest"]
+        propensity = selection["selected_propensity_backend"]
+        assert method["nuisance_diagnostics"]["propensity_backends"] == [propensity] * 2
+        assert (
+            method["nuisance_diagnostics"]["outcome_backends"] == ["compat_linear_regression"] * 4
+        )
+        assert selection["selected_outcome_backend"] == "compat_linear_regression"
+        # The persisted linear label is shared by both implementations.
+        profile = (propensity, tmle_core.CompatLinearRegression.__module__)
+        references = {
+            ("logistic_regression", "sklearn.linear_model._base"): (
+                0.2726352282513855,
+                0.5210598681779902,
+                1.9111978724097343,
+                3.2308491275122937,
+            ),
+            (
+                "compat_logistic_regression",
+                "polisyos.foundry.methods.catalog.causal._sklearn_compat",
+            ): (
+                0.27263577972590086,
+                0.5210596328762037,
+                1.9111931434680367,
+                3.2308393415723615,
+            ),
+        }
+        assert profile in references, f"Unexpected selected TMLE learner profile: {profile}"
+        expected_control, expected_treated, expected_ratio, expected_e_value = references[profile]
+        assert candidate.risk_control == pytest.approx(expected_control)
+        assert candidate.risk_treated == pytest.approx(expected_treated)
+        assert candidate.risk_ratio == pytest.approx(expected_ratio)
+        assert candidate.e_value == pytest.approx(expected_e_value)
+        assert method["ate"] == pytest.approx(expected_treated - expected_control)
+        assert method["interval_method"] == "wald_eif_regular_iid"
+        assert method["ci_lower"] < method["ate"] < method["ci_upper"]
 
         # The same event bytes with another real manifest profile cannot replace
         # the event selected in the recorded workflow input.
@@ -2169,8 +2205,8 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
             assert diagnostic["method_fqn"] == state.causal_method_fqn
             assert diagnostic["effect_scale"] == "risk_ratio"
             assert diagnostic["profile"] == "selected_binary_tmle_risk_ratio.v1"
-            assert diagnostic["risk_ratio"] == pytest.approx(1.9111978724097343)
-            assert diagnostic["e_value"] == pytest.approx(3.2308491275122937)
+            assert diagnostic["risk_ratio"] == pytest.approx(expected_ratio)
+            assert diagnostic["e_value"] == pytest.approx(expected_e_value)
             for role, ref in (
                 ("result_ref", new_ref),
                 ("observation_ref", source),

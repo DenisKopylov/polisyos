@@ -3,11 +3,32 @@ from __future__ import annotations
 from polisyos_tests_runtime_http_conftest import build_runtime_api_env
 
 
+def _analysis_app_kwargs(tmp_path):
+    """Bind the API to one owner-built local Catalog and its source metadata."""
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_catalog_serving_source,
+    )
+    from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
+
+    owner_root = tmp_path / "analysis-catalog-owner"
+    _write_substrate_catalog_fixture(owner_root, include_graphs=False)
+    selection, _source = build_candidate_cycle_catalog_serving_source(owner_root)
+    selection = selection.model_copy(
+        update={"source_owner_root": owner_root.resolve(strict=True)}
+    )
+    return {
+        "allow_unscoped_artifacts": True,
+        "catalog_run_profile": selection.catalog_run_profile,
+        "catalog_source_selection": selection,
+        "repo_root": owner_root,
+    }
+
+
 def test_attractor_analysis_route_persists_and_loads_result(tmp_path) -> None:
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"allow_unscoped_artifacts": True},
+        app_kwargs=_analysis_app_kwargs(tmp_path),
     )
     client = env["client"]
 
@@ -38,7 +59,7 @@ def test_attractor_analysis_route_builds_basin_map_for_ensemble(tmp_path) -> Non
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"allow_unscoped_artifacts": True},
+        app_kwargs=_analysis_app_kwargs(tmp_path),
     )
     client = env["client"]
 
@@ -84,7 +105,7 @@ def test_continuation_branch_route_persists_and_loads_sidecar(tmp_path) -> None:
     env = build_runtime_api_env(
         tmp_path,
         include_test_client=True,
-        app_kwargs={"allow_unscoped_artifacts": True},
+        app_kwargs=_analysis_app_kwargs(tmp_path),
     )
     client = env["client"]
 

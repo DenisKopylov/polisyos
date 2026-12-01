@@ -221,7 +221,12 @@ def test_runtime_stress_intent_is_bound_before_dispatch_and_reopened_from_durabl
     tmp_path: Path, pytestconfig: pytest.Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Prove authorization, exact plan and re-opening before exercising numerical scenarios."""
-    env = runtime_http.build_runtime_api_env(tmp_path, include_test_client=False)
+    env = runtime_http.build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=False,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
     try:
         _exercise_runtime_stress_intent(env, Path(pytestconfig.rootpath), monkeypatch)
     finally:

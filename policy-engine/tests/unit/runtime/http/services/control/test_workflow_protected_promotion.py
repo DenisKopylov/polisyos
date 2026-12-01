@@ -24,6 +24,7 @@ from polisyos.scientist.api import run_experiment
 from polisyos.scientist.nodes.builtins.decide import run_policy_blueprint_runtime as blueprint
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
 from polisyos.scientist.policy_design.schema import persist_policy_candidate_schema
+from tests._helpers import runtime_http
 from tests._helpers.control_worker import dispatch_one_control_job
 from tests._helpers.protected_promotion import appoint_sandbox_n9
 from tests._helpers.runtime_http import _build_registry_providers
@@ -38,7 +39,7 @@ _PURPOSE = "sandbox_internal_policy_status_promotion"
 
 
 def test_authenticated_workflow_l6_effect_and_cold_receipt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config
 ) -> None:
     # Use the existing bounded Blueprint harness for non-promotion dependencies.
     # Its stock Blueprint node, Funnel, actual L4 and L6 still execute.
@@ -99,6 +100,20 @@ def test_authenticated_workflow_l6_effect_and_cold_receipt(
         sqlite_path=str(db_path),
         postgres_dsn=None,
     )
+    catalog_env = runtime_http.build_runtime_api_env_with_fixture_catalog(
+        tmp_path / "catalog-fixture",
+        include_test_client=False,
+        app_kwargs={"repo_root": pytestconfig.rootpath.resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
+    try:
+        catalog_container = catalog_env["app"].state.runtime_container
+        catalog_source_selection = (
+            catalog_container.control_registry_providers.catalog_source_selection
+        )
+        assert catalog_source_selection is not None
+    finally:
+        runtime_http.close_runtime_api_env(catalog_env)
     with tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id):
         service = ControlPlaneService(
             cas_root=artifact_store.root,
@@ -108,7 +123,10 @@ def test_authenticated_workflow_l6_effect_and_cold_receipt(
             protected_promotion_runtime=authority.port,
             protected_promotion_purpose=_PURPOSE,
             policy_resolver=resolver,
-            registry_providers=_build_registry_providers(),
+            registry_providers=replace(
+                _build_registry_providers(),
+                catalog_source_selection=catalog_source_selection,
+            ),
         )
     receipts = []
 

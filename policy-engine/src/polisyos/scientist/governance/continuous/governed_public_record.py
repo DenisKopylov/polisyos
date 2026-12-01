@@ -58,6 +58,8 @@ from polisyos.scientist.governance.continuous.governed_public_record_contracts i
 
 GovernedPublicRecordProjection = GovernedPublicRecord
 _T = TypeVar("_T", bound=BaseModel)
+_PRIVATE_DRAFT_KIND = "scientist.publication.private_draft"
+_PUBLICATION_CANON = canon.CanonSpec(forbid_floats=False, exclude_none=False)
 _ID = re.compile(r"^gpr_[A-Za-z0-9_-]{32}$")
 _USES = ["bounded_public_custody"]
 _DENIED = [
@@ -290,7 +292,7 @@ def _stored_schema_version(value: BaseModel | dict[str, object], name: str) -> s
         return value.schema_version.rsplit(".", maxsplit=1)[1].removeprefix("v")
     if isinstance(value, _PrivateDraft):
         return _document_version(value.public_document).removeprefix("v")
-    if isinstance(value, dict) and name == "scientist.publication.private_draft":
+    if isinstance(value, dict) and name == _PRIVATE_DRAFT_KIND:
         document = value.get("public_document")
         if not isinstance(document, dict):
             raise GovernedPublicRecordError("public_document_schema_unsupported")
@@ -464,22 +466,40 @@ class GovernedPublicRecordOwner:
         return verifier, rows
 
     def _put(self, value: BaseModel | dict[str, object], name: str) -> artifacts.ArtifactRef:
-        return self.store.put_bytes(
-            _bytes(value),
-            artifacts.ArtifactWriteOptions(
-                kind=name,
-                media_type="application/json",
-                schema=artifacts.SchemaInfo(name=name, version=_stored_schema_version(value, name)),
-            ),
+        options = artifacts.ArtifactWriteOptions(
+            kind=name,
+            media_type="application/json",
+            schema=artifacts.SchemaInfo(name=name, version=_stored_schema_version(value, name)),
         )
+        wire = (
+            value.model_dump(mode="json", exclude_none=False)
+            if isinstance(value, BaseModel)
+            else value
+        )
+        if canon.to_canonical_bytes(wire, _PUBLICATION_CANON) != _bytes(wire):
+            raise GovernedPublicRecordError("record_canonical_bytes_invalid")
+        return self.store.put_json(wire, options, _PUBLICATION_CANON, return_selected_profile=True)
 
-    def _read(self, ref: artifacts.ArtifactRef, cls: type[_T], name: str) -> _T:
-        from polisyos.core.artifacts import validate_core_model_json_artifact
-
-        self._raw(ref)
+    def _read(
+        self,
+        ref: artifacts.ArtifactRef,
+        cls: type[_T],
+        name: str,
+        *,
+        allow_retained_private_draft: bool = False,
+    ) -> _T:
+        raw = self._raw(ref)
         manifest = self.store.get_manifest(ref)
-        raw = self.store.get_bytes(ref)
-        result = validate_core_model_json_artifact(cls, self.store, ref, raw_payload_bytes=raw)
+        if allow_retained_private_draft and cls is _PrivateDraft and name == _PRIVATE_DRAFT_KIND:
+            candidate = artifacts.read_core_json_artifact(
+                self.store, ref, raw_payload_bytes=raw, allow_profile_absent=True
+            )
+            if candidate.status != "profile_absent_unqualified_candidate":
+                raise GovernedPublicRecordError("record_canonical_bytes_invalid")
+        else:
+            raw = artifacts.read_core_json_artifact_bytes(self.store, ref, raw_payload_bytes=raw)
+        # Decode the owner's wire schema from exact selected bytes, including literal tag objects.
+        result = cls.model_validate_json(raw)
         if (
             manifest.kind != name
             or ref.kind != name
@@ -587,7 +607,7 @@ class GovernedPublicRecordOwner:
         ):
             raise GovernedPublicRecordError("record_issuer_purpose_untrusted")
         if not verifier.verify(
-            evidence.artifact_ref, raw, manifest, signature, strict_identity=False
+            evidence.artifact_ref.artifact_id, raw, manifest, signature, strict_identity=False
         ).ok:
             raise GovernedPublicRecordError("record_signature_invalid")
         if row.revoked and not historical:
@@ -1142,9 +1162,21 @@ class GovernedPublicRecordOwner:
             )
         ).split(":")[1]
         cache_path = self.index_root / "drafts" / (key + ".json")
+        ref = None
+        retained_unprofiled = False
         if cache_path.exists():
-            ref = artifacts.ArtifactRef.model_validate_json(cache_path.read_bytes())
-            draft = self._read(ref, _PrivateDraft, "scientist.publication.private_draft")
+            cached_ref = artifacts.ArtifactRef.model_validate_json(cache_path.read_bytes())
+            manifest, declaration = artifacts.read_core_manifest_profile(
+                self.store, cached_ref, allow_profile_absent=True
+            )
+            ref = artifacts.artifact_ref_for_manifest(manifest)
+            retained_unprofiled = declaration.status == "absent"
+            draft = self._read(
+                ref,
+                _PrivateDraft,
+                _PRIVATE_DRAFT_KIND,
+                allow_retained_private_draft=retained_unprofiled,
+            )
             if draft.snapshot != snapshot:
                 raise GovernedPublicRecordError("source_changed_since_preparation")
         else:
@@ -1157,7 +1189,9 @@ class GovernedPublicRecordOwner:
                 public_document=public_document,
                 public_document_digest=_digest(_bytes(public_document)),
             )
-            ref = self._put(draft, "scientist.publication.private_draft")
+        self._validate_draft(draft)
+        if ref is None:
+            ref = self._put(draft, _PRIVATE_DRAFT_KIND)
             try:
                 self._atomic_new(cache_path, _bytes(ref))
             except FileExistsError:
@@ -1166,7 +1200,12 @@ class GovernedPublicRecordOwner:
                     decision_packet_ref=decision_packet_ref,
                     issued_at=issued_at,
                 )
-        self._validate_draft(draft)
+        elif retained_unprofiled:
+            # Retain the historical cache ref and select a declared view of its exact bytes.
+            declared_ref = self._put(draft, _PRIVATE_DRAFT_KIND)
+            if declared_ref.artifact_id != ref.artifact_id:
+                raise GovernedPublicRecordError("record_canonical_bytes_invalid")
+            ref = declared_ref
         return GovernedPublicRecordDraft(
             candidate_ref=ref,
             public_document=draft.public_document,
@@ -1302,9 +1341,7 @@ class GovernedPublicRecordOwner:
             slot.issuer_id, slot.publisher_trusted_keys, slot.mandate_trusted_keys
         ):
             raise GovernedPublicRecordError("publication_verifier_epoch_mismatch")
-        draft = self._read(
-            candidate.candidate_ref, _PrivateDraft, "scientist.publication.private_draft"
-        )
+        draft = self._read(candidate.candidate_ref, _PrivateDraft, _PRIVATE_DRAFT_KIND)
         row = self._publisher_keys.get(slot.signer.key_id)
         if (
             row is None
@@ -1339,9 +1376,7 @@ class GovernedPublicRecordOwner:
         if latest != draft.snapshot:
             raise GovernedPublicRecordError("source_changed_during_admission")
         record_ref = self._put(record, "polisyos.governed_public_record")
-        self.store.sign_artifact(
-            record_ref.artifact_id, slot.signer, signer_identity=slot.issuer_id
-        )
+        self.store.sign_artifact(record_ref, slot.signer, signer_identity=slot.issuer_id)
         publication = self._capture(record_ref)
         self._signed(publication, GovernedPublicRecord, "polisyos.governed_public_record")
         admission = _PrivateAdmission(
@@ -1355,9 +1390,7 @@ class GovernedPublicRecordOwner:
             published_at=record.issued_at,
         )
         admission_ref = self._put(admission, "scientist.publication.private_admission")
-        self.store.sign_artifact(
-            admission_ref.artifact_id, slot.signer, signer_identity=slot.issuer_id
-        )
+        self.store.sign_artifact(admission_ref, slot.signer, signer_identity=slot.issuer_id)
         index = _IssuanceIndex(record_id=record.record_id, admission=self._capture(admission_ref))
         index_raw = _bytes(index)
         transaction, transaction_raw, parsed_index = self._persist_issuance_transaction(index_raw)
@@ -1400,9 +1433,7 @@ class GovernedPublicRecordOwner:
             mandate=True,
             historical=True,
         )
-        draft = self._read(
-            admission.draft_ref, _PrivateDraft, "scientist.publication.private_draft"
-        )
+        draft = self._read(admission.draft_ref, _PrivateDraft, _PRIVATE_DRAFT_KIND)
         self._validate_draft(draft)
         self._mandate_binding(mandate, draft, record)
         if (

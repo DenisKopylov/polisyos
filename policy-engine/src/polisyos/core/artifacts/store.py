@@ -2570,14 +2570,44 @@ class FileSystemCAS:
             raise ArtifactIntegrityError(f"Selected manifest profile mismatch for {aid}")
         return manifest
 
-    @_transactional_read(profile_argument_index=0)
     def get_raw_manifest_bytes(
         self,
         artifact_id: ArtifactID | ArtifactRef | str,
         *,
         manifest_profile_sha256: str | None = None,
     ) -> bytes:
-        """Read the exact selected sidecar bytes without constructing its typed model."""
+        """Read the exact selected sidecar under the applicable owner boundary."""
+        token = self._public_read_store_token
+        capture = _PUBLIC_READ_CAPTURE.get()
+        replay = _GOVERNED_PUBLIC_READ.get()
+        owned_replay = replay if replay is not None and replay.store_token is token else None
+        if (capture is not None and capture.store_token is token) or owned_replay is not None:
+            if not isinstance(artifact_id, ArtifactRef):
+                if owned_replay is not None:
+                    raise ArtifactPublicReadClosureUnavailableError(
+                        owned_replay.record_id, operation="read_raw_manifest"
+                    )
+                raise ValueError("public_read_capture_requires_full_artifact_ref")
+            selected_profile = _transactional_read_profile(
+                manifest_profile_sha256,
+                parameter_name="manifest_profile_sha256",
+                allow_none=True,
+                selected_profile=artifact_id.manifest_profile_sha256,
+            )
+            if selected_profile != artifact_id.manifest_profile_sha256:
+                raise ValueError("governed_raw_manifest_read_requires_matching_ref_profile")
+            return self.get_manifest_bytes(artifact_id)
+        return self._read_raw_manifest_bytes(
+            artifact_id, manifest_profile_sha256=manifest_profile_sha256
+        )
+
+    @_transactional_read(profile_argument_index=0)
+    def _read_raw_manifest_bytes(
+        self,
+        artifact_id: ArtifactID | ArtifactRef | str,
+        *,
+        manifest_profile_sha256: str | None = None,
+    ) -> bytes:
         aid, selected_profile, ref = _artifact_reference(artifact_id)
         if manifest_profile_sha256 is not None:
             if re.fullmatch(r"sha256:[0-9a-f]{64}", manifest_profile_sha256) is None:

@@ -120,9 +120,7 @@ def appoint_synthetic_publication(
         verifier_epoch=slot.verifier_epoch,
     )
     mandate_ref = owner._put(mandate, "polisyos.publication_mandate")
-    owner.store.sign_artifact(
-        mandate_ref.artifact_id, institution, signer_identity="synthetic-institution"
-    )
+    owner.store.sign_artifact(mandate_ref, institution, signer_identity="synthetic-institution")
     configured = GovernedPublicRecordOwner(
         store=owner.store,
         claim_owner=owner.claim_owner,
@@ -161,6 +159,77 @@ def test_empty_slot_prepares_private_candidate_without_public_index(case):
     assert empty.issued_record_ids() == ()
     assert len(list((empty.index_root / "drafts").iterdir())) == 1
     assert not (empty.index_root / "issued").exists()
+
+
+def test_retained_private_draft_selects_a_declared_view_only_after_content_replay(
+    case, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.common.canonical_profile import CanonicalProfileRefusalError
+    from polisyos.scientist.governance.continuous.governed_public_record import (
+        _bytes,
+        _stored_schema_version,
+    )
+
+    owner, _, packet_ref, _, _ = case
+    arguments = {
+        "decision_id": "packet-snapshot",
+        "decision_packet_ref": packet_ref,
+        "issued_at": NOW,
+    }
+
+    def write_retained_draft(value: _PrivateDraft, name: str) -> ArtifactRef:
+        return owner.store.put_bytes(
+            _bytes(value),
+            ArtifactWriteOptions(
+                kind=name,
+                media_type="application/json",
+                schema=SchemaInfo(name=name, version=_stored_schema_version(value, name)),
+            ),
+        )
+
+    with monkeypatch.context() as retained_writer:
+        retained_writer.setattr(owner, "_put", write_retained_draft)
+        retained = owner.prepare(**arguments)
+
+    (cache_path,) = (owner.index_root / "drafts").glob("*.json")
+    cache_bytes = cache_path.read_bytes()
+    old_ref = retained.candidate_ref
+    raw = owner.store.get_bytes(old_ref)
+    assert old_ref.manifest_profile_sha256 is None
+    assert owner.store.get_manifest(old_ref).canon is None
+
+    store = FileSystemCAS(owner.store.root, ownership_enforced=True, ownership_requires_scope=False)
+    fresh = GovernedPublicRecordOwner(
+        store=store,
+        claim_owner=owner.claim_owner,
+        index_root=owner.index_root,
+        slot=PublicationSigningSlot.empty(),
+    )
+    prior_ids = {str(artifact_id) for artifact_id in store.iter_artifact_ids()}
+    current = fresh.prepare(**arguments)
+    assert fresh.prepare(**arguments) == current
+    assert current.candidate_ref.artifact_id == old_ref.artifact_id
+    assert current.candidate_ref.manifest_profile_sha256 is not None
+    assert current.public_document == retained.public_document
+    assert current.public_document_digest == retained.public_document_digest
+    assert store.get_bytes(current.candidate_ref) == raw
+    assert store.get_manifest(current.candidate_ref).canon is not None
+    assert store.get_signature(current.candidate_ref) is None
+    assert {str(artifact_id) for artifact_id in store.iter_artifact_ids()} == prior_ids
+    assert cache_path.read_bytes() == cache_bytes
+    assert fresh.issued_record_ids() == ()
+    assert not (owner.index_root / "issued").exists()
+    with pytest.raises(CanonicalProfileRefusalError, match="canon_profile_absent"):
+        fresh._read(old_ref, _PrivateDraft, old_ref.kind)
+
+    draft = _PrivateDraft.model_validate_json(raw)
+    forged = draft.model_copy(update={"public_document_digest": "sha256:" + "f" * 64})
+    forged_ref = write_retained_draft(forged, old_ref.kind)
+    cache_path.write_bytes(_bytes(forged_ref))
+    with pytest.raises(GovernedPublicRecordError, match="projection_complete_transform_mismatch"):
+        fresh.prepare(**arguments)
+    assert store.get_manifest(forged_ref).canon is None
+    assert fresh.issued_record_ids() == ()
 
 
 def test_real_owner_signed_mandate_issuance_readback_and_custody(
@@ -518,6 +587,44 @@ def test_full_transform_detects_material_changes(case, change):
     corrupt = draft.model_copy(update={"public_document": document})
     with pytest.raises(GovernedPublicRecordError, match="projection_complete_transform_mismatch"):
         owner._validate_draft(corrupt)
+
+
+def test_signed_profileless_mandate_is_not_substituted_for_the_selected_view(case) -> None:
+    from polisyos.common.canonical_profile import CanonicalProfileRefusalError
+
+    owner, _, packet_ref, institution, slot = case
+    configured, _ = appoint_synthetic_publication(owner, packet_ref, institution, slot)
+    selected = configured.slot.mandate_ref
+    assert selected is not None and selected.manifest_profile_sha256 is not None
+    manifest = owner.store.get_manifest(selected)
+    assert manifest.canon is not None and manifest.artifact_schema is not None
+    raw = owner.store.get_bytes(selected)
+    unprofiled = owner.store.put_bytes(
+        raw,
+        ArtifactWriteOptions(
+            kind=selected.kind, media_type=selected.media_type, schema=manifest.artifact_schema
+        ),
+        return_selected_profile=True,
+    )
+    assert unprofiled.artifact_id == selected.artifact_id
+    assert unprofiled.manifest_profile_sha256 != selected.manifest_profile_sha256
+    assert owner.store.get_manifest(unprofiled).canon is None
+    owner.store.sign_artifact(unprofiled, institution, signer_identity="synthetic-institution")
+    assert owner.store.get_signature(unprofiled) is not None
+    rejected = GovernedPublicRecordOwner(
+        store=owner.store,
+        claim_owner=owner.claim_owner,
+        index_root=owner.index_root,
+        slot=replace(configured.slot, mandate_ref=unprofiled),
+    )
+    rejected._synthetic_public_read_root_custody_for_tests = True
+
+    with pytest.raises(GovernedPublicRecordError, match="publication_issuance_invalid") as failure:
+        rejected.issue(decision_id="packet-snapshot", decision_packet_ref=packet_ref, issued_at=NOW)
+    cause = failure.value.__cause__
+    assert isinstance(cause, CanonicalProfileRefusalError) and cause.code == "canon_profile_absent"
+    assert rejected.issued_record_ids() == ()
+    assert not (owner.index_root / "issued").exists()
 
 
 def test_wrong_exact_content_mandate_cannot_issue(case):

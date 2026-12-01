@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, KeyPair, SchemaInfo
 from polisyos.core.artifacts.signing import Ed25519Signer
-from polisyos.core.canon import from_canonical_bytes
+from polisyos.core.canon import CanonSpec, from_canonical_bytes
 from polisyos.core.contracts.decision_validity import (
     DecisionValidityEnvelope,
     DecisionValidityEvaluation,
@@ -329,15 +329,8 @@ def _prepare_and_authorize(case: _PublicationCase) -> dict[str, object]:
             staleness_after_seconds=5,
             verifier_epoch=verifier_epoch,
         )
-        raw = json.dumps(
+        mandate_ref = case.context.store.put_json(
             mandate.model_dump(mode="json", exclude_none=False),
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-            allow_nan=False,
-        ).encode()
-        mandate_ref = case.context.store.put_bytes(
-            raw,
             ArtifactWriteOptions(
                 kind="polisyos.publication_mandate",
                 media_type="application/json",
@@ -346,9 +339,11 @@ def _prepare_and_authorize(case: _PublicationCase) -> dict[str, object]:
                     version=mandate.schema_version.rsplit(".", maxsplit=1)[1].removeprefix("v"),
                 ),
             ),
+            CanonSpec(forbid_floats=False, exclude_none=False),
+            return_selected_profile=True,
         )
         case.context.store.sign_artifact(
-            mandate_ref.artifact_id,
+            mandate_ref,
             Ed25519Signer(case.institution.private_key),
             signer_identity=mandate.authority_issuer_id,
         )
@@ -751,6 +746,49 @@ def test_private_reconciler_rejects_symlinked_owner_directory_before_escape(
         assert transaction_path.read_bytes() == transaction_bytes
         assert completion_path.read_bytes() == completion_bytes
         assert owner.store._ownership_index._get_public_read_closure(record_id) == closure_before
+
+
+def test_candidate_preparation_reopens_the_exact_private_draft_in_a_fresh_runtime(
+    publication_case: _PublicationCase,
+) -> None:
+    case = publication_case
+    with case.client() as client:
+        first_container = client.app.state.runtime_container
+        owner = first_container.public_decision_verification_service.governed_owner
+        assert owner is not None
+        owner._synthetic_public_read_root_custody_for_tests = False
+        prepared = case.post(client, "governed_public_record_candidate")
+        assert prepared.status_code == 201, prepared.text
+        first = prepared.json()
+        assert first["publication_class"] == "governed_public_record_candidate"
+        assert "record_id" not in first and "public_path" not in first
+        ref = ArtifactRef.model_validate(first["candidate_ref"])
+        assert ref.manifest_profile_sha256 is not None
+        event_time = first["public_document"]["ledger"]["events"][0]["occurred_at"]
+        assert event_time["_type"] == "datetime" and isinstance(event_time["iso_utc"], str)
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            raw = owner.store.get_bytes(ref)
+            assert owner.store.get_manifest(ref).canon is not None
+            assert owner.store.get_signature(ref) is None
+            assert json.loads(raw)["public_document"] == first["public_document"]
+        assert not (owner.index_root / "issued").exists()
+
+    with case.client() as client:
+        fresh_container = client.app.state.runtime_container
+        fresh = fresh_container.public_decision_verification_service.governed_owner
+        assert fresh is not None and fresh is not owner and fresh.store is not owner.store
+        fresh._synthetic_public_read_root_custody_for_tests = False
+        reopened = case.post(client, "governed_public_record_candidate")
+        assert reopened.status_code == 201, reopened.text
+        assert reopened.json() == first
+        with tenant_scope(None, tenant_id=_TENANT, cell_id=case.cell_id):
+            assert fresh.store.get_bytes(ref) == raw
+            assert fresh.store.get_signature(ref) is None
+        refused = case.post(client, "governed_public_record")
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == "public_read_root_custody_not_established"
+        assert fresh.issued_record_ids() == ()
+        assert not (fresh.index_root / "issued").exists()
 
 
 def test_candidate_preparation_remains_available_without_public_root_custody(

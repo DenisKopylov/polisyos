@@ -641,6 +641,104 @@ class TestFileSystemCASRoundTrip:
         )
         assert store.get_bytes(candidate) == b"ordinary unclaimed candidate"
 
+    def test_governed_profile_reader_replays_exact_manifest_bytes_with_existing_grant(
+        self, tmp_path: Path
+    ) -> None:
+        """Canonical replay uses the recorded selected sidecar operation."""
+        from polisyos.common.canonical_profile import CanonicalProfileRefusalError
+        from polisyos.core.artifacts import SchemaInfo, read_core_json_artifact_bytes
+
+        root = tmp_path / "cas"
+        store = FileSystemCAS(root, ownership_enforced=True, ownership_requires_scope=False)
+        owner_token = store._register_governed_public_read_owner()
+        record_id = "gpr_" + "m" * 32
+        dropped_id = "gpr_" + "d" * 32
+        with tenant_scope(None, tenant_id="tenant-a"):
+            opts = PutOptions(
+                kind="test.governed.profile",
+                media_type="application/json",
+                schema=SchemaInfo(name="test.governed.profile", version="1"),
+            )
+            selected = store.put_json({"keep": True}, opts, return_selected_profile=True)
+            sibling = store.put_json(
+                {"keep": True},
+                PutOptions(
+                    kind=opts.kind,
+                    media_type=opts.media_type,
+                    schema=SchemaInfo(name="test.governed.profile", version="2"),
+                ),
+                return_selected_profile=True,
+            )
+            assert selected.artifact_id == sibling.artifact_id
+            assert selected.manifest_profile_sha256 != sibling.manifest_profile_sha256
+            manifest_bytes = store.get_raw_manifest_bytes(selected)
+            assert manifest_bytes == store.get_manifest_bytes(selected)
+
+            with store._capture_public_read_set() as captured:
+                with pytest.raises(
+                    ValueError, match="public_read_capture_requires_full_artifact_ref"
+                ):
+                    store.get_raw_manifest_bytes(selected.artifact_id)
+                with pytest.raises(ValueError, match="conflicting manifest profile selectors"):
+                    store.get_raw_manifest_bytes(
+                        selected, manifest_profile_sha256=sibling.manifest_profile_sha256
+                    )
+                assert (
+                    store.get_raw_manifest_bytes(
+                        selected, manifest_profile_sha256=selected.manifest_profile_sha256
+                    )
+                    == manifest_bytes
+                )
+                assert read_core_json_artifact_bytes(store, selected) == b'{"keep":true}'
+            closure = store._record_governed_public_read_closure(
+                record_id, captured, owner_token=owner_token
+            )
+            assert {row["operation"] for row in closure["operation_refs"]} == {
+                "get_bytes",
+                "get_manifest",
+                "get_manifest_bytes",
+            }
+            assert {row["manifest_profile_sha256"] for row in closure["operation_refs"]} == {
+                selected.manifest_profile_sha256
+            }
+
+            with store._capture_public_read_set() as missing_manifest:
+                store.get_bytes(selected)
+                store.get_manifest(selected)
+            store._record_governed_public_read_closure(
+                dropped_id, missing_manifest, owner_token=owner_token
+            )
+
+        reader = FileSystemCAS(root, ownership_enforced=True, ownership_requires_scope=False)
+        reader_token = reader._register_governed_public_read_owner()
+        with reader._authorize_governed_public_read(record_id, owner_token=reader_token):
+            assert reader.get_raw_manifest_bytes(selected) == manifest_bytes
+            assert read_core_json_artifact_bytes(reader, selected) == b'{"keep":true}'
+            wrong_kind = selected.model_copy(update={"kind": "test.other_kind"})
+            default_view = selected.model_copy(update={"manifest_profile_sha256": None})
+            for ref in (selected.artifact_id, sibling, wrong_kind, default_view):
+                with pytest.raises(ArtifactPublicReadClosureUnavailableError):
+                    reader.get_raw_manifest_bytes(ref)
+            with tenant_scope(None, tenant_id="tenant-b"), pytest.raises(ArtifactOwnershipError):
+                reader.get_raw_manifest_bytes(selected)
+        with reader._authorize_governed_public_read(dropped_id, owner_token=reader_token):
+            with pytest.raises(ArtifactPublicReadClosureUnavailableError):
+                read_core_json_artifact_bytes(reader, selected)
+
+        manifest_path = store._manifest_path_for_ref(
+            selected.artifact_id, selected.manifest_profile_sha256
+        )
+        incomplete = json.loads(manifest_bytes)
+        incomplete["canon"].pop("sort_keys")
+        malformed = json.dumps(incomplete, indent=2, sort_keys=True).encode()
+        manifest_path.write_bytes(malformed)
+        with tenant_scope(None, tenant_id="tenant-a"):
+            assert store.get_raw_manifest_bytes(selected) == malformed
+        with reader._authorize_governed_public_read(record_id, owner_token=reader_token):
+            assert reader.get_raw_manifest_bytes(selected) == malformed
+            with pytest.raises(CanonicalProfileRefusalError, match="canon_profile_incomplete"):
+                read_core_json_artifact_bytes(reader, selected)
+
     def test_inventory_preserves_views_but_iter_returns_sorted_unique_blob_ids(
         self, tmp_path: Path
     ) -> None:

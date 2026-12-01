@@ -1083,6 +1083,47 @@ ones. Both are authority events. Six gates:
    series) marks dependent derived artifacts `revalidation_required`; the certificate IS the
    recipe, so revalidation is an automatic recompute.
 
+#### Application to measurement admission
+
+An additional source in a supported family enters through the existing Fabric connector,
+schema contract and source-profile registries. The Catalog resolves it against the
+compiled `DataRequirementSpec` and the selected method port. The selected metric,
+representation, unit and basis, observation roles, population, geography and time
+define applicability. The family adapter supplies typed observation fields through the
+same contract. Runtime verifies those fields and the actual requested coverage denominator
+from the selected rows. Provider names and field spellings carry no independent
+admission authority. A new transport or representation family earns its own conformance
+at the existing adapter boundary. [Organizing Rule 12](../../../system-design-decisions/universal-policy-design-system-vision-and-organizing-rules.md#5-organizing-rules-the-laws)
+
+Catalog discovery, permission to acquire, custody of the returned bytes and permission to
+use the resulting observation are distinct. Fabric and the Catalog own the exact selected
+plan, source/profile binding and persisted capture. Runtime owns the active job/attempt and
+purpose check. The measurement producer reopens the full selected capture and schema
+contract, reconciles the requirement and scope, and binds the owner-issued use evidence
+for the protected action. Admission looks up the exact selected identity in the pinned
+registry generation and verifies its dependencies. It carries the resulting authority
+and limits through the existing measurement and N7/N9 consumers. A successful capture
+supports custody of what was returned. Source truth, causal attribution and publication
+retain their own grounds. When protected use cannot be established, an allowed candidate
+calculation carries the missing fact as a typed limitation.
+[Custody application note](../../../system-design-decisions/stage0-custody-kernel-ratification.md#43-k06--fail-closed-binds-the-protected-action-not-the-computation)
+
+Retained execution reuses the exact selected observation and its recorded acquisition.
+Use and currentness are checked against the applicable owner facts at the point of use.
+Observation time, capture time, verification time and the active admission interval
+keep separate roles. A required live recheck or new fetch follows its own authorization
+and accounting. Revocation withholds current protected use and preserves the original
+historical receipt and replay.
+
+The deciding checks are a second real connector family through the ordinary
+producer, selected model input and fresh reader, followed by another source in a
+supported family added through metadata alone. Exercise a same-content profile
+substitution, missing use permission, scope or coverage mismatch, and withdrawal after
+successful capture. Check the physical provider ledger on retained use. P05, P08,
+P12, P29, P31, P32 and P37 govern the proof. The Runtime sites that gate measurement by
+provider name or decode one family's fields directly lack this shared bridge until
+both the producer and the reader consume the typed contract.
+
 ### 3.6 Anti-simplification audit — preserve capability, close findings substantively
 
 Slice 0 is a shape proof, not a license to ship a small engine. The implementation must

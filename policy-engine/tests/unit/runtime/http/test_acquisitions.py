@@ -23,7 +23,7 @@ from polisyos.runtime.http.services.acquisition_action_service import (
     AcquisitionActionService,
     AcquisitionRouteMutationRequest,
 )
-from polisyos.runtime.quality import substrate_registry
+from polisyos.runtime.quality import generation_cycle, substrate_registry
 from polisyos.runtime.quality.agent_action_authority import (
     AGENT_ACTION_DECISION_ARTIFACT_KIND,
     AgentActionAuthorityDecision,
@@ -67,6 +67,8 @@ def _job_events(control: Any, *, run_id: str, job_id: str) -> tuple[tuple[str, s
 def test_execute_route_binds_current_tuple_and_persists_allowed_reservation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    pytestconfig: pytest.Config,
+    runtime_api_env: dict[str, object],
 ) -> None:
     """A real protected POST admits only the selected route and records its reservation."""
     tenant_id = served_fixture.TENANT
@@ -75,22 +77,19 @@ def test_execute_route_binds_current_tuple_and_persists_allowed_reservation(
     monkeypatch.setenv("POLISYOS_CONTROL_WORKER_BACKEND", "external")
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
     monkeypatch.setenv("POLISYOS_METRICS_PORT", "0")
+    monkeypatch.setattr(generation_cycle, "_N7_SOURCE_SEMANTIC_EMISSION_ENABLED", True)
     # The whole fenced fixture write takes ~1.6s; retain a bounded local budget.
     monkeypatch.setenv("POLISYOS_RUNTIME_CONTROL_STORE_TIMEOUT_SECONDS", "10")
     install_fixture_wdi_cost_basis(monkeypatch)
 
-    catalog_root = tmp_path / "retrieval-catalog"
-    catalog_api.build_slice0_fixture_catalog_graph(catalog_root).close()
-    default_catalog_paths = substrate_registry.default_substrate_catalog_paths
-    startup_root = Path.cwd().resolve()
-    monkeypatch.setattr(
-        substrate_registry,
-        "default_substrate_catalog_paths",
-        lambda root: (
-            replace(default_catalog_paths(root), l1_dcat_path=catalog_root / "catalog.duckdb")
-            if Path(root).resolve() == startup_root
-            else default_catalog_paths(root)
-        ),
+    catalog_selection = (
+        runtime_api_env["app"].state.runtime_container.config.catalog_source_selection
+    )
+    assert catalog_selection is not None
+    catalog_source = substrate_registry.resolve_catalog_serving_source(
+        Path(pytestconfig.rootpath).resolve(strict=True),
+        selection=catalog_selection,
+        requested_profile=catalog_selection.catalog_run_profile,
     )
 
     trust = served_fixture._ExternalTrust(tmp_path)
@@ -115,6 +114,9 @@ def test_execute_route_binds_current_tuple_and_persists_allowed_reservation(
             deployment_security=security.build_deployment_security(
                 security.DeploymentSecurityConfig.from_mapping(trust.raw)
             ),
+            repo_root=catalog_source.repo_root,
+            catalog_run_profile=catalog_selection.catalog_run_profile,
+            catalog_source_selection=catalog_selection,
             enable_security_middlewares=True,
             enable_csrf_protection=False,
         )
@@ -124,12 +126,16 @@ def test_execute_route_binds_current_tuple_and_persists_allowed_reservation(
             container = client.app.state.runtime_container
             control = container.control_service
             asyncio.run(
-                persist_wdi_route(
-                    control,
-                    tenant_id=tenant_id,
-                    cell_id=cell_id,
-                    run_id=RUN_ID,
-                    job_id="job-runtime-mirror-route-source",
+                substrate_registry.run_catalog_source_awaitable(
+                    catalog_source,
+                    persist_wdi_route(
+                        control,
+                        tenant_id=tenant_id,
+                        cell_id=cell_id,
+                        run_id=RUN_ID,
+                        job_id="job-runtime-mirror-route-source",
+                        generation_cycle_repo_root=catalog_source.repo_root,
+                    ),
                 )
             )
             closure, route_request = served_fixture._within_fixture_owner(

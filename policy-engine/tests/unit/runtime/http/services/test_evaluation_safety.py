@@ -645,6 +645,7 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     """An owner-blocked persisted N6 run cannot supply a current N9 source."""
 
     import asyncio
+    import sys
     from uuid import uuid4
 
     from polisyos.core.artifacts import ArtifactWriteOptions
@@ -884,9 +885,16 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         context_provider=lambda _summary, _problem: {"value_receipt": value},
     )
     deployment_identity = confidence_ledger_module.capture_loaded_deployment_identity()
-    assert deployment_identity.status == "established", (
-        f"status={deployment_identity.status!r}; reason_code={deployment_identity.reason_code!r}"
-    )
+    assert deployment_identity.status == "established", {
+        "status": deployment_identity.status,
+        "reason_code": deployment_identity.reason_code,
+        "first_capture_failure": confidence_ledger_module._IMPORT_TIME_DEPLOYMENT_IDENTITY_FAILURE,
+        "owner_root": str(confidence_ledger_module._IMPORT_TIME_OWNER_ROOT),
+        "module_file": confidence_ledger_module.__file__,
+        "module_loader": type(confidence_ledger_module.__loader__).__name__,
+        "host_capture_deferred": confidence_ledger_module._IMPORT_TIME_HOST_CAPTURE_DEFERRED,
+        "python_version": sys.version_info,
+    }
     assert deployment_identity.deployment_identity is not None
     n9_observation = n9_port(
         admitted_batch=admitted,

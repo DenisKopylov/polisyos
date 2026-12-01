@@ -429,8 +429,11 @@ def test_native_quote_expiry_during_binding_resolution_blocks_lease_and_fetch(
     monkeypatch.setattr(os, "open", _record_lease_open)
 
     if failure_mode == "quote_expiry":
+        # Exercise the reservation seam after readiness; full execute also
+        # requires a current Native action phase and worker-owned budget grant.
+        port.require_route_ready(closure)
         with pytest.raises(LiveAcquisitionExecutionError) as refused:
-            port.execute(closure)
+            port.reserve_route_binding(closure)
         assert refused.value.code == "native_leaf_quote_expired_before_fetch"
         assert real_resolver_calls == 2
         assert inventory_calls == []

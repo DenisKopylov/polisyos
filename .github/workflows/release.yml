@@ -496,7 +496,9 @@ jobs:
       - name: Run runtime canary smoke
         run: |
           opa version
-          uv run pytest tests/unit/runtime/http
+          # Exercise the same real Lex generation as the PR Runtime HTTP suite.
+          uv run --frozen --extra lint --extra test --extra runtime --extra vector-search \
+            pytest tests/unit/runtime/http
 
       - name: Run benchmark canary smoke
         env:

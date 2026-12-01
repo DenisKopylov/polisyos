@@ -4,7 +4,6 @@ import ast
 from pathlib import Path
 
 import pytest
-from polisyos_tests_runtime_http_conftest import build_runtime_api_env
 
 from polisyos.core.artifacts.backends.config import (
     ArtifactStoreConfig,
@@ -12,6 +11,7 @@ from polisyos.core.artifacts.backends.config import (
 from polisyos.core.artifacts.backends.config import (
     build_artifact_store as real_build_artifact_store,
 )
+from tests._helpers.runtime_http import build_runtime_api_env_with_fixture_catalog
 
 try:  # pragma: no cover - optional dependency guard
     from fastapi.testclient import TestClient
@@ -345,11 +345,18 @@ def test_runtime_control_hot_path_uses_shared_executor_bridge_not_asyncio_to_thr
     )
 
 
-def test_runtime_container_lifecycle_keeps_legacy_state_bindings_consistent(tmp_path) -> None:
+def test_runtime_container_lifecycle_keeps_legacy_state_bindings_consistent(
+    tmp_path, pytestconfig, monkeypatch
+) -> None:
     if TestClient is None:  # pragma: no cover
         pytest.skip("fastapi test client is not installed")
 
-    env = build_runtime_api_env(tmp_path, include_test_client=False)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=False,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
     app = env["app"]
     container = app.state.runtime_container
 
@@ -374,8 +381,15 @@ def test_runtime_container_lifecycle_keeps_legacy_state_bindings_consistent(tmp_
     assert container.lifecycle.status == "stopped"
 
 
-def test_runtime_container_and_control_service_share_artifact_store(tmp_path) -> None:
-    env = build_runtime_api_env(tmp_path, include_test_client=False)
+def test_runtime_container_and_control_service_share_artifact_store(
+    tmp_path, pytestconfig, monkeypatch
+) -> None:
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=False,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
     app = env["app"]
     container = app.state.runtime_container
     control_service = app.state._control_service

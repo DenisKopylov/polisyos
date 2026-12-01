@@ -9,7 +9,6 @@ from threading import Event
 import httpx
 import pytest
 from opentelemetry.trace import INVALID_SPAN
-from polisyos_tests_runtime_http_conftest import build_runtime_api_env
 
 import polisyos.runtime.http.routes.runs as runs_routes
 from polisyos.common.job_execution_interrupt import require_current_job_execution_owner
@@ -30,6 +29,7 @@ from polisyos.runtime.http.services.control_plane_store import (
     ControlJobRecord,
     ControlPlaneStore,
 )
+from tests._helpers.runtime_http import build_runtime_api_env_with_fixture_catalog
 
 try:
     from fastapi.testclient import TestClient
@@ -637,10 +637,17 @@ async def test_runtime_shutdown_accounts_for_a_started_guard_operation_after_tim
             borrowed.close()
 
 
-def test_api_version_headers_surface_deprecation_policy(monkeypatch, tmp_path) -> None:
+def test_api_version_headers_surface_deprecation_policy(
+    monkeypatch, tmp_path, pytestconfig
+) -> None:
     monkeypatch.setenv("POLISYOS_RUNTIME_API_DEPRECATED", "1")
     monkeypatch.setenv("POLISYOS_RUNTIME_API_SUNSET", "Wed, 31 Dec 2026 23:59:59 GMT")
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
 
     response = env["client"].get(f"/api/v1/runs/{env['core_run_id']}")
 
@@ -650,7 +657,9 @@ def test_api_version_headers_surface_deprecation_policy(monkeypatch, tmp_path) -
     assert response.headers["Sunset"] == "Wed, 31 Dec 2026 23:59:59 GMT"
 
 
-def test_runs_live_endpoint_advertises_sse_flow_control(monkeypatch, tmp_path) -> None:
+def test_runs_live_endpoint_advertises_sse_flow_control(
+    monkeypatch, tmp_path, pytestconfig
+) -> None:
     monkeypatch.setattr(
         runs_routes.LiveStreamPolicy,
         "from_env",
@@ -663,7 +672,12 @@ def test_runs_live_endpoint_advertises_sse_flow_control(monkeypatch, tmp_path) -
             )
         ),
     )
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
+        monkeypatch=monkeypatch,
+    )
 
     with env["client"].stream("GET", "/api/v1/runs/live") as response:
         assert response.status_code == 200

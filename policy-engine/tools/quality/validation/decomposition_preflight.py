@@ -8443,6 +8443,45 @@ class _DynamicImportSourceScanner:
             if isinstance(key_value, str):
                 self._module_namespace_write(module, key_value, value)
 
+    def _native_module_values_snapshot_operand(
+        self,
+        node: ast.Call,
+        callee: _DynamicImportBinding,
+        environment: Mapping[str, _DynamicImportBinding],
+        scope_info: Mapping[str, set[str]],
+    ) -> ast.Call | None:
+        """Identify an immediate native list copy of the selected module dictionary values."""
+        if callee.kind != "callable" or callee.name != "builtins.list":
+            return None
+        match node:
+            case ast.Call(
+                func=ast.Name(id="list"),
+                args=[
+                    ast.Call(
+                        func=ast.Attribute(
+                            value=ast.Call(func=ast.Name(id="globals"), args=[], keywords=[]),
+                            attr="values",
+                        ),
+                        args=[],
+                        keywords=[],
+                    ) as operand
+                ],
+                keywords=[],
+            ):
+                if (
+                    self._active_tree_is_selected
+                    and self._module_execution_active
+                    and scope_info is self._module_scope_info
+                    and not self._source_code_depth
+                    and not self._active_module_function_stack
+                    and self.module_name is not None
+                    and self._lookup("globals", environment) == _dynamic_builtin_binding("globals")
+                    and self._passive_native_names_unchanged(self.module_name, "globals", "list")
+                    and self._passive_native_names_unchanged("builtins", "globals", "list")
+                ):
+                    return operand
+        return None
+
     def _expression_binding(
         self,
         node: ast.AST,
@@ -8452,6 +8491,7 @@ class _DynamicImportSourceScanner:
         *,
         comprehension_outer: dict[str, _DynamicImportBinding] | None = None,
         awaited: bool = False,
+        copied_module_values: bool = False,
     ) -> _DynamicImportBinding:
         if isinstance(node, ast.Starred):
             return self._expression_binding(
@@ -9057,6 +9097,9 @@ class _DynamicImportSourceScanner:
                 # The original function body is never invoked or retained by the predicate.
                 self._source_code_opaque_effect = True
                 return _DynamicImportBinding("boolean")
+            native_snapshot_operand = self._native_module_values_snapshot_operand(
+                node, callee, environment, scope_info
+            )
             argument_bindings = [
                 self._expression_binding(
                     argument,
@@ -9064,6 +9107,7 @@ class _DynamicImportSourceScanner:
                     pending,
                     scope_info,
                     comprehension_outer=comprehension_outer,
+                    copied_module_values=argument is native_snapshot_operand,
                 )
                 for argument in node.args
             ]
@@ -9161,8 +9205,26 @@ class _DynamicImportSourceScanner:
                 and callee.name is not None
                 and callee.name.startswith("source-method:")
             )
-            if not source_method_call and not (
-                callee.kind == "callable" and callee.name == "types.FunctionType"
+            # The native dictionary view and its immediate list copy transport
+            # member identities without invoking an operation on a member.
+            receiver = callee.receiver
+            native_module_view = (
+                copied_module_values
+                and callee.kind == "callable"
+                and callee.name == "mapping.values"
+                and receiver is not None
+                and receiver.kind == "mapping"
+                and receiver.origin_name == "scope:globals"
+                and receiver.globals_owner == self.module_name
+            )
+            native_module_copy = (
+                native_snapshot_operand is not None and argument_bindings[0].kind == "iterable"
+            )
+            if not (
+                source_method_call
+                or (callee.kind == "callable" and callee.name == "types.FunctionType")
+                or native_module_view
+                or native_module_copy
             ):
                 self._invalidate_source_class_effects(call_values)
             self._record_call(node, callee, argument_bindings)

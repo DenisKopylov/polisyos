@@ -80,7 +80,7 @@ class _ChronologyModel(BaseModel):
 
 def _raw_value(value: Any) -> Any:
     """Copy a typed value into a fresh raw canonicalization value."""
-    if isinstance(value, ArtifactID):
+    if type.__subclasscheck__(ArtifactID, type(value)):
         return str(value)
     if isinstance(value, Enum):
         return value.value
@@ -300,7 +300,7 @@ class PersistedApplicablePredicateDenominator(_ChronologyModel):
     @model_validator(mode="after")
     def _bind_persisted_identities(self) -> PersistedApplicablePredicateDenominator:
         statement_bytes = _frame_record(_canonical_raw_bytes(_raw_model_mapping(self.statement)))
-        expected_artifact_id = ArtifactID.from_sha256_hex(content_hash(statement_bytes))
+        expected_artifact_id = ArtifactID.model_validate(content_hash(statement_bytes, prefix=True))
         if self.denominator_content_hash != _denominator_content_hash(self.statement):
             raise ValueError("denominator semantic identity differs from statement")
         if (
@@ -1007,7 +1007,7 @@ class ChronologyApplicablePredicateDenominatorArtifacts:
 
         raw_statement = _canonical_raw_bytes(_raw_model_mapping(statement))
         artifact_bytes = _frame_record(raw_statement)
-        expected_artifact_id = ArtifactID.from_sha256_hex(content_hash(artifact_bytes))
+        expected_artifact_id = ArtifactID.model_validate(content_hash(artifact_bytes, prefix=True))
         expected_ref = ArtifactRef(
             artifact_id=expected_artifact_id,
             kind="core.chronology.applicable_predicate_denominator",
@@ -1396,8 +1396,11 @@ class _FullPrefixResultShape(Protocol):
 class _FullPrefixResultModel(_ChronologyModel):
     @model_validator(mode="after")
     def _closed_result_table(self) -> _FullPrefixResultModel:
-        table = globals().get("FULL_PREFIX_EVALUATION_TABLE")
-        terminals = globals().get("FULL_PREFIX_TERMINAL_BY_RESULT_KIND")
+        try:
+            table = FULL_PREFIX_EVALUATION_TABLE
+            terminals = FULL_PREFIX_TERMINAL_BY_RESULT_KIND
+        except NameError:
+            return self
         if table is None or terminals is None:
             return self
         result = cast("_FullPrefixResultShape", self)
@@ -1635,7 +1638,7 @@ class PersistedChronologyProof(_ChronologyModel):
         if self.parsed_header != statement.result.parsed_header:
             raise ValueError("persisted proof parsed header differs from statement")
         statement_bytes = _frame_record(_canonical_raw_bytes(_raw_model_mapping(statement)))
-        expected_sidecar_id = ArtifactID.from_sha256_hex(content_hash(statement_bytes))
+        expected_sidecar_id = ArtifactID.model_validate(content_hash(statement_bytes, prefix=True))
         if self.verifier_result_ref.artifact_id != expected_sidecar_id:
             raise ValueError("persisted proof sidecar ref differs from statement")
         if self.verifier_result_content_hash != _verification_statement_content_hash(statement):

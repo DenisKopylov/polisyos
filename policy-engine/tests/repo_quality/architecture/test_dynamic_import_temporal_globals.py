@@ -415,6 +415,81 @@ items = [None for library, settings.mode, values["count"] in ((None, "ready", 1)
     assert recorded == {("polisyos.preferences", "mode"), ("polisyos.preferences", "count")}
 
 
+@pytest.mark.parametrize(
+    ("snapshot_source", "collects", "expected_writes"),
+    [
+        pytest.param("snapshot = list(globals().values())", True, set(), id="immediate-copy"),
+        pytest.param(
+            "view = globals().values()\nsnapshot = list(view)", False, set(), id="live-view"
+        ),
+        pytest.param(
+            'snapshot = list(globals().values())\nvars(settings)["published_model"] = Token',
+            False,
+            {("polisyos.preferences", "published_model")},
+            id="writable-namespace",
+        ),
+        pytest.param(
+            "snapshot = list(globals().values())\ndef read_snapshot():\n    return snapshot",
+            False,
+            set(),
+            id="guarded-members-escape",
+        ),
+    ],
+)
+def test_native_module_values_snapshot_retains_class_proof_and_member_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    snapshot_source: str,
+    collects: bool,
+    expected_writes: set[tuple[str, str | None]],
+) -> None:
+    package = tmp_path / "src/polisyos"
+    package.mkdir(parents=True)
+    (package / "preferences.py").write_text("published_model = None\n", encoding="utf-8")
+    source_text = f"""from importlib import import_module
+from pydantic import RootModel
+import polisyos.preferences as settings
+
+class Token(RootModel[str]):
+    pass
+
+{snapshot_source}
+
+def parse(value):
+    return Token.model_validate(value)
+
+reader = import_module("polisyos.preferences")
+"""
+    recorded: set[tuple[str, str | None]] = set()
+    record = preflight._DynamicImportSourceBindings.record_module_namespace_write
+
+    def observe(
+        self: preflight._DynamicImportSourceBindings, module: str, name: str | None
+    ) -> None:
+        record(self, module, name)
+        recorded.add((module, name))
+
+    monkeypatch.setattr(
+        preflight._DynamicImportSourceBindings, "record_module_namespace_write", observe
+    )
+    if collects:
+        entries = _scan_temporal_source(
+            preflight, tmp_path, monkeypatch, source_text=source_text, use_collector=True
+        )
+        assert [(entry["call"], entry["pattern"]) for entry in entries] == [
+            ("importlib.import_module", "polisyos.preferences")
+        ]
+    else:
+        with pytest.raises(
+            preflight.DynamicImportCollectionError,
+            match="guarded importer value escapes through a function return",
+        ):
+            _scan_temporal_source(
+                preflight, tmp_path, monkeypatch, source_text=source_text, use_collector=True
+            )
+    assert recorded == expected_writes
+
+
 def test_comprehension_walrus_still_checks_the_surrounding_alias(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

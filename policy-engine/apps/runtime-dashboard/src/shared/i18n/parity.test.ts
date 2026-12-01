@@ -569,6 +569,8 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "pages.cycleBoard.confidenceLedger.readerDetails.states.passed",
   "pages.cycleBoard.confidenceLedger.readerDetails.states.recomputed_empty",
   "pages.cycleBoard.confidenceLedger.readerDetails.states.valid_zero",
+  "pages.artifacts.readingView.cohortCounts",
+  "pages.artifacts.readingView.populationShares",
   "pages.artifacts.simulation.metricsPanel.axis.ordinalStep",
   "pages.artifacts.simulation.metricsPanel.axis.sourceTime",
   "pages.dashboard.artifactBearingRuns",
@@ -690,6 +692,10 @@ const E02_CLOSEOUT_VARIABLE_USE_IDENTITIES = [
   "pages.artifacts.bureaucratic.htmlValidationStatus#{parity}",
   "pages.artifacts.decisionCard.causalReportEstimate#{value}",
   "pages.artifacts.decisionCard.causalReportStatus#{status}",
+  "pages.artifacts.readingView.cohortCounts#{losers}",
+  "pages.artifacts.readingView.cohortCounts#{winners}",
+  "pages.artifacts.readingView.populationShares#{losers}",
+  "pages.artifacts.readingView.populationShares#{winners}",
   "pages.artifacts.simulation.distributionalPanel.outcomeBasis#{dimension}",
   "pages.artifacts.simulation.distributionalPanel.outcomeBasis#{metric}",
   "pages.dashboard.sampleScopePartial#{total}",
@@ -1046,6 +1052,22 @@ const E02_CLOSEOUT_NUMERIC_USE_DECLARATIONS = [
   [
     "pages.artifacts.bureaucratic.confidenceInterval#{level}",
     "The export renders the 80 or 95 percent interval level with its percentage sign and fixed label.",
+  ],
+  [
+    "pages.artifacts.readingView.cohortCounts#{losers}",
+    "The reading view formats the modeled loser cohort count beside a fixed label.",
+  ],
+  [
+    "pages.artifacts.readingView.cohortCounts#{winners}",
+    "The reading view formats the modeled winner cohort count beside a fixed label.",
+  ],
+  [
+    "pages.artifacts.readingView.populationShares#{losers}",
+    "The reading view formats the modeled population share in losing cohorts as a percentage beside a fixed label.",
+  ],
+  [
+    "pages.artifacts.readingView.populationShares#{winners}",
+    "The reading view formats the modeled population share in winning cohorts as a percentage beside a fixed label.",
   ],
   [
     "pages.dashboard.sampleScopePartial#{total}",
@@ -3208,8 +3230,8 @@ describe("locale catalogs", () => {
         identity.startsWith("pages.runs.modelInputUse."),
       ),
     ).toEqual(MODEL_INPUT_USE_NUMERIC_INVARIANT_IDENTITIES);
-    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(186);
-    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(229);
+    expect(NUMERIC_INVARIANT_USE_DECLARATIONS.size).toBe(190);
+    expect(QUANTITATIVE_USE_DECLARATIONS.size).toBe(233);
     expect(activeScans.flatMap((scan) => scan.parseFailurePaths)).toEqual([]);
     expect(declaredVariableNames).toEqual(activeVariableNames);
     expect(adjudicatedNumericUseKeys).toEqual(activeNumericUseKeys);
@@ -3264,7 +3286,7 @@ describe("locale catalogs", () => {
         .digest("hex"),
     ).toBe(QUANTITATIVE_USE_DECLARATION_KEY_SET_SHA256);
     expect(cohortClassifications).toEqual({ pluralized: 10, invariant: 33 });
-    expect(allClassifications).toEqual({ pluralized: 10, invariant: 219 });
+    expect(allClassifications).toEqual({ pluralized: 10, invariant: 223 });
     expect(labelGuidedPaths.size).toBe(20);
     for (const identity of NUMERIC_AGREEMENT_COHORT_DECLARATIONS.keys()) {
       const parsedIdentity = parseNumericUseIdentity(identity);

@@ -122,8 +122,8 @@ export default function DecisionCardView({
       <InvalidHTEOutcomeView />
     ) : null;
   const readingDocument = useMemo(
-    () => buildDecisionPacketDocument(payload),
-    [payload],
+    () => buildDecisionPacketDocument(payload, { locale, t }),
+    [locale, payload, t],
   );
   const [localViewMode, setLocalViewMode] = useState<ArtifactView>("default");
   const [selectedBreakdown, setSelectedBreakdown] = useState<string>(

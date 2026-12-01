@@ -369,6 +369,7 @@ function normalizeParagraphs(
 
 export function buildDecisionPacketDocument(
   payload: unknown,
+  i18n?: Pick<ReturnType<typeof useOptionalI18n>, "locale" | "t">,
 ): ReadingViewDocument | null {
   const record = asRecord(payload);
   const packet = parseDecisionCardPayload(payload);
@@ -692,8 +693,29 @@ export function buildDecisionPacketDocument(
     } = distributional;
     const modeledShare = (value: number | null) =>
       value === null ? "unavailable" : formatPercent(value);
+    const unavailable = i18n?.t("common.unavailable") ?? "unavailable";
+    const populationShare = (value: number | null) =>
+      value === null
+        ? unavailable
+        : formatPercent(value, undefined, i18n?.locale);
     const cohortCount = (value: number | null) =>
-      value === null ? "unavailable" : formatNumber(value);
+      value === null
+        ? unavailable
+        : formatNumber(value, undefined, i18n?.locale);
+    const shares = {
+      winners: populationShare(winnersShare),
+      losers: populationShare(losersShare),
+    };
+    const counts = {
+      winners: cohortCount(winnersCount),
+      losers: cohortCount(losersCount),
+    };
+    const populationShares =
+      i18n?.t("pages.artifacts.readingView.populationShares", shares) ??
+      `Modeled population shares. Winner share ${shares.winners}. Loser share ${shares.losers}.`;
+    const cohortCounts =
+      i18n?.t("pages.artifacts.readingView.cohortCounts", counts) ??
+      `Modeled cohort counts. Winner count ${counts.winners}. Loser count ${counts.losers}.`;
 
     documentSections.push(
       buildDocumentSection(outline, {
@@ -740,7 +762,7 @@ export function buildDecisionPacketDocument(
           ? `${firstBreakdown.dimensionLabel} cohorts`
           : undefined,
         id: "distributional",
-        lede: `Modeled population shares. Winner share ${modeledShare(winnersShare)}. Loser share ${modeledShare(losersShare)}.`,
+        lede: populationShares,
         marginNotes: [
           {
             anchorId: "distributional-lede",
@@ -769,7 +791,7 @@ export function buildDecisionPacketDocument(
         paragraphs: normalizeParagraphs(
           undefined,
           [
-            `Modeled cohort counts. Winner count ${cohortCount(winnersCount)}. Loser count ${cohortCount(losersCount)}.`,
+            cohortCounts,
             ...(outcomeBasis
               ? [
                   `Modeled cohort partition ${formatEnum(outcomeBasis.dimension)} · ${formatEnum(outcomeBasis.metricId)}.`,

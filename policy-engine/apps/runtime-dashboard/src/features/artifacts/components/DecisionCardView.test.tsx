@@ -1,5 +1,6 @@
 import { screen, within } from "@testing-library/react";
 
+import { renderArtifactViewer } from "@/features/artifacts/components/ArtifactViewerRegistry";
 import { resolveArtifactPreviewPayload } from "@/features/artifacts/domain/typedPreview";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { formatDate } from "@/shared/lib/utils";
@@ -59,6 +60,124 @@ function decisionPacketWithHTE(hte: unknown) {
 }
 
 describe("DecisionCardView", () => {
+  it.each([
+    {
+      locale: "en",
+      losingCount: "Loser count",
+      losingShare: "Loser share",
+      shareLabel: "Modeled population shares",
+      unavailable: "Unavailable",
+      winningCount: "Winner count",
+      winningShare: "Winner share",
+    },
+    {
+      locale: "uk",
+      losingCount: "Кількість когорт із втратою",
+      losingShare: "Частка населення в когортах із втратою",
+      shareLabel: "Модельовані частки населення",
+      unavailable: "Недоступно",
+      winningCount: "Кількість когорт із виграшем",
+      winningShare: "Частка населення в когортах із виграшем",
+    },
+  ])(
+    "keeps missing and measured distributional totals in the card and text alternative in $locale",
+    async ({
+      locale,
+      losingCount,
+      losingShare,
+      shareLabel,
+      unavailable,
+      winningCount,
+      winningShare,
+    }) => {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+      const kind = "scientist.decision_packet";
+      const normalizePercentSpacing = (text: string) =>
+        text.replace(/\s+%/g, "%");
+
+      try {
+        for (const { totals, counts, shares } of [
+          {
+            totals: {},
+            counts: [unavailable, unavailable],
+            shares: [unavailable, unavailable],
+          },
+          {
+            totals: {
+              winners_count: 0,
+              losers_count: 0,
+              winners_share: 0,
+              losers_share: 0,
+            },
+            counts: ["0", "0"],
+            shares: ["0%", "0%"],
+          },
+          {
+            totals: { winners_count: 6, winners_share: 0.12 },
+            counts: ["6", unavailable],
+            shares: ["12%", unavailable],
+          },
+        ]) {
+          const preview = {
+            feedback: { verdict: "review" },
+            run_id: "distributional-reader",
+            distributional: {
+              ...totals,
+              breakdowns: [
+                {
+                  dimension_label: "Income groups",
+                  primary_metric: "income_change_pct",
+                  cohorts: [{ cohort_id: "q1", delta: 1 }],
+                },
+              ],
+            },
+          };
+
+          const rendered = renderWithProviders(
+            <>{renderArtifactViewer({ kind, preview, view: "default" })}</>,
+          );
+          expect(await screen.findByText(counts.join(" / "))).toBeVisible();
+          expect(
+            screen.getByText(
+              (text) =>
+                normalizePercentSpacing(text) ===
+                `${shareLabel} ${shares.join(" / ")}`,
+            ),
+          ).toBeVisible();
+
+          rendered.rerender(
+            <>{renderArtifactViewer({ kind, preview, view: "reading" })}</>,
+          );
+          expect(
+            await screen.findByText((text) =>
+              text
+                .toLocaleLowerCase(locale)
+                .includes(
+                  `${winningCount} ${counts[0]}. ${losingCount} ${counts[1]}.`.toLocaleLowerCase(
+                    locale,
+                  ),
+                ),
+            ),
+          ).toBeVisible();
+          expect(
+            screen.getByText((text) =>
+              normalizePercentSpacing(text)
+                .toLocaleLowerCase(locale)
+                .includes(
+                  `${winningShare} ${shares[0]}. ${losingShare} ${shares[1]}.`.toLocaleLowerCase(
+                    locale,
+                  ),
+                ),
+            ),
+          ).toBeVisible();
+          rendered.unmount();
+        }
+      } finally {
+        window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+      }
+    },
+  );
+
   it.each([0.8, null])(
     "shows a reported interval with level %s even when simulation metrics are absent",
     (level) => {

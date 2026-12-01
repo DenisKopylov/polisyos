@@ -2122,6 +2122,8 @@
         "noParameters": "No parameters."
       },
       "readingView": {
+        "cohortCounts": "Modeled cohort counts. Winner count {winners}. Loser count {losers}.",
+        "populationShares": "Modeled population shares. Winner share {winners}. Loser share {losers}.",
         "provenanceTitle": "Provenance",
         "marginNotesAria": "Margin notes",
         "noteLabel": "Note {index}",

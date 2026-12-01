@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from polisyos.core.artifacts import (
+    ArtifactWriteOptions,
+    FileSystemCAS,
+    SchemaInfo,
+    read_core_json_artifact,
+)
+from polisyos.core.canon import CanonSpec
 from polisyos.runtime.quality.claim_registry import build_runtime_claim_registry
 from polisyos.scientist.artifacts.decision_compiler import (
     DecisionArtifactCompilationError,
@@ -156,6 +163,24 @@ def _complete_artifact(
     return artifact, final_claims
 
 
+def _complete_quality_scorecard(**overrides: object) -> dict[str, object]:
+    scorecard: dict[str, object] = {
+        "schema_version": "policyos.quality_scorecard.v1",
+        "quality_status": "pass",
+        "approval_state": "approval_ready",
+        "quality_gates": [
+            {
+                "name": "decision_artifact_contract",
+                "status": "pass",
+                "blocking": True,
+            }
+        ],
+        "blocking_quality_failures": [],
+    }
+    scorecard.update(overrides)
+    return scorecard
+
+
 def _approval_currentness_receipt(
     *,
     run_id: str = "run-quality-001",
@@ -184,6 +209,7 @@ def test_quality_report_blocks_raw_approval_without_concrete_currentness() -> No
     report = build_decision_artifact_quality_report(
         compiled_artifact=artifact,
         final_claims=final_claims,
+        quality_scorecard=_complete_quality_scorecard(),
         policy_grounding_matrix_ref="sha256:" + "1" * 64,
         quality_scorecard_ref="sha256:" + "2" * 64,
         profile="production",
@@ -191,17 +217,23 @@ def test_quality_report_blocks_raw_approval_without_concrete_currentness() -> No
     repeated = build_decision_artifact_quality_report(
         compiled_artifact=artifact,
         final_claims=final_claims,
+        quality_scorecard=_complete_quality_scorecard(),
         policy_grounding_matrix_ref="sha256:" + "1" * 64,
         quality_scorecard_ref="sha256:" + "2" * 64,
         profile="production",
     )
 
     assert report["status"] == "fail"
-    assert report["blocking_issue_count"] == 2
-    assert {issue["code"] for issue in report["issues"]} == {
-        "decision_artifact_approval_currentness_unresolved",
-        "decision_artifact_claim_evidence_contract_blocked",
-    }
+    assert report["blocking_issue_count"] == 5
+    assert sorted(issue["code"] for issue in report["issues"]) == sorted(
+        [
+            "publishable_artifact_approval_currentness_unresolved",
+            "claim_ledger_owner_not_established",
+            "decision_artifact_claim_evidence_contract_blocked",
+            "decision_artifact_claim_evidence_contract_blocked",
+            "decision_artifact_approval_currentness_unresolved",
+        ]
+    )
     assert report["decision_artifact_quality_report_ref"].startswith("sha256:")
     assert (
         report["decision_artifact_quality_report_ref"]
@@ -211,6 +243,7 @@ def test_quality_report_blocks_raw_approval_without_concrete_currentness() -> No
     assert "policy_grounding_matrix_ref" in report["input_refs"]
     assert "quality_scorecard_ref" in report["input_refs"]
     assert report["claim_evidence_contract"]["status"] == "blocked"
+    assert report["validation_check_set"]["status"] == "present"
 
 
 def test_quality_report_accepts_only_content_bound_currentness_receipt() -> None:
@@ -220,6 +253,7 @@ def test_quality_report_accepts_only_content_bound_currentness_receipt() -> None
     report = build_decision_artifact_quality_report(
         compiled_artifact=artifact,
         final_claims=final_claims,
+        quality_scorecard=_complete_quality_scorecard(),
         profile="production",
         approval_packet_ref=packet_ref,
         production_approval_tenant_id="tenant-quality",
@@ -232,6 +266,176 @@ def test_quality_report_accepts_only_content_bound_currentness_receipt() -> None
         issue["code"] for issue in report["issues"]
     }
     assert report["approval_authority"]["currentness"] == "runtime_receipt_verified"
+    assert report["approval_authority"]["operational_authority"] is False
+
+
+def test_quality_report_keeps_advisory_and_blocking_gates_distinct() -> None:
+    artifact, final_claims = _complete_artifact()
+    scorecard = _complete_quality_scorecard(
+        quality_gates=[
+            {
+                "gate_name": "advisory_estimate",
+                "gate_status": "advisory",
+                "is_blocking": False,
+            },
+            {"code": "required_source_missing", "outcome": "failed"},
+            {"name": "decision_artifact_contract", "status": "pass", "blocking": True},
+        ],
+    )
+
+    report = build_decision_artifact_quality_report(
+        compiled_artifact=artifact,
+        final_claims=final_claims,
+        quality_scorecard=scorecard,
+        profile="production",
+    )
+
+    assert report["validation_check_set"] == {
+        "status": "present",
+        "source": "quality_scorecard.quality_gates",
+        "gate_count": 3,
+        "passed_gate_count": 1,
+        "advisory_gate_count": 1,
+        "blocking_gate_count": 1,
+        "unresolved_gate_count": 0,
+    }
+    issue_codes = {issue["code"] for issue in report["issues"]}
+    assert "decision_artifact_quality_advisory_present" in issue_codes
+    assert "decision_artifact_quality_blocker_present" in issue_codes
+    assert report["advisory_issue_count"] > 0
+    assert report["blocking_issue_count"] > 0
+
+
+def test_malformed_gate_fields_cannot_make_a_check_set_present() -> None:
+    artifact, final_claims = _complete_artifact()
+    malformed_gates = (
+        {"name": ["untyped"], "status": "pass", "blocking": False},
+        {"name": "untyped_status", "status": ["pass"], "blocking": True},
+        {"name": "string_blocker", "status": "pass", "blocking": "false"},
+        {
+            "name": "conflicting_blocker_aliases",
+            "status": "failed",
+            "blocking": True,
+            "is_blocking": False,
+        },
+    )
+
+    for gate in malformed_gates:
+        report = build_decision_artifact_quality_report(
+            compiled_artifact=artifact,
+            final_claims=final_claims,
+            quality_scorecard=_complete_quality_scorecard(quality_gates=[gate]),
+            profile="production",
+        )
+
+        assert report["validation_check_set"]["status"] == "invalid"
+        assert report["validation_check_set"]["unresolved_gate_count"] == 1
+        assert report["status"] == "fail"
+        invalid_issue = next(
+            issue
+            for issue in report["issues"]
+            if issue["code"] == "decision_artifact_quality_check_set_invalid"
+        )
+        assert invalid_issue["severity"] == "fail"
+
+
+def test_missing_check_set_and_override_candidate_never_become_approval() -> None:
+    artifact, final_claims = _complete_artifact()
+    packet_ref = _sha("8")
+    scorecard = _complete_quality_scorecard(
+        approval_state="override_approved",
+        quality_gates=[],
+    )
+
+    report = build_decision_artifact_quality_report(
+        compiled_artifact=artifact,
+        final_claims=final_claims,
+        quality_scorecard=scorecard,
+        approval_state="override_approved",
+        approval_packet_ref=packet_ref,
+        production_approval_tenant_id="tenant-quality",
+        production_approval_currentness_receipt=(
+            _approval_currentness_receipt(packet_ref=packet_ref)
+        ),
+        profile="production",
+    )
+
+    assert report["validation_check_set"]["status"] == "empty"
+    assert report["status"] == "fail"
+    assert "decision_artifact_quality_check_set_missing" in {
+        issue["code"] for issue in report["issues"]
+    }
+    assert report["reviewer_decision"] == {
+        "status": "not_assessed_by_quality_report",
+        "candidate_status": "override_approved",
+        "override_status": "not_assessed_by_quality_report",
+    }
+    assert report["approval_authority"]["operational_authority"] is False
+    assert report["approval_authority"]["currentness"] == "runtime_receipt_verified"
+
+
+def test_stock_nl_missing_scorecard_fallback_is_typed_as_missing_check_set() -> None:
+    artifact, final_claims = _complete_artifact()
+    stock_nl_fallback = {
+        "schema_version": "policyos.quality_scorecard.v1",
+        "quality_status": "missing",
+        "approval_state": "missing",
+        "evidence_refs": {"policy_grounding_matrix_ref": _sha("1")},
+    }
+
+    report = build_decision_artifact_quality_report(
+        compiled_artifact=artifact,
+        final_claims=final_claims,
+        quality_scorecard=stock_nl_fallback,
+        profile="research",
+    )
+
+    assert report["validation_check_set"]["status"] == "missing"
+    assert report["scorecard_blocking_failure_count"] == 0
+    assert {
+        issue["code"]: issue["severity"]
+        for issue in report["issues"]
+        if issue["code"] == "decision_artifact_quality_check_set_missing"
+    } == {"decision_artifact_quality_check_set_missing": "fail"}
+    assert report["approval_authority"]["operational_authority"] is False
+
+
+def test_persisted_quality_report_reopens_with_separate_validation_and_decision(
+    tmp_path,
+) -> None:
+    artifact, final_claims = _complete_artifact()
+    report = build_decision_artifact_quality_report(
+        compiled_artifact=artifact,
+        final_claims=final_claims,
+        quality_scorecard=_complete_quality_scorecard(
+            quality_gates=[{"name": "advisory", "status": "warn", "blocking": False}]
+        ),
+        profile="production",
+    )
+    store = FileSystemCAS(tmp_path / "decision-quality-cas")
+    ref = store.put_json(
+        report,
+        ArtifactWriteOptions(
+            kind="scientist.decision_artifact_quality_report",
+            media_type="application/json",
+            schema=SchemaInfo(
+                name="polisyos.scientist.DecisionArtifactQualityReport",
+                version="1.0",
+            ),
+        ),
+        canon_spec=CanonSpec(forbid_floats=False),
+        return_selected_profile=True,
+    )
+
+    reopened = read_core_json_artifact(
+        store,
+        ref,
+        manifest_profile_sha256=ref.manifest_profile_sha256,
+    )
+    assert reopened.status == "declared_bytes_conformant"
+    assert reopened.value["validation_check_set"] == report["validation_check_set"]
+    assert reopened.value["reviewer_decision"] == report["reviewer_decision"]
+    assert reopened.value["approval_authority"]["operational_authority"] is False
 
 
 def test_quality_report_rejects_receipt_bound_to_another_packet() -> None:

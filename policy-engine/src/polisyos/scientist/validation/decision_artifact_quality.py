@@ -22,6 +22,17 @@ from polisyos.scientist.artifacts.decision_compiler import (
 
 SCHEMA_VERSION = "policyos.scientist.decision_artifact_quality.v1"
 SERIOUS_PROFILES = {"governed", "high_stakes", "production", "research", "serious"}
+_QUALITY_GATE_STATUS_ALIASES = {
+    "pass": "pass",
+    "passed": "pass",
+    "warn": "warn",
+    "warning": "warn",
+    "advisory": "warn",
+    "fail": "fail",
+    "failed": "fail",
+    "blocked": "fail",
+}
+_QUALITY_GATE_SET_FIELD = "quality_gates"
 
 _APPROVAL_READY_STATES = {"approved", "approval_ready", "override_approved", "ready"}
 _UNCERTAINTY_QUALIFIERS = (
@@ -188,12 +199,37 @@ def build_decision_artifact_quality_report(
     issues.extend(_citation_preservation_issues(artifact, final_claims=claims))
     issues.extend(_compiler_contract_issues(artifact))
     issues.extend(_claim_evidence_binding_issues(artifact, serious=serious))
+    check_set = _quality_gate_set_assessment(quality_scorecard)
+    blocking_failure_count = _scorecard_blocking_failure_count(quality_scorecard)
+    decision_context = artifact.get("decision_context")
+    decision_context_map = decision_context if isinstance(decision_context, Mapping) else {}
+    approval_state_candidate = _approval_state(
+        approval_state,
+        decision_context_map,
+        quality_scorecard,
+    )
+    if approval_authority_mode == "operational":
+        quality_status = _status_from_context(
+            decision_context_map.get("quality_status"),
+            quality_scorecard,
+            fallback_key="quality_status",
+        )
+        issues.extend(
+            _quality_gate_set_issues(
+                check_set=check_set,
+                serious=serious,
+                quality_status=quality_status,
+                blocking_failure_count=blocking_failure_count,
+            )
+        )
     issues.extend(
         _status_context_issues(
             artifact=artifact,
             quality_scorecard=quality_scorecard,
             conflict_check=conflict_check,
             approval_state=approval_state,
+            quality_gate_set=check_set,
+            blocking_failure_count=blocking_failure_count,
             serious=serious,
             require_approval_ready=approval_authority_mode == "operational",
         )
@@ -272,6 +308,14 @@ def build_decision_artifact_quality_report(
         },
         "issues": issues,
         "blocking_issue_count": sum(1 for issue in issues if issue.get("severity") == "fail"),
+        "advisory_issue_count": sum(1 for issue in issues if issue.get("severity") == "warn"),
+        "validation_check_set": check_set,
+        "scorecard_blocking_failure_count": _scorecard_blocking_failure_count(quality_scorecard),
+        "reviewer_decision": {
+            "status": "not_assessed_by_quality_report",
+            "candidate_status": approval_state_candidate,
+            "override_status": "not_assessed_by_quality_report",
+        },
         "approval_authority": {
             "mode": approval_authority_mode,
             "operational_authority": False,
@@ -786,6 +830,8 @@ def _status_context_issues(
     quality_scorecard: Mapping[str, Any] | None,
     conflict_check: Mapping[str, Any] | None,
     approval_state: Mapping[str, Any] | str | None,
+    quality_gate_set: Mapping[str, Any],
+    blocking_failure_count: int,
     serious: bool,
     require_approval_ready: bool,
 ) -> list[dict[str, Any]]:
@@ -804,12 +850,39 @@ def _status_context_issues(
     )
     resolved_approval = _approval_state(approval_state, context_map, quality_scorecard)
     if quality_status in {"fail", "failed", "blocked"}:
+        has_blocker = (
+            quality_gate_set.get("blocking_gate_count", 0) > 0 or blocking_failure_count > 0
+        )
         issues.append(
             _issue(
-                code="decision_artifact_quality_scorecard_not_passing",
+                code=(
+                    "decision_artifact_quality_blocker_present"
+                    if has_blocker
+                    else "decision_artifact_quality_scorecard_not_passing"
+                ),
                 severity="fail",
-                message="Decision artifact cites a non-passing quality scorecard.",
-                next_action="Resolve scorecard failures before public approval.",
+                message=(
+                    "Decision artifact cites a blocking failed quality gate."
+                    if has_blocker
+                    else "Decision artifact cites a non-passing quality scorecard."
+                ),
+                next_action=(
+                    "Resolve the blocker or use the separate authorized reviewer process."
+                    if has_blocker
+                    else "Resolve scorecard failures before public approval."
+                ),
+                observed_status=quality_status,
+                blocking_gate_count=quality_gate_set.get("blocking_gate_count", 0),
+                blocking_failure_count=blocking_failure_count,
+            )
+        )
+    elif quality_status in {"warn", "warning", "advisory"}:
+        issues.append(
+            _issue(
+                code="decision_artifact_quality_scorecard_advisory",
+                severity="warn",
+                message="Decision artifact cites advisory quality findings.",
+                next_action="Review the advisory findings before treating the assessment as complete.",
                 observed_status=quality_status,
             )
         )
@@ -820,6 +893,16 @@ def _status_context_issues(
                 severity="fail",
                 message="Decision artifact cites unresolved conflict status.",
                 next_action="Resolve or disclose policy conflicts before publication.",
+                observed_status=conflict_status,
+            )
+        )
+    elif conflict_status in {"warn", "warning", "advisory"}:
+        issues.append(
+            _issue(
+                code="decision_artifact_conflict_status_advisory",
+                severity="warn",
+                message="Decision artifact cites an advisory conflict status.",
+                next_action="Review and disclose the advisory conflict finding.",
                 observed_status=conflict_status,
             )
         )
@@ -837,6 +920,195 @@ def _status_context_issues(
             )
         )
     return issues
+
+
+def _quality_gate_set_assessment(
+    quality_scorecard: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Summarize the selected scorecard's actual gate set without granting authority."""
+    source = f"quality_scorecard.{_QUALITY_GATE_SET_FIELD}"
+    if (
+        not isinstance(quality_scorecard, Mapping)
+        or _QUALITY_GATE_SET_FIELD not in quality_scorecard
+    ):
+        return {
+            "status": "missing",
+            "source": source,
+            "gate_count": 0,
+            "passed_gate_count": 0,
+            "advisory_gate_count": 0,
+            "blocking_gate_count": 0,
+            "unresolved_gate_count": 0,
+        }
+
+    raw_gates = quality_scorecard.get("quality_gates")
+    if not isinstance(raw_gates, Sequence) or isinstance(
+        raw_gates,
+        str | bytes | bytearray,
+    ):
+        return {
+            "status": "invalid",
+            "source": source,
+            "gate_count": 0,
+            "passed_gate_count": 0,
+            "advisory_gate_count": 0,
+            "blocking_gate_count": 0,
+            "unresolved_gate_count": 1,
+        }
+    if not raw_gates:
+        return {
+            "status": "empty",
+            "source": source,
+            "gate_count": 0,
+            "passed_gate_count": 0,
+            "advisory_gate_count": 0,
+            "blocking_gate_count": 0,
+            "unresolved_gate_count": 0,
+        }
+
+    passed = advisory = blocking = unresolved = 0
+    for gate in raw_gates:
+        if not isinstance(gate, Mapping):
+            unresolved += 1
+            continue
+        gate_name = _quality_gate_text(
+            gate,
+            ("name", "gate_name", "code", "gate"),
+        )
+        gate_status_value = _quality_gate_text(
+            gate,
+            ("status", "gate_status", "quality_status", "outcome"),
+        )
+        gate_status = gate_status_value.casefold() if gate_status_value is not None else ""
+        gate_status = _QUALITY_GATE_STATUS_ALIASES.get(gate_status, gate_status)
+        blocking_values = [gate[key] for key in ("blocking", "is_blocking") if key in gate]
+        if any(not isinstance(value, bool) for value in blocking_values):
+            unresolved += 1
+            continue
+        if len(blocking_values) == 2 and blocking_values[0] != blocking_values[1]:
+            unresolved += 1
+            continue
+        blocking_value = blocking_values[0] if blocking_values else None
+        if not gate_name or gate_status not in set(_QUALITY_GATE_STATUS_ALIASES.values()):
+            unresolved += 1
+            continue
+        if gate_status == "pass":
+            passed += 1
+        elif gate_status == "warn" or blocking_value is False:
+            advisory += 1
+        else:
+            # Missing blocking metadata on a failed gate must not downgrade it.
+            blocking += 1
+
+    return {
+        "status": "present" if unresolved == 0 else "invalid",
+        "source": source,
+        "gate_count": len(raw_gates),
+        "passed_gate_count": passed,
+        "advisory_gate_count": advisory,
+        "blocking_gate_count": blocking,
+        "unresolved_gate_count": unresolved,
+    }
+
+
+def _quality_gate_text(gate: Mapping[str, Any], keys: Sequence[str]) -> str | None:
+    """Read a supported gate-name/status alias without coercing untyped input."""
+    for key in keys:
+        if key not in gate:
+            continue
+        value = gate[key]
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            return None
+        if value == "":
+            continue
+        return value.strip() or None
+    return None
+
+
+def _quality_gate_set_issues(
+    *,
+    check_set: Mapping[str, Any],
+    serious: bool,
+    quality_status: str,
+    blocking_failure_count: int,
+) -> list[dict[str, Any]]:
+    """Prevent an absent or malformed quality gate set from appearing green."""
+    issues: list[dict[str, Any]] = []
+    check_set_status = check_set.get("status")
+    if check_set_status in {"missing", "empty"}:
+        issues.append(
+            _issue(
+                code="decision_artifact_quality_check_set_missing",
+                severity="fail" if serious else "warn",
+                message="No decision quality check set was supplied.",
+                next_action="Provide a populated Runtime quality scorecard before treating the assessment as complete.",
+                check_set_status=check_set_status,
+            )
+        )
+    elif check_set_status != "present":
+        issues.append(
+            _issue(
+                code="decision_artifact_quality_check_set_invalid",
+                severity="fail" if serious else "warn",
+                message="The supplied decision quality check set is incomplete or malformed.",
+                next_action="Resolve every check result and identity in the selected Runtime quality scorecard.",
+                check_set_status=check_set_status,
+                unresolved_gate_count=check_set.get("unresolved_gate_count", 0),
+            )
+        )
+
+    if (
+        check_set.get("blocking_gate_count", 0) or blocking_failure_count
+    ) and quality_status not in {
+        "fail",
+        "failed",
+        "blocked",
+    }:
+        issues.append(
+            _issue(
+                code="decision_artifact_quality_blocker_present",
+                severity="fail",
+                message="The selected quality check set contains a blocking failed gate.",
+                next_action="Resolve the blocker or use the separate authorized reviewer process.",
+                blocking_gate_count=check_set.get("blocking_gate_count", 0),
+                blocking_failure_count=blocking_failure_count,
+            )
+        )
+    if check_set.get("advisory_gate_count", 0) and quality_status not in {
+        "warn",
+        "warning",
+        "advisory",
+        "fail",
+        "failed",
+        "blocked",
+    }:
+        issues.append(
+            _issue(
+                code="decision_artifact_quality_advisory_present",
+                severity="warn",
+                message="The selected quality check set contains advisory findings.",
+                next_action="Review and retain the advisory findings with the system assessment.",
+                advisory_gate_count=check_set["advisory_gate_count"],
+            )
+        )
+    return issues
+
+
+def _scorecard_blocking_failure_count(
+    quality_scorecard: Mapping[str, Any] | None,
+) -> int:
+    """Count source-declared blocking failures without trusting summary status."""
+    if not isinstance(quality_scorecard, Mapping):
+        return 0
+    failures = quality_scorecard.get("blocking_quality_failures")
+    if not isinstance(failures, Sequence) or isinstance(
+        failures,
+        str | bytes | bytearray,
+    ):
+        return int(failures is not None)
+    return len(failures)
 
 
 def _collect_input_refs(

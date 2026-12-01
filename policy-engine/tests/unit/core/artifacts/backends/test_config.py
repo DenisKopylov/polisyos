@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+import sys
+from importlib import import_module
+from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -22,9 +25,6 @@ from polisyos.core.artifacts.ownership import ArtifactOwnershipError
 from polisyos.core.artifacts.protocol import ArtifactStore, AsyncArtifactStore
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class _TracerStub:
@@ -153,6 +153,41 @@ class TestBuildArtifactStore:
         with pytest.raises(ValueError, match="bucket"):
             build_artifact_store(cfg)
 
+    @pytest.mark.parametrize(
+        ("backend", "provider", "client_slot"),
+        [("s3", S3ArtifactStore, "_client"), ("gcs", GCSArtifactStore, "_bucket")],
+    )
+    def test_remote_backend_constructs_without_an_sdk(
+        self,
+        backend: str,
+        provider: type[S3ArtifactStore] | type[GCSArtifactStore],
+        client_slot: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "boto3", None)
+        monkeypatch.setitem(sys.modules, "google.cloud.storage", None)
+        metrics = _MetricsStub()
+        config = ArtifactStoreConfig(
+            backend=backend,
+            bucket="fixture-bucket",
+            prefix="fixture-prefix/",
+            region="test-region",
+            local_cache_dir=str(tmp_path / "direct-cache"),
+        )
+
+        store = build_artifact_store(config, metrics=metrics, tracer=_TracerStub())
+
+        assert type(store) is provider
+        assert store._metrics is metrics
+        assert store._prefix == "fixture-prefix"
+        assert store._local_cache_dir == tmp_path / "direct-cache"
+        assert getattr(store, client_slot) is None
+        if type(store) is S3ArtifactStore:
+            assert (store._bucket, store._region) == ("fixture-bucket", "test-region")
+        else:
+            assert store._bucket_name == "fixture-bucket"
+
     @pytest.mark.parametrize("backend", [pytest.param("cached_s3"), pytest.param("cached_gcs")])
     def test_cached_remote_backend_requires_bucket_before_cache_initialization(
         self,
@@ -261,3 +296,127 @@ class TestBuildArtifactStore:
         assert isinstance(fallback, AsyncFileSystemArtifactStore)
         assert infer_async_artifact_store_config(fallback) == cfg
         assert observed == []
+
+
+@pytest.mark.integration
+def test_retained_backend_factory_owns_concrete_provider_routes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the actual scoped store and the four source-owned deferred provider references."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    artifacts = import_module("polisyos.core.artifacts")
+    config_module = sys.modules[build_artifact_store.__module__]
+    providers = (
+        (FileSystemCAS, "_filesystem_store_type"),
+        (S3ArtifactStore, "_s3_store_type"),
+        (GCSArtifactStore, "_gcs_store_type"),
+        (CachingArtifactStore, "_caching_store_type"),
+    )
+    modules = (
+        config_module,
+        *(sys.modules[provider.__module__] for provider, _ in providers),
+        sys.modules[AsyncFileSystemArtifactStore.__module__],
+        sys.modules[ArtifactWriteOptions.__module__],
+        import_module("polisyos.core.artifacts._atomic_write"),
+        import_module("polisyos.core.artifacts._integrity_ops"),
+    )
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+
+    def project(
+        references: list[ledger._FacadeRuntimeBindingReference] | None = None,
+    ) -> tuple[str, tuple[tuple[str, str], ...]]:
+        token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+        try:
+            return ledger._source_facade_runtime_projection(
+                root,
+                closure,
+                runtime_binding_references=references,
+                n5_recorded_optional_imports=observed,
+            )
+        finally:
+            ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+    references: list[ledger._FacadeRuntimeBindingReference] = []
+    first = project(references)
+    for provider, getter in providers:
+        assert any(
+            ref[3] == provider.__module__
+            and ref[5] == provider.__name__
+            and ref[6] is provider
+            and ref[7] == config_module.__name__
+            and ref[8] == provider.__name__
+            and ref[10] == "function_local"
+            and ref[11] == getter
+            and ref[13] is vars(config_module)[getter]
+            for ref in references
+        )
+
+    assert artifacts.build_artifact_store is build_artifact_store
+    filesystem = ArtifactStoreConfig(backend="filesystem", root=str(tmp_path / "filesystem"))
+    selected = build_artifact_store(filesystem, tenant_id="tenant-a", cell_id="cell-a")
+    assert type(selected) is FileSystemCAS
+    payload = b"file-backed provider and explicit custody"
+    ref = selected.put_bytes(
+        payload,
+        ArtifactWriteOptions(kind="test.retained_factory", media_type="application/octet-stream"),
+    )
+    reread = build_artifact_store(filesystem, tenant_id="tenant-a", cell_id="cell-a")
+    assert reread.get_bytes(ref) == payload
+    with pytest.raises(ArtifactOwnershipError):
+        build_artifact_store(filesystem, tenant_id="tenant-a", cell_id="cell-b").get_bytes(ref)
+    async_store = build_async_artifact_store(filesystem, sync_store=selected)
+    assert type(async_store) is AsyncFileSystemArtifactStore and async_store.store is selected
+
+    with monkeypatch.context() as mutation:
+        mutation.setitem(sys.modules, "boto3", None)
+        mutation.setitem(sys.modules, "google.cloud.storage", None)
+        metrics, tracer = _MetricsStub(), _TracerStub()
+        for provider, backend, cached_backend, sdk in (
+            (S3ArtifactStore, "s3", "cached_s3", "_client"),
+            (GCSArtifactStore, "gcs", "cached_gcs", "_bucket"),
+        ):
+            direct_root, cached_root = tmp_path / backend, tmp_path / cached_backend
+            direct_config = ArtifactStoreConfig(
+                backend=backend, bucket="fixture", local_cache_dir=str(direct_root)
+            )
+            direct = build_artifact_store(direct_config, metrics=metrics, tracer=tracer)
+            assert type(direct) is provider and direct._local_cache_dir == direct_root
+            assert direct._metrics is metrics and getattr(direct, sdk) is None
+
+            cached_config = ArtifactStoreConfig(
+                backend=cached_backend, bucket="fixture", local_cache_dir=str(cached_root)
+            )
+            cached = build_artifact_store(cached_config, metrics=metrics, tracer=tracer)
+            assert type(cached) is CachingArtifactStore
+            assert type(cached._remote) is provider and cached._remote._local_cache_dir is None
+            assert cached._remote._metrics is metrics and getattr(cached._remote, sdk) is None
+            assert type(cached._local) is FileSystemCAS and cached._local.root == cached_root
+            assert cached._local._metrics is metrics and cached._local._tracer is tracer
+
+    calls = []
+
+    def substitute() -> type[FileSystemCAS]:
+        calls.append("provider getter invoked")
+        return FileSystemCAS
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(config_module, "_filesystem_store_type", substitute)
+        with pytest.raises(
+            ledger.ConfidenceLedgerError,
+            match=r"selected importer owner differs from pinned source: .*\._filesystem_store_type",
+        ):
+            project()
+    assert calls == []
+    assert project() == first

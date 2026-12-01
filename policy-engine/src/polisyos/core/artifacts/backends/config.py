@@ -12,6 +12,10 @@ if TYPE_CHECKING:
     from polisyos.core.observability import MetricsRegistry, PolicyOSTracer
 
     from ..protocol import ArtifactStore, AsyncArtifactStore
+    from ..store import FileSystemCAS
+    from .caching_store import CachingArtifactStore
+    from .gcs_store import GCSArtifactStore
+    from .s3_store import S3ArtifactStore
 
 ArtifactBackend = Literal["filesystem", "s3", "gcs", "cached_s3", "cached_gcs"]
 _VALID_BACKENDS = frozenset({"filesystem", "s3", "gcs", "cached_s3", "cached_gcs"})
@@ -48,6 +52,30 @@ class ArtifactStoreConfig(BaseModel):
         )
 
 
+def _filesystem_store_type() -> type[FileSystemCAS]:
+    from ..store import FileSystemCAS
+
+    return FileSystemCAS
+
+
+def _s3_store_type() -> type[S3ArtifactStore]:
+    from .s3_store import S3ArtifactStore
+
+    return S3ArtifactStore
+
+
+def _gcs_store_type() -> type[GCSArtifactStore]:
+    from .gcs_store import GCSArtifactStore
+
+    return GCSArtifactStore
+
+
+def _caching_store_type() -> type[CachingArtifactStore]:
+    from .caching_store import CachingArtifactStore
+
+    return CachingArtifactStore
+
+
 def build_artifact_store(
     config: ArtifactStoreConfig,
     *,
@@ -64,20 +92,18 @@ def build_artifact_store(
     if config.backend != "filesystem" and (tenant_id is not None or cell_id is not None):
         raise ValueError("Explicit artifact ownership scope requires the filesystem backend")
     if config.backend == "filesystem":
-        from ..store import FileSystemCAS
-
+        filesystem_store = _filesystem_store_type()
         root = Path(config.root) if config.root else Path.cwd() / ".polisyos" / "cas"
-        return FileSystemCAS(
+        return filesystem_store(
             root, metrics=metrics, tracer=tracer, tenant_id=tenant_id, cell_id=cell_id
         )
 
     if config.backend == "s3":
-        from .s3_store import S3ArtifactStore
-
+        s3_store = _s3_store_type()
         if not config.bucket:
             raise ValueError("ArtifactStoreConfig.bucket is required for s3 backend")
         cache_dir = Path(config.local_cache_dir) if config.local_cache_dir else None
-        return S3ArtifactStore(
+        return s3_store(
             bucket=config.bucket,
             prefix=config.prefix,
             region=config.region,
@@ -86,12 +112,11 @@ def build_artifact_store(
         )
 
     if config.backend == "gcs":
-        from .gcs_store import GCSArtifactStore
-
+        gcs_store = _gcs_store_type()
         if not config.bucket:
             raise ValueError("ArtifactStoreConfig.bucket is required for gcs backend")
         cache_dir = Path(config.local_cache_dir) if config.local_cache_dir else None
-        return GCSArtifactStore(
+        return gcs_store(
             bucket=config.bucket,
             prefix=config.prefix,
             local_cache_dir=cache_dir,
@@ -102,35 +127,33 @@ def build_artifact_store(
         if not config.bucket:
             raise ValueError(f"ArtifactStoreConfig.bucket is required for {config.backend} backend")
 
-        from ..store import FileSystemCAS
-        from .caching_store import CachingArtifactStore
+        filesystem_store = _filesystem_store_type()
+        caching_store = _caching_store_type()
 
         cache_root = (
             Path(config.local_cache_dir)
             if config.local_cache_dir
             else Path.cwd() / ".polisyos" / "cas" / "_cache"
         )
-        local = FileSystemCAS(cache_root, metrics=metrics, tracer=tracer)
+        local = filesystem_store(cache_root, metrics=metrics, tracer=tracer)
 
         if config.backend == "cached_s3":
-            from .s3_store import S3ArtifactStore
-
-            remote: ArtifactStore = S3ArtifactStore(
+            s3_store = _s3_store_type()
+            remote: ArtifactStore = s3_store(
                 bucket=config.bucket,
                 prefix=config.prefix,
                 region=config.region,
                 metrics=metrics,
             )
         else:
-            from .gcs_store import GCSArtifactStore
-
-            remote = GCSArtifactStore(
+            gcs_store = _gcs_store_type()
+            remote = gcs_store(
                 bucket=config.bucket,
                 prefix=config.prefix,
                 metrics=metrics,
             )
 
-        return CachingArtifactStore(remote=remote, local=local)
+        return caching_store(remote=remote, local=local)
 
     raise ValueError(f"Unknown CAS backend: {config.backend!r}")
 

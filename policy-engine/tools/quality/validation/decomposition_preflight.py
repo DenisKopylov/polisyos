@@ -10725,6 +10725,7 @@ class _DynamicImportSourceScanner:
                 local_env,
                 pending,
                 scope_info,
+                comprehension_target=True,
             )
             for condition in generator.ifs:
                 self._expression_binding(
@@ -10748,6 +10749,7 @@ class _DynamicImportSourceScanner:
                     local_env,
                     pending,
                     scope_info,
+                    comprehension_target=True,
                 )
         if isinstance(node, ast.DictComp):
             key = self._expression_binding(
@@ -10811,6 +10813,7 @@ class _DynamicImportSourceScanner:
                 candidate_environment,
                 pending,
                 scope_info,
+                comprehension_target=True,
             )
             if self._known_comprehension_condition(condition, candidate_environment) is not False:
                 retained.append(candidate)
@@ -11344,6 +11347,7 @@ class _DynamicImportSourceScanner:
         scope_info: Mapping[str, set[str]],
         *,
         delete: bool = False,
+        comprehension_target: bool = False,
     ) -> None:
         if isinstance(target, ast.Name):
             assigned = (
@@ -11351,6 +11355,10 @@ class _DynamicImportSourceScanner:
                 if value.kind == "unknown" and not value.guarded
                 else value
             )
+            if comprehension_target:
+                # An iteration name is local even when its comprehension is at module scope.
+                environment[target.id] = assigned
+                return
             self._bind_name(target.id, assigned, environment, scope_info)
             if (
                 self._active_module_function_stack
@@ -11432,6 +11440,7 @@ class _DynamicImportSourceScanner:
                         pending,
                         scope_info,
                         delete=delete,
+                        comprehension_target=comprehension_target,
                     )
                 return
             child_value = _dynamic_unknown_projection(value)
@@ -11443,11 +11452,18 @@ class _DynamicImportSourceScanner:
                     pending,
                     scope_info,
                     delete=delete,
+                    comprehension_target=comprehension_target,
                 )
             return
         if isinstance(target, ast.Starred):
             self._assign_target(
-                target.value, value, environment, pending, scope_info, delete=delete
+                target.value,
+                value,
+                environment,
+                pending,
+                scope_info,
+                delete=delete,
+                comprehension_target=comprehension_target,
             )
             return
         if isinstance(target, ast.Attribute):

@@ -348,6 +348,90 @@ def load_replay(limits):
     ]
 
 
+@pytest.mark.parametrize(
+    ("target", "item"),
+    [
+        ("library", "{load}"),
+        ("library, other", "({load}, 0)"),
+        ("*library, other", "({load}, 0)"),
+    ],
+    ids=("name", "tuple", "starred"),
+)
+def test_comprehension_target_shadows_module_alias_without_rebinding_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    item: str,
+) -> None:
+    load = 'library.import_module("polisyos.scientist.replay.backend")'
+    source_text = f"""import importlib as library
+
+def load_report():
+    return library.import_module("polisyos.scientist.replay.deterministic")
+
+items = (None for {target} in ({item.format(load=load)},))
+"""
+    entries = _scan_temporal_source(
+        preflight, tmp_path, monkeypatch, source_text=source_text, use_collector=True
+    )
+    assert [entry["pattern"] for entry in entries] == [
+        "polisyos.scientist.replay.deterministic",
+        "polisyos.scientist.replay.backend",
+    ]
+
+
+def test_comprehension_keeps_external_target_writes_with_their_owner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    package = tmp_path / "src/polisyos"
+    package.mkdir(parents=True)
+    (package / "preferences.py").write_text('mode = "pending"\ncount = 0\n', encoding="utf-8")
+    source_text = """import importlib as library
+import polisyos.preferences as settings
+
+def load_report():
+    return library.import_module("polisyos.scientist.replay.deterministic")
+
+values = vars(settings)
+items = [None for library, settings.mode, values["count"] in ((None, "ready", 1),)]
+"""
+    recorded: set[tuple[str, str | None]] = set()
+    record = preflight._DynamicImportSourceBindings.record_module_namespace_write
+
+    def observe(
+        self: preflight._DynamicImportSourceBindings, module: str, name: str | None
+    ) -> None:
+        record(self, module, name)
+        recorded.add((module, name))
+
+    monkeypatch.setattr(
+        preflight._DynamicImportSourceBindings, "record_module_namespace_write", observe
+    )
+    entries = _scan_temporal_source(
+        preflight, tmp_path, monkeypatch, source_text=source_text, use_collector=True
+    )
+    assert [entry["pattern"] for entry in entries] == ["polisyos.scientist.replay.deterministic"]
+    assert recorded == {("polisyos.preferences", "mode"), ("polisyos.preferences", "count")}
+
+
+def test_comprehension_walrus_still_checks_the_surrounding_alias(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_text = """from importlib import import_module as loader
+
+items = [(loader := None) for offset in (0,)]
+"""
+    with pytest.raises(
+        preflight.DynamicImportCollectionError,
+        match="comprehension walrus mutates a guarded importer alias",
+    ):
+        _scan_temporal_source(
+            preflight, tmp_path, monkeypatch, source_text=source_text, use_collector=True
+        )
+
+
 def test_module_time_call_with_joined_global_state_fails_closed(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

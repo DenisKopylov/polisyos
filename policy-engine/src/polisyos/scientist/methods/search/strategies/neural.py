@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+import polisyos.scientist.methods.search.strategies._deps as _deps
 from polisyos.scientist.methods.search.strategies.base import BaseSearchStrategy
 from polisyos.scientist.methods.search.strategies.space import SearchSpace
 from polisyos.scientist.methods.search.strategies.transfer import (
@@ -241,10 +242,10 @@ class NeuralSearchStrategy(BaseSearchStrategy):
             Standardize,
             fit_gpytorch_mll,
             optimize_acqf,
-            require_botorch,
-            require_torch,
         )
 
+        require_botorch = _deps.require_botorch
+        require_torch = _deps.require_torch
         torch = require_torch()
         require_botorch()
 

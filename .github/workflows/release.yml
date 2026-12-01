@@ -25,10 +25,15 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.validate.outputs.version }}
-      fragments_dir: ${{ steps.validate.outputs.fragments_dir }}
+      source_commit: ${{ steps.source.outputs.source_commit }}
+      source_tree: ${{ steps.source.outputs.source_tree }}
+      fragment_count: ${{ steps.validate.outputs.fragment_count }}
+      fragment_sha256: ${{ steps.validate.outputs.fragment_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
 
       - name: Resolve release tag
         id: resolve
@@ -45,21 +50,71 @@ jobs:
             echo "::error::Release tag is required."
             exit 1
           fi
+          if [[ "${tag}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] \
+            && [[ "${BASH_REMATCH[0]}" == "${tag}" ]]; then
+            :
+          else
+            echo "::error::Release tag must be in vMAJOR.MINOR.PATCH form."
+            exit 1
+          fi
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Bind selected tag to the triggering checkout
+        id: source
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --source-only \
+            --source-root "$GITHUB_WORKSPACE" \
+            --tag "$RELEASE_TAG" \
+            --event-sha "$GITHUB_SHA" \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Enforce release immutability
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          if gh release view "${{ steps.resolve.outputs.tag }}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "::error::Published releases are immutable. Cut a new version instead of mutating ${{ steps.resolve.outputs.tag }}."
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "::error::Published releases are immutable. Cut a new version instead of mutating ${RELEASE_TAG}."
             exit 1
           fi
 
-      - name: Validate packaged versions and fragments
+      - name: Stage tag-bound release fragment snapshot
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 policy-engine/tools/ops_runners/release/stage_release_snapshot.py \
+            --version "${RELEASE_TAG#v}" \
+            --source-dir policy-engine/release-fragments/unreleased \
+            --source-git-root "$GITHUB_WORKSPACE" \
+            --release-root policy-engine/_build/release-fragments
+
+      - name: Validate source, versions, and staged fragment snapshot
         id: validate
-        run: python3 policy-engine/tools/ops_runners/release/check_release_version.py --tag "${{ steps.resolve.outputs.tag }}" --github-output "$GITHUB_OUTPUT"
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.source_commit }}
+          SOURCE_TREE: ${{ steps.source.outputs.source_tree }}
+        run: |
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --tag "$RELEASE_TAG" \
+            --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload immutable release fragment snapshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-fragment-snapshot
+          path: policy-engine/_build/release-fragments/${{ steps.validate.outputs.version }}
+          if-no-files-found: error
+          retention-days: 180
 
   build-artifacts:
     name: Release / Build artifacts
@@ -74,6 +129,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_commit }}
+
+      - name: Verify prepared release source checkout
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+        run: |
+          python3 tools/ops_runners/release/check_release_version.py \
+            --source-only --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
 
       - name: Setup Policy Engine Python
         uses: ./.github/actions/setup-policy-engine-python
@@ -131,21 +199,66 @@ jobs:
   release-notes:
     name: Release / Notes
     runs-on: ubuntu-latest
+    outputs:
+      notes_sha256: ${{ steps.notes-digest.outputs.notes_sha256 }}
     needs:
       - prepare-release
       - operability-release-gate
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_commit }}
+
+      - name: Verify prepared release source checkout
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+        run: |
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --source-only --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
+
+      - name: Download immutable release fragment snapshot
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-fragment-snapshot
+          path: policy-engine/_build/release-fragments/${{ needs.prepare-release.outputs.version }}
+
+      - name: Verify transferred release fragment snapshot
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+          FRAGMENT_COUNT: ${{ needs.prepare-release.outputs.fragment_count }}
+          FRAGMENT_SHA256: ${{ needs.prepare-release.outputs.fragment_sha256 }}
+        run: |
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --tag "$RELEASE_TAG" \
+            --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE" \
+            --expected-fragment-count "$FRAGMENT_COUNT" \
+            --expected-fragment-sha256 "$FRAGMENT_SHA256"
 
       - name: Build release notes
         run: |
           python3 policy-engine/tools/ops_runners/release/build_release_notes.py \
             --version "${{ needs.prepare-release.outputs.version }}" \
-            --fragments-dir "${{ needs.prepare-release.outputs.fragments_dir }}" \
+            --fragments-dir "policy-engine/_build/release-fragments/${{ needs.prepare-release.outputs.version }}" \
             --require-curated-sections compatibility migration api limitations \
             --output /tmp/release-notes.md \
             --metadata-output /tmp/release-notes.json
+
+      - name: Bind rendered release notes digest
+        id: notes-digest
+        run: |
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --release-notes-file /tmp/release-notes.md \
+            --github-output "$GITHUB_OUTPUT"
 
       - name: Upload release notes
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -168,6 +281,45 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_commit }}
+
+      - name: Verify prepared release source checkout
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+        run: |
+          python3 tools/ops_runners/release/check_release_version.py \
+            --source-only --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
+
+      - name: Download immutable release fragment snapshot
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-fragment-snapshot
+          path: policy-engine/_build/release-fragments/${{ needs.prepare-release.outputs.version }}
+
+      - name: Verify transferred release fragment snapshot
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+          FRAGMENT_COUNT: ${{ needs.prepare-release.outputs.fragment_count }}
+          FRAGMENT_SHA256: ${{ needs.prepare-release.outputs.fragment_sha256 }}
+        run: |
+          python3 tools/ops_runners/release/check_release_version.py \
+            --tag "$RELEASE_TAG" \
+            --pyproject pyproject.toml \
+            --package-json apps/runtime-dashboard/package.json \
+            --release-fragments-root _build/release-fragments \
+            --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE" \
+            --expected-fragment-count "$FRAGMENT_COUNT" \
+            --expected-fragment-sha256 "$FRAGMENT_SHA256"
 
       - name: Setup Policy Engine Python
         uses: ./.github/actions/setup-policy-engine-python
@@ -177,14 +329,14 @@ jobs:
       - name: Verify operability, promotion, and supply-chain gates
         run: |
           uv run polisyos-tools release check-operability-release-gates \
-            --fragments-dir "${{ needs.prepare-release.outputs.fragments_dir }}" \
+            --fragments-dir "_build/release-fragments/${{ needs.prepare-release.outputs.version }}" \
             --fail-closed \
             --json-output /tmp/release-operability-gates.json
 
       - name: Verify compatibility release metadata gates
         run: |
           uv run polisyos-tools release check-compatibility-release-gates \
-            --fragments-dir "${{ needs.prepare-release.outputs.fragments_dir }}" \
+            --fragments-dir "_build/release-fragments/${{ needs.prepare-release.outputs.version }}" \
             --fail-on-contract-errors \
             --json-output /tmp/release-compatibility-gates.json
 
@@ -208,6 +360,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_commit }}
+
+      - name: Verify prepared release source checkout
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+        run: |
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --source-only --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
 
       - name: Download unsigned release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -269,6 +434,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_commit }}
+
+      - name: Verify prepared release source checkout
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+        run: |
+          python3 tools/ops_runners/release/check_release_version.py \
+            --source-only --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
 
       - name: Download unsigned release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -342,6 +520,7 @@ jobs:
     name: Release / Sign artifacts
     runs-on: ubuntu-latest
     needs:
+      - prepare-release
       - build-artifacts
       - supply-chain-gate
       - release-canary
@@ -351,6 +530,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_commit }}
+
+      - name: Verify prepared release source checkout
+        env:
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+        run: |
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --source-only --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
 
       - name: Download unsigned release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -437,6 +629,11 @@ jobs:
       contents: write
     environment: release-production
     steps:
+      - name: Checkout prepared release source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.prepare-release.outputs.source_commit }}
+
       - name: Download unsigned release artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -461,6 +658,30 @@ jobs:
           name: release-signatures
           path: release-signatures
 
+      - name: Recheck prepared source and remote tag before publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          SOURCE_COMMIT: ${{ needs.prepare-release.outputs.source_commit }}
+          SOURCE_TREE: ${{ needs.prepare-release.outputs.source_tree }}
+          EXPECTED_NOTES_SHA256: ${{ needs.release-notes.outputs.notes_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --source-only --source-root "$GITHUB_WORKSPACE" \
+            --event-sha "$GITHUB_SHA" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --release-notes-file release-notes/release-notes.md \
+            --expected-notes-sha256 "$EXPECTED_NOTES_SHA256"
+          python3 policy-engine/tools/ops_runners/release/check_release_version.py \
+            --verify-remote-tag \
+            --tag "$RELEASE_TAG" \
+            --repository "$GITHUB_REPOSITORY" \
+            --expected-source-commit "$SOURCE_COMMIT" \
+            --expected-source-tree "$SOURCE_TREE"
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -471,5 +692,6 @@ jobs:
           mapfile -t assets < <(find release-assets release-signatures release-supply-chain -type f | sort)
           gh release create "${RELEASE_TAG}" "${assets[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
             --title "PolicyOS ${RELEASE_VERSION}" \
             --notes-file release-notes/release-notes.md

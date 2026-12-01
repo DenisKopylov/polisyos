@@ -3,10 +3,16 @@
 PolicyOS release notes are drafted from structured TOML fragments under
 `release-fragments/unreleased/` while changes are still landing.
 
-Before a release tag is cut, release prep must freeze the selected entries into
-an immutable snapshot under `_build/release-fragments/<version>/`. The
-release workflow reads only from that versioned snapshot so future tags cannot
-reuse stale unreleased notes.
+Before a release tag is cut, commit the selected entries under
+`release-fragments/unreleased/` with the versioned source. The release prepare
+job binds those committed bytes to the triggering tag, freezes them under
+`_build/release-fragments/<version>/`, and uploads the snapshot through the
+workflow's pinned artifact handoff. Notes and operability consumers download
+the same snapshot and verify its file count and SHA-256 before reading it.
+The notes job binds its rendered Markdown bytes to a SHA-256 output, and the
+publisher checks the downloaded notes against it before creating the release.
+Future tags therefore use only the entries committed at their selected source
+revision.
 
 Each fragment becomes part of the published GitHub release notes and should stay
 human-readable. These fields are required at the TOML root, as declared by
@@ -124,5 +130,9 @@ Release prep helper:
 ```bash
 python3 policy-engine/tools/ops_runners/release/stage_release_snapshot.py \
   --version 0.1.0 \
-  --move
+  --source-dir policy-engine/release-fragments/unreleased \
+  --release-root policy-engine/_build/release-fragments
 ```
+
+This command is for local preview. CI stages the same committed inputs without
+moving or overwriting source files.

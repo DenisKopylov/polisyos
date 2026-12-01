@@ -1677,7 +1677,7 @@ def test_phase5_release_owner_rejects_swallowed_child_status(
 ) -> None:
     from tools.devx.workspace import repository_sota_closeout
 
-    fragments = "$" + "{{ needs.prepare-release.outputs.fragments_dir }}"
+    fragments = "_build/release-fragments/$" + "{{ needs.prepare-release.outputs.version }}"
     release = tmp_path / "release.yml"
     release.write_text(
         "jobs:\n"
@@ -1852,7 +1852,7 @@ def test_phase5_last_mile_release_owner_requires_active_command_with_marker_reta
         "      - name: compatibility\n"
         "        run: >-\n"
         "          uv run polisyos-tools release check-compatibility-release-gates "
-        '          --fragments-dir "${{ needs.prepare-release.outputs.fragments_dir }}" '
+          '          --fragments-dir "_build/release-fragments/${{ needs.prepare-release.outputs.version }}" '
         "          --fail-on-contract-errors "
         "          --json-output /tmp/release-compatibility-gates.json\n",
         encoding="utf-8",
@@ -1914,11 +1914,11 @@ def test_phase5_release_owner_rejects_nonfailclosed_dependency_context(
         "        uses: actions/checkout@v4\n"
         "      - name: Operability\n"
         "        run: uv run polisyos-tools release check-operability-release-gates "
-        "--fragments-dir '${{ needs.prepare-release.outputs.fragments_dir }}' "
+        "--fragments-dir '_build/release-fragments/${{ needs.prepare-release.outputs.version }}' "
         "--fail-closed --json-output /tmp/release-operability-gates.json\n"
         "      - name: Compatibility\n"
         "        run: uv run polisyos-tools release check-compatibility-release-gates "
-        "--fragments-dir '${{ needs.prepare-release.outputs.fragments_dir }}' "
+        "--fragments-dir '_build/release-fragments/${{ needs.prepare-release.outputs.version }}' "
         "--fail-on-contract-errors --json-output /tmp/release-compatibility-gates.json\n",
         encoding="utf-8",
     )
@@ -2391,6 +2391,28 @@ _ACTIONS_CHECKOUT_V4_2_2_INPUT_IDS = (
     "set-safe-directory",
     "github-server-url",
 )
+
+
+def test_phase5_checkout_input_profile_accepts_only_verifier_bound_release_commit_ref() -> None:
+    from tools.devx.workspace import repository_sota_closeout
+
+    expected_ref = "${{ needs.prepare-release.outputs.source_commit }}"
+    normalized, errors = repository_sota_closeout._normalize_checkout_inputs({"ref": expected_ref})
+
+    assert errors == ()
+    assert normalized == {"ref": expected_ref}
+
+
+@pytest.mark.parametrize("ref", ["main", "${{ github.sha }}", "${{ inputs.tag }}", 7, None])
+def test_phase5_checkout_input_profile_rejects_unverified_release_ref(ref: object) -> None:
+    from tools.devx.workspace import repository_sota_closeout
+
+    normalized, errors = repository_sota_closeout._normalize_checkout_inputs({"ref": ref})
+
+    assert normalized is None
+    assert errors == (
+        "source checkout ref is not the exact prepared release source commit output",
+    )
 
 
 @pytest.mark.parametrize(

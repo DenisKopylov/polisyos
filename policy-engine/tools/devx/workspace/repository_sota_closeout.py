@@ -250,7 +250,7 @@ LAST_MILE_GATE_OWNERSHIP: tuple[LastMileGateOwnership, ...] = (
             "release",
             "check-operability-release-gates",
             "--fragments-dir",
-            "${{ needs.prepare-release.outputs.fragments_dir }}",
+            "_build/release-fragments/${{ needs.prepare-release.outputs.version }}",
             "--fail-closed",
             "--json-output",
             "/tmp/release-operability-gates.json",  # noqa: S108 - matches the release workflow output path
@@ -267,7 +267,7 @@ LAST_MILE_GATE_OWNERSHIP: tuple[LastMileGateOwnership, ...] = (
             "release",
             "check-compatibility-release-gates",
             "--fragments-dir",
-            "${{ needs.prepare-release.outputs.fragments_dir }}",
+            "_build/release-fragments/${{ needs.prepare-release.outputs.version }}",
             "--fail-on-contract-errors",
             "--json-output",
             "/tmp/release-compatibility-gates.json",  # noqa: S108 - matches the release workflow output path
@@ -1818,9 +1818,11 @@ def _load_unique_yaml(path: Path) -> object:
 
 
 # This finite source profile is derived from actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-# action.yml: only the path input relocates the checkout and fetch-depth is used by the authored
-# architecture template. The other declared inputs and every future/unknown key fail closed.
-_ACTIONS_CHECKOUT_PROFILE_INPUTS = frozenset({"fetch-depth", "path"})
+# action.yml: path is limited to a static relative root, fetch-depth to a non-negative integer, and
+# ref to the exact verifier-produced release commit output. Every other declared or future input
+# fails closed.
+_ACTIONS_CHECKOUT_PROFILE_INPUTS = frozenset({"fetch-depth", "path", "ref"})
+_PREPARED_RELEASE_SOURCE_REF = "${{ needs.prepare-release.outputs.source_commit }}"
 
 
 def _normalize_checkout_inputs(
@@ -1856,6 +1858,15 @@ def _normalize_checkout_inputs(
                 or input_value != input_value.strip()
             ):
                 errors.append("source checkout path input is not a non-empty literal string")
+                continue
+            normalized[canonical] = input_value
+            continue
+
+        if canonical == "ref":
+            if input_value != _PREPARED_RELEASE_SOURCE_REF:
+                errors.append(
+                    "source checkout ref is not the exact prepared release source commit output"
+                )
                 continue
             normalized[canonical] = input_value
             continue

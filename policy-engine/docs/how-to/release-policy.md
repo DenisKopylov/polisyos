@@ -40,10 +40,10 @@ Before a release tag is created:
 
 1. Update `pyproject.toml` and `apps/runtime-dashboard/package.json` to the
    target version.
-2. Freeze the selected `release-fragments/unreleased/` entries into
-   `_build/release-fragments/<version>/`. This is generated/archive output,
-   not release source.
-3. Review the generated release notes for compatibility, migration,
+2. Commit the selected `release-fragments/unreleased/` entries with the
+   versioned source. This committed set is the release-note input bound by the
+   tag.
+3. Review the release notes for compatibility, migration,
    schema/runtime/API, and limitation coverage.
 4. Re-run the docs drift gate and confirm the rollback path in
    [`docs/runbooks/docs-publication-failure.md`](../runbooks/docs-publication-failure.md):
@@ -55,10 +55,16 @@ Before a release tag is created:
 5. If docs publication fails after the release candidate is cut, revert or
    hotfix the docs/nav/release-doc change set before retrying publication; do
    not bypass strict docs validation as a permanent workaround.
-6. Cut the signed `v<version>` tag only after that immutable snapshot exists.
+6. Cut the signed `v<version>` tag only after the selected inputs are committed.
 
-The release workflow validates the versioned snapshot, not the mutable
-`unreleased/` directory.
+The release workflow verifies that the selected tag resolves to the triggering
+checkout, stages the committed `unreleased/` entries in the prepare job, and
+transfers that exact snapshot to the fresh notes and operability jobs. Those
+consumers verify its deterministic file count and digest before reading it.
+Workflow dispatch must name a tag that resolves to the dispatch event commit;
+it cannot select release source from another commit. The notes job also exports
+the rendered Markdown digest, which the publisher checks against the downloaded
+release notes immediately before publication.
 
 ## Promotion Topology And Migration Gates
 

@@ -14782,8 +14782,8 @@
         "polisyos.scientist.policy_design"
       ],
       "major_subsystem": true,
-      "export_count": 54,
-      "known_export_count": 54,
+      "export_count": 55,
+      "known_export_count": 55,
       "exports": [
         "create_n4_producer_binding",
         "n4_producer_request_scope",
@@ -14835,6 +14835,7 @@
         "match_blueprint_hte_profile",
         "prepare_blueprint_hte_context",
         "resolve_workflow_id",
+        "resolve_transport_attempt_selection",
         "run_experiment",
         "run_tool_loop",
         "summarize_tool_contracts",
@@ -14849,8 +14850,8 @@
         {
           "module": "polisyos.scientist",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 54,
-          "known_export_count": 54,
+          "export_count": 55,
+          "known_export_count": 55,
           "exports": [
             "create_n4_producer_binding",
             "n4_producer_request_scope",
@@ -14902,6 +14903,7 @@
             "match_blueprint_hte_profile",
             "prepare_blueprint_hte_context",
             "resolve_workflow_id",
+            "resolve_transport_attempt_selection",
             "run_experiment",
             "run_tool_loop",
             "summarize_tool_contracts",
@@ -14931,8 +14933,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 10634,
-                "sha256": "75c57e3b32c136ac74cab5880b6c6635e53fdca5c15593afc5d6dd091d04e123"
+                "bytes": 10994,
+                "sha256": "deaa576bbef2ebca1c14271a99157f82c58e04f03beee7320dd28bd484e877b4"
               },
               {
                 "path": "src/polisyos/scientist",

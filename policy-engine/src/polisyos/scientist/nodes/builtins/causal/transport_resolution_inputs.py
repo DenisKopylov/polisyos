@@ -15,10 +15,12 @@ from pydantic import ValidationError
 
 from polisyos.common import logger as common_logger
 from polisyos.core.artifacts import (
-    ensure_ir_artifact_store as _ensure_ir_artifact_store,
+    ArtifactRef,
+    ArtifactStore,
+    profile_bound_ref,
 )
 from polisyos.core.artifacts import (
-    profile_bound_ref,
+    ensure_ir_artifact_store as _ensure_ir_artifact_store,
 )
 from polisyos.data_forge.read_api.academic import SKGQuery
 from polisyos.data_forge.read_api.catalog import DatasetRegistry, PStarZResult
@@ -29,6 +31,7 @@ from polisyos.foundry.methods.causal import (
 from polisyos.ir import (
     CausalCapabilityContract,
     CausalCapabilityContractRef,
+    CausalEffectReportRef,
     CausalGraphModel,
     CausalGraphModelRef,
     CausalModelEnsembleRef,
@@ -46,6 +49,7 @@ from polisyos.ir.analytics.transportability import TransportabilityCandidateRequ
 from polisyos.scientist.nodes.builtins.state_keys import (
     ARTIFACT_CAUSAL_CAPABILITY_CONTRACT_REF,
     ARTIFACT_CAUSAL_ENSEMBLE_REF,
+    ARTIFACT_CAUSAL_REPORT_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
 )
 from polisyos.scientist.orchestration.engine.context import ExecutionContext
@@ -260,6 +264,66 @@ def _resolve_query_outcome(state: ExperimentState, report: CausalEffectReport) -
     return "outcome"
 
 
+def resolve_transport_query_terms(
+    state: ExperimentState,
+    report: CausalEffectReport,
+) -> tuple[str, str]:
+    """Resolve the exact treatment/outcome pair selected by transport execution.
+
+    Args:
+        state: The selected transport input state.
+        report: The selected predecessor causal report.
+
+    Returns:
+        The canonical query treatment and outcome, using the producer's existing
+        parameter, report metadata, and legacy-default precedence.
+    """
+    return _resolve_query_treatment(state, report), _resolve_query_outcome(state, report)
+
+
+def resolve_transport_attempt_selection(
+    store: ArtifactStore,
+    state: ExperimentState,
+    report: CausalEffectReport,
+    predecessor_ref: ArtifactRef,
+) -> tuple[str, str, CausalGraphModelRef, CausalGraphModel] | None:
+    """Resolve the selected report, query, and graph for one transport attempt.
+
+    The result is available only when the selected input-state report is the
+    exact profile-bound predecessor of the candidate report being projected.
+
+    Args:
+        store: Core artifact store used to validate selected manifest profiles.
+        state: Persisted transport input state selected by the attempt basis.
+        report: Causal report selected as the predecessor for query fallback.
+        predecessor_ref: Exact report ref selected by the candidate report manifest.
+
+    Returns:
+        A tuple of treatment, outcome, selected graph ref, and loaded graph, or
+        ``None`` when the report/profile or graph selection is not established.
+    """
+    raw_report_ref = state.artifacts_index.get(ARTIFACT_CAUSAL_REPORT_REF)
+    if raw_report_ref is None or predecessor_ref.manifest_profile_sha256 is None:
+        return None
+    selected_report_ref = profile_bound_ref(
+        store,
+        CausalEffectReportRef.model_validate(raw_report_ref.model_dump(mode="json")),
+    )
+    if (
+        str(selected_report_ref.artifact_id) != str(predecessor_ref.artifact_id)
+        or selected_report_ref.kind != predecessor_ref.kind
+        or selected_report_ref.media_type != predecessor_ref.media_type
+        or selected_report_ref.manifest_profile_sha256 != predecessor_ref.manifest_profile_sha256
+    ):
+        return None
+    graph_source = resolve_causal_graph_source(store, state)
+    if graph_source is None:
+        return None
+    query_treatment, query_outcome = resolve_transport_query_terms(state, report)
+    graph_ref, graph = graph_source
+    return query_treatment, query_outcome, graph_ref, graph
+
+
 def _resolve_treatment_value(policy_spec: Mapping[str, Any] | None) -> float:
     if not policy_spec:
         return 1.0
@@ -448,8 +512,7 @@ def _resolve_transport_execution_inputs(
     privacy_context_resolver: Callable[[Mapping[str, Any]], TransportPrivacyContext | None]
     | None = None,
 ) -> _TransportExecutionInputs:
-    query_treatment = _resolve_query_treatment(state, report)
-    query_outcome = _resolve_query_outcome(state, report)
+    query_treatment, query_outcome = resolve_transport_query_terms(state, report)
     policy_spec_raw = state.params.get("policy_spec")
     if policy_spec_raw is not None and not isinstance(policy_spec_raw, Mapping):
         raise InvalidTransportInput("params.policy_spec must be an object when supplied")
@@ -495,15 +558,32 @@ def _resolve_causal_graph_source(
     state: ExperimentState,
 ) -> tuple[CausalGraphModelRef, CausalGraphModel] | None:
     """Resolve the selected graph and preserve the exact manifest profile used."""
-    store = _ensure_ir_artifact_store(ctx.store)
+    return resolve_causal_graph_source(ctx.store, state)
+
+
+def resolve_causal_graph_source(
+    store: ArtifactStore,
+    state: ExperimentState,
+) -> tuple[CausalGraphModelRef, CausalGraphModel] | None:
+    """Resolve the producer-selected graph and its exact selected profile.
+
+    Args:
+        store: The Core artifact store used by the execution.
+        state: The selected transport input state.
+
+    Returns:
+        The producer-selected graph reference and loaded graph, or ``None`` when
+        no supported graph source is declared in the input state.
+    """
+    ir_store = _ensure_ir_artifact_store(store)
     ensemble_ref_raw = state.artifacts_index.get(ARTIFACT_CAUSAL_ENSEMBLE_REF)
     if ensemble_ref_raw is not None:
         try:
             ensemble_ref = profile_bound_ref(
-                ctx.store,
+                store,
                 CausalModelEnsembleRef.model_validate(ensemble_ref_raw.model_dump(mode="json")),
             )
-            ensemble = load_causal_model_ensemble(store, ensemble_ref)
+            ensemble = load_causal_model_ensemble(ir_store, ensemble_ref)
             if ensemble.consensus_graph_ref is not None:
                 manifest = store.get_manifest(ensemble_ref)
                 consensus_edges = [
@@ -523,7 +603,7 @@ def _resolve_causal_graph_source(
                         "causal_ensemble.consensus_graph_ref lineage edge has no selected manifest profile"
                     )
                 consensus_ref = profile_bound_ref(
-                    ctx.store,
+                    store,
                     CausalGraphModelRef.model_validate(
                         {
                             "artifact_id": consensus_edge.artifact_id,
@@ -533,7 +613,7 @@ def _resolve_causal_graph_source(
                         }
                     ),
                 )
-                return consensus_ref, load_causal_graph_model(store, consensus_ref)
+                return consensus_ref, load_causal_graph_model(ir_store, consensus_ref)
         except InvalidTransportInput:
             raise
         except _TRANSPORT_LOAD_ERRORS as exc:
@@ -547,10 +627,10 @@ def _resolve_causal_graph_source(
             continue
         try:
             graph_ref = profile_bound_ref(
-                ctx.store,
+                store,
                 CausalGraphModelRef.model_validate(ref_raw.model_dump(mode="json")),
             )
-            return graph_ref, load_causal_graph_model(store, graph_ref)
+            return graph_ref, load_causal_graph_model(ir_store, graph_ref)
         except _TRANSPORT_LOAD_ERRORS as exc:
             raise InvalidTransportInput(
                 f"Invalid supplied {key} causal graph reference: {exc}"

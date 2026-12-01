@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+import polisyos.scientist as scientist_public
 from polisyos.core.artifacts import ensure_ir_artifact_store
 from polisyos.core.artifacts.manifest import ArtifactRef
 from polisyos.core.artifacts.store import FileSystemCAS
@@ -42,12 +43,16 @@ from polisyos.ir.analytics.transportability import (
     TransportabilityStatus,
     TransportMode,
     load_transportability_result,
+    persist_transportability_result,
+    transportability_candidate_query_sha256,
 )
 from polisyos.runtime.http.app import create_runtime_api_app
 from polisyos.scientist.nodes.builtins.causal.resolve_transport import (
     RunTransportabilityNode,
+    _candidate_context_digest,
 )
 from polisyos.scientist.nodes.builtins.state_keys import (
+    ARTIFACT_CAUSAL_ENSEMBLE_REF,
     ARTIFACT_CAUSAL_REPORT_REF,
     ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF,
     ARTIFACT_TRANSPORTABILITY_RESULT_REF,
@@ -555,6 +560,8 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             SchemaInfo,
         )
         from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
+        from polisyos.core.canon import CanonSpec, from_canonical_bytes
+        from polisyos.core.run.manifest import RunInvocationStarted
         from polisyos.ir.analytics.causal import (
             CausalEffectReportRef,
             load_causal_effect_report,
@@ -698,6 +705,153 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
                 manifest_profile_sha256=selected_core_ref.manifest_profile_sha256,
             )
 
+        def _base_ref(ref: Any) -> ArtifactRef:
+            return ArtifactRef(
+                artifact_id=ref.artifact_id,
+                kind=ref.kind,
+                media_type=ref.media_type,
+                manifest_profile_sha256=ref.manifest_profile_sha256,
+            )
+
+        def _persist_input_state_variant(
+            state: ExperimentState,
+            state_manifest: ArtifactManifest,
+            *,
+            artifact_replacements: dict[str, ArtifactRef],
+        ) -> ArtifactRef:
+            alternate_index = dict(state.artifacts_index)
+            for key, replacement in artifact_replacements.items():
+                replacement_ref = _base_ref(replacement)
+                assert replacement_ref.manifest_profile_sha256 is not None
+                alternate_index[key] = replacement_ref
+
+            alternate_state = state.model_copy(update={"artifacts_index": alternate_index})
+            assert state_manifest.artifact_schema is not None
+            options = ArtifactWriteOptions(
+                kind=state_manifest.kind,
+                media_type=state_manifest.media_type,
+                schema=state_manifest.artifact_schema,
+                producer=state_manifest.producer,
+                env=state_manifest.env,
+                inputs=list(state_manifest.inputs),
+                canon=state_manifest.canon,
+                governance=state_manifest.governance,
+                tenant_context=state_manifest.tenant_context,
+                same_input_closure=state_manifest.same_input_closure,
+                authority=state_manifest.authority,
+                warnings=list(state_manifest.warnings),
+            )
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
+                alternate_ref = store.put_json(
+                    alternate_state.model_dump(mode="json"),
+                    options,
+                    canon_spec=CanonSpec(forbid_floats=False),
+                    return_selected_profile=True,
+                )
+            assert alternate_ref.manifest_profile_sha256 is not None
+            return _base_ref(alternate_ref)
+
+        def _persist_attempt_basis_for_state(
+            candidate_result: Any,
+            input_state_ref: ArtifactRef,
+        ) -> ArtifactRef:
+            attempt = candidate_result.candidate_diagnostics.attempt
+            assert attempt.basis_ref.manifest_profile_sha256 is not None
+            basis_ref = ArtifactRef(
+                artifact_id=attempt.basis_ref.artifact_id,
+                kind="core.run_invocation_attempt",
+                media_type="application/json",
+                manifest_profile_sha256=attempt.basis_ref.manifest_profile_sha256,
+            )
+            basis_manifest, _basis_declaration = read_core_manifest_profile(store, basis_ref)
+            assert basis_manifest.artifact_schema is not None
+            basis = RunInvocationStarted.model_validate(
+                from_canonical_bytes(store.get_bytes(basis_ref))
+            )
+            selected_state_ref = _base_ref(input_state_ref)
+            alternate_basis = basis.model_copy(update={"input_state_ref": selected_state_ref})
+
+            def _basis_inputs(state_ref: ArtifactRef) -> list[InputRef]:
+                selected_inputs: list[InputRef] = []
+                if basis.previous_record_ref is not None:
+                    selected_inputs.append(
+                        _selected_input(
+                            _base_ref(basis.previous_record_ref),
+                            role="previous_invocation_record",
+                        )
+                    )
+                selected_inputs.extend(
+                    [
+                        _selected_input(_base_ref(basis.workflow_spec_ref), role="workflow_spec"),
+                        _selected_input(state_ref, role="input_state"),
+                    ]
+                )
+                if basis.workflow_execution_admission_ref is not None:
+                    selected_inputs.append(
+                        _selected_input(
+                            _base_ref(basis.workflow_execution_admission_ref),
+                            role="workflow_execution_admission",
+                        )
+                    )
+                return selected_inputs
+
+            original_state_ref = _base_ref(basis.input_state_ref)
+            assert _basis_inputs(original_state_ref) == basis_manifest.inputs
+            basis_inputs = _basis_inputs(selected_state_ref)
+            basis_options = ArtifactWriteOptions(
+                kind=basis_manifest.kind,
+                media_type=basis_manifest.media_type,
+                schema=basis_manifest.artifact_schema,
+                producer=basis_manifest.producer,
+                env=basis_manifest.env,
+                inputs=basis_inputs,
+                canon=basis_manifest.canon,
+                governance=basis_manifest.governance,
+                tenant_context=basis_manifest.tenant_context,
+                same_input_closure=basis_manifest.same_input_closure,
+                authority=basis_manifest.authority,
+                warnings=list(basis_manifest.warnings),
+            )
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
+                alternate_basis_ref = store.put_json(
+                    alternate_basis.model_dump(mode="json"),
+                    basis_options,
+                    canon_spec=CanonSpec(exclude_none=False),
+                    return_selected_profile=True,
+                )
+            assert alternate_basis_ref.manifest_profile_sha256 is not None
+            return _base_ref(alternate_basis_ref)
+
+        def _candidate_bound_to_state(
+            candidate_result: Any,
+            *,
+            input_state_ref: ArtifactRef,
+            basis_ref: ArtifactRef,
+        ) -> Any:
+            state_input = _selected_input(input_state_ref, role="transportability_input_state")
+            basis_input = _selected_input(basis_ref, role="transportability_attempt_basis")
+            attempt = candidate_result.candidate_diagnostics.attempt.model_copy(
+                update={"input_state_ref": state_input, "basis_ref": basis_input}
+            )
+            lineage_refs = tuple(
+                basis_input
+                if edge.role == "transportability_attempt_basis"
+                else state_input
+                if edge.role == "transportability_input_state"
+                else edge
+                for edge in candidate_result.candidate_diagnostics.inputs.lineage_refs
+            )
+            inputs = candidate_result.candidate_diagnostics.inputs.model_copy(
+                update={"lineage_refs": lineage_refs}
+            )
+            diagnostics = candidate_result.candidate_diagnostics.model_copy(
+                update={"attempt": attempt, "inputs": inputs}
+            )
+            bound_result = candidate_result.model_copy(
+                update={"candidate_diagnostics": diagnostics}
+            )
+            return type(candidate_result).model_validate(bound_result.model_dump(mode="json"))
+
         def _report_variant(
             *,
             predecessor: InputRef | None,
@@ -773,10 +927,21 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             == 1
         )
 
-        def _record_with_selected_report(report_ref: Any) -> Any:
+        def _record_with_selected_report(
+            report_ref: Any,
+            *,
+            result_ref: Any | None = None,
+        ) -> Any:
             selected_core_ref = ArtifactRef.model_validate(report_ref.model_dump(mode="json"))
+            selected_result_reference = ArtifactRef.model_validate(
+                (selected_result_ref if result_ref is None else result_ref).model_dump(mode="json")
+            )
             root_artifacts = [
-                selected_core_ref if ref.kind == "ir.causal_effect_report" else ref
+                selected_core_ref
+                if ref.kind == "ir.causal_effect_report"
+                else selected_result_reference
+                if ref.kind == "ir.transportability_result"
+                else ref
                 for ref in original_index_record.details.root_artifacts
             ]
             assert sum(ref.kind == "ir.causal_effect_report" for ref in root_artifacts) == 1
@@ -803,17 +968,128 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
                 ref
                 for ref in record.details.root_artifacts
                 if ref.kind == "ir.transportability_result"
-            ] == [
-                ref
-                for ref in original_index_record.details.root_artifacts
-                if ref.kind == "ir.transportability_result"
-            ]
+            ] == [selected_result_reference]
             return record
+
+        def _persist_candidate_variant(
+            candidate_result: Any,
+            *,
+            input_state_ref: ArtifactRef | None = None,
+            source_report_ref: ArtifactRef | None = None,
+        ) -> tuple[ArtifactRef, ArtifactRef]:
+            result_candidate = candidate_result
+            result_inputs = list(result_manifest.inputs)
+            if input_state_ref is not None:
+                selected_state_input = _selected_input(
+                    input_state_ref,
+                    role="transportability_input_state",
+                )
+                alternate_basis_ref = _persist_attempt_basis_for_state(
+                    candidate_result,
+                    input_state_ref,
+                )
+                alternate_basis_input = _selected_input(
+                    alternate_basis_ref,
+                    role="transportability_attempt_basis",
+                )
+                result_candidate = _candidate_bound_to_state(
+                    candidate_result,
+                    input_state_ref=input_state_ref,
+                    basis_ref=alternate_basis_ref,
+                )
+                for role, replacement in (
+                    ("transportability_input_state", selected_state_input),
+                    ("transportability_attempt_basis", alternate_basis_input),
+                ):
+                    assert sum(edge.role == role for edge in result_inputs) == 1
+                    result_inputs = [
+                        replacement if edge.role == role else edge for edge in result_inputs
+                    ]
+            source_report_input: InputRef | None = None
+            if source_report_ref is not None:
+                source_report_input = _selected_input(
+                    source_report_ref,
+                    role="causal_effect_report",
+                )
+                assert sum(edge.role == "causal_effect_report" for edge in result_inputs) == 1
+                result_inputs = [
+                    source_report_input if edge.role == "causal_effect_report" else edge
+                    for edge in result_inputs
+                ]
+                diagnostics = result_candidate.candidate_diagnostics
+                lineage_refs = tuple(
+                    source_report_input if edge.role == "causal_effect_report" else edge
+                    for edge in diagnostics.inputs.lineage_refs
+                )
+                assert (
+                    sum(
+                        edge.role == "causal_effect_report"
+                        for edge in diagnostics.inputs.lineage_refs
+                    )
+                    == 1
+                )
+                result_inputs_diagnostics = diagnostics.inputs.model_copy(
+                    update={"lineage_refs": lineage_refs}
+                )
+                result_diagnostics = diagnostics.model_copy(
+                    update={"inputs": result_inputs_diagnostics}
+                )
+                result_candidate = result_candidate.model_copy(
+                    update={"candidate_diagnostics": result_diagnostics}
+                )
+            validated_result = type(selected_result).model_validate(
+                result_candidate.model_dump(mode="json")
+            )
+            with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
+                candidate_result_ref = persist_transportability_result(
+                    ir_store,
+                    validated_result,
+                    inputs=result_inputs,
+                    return_selected_profile=True,
+                )
+                candidate_result_input = _selected_input(
+                    candidate_result_ref,
+                    role="transportability_result",
+                )
+                assert (
+                    sum(edge.role == "transportability_result" for edge in report_manifest.inputs)
+                    == 1
+                )
+                if source_report_input is not None:
+                    assert (
+                        sum(edge.role == "causal_report_prev" for edge in report_manifest.inputs)
+                        == 1
+                    )
+                    source_predecessor_input = source_report_input.model_copy(
+                        update={"role": "causal_report_prev"}
+                    )
+                else:
+                    source_predecessor_input = None
+                candidate_report_inputs = [
+                    candidate_result_input
+                    if edge.role == "transportability_result"
+                    else source_predecessor_input
+                    if edge.role == "causal_report_prev" and source_predecessor_input is not None
+                    else edge
+                    for edge in report_manifest.inputs
+                ]
+                candidate_report = selected_report.model_copy(
+                    update={"transport_result": validated_result}
+                )
+                candidate_report_ref = persist_causal_effect_report(
+                    ir_store,
+                    candidate_report,
+                    inputs=candidate_report_inputs,
+                    schema_version="1.1",
+                    return_selected_profile=True,
+                )
+            return candidate_report_ref, candidate_result_ref
 
         def _get_with_indexed_record(
             indexed_record: Any,
             *,
             projector: Any | None = None,
+            attempt_selection_resolver: Any | None = None,
         ) -> Any:
             with monkeypatch.context() as control_patch:
                 control_patch.setattr(
@@ -831,6 +1107,12 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
                         "_conditional_transport_candidate_for_indexed_run",
                         projector,
                     )
+                if attempt_selection_resolver is not None:
+                    control_patch.setattr(
+                        scientist_public,
+                        "resolve_transport_attempt_selection",
+                        attempt_selection_resolver,
+                    )
                 response = client.get(
                     f"/api/v1/runs/{run_id}",
                     headers=analyst_headers,
@@ -843,55 +1125,286 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             same_run_positive.json()["run"]["conditional_transport_candidate"]["candidate_scope"]
             == "candidate_only"
         )
+
+        assert selected_result.candidate_diagnostics is not None
+        for context_name, original_context, alternate_context in (
+            (
+                "source",
+                ContextProfile(context_id="source", income_level=IncomeLevel.HIGH),
+                ContextProfile(context_id="source", income_level=IncomeLevel.LOW),
+            ),
+            (
+                "target",
+                ContextProfile(context_id="target", income_level=IncomeLevel.LOW),
+                ContextProfile(context_id="target", income_level=IncomeLevel.HIGH),
+            ),
+        ):
+            assert alternate_context != original_context
+            alternate_context_inputs = selected_result.candidate_diagnostics.inputs.model_copy(
+                update={
+                    f"{context_name}_context_sha256": _candidate_context_digest(alternate_context),
+                }
+            )
+            alternate_context_diagnostic = selected_result.candidate_diagnostics.model_copy(
+                update={"inputs": alternate_context_inputs}
+            )
+            alternate_context_result = selected_result.model_copy(
+                update={"candidate_diagnostics": alternate_context_diagnostic}
+            )
+            alternate_context_result = type(selected_result).model_validate(
+                alternate_context_result.model_dump(mode="json")
+            )
+            alternate_context_report_ref, alternate_context_result_ref = _persist_candidate_variant(
+                alternate_context_result
+            )
+            alternate_context_response = _get_with_indexed_record(
+                _record_with_selected_report(
+                    alternate_context_report_ref,
+                    result_ref=alternate_context_result_ref,
+                )
+            )
+            assert alternate_context_response.status_code == 200
+            assert (
+                "conditional_transport_candidate" not in alternate_context_response.json()["run"]
+            ), context_name
+
+        wrong_treatment = "different_policy_input"
+        wrong_outcome = "different_policy_outcome"
+        wrong_query = f"P*({wrong_outcome}|do({wrong_treatment}))"
+        wrong_query_sha256 = transportability_candidate_query_sha256(
+            wrong_treatment,
+            wrong_outcome,
+        )
+        wrong_query_inputs = selected_result.candidate_diagnostics.inputs.model_copy(
+            update={
+                "query_treatment": wrong_treatment,
+                "query_outcome": wrong_outcome,
+                "query_sha256": wrong_query_sha256,
+            }
+        )
+        wrong_query_evaluations = []
+        for evaluation in selected_result.candidate_diagnostics.evaluations:
+            if evaluation.outcome is None:
+                wrong_query_evaluations.append(evaluation)
+                continue
+            wrong_solver_result = evaluation.outcome.result.model_copy(
+                update={"query": wrong_query}
+            )
+            wrong_solver_result = type(evaluation.outcome.result).model_validate(
+                wrong_solver_result.model_dump(mode="json")
+            )
+            wrong_outcome_record = type(evaluation.outcome).from_result(
+                wrong_solver_result,
+                query_sha256=wrong_query_sha256,
+            )
+            wrong_query_evaluations.append(
+                evaluation.model_copy(update={"outcome": wrong_outcome_record})
+            )
+        wrong_query_diagnostic = selected_result.candidate_diagnostics.model_copy(
+            update={
+                "inputs": wrong_query_inputs,
+                "evaluations": tuple(wrong_query_evaluations),
+            }
+        )
+        wrong_query_result = selected_result.model_copy(
+            update={"query": wrong_query, "candidate_diagnostics": wrong_query_diagnostic}
+        )
+        wrong_query_result = type(selected_result).model_validate(
+            wrong_query_result.model_dump(mode="json")
+        )
+        wrong_query_report_ref, wrong_query_result_ref = _persist_candidate_variant(
+            wrong_query_result
+        )
+        wrong_query_response = _get_with_indexed_record(
+            _record_with_selected_report(
+                wrong_query_report_ref,
+                result_ref=wrong_query_result_ref,
+            )
+        )
+        assert "conditional_transport_candidate" not in wrong_query_response.json()["run"]
+
+        input_state_binding = selected_result.candidate_diagnostics.attempt.input_state_ref
+        assert input_state_binding.manifest_profile_sha256 is not None
+        selected_input_state_ref = ArtifactRef(
+            artifact_id=input_state_binding.artifact_id,
+            kind="scientist.experiment_state",
+            media_type="application/json",
+            manifest_profile_sha256=input_state_binding.manifest_profile_sha256,
+        )
+        input_state_manifest, _input_state_declaration = read_core_manifest_profile(
+            store,
+            selected_input_state_ref,
+        )
+        assert input_state_manifest.artifact_schema is not None
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
+            selected_input_state = ExperimentState.model_validate(
+                from_canonical_bytes(store.get_bytes(selected_input_state_ref))
+            )
+        assert ARTIFACT_CAUSAL_ENSEMBLE_REF not in selected_input_state.artifacts_index
+        assert ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF in selected_input_state.artifacts_index
+        selected_state_graph_ref = selected_input_state.artifacts_index[
+            ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF
+        ]
+        assert ArtifactRef.model_validate(
+            selected_state_graph_ref.model_dump(mode="json")
+        ) == ArtifactRef.model_validate(
+            selected_result.candidate_diagnostics.inputs.graph_ref.model_dump(mode="json")
+        )
+
+        same_graph_profile_ref = _write_manifest_view(
+            selected_input_state_ref,
+            input_state_manifest,
+            producer=profile_variant_producer,
+        )
+        same_graph_profile_report_ref, same_graph_profile_result_ref = _persist_candidate_variant(
+            selected_result,
+            input_state_ref=same_graph_profile_ref,
+        )
+        same_graph_profile_response = _get_with_indexed_record(
+            _record_with_selected_report(
+                same_graph_profile_report_ref,
+                result_ref=same_graph_profile_result_ref,
+            )
+        )
+        assert "conditional_transport_candidate" in same_graph_profile_response.json()["run"]
+
+        alternate_graph = CausalGraphModel.model_validate(
+            _source_graph()
+            .model_copy(
+                update={
+                    "edges": [
+                        CausalEdge(
+                            src=_TREATMENT,
+                            dst=_OUTCOME,
+                            mark_src=EdgeMark.TAIL,
+                            mark_dst=EdgeMark.CIRCLE,
+                        )
+                    ]
+                }
+            )
+            .model_dump(mode="json")
+        )
+        with tenant_scope(None, tenant_id=tenant_id, cell_id=cell.cell_id):
+            alternate_graph_ref = persist_causal_graph_model(
+                ir_store,
+                alternate_graph,
+                return_selected_profile=True,
+            )
+        alternate_input_state_ref = _persist_input_state_variant(
+            selected_input_state,
+            input_state_manifest,
+            artifact_replacements={
+                ARTIFACT_RECONCILED_CAUSAL_GRAPH_REF: _base_ref(alternate_graph_ref),
+            },
+        )
+        alternate_graph_report_ref, alternate_graph_result_ref = _persist_candidate_variant(
+            selected_result,
+            input_state_ref=alternate_input_state_ref,
+        )
+        alternate_graph_response = _get_with_indexed_record(
+            _record_with_selected_report(
+                alternate_graph_report_ref,
+                result_ref=alternate_graph_result_ref,
+            )
+        )
+        assert "conditional_transport_candidate" not in alternate_graph_response.json()["run"]
+
+        assert str(alternate_source_profile_ref.artifact_id) == str(source_report_ref.artifact_id)
+        assert (
+            alternate_source_profile_ref.manifest_profile_sha256
+            != source_report_ref.manifest_profile_sha256
+        )
+        alternate_source_state_ref = _persist_input_state_variant(
+            selected_input_state,
+            input_state_manifest,
+            artifact_replacements={
+                ARTIFACT_CAUSAL_REPORT_REF: alternate_source_profile_ref,
+            },
+        )
+        alternate_source_report_ref, alternate_source_result_ref = _persist_candidate_variant(
+            selected_result,
+            input_state_ref=alternate_source_state_ref,
+        )
+        alternate_source_response = _get_with_indexed_record(
+            _record_with_selected_report(
+                alternate_source_report_ref,
+                result_ref=alternate_source_result_ref,
+            )
+        )
+        assert "conditional_transport_candidate" not in alternate_source_response.json()["run"]
+
+        mismatched_predecessor_report_ref, mismatched_predecessor_result_ref = (
+            _persist_candidate_variant(
+                selected_result,
+                source_report_ref=_base_ref(alternate_source_profile_ref),
+            )
+        )
+        mismatched_predecessor_record = _record_with_selected_report(
+            mismatched_predecessor_report_ref,
+            result_ref=mismatched_predecessor_result_ref,
+        )
+        mismatched_predecessor_response = _get_with_indexed_record(mismatched_predecessor_record)
+        assert (
+            "conditional_transport_candidate" not in mismatched_predecessor_response.json()["run"]
+        )
+
         for label, report_ref in lineage_controls.items():
             control_record = _record_with_selected_report(report_ref)
             refused_response = _get_with_indexed_record(control_record)
             assert "conditional_transport_candidate" not in refused_response.json()["run"], label
 
-        selected_projector = runs_routes._conditional_transport_candidate_for_indexed_run
-        projector_source = dedent(getsource(selected_projector))
-        source_join_guard = "if not root_matches_edge(source_report_ref, actual_edge):"
-        assert projector_source.count(source_join_guard) == 1
-        no_source_join_source = projector_source.replace(
-            source_join_guard,
-            "if False and not root_matches_edge(source_report_ref, actual_edge):",
+        selected_attempt_resolver = scientist_public.resolve_transport_attempt_selection
+        resolver_source = dedent(getsource(selected_attempt_resolver))
+        selected_report_profile_guard = (
+            "or selected_report_ref.manifest_profile_sha256 "
+            "!= predecessor_ref.manifest_profile_sha256"
+        )
+        assert resolver_source.count(selected_report_profile_guard) == 1
+        no_selected_report_profile_source = resolver_source.replace(
+            selected_report_profile_guard,
+            "or False",
             1,
         )
-        projector_source_path = getsourcefile(selected_projector)
-        assert projector_source_path is not None
+        resolver_source_path = getsourcefile(selected_attempt_resolver)
+        assert resolver_source_path is not None
         from types import CodeType, FunctionType
 
-        mutant_module_code = compile(
-            "from __future__ import annotations\n" + no_source_join_source,
-            projector_source_path,
+        mutant_resolver_module_code = compile(
+            "from __future__ import annotations\n" + no_selected_report_profile_source,
+            resolver_source_path,
             "exec",
         )
-        mutant_function_code = next(
+        mutant_resolver_function_code = next(
             code
-            for code in mutant_module_code.co_consts
-            if isinstance(code, CodeType)
-            and code.co_name == "_conditional_transport_candidate_for_indexed_run"
+            for code in mutant_resolver_module_code.co_consts
+            if isinstance(code, CodeType) and code.co_name == "resolve_transport_attempt_selection"
         )
-        assert mutant_function_code.co_freevars == selected_projector.__code__.co_freevars
-        no_source_join_projector = FunctionType(
-            mutant_function_code,
-            selected_projector.__globals__,
-            selected_projector.__name__,
-            selected_projector.__defaults__,
-            selected_projector.__closure__,
+        assert (
+            mutant_resolver_function_code.co_freevars
+            == selected_attempt_resolver.__code__.co_freevars
         )
-        no_source_join_projector.__kwdefaults__ = selected_projector.__kwdefaults__
-        profile_control_record = _record_with_selected_report(
-            lineage_controls["wrong_source_profile"]
+        no_selected_report_profile_resolver = FunctionType(
+            mutant_resolver_function_code,
+            selected_attempt_resolver.__globals__,
+            selected_attempt_resolver.__name__,
+            selected_attempt_resolver.__defaults__,
+            selected_attempt_resolver.__closure__,
         )
-        mutant_response = _get_with_indexed_record(
-            profile_control_record,
-            projector=no_source_join_projector,
+        profile_mutant_response = _get_with_indexed_record(
+            mismatched_predecessor_record,
+            attempt_selection_resolver=no_selected_report_profile_resolver,
         )
-        assert mutant_response.status_code == 200, mutant_response.text
-        mutant_projection = mutant_response.json()["run"].get("conditional_transport_candidate")
-        assert mutant_projection is not None
-        assert mutant_projection["candidate_scope"] == "candidate_only"
+        assert profile_mutant_response.status_code == 200, profile_mutant_response.text
+        profile_mutant_projection = profile_mutant_response.json()["run"].get(
+            "conditional_transport_candidate"
+        )
+        assert profile_mutant_projection is not None
+        assert profile_mutant_projection["candidate_scope"] == "candidate_only"
+
+        selected_projector = runs_routes._conditional_transport_candidate_for_indexed_run
+        projector_source = dedent(getsource(selected_projector))
+        projector_source_path = getsourcefile(selected_projector)
+        assert projector_source_path is not None
 
         result_join_guard = "if not root_matches_edge(result_ref, result_edge):"
         assert projector_source.count(result_join_guard) == 1
@@ -1023,6 +1536,19 @@ def test_real_transport_candidate_is_freshly_served_only_for_verified_review_sco
             assert _PROFILE_ID not in tampered_response.text
         finally:
             result_blob.write_bytes(original_result_bytes)
+
+        try:
+            result_blob.unlink()
+            removed_result_response = client.get(
+                f"/api/v1/runs/{run_id}",
+                headers=analyst_headers,
+            )
+            assert removed_result_response.status_code == 200, removed_result_response.text
+            assert "conditional_transport_candidate" not in removed_result_response.json()["run"]
+            assert _PROFILE_ID not in removed_result_response.text
+        finally:
+            if not result_blob.exists():
+                result_blob.write_bytes(original_result_bytes)
 
         tampered_policy_response = client.get(
             f"/api/v1/runs/{tampered_policy_run_id}",

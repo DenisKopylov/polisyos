@@ -4643,7 +4643,9 @@ def _conditional_transport_candidate_for_indexed_run(
     store: ArtifactStore,
 ) -> RunConditionalTransportCandidateProjection | None:
     """Project only a fresh, verified conditional result on the refused outer branch."""
+    from polisyos.core.canon import CanonSpec, to_canonical_bytes
     from polisyos.core.run.manifest import RunInvocationStarted
+    from polisyos.ir import ContextProfile
     from polisyos.ir.analytics import CausalEffectReport
     from polisyos.ir.analytics.causal_graph import (
         graph_content_sha256,
@@ -4654,7 +4656,9 @@ def _conditional_transport_candidate_for_indexed_run(
         TransportabilityResult,
         TransportabilityStatus,
         TransportMode,
+        transportability_candidate_query_sha256,
     )
+    from polisyos.scientist import resolve_transport_attempt_selection
     from polisyos.scientist.orchestration.engine import ExperimentState, WorkflowSpec
 
     details = run.details
@@ -4926,6 +4930,55 @@ def _conditional_transport_candidate_for_indexed_run(
                     state.run_id != details.run_id
                     or state.schema_version != manifest.artifact_schema.version
                     or request != diagnostic.candidate_request
+                ):
+                    return None
+                attempt_selection = resolve_transport_attempt_selection(
+                    store,
+                    state,
+                    source_report,
+                    source_report_ref,
+                )
+                if attempt_selection is None:
+                    return None
+                query_treatment, query_outcome, selected_state_graph_ref, _selected_state_graph = (
+                    attempt_selection
+                )
+                if (
+                    diagnostic.inputs.query_treatment != query_treatment
+                    or diagnostic.inputs.query_outcome != query_outcome
+                    or diagnostic.inputs.query_sha256
+                    != transportability_candidate_query_sha256(
+                        query_treatment,
+                        query_outcome,
+                    )
+                ):
+                    return None
+                if selected_state_graph_ref != diagnostic.inputs.graph_ref:
+                    return None
+                source_context = ContextProfile.model_validate(state.params.get("source_context"))
+                target_context = ContextProfile.model_validate(state.params.get("target_context"))
+                context_canon = CanonSpec(
+                    forbid_floats=False,
+                    sort_keys=True,
+                    exclude_none=False,
+                )
+
+                def context_digest(
+                    context: ContextProfile,
+                    canon: CanonSpec = context_canon,
+                ) -> str:
+                    return hashlib.sha256(
+                        to_canonical_bytes(
+                            context.model_dump(mode="json"),
+                            canon,
+                        )
+                    ).hexdigest()
+
+                if (
+                    diagnostic.inputs.source_context_id != source_context.context_id
+                    or diagnostic.inputs.source_context_sha256 != context_digest(source_context)
+                    or diagnostic.inputs.target_context_id != target_context.context_id
+                    or diagnostic.inputs.target_context_sha256 != context_digest(target_context)
                 ):
                     return None
 

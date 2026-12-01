@@ -19,6 +19,9 @@ if TYPE_CHECKING:
         match_blueprint_hte_profile,
         prepare_blueprint_hte_context,
     )
+    from polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs import (
+        resolve_transport_attempt_selection,
+    )
     from polisyos.scientist.orchestration.llm.gateway_client import GatewayLLMResponse
     from polisyos.scientist.orchestration.workflows.selection import resolve_workflow_id
 
@@ -73,6 +76,7 @@ __all__ = [
     "match_blueprint_hte_profile",
     "prepare_blueprint_hte_context",
     "resolve_workflow_id",
+    "resolve_transport_attempt_selection",
     "run_experiment",
     "run_tool_loop",
     "summarize_tool_contracts",
@@ -246,6 +250,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "resolve_workflow_id": (
         "polisyos.scientist.orchestration.workflows.selection",
         "resolve_workflow_id",
+    ),
+    "resolve_transport_attempt_selection": (
+        "polisyos.scientist.nodes.builtins.causal.transport_resolution_inputs",
+        "resolve_transport_attempt_selection",
     ),
     "run_experiment": ("polisyos.scientist.api", "run_experiment"),
     "run_tool_loop": ("polisyos.scientist.agent.tools.tool_loop", "run_tool_loop"),

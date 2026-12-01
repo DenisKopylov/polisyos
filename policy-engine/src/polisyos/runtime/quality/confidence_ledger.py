@@ -7328,6 +7328,133 @@ class _ReconciledLockedOptionalSite:
     edge: _InitializerImportEdge
 
 
+def _source_builtin_namespace_use(operand: ast.Name, parents: Mapping[ast.AST, ast.AST]) -> bool:
+    """Recognize the ledger owner's passive builtin namespace identity reads."""
+
+    parent = parents[operand]
+    if isinstance(parent, ast.Compare):
+        return all(isinstance(op, (ast.Is, ast.IsNot)) for op in parent.ops)
+    if not isinstance(parent, ast.Call) or parent.keywords:
+        return False
+    match parent.func, parent.args:
+        case (
+            ast.Attribute(value=ast.Name(id="namespace"), attr="get"),
+            [ast.Constant(value="__builtins__"), fallback],
+        ):
+            return fallback is operand
+        case ast.Name(id="vars"), [argument] if argument is operand:
+            outer = parents[parent]
+            match outer:
+                case ast.Compare(ops=ops):
+                    return all(isinstance(op, (ast.Is, ast.IsNot)) for op in ops)
+                case ast.Assign(targets=[ast.Name(id="builtin_namespace")]):
+                    return True
+                case ast.Call(func=ast.Name(id=callee)):
+                    return callee in {"_passive_capture_lookup", "dict", "len"}
+                case ast.Attribute(attr="get", ctx=ast.Load()):
+                    return True
+                case ast.Dict(keys=keys, values=values):
+                    return any(
+                        isinstance(key, ast.Constant)
+                        and key.value == "__builtins__"
+                        and value is parent
+                        for key, value in zip(keys, values, strict=True)
+                    )
+    return False
+
+
+def _source_builtin_alias_reads(
+    tree: ast.Module, local: str, importer_name: str
+) -> tuple[tuple[str, ...], bool] | None:
+    """Census direct builtin members and the verifier's bounded namespace uses."""
+
+    sites = _module_scope_direct_binding_sites(tree, local)
+    if len(sites) != 1:
+        return None
+    kind, statement, alias = sites[0]
+    if (
+        kind != "import"
+        or not isinstance(statement, ast.Import)
+        or statement not in tree.body
+        or alias is None
+        or alias.name != "builtins"
+        or alias.asname != local
+    ):
+        return None
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    members: dict[str, None] = {}
+    reads_namespace = False
+    for child, parent in parents.items():
+        match child:
+            case (
+                ast.arg(arg=name)
+                | ast.FunctionDef(name=name)
+                | ast.AsyncFunctionDef(name=name)
+                | ast.ClassDef(name=name)
+                | ast.ExceptHandler(name=name)
+                | ast.MatchAs(name=name)
+                | ast.MatchStar(name=name)
+                | ast.MatchMapping(rest=name)
+            ) if name == local:
+                return None
+            case ast.alias() if (
+                child is not alias and (child.asname or child.name.partition(".")[0]) == local
+            ):
+                return None
+            case ast.Global(names=names) | ast.Nonlocal(names=names) if local in names:
+                return None
+        if not isinstance(child, ast.Name) or child.id != local:
+            continue
+        if not isinstance(child.ctx, ast.Load):
+            return None
+        if (
+            isinstance(parent, ast.Attribute)
+            and parent.value is child
+            and isinstance(parent.ctx, ast.Load)
+        ):
+            members[parent.attr] = None
+        elif importer_name == __name__ and _source_builtin_namespace_use(child, parents):
+            reads_namespace = True
+        else:
+            return None
+    return ((*members,), reads_namespace) if members or reads_namespace else None
+
+
+def _source_native_builtin_alias_member_matches(
+    module: types.ModuleType, name: str, member: object, import_hook: object
+) -> bool:
+    """Reconcile only the selected CPython builtin members without calling them."""
+
+    # Literal values give an independent interpreter type even after an alias rebind.
+    literal_types = {
+        "dict": type({}),
+        "list": type([]),
+        "set": type({0}),
+        "str": type(""),  # noqa: UP003 - independent literal type anchor
+        "tuple": type(()),
+    }
+    if name in literal_types:
+        return member is literal_types[name]
+    if name in {"frozenset", "ImportError", "ModuleNotFoundError"}:
+        return bool(
+            type(member) is type
+            and type.__getattribute__(member, "__module__") == "builtins"
+            and type.__getattribute__(member, "__qualname__") == name
+            and type.__getattribute__(member, "__flags__") & (1 << 8)
+            and not type.__getattribute__(member, "__flags__") & (1 << 9)
+        )
+    if name == "__import__":
+        return type(member) is types.FunctionType and member is import_hook
+    return bool(
+        name in {"__build_class__", "len", "sorted"}
+        and type(member) is types.BuiltinFunctionType
+        and member.__self__ is module
+        and type(member.__module__) is str
+        and member.__module__ == "builtins"
+        and member.__name__ == member.__qualname__ == name
+    )
+
+
 class _N5LockedOptionalImports:
     """Reconcile selected Python imports from one live N5 capture."""
 
@@ -7731,6 +7858,10 @@ class _N5LockedOptionalImports:
         if len(events) != 1:
             raise ValueError("locked_module_alias_initializer_edge_not_established")
         event = events[0]
+        if alias.name == "builtins" and not bare_root:
+            return self._reconcile_builtin_module_alias(
+                importer_name, importer_relative, importer, local, event
+            )
         self.capture.assert_module_import_binding(event, importer_attribute=local)
         returned_name = alias.name.partition(".")[0]
         members = tuple(
@@ -7746,6 +7877,72 @@ class _N5LockedOptionalImports:
             ),
             "returned_module": returned_name,
             "locked_members": members,
+        }
+
+    def _reconcile_builtin_module_alias(
+        self,
+        importer_name: str,
+        importer_relative: Path,
+        importer: Any,  # noqa: ANN401 - completed record from the anchored recorder
+        local: str,
+        event: Any,  # noqa: ANN401 - initializer event from the anchored recorder
+    ) -> dict[str, object]:
+        """Bind an exact recorded builtin import to the current interpreter owner."""
+
+        self.capture._check_import_event_anchor(event)
+        module = _passive_capture_lookup(sys.modules, "builtins")
+        spec = _source_native_module_spec_namespace(module)
+        spec_name = _passive_capture_lookup(spec, "name")
+        origin = _passive_capture_lookup(spec, "origin")
+        if not (
+            sys.implementation.name == "cpython"
+            and sys.version_info[:2] == (3, 14)
+            and type(module) is types.ModuleType
+            and module is _builtins
+            and type(spec_name) is str
+            and spec_name == "builtins"
+            and type(origin) is str
+            and origin == "built-in"
+            and _passive_capture_lookup(spec, "loader") is BuiltinImporter
+            and event.importer_name == importer_name
+            and event.provider_name == "builtins"
+            and event.importer is importer.module
+            and event.provider is event.returned is module
+            and event.route == "builtin_import"
+            and not event.requested_exports
+            and not event.unresolved_exports
+            and _passive_capture_lookup(vars(importer.module), local) is module
+            and self.capture.completed_binding(importer_name, local) is module
+        ):
+            raise ValueError("native_builtin_module_alias_not_established")
+        reads = _source_builtin_alias_reads(
+            self.analysis.source_tree(self.root / importer_relative), local, importer_name
+        )
+        if reads is None:
+            raise ValueError("native_builtin_alias_source_reads_unmodeled")
+        members, namespace_read = reads
+        builtin_namespace = vars(module)
+        if not all(
+            _source_native_builtin_alias_member_matches(
+                module,
+                member,
+                _passive_capture_lookup(builtin_namespace, member),
+                self.capture._import_hook,
+            )
+            for member in members
+        ):
+            raise ValueError("native_builtin_alias_member_not_established")
+        return {
+            "consumer_import": (
+                importer_name,
+                event.caller_line,
+                importer.source_sha256,
+                "builtins",
+                local,
+            ),
+            "returned_module": "builtins",
+            "native_members": members,
+            "namespace_identity_read": namespace_read,
         }
 
     def _locked_symbol_chain(
@@ -13307,7 +13504,7 @@ def _source_facade_runtime_projection(
                         )
 
             del scope_index, function_nodes, function_codes
-        locked_module_alias_sites: dict[tuple[str, str], tuple[ast.Import, ast.alias]] = {}
+        external_module_alias_sites: dict[tuple[str, str], tuple[ast.Import, ast.alias]] = {}
         # Reconcile final module-level aliases from actual source transfer. A
         # temporary package alias may be deleted after its selected member has
         # been bound; only the final consumer binding is authoritative.
@@ -13581,7 +13778,7 @@ def _source_facade_runtime_projection(
                         and _repository_module_root(alias.name) not in {"polisyos", "tools"}
                     ):
                         # The finite source site still needs worker evidence before emission.
-                        locked_module_alias_sites[(module_name, local_name)] = (statement, alias)
+                        external_module_alias_sites[(module_name, local_name)] = (statement, alias)
                         invalid_state.remove(local_name)
             if invalid_state & deferred_global_reads:
                 raise ConfidenceLedgerError(
@@ -14101,17 +14298,18 @@ def _source_facade_runtime_projection(
             "bindings": checked_bindings,
             "read_api_surfaces": read_api_surface_projection,
         }
-        if n5_recorded_optional_imports is not None and locked_module_alias_sites:
+        if n5_recorded_optional_imports is not None and external_module_alias_sites:
             locked_rows = []
+            builtin_rows = []
             for (module_name, local_name), (node, alias) in sorted(
-                locked_module_alias_sites.items()
+                external_module_alias_sites.items()
             ):
                 try:
-                    locked_rows.append(
-                        n5_recorded_optional_imports.reconcile_module_alias(
-                            module_name, Path(closure_by_name[module_name]), node, alias
-                        )
+                    row = n5_recorded_optional_imports.reconcile_module_alias(
+                        module_name, Path(closure_by_name[module_name]), node, alias
                     )
+                    rows = builtin_rows if alias.name == "builtins" else locked_rows
+                    rows.append(row)
                 except (
                     AttributeError,
                     ImportError,
@@ -14124,7 +14322,10 @@ def _source_facade_runtime_projection(
                         "canonical_loaded_runtime_mismatch",
                         f"locked module alias binding is unresolved: {module_name}.{local_name}",
                     ) from exc
-            manifest["locked_module_aliases"] = locked_rows
+            if locked_rows:
+                manifest["locked_module_aliases"] = locked_rows
+            if builtin_rows:
+                manifest["builtin_module_aliases"] = builtin_rows
         if n5_recorded_optional_imports is not None:
             n5_recorded_optional_imports.assert_reset_optional_banks_current()
         if owns_analysis:

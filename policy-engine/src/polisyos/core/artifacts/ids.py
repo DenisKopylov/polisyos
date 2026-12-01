@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import builtins as _builtins
 import re
 from typing import Annotated, Any, ClassVar
 
 from pydantic import ConfigDict, RootModel, WithJsonSchema, field_validator
 
-_SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
-
-
 _ARTIFACT_ID_VALIDATION_SCHEMA_PATTERN = r"^[0-9A-Fa-f]{64}$"
 _ARTIFACT_ID_SERIALIZATION_SCHEMA_PATTERN = r"^[0-9a-f]{64}$"
+
+
+def _is_sha256_hex(value: str) -> bool:
+    """Check the canonical lowercase SHA-256 payload."""
+    return re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def _add_artifact_id_json_schema_constraints(schema: dict[str, Any], model: type[Any]) -> None:
@@ -25,8 +26,8 @@ def _add_artifact_id_json_schema_constraints(schema: dict[str, Any], model: type
     else:
         raise ValueError("ArtifactID JSON Schema is missing its typed wire marker")
 
-    prefix = _builtins.str.__str__(model.prefix)
-    wire_length = _builtins.len(prefix) + 64
+    prefix = str.__str__(model.prefix)
+    wire_length = len(prefix) + 64
     schema.update(
         {
             "pattern": f"^{re.escape(prefix)}{hex_pattern}{{64}}$",
@@ -81,19 +82,14 @@ class ArtifactID(
             ValueError: If the value is missing the `sha256:` prefix or digest
                 format is invalid.
         """
-        if _builtins.isinstance(v, _builtins.str):
-            # Validate the native string payload without invoking subclass overrides
-            # for __str__, startswith, slicing, or lower.
-            v = _builtins.str.__str__(v)
-        else:
-            # Non-string __str__ callbacks may return a str subclass on Python 3.14.
-            # Normalize that result through the exact native descriptor as well.
-            v = _builtins.str.__str__(_builtins.str(v))
-        prefix = _builtins.str.__str__(cls.prefix)
+        # Read native text without invoking overrides on string subclasses,
+        # including subclasses returned by a non-string object's __str__.
+        v = str.__str__(v if isinstance(v, str) else str(v))
+        prefix = str.__str__(cls.prefix)
         if not v.startswith(prefix):
             raise ValueError("ArtifactID must start with sha256:")
-        hex64 = v[_builtins.len(prefix) :].lower()
-        if not _SHA256_HEX_RE.fullmatch(hex64):
+        hex64 = v[len(prefix) :].lower()
+        if not _is_sha256_hex(hex64):
             raise ValueError("sha256 hex must be 64 lowercase characters [0-9a-f]")
         return f"{prefix}{hex64}"
 
@@ -111,17 +107,17 @@ class ArtifactID(
         Raises:
             ValueError: If `hex64` is not exactly 64 hexadecimal characters.
         """
-        if _builtins.isinstance(hex64, _builtins.str):
+        if isinstance(hex64, str):
             # A string subclass may override lower; normalize through the native
             # descriptor before invoking any string operations.
-            hex64 = _builtins.str.__str__(hex64)
+            hex64 = str.__str__(hex64)
         hex64 = hex64.lower()
-        if _builtins.isinstance(hex64, _builtins.str):
+        if isinstance(hex64, str):
             # An external lower() method may itself return a str subclass.
-            hex64 = _builtins.str.__str__(hex64)
-        if not _SHA256_HEX_RE.fullmatch(hex64):
+            hex64 = str.__str__(hex64)
+        if not _is_sha256_hex(hex64):
             raise ValueError("sha256 hex must be 64 characters [0-9a-f]")
-        prefix = _builtins.str.__str__(cls.prefix)
+        prefix = str.__str__(cls.prefix)
         return cls(f"{prefix}{hex64}")
 
     @property
@@ -140,7 +136,7 @@ class ArtifactID(
         algo, hex64 = self.root.split(":", 1)
         if algo != "sha256":
             raise ValueError(f"Unsupported algo: {algo}")
-        if not _SHA256_HEX_RE.fullmatch(hex64):
+        if not _is_sha256_hex(hex64):
             raise ValueError("Invalid sha256 hex")
         return hex64
 

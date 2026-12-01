@@ -1930,3 +1930,136 @@ except ledger.ConfidenceLedgerError as exc:
 else:
     raise AssertionError("replacement observability binding was accepted")
 """
+
+
+@pytest.mark.parametrize(
+    "unmodeled",
+    [
+        "escaped = _native",
+        "lookup = getattr(_native, 'str')",
+        "namespace = vars(_native)",
+        "_native.str = replacement",
+        "def use(_native): return _native.str",
+        "def use():\n    import fake as _native\n    return _native.str",
+    ],
+)
+def test_builtin_module_alias_source_reads_reject_other_bindings(unmodeled: str) -> None:
+    tree = ast.parse("import builtins as _native\n" + unmodeled)
+    assert ledger._source_builtin_alias_reads(tree, "_native", "polisyos.example") is None
+
+
+@pytest.mark.integration
+def test_retained_builtin_aliases_bind_actual_core_and_ir_consumers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read actual CAS bytes and bind the native alias routes to retained imports."""
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+
+    core = importlib.import_module("polisyos.core.artifacts")
+    ir = importlib.import_module("polisyos.ir.artifacts")
+    adapter = importlib.import_module("polisyos.core.artifacts.ir_adapter")
+    contracts = importlib.import_module("polisyos.ir.artifacts.contracts")
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    native = sys.modules["builtins"]
+    assert native is adapter._builtins is contracts._builtins is ledger._builtins
+
+    store = core.FileSystemCAS(tmp_path / "cas")
+    writer = store.put_bytes(
+        b"retained Core and IR alias evidence",
+        core.PutOptions(kind="test.retained_builtin", media_type="application/octet-stream"),
+    )
+    bridged = core.ensure_ir_artifact_store(store)
+    assert type(bridged) is adapter.CoreToIRArtifactStoreAdapter
+    assert ir.ArtifactID is contracts.ArtifactID
+    assert bridged.get_bytes(ir.ArtifactID.model_validate(writer.artifact_id.root)) == (
+        b"retained Core and IR alias evidence"
+    )
+
+    def project(*modules: types.ModuleType) -> dict[str, Any]:
+        closure = tuple(
+            (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+            for module in modules
+        )
+        projected, supplemental = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        assert supplemental == (
+            ("polisyos.ir.model_layer.canon", "src/polisyos/ir/model_layer/canon.py"),
+        )
+        return json.loads(projected)
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        rows = project(adapter, contracts)
+        assert "locked_module_aliases" not in rows
+        builtin_rows = {row["consumer_import"][0]: row for row in rows["builtin_module_aliases"]}
+        assert builtin_rows.keys() == {adapter.__name__, contracts.__name__}
+        for consumer, names in ((adapter, {"str"}), (contracts, {"str", "len"})):
+            row = builtin_rows[consumer.__name__]
+            assert row["returned_module"] == "builtins"
+            assert row["consumer_import"][3:] == ["builtins", "_builtins"]
+            assert set(row["native_members"]) == names
+            assert row["namespace_identity_read"] is False and "locked_members" not in row
+
+        ledger_path = Path(ledger.__file__)
+        tree = analysis.source_tree(ledger_path)
+        [(kind, statement, alias)] = ledger._module_scope_direct_binding_sites(tree, "_builtins")
+        assert kind == "import" and isinstance(statement, ast.Import) and alias is not None
+        verifier_row = observed.reconcile_module_alias(
+            ledger.__name__, ledger_path.relative_to(root), statement, alias
+        )
+        assert verifier_row["namespace_identity_read"] is True
+        assert set(verifier_row["native_members"]) == {
+            "ImportError",
+            "ModuleNotFoundError",
+            "__build_class__",
+            "__import__",
+            "dict",
+            "frozenset",
+            "list",
+            "set",
+            "sorted",
+            "str",
+            "tuple",
+        }
+
+        refusal = r"locked module alias binding is unresolved: .*ir_adapter\._builtins"
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (adapter.__name__, "builtins"))
+            assert adapter._builtins is native
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal) as missing:
+                project(adapter)
+            assert (
+                str(missing.value.__cause__)
+                == "locked_module_alias_initializer_edge_not_established"
+            )
+
+        foreign = types.ModuleType(native.__name__)
+        foreign.__spec__ = native.__spec__
+        foreign.__loader__ = native.__loader__
+        foreign.str = native.str
+        foreign.len = native.len
+        with monkeypatch.context() as mutation:
+            mutation.setattr(adapter, "_builtins", foreign)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project(adapter)
+        with monkeypatch.context() as mutation:
+            mutation.setitem(sys.modules, "builtins", foreign)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                project(adapter)
+
+        matches = ledger._source_native_builtin_alias_member_matches
+        assert matches(native, "len", native.len, observed.capture._import_hook)
+        assert not matches(native, "len", native.max, observed.capture._import_hook)
+        assert not matches(native, "str", native.bytes, observed.capture._import_hook)
+        assert not matches(native, "eval", native.eval, observed.capture._import_hook)
+        assert project(adapter, contracts) == rows
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)

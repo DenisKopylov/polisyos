@@ -25,7 +25,7 @@ from .._integrity_ops import (
     verify_loaded_artifact,
 )
 from .._manifest_lifecycle import ManifestLifecycle
-from ..ids import _SHA256_HEX_RE, ArtifactID
+from ..ids import ArtifactID, _is_sha256_hex
 from ..manifest import (
     ArtifactManifest,
     ArtifactRef,
@@ -486,7 +486,7 @@ class GCSArtifactStore:
                 hex64 = name.removesuffix(".manifest.json")
                 if len(hex64) == 64:
                     digest = str.__str__(hex64).lower()
-                    if not _SHA256_HEX_RE.fullmatch(digest):
+                    if not _is_sha256_hex(digest):
                         raise ValueError("sha256 hex must be 64 characters [0-9a-f]")
                     ids.append(ArtifactID.model_validate("sha256:" + digest))
         return ids

@@ -108,6 +108,32 @@ def _explicit_simulation_execution_context(problem: object) -> EvaluationExecuti
     )
 
 
+def _explicit_di_catalog_source(tmp_path: Path):
+    """Use the canonical tiny Catalog with an explicit temporary data owner."""
+    from polisyos.runtime.quality.substrate_registry import (
+        CatalogServingSourceSelection,
+        resolve_catalog_serving_source,
+    )
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_catalog_serving_source,
+    )
+
+    owner_root = (tmp_path / "catalog-owner").resolve()
+    owner_root.mkdir(parents=True)
+    initial_selection, _ = build_candidate_cycle_catalog_serving_source(owner_root)
+    selection = CatalogServingSourceSelection(
+        snapshot_root=initial_selection.snapshot_root,
+        source_owner_root=owner_root,
+        catalog_run_profile=initial_selection.catalog_run_profile,
+    )
+    source = resolve_catalog_serving_source(
+        owner_root,
+        selection=selection,
+        requested_profile=selection.catalog_run_profile,
+    )
+    return selection, source
+
+
 if TYPE_CHECKING:
     from polisyos.core.contracts.model_input_requirements import ModelInputPort
 
@@ -836,47 +862,64 @@ def test_control_service_does_not_trust_injected_store_backend_labels(tmp_path) 
 
 @pytest.mark.asyncio
 async def test_runtime_container_exposes_one_decision_validity_owner(tmp_path) -> None:
-    app = create_runtime_api_app(cas_root=tmp_path / ".polisyos" / "cas")
+    from tests._helpers.candidate_cycle_source_profile import (
+        candidate_cycle_catalog_registry_providers,
+    )
 
-    await app.state.runtime_container.startup(app)
-    try:
-        runtime_context = app.state.runtime_container.runtime_api_context
-        control_service = app.state._control_service
-        assert control_service._artifact_store is runtime_context.store
-        assert runtime_context.signature_verifier is not None
-        assert runtime_context.signature_verifier.guarded_store is runtime_context.store
-        assert control_service._artifact_store_backend == "filesystem"
-        assert control_service._promotion_runtime.signature_verifier is (
-            runtime_context.signature_verifier
+    catalog_selection, catalog_source = _explicit_di_catalog_source(tmp_path)
+    with candidate_cycle_catalog_registry_providers(
+        catalog_selection,
+        catalog_source,
+    ) as selected_providers:
+        app = create_runtime_api_app(
+            cas_root=tmp_path / ".polisyos" / "cas",
+            repo_root=catalog_source.repo_root,
+            catalog_run_profile=catalog_selection.catalog_run_profile,
+            catalog_source_selection=catalog_selection,
+            container_overrides=RuntimeContainerOverrides(
+                control_registry_providers=selected_providers,
+            ),
         )
-        assert app.state._control_service._decision_validity_service is (
-            app.state.runtime_container.decision_validity_service
-        )
-        assert app.state._control_service._promotion_runtime is (
-            app.state.runtime_container.promotion_runtime
-        )
-        assert (
-            app.state.runtime_container.promotion_runtime.epoch_n9_evidence_resolver._completed_batches
-            is app.state.runtime_container.decision_validity_service
-        )
-        assert app.state._control_service._epoch_claim_lifecycle_bridge is (
-            app.state.runtime_container.epoch_claim_lifecycle_bridge
-        )
-        assert app.state.runtime_container.epoch_claim_lifecycle_bridge.completed_batches is (
-            app.state.runtime_container.decision_validity_service
-        )
-        assert app.state.runtime_container.epoch_claim_lifecycle_bridge.claim_owner is (
-            app.state.runtime_container.claim_ledger_owner
-        )
-        assert isinstance(
-            app.state.runtime_container.claim_ledger_owner,
-            UnappointedClaimLedgerOwner,
-        )
-        assert app.state.runtime_container.claim_ledger_owner.store is (
-            app.state.runtime_container.runtime_api_context.store
-        )
-    finally:
-        await app.state.runtime_container.shutdown(app)
+
+        await app.state.runtime_container.startup(app)
+        try:
+            runtime_context = app.state.runtime_container.runtime_api_context
+            control_service = app.state._control_service
+            assert control_service._artifact_store is runtime_context.store
+            assert runtime_context.signature_verifier is not None
+            assert runtime_context.signature_verifier.guarded_store is runtime_context.store
+            assert control_service._artifact_store_backend == "filesystem"
+            assert control_service._promotion_runtime.signature_verifier is (
+                runtime_context.signature_verifier
+            )
+            assert app.state._control_service._decision_validity_service is (
+                app.state.runtime_container.decision_validity_service
+            )
+            assert app.state._control_service._promotion_runtime is (
+                app.state.runtime_container.promotion_runtime
+            )
+            assert (
+                app.state.runtime_container.promotion_runtime.epoch_n9_evidence_resolver._completed_batches
+                is app.state.runtime_container.decision_validity_service
+            )
+            assert app.state._control_service._epoch_claim_lifecycle_bridge is (
+                app.state.runtime_container.epoch_claim_lifecycle_bridge
+            )
+            assert app.state.runtime_container.epoch_claim_lifecycle_bridge.completed_batches is (
+                app.state.runtime_container.decision_validity_service
+            )
+            assert app.state.runtime_container.epoch_claim_lifecycle_bridge.claim_owner is (
+                app.state.runtime_container.claim_ledger_owner
+            )
+            assert isinstance(
+                app.state.runtime_container.claim_ledger_owner,
+                UnappointedClaimLedgerOwner,
+            )
+            assert app.state.runtime_container.claim_ledger_owner.store is (
+                app.state.runtime_container.runtime_api_context.store
+            )
+        finally:
+            await app.state.runtime_container.shutdown(app)
 
 
 @pytest.mark.asyncio
@@ -1821,14 +1864,13 @@ def test_control_service_uses_injected_registry_providers(
     connection_config = object()
 
     def _run_orchestrated_ingestion(**kwargs):
+        from polisyos.fabric.data_plane.orchestrator import IngestionResult
+
         assert kwargs["connection_config"] is connection_config
-        return SimpleNamespace(
-            evidence_bundle_ref=None,
-            data_snapshot_ref=None,
+        return IngestionResult(
             datasets_fetched=1,
-            warnings=[],
-            cursor_ref=None,
             mode_effective=None,
+            status="completed",
         )
 
     monkeypatch.setattr(
@@ -1907,7 +1949,12 @@ def test_control_service_builds_retrieval_with_injected_provider_bundle(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
+    from tests._helpers.candidate_cycle_source_profile import (
+        candidate_cycle_catalog_registry_providers,
+    )
+
     providers = _build_registry_providers()
+    catalog_selection, catalog_source = _explicit_di_catalog_source(tmp_path)
     store = FileSystemCAS(tmp_path / ".polisyos")
     resolver = RuntimeExecutionPolicyResolver(
         default_profile="dev",
@@ -1935,22 +1982,29 @@ def test_control_service_builds_retrieval_with_injected_provider_bundle(
         _FakeRetrievalService,
     )
 
-    service = ControlPlaneService(
-        cas_root=tmp_path / ".polisyos",
-        core_runs_root=tmp_path / ".polisyos" / "runs",
-        artifact_store=store,
-        policy_resolver=resolver,
-        registry_providers=providers,
-    )
-
-    assert seen["artifact_store"] is store
-    assert seen["dataset_catalog"] is service._retrieval_catalog
-    retrieval_providers = seen["providers"]
-    assert retrieval_providers.registry is providers.connectors
-    assert retrieval_providers.profiles is providers.source_profiles
-    assert retrieval_providers.tracer is service._tracer
-    assert retrieval_providers.metrics is service._metrics
-    service.close()
+    with candidate_cycle_catalog_registry_providers(
+        catalog_selection,
+        catalog_source,
+        providers=providers,
+    ) as selected_providers:
+        service = ControlPlaneService(
+            cas_root=tmp_path / ".polisyos",
+            core_runs_root=tmp_path / ".polisyos" / "runs",
+            repo_root=catalog_source.repo_root,
+            artifact_store=store,
+            policy_resolver=resolver,
+            registry_providers=selected_providers,
+        )
+        try:
+            assert seen["artifact_store"] is store
+            assert seen["dataset_catalog"] is service._retrieval_catalog
+            retrieval_providers = seen["providers"]
+            assert retrieval_providers.registry is providers.connectors
+            assert retrieval_providers.profiles is providers.source_profiles
+            assert retrieval_providers.tracer is service._tracer
+            assert retrieval_providers.metrics is service._metrics
+        finally:
+            service.close()
 
 
 @pytest.mark.parametrize("injected", [False, True])
@@ -2129,25 +2183,37 @@ def test_task_runner_uses_shared_executor_by_default() -> None:
 
 @pytest.mark.skipif(TestClient is None, reason="fastapi is not installed")
 def test_runtime_container_passes_control_registry_provider_override(tmp_path) -> None:
-    providers = _build_registry_providers()
-    app = create_runtime_api_app(
-        cas_root=tmp_path / ".polisyos",
-        allow_fixture_identity=True,
-        container_overrides=RuntimeContainerOverrides(
-            control_registry_providers=providers,
-        ),
+    from tests._helpers.candidate_cycle_source_profile import (
+        candidate_cycle_catalog_registry_providers,
     )
 
-    with TestClient(app) as client:
-        response = client.get("/api/v1/health")
-        assert response.status_code == 200
-        service = app.state._control_service
-        assert service._registry_providers is providers
-        discovery = service._capability_discovery_service
-        assert discovery is not None
-        assert discovery._composer._providers == {}
-        assert discovery._composer._execution_resolver._operation_registry is None
-        assert discovery._composer._execution_resolver._conformance_verifier is None
+    catalog_selection, catalog_source = _explicit_di_catalog_source(tmp_path)
+    with candidate_cycle_catalog_registry_providers(
+        catalog_selection,
+        catalog_source,
+        providers=_build_registry_providers(),
+    ) as providers:
+        app = create_runtime_api_app(
+            cas_root=tmp_path / ".polisyos",
+            repo_root=catalog_source.repo_root,
+            catalog_run_profile=catalog_selection.catalog_run_profile,
+            catalog_source_selection=catalog_selection,
+            allow_fixture_identity=True,
+            container_overrides=RuntimeContainerOverrides(
+                control_registry_providers=providers,
+            ),
+        )
+
+        with TestClient(app) as client:
+            response = client.get("/api/v1/health")
+            assert response.status_code == 200
+            service = app.state._control_service
+            assert service._registry_providers is providers
+            discovery = service._capability_discovery_service
+            assert discovery is not None
+            assert discovery._composer._providers == {}
+            assert discovery._composer._execution_resolver._operation_registry is None
+            assert discovery._composer._execution_resolver._conformance_verifier is None
 
 
 @pytest.mark.asyncio

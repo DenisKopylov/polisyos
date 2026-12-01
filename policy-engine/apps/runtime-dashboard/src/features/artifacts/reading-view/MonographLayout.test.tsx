@@ -259,6 +259,38 @@ describe("MonographLayout", () => {
     },
   );
 
+  it("does not render an interval when the upper bound is missing", () => {
+    const document = buildDecisionPacketDocument({
+      governance: { verdict: "review" },
+      run_id: "run-missing-interval-bound",
+      simulation_results: { gdp_change: 0.12 },
+      uncertainty_bounds: { gdp_change_lower: 0.1, gdp_change_ci_level: 0.8 },
+      uncertainty: {
+        intervals_by_metric: {
+          gdp_change: {
+            confidence_level: 0.8,
+            inference_method: "bootstrap",
+            interval_semantics: "confidence_interval",
+            lower: 0.1,
+            source: "gdp",
+            upper: null,
+          },
+        },
+      },
+    });
+    const evidence = document?.sections.find(
+      (section) => section.id === "evidence",
+    );
+    expect(document).not.toBeNull();
+    expect(
+      evidence?.highlights?.some((line) => line.includes("interval")),
+    ).not.toBe(true);
+
+    render(<MonographLayout document={document!} />);
+    expect(screen.queryByText(/Confidence interval/)).toBeNull();
+    expect(screen.queryByText(/0\.1 to 0\.14/)).toBeNull();
+  });
+
   it.each([0.8, null])(
     "uses only the reported level %s in reading and print copy",
     (level) => {

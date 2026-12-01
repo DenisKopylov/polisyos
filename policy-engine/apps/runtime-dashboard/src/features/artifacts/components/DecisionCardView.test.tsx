@@ -330,6 +330,74 @@ describe("DecisionCardView", () => {
     expect(screen.queryByText(/95%/)).toBeNull();
   });
 
+  it("keeps the reported interval level separate from overall confidence", () => {
+    renderWithProviders(
+      <>
+        {renderArtifactViewer({
+          kind: "scientist.decision_card",
+          preview: {
+            confidence: "73%",
+            key_metrics: [
+              {
+                ci_level: 0.8,
+                ci_lower: 0.3,
+                ci_upper: 0.5,
+                interval_inference_method: "bootstrap",
+                interval_semantics: "confidence_interval",
+                interval_source: "Budget envelope",
+                name: "Budget",
+                value: 0.4,
+              },
+            ],
+            policy_summary: "Budget estimate with reported uncertainty.",
+            verdict: "review",
+          },
+          view: "default",
+        })}
+      </>,
+    );
+
+    expect(screen.getAllByText("Owner confidence: 73%").length).toBeGreaterThan(
+      0,
+    );
+    expect(screen.getByTestId("decision-metric-uncertainty")).toHaveAttribute(
+      "data-level",
+      "0.8",
+    );
+    expect(screen.getByText(/80%.*bootstrap.*Budget envelope/)).toBeVisible();
+    expect(screen.queryByText(/95%/)).toBeNull();
+  });
+
+  it("does not draw a reported interval when its upper bound is missing", () => {
+    renderWithProviders(
+      <DecisionCardView
+        artifactKind="scientist.decision_packet"
+        payload={{
+          governance: { verdict: "review" },
+          simulation_results: { budget: 0.4 },
+          uncertainty_bounds: { budget_lower: 0.3 },
+          uncertainty: {
+            intervals_by_metric: {
+              budget: {
+                confidence_level: 0.8,
+                interval_semantics: "confidence_interval",
+                lower: 0.3,
+                source: "Budget envelope",
+                upper: null,
+              },
+            },
+          },
+        }}
+      />,
+    );
+
+    expect(screen.queryByTestId("decision-metric-uncertainty")).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "Reported intervals" }),
+    ).toBeNull();
+    expect(screen.queryByText(/Budget envelope/)).toBeNull();
+  });
+
   it.each(["typed", "raw"] as const)(
     "keeps the reported estimate and diagnostic limitation in the %s card",
     (source) => {

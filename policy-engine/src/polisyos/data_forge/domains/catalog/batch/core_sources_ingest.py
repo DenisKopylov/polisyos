@@ -118,10 +118,18 @@ def _temporary_compatibility_overrides() -> Iterator[None]:
     """Bind a per-call snapshot of explicit legacy facade overrides."""
     current_context = current_core_sources_compatibility_context()
     bindings = dict(current_context.bindings) if current_context is not None else {}
-    for name, (module, owner_name) in _BINDINGS.items():
-        if name in _LOCAL_NAMES or name not in globals():
+    missing = object()
+    namespace = globals()
+    for _, name in CORE_SOURCES_COMPATIBILITY_BINDINGS:
+        if name in _LOCAL_NAMES:
             continue
-        replacement = globals()[name]
+        binding = _BINDINGS.get(name)
+        if binding is None:
+            continue
+        replacement = namespace.get(name, missing)
+        if replacement is missing:
+            continue
+        module, owner_name = binding
         current = getattr(module, owner_name, _MISSING)
         binding = (module.__name__, owner_name)
         if replacement is current or (

@@ -94,6 +94,27 @@ def test_core_sources_facade_does_not_broadcast_new_globals_to_leaf_group(monkey
     assert "_dfi01_probe_only" not in writers.__dict__
 
 
+def test_facade_override_snapshot_preserves_null_and_refuses_removed_routes(monkeypatch) -> None:
+    name = "_wvs_bulk_csv_path"
+    undeclared_name = "_unregistered_override"
+    module, owner_name = core_ingest._BINDINGS[name]
+    owner = module.__name__
+    monkeypatch.setattr(core_ingest, name, None)
+    monkeypatch.setattr(core_ingest, undeclared_name, object(), raising=False)
+    monkeypatch.setitem(core_ingest._BINDINGS, undeclared_name, (module, owner_name))
+
+    with core_ingest._temporary_compatibility_overrides():
+        active = current_core_sources_compatibility_context()
+        assert active is not None
+        assert active.resolve(owner, owner_name) == (True, None)
+
+    monkeypatch.delitem(core_ingest._BINDINGS, name)
+    with core_ingest._temporary_compatibility_overrides():
+        active = current_core_sources_compatibility_context()
+        assert active is not None
+        assert active.resolve(owner, owner_name) == (False, None)
+
+
 @pytest.mark.parametrize(
     "module",
     [core_api, loaders, registry, transformers, validators, writers],

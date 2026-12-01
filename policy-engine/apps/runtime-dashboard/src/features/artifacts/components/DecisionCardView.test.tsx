@@ -451,6 +451,18 @@ describe("DecisionCardView", () => {
         "current",
       );
       const printTarget = screen.getByTestId("decision-packet-print-target");
+      expect(printTarget).toHaveAttribute(
+        "id",
+        "decision-packet-viewer-run-hte-route",
+      );
+      const selectedHte = within(printTarget).getByTestId("hte-outcome");
+      expect(selectedHte).toHaveAttribute(
+        "data-hte-outcome-kind",
+        "point_estimate",
+      );
+      expect(
+        within(selectedHte).getByTestId("hte-outcome-point-value"),
+      ).toHaveTextContent("0.25");
       expect(
         within(printTarget).getByTestId("time-semantics-epoch-status"),
       ).toHaveTextContent(/not established/i);

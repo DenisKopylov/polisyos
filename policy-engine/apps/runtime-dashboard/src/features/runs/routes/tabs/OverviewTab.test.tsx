@@ -1,12 +1,15 @@
 import { retainedAcquisitionHistoryFixture } from "@/test/fixtures/retainedAcquisitionHistory";
 import { failedCandidateSimulationFixture } from "@/test/fixtures/failedCandidateSimulation";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 
 import { runDetailsSchema } from "../../../../api/validators";
 import actualPartialCapacityRunDetails from "@/api/__fixtures__/partial-capacity-run-details.json";
 import actualModelInputUseCurrentC from "@/api/__fixtures__/model-input-use-current-c.json";
 import actualModelInputUseRetainedB from "@/api/__fixtures__/model-input-use-retained-b.json";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { TEST_AUTH_ME_RESPONSE } from "@/test/fixtures/authMe";
 import { runN5InteractionEvidenceFixture } from "@/test/fixtures/runN5InteractionEvidence";
 import {
   createNullablePredictiveCalibrationResponseFixture,
@@ -15,6 +18,8 @@ import {
 } from "@/test/fixtures/predictiveCalibrationResponse";
 import { c41JointParentObservation } from "@/test/fixtures/c41JointParent";
 import * as performanceTelemetry from "@/shared/telemetry/performance";
+import { EpochSemanticsProvider } from "@/shared/ui/temporal/TimeSemanticsLabel";
+import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/render";
 import {
   predictiveCalibrationResponseSchema,
@@ -225,6 +230,15 @@ function modelInputUseActionSelector(actionJobId: string) {
     throw new Error(`Missing discovered action selector ${actionJobId}`);
   }
   return button;
+}
+
+function renderModelInputUseOverview(runId: string) {
+  return renderWithProviders(
+    <WorkspaceBoundary workspaceKey="runsDecisions">
+      <OverviewTab />
+    </WorkspaceBoundary>,
+    { initialEntries: [`/runs/${encodeURIComponent(runId)}/overview`] },
+  );
 }
 
 function installModelInputUseResponses(
@@ -1215,7 +1229,30 @@ describe("OverviewTab", () => {
     overviewState.routeRunId = current.run_id;
     installModelInputUseResponses(responsesByActionId);
 
-    renderWithProviders(<OverviewTab />);
+    const authRequested = vi.fn();
+    let finishAuthRead!: () => void;
+    const heldAuthRead = new Promise<void>((resolve) => {
+      finishAuthRead = resolve;
+    });
+    server.use(
+      http.get("*/api/v1/auth/me", async () => {
+        authRequested();
+        await heldAuthRead;
+        return HttpResponse.json(TEST_AUTH_ME_RESPONSE);
+      }),
+    );
+
+    renderModelInputUseOverview(current.run_id);
+    try {
+      await waitFor(() => expect(authRequested).toHaveBeenCalled());
+      expect(
+        screen.queryByTestId("model-input-use-history"),
+      ).not.toBeInTheDocument();
+      expect(modelInputUseResultGetCalls()).toHaveLength(0);
+    } finally {
+      finishAuthRead();
+    }
+    await screen.findByTestId("model-input-use-action-list");
     expect(modelInputUseResultGetCalls()).toHaveLength(0);
 
     fireEvent.click(modelInputUseActionSelector(current.action_job_id));
@@ -1352,7 +1389,8 @@ describe("OverviewTab", () => {
       ]),
     );
 
-    renderWithProviders(<OverviewTab />);
+    renderModelInputUseOverview(current.run_id);
+    await screen.findByTestId("model-input-use-action-list");
     fireEvent.click(modelInputUseActionSelector(current.action_job_id));
 
     expect(
@@ -1373,7 +1411,9 @@ describe("OverviewTab", () => {
   });
 
   it("renders the actual retained partial capacity response as candidate-only", () => {
-    const { run } = runDetailsSchema.parse(actualPartialCapacityRunDetails);
+    const { meta, run } = runDetailsSchema.parse(
+      actualPartialCapacityRunDetails,
+    );
     const projection = run.generic_cycle_simulation;
     expect(projection?.run_id).toBe(run.run_id);
     expect(projection?.publication_authority).toBe(false);
@@ -1381,12 +1421,64 @@ describe("OverviewTab", () => {
 
     overviewState.run = { ...run };
     overviewState.routeRunId = run.run_id;
-    renderWithProviders(<OverviewTab />);
+    const unrelatedAsOf = "2026-11-14T08:48:08.820936Z";
+    const unrelatedEpochRef = `sha256:${"c".repeat(64)}`;
+    renderWithProviders(
+      <EpochSemanticsProvider
+        value={{
+          asOf: unrelatedAsOf,
+          asOfReason: null,
+          currentEpochRef: unrelatedEpochRef,
+          epochRefs: [unrelatedEpochRef],
+          kind: "admitted",
+          projectionSemanticHash: `sha256:${"d".repeat(64)}`,
+          revalidationRequired: false,
+          status: "current",
+          validityStatus: "active",
+        }}
+      >
+        <OverviewTab />
+      </EpochSemanticsProvider>,
+    );
 
     const simulation = screen.getByTestId("overview-generic-cycle-simulation");
     expect(simulation).toHaveTextContent(
       "Persisted candidate lineage only. Currentness and publication authority are not established.",
     );
+    const body = within(simulation).getByTestId(
+      "overview-generic-cycle-n5-result-body",
+    );
+    expect(body).toHaveTextContent("Outcome employment_retention: 0.125");
+    expect(body).toHaveTextContent("Horizon: 0–0, step 1");
+    expect(body).toHaveTextContent("Candidate simulation values only");
+    expect(
+      within(simulation).getByTestId(
+        "overview-generic-cycle-simulation-result-ref",
+      ),
+    ).toHaveTextContent(
+      "sha256:fa1c371a42765e09a336c338b1e700786935ef242bc273b34a8202f40c416131",
+    );
+    const bodyScope = within(body);
+    expect(
+      bodyScope.getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent("not established");
+    expect(bodyScope.getByTestId("time-semantics-as-of")).toHaveTextContent(
+      "epoch_projection_not_established",
+    );
+    for (const axis of [
+      "valid-at",
+      "tx-at",
+      "payload-as-of",
+      "source-as-of",
+      "observed-at",
+    ]) {
+      expect(bodyScope.getByTestId(`time-semantics-${axis}`)).toHaveTextContent(
+        "unknown",
+      );
+    }
+    expect(body).not.toHaveTextContent(unrelatedAsOf);
+    expect(body).not.toHaveTextContent(unrelatedEpochRef);
+    expect(body).not.toHaveTextContent(meta.generated_at);
     const checkpoint = screen.getByTestId("overview-generic-cycle-checkpoint");
     expect(checkpoint).toHaveTextContent(
       "sha256:e250ccd61db945c3018d6e9d0cba50076e0ac17791cc786dc3c89dc9936e23b0",
@@ -2269,6 +2361,12 @@ describe("OverviewTab", () => {
     const n5Row = screen.getByTestId("overview-generic-cycle-n5-row");
     expect(n5Row).toHaveTextContent("value_pending_n8");
     expect(n5Row).toHaveTextContent("value_gate_pending_n8");
+    expect(
+      within(n5Row).queryByTestId("overview-generic-cycle-n5-result-body"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(n5Row).queryByTestId("time-semantics-epoch-status"),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByTestId("overview-generic-cycle-n5-result-body-limited"),
     ).toHaveTextContent(

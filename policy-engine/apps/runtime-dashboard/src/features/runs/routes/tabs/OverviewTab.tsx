@@ -36,6 +36,10 @@ import { MetricCard } from "@/features/runs/components/MetricCard";
 import { ScenarioWorkbench } from "@/features/whatif";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
+  epochNonreceipt,
+  TimeSemanticsLabel,
+} from "@/shared/ui/temporal/TimeSemanticsLabel";
+import {
   evidenceArtifactRefKey,
   type EvidenceArtifactRef,
   findRunEvidenceNeed,
@@ -551,6 +555,7 @@ function N5NumericalResultBody({
     >
       <h6>{t("pages.runs.genericCycleSimulation.resultBodyTitle")}</h6>
       <p>{t("pages.runs.genericCycleSimulation.resultCandidate")}</p>
+      <TimeSemanticsLabel epochSemantics={epochNonreceipt()} />
       <p>
         {t("pages.runs.genericCycleSimulation.horizon", {
           start: body.horizon.start,

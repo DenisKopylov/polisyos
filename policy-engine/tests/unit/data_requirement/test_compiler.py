@@ -503,7 +503,14 @@ def test_unambiguous_legacy_claim_without_facet_refs_keeps_single_scope() -> Non
     )
 
 
-def test_compound_component_graph_resolves_claim_queries_without_cross_joining() -> None:
+@pytest.mark.parametrize(
+    ("reverse", "same_instrument_scope"),
+    [(False, False), (True, False), (False, True)],
+    ids=("declared", "reversed", "same-instrument-and-scope"),
+)
+def test_compound_component_graph_resolves_claim_queries_without_cross_joining(
+    reverse: bool, same_instrument_scope: bool
+) -> None:
     from decimal import Decimal
 
     from polisyos.ir.governance import (
@@ -525,6 +532,12 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
         jurisdiction_spine_ref="jurisdiction-spine://ec01-components",
         canonical_concept_refs=("concept://ec01-components",),
     )
+    financing_population = "children" if same_instrument_scope else "msmes"
+    financing_geography = "rural" if same_instrument_scope else "national"
+    expected_scope = {
+        "delivery": ("children", "rural"),
+        "financing": (financing_population, financing_geography),
+    }
     intent = PolicyGrammarIntent.from_problem_policy(
         intent_id="ec01_component_scope",
         problem_frame=ProblemFrame(
@@ -552,22 +565,32 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
                 ),
                 InterventionSpec(
                     intervention_id="financing",
-                    kind="credit",
+                    kind="service" if same_instrument_scope else "credit",
                     target=SelectorPredicate(
                         kind="predicate",
                         field="population",
                         operator="==",
-                        value="msmes",
+                        value=financing_population,
                     ),
                     schedule=ScheduleSpec(start_step=0, duration_steps=12),
                     params={"budget": Decimal("10")},
-                    target_population_type="msmes",
-                    target_region_ids=["national"],
+                    target_population_type=financing_population,
+                    target_region_ids=[financing_geography],
                     identification_mode=IdentificationMode.BOUNDS_ONLY,
                 ),
             ],
         ),
     )
+    if reverse:
+        assert intent.policy_spec is not None and intent.problem_frame is not None
+        reversed_policy = intent.policy_spec.model_copy(
+            update={"interventions": list(reversed(intent.policy_spec.interventions))}
+        )
+        intent = PolicyGrammarIntent.from_problem_policy(
+            intent_id=intent.intent_id,
+            problem_frame=intent.problem_frame,
+            policy_spec=reversed_policy,
+        )
     basis = DataRequirementCompiler().compile_obligation_basis(
         intent=intent,
         authority_profile=profile,
@@ -627,14 +650,17 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
             }
         )
 
+    construct_families = {}
+    for component_id, constructs in component_constructs.items():
+        for construct in sorted(constructs):
+            construct_families.setdefault(construct, f"{component_id}_{construct}")
     scenario_rows = [
         {
-            "scenario_family": f"{component_id}_{construct}",
+            "scenario_family": family,
             "construct": construct,
-            "producer_ref": f"rule://component/{component_id}/{construct}",
+            "producer_ref": f"rule://component/{family}",
         }
-        for component_id, constructs in component_constructs.items()
-        for construct in sorted(constructs)
+        for construct, family in construct_families.items()
     ]
     scenario_rows.append(
         {
@@ -664,15 +690,10 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
     query_constructs_by_component = {"delivery": set(), "financing": set()}
     shared_signal_query_ids: set[str] = set()
     for query in resolver.queries:
-        if query.population_filter["type"] == "children":
-            component_id = "delivery"
-            assert query.geography == "rural"
-        elif query.population_filter["type"] == "msmes":
-            component_id = "financing"
-            assert query.geography == "national"
-        else:
-            raise AssertionError(f"unexpected component population {query.population_filter!r}")
-        assert f"claim-{component_id}" in query.requirement_id
+        (component_id,) = tuple(
+            key for key in expected_scope if f"claim-{key}" in query.requirement_id
+        )
+        assert (query.population_filter["type"], query.geography) == expected_scope[component_id]
         query_constructs_by_component[component_id].add(query.construct)
         if query.construct == "component_shared_signal":
             shared_signal_query_ids.add(query.requirement_id)
@@ -686,9 +707,15 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
     for spec in report.specs:
         specs_by_claim[spec.claim_id].append(spec)
     assert len(specs_by_claim) == 2
+    global_obligations = {
+        item.frontier_id
+        for item in basis.obligation_graph.blocking_frontier
+        if item.bundle_key.family == "data" and item.bundle_key.component_id is None
+    }
+    assert global_obligations
     for component_id, claim in zip(component_constructs, outcome_claims, strict=True):
         expected_families = {
-            f"{component_id}_{construct}" for construct in component_constructs[component_id]
+            construct_families[construct] for construct in component_constructs[component_id]
         } | {"component_shared_signal"}
         specs = specs_by_claim[claim["claim_id"]]
         assert {
@@ -717,11 +744,7 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
                 "construct:"
             )
         assert all(
-            spec.scope.population == ("children" if component_id == "delivery" else "msmes")
-            for spec in specs
-        )
-        assert all(
-            spec.scope.geography == ("rural" if component_id == "delivery" else "national")
+            (spec.scope.population, spec.scope.geography) == expected_scope[component_id]
             for spec in specs
         )
         assert all(spec.scope.time == "annual" for spec in specs)
@@ -732,6 +755,16 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
             in {"outcome_channel", "population_predicate", "geography_predicate", "time_predicate"}
         }
         assert all(set(spec.facet_refs) == expected_scope_refs for spec in specs)
+        component_obligations = {
+            item.frontier_id
+            for item in basis.obligation_graph.blocking_frontier
+            if item.bundle_key.family == "data" and item.bundle_key.component_id == component_id
+        }
+        assert component_obligations
+        assert all(
+            set(spec.obligation_refs) == global_obligations | component_obligations
+            for spec in specs
+        )
 
     # The N7 family-level compatibility projection may fold equivalent source
     # families, but it must retain every compiled requirement identity.
@@ -750,6 +783,26 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
     }
     assert len(shared_projection) == 1
     assert set(shared_projection[0]["data_requirement_ids"]) == shared_spec_ids
+
+    without_financing = basis.obligation_graph.model_copy(
+        update={
+            "blocking_frontier": tuple(
+                item
+                for item in basis.obligation_graph.blocking_frontier
+                if item.bundle_key.component_id != "financing"
+            )
+        }
+    )
+    surviving = DataRequirementCompiler(
+        capability_resolver=_RecordingCapabilityResolver(),
+        scenario_family_construct_rows=scenario_rows,
+    ).compile_for_claim_ledger(
+        run_id="ec01_component_scope",
+        claim_ledger={"claims": [outcome_claims[0]]},
+        facet_snapshots=component_rows["delivery"],
+        obligation_graph=without_financing,
+    )
+    assert list(surviving.specs) == specs_by_claim["claim:delivery"]
 
     ambiguous_claim = {
         **outcome_claims[0],
@@ -808,6 +861,38 @@ def test_compound_component_graph_resolves_claim_queries_without_cross_joining()
         )
     assert lineage_raised.value.reason_code == "component_obligation_facet_binding_invalid"
     assert removed_lineage_resolver.queries == []
+
+    # Removing the delivery and global data frontier cannot turn a sibling or
+    # unbound claim reference into a fallback for delivery.
+    financing_data = tuple(
+        item
+        for item in basis.obligation_graph.blocking_frontier
+        if item.bundle_key.family == "data" and item.bundle_key.component_id == "financing"
+    )
+    assert financing_data
+    fallback_graph = basis.obligation_graph.model_copy(update={"blocking_frontier": financing_data})
+    for foreign_ref in (financing_data[0].frontier_id, "outside:obligation"):
+        fallback_resolver = _RecordingCapabilityResolver()
+        with pytest.raises(compiler_module.ClaimScopeInputError) as fallback_raised:
+            DataRequirementCompiler(
+                capability_resolver=fallback_resolver,
+                scenario_family_construct_rows=scenario_rows,
+            ).compile_for_claim_ledger(
+                run_id="ec01_component_scope_foreign_obligation",
+                claim_ledger={
+                    "claims": [
+                        {**outcome_claims[0], "obligation_refs": (foreign_ref,)},
+                        outcome_claims[1],
+                    ]
+                },
+                facet_snapshots=basis.facets,
+                obligation_graph=fallback_graph,
+            )
+        assert (
+            fallback_raised.value.reason_code
+            == "claim_obligation_reference_outside_component_scope"
+        )
+        assert fallback_resolver.queries == []
 
     conflicting_profile_resolver = _RecordingCapabilityResolver()
     with pytest.raises(compiler_module.ClaimScopeInputError) as profile_raised:

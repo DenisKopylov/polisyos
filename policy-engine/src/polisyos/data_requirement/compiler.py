@@ -432,9 +432,17 @@ class DataRequirementCompiler:
         claim_scoped_constructs: dict[str, tuple[str, ...]] = {}
         claim_facets_by_id: dict[str, dict[str, Mapping[str, Any]]] = {}
         claim_scopes: dict[str, DataRequirementScope] = {}
+        claim_obligation_refs: dict[str, tuple[str, ...]] = {}
         claim_construct_owners: dict[str, list[str]] = {}
         component_claim_owners: dict[str, list[str]] = {}
         graph_component_constructs = dict(resolution_inputs.graph_component_constructs)
+        frontier_refs = _frontier_obligation_refs(obligation_graph)
+        if graph_component_constructs and len({ref for ref, _, _ in frontier_refs}) != len(
+            frontier_refs
+        ):
+            raise ClaimScopeInputError(
+                "component_obligation_reference_ambiguous", "obligation_graph.blocking_frontier"
+            )
         for claim in claims:
             if not _claim_requires_data(claim):
                 continue
@@ -465,6 +473,12 @@ class DataRequirementCompiler:
             )
             claim_facets_by_id[claim_id] = scope_facets
             claim_scopes[claim_id] = claim_scope
+            claim_obligation_refs[claim_id] = _select_claim_obligation_refs(
+                claim,
+                frontier_refs=frontier_refs,
+                component_id=component_id,
+                component_graph=bool(graph_component_constructs),
+            )
             claim_scoped_constructs[claim_id] = scoped
             if component_id is not None and component_constructs:
                 component_claim_owners.setdefault(component_id, []).append(claim_id)
@@ -620,7 +634,6 @@ class DataRequirementCompiler:
         }
         family_derivation = "capability_resolver" if family_rules else None
         family_rules = family_rules or ()
-        obligation_refs = _data_obligation_refs(obligation_graph)
         specs: list[DataRequirementSpec] = []
         for claim in claims:
             if not _claim_requires_data(claim):
@@ -651,7 +664,7 @@ class DataRequirementCompiler:
                             claim=claim,
                             family=family,
                             facet_index=claim_facets_by_id[claim_id],
-                            obligation_refs=obligation_refs or tuple(claim.obligation_refs),
+                            obligation_refs=claim_obligation_refs[claim_id],
                             authority_profile_refs=tuple(authority_profile_refs)
                             or tuple(claim.authority_profile_refs),
                             capability_binding=capability_binding,
@@ -678,7 +691,11 @@ class DataRequirementCompiler:
                             claim=None,
                             family=family,
                             facet_index=facet_index,
-                            obligation_refs=obligation_refs,
+                            obligation_refs=tuple(
+                                ref
+                                for ref, kind, owner in frontier_refs
+                                if kind == "data" and owner is None
+                            ),
                             authority_profile_refs=tuple(authority_profile_refs)
                             or _authority_refs_from_facets(facets),
                             capability_binding=capability_binding,
@@ -2781,7 +2798,9 @@ def _authority_refs_from_facets(facets: Sequence[Mapping[str, Any]]) -> tuple[st
     return tuple(dict.fromkeys(ref for ref in refs if ref))
 
 
-def _data_obligation_refs(obligation_graph: object | Mapping[str, Any] | None) -> tuple[str, ...]:
+def _frontier_obligation_refs(
+    obligation_graph: object | Mapping[str, Any] | None,
+) -> tuple[tuple[str, str, str | None], ...]:
     if obligation_graph is None:
         return ()
     frontier = (
@@ -2789,19 +2808,58 @@ def _data_obligation_refs(obligation_graph: object | Mapping[str, Any] | None) -
         if not isinstance(obligation_graph, Mapping)
         else obligation_graph.get("blocking_frontier")
     )
-    refs: list[str] = []
+    refs: list[tuple[str, str, str | None]] = []
     for item in frontier or ():
-        family = getattr(getattr(item, "bundle_key", None), "family", None)
-        if family is None and isinstance(item, Mapping):
-            bundle_key = item.get("bundle_key")
-            family = bundle_key.get("family") if isinstance(bundle_key, Mapping) else None
-        if _enum_text(family) != "data":
-            continue
-        refs.append(
-            _text(getattr(item, "frontier_id", None))
-            or _text(item.get("frontier_id") if isinstance(item, Mapping) else None)
+        ref = _text(
+            item.get("frontier_id")
+            if isinstance(item, Mapping)
+            else getattr(item, "frontier_id", None)
         )
-    return tuple(ref for ref in refs if ref)
+        bundle_key = (
+            item.get("bundle_key")
+            if isinstance(item, Mapping)
+            else getattr(item, "bundle_key", None)
+        )
+        if isinstance(bundle_key, Mapping):
+            family = _enum_text(bundle_key.get("family"))
+            component_id = _text(bundle_key.get("component_id")) or None
+        else:
+            family = _enum_text(getattr(bundle_key, "family", None))
+            component_id = _text(getattr(bundle_key, "component_id", None)) or None
+        if ref:
+            refs.append((ref, family, component_id))
+    return tuple(refs)
+
+
+def _data_obligation_refs(obligation_graph: object | Mapping[str, Any] | None) -> tuple[str, ...]:
+    return tuple(
+        ref for ref, family, _ in _frontier_obligation_refs(obligation_graph) if family == "data"
+    )
+
+
+def _select_claim_obligation_refs(
+    claim: Any,
+    *,
+    frontier_refs: tuple[tuple[str, str, str | None], ...],
+    component_id: str | None,
+    component_graph: bool,
+) -> tuple[str, ...]:
+    """Keep scoped obligations with their own claim and retain declared global obligations."""
+    owners = (None, component_id)
+    data_refs = tuple(
+        ref for ref, family, owner in frontier_refs if family == "data" and owner in owners
+    )
+    if data_refs:
+        return data_refs
+    claim_refs = tuple(claim.obligation_refs)
+    if (component_id is not None or component_graph) and set(claim_refs) - {
+        ref for ref, _, owner in frontier_refs if owner in owners
+    }:
+        raise ClaimScopeInputError(
+            "claim_obligation_reference_outside_component_scope",
+            f"claims[{claim.claim_id}].obligation_refs",
+        )
+    return claim_refs
 
 
 def _dedupe_specs(specs: Sequence[DataRequirementSpec]) -> list[DataRequirementSpec]:

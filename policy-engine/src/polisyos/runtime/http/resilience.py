@@ -21,10 +21,11 @@ from concurrent.futures import (
 from concurrent.futures import (
     TimeoutError as FutureTimeoutError,
 )
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import wraps
 from types import FunctionType, MethodType
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from polisyos.scientist.validation.source_admission_owner import _RegisteredSourceAdmissionOwner
 
 from polisyos.common.async_tools import get_shared_executor
+from polisyos.common.logger import get_logger
 from polisyos.fabric.connectors.resilience.circuit_breaker import (
     CircuitAttemptLease,
     CircuitBreaker,
@@ -52,7 +54,32 @@ from polisyos.runtime.http.errors import (
 )
 
 T = TypeVar("T")
+_RuntimeCasGuardFailureKind = Literal["timeout", "os_error", "dependency_unavailable"]
 _MIN_BLOCKING_TIMEOUT_SECONDS = 0.1
+logger = get_logger(__name__)
+_CAS_OPERATION_METHOD_LABELS = (
+    ("get_bytes", "cas_get_bytes"),
+    ("get_manifest", "cas_get_manifest"),
+    ("get_manifest_by_profile", "cas_get_manifest_by_profile"),
+    ("get_raw_manifest_bytes", "cas_get_raw_manifest_bytes"),
+    ("get_raw_manifest_bytes_bounded", "cas_get_raw_manifest_bytes_bounded"),
+    (
+        "get_raw_manifest_bytes_bounded_for_input",
+        "cas_get_raw_manifest_bytes_bounded_for_input",
+    ),
+    ("get_manifest_bytes", "cas_get_manifest_bytes"),
+)
+_CAS_ERROR_LABELS: tuple[tuple[type[BaseException], _RuntimeCasGuardFailureKind, str], ...] = (
+    (NotADirectoryError, "os_error", "not_a_directory"),
+    (IsADirectoryError, "os_error", "is_a_directory"),
+    (PermissionError, "os_error", "permission_denied"),
+    (FileNotFoundError, "os_error", "file_not_found"),
+    (ConnectionError, "os_error", "connection_error"),
+    (TimeoutError, "os_error", "os_timeout"),
+    (OSError, "os_error", "os_error"),
+    (RuntimeDependencyUnavailableError, "dependency_unavailable", "runtime_dependency_unavailable"),
+    (RuntimeDependencyTimeoutError, "timeout", "runtime_dependency_timeout"),
+)
 
 
 @dataclass
@@ -89,6 +116,81 @@ def _safe_operation_identity(func: object) -> dict[str, str]:
         "module": _safe_symbol(target.__module__),
         "qualname": _safe_symbol(target.__qualname__),
     }
+
+
+def _safe_guard_timeout_seconds(value: object) -> float | None:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or value > 604_800:
+        return None
+    return round(float(value), 3)
+
+
+def _runtime_cas_operation_label(func: object) -> str:
+    """Return a fixed label only for a canonical FileSystemCAS read method."""
+    target = MethodType.__getattribute__(func, "__func__") if type(func) is MethodType else func
+    if type(target) is not FunctionType:
+        return "not_established"
+    from polisyos.core.artifacts.store import FileSystemCAS
+
+    namespace = type.__getattribute__(FileSystemCAS, "__dict__")
+    for method_name, label in _CAS_OPERATION_METHOD_LABELS:
+        if namespace.get(method_name) is target:
+            return label
+    return "not_established"
+
+
+def _runtime_cas_error_details(
+    error: BaseException | None,
+) -> tuple[_RuntimeCasGuardFailureKind, str]:
+    """Classify exact known error types without reading exception metadata."""
+    if error is None:
+        return "dependency_unavailable", "not_established"
+    error_type = type(error)
+    for known_type, failure_kind, error_label in _CAS_ERROR_LABELS:
+        if error_type is known_type:
+            return failure_kind, error_label
+    return "dependency_unavailable", "other_exception"
+
+
+def _log_runtime_cas_guard_failure(
+    snapshot: _BlockingGuardSnapshot,
+    func: object,
+    *,
+    error: BaseException | None = None,
+    timed_out: bool = False,
+) -> None:
+    """Log bounded CAS guard evidence without asserting a breaker count."""
+    # Keep every diagnostic step best-effort and leave dependency/breaker behavior authoritative.
+    with suppress(Exception):
+        if type(snapshot) is not _BlockingGuardSnapshot:
+            return
+        dependency_name = snapshot.dependency_name
+        if type(dependency_name) is not str or dependency_name != "content_addressed_storage":
+            return
+
+        operation_label = _runtime_cas_operation_label(func)
+        policy_timeout = _safe_guard_timeout_seconds(snapshot.timeout_seconds)
+        if timed_out:
+            failure_kind: _RuntimeCasGuardFailureKind = "timeout"
+            error_label = "wait_timeout"
+        else:
+            failure_kind, error_label = _runtime_cas_error_details(error)
+        fields: dict[str, object] = {
+            "event": "runtime_dependency_guard_failure_observed",
+            "dependency": "content_addressed_storage",
+            "failure_kind": failure_kind,
+            "operation_label": operation_label,
+            "policy_timeout_seconds": policy_timeout,
+            "error_kind": error_label,
+        }
+        parts = [
+            "runtime_dependency_guard_failure_observed",
+            "dependency=content_addressed_storage",
+            f"failure_kind={failure_kind}",
+            f"operation_label={operation_label}",
+            f"policy_timeout_seconds={policy_timeout}",
+            f"error_kind={error_label}",
+        ]
+        logger.bind(**fields).warning(" ".join(parts))
 
 
 def _safe_guard_caller() -> dict[str, str]:
@@ -443,6 +545,7 @@ def _run_blocking_snapshot[T](
             "caller": _safe_guard_caller(),
         }
         snapshot.breaker.record_failure(lease)
+        _log_runtime_cas_guard_failure(snapshot, func, timed_out=True)
         raise _BlockingDependencyWaitTimeoutError(
             snapshot.dependency_name, diagnostic=diagnostic
         ) from wait_timeout
@@ -457,9 +560,11 @@ def _run_blocking_snapshot[T](
             raise operation_error
         if attempt.unavailable:
             snapshot.breaker.record_failure(lease)
+            _log_runtime_cas_guard_failure(snapshot, func, error=operation_error)
             raise operation_error
         if unavailable(operation_error):
             snapshot.breaker.record_failure(lease)
+            _log_runtime_cas_guard_failure(snapshot, func, error=operation_error)
             raise RuntimeDependencyUnavailableError(
                 snapshot.dependency_name,
                 detail=str(operation_error)
@@ -469,6 +574,7 @@ def _run_blocking_snapshot[T](
         raise operation_error
     if attempt.unavailable:
         snapshot.breaker.record_failure(lease)
+        _log_runtime_cas_guard_failure(snapshot, func)
     else:
         snapshot.breaker.record_success(lease)
     return result

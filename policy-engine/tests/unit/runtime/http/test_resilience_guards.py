@@ -885,3 +885,213 @@ def test_guarded_store_ambient_enforcement_retains_runtime_guard(tmp_path) -> No
     ambient_store = FileSystemCAS(tmp_path / "idempotent-cas").with_ambient_ownership_enforcement()
     ambient_guard = guard_runtime_cas(ambient_store)
     assert with_ambient_ownership_enforcement_if_supported(ambient_guard) is ambient_guard
+
+
+def test_runtime_cas_guard_logs_bounded_failures_and_ignores_missing_artifact(tmp_path) -> None:
+    import shutil
+    from io import StringIO
+
+    from loguru import logger as loguru_logger
+
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.runtime.http.resilience import BlockingDependencyGuard
+
+    broken_root = tmp_path / "private-cas-root"
+    store = FileSystemCAS(broken_root)
+    shutil.rmtree(broken_root)
+    broken_root.write_text("not-a-directory", encoding="utf-8")
+    healthy_store = FileSystemCAS(tmp_path / "healthy-cas")
+    artifact_id = "sha256:" + "a" * 64
+
+    output = StringIO()
+    captured_records: list[dict[str, Any]] = []
+    failure_counts_at_log: list[int] = []
+    breaker = CircuitBreaker(
+        circuit_id="test-runtime-cas-observability",
+        config=CircuitBreakerConfig(failure_threshold=3, min_throughput=1),
+    )
+
+    def capture(message: Any) -> None:
+        output.write(str(message))
+        captured_records.append(dict(message.record))
+        if message.record["extra"].get("event") == "runtime_dependency_guard_failure_observed":
+            failure_counts_at_log.append(len(breaker._failure_timestamps))
+
+    sink_id = loguru_logger.add(capture, level="WARNING", format="{message}")
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cas-guard-test")
+    guard = BlockingDependencyGuard(
+        dependency_name="content_addressed_storage",
+        timeout_seconds=0.3,
+        breaker=breaker,
+        executor=executor,
+        unavailable_exception_predicate=lambda error: isinstance(error, OSError)
+        and not isinstance(error, FileNotFoundError | PermissionError),
+    )
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def blocked_read() -> None:
+        started.set()
+        try:
+            release.wait(timeout=5)
+        finally:
+            finished.set()
+
+    try:
+        with pytest.raises(RuntimeDependencyTimeoutError):
+            guard.run(blocked_read)
+        assert started.wait(timeout=1)
+        release.set()
+        assert finished.wait(timeout=2)
+
+        with pytest.raises(RuntimeDependencyUnavailableError) as unavailable:
+            guard.run(store.get_bytes, artifact_id)
+        assert isinstance(unavailable.value.__cause__, NotADirectoryError)
+
+        with pytest.raises(FileNotFoundError):
+            guard.run(healthy_store.get_bytes, artifact_id)
+
+        assert breaker.is_closed()
+        assert len(breaker._failure_timestamps) == 2
+
+        events = [
+            record
+            for record in captured_records
+            if record["extra"].get("event") == "runtime_dependency_guard_failure_observed"
+        ]
+        assert len(events) == 2
+        timeout_event = next(
+            record for record in events if record["extra"]["failure_kind"] == "timeout"
+        )
+        os_error_event = next(
+            record for record in events if record["extra"]["failure_kind"] == "os_error"
+        )
+        assert timeout_event["extra"]["dependency"] == "content_addressed_storage"
+        assert timeout_event["extra"]["policy_timeout_seconds"] == 0.3
+        assert timeout_event["extra"]["operation_label"] == "not_established"
+        assert timeout_event["extra"]["error_kind"] == "wait_timeout"
+        assert os_error_event["extra"]["operation_label"] == "cas_get_bytes"
+        assert os_error_event["extra"]["error_kind"] == "not_a_directory"
+        assert failure_counts_at_log == [1, 2]
+
+        message_text = output.getvalue()
+        assert "failure_kind=timeout" in message_text
+        assert "policy_timeout_seconds=0.3" in message_text
+        assert "failure_kind=os_error" in message_text
+        assert "operation_label=cas_get_bytes" in message_text
+        assert "error_kind=not_a_directory" in message_text
+        assert str(broken_root) not in message_text
+        assert "not-a-directory" not in message_text
+        structured_text = repr([record["extra"] for record in events])
+        assert str(broken_root) not in structured_text
+        assert "not-a-directory" not in structured_text
+    finally:
+        release.set()
+        guard.close()
+        executor.shutdown(wait=True, cancel_futures=True)
+        loguru_logger.remove(sink_id)
+    assert finished.is_set()
+
+
+@pytest.mark.parametrize(
+    ("dependency_name", "expects_cas_event"),
+    [("content_addressed_storage", True), ("control_plane_store", False)],
+)
+def test_runtime_guard_diagnostic_ignores_hostile_nested_exception_and_symbols(
+    dependency_name: str,
+    expects_cas_event: bool,
+) -> None:
+    from io import StringIO
+
+    from loguru import logger as loguru_logger
+
+    from polisyos.runtime.http.resilience import BlockingDependencyGuard
+
+    class HostileNestedError(Exception):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cause_accesses = 0
+
+        def __getattribute__(self, name: str) -> Any:
+            if name == "__cause__":
+                accesses = object.__getattribute__(self, "cause_accesses")
+                object.__setattr__(self, "cause_accesses", accesses + 1)
+                raise AssertionError("hostile-cause-token")
+            return super().__getattribute__(name)
+
+        def __str__(self) -> str:
+            return "hostile-message-token"
+
+    hostile_error = HostileNestedError()
+
+    def nested_unavailable_operation() -> None:
+        raise hostile_error
+
+    def outer_operation() -> None:
+        guard.run(nested_unavailable_operation)
+
+    original_module = outer_operation.__module__
+    original_qualname = outer_operation.__qualname__
+    outer_operation.__module__ = "private.token.module"
+    outer_operation.__qualname__ = "private.token.qualname"
+
+    output = StringIO()
+    captured_records: list[dict[str, Any]] = []
+    failure_counts_at_log: list[int] = []
+    breaker = CircuitBreaker(
+        circuit_id=f"test-runtime-hostile-observability-{dependency_name}",
+        config=CircuitBreakerConfig(failure_threshold=3, min_throughput=1),
+    )
+
+    def capture(message: Any) -> None:
+        output.write(str(message))
+        captured_records.append(dict(message.record))
+        if message.record["extra"].get("event") == "runtime_dependency_guard_failure_observed":
+            failure_counts_at_log.append(len(breaker._failure_timestamps))
+
+    sink_id = loguru_logger.add(capture, level="WARNING", format="{message}")
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cas-hostile-guard-test")
+    guard = BlockingDependencyGuard(
+        dependency_name=dependency_name,
+        timeout_seconds=1.0,
+        breaker=breaker,
+        executor=executor,
+        unavailable_exception_types=(HostileNestedError,),
+    )
+
+    try:
+        with pytest.raises(RuntimeDependencyUnavailableError) as caught:
+            guard.run(outer_operation)
+
+        assert caught.value.code == f"{dependency_name}_unavailable"
+        assert breaker.is_closed()
+        assert len(breaker._failure_timestamps) == 1
+        assert failure_counts_at_log == ([1] if expects_cas_event else [])
+        assert object.__getattribute__(hostile_error, "cause_accesses") == 0
+
+        events = [
+            record
+            for record in captured_records
+            if record["extra"].get("event") == "runtime_dependency_guard_failure_observed"
+        ]
+        assert len(events) == (1 if expects_cas_event else 0)
+        if expects_cas_event:
+            assert events[0]["extra"]["failure_kind"] == "dependency_unavailable"
+            assert events[0]["extra"]["operation_label"] == "not_established"
+            assert events[0]["extra"]["error_kind"] == "runtime_dependency_unavailable"
+
+        diagnostic_text = output.getvalue() + repr([record["extra"] for record in events])
+        for private_token in (
+            "private.token.module",
+            "private.token.qualname",
+            "hostile-cause-token",
+            "hostile-message-token",
+        ):
+            assert private_token not in diagnostic_text
+    finally:
+        guard.close()
+        executor.shutdown(wait=True, cancel_futures=True)
+        loguru_logger.remove(sink_id)
+        outer_operation.__module__ = original_module
+        outer_operation.__qualname__ = original_qualname

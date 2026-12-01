@@ -29,7 +29,7 @@ Workflow execution has two layers:
 | `build_registry_with_builtin_nodes(...)` | `workflows/builder.py`          | Registers engine builtins, Scientist builtin nodes, and optional discovered node providers.                      |
 | `resolve_workflow_id(...)`               | `workflows/selection.py`        | Routes an `ExperimentState` to a builtin workflow id.                                                            |
 | `SimpleLoopEngine`                       | `workflows/engine_simple.py`    | Minimal sequential adapter used by tests and cheap loop prototypes.                                              |
-| `LangGraphEngine`                        | `workflows/engine_langgraph.py` | Legacy adapter kept for compatibility; new production runs should go through the builder/runtime DAG path.       |
+| `LangGraphEngine`                        | `workflows/engine_langgraph.py` | Optional legacy adapter; install `policy-engine[legacy-langgraph]` to retain its LangGraph/LangChain compatibility stack. New production runs should go through the builder/runtime DAG path. |
 
 `build_execution_context(...)` accepts an optional `ProtectedPromotionRunPort`
 from `polisyos.core.contracts`. Runtime supplies it for an eligible,

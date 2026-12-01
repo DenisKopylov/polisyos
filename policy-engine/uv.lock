@@ -3968,8 +3968,6 @@ dependencies = [
     { name = "jax" },
     { name = "jaxlib" },
     { name = "jaxtyping" },
-    { name = "langchain" },
-    { name = "langgraph" },
     { name = "loguru" },
     { name = "odfpy" },
     { name = "openai" },
@@ -4132,6 +4130,10 @@ hotreload = [
 ]
 kuzu = [
     { name = "kuzu" },
+]
+legacy-langgraph = [
+    { name = "langchain" },
+    { name = "langgraph" },
 ]
 lint = [
     { name = "basedpyright" },
@@ -4331,6 +4333,8 @@ test = [
     { name = "httpx" },
     { name = "hypothesis" },
     { name = "jsonschema", extra = ["format-nongpl"] },
+    { name = "langchain" },
+    { name = "langgraph" },
     { name = "psutil" },
     { name = "pyjwt" },
     { name = "pytest" },
@@ -4397,8 +4401,8 @@ requires-dist = [
     { name = "jsonschema", extras = ["format-nongpl"], marker = "extra == 'test'", specifier = ">=4.25.1" },
     { name = "jupyterlab", marker = "extra == 'notebooks'", specifier = ">=4.0.0" },
     { name = "kuzu", marker = "extra == 'kuzu'", specifier = ">=0.1.0" },
-    { name = "langchain", specifier = ">=0.1.0" },
-    { name = "langgraph", specifier = ">=0.0.10" },
+    { name = "langchain", marker = "extra == 'legacy-langgraph'", specifier = ">=0.1.0" },
+    { name = "langgraph", marker = "extra == 'legacy-langgraph'", specifier = ">=0.0.10" },
     { name = "lifelines", marker = "extra == 'ml'", specifier = ">=0.30.0" },
     { name = "lightgbm", marker = "extra == 'causal-full'", specifier = ">=4.0" },
     { name = "lightgbm", marker = "extra == 'causal-nuisance'", specifier = ">=4.0" },
@@ -4448,6 +4452,7 @@ requires-dist = [
     { name = "policy-engine", extras = ["causal-full"], marker = "extra == 'research'" },
     { name = "policy-engine", extras = ["docs"], marker = "extra == 'dev'" },
     { name = "policy-engine", extras = ["hotreload"], marker = "extra == 'all'" },
+    { name = "policy-engine", extras = ["legacy-langgraph"], marker = "extra == 'test'" },
     { name = "policy-engine", extras = ["lint"], marker = "extra == 'dev'" },
     { name = "policy-engine", extras = ["methods-milestone2"], marker = "extra == 'methods-milestone3'" },
     { name = "policy-engine", extras = ["methods-milestone3"], marker = "extra == 'methods-milestone4'" },
@@ -4537,7 +4542,7 @@ requires-dist = [
     { name = "zepid", marker = "extra == 'causal-nuisance'", specifier = ">=0.9" },
     { name = "zstandard", specifier = ">=0.23.0" },
 ]
-provides-extras = ["core", "vector-search", "lint", "docs", "notebooks", "mutation", "agent-sim", "apple-metal", "kuzu", "analytics", "ml", "deep-learning", "optimization-advanced", "bayesian", "sensitivity", "causal", "causal-core", "causal-dowhy", "causal-bcf", "causal-nuisance", "causal-discovery", "causal-discovery-scale", "causal-symbolic", "causal-symbolic-y0", "causal-symbolic-r", "causal-full", "table-extraction", "solvers", "methods-full", "methods-milestone2", "methods-milestone3", "methods-milestone4", "observability", "runtime-http", "runtime", "multi-tenant", "security", "rag", "rag-local", "academic-skg", "sandbox", "shapesafe", "hotreload", "research", "agent-quality", "test", "dev", "all", "structured-logging", "search-bo", "search-mo"]
+provides-extras = ["core", "legacy-langgraph", "vector-search", "lint", "docs", "notebooks", "mutation", "agent-sim", "apple-metal", "kuzu", "analytics", "ml", "deep-learning", "optimization-advanced", "bayesian", "sensitivity", "causal", "causal-core", "causal-dowhy", "causal-bcf", "causal-nuisance", "causal-discovery", "causal-discovery-scale", "causal-symbolic", "causal-symbolic-y0", "causal-symbolic-r", "causal-full", "table-extraction", "solvers", "methods-full", "methods-milestone2", "methods-milestone3", "methods-milestone4", "observability", "runtime-http", "runtime", "multi-tenant", "security", "rag", "rag-local", "academic-skg", "sandbox", "shapesafe", "hotreload", "research", "agent-quality", "test", "dev", "all", "structured-logging", "search-bo", "search-mo"]
 
 [package.metadata.requires-dev]
 ci = [

@@ -12,6 +12,7 @@ import { http, HttpResponse } from "msw";
 import { onTestFinished } from "vitest";
 
 import { confidenceLedgerRiskSpendQueryKey, queryKeys } from "@/api/queryKeys";
+import { acquisitionGrowthPacketV2Schema } from "@/features/runs/api/acquisitionRouteValidators";
 import { packetToVisibleCycleBoard } from "@/features/runs/components/cycleBoardPresentation";
 import { LOCALE_STORAGE_KEY, SUPPORTED_LOCALES } from "@/shared/i18n/locale";
 import { decodeCycleBoardDom } from "@/test/cycleBoardDomTwin";
@@ -32,6 +33,10 @@ const RISK_SPEND_ENDPOINT =
   "*/api/v1/exports/governed-projections/confidence-ledger-risk-spend";
 const ACQUISITION_ENDPOINT =
   "*/api/v1/exports/governed-projections/acquisition-growth";
+const ACQUISITION_SOURCE_HASH = `sha256:${"a".repeat(64)}`;
+const ACQUISITION_DEPENDENCY_HASH = `sha256:${"b".repeat(64)}`;
+const ACQUISITION_SEMANTIC_HASH = `sha256:${"c".repeat(64)}`;
+const ACQUISITION_PROJECTION_HASH = `sha256:${"d".repeat(64)}`;
 
 const riskSpendReaderFields = [
   ["population_state", "Register status", "Стан реєстру"],
@@ -91,7 +96,7 @@ const riskSpendReaderStates = [
 ] as const;
 
 function acquisitionGrowthPacketFixture() {
-  return {
+  return acquisitionGrowthPacketV2Schema.parse({
     absence_reason: null,
     as_of: "2026-08-27T12:00:00Z",
     authoritative_for: ["acquisition_gap_shape"],
@@ -143,7 +148,7 @@ function acquisitionGrowthPacketFixture() {
         terminal_count: 5,
         world_growth: "no_growth",
       },
-      schema_version: "policyos.runtime.acquisition_growth_projection.v1",
+      schema_version: "policyos.runtime.acquisition_growth_projection.v2",
       structural_routes: [],
       summary: {
         actual_network_call_count: 18,
@@ -154,33 +159,33 @@ function acquisitionGrowthPacketFixture() {
         structural_route_count: 0,
       },
     },
-    projection_hash: "sha256:projection",
+    projection_hash: ACQUISITION_PROJECTION_HASH,
     projection_id: "acquisition-growth",
     projection_rule_version: "policyos.runtime.governed_projection.v1",
     replay_address: "/api/v1/exports/governed-projections/acquisition-growth",
     source: {
-      artifact_content_hash: "sha256:source",
+      artifact_content_hash: ACQUISITION_SOURCE_HASH,
       declared_content_hash: null,
       related_artifact_bindings: [],
       relative_path: "acquisition-growth:N13a+N13b",
       validation: {
-        bound_artifact_content_hash: "sha256:source",
-        bound_dependency_aggregate_identity: "sha256:dependencies",
+        bound_artifact_content_hash: ACQUISITION_SOURCE_HASH,
+        bound_dependency_aggregate_identity: ACQUISITION_DEPENDENCY_HASH,
         bound_dependency_count: 6,
         issue_codes: [],
-        semantic_projection_hash: "sha256:semantic",
+        semantic_projection_hash: ACQUISITION_SEMANTIC_HASH,
         semantic_projection_hash_rule_version: "v1",
         status: "passed",
         validator_id:
-          "governed_projection_validation_worker:validate_acquisition_growth",
-        validator_version: "policyos.runtime.acquisition_growth_projection.v1",
+          "polisyos.runtime.http.services.governed_projection_validation_worker:validate_acquisition_growth",
+        validator_version: "policyos.runtime.acquisition_growth_projection.v2",
       },
     },
-    source_dependency_hash: "sha256:dependencies",
+    source_dependency_hash: ACQUISITION_DEPENDENCY_HASH,
     source_rule_version: "GY-plan-rev18+3.5.12-D1-D6",
-    source_schema_version: "policyos.runtime.acquisition_growth_projection.v1",
+    source_schema_version: "policyos.runtime.acquisition_growth_projection.v2",
     stable_address: "/api/v1/exports/governed-projections/acquisition-growth",
-  };
+  });
 }
 
 const NativeRequest = globalThis.Request;
@@ -274,6 +279,7 @@ function installPacketResponse() {
   const riskWireBytes = new TextEncoder().encode(riskWireText);
   let authRequests = 0;
   let acquisitionRequests = 0;
+  const acquisitionPayloadSchemaVersions: string[] = [];
   let requests = 0;
   let riskRequests = 0;
   server.use(
@@ -295,13 +301,19 @@ function installPacketResponse() {
         status: 200,
       });
     }),
-    http.get(ACQUISITION_ENDPOINT, () => {
+    http.get(ACQUISITION_ENDPOINT, ({ request }) => {
       acquisitionRequests += 1;
+      acquisitionPayloadSchemaVersions.push(
+        new URL(request.url).searchParams.get("payload_schema_version") ?? "",
+      );
       return HttpResponse.json(acquisitionPacket);
     }),
   );
   return {
     acquisitionPacket,
+    acquisitionPayloadSchemaVersions: () => [
+      ...acquisitionPayloadSchemaVersions,
+    ],
     acquisitionRequests: () => acquisitionRequests,
     authRequests: () => authRequests,
     packet,
@@ -372,18 +384,30 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
   it("decodes the complete real page DOM to the packet presentation", async () => {
     const {
       acquisitionPacket,
+      acquisitionPayloadSchemaVersions,
       acquisitionRequests,
+      authRequests,
       container,
       packet,
+      queryClient,
       requests,
     } = await renderRealBoard();
 
+    expect(authRequests()).toBe(1);
+    expect(queryClient.getQueryData(queryKeys.authMe())).toMatchObject({
+      user_id: TEST_AUTH_ME_RESPONSE.user_id,
+      tenant_id: TEST_AUTH_ME_RESPONSE.tenant_id,
+      cell_id: TEST_AUTH_ME_RESPONSE.cell_id,
+      roles: expect.arrayContaining(["analyst"]),
+      permissions: expect.arrayContaining(["runs.review"]),
+    });
     expect(decodeCycleBoardDom(container)).toEqual(
       packetToVisibleCycleBoard(packet),
     );
     expect(requests()).toBe(1);
     await screen.findByTestId("acquisition-growth-surface");
     expect(acquisitionRequests()).toBe(1);
+    expect(acquisitionPayloadSchemaVersions()).toEqual(["v2"]);
     expect(
       JSON.parse(
         screen.getByTestId("acquisition-growth-surface").dataset
@@ -903,8 +927,24 @@ describe("CycleBoardPage MACHINE/rendered-DOM parity", () => {
   });
 
   it("detects mutation of the visible acquisition packet without inventing row movement", async () => {
-    const { acquisitionPacket } = await renderRealBoard();
+    const {
+      acquisitionPacket,
+      acquisitionPayloadSchemaVersions,
+      acquisitionRequests,
+      authRequests,
+      queryClient,
+    } = await renderRealBoard();
     const surface = await screen.findByTestId("acquisition-growth-surface");
+    expect(authRequests()).toBe(1);
+    expect(queryClient.getQueryData(queryKeys.authMe())).toMatchObject({
+      user_id: TEST_AUTH_ME_RESPONSE.user_id,
+      tenant_id: TEST_AUTH_ME_RESPONSE.tenant_id,
+      cell_id: TEST_AUTH_ME_RESPONSE.cell_id,
+      roles: expect.arrayContaining(["analyst"]),
+      permissions: expect.arrayContaining(["runs.review"]),
+    });
+    expect(acquisitionRequests()).toBe(1);
+    expect(acquisitionPayloadSchemaVersions()).toEqual(["v2"]);
     expect(JSON.parse(surface.dataset.acquisitionRaw ?? "null")).toEqual(
       acquisitionPacket,
     );

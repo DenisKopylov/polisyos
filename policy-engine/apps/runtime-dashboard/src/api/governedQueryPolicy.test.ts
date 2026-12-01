@@ -41,7 +41,10 @@ describe("governed query policy", () => {
       acquisitionAuthorityQueryPolicy(),
     );
 
-    expect(issued.queryKey).toEqual(queryKeys.acquisitionGrowth());
+    expect(issued.queryKey).toEqual([
+      ...queryKeys.acquisitionGrowth(),
+      { payloadSchemaVersion: "v2" },
+    ]);
     expect(issued.gcTime).toBe(0);
     expect(issued.staleTime).toBe(0);
     expect(issued.initialData).toBeUndefined();

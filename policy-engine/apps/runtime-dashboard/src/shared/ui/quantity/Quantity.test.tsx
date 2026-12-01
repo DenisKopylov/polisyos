@@ -2,16 +2,13 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { readAuthMeSessionGeneration } from "@/api/hooks/useAuthMe";
-import { queryKeys } from "@/api/queryKeys";
-import type { AuthMePayload } from "@/api/validators";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import {
   lineageGraphFixture,
   profileTrustMetadataFixture,
 } from "@/test/fixtures/profileLineageBatch";
 import { mockRuntimeGetSuccess } from "@/test/runtimeApi";
-import { renderWithProviders } from "@/test/render";
+import { renderWithProviders, waitForObservedAuthMe } from "@/test/render";
 import { TrustInspector } from "@/shared/ui/trust-view";
 
 import { Quantity } from "./Quantity";
@@ -342,16 +339,7 @@ describe("Quantity", () => {
       const { queryClient } = renderWithProviders(
         <Quantity value={verifiedQuantity} precision={2} />,
       );
-      await waitFor(() => {
-        expect(queryClient.getQueryState(queryKeys.authMe())?.fetchStatus).toBe(
-          "idle",
-        );
-        expect(
-          readAuthMeSessionGeneration(
-            queryClient.getQueryData<AuthMePayload>(queryKeys.authMe()),
-          ),
-        ).not.toBeNull();
-      });
+      await waitForObservedAuthMe(queryClient);
 
       await user.tab();
       expect(screen.getByTestId("quantity")).toHaveFocus();

@@ -140,6 +140,7 @@ describe("ControlPreAdmissionRecoveryNotice", () => {
     });
     expect(link).toHaveAttribute("href", "/runs/core-A/overview");
     expect(get).toHaveBeenCalledWith("/api/v1/runs/{run_id}", {
+      cache: "no-store",
       params: { path: { run_id: "run-A" }, query: {} },
     });
     expect(post).not.toHaveBeenCalled();

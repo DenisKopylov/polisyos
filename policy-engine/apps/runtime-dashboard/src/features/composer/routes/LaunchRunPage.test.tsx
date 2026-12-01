@@ -1473,6 +1473,7 @@ describe("LaunchRunPage", () => {
       params: { path: { job_id: "job-A" } },
     });
     expect(get).toHaveBeenCalledWith("/api/v1/runs/{run_id}", {
+      cache: "no-store",
       params: { path: { run_id: "run-A" }, query: {} },
     });
     post.mockRestore();

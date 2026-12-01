@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -127,16 +127,33 @@ describe("ProvenancePopover", () => {
 
   it("uses explicit null time and shows trust only for an exact profile/run/origin tuple", async () => {
     const user = userEvent.setup();
-    const profileQuantity = profileBoundQuantity({ temporalScope: null });
+    const bindingQuantity = profileBoundQuantity({ temporalScope: null });
+    const trustMetadata = declaredTrustMetadata(null);
+    const profileQuantity: QuantityValue = {
+      ...bindingQuantity,
+      lineage: { ...bindingQuantity.lineage, trust_metadata: trustMetadata },
+    };
     const selectedRef = requireSelectedArtifactRef(
       profileQuantity.lineage.artifact_ref,
     );
+    const getSpy = mockRuntimeGetSuccess({
+      meta,
+      temporal_scope: null,
+      lineage,
+    });
     const postSpy = mockRuntimePostSuccess(
       profileBatch(profileQuantity, {
         status: "verified",
         temporal_scope: null,
-        trustMetadata: declaredTrustMetadata(null),
+        trustMetadata,
+        nodes: lineage.nodes,
       }),
+    );
+    const objectUrl = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:quantity-profile");
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
     );
     window.history.replaceState(
       null,
@@ -155,6 +172,7 @@ describe("ProvenancePopover", () => {
       </ProvenancePopover>,
     );
 
+    await waitForObservedAuthMe(queryClient);
     expect(
       await screen.findByTestId("trust-verification-status"),
     ).toHaveTextContent("verified");
@@ -189,7 +207,12 @@ describe("ProvenancePopover", () => {
     expect(postSpy).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole("button", { name: /deep dive/i }));
-    await screen.findByTestId("provenance-profile-context");
+    const deepDive = await screen.findByRole("dialog", {
+      name: "Provenance deep dive",
+    });
+    expect(
+      within(deepDive).getByTestId("provenance-profile-context"),
+    ).toBeVisible();
     expect(
       screen.getByTestId("provenance-profile-binding-status"),
     ).toHaveTextContent("verified");
@@ -209,8 +232,38 @@ describe("ProvenancePopover", () => {
       "null",
     );
     expect(
-      screen.getByTestId("provenance-profile-export-generic"),
+      within(deepDive).getByRole("link", { name: /QES 2024 Q3/i }),
     ).toBeVisible();
+    expect(
+      within(deepDive).queryByRole("link", { name: /openlineage|prov/i }),
+    ).not.toBeInTheDocument();
+    await user.click(
+      within(deepDive).getByRole("button", { name: "Export JSON" }),
+    );
+    expect(objectUrl).toHaveBeenCalledTimes(1);
+    const blob = objectUrl.mock.calls[0]?.[0];
+    if (!(blob instanceof Blob)) throw new Error("Expected a JSON download");
+    const exported = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () =>
+        reject(new Error(reader.error?.message ?? "Failed to read audit JSON"));
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(blob);
+    });
+    expect(JSON.parse(exported)).toEqual({
+      lineage_id: profileQuantity.lineage.id,
+      selected_artifact_ref: selectedRef,
+      source_run_id: "run-popover",
+      artifact_ref_provenance: "reader_materialized",
+      temporal_scope: null,
+      profile_binding_status: "verified",
+      reported_source_status: "verified",
+      reported_source_freshness: "current",
+      lineage_verification: trustMetadata,
+      estimate_disputed: false,
+      verification_scope: "selected_runtime_lineage",
+      external_edition_verification: "not_established",
+    });
 
     postSpy.mockResolvedValueOnce({
       data: undefined,
@@ -234,9 +287,17 @@ describe("ProvenancePopover", () => {
     expect(
       screen.queryByTestId("provenance-profile-context"),
     ).not.toBeInTheDocument();
+    expect(within(deepDive).getByRole("status")).toHaveTextContent(
+      "Unavailable",
+    );
     expect(
-      screen.queryByTestId("provenance-profile-export-generic"),
+      within(deepDive).queryByRole("button", { name: "Export JSON" }),
     ).not.toBeInTheDocument();
+    expect(
+      within(deepDive).queryByRole("link", { name: /openlineage|prov/i }),
+    ).not.toBeInTheDocument();
+    expect(objectUrl).toHaveBeenCalledTimes(1);
+    expect(getSpy).not.toHaveBeenCalled();
   });
 
   it("suppresses embedded trust after a profile-bound response fails origin admission", async () => {
@@ -471,6 +532,7 @@ function profileBatch(
     status: LineageGraphView["status"];
     temporal_scope: TemporalRef | null;
     trustMetadata?: NonNullable<LineageGraphView["trust_metadata"]>;
+    nodes?: LineageGraphView["nodes"];
     response_origin?: "run_output_ref" | "reader_materialized";
   },
 ): LineageBatchResponsePayload {
@@ -483,6 +545,7 @@ function profileBatch(
     lineageId: value.lineage.id,
     status: options.status,
     freshness: "current",
+    nodes: options.nodes,
     selectedArtifactRef: selectedRef,
     artifactRefProvenance: options.response_origin ?? "reader_materialized",
     sourceRunId,

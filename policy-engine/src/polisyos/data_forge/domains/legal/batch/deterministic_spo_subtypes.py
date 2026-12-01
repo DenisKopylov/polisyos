@@ -2,19 +2,50 @@
 
 from __future__ import annotations
 
-from polisyos.data_forge.domains.legal.batch import deterministic_spo as _base
+import re
+
+from polisyos.data_forge.domains.legal.batch import (
+    deterministic_spo as _base,
+)
+from polisyos.data_forge.domains.legal.batch import (
+    deterministic_spo_shared as _shared,
+)
+from polisyos.data_forge.domains.legal.batch.canonicalizers import (
+    extract_thresholds_from_text,
+)
 from polisyos.data_forge.domains.legal.batch.quality_filters import has_explicit_threshold_cue
 
-_BASE_EXPORTS = {
-    "re",
-    "canonicalize_action",
-    "canonicalize_norm_type",
-    "extract_thresholds_from_text",
-}
-for _name in dir(_base):
-    if _name.startswith("_") or _name in _BASE_EXPORTS:
-        globals().setdefault(_name, getattr(_base, _name))
-del _name
+_build_candidate = _shared._build_candidate
+_clip_text = _shared._clip_text
+_combine_with_context = _shared._combine_with_context
+_iter_distinct_chunks = _shared._iter_distinct_chunks
+_iter_form_blocks = _shared._iter_form_blocks
+_iter_list_items = _shared._iter_list_items
+_looks_like_form_label = _shared._looks_like_form_label
+_AMEND_CITATION_RE = _base._AMEND_CITATION_RE
+_AMEND_RE = _base._AMEND_RE
+_AMEND_WORDING_RE = _base._AMEND_WORDING_RE
+_ANNEX_RE = _base._ANNEX_RE
+_APPLICANT_ACTION_RE = _base._APPLICANT_ACTION_RE
+_APPLICATION_BULLET_RE = _base._APPLICATION_BULLET_RE
+_APPLICATION_COMPLETENESS_RE = _base._APPLICATION_COMPLETENESS_RE
+_APPLICATION_CONDITION_RE = _base._APPLICATION_CONDITION_RE
+_APPLICATION_IMPERSONAL_PERMISSION_RE = _base._APPLICATION_IMPERSONAL_PERMISSION_RE
+_APPLICATION_IMPERSONAL_REQUIRE_RE = _base._APPLICATION_IMPERSONAL_REQUIRE_RE
+_APPLICATION_SUBJECT_PERMISSION_RE = _base._APPLICATION_SUBJECT_PERMISSION_RE
+_APPLIES_SCOPE_RE = _base._APPLIES_SCOPE_RE
+_APPROVAL_BUNDLE_RE = _base._APPROVAL_BUNDLE_RE
+_CONDITION_THRESHOLD_RE = _base._CONDITION_THRESHOLD_RE
+_DELEGATE_RE = _base._DELEGATE_RE
+_ENTRY_INTO_FORCE_RE = _base._ENTRY_INTO_FORCE_RE
+_MULTIVALUE_THRESHOLD_ROW_RE = _base._MULTIVALUE_THRESHOLD_ROW_RE
+_PASSIVE_PROCEDURE_RE = _base._PASSIVE_PROCEDURE_RE
+_PASSIVE_REQUIREMENT_RE = _base._PASSIVE_REQUIREMENT_RE
+_REPEAL_RE = _base._REPEAL_RE
+_SALARY_TABLE_RE = _base._SALARY_TABLE_RE
+_SUBJECT_REQUIRE_RE = _base._SUBJECT_REQUIRE_RE
+_THRESHOLD_ROW_RE = _base._THRESHOLD_ROW_RE
+_UNITLESS_THRESHOLD_ROW_RE = _base._UNITLESS_THRESHOLD_ROW_RE
 
 _WORD_THRESHOLD_ROW_RE = re.compile(
     r"(?P<lemma>не\s+менше|не\s+більше|не\s+нижче|не\s+вище)\s+"

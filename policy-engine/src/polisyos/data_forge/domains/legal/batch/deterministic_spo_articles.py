@@ -2,18 +2,55 @@
 
 from __future__ import annotations
 
-from polisyos.data_forge.domains.legal.batch import deterministic_spo as _base
+from polisyos.data_forge.domains.legal.batch import (
+    deterministic_spo as _base,
+)
+from polisyos.data_forge.domains.legal.batch import (
+    deterministic_spo_shared as _shared,
+)
 
-_BASE_EXPORTS = {
-    "re",
-    "canonicalize_action",
-    "canonicalize_norm_type",
-    "extract_thresholds_from_text",
-}
-for _name in dir(_base):
-    if _name.startswith("_") or _name in _BASE_EXPORTS:
-        globals().setdefault(_name, getattr(_base, _name))
-del _name
+_build_candidate = _shared._build_candidate
+_clip_text = _shared._clip_text
+_is_basic_article_context = _shared._is_basic_article_context
+_is_compact_clause = _shared._is_compact_clause
+_iter_list_items = _shared._iter_list_items
+_iter_semantic_clauses = _shared._iter_semantic_clauses
+_iter_sentences = _shared._iter_sentences
+_AMEND_WORDING_RE = _base._AMEND_WORDING_RE
+_COMPETENCE_LIST_RE = _base._COMPETENCE_LIST_RE
+_CONSTITUTIONAL_TITLE_RE = _base._CONSTITUTIONAL_TITLE_RE
+_DASH_DEFINITION_RE = _base._DASH_DEFINITION_RE
+_DASH_THIS_IS_RE = _base._DASH_THIS_IS_RE
+_DECLARATIVE_IS_RE = _base._DECLARATIVE_IS_RE
+_DEFINED_BY_LAW_RE = _base._DEFINED_BY_LAW_RE
+_DEONTIC_MARKER_RE = _base._DEONTIC_MARKER_RE
+_EXCEPTION_RE = _base._EXCEPTION_RE
+_EXISTS_RE = _base._EXISTS_RE
+_GUARANTEE_RE = _base._GUARANTEE_RE
+_IMPERATIVE_MANDATE_RE = _base._IMPERATIVE_MANDATE_RE
+_IMPLEMENTATION_MANDATE_RE = _base._IMPLEMENTATION_MANDATE_RE
+_LIST_DEFINITION_RE = _base._LIST_DEFINITION_RE
+_MANDATORY_EXECUTION_RE = _base._MANDATORY_EXECUTION_RE
+_PERMISSION_CONDITION_RE = _base._PERMISSION_CONDITION_RE
+_PRINCIPLES_LIST_RE = _base._PRINCIPLES_LIST_RE
+_RATIFICATION_RE = _base._RATIFICATION_RE
+_RECOGNIZED_AS_RE = _base._RECOGNIZED_AS_RE
+_RESOLUTION_TITLE_RE = _base._RESOLUTION_TITLE_RE
+_RIGHTS_LIST_RE = _base._RIGHTS_LIST_RE
+_RIGHT_RE = _base._RIGHT_RE
+_SANCTION_RE = _base._SANCTION_RE
+_SUBJECT_PERMISSION_RE = _base._SUBJECT_PERMISSION_RE
+_SUBJECT_PROHIBIT_RE = _base._SUBJECT_PROHIBIT_RE
+_SUBJECT_REQUIRE_RE = _base._SUBJECT_REQUIRE_RE
+_TEMPORAL_APPLICABILITY_RE = _base._TEMPORAL_APPLICABILITY_RE
+_TREATY_COOPERATION_RE = _base._TREATY_COOPERATION_RE
+_TREATY_DEFINED_BY_SIDE_RE = _base._TREATY_DEFINED_BY_SIDE_RE
+_TREATY_DELEGATION_RE = _base._TREATY_DELEGATION_RE
+_TREATY_FUTURE_COOPERATION_RE = _base._TREATY_FUTURE_COOPERATION_RE
+_TREATY_OBLIGATION_RE = _base._TREATY_OBLIGATION_RE
+_TREATY_TEMPORAL_RE = _base._TREATY_TEMPORAL_RE
+_TREATY_TITLE_RE = _base._TREATY_TITLE_RE
+_TREATY_USES_RE = _base._TREATY_USES_RE
 
 
 def _extract_structured_article_candidates(

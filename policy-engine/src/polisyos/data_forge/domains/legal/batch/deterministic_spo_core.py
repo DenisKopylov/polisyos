@@ -2,18 +2,52 @@
 
 from __future__ import annotations
 
-from polisyos.data_forge.domains.legal.batch import deterministic_spo as _base
+import re
 
-_BASE_EXPORTS = {
-    "re",
-    "canonicalize_action",
-    "canonicalize_norm_type",
-    "extract_thresholds_from_text",
-}
-for _name in dir(_base):
-    if _name.startswith("_") or _name in _BASE_EXPORTS:
-        globals().setdefault(_name, getattr(_base, _name))
-del _name
+from polisyos.data_forge.domains.legal.batch import (
+    deterministic_spo as _base,
+)
+from polisyos.data_forge.domains.legal.batch import (
+    deterministic_spo_shared as _shared,
+)
+from polisyos.data_forge.domains.legal.batch.canonicalizers import (
+    extract_thresholds_from_text,
+)
+
+_build_candidate = _shared._build_candidate
+_clip_text = _shared._clip_text
+_combine_with_context = _shared._combine_with_context
+_is_compact_clause = _shared._is_compact_clause
+_iter_list_items = _shared._iter_list_items
+_iter_semantic_clauses = _shared._iter_semantic_clauses
+_iter_sentences = _shared._iter_sentences
+_normalize_inherited_list_item = _shared._normalize_inherited_list_item
+_AMEND_CITATION_RE = _base._AMEND_CITATION_RE
+_APPLICATION_IMPERSONAL_PERMISSION_RE = _base._APPLICATION_IMPERSONAL_PERMISSION_RE
+_APPLICATION_IMPERSONAL_REQUIRE_RE = _base._APPLICATION_IMPERSONAL_REQUIRE_RE
+_APPLIES_SCOPE_RE = _base._APPLIES_SCOPE_RE
+_CONDITION_THRESHOLD_RE = _base._CONDITION_THRESHOLD_RE
+_CONTEXT_ADD_LIST_RE = _base._CONTEXT_ADD_LIST_RE
+_CONTEXT_APPROVAL_RE = _base._CONTEXT_APPROVAL_RE
+_CONTEXT_REMOVE_LIST_RE = _base._CONTEXT_REMOVE_LIST_RE
+_DASH_DEFINITION_RE = _base._DASH_DEFINITION_RE
+_DASH_THIS_IS_RE = _base._DASH_THIS_IS_RE
+_ESTABLISHES_ORDER_RE = _base._ESTABLISHES_ORDER_RE
+_NO_LIABILITY_RE = _base._NO_LIABILITY_RE
+_PASSIVE_MANDATORY_ACTION_RE = _base._PASSIVE_MANDATORY_ACTION_RE
+_PASSIVE_PROCEDURE_RE = _base._PASSIVE_PROCEDURE_RE
+_SANCTION_RE = _base._SANCTION_RE
+_SUBJECT_PERMISSION_RE = _base._SUBJECT_PERMISSION_RE
+_SUBJECT_PROHIBIT_RE = _base._SUBJECT_PROHIBIT_RE
+_SUBJECT_REQUIRE_RE = _base._SUBJECT_REQUIRE_RE
+_SUBJECT_TO_RE = _base._SUBJECT_TO_RE
+_TAIL_PERMISSION_RE = _base._TAIL_PERMISSION_RE
+_TAIL_PROHIBITION_RE = _base._TAIL_PROHIBITION_RE
+_TAIL_THRESHOLD_POLICY_RE = _base._TAIL_THRESHOLD_POLICY_RE
+_TREATY_TEMPORAL_RE = _base._TREATY_TEMPORAL_RE
+_TREATY_TITLE_RE = _base._TREATY_TITLE_RE
+_UNITLESS_THRESHOLD_ROW_RE = _base._UNITLESS_THRESHOLD_ROW_RE
+_USES_RIGHTS_RE = _base._USES_RIGHTS_RE
 
 from polisyos.data_forge.domains.legal.batch.deterministic_spo_subtypes import (
     _extract_threshold_row_candidates_inner,

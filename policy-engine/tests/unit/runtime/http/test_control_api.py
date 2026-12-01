@@ -878,25 +878,27 @@ class TestProductionApproval:
         )
         run_id = runtime_api_env["core_run_id"]
         evidence_bundle = tmp_path / "quality-evidence"
-        scorecard_ref = _persist_scorecard(
-            runtime_api_env,
+        scorecard_store = FileSystemCAS(runtime_api_env["cas_root"]).for_tenant(
+            runtime_api_env["tenant_a"], cell_id=cell_id
+        )
+        scorecard_ref = scorecard_store.put_json(
             _production_approval_scorecard(
                 run_id=run_id,
                 evidence_bundle_path=str(evidence_bundle),
             ),
+            ArtifactWriteOptions(
+                kind="runtime.quality_scorecard",
+                media_type="application/json",
+            ),
+            canon_spec=CanonSpec(forbid_floats=False),
         )
-        _align_secure_artifact_ownership(
-            runtime_api_env,
-            client=client,
-            cell_id=cell_id,
-            artifact_ids=(scorecard_ref,),
-        )
+        client.app.state.runtime_container.runtime_api_context.run_index.refresh(force=True)
         with client:
             response = client.post(
                 f"/api/v1/runs/{run_id}/production-approval",
                 headers=_with_fresh_step_up(client, headers),
                 json={
-                    "quality_scorecard_ref": scorecard_ref,
+                    "quality_scorecard_ref": str(scorecard_ref.artifact_id),
                     "production_basis_ref": _sha("b"),
                     "production_basis_digest": _sha("b"),
                     "human_decision_record_ref": _sha("c"),

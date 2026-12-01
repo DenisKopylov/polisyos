@@ -34,7 +34,7 @@ type AuthzContextValue = {
   isWorkspaceAllowed: (workspaceKey: WorkspaceKey) => boolean;
   permissions: Set<string>;
   roles: Set<string>;
-  status: "error" | "loading" | "ready";
+  status: "error" | "loading" | "ready" | "unverified";
   sessionGeneration: number | null;
   errorKind: RuntimeApiErrorKind | null;
   user: ReturnType<typeof useAuthMe>["data"];
@@ -83,14 +83,17 @@ export function AuthzProvider({ children }: PropsWithChildren) {
     !authMeQuery.isFetching &&
     !authMeQuery.isPaused &&
     observedGeneration !== null;
-  const identityStatus: AuthzContextValue["status"] = authMeQuery.isError
-    ? "error"
-    : identityReady
-      ? "ready"
-      : "loading";
-  const errorKind = authMeQuery.isError
-    ? classifyRuntimeApiError(authMeQuery.error)
-    : null;
+  const identityStatus: AuthzContextValue["status"] = authMeQuery.isPaused
+    ? "unverified"
+    : authMeQuery.isError
+      ? "error"
+      : identityReady
+        ? "ready"
+        : "loading";
+  const errorKind =
+    identityStatus === "error"
+      ? classifyRuntimeApiError(authMeQuery.error)
+      : null;
   const user = identityReady ? authMeQuery.data : undefined;
   const permissions = useMemo(
     () => new Set(user?.permissions ?? []),

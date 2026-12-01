@@ -2338,23 +2338,29 @@ class TestRegistryIntegration:
             > replacement_binding.registration_generation
         )
 
-    def test_override_changes_pool_owner_for_normal_and_live_permit_routes(
+    def test_override_preserves_normal_pools_and_rejects_unapproved_live_owner_before_connect(
         self,
         registry: ConnectorRegistry,
         sample_config: ConnectionConfig,
         tmp_path: Path,
     ) -> None:
-        """A new registration gets a new pool while old handles keep their owner."""
+        """Keep ordinary pool ownership and reject unapproved protected connectors."""
 
         class OriginalRuntimeOwner(MockConnectorA):
             connector_id: ClassVar[str] = "mock_a"
+            connect_calls: ClassVar[int] = 0
             disconnect_calls: ClassVar[int] = 0
+
+            async def connect(self, config: ConnectionConfig) -> ConnectionHandle:
+                type(self).connect_calls += 1
+                return await super().connect(config)
 
             async def disconnect(self, handle: ConnectionHandle) -> None:
                 type(self).disconnect_calls += 1
 
         class ReplacementRuntimeOwner(OriginalRuntimeOwner):
             connector_id: ClassVar[str] = "mock_a.replacement"
+            connect_calls: ClassVar[int] = 0
             disconnect_calls: ClassVar[int] = 0
 
         attempt_id = "registration-override"
@@ -2430,6 +2436,12 @@ class TestRegistryIntegration:
             assert replacement_key != original_key
 
             replacement_handle = await registry.get_connection("mock_a", sample_config)
+            protected_pool, protected_key = await registry._resolve_connection_pool(
+                "mock_a", sample_config, _require_exact_live_class=True
+            )
+            assert protected_pool is not replacement_pool
+            assert protected_key != replacement_key
+            connect_calls_before_protected_attempt = ReplacementRuntimeOwner.connect_calls
             with journal.live_acquire_permit_scope(
                 authorization=authorization,
                 request_ref=request_ref,
@@ -2445,34 +2457,44 @@ class TestRegistryIntegration:
                 max_response_bytes=65_536,
                 max_decompressed_bytes=65_536,
             ) as permit:
-                live_permit_handle = await registry._get_connection_with_live_permit(
-                    "mock_a",
-                    sample_config,
-                    dataset_id=dataset_id,
-                    permit=permit,
-                )
+                with pytest.raises(
+                    ConnectorConfigError,
+                    match="Live connector factory class differs from its registered transport owner",
+                ):
+                    await registry._get_connection_with_live_permit(
+                        "mock_a",
+                        sample_config,
+                        dataset_id=dataset_id,
+                        permit=permit,
+                    )
             assert replacement_handle.connector_id == "mock_a.replacement"
-            assert live_permit_handle.connector_id == "mock_a.replacement"
             assert original_pool.get_stats().in_use_connections == 1
-            assert replacement_pool.get_stats().in_use_connections == 2
+            assert replacement_pool.get_stats().in_use_connections == 1
+            assert protected_pool.get_stats().in_use_connections == 0
+            assert protected_pool.get_stats().idle_connections == 0
+            assert protected_pool.get_stats().total_creates == 0
+            assert (
+                ReplacementRuntimeOwner.connect_calls == connect_calls_before_protected_attempt
+            )
             assert original_pool._semaphore._value == original_pool._config.max_size - 1
-            assert replacement_pool._semaphore._value == replacement_pool._config.max_size - 2
+            assert replacement_pool._semaphore._value == replacement_pool._config.max_size - 1
 
             await registry.release_connection("mock_a", original_handle)
             assert original_pool.get_stats().in_use_connections == 0
             assert original_pool.get_stats().idle_connections == 1
-            assert replacement_pool.get_stats().in_use_connections == 2
+            assert replacement_pool.get_stats().in_use_connections == 1
             assert original_pool._semaphore._value == original_pool._config.max_size
-            assert replacement_pool._semaphore._value == replacement_pool._config.max_size - 2
+            assert replacement_pool._semaphore._value == replacement_pool._config.max_size - 1
 
             await registry.release_connection("mock_a", replacement_handle)
-            await registry.release_connection("mock_a", live_permit_handle)
             assert replacement_pool.get_stats().in_use_connections == 0
             assert replacement_pool._semaphore._value == replacement_pool._config.max_size
 
             await registry.shutdown_async()
+            assert OriginalRuntimeOwner.connect_calls == 1
             assert OriginalRuntimeOwner.disconnect_calls == 1
-            assert ReplacementRuntimeOwner.disconnect_calls == 2
+            assert ReplacementRuntimeOwner.connect_calls == 1
+            assert ReplacementRuntimeOwner.disconnect_calls == 1
 
         asyncio.run(exercise())
 

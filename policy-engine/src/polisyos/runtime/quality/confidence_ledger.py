@@ -21085,6 +21085,7 @@ def _source_dataclass_typevar_matches(
     native_typing: types.ModuleType,
     *,
     bound: object = _NO_EXECUTION_BINDING,
+    variance: Literal["covariant", "contravariant"] | None = None,
 ) -> bool:
     """Read the supported native TypeVar state without invoking an evaluator."""
     if not (
@@ -21098,10 +21099,13 @@ def _source_dataclass_typevar_matches(
     typed_name = name_slot.__get__(parameter, owner)
     if type(typed_name) is not str or typed_name != name:
         return False
-    for slot_name in ("__covariant__", "__contravariant__", "__infer_variance__"):
+    for slot_name, expected_flag in (
+        ("__covariant__", variance == "covariant"),
+        ("__contravariant__", variance == "contravariant"),
+        ("__infer_variance__", module_name is None),
+    ):
         slot = _native_owned_member(owner, slot_name)
-        inferred = slot_name == "__infer_variance__" and module_name is None
-        if slot is _SOURCE_DERIVATION_FAILED or slot.__get__(parameter, owner) is not inferred:
+        if slot is _SOURCE_DERIVATION_FAILED or slot.__get__(parameter, owner) is not expected_flag:
             return False
 
     # TypeVar has a managed instance namespace despite its absent __dict__ slot.
@@ -21111,7 +21115,7 @@ def _source_dataclass_typevar_matches(
     if module_name is None:
         # An inline CPython TypeVar carries no managed instance attributes or
         # explicit NoDefault object. Bound/default evaluators add referents.
-        if state is not None or bound is not _NO_EXECUTION_BINDING:
+        if state is not None or bound is not _NO_EXECUTION_BINDING or variance is not None:
             return False
         expected = (owner, typed_name)
     else:
@@ -21238,10 +21242,34 @@ def _source_dataclass_generic_layout_matches(
         and all(
             actual is expected for actual, expected in zip(original_bases[:-1], prefix, strict=True)
         )
-        and type(original_bases[-1]) is alias_type
     ):
         return False
-    alias_namespace = dictionary.__get__(original_bases[-1], alias_type)
+    return _source_native_typing_alias_matches(
+        original_bases[-1], generic, alias_type, dictionary, parameters
+    ) and _source_parameter_tuple_matches(
+        _passive_capture_lookup(actual_namespace, "__parameters__"), parameters
+    )
+
+
+def _source_parameter_tuple_matches(value: object, expected: tuple[object, ...]) -> bool:
+    return bool(
+        type(value) is tuple
+        and len(value) == len(expected)
+        and all(observed is declared for observed, declared in zip(value, expected, strict=True))
+    )
+
+
+def _source_native_typing_alias_matches(
+    alias: object,
+    origin: object,
+    alias_type: type,
+    dictionary: types.GetSetDescriptorType,
+    parameters: tuple[object, ...],
+) -> bool:
+    """Compare stored typing alias arguments without running alias dispatch."""
+    if type(alias) is not alias_type:
+        return False
+    alias_namespace = dictionary.__get__(alias, alias_type)
     return bool(
         type(alias_namespace) is dict
         and all(type(key) is str for key in alias_namespace)
@@ -21249,20 +21277,12 @@ def _source_dataclass_generic_layout_matches(
         == {"_inst", "_name", "__origin__", "__slots__", "__args__", "__parameters__", "__module__"}
         and alias_namespace["_inst"] is True
         and alias_namespace["_name"] is None
-        and alias_namespace["__origin__"] is generic
+        and alias_namespace["__origin__"] is origin
         and alias_namespace["__slots__"] is None
         and type(alias_namespace["__module__"]) is str
         and alias_namespace["__module__"] == "typing"
-        and all(
-            type(items) is tuple
-            and len(items) == len(parameters)
-            and all(a is b for a, b in zip(items, parameters, strict=True))
-            for items in (
-                alias_namespace["__args__"],
-                alias_namespace["__parameters__"],
-                _passive_capture_lookup(actual_namespace, "__parameters__"),
-            )
-        )
+        and _source_parameter_tuple_matches(alias_namespace["__args__"], parameters)
+        and _source_parameter_tuple_matches(alias_namespace["__parameters__"], parameters)
     )
 
 
@@ -21345,6 +21365,110 @@ def _source_dataclass_hashable_typevar_bound(
     return bound
 
 
+def _source_retained_typing_import_matches(
+    module_name: str,
+    tree: ast.Module,
+    local: str,
+    export: str,
+    before: int,
+    expected: object,
+    recorded: _N5LockedOptionalImports,
+) -> bool:
+    """Reconcile one unique earlier typing import through the actual initializer."""
+    match _module_scope_direct_binding_sites(tree, local):
+        case (("import_from", ast.ImportFrom(module="typing", level=0) as site, alias),) if (
+            alias is not None
+            and (alias.name == export and site in tree.body and site.lineno < before)
+        ):
+            recorded._initializer_edge(module_name, "typing", site, alias, expected_export=expected)
+            return True
+        case _:
+            return False
+
+
+def _source_retained_legacy_typevar(
+    repo_root: Path,
+    module: types.ModuleType,
+    relative: Path,
+    tree: ast.Module,
+    name: str,
+    declaration: ast.stmt,
+    recorded: _N5LockedOptionalImports | None,
+) -> object:
+    """Read a held source TypeVar with only an eager Hashable bound or explicit variance."""
+    if (
+        recorded is None
+        or recorded.root != repo_root
+        or recorded.analysis is not _active_integrity_analysis()
+        or declaration not in tree.body
+    ):
+        return _NO_EXECUTION_BINDING
+    match declaration:
+        case ast.Assign(
+            targets=[ast.Name(id=target)],
+            value=ast.Call(
+                func=ast.Name(id=constructor),
+                args=[ast.Constant(value=str(literal))],
+                keywords=options,
+            ),
+        ) if target == name and literal == name:
+            pass
+        case _:
+            return _NO_EXECUTION_BINDING
+    if len(options) > 2:
+        return _NO_EXECUTION_BINDING
+    module_name = module.__name__
+    try:
+        if _source_import_binding(
+            constructor, tree=tree, module=module, module_name=module_name
+        ) is not _passive_capture_lookup(vars(typing), "TypeVar"):
+            return _NO_EXECUTION_BINDING
+        provider = _source_dataclass_native_generic_provider()
+        if provider is None or not recorded.retains_repository_source(
+            module, module_name, relative
+        ):
+            return _NO_EXECUTION_BINDING
+        native_typing, _generic, typevar, _alias_type, _dictionary = provider
+        if not _source_retained_typing_import_matches(
+            module_name, tree, constructor, "TypeVar", declaration.lineno, typevar, recorded
+        ):
+            return _NO_EXECUTION_BINDING
+        bound = _NO_EXECUTION_BINDING
+        variance: Literal["covariant", "contravariant"] | None = None
+        for option in options:
+            match option:
+                case ast.keyword(arg="bound", value=ast.Name(id=local)) if (
+                    bound is _NO_EXECUTION_BINDING
+                ):
+                    bound = _source_dataclass_hashable_typevar_bound(
+                        module, tree, declaration, local, recorded
+                    )
+                    if bound is _NO_EXECUTION_BINDING:
+                        return _NO_EXECUTION_BINDING
+                case ast.keyword(
+                    arg=("covariant" | "contravariant") as direction, value=ast.Constant(value=True)
+                ) if variance is None:
+                    variance = direction
+                case _:
+                    return _NO_EXECUTION_BINDING
+        actual = recorded.capture.completed_binding(module_name, name)
+        if _source_dataclass_typevar_matches(
+            actual, typevar, name, module_name, native_typing, bound=bound, variance=variance
+        ):
+            return actual
+    except (
+        AttributeError,
+        ConfidenceLedgerError,
+        ImportError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ):
+        pass
+    return _NO_EXECUTION_BINDING
+
+
 def _source_dataclass_generic_base_matches(
     module: types.ModuleType,
     actual: type,
@@ -21398,17 +21522,10 @@ def _source_dataclass_generic_base_matches(
             (origin, "Generic", statement.lineno, generic),
             (constructor, "TypeVar", declaration.lineno, typevar),
         ):
-            match _module_scope_direct_binding_sites(tree, local):
-                case (
-                    ("import_from", ast.ImportFrom(module="typing", level=0) as site, alias),
-                ) if alias is not None and (
-                    alias.name == export and site in tree.body and site.lineno < before
-                ):
-                    recorded._initializer_edge(
-                        module_name, "typing", site, alias, expected_export=expected
-                    )
-                case _:
-                    return False
+            if not _source_retained_typing_import_matches(
+                module_name, tree, local, export, before, expected, recorded
+            ):
+                return False
 
         bound = _NO_EXECUTION_BINDING
         if exception_base is not None:
@@ -23435,6 +23552,7 @@ def _source_protocol_bound_name(
     relative: Path,
     tree: ast.Module,
     visited: frozenset[tuple[str, str]],
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> object:
     """Resolve a Protocol name from its declaration/import, not its live self-description."""
 
@@ -23467,6 +23585,7 @@ def _source_protocol_bound_name(
                 tree,
                 statement,
                 visited=visited,
+                recorded_imports=recorded_imports,
             )
         ):
             return value
@@ -23482,7 +23601,9 @@ def _source_protocol_bound_name(
                 module_name,
                 name,
                 directory_entries={},
-                source_index=_AuthorityImportClosureSourceIndex({}, {}),
+                source_index=_AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=recorded_imports
+                ),
                 visited=visited,
             )
         except ConfidenceLedgerError:
@@ -23885,6 +24006,134 @@ def _source_context_protocol_base(
     return name, frozenset(member.name for member in expected_methods)
 
 
+def _source_protocol_effective_members(
+    repo_root: Path,
+    module: types.ModuleType,
+    relative: Path,
+    tree: ast.Module,
+    statement: ast.ClassDef,
+    actual: object,
+    recorded: _N5LockedOptionalImports | None,
+) -> tuple[tuple[ast.stmt, bool], ...] | None:
+    """Recognize contiguous inert overload heads and retain each final method."""
+    members: list[tuple[ast.stmt, bool]] = []
+    overload = _passive_capture_lookup(vars(typing), "overload")
+    import_names: set[str] = set()
+    class_bindings: set[str] = set()
+    pending_name: str | None = None
+    pending_count = 0
+    for member in statement.body:
+        decorators = (
+            member.decorator_list
+            if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
+            else []
+        )
+        decorator_name = (
+            decorators[0].id
+            if len(decorators) == 1 and isinstance(decorators[0], ast.Name)
+            else None
+        )
+        if decorator_name is not None and (
+            decorator_name in class_bindings or "*" in class_bindings
+        ):
+            return None
+        class_bindings.update(_module_scope_statement_binding_names(member))
+        if (
+            isinstance(member, ast.FunctionDef)
+            and decorator_name is not None
+            and _source_import_binding(
+                decorator_name, tree=tree, module=module, module_name=module.__name__
+            )
+            is overload
+        ):
+            body = member.body
+            if ast.get_docstring(member, clean=False) is not None:
+                body = body[1:]
+            if (
+                pending_name not in {None, member.name}
+                or pending_count >= 16
+                or member.type_params
+                or member.args.defaults
+                or any(default is not None for default in member.args.kw_defaults)
+                or len(body) != 1
+                or not isinstance(body[0], ast.Expr)
+                or not isinstance(body[0].value, ast.Constant)
+                or body[0].value.value is not Ellipsis
+                or recorded is None
+                or recorded.root != repo_root
+                or recorded.analysis is not _active_integrity_analysis()
+            ):
+                return None
+            if not import_names:
+                if (
+                    not recorded.retains_repository_source(module, module.__name__, relative)
+                    or recorded.capture.completed_binding(module.__name__, statement.name)
+                    is not actual
+                ):
+                    return None
+                _StdlibAliasSourceOwner("typing", typing, recorded.analysis).function("overload")
+            if decorator_name not in import_names:
+                if not _source_retained_typing_import_matches(
+                    module.__name__,
+                    tree,
+                    decorator_name,
+                    "overload",
+                    member.lineno,
+                    overload,
+                    recorded,
+                ):
+                    return None
+                import_names.add(decorator_name)
+            pending_name = member.name
+            pending_count += 1
+            continue
+        if pending_name is not None and not (
+            isinstance(member, ast.FunctionDef)
+            and member.name == pending_name
+            and not decorators
+            and pending_count >= 2
+        ):
+            return None
+        members.append((member, pending_name is not None))
+        pending_name = None
+        pending_count = 0
+    return tuple(members) if pending_name is None else None
+
+
+def _source_protocol_type_parameters(
+    repo_root: Path,
+    module: types.ModuleType,
+    relative: Path,
+    tree: ast.Module,
+    arguments: ast.expr,
+    before: int,
+    recorded: _N5LockedOptionalImports,
+) -> tuple[object, ...] | None:
+    """Resolve each explicit Protocol parameter to its held earlier TypeVar."""
+    nodes = arguments.elts if isinstance(arguments, ast.Tuple) else [arguments]
+    if not 1 <= len(nodes) <= 16:
+        return None
+    parameters: list[object] = []
+    names: set[str] = set()
+    for node in nodes:
+        if not isinstance(node, ast.Name) or node.id in names:
+            return None
+        names.add(node.id)
+        sites = _module_scope_direct_binding_sites(tree, node.id)
+        if len(sites) != 1 or sites[0][0] != "assignment":
+            return None
+        declaration = sites[0][1]
+        if declaration.lineno >= before:
+            return None
+        parameter = _source_retained_legacy_typevar(
+            repo_root, module, relative, tree, node.id, declaration, recorded
+        )
+        if parameter is _NO_EXECUTION_BINDING:
+            return None
+        parameters.append(parameter)
+    return tuple(parameters)
+
+
 def _source_python_protocol_binding_supported(
     repo_root: Path,
     module_name: str,
@@ -23894,6 +24143,7 @@ def _source_python_protocol_binding_supported(
     statement: ast.ClassDef,
     *,
     visited: frozenset[tuple[str, str]] = frozenset(),
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Compare finite source-backed Protocol metadata without constructing classes."""
     analysis = _active_integrity_analysis()
@@ -23904,7 +24154,15 @@ def _source_python_protocol_binding_supported(
         token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     try:
         result = _source_python_protocol_binding_supported_body(
-            repo_root, module_name, export_name, relative, tree, statement, visited, analysis
+            repo_root,
+            module_name,
+            export_name,
+            relative,
+            tree,
+            statement,
+            visited,
+            analysis,
+            recorded_imports,
         )
         if result and own_analysis:
             analysis.assert_sources_unchanged()
@@ -23934,6 +24192,7 @@ def _source_python_protocol_binding_supported_body(
     statement: ast.ClassDef,
     visited: frozenset[tuple[str, str]],
     analysis: _IntegrityAnalysisContext,
+    recorded: _N5LockedOptionalImports | None,
 ) -> bool:
     key = (module_name, export_name)
     if key in visited or len(visited) >= 40 or statement.name != export_name:
@@ -23974,6 +24233,7 @@ def _source_python_protocol_binding_supported_body(
         and _source_native_class_field(actual, "__name__") == export_name
     ):
         return False
+    runtime_decorator: str | None = None
     if statement.decorator_list:
         decorator = statement.decorator_list[0]
         if (
@@ -23984,6 +24244,7 @@ def _source_python_protocol_binding_supported_body(
             is not runtime_checkable
         ):
             return False
+        runtime_decorator = decorator.id
     actual_ns = _source_native_class_field(actual, "__dict__")
     if (
         type(actual_ns) is not type(type.__dict__)
@@ -23995,6 +24256,7 @@ def _source_python_protocol_binding_supported_body(
     aliases = _passive_capture_lookup(actual_ns, "__orig_bases__")
     resolved: list[type] = []
     context_methods: set[str] = set()
+    expected_parameters: tuple[object, ...] = ()
     has_alias = False
     for position, base in enumerate(statement.bases):
         if isinstance(base, ast.Name):
@@ -24006,20 +24268,65 @@ def _source_python_protocol_binding_supported_body(
                 relative=relative,
                 tree=tree,
                 visited=visited | {key},
+                recorded_imports=recorded,
             )
             if value is _SOURCE_DERIVATION_FAILED:
                 return False
             resolved.append(value)
             continue
-        if not (
-            isinstance(base, ast.Subscript)
-            and isinstance(base.value, ast.Name)
-            and isinstance(base.slice, ast.Name)
-        ):
+        if not isinstance(base, ast.Subscript) or not isinstance(base.value, ast.Name):
             return False
         origin = _source_import_binding(
             base.value.id, tree=tree, module=module, module_name=module_name
         )
+        if origin is protocol:
+            if (
+                len(statement.bases) != 1
+                or type(aliases) is not tuple
+                or len(aliases) != 1
+                or recorded is None
+                or recorded.root != repo_root
+                or recorded.analysis is not analysis
+                or not recorded.retains_repository_source(module, module_name, relative)
+                or recorded.capture.completed_binding(module_name, export_name) is not actual
+                or not _source_retained_typing_import_matches(
+                    module_name,
+                    tree,
+                    base.value.id,
+                    "Protocol",
+                    statement.lineno,
+                    protocol,
+                    recorded,
+                )
+            ):
+                return False
+            if runtime_decorator is not None and not _source_retained_typing_import_matches(
+                module_name,
+                tree,
+                runtime_decorator,
+                "runtime_checkable",
+                statement.lineno,
+                runtime_checkable,
+                recorded,
+            ):
+                return False
+            parameters = _source_protocol_type_parameters(
+                repo_root, module, relative, tree, base.slice, statement.lineno, recorded
+            )
+            native_provider = _source_dataclass_native_generic_provider()
+            if parameters is None or native_provider is None:
+                return False
+            _, _, _, alias_type, dictionary = native_provider
+            if not _source_native_typing_alias_matches(
+                aliases[0], protocol, alias_type, dictionary, parameters
+            ):
+                return False
+            expected_parameters = parameters
+            resolved.append(protocol)
+            has_alias = True
+            continue
+        if not isinstance(base.slice, ast.Name):
+            return False
         base_projection = _source_context_protocol_base(origin, analysis)
         argument = _source_protocol_bound_name(
             base.slice.id,
@@ -24029,6 +24336,7 @@ def _source_python_protocol_binding_supported_body(
             relative=relative,
             tree=tree,
             visited=visited | {key},
+            recorded_imports=recorded,
         )
         if (
             base_projection is None
@@ -24090,7 +24398,12 @@ def _source_python_protocol_binding_supported_body(
     source_annotations: dict[str, str] = {}
     declared_values: dict[str, object] = {}
     _compiled, hashes = analysis.compiled_source_index(source_path, optimize=sys.flags.optimize)
-    for member in statement.body:
+    members = _source_protocol_effective_members(
+        repo_root, module, relative, tree, statement, actual, recorded
+    )
+    if members is None:
+        return False
+    for member, overload_final in members:
         if isinstance(member, ast.Pass) or (
             isinstance(member, ast.Expr)
             and isinstance(member.value, ast.Constant)
@@ -24165,6 +24478,15 @@ def _source_python_protocol_binding_supported_body(
             function = raw.__func__
         else:
             function = raw
+        if overload_final and not (
+            type(function) is types.FunctionType
+            and function.__code__.co_firstlineno == member.lineno
+            and recorded is not None
+            and recorded.capture._code_belongs_to(
+                recorded.capture.completed(module_name).code, function.__code__
+            )
+        ):
+            return False
         if not _source_protocol_stub_function_matches(
             function,
             member=member,
@@ -24275,10 +24597,15 @@ def _source_python_protocol_binding_supported_body(
         or abstract != inherited_abstract
     ):
         return False
-    for metadata_name in ("__parameters__", "__static_attributes__"):
-        metadata_value = _passive_capture_lookup(actual_ns, metadata_name)
-        if type(metadata_value) is not tuple or metadata_value:
-            return False
+    if not (
+        _source_parameter_tuple_matches(
+            _passive_capture_lookup(actual_ns, "__parameters__"), expected_parameters
+        )
+        and _source_parameter_tuple_matches(
+            _passive_capture_lookup(actual_ns, "__static_attributes__"), ()
+        )
+    ):
+        return False
     expected_doc = None
     if sys.flags.optimize < 2 and ast.get_docstring(statement, clean=False) is not None:
         pending = [_compiled]
@@ -25874,6 +26201,7 @@ def _source_module_direct_binding_route(
                     tree,
                     statement,
                     visited=visited - {(module_name, export_name)},
+                    recorded_imports=source_index.n5_recorded_optional_imports,
                 )
             )
             or (
@@ -25941,6 +26269,22 @@ def _source_module_direct_binding_route(
             ):
                 return "symbol", module_name, export_name
             module = sys.modules.get(module_name)
+            if (
+                simple_target
+                and isinstance(statement, ast.Assign)
+                and type(module) is types.ModuleType
+                and _source_retained_legacy_typevar(
+                    repo_root,
+                    module,
+                    relative,
+                    tree,
+                    export_name,
+                    statement,
+                    source_index.n5_recorded_optional_imports,
+                )
+                is not _NO_EXECUTION_BINDING
+            ):
+                return "symbol", module_name, export_name
             if (
                 simple_target
                 and statement in tree.body
@@ -28583,7 +28927,13 @@ def _source_type_expression_projection(
             ):
                 return _SourceTypeState("class", value)
             if _source_python_protocol_binding_supported(
-                repo_root, owner_name, name, relative, owner_tree, declaration
+                repo_root,
+                owner_name,
+                name,
+                relative,
+                owner_tree,
+                declaration,
+                recorded_imports=recorded_imports,
             ):
                 return _SourceTypeState("class", value)
             if _source_pydantic_model_reference_supported(

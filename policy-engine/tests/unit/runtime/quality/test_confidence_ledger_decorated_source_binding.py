@@ -6823,6 +6823,171 @@ def test_native_type_metadata_binds_actual_component_factory_protocol():
     )
 
 
+@pytest.mark.integration
+def test_retained_cache_protocol_binds_the_actual_lru_and_authz_ttl_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the live protocol, its TypeVar consumers and the exact last overload functions."""
+    import asyncio
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    facade = importlib.import_module("polisyos.core.cache")
+    owner = importlib.import_module("polisyos.core.cache.protocol")
+    lru = importlib.import_module("polisyos.core.cache.lru")
+    ttl = importlib.import_module("polisyos.core.cache.ttl")
+    authz = importlib.import_module("polisyos.core.security.authz")
+    assert facade.Cache is owner.Cache
+    assert facade.TTLCache is authz.TTLCache is ttl.TTLCache
+
+    cache = facade.LRUCache()
+    cache.set("value", 3)
+    assert isinstance(cache, facade.Cache)
+    assert cache.get("missing", 9) == 9 and cache.pop("value") == 3
+    client = authz.OPAClient()
+    assert isinstance(client._cache, facade.Cache)
+
+    async def unexpected_opa_request(request: object) -> None:
+        pytest.fail(f"unexpected request for a cached decision: {request!r}")
+
+    monkeypatch.setattr(client, "_query_opa", unexpected_opa_request)
+    request = authz.AuthzInput(
+        request_method="GET",
+        request_path="/internal/cache-proof",
+        request_headers={},
+        identity_tenant_id="fixture",
+        identity_cell_id=None,
+        identity_principal_type="service",
+        identity_roles=frozenset(),
+        identity_mfa_verified=False,
+    )
+    client._cache.set(
+        request.cache_key(),
+        authz.AuthzResult(authz.AuthzDecision.DENY, "fixture", ("missing-role",)),
+    )
+    result = asyncio.run(client.check(request))
+    assert result.cached and result.decision is authz.AuthzDecision.DENY
+    assert result.reasons == ("missing-role",) and client._session is None
+
+    root = ledger._loaded_policy_engine_root()
+    modules = (facade, owner, lru, ttl, authz)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    imports = (
+        (facade, owner, ("Cache",)),
+        (authz, facade, ("TTLCache",)),
+        (lru, owner, ("K", "T", "V")),
+        (ttl, owner, ("K", "T", "V")),
+    )
+    for importer, provider, exports in imports:
+        [event] = [
+            item
+            for item in observed.events[(importer.__name__, provider.__name__)]
+            if item.caller_code is capture.completed(importer.__name__).code
+            and item.requested_exports == exports
+        ]
+        for export in exports:
+            capture.assert_import_binding(event, importer_attribute=export, provider_export=export)
+    assert capture.completed_binding(owner.__name__, "K") is lru.K is ttl.K is owner.K
+    assert owner.K.__bound__ is owner.Hashable and owner.K.__contravariant__ is True
+    assert owner.Cache.__parameters__ == (owner.K, owner.V)
+
+    def route(module: types.ModuleType, export: str) -> tuple[str, str, str | None] | None:
+        return ledger._source_module_import_route(
+            root,
+            module.__name__,
+            export,
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=observed
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected = ("symbol", owner.__name__, "Cache")
+        assert route(facade, "Cache") == expected
+        for implementation in (lru, ttl):
+            for export in ("K", "T", "V"):
+                assert route(implementation, export) == ("symbol", owner.__name__, export)
+        projection, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        assert json.loads(projection)["bindings"]
+
+        relative = Path(owner.__file__).relative_to(root)
+        lexical_tree = ast.parse(analysis.source_bytes(root / relative))
+        [class_node] = [
+            item
+            for item in lexical_tree.body
+            if isinstance(item, ast.ClassDef) and item.name == "Cache"
+        ]
+        [local_overload] = ast.parse("def overload(fn): ...").body
+
+        def select_members() -> tuple[tuple[ast.stmt, bool], ...] | None:
+            return ledger._source_protocol_effective_members(
+                root, owner, relative, lexical_tree, class_node, owner.Cache, observed
+            )
+
+        class_node.body.append(local_overload)
+        late_members = select_members()
+        assert late_members is not None
+        assert {
+            member.name
+            for member, final in late_members
+            if final and isinstance(member, ast.FunctionDef)
+        } == {"get", "pop"}
+        class_node.body.insert(1, class_node.body.pop())
+        assert select_members() is None
+
+        refusal = r"decorated direct source binding is unresolved: .*\.protocol\.Cache"
+        with monkeypatch.context() as mutation:
+            mutation.delitem(observed.events, (owner.__name__, "collections.abc"))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(facade, "Cache")
+            with pytest.raises(
+                ledger.ConfidenceLedgerError, match=r"side-effecting direct source assignment.*\.K"
+            ):
+                route(ttl, "K")
+            assert route(ttl, "V") == ("symbol", owner.__name__, "V")
+        with monkeypatch.context() as mutation:
+            reverse_alias = typing.Protocol[owner.V, owner.K]
+            mutation.setattr(owner.Cache, "__orig_bases__", (reverse_alias,))
+            mutation.setattr(owner.Cache, "__parameters__", (owner.V, owner.K))
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(facade, "Cache")
+        with monkeypatch.context() as mutation:
+            mutation.setattr(owner, "overload", lambda fn: fn)
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route(facade, "Cache")
+        for method in (owner.Cache.get, owner.Cache.pop):
+            heads = typing.get_overloads(method)
+            assert len(heads) == 2
+            with monkeypatch.context() as mutation:
+                mutation.setattr(method, "__code__", heads[0].__code__)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route(facade, "Cache")
+            identical_clone = method.__code__.replace()
+            assert identical_clone is not method.__code__
+            with monkeypatch.context() as mutation:
+                mutation.setattr(method, "__code__", identical_clone)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route(facade, "Cache")
+        assert route(facade, "Cache") == expected
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 @pytest.mark.parametrize("route_kind", ["local", "imported", "reexported"])
 def test_native_type_metadata_protocol_reference_reaches_selected_reader(
     tmp_path, monkeypatch, route_kind

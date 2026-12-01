@@ -491,7 +491,9 @@ def _hashed_model(model_type: type[Any], fields: dict[str, Any], *, hash_fn: Any
     return model_type.model_validate({**body, "content_hash": hash_fn(body)})
 
 
-def _two_child_recording(recording: dict[str, Any], *, outcome_variable: str) -> dict[str, Any]:
+def _two_child_recording(
+    recording: dict[str, Any], *, outcome_variable: str, declared_component_scopes: bool = False
+) -> dict[str, Any]:
     """Derive a two-child controlled recording without claiming historical bytes."""
     from polisyos.pdc import gy_content_hash
 
@@ -522,6 +524,21 @@ def _two_child_recording(recording: dict[str, Any], *, outcome_variable: str) ->
             "procurement_shock_intensity",
         }:
             raise AssertionError("controlled_recording_child_interventions_changed")
+        if declared_component_scopes:
+            scopes = {
+                "tax_relief_rate": ("workers", "rural", "sequential"),
+                "procurement_shock_intensity": ("workers", "municipal", "bounds_only"),
+            }
+            for row in retained:
+                population, region, identification_mode = scopes[row["kind"]]
+                row.update(
+                    target_population_type=population,
+                    target_region_ids=[region],
+                    identification_mode=identification_mode,
+                    schedule={**row["schedule"], "duration_steps": 12},
+                )
+                if row["kind"] == "procurement_shock_intensity":
+                    row["params"] = {**row["params"], "budget": 10}
         removed_ids = {row.get("intervention_id") for row in interventions if row not in retained}
         payload["policy_spec"]["interventions"] = retained
         payload["policy_spec"]["parameters"] = [
@@ -2115,6 +2132,7 @@ async def prepare_generic_n4_served_replay(
         "served_wdi_global_scalar",
         "served_tax_global_scalar",
     ] = "controlled_overlay",
+    declared_component_scopes: bool = False,
     runtime_api_context: Any | None = None,
     catalog_serving_source: CatalogServingSourcePaths | None = None,
     runtime_hints_overlay: Mapping[str, object] | None = None,
@@ -2142,6 +2160,9 @@ async def prepare_generic_n4_served_replay(
     preserves all three dispositions under the min-three diversity gate. Historical
     parent scope remains not established; no mode establishes institutional
     authority, authenticity, or currentness.
+
+    The controlled two-child scope profile declares each action's grammar scope
+    in both formalizer responses, before the configured N4 producer runs.
     """
     from polisyos.runtime.http.container import RuntimeContainerOverrides
     from polisyos.runtime.http.dependencies import build_runtime_api_context
@@ -2181,6 +2202,7 @@ async def prepare_generic_n4_served_replay(
     if any(
         type(value) is not bool
         for value in (
+            declared_component_scopes,
             include_cyclic_ncm_alternative,
             materialize_source_parameters,
             synthetic_settled_provider,
@@ -2188,6 +2210,8 @@ async def prepare_generic_n4_served_replay(
         )
     ):
         raise TypeError("controlled_generic_ncm_profile_selector_invalid")
+    if declared_component_scopes and (recording_mode != "controlled_overlay" or child_count != 2):
+        raise ValueError("declared_component_scopes_require_two_child_overlay")
     if supported_ncm_alternative_order is not None and (
         type(supported_ncm_alternative_order) is not str
         or supported_ncm_alternative_order not in {"declared_first", "alternative_first"}
@@ -2311,6 +2335,7 @@ async def prepare_generic_n4_served_replay(
             recording = _two_child_recording(
                 source_recording,
                 outcome_variable=source_problem.outcome_of_interest.target_variable,
+                declared_component_scopes=declared_component_scopes,
             )
         elif child_count == 3:
             recording = _three_child_recording(

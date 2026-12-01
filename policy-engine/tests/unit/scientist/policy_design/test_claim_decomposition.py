@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -197,6 +199,155 @@ def test_superiority_claim_requires_baseline_and_named_alternative_refs() -> Non
             concept_spine_refs=["concept.welfare"],
             authority_profile_refs=["authority.fiscal_delegated"],
         )
+
+
+def test_global_obligations_do_not_borrow_scope_from_a_compound() -> None:
+    from polisyos.data_requirement import (
+        DataRequirementCompiler,
+        PolicyGrammarConceptSpineRefs,
+        PolicyGrammarIntent,
+        UniversalAuthorityProfile,
+    )
+    from polisyos.ir.governance import PolicyLayerLevel, PolicySpec
+    from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
+    from polisyos.runtime.quality.workspace.foundry_consumption import (
+        _claim_decomposition_input_from_selected_graph,
+    )
+    from tests._helpers import generic_n4_served_replay as replay
+
+    recording = next(
+        entry
+        for entry in replay.n4_contract._load_recordings(replay.REPO_ROOT)
+        if entry.get("design_problem_id") == replay._RECORDING_ID
+    )
+    problem = replay._current_compiler_problem(recording)
+    scoped = replay._two_child_recording(
+        recording,
+        outcome_variable=problem.outcome_of_interest.target_variable,
+        declared_component_scopes=True,
+    )
+    formalizer = json.loads(scoped["responses"][8]["raw_response"])
+    run_id = "dc01_compound_scope"
+    intent = PolicyGrammarIntent.from_problem_policy(
+        intent_id=run_id,
+        problem_frame=problem.to_ir_problem_frame(),
+        policy_spec=PolicySpec.model_validate(formalizer["policy_spec"]),
+    )
+    profile = UniversalAuthorityProfile(
+        profile_id="dc01_compilation_only", authority_type=PolicyLayerLevel.FEDERAL
+    )
+    refs = PolicyGrammarConceptSpineRefs(
+        concept_spine_ref="concept-spine://dc01",
+        jurisdiction_spine_ref="jurisdiction-spine://dc01",
+        canonical_concept_refs=("concept://dc01-compound",),
+    )
+    requirement_compiler = DataRequirementCompiler(
+        capability_resolver=RequirementToCapabilityResolver.governed_fixture(replay.REPO_ROOT)
+    )
+    basis = requirement_compiler.compile_obligation_basis(
+        intent=intent,
+        authority_profile=profile,
+        concept_spine_refs=refs,
+        run_id=run_id,
+        generated_at=datetime(2026, 12, 1, tzinfo=UTC),
+        intent_text=problem.problem_statement,
+    )
+    assert basis.facets is not None and basis.obligation_graph is not None
+    payload = _claim_decomposition_input_from_selected_graph(
+        run_id=run_id,
+        intent=problem.problem_statement,
+        graph=basis.obligation_graph,
+        concept_spine_refs=refs.canonical_concept_refs,
+        authority_profile_refs=(profile.profile_id,),
+    )
+    assert isinstance(payload, ClaimDecompositionInput) and len(payload.facets) == 22
+    global_refs = {
+        obligation.obligation_id for obligation in payload.obligations if not obligation.facet_refs
+    }
+    assert len(global_refs) == 21
+
+    ledger = ClaimDecompositionCompiler().compile(payload)
+    global_sources = {f"claim_decomposition.obligation.{ref}" for ref in global_refs}
+    global_claims = [
+        claim for claim in ledger.claims if claim.metadata["source_label"] in global_sources
+    ]
+    assert {claim.obligation_refs[0] for claim in global_claims} == global_refs
+    assert all(not claim.facet_refs for claim in global_claims)
+    assert all(claim.claim_use is ClaimUse.CONTEXT_ONLY for claim in global_claims)
+    assert all(claim.publishability is ClaimPublishability.BLOCKED for claim in global_claims)
+    assert all(
+        "obligation_scope_not_established" in claim.blocked_reasons for claim in global_claims
+    )
+
+    report = requirement_compiler.compile_for_claim_ledger(
+        run_id=run_id,
+        scenario_id=run_id,
+        claim_ledger=ledger,
+        facet_snapshots=basis.facets,
+        obligation_graph=basis.obligation_graph,
+    )
+    queries = report.capability_requirement_resolutions
+    assert queries is not None
+    assert {query.query.population_filter["type"] for query in queries} == {"workers"}
+    assert {query.query.geography for query in queries} == {"rural", "municipal"}
+    tax_constructs = {"tax_debt", "regulatory_compliance_rate"}
+    assert tax_constructs <= {
+        query.query.construct for query in queries if query.query.geography == "rural"
+    }
+    assert not tax_constructs.intersection(
+        query.query.construct for query in queries if query.query.geography == "municipal"
+    )
+
+
+@pytest.mark.parametrize("componentized", [False, True], ids=("legacy", "global-with-component"))
+def test_unlinked_obligation_can_use_declared_global_facets(componentized: bool) -> None:
+    payload = ClaimDecompositionInput(
+        run_id="dc01_declared_global_scope",
+        intent="Retain the global authority obligation.",
+        facets=[
+            ClaimDecompositionFacet(
+                facet_id="global_jurisdiction",
+                facet_type="geography_predicate",
+                value="national",
+                concept_spine_refs=["concept.global-regulation"],
+                authority_profile_refs=["authority.global"],
+            ),
+            ClaimDecompositionFacet(
+                facet_id="local_population",
+                facet_type="population_predicate",
+                value="workers",
+                concept_spine_refs=["concept.local-workforce"],
+                authority_profile_refs=["authority.local"],
+                metadata={"component_id": "local-delivery"} if componentized else {},
+            ),
+        ],
+        obligations=[
+            ClaimDecompositionObligation(
+                obligation_id="authority-profile-bound",
+                family="legal",
+                description="The jurisdiction's authority declaration must be verified.",
+                source_class=ClaimSourceClass.GOVERNED_RULE,
+            )
+        ],
+    )
+    ledger = ClaimDecompositionCompiler().compile(payload)
+    (claim,) = tuple(
+        record
+        for record in ledger.claims
+        if record.metadata["source_label"]
+        == "claim_decomposition.obligation.authority-profile-bound"
+    )
+    assert claim.claim_family is ClaimFamily.LEGITIMACY
+    assert claim.publishability is ClaimPublishability.DRAFT
+    assert claim.support_status is ClaimSupportStatus.UNSUPPORTED
+    assert claim.obligation_refs == ["authority-profile-bound"]
+    assert claim.decomposition_source_class is ClaimSourceClass.GOVERNED_RULE
+    assert claim.facet_refs == (
+        ["global_jurisdiction"] if componentized else ["global_jurisdiction", "local_population"]
+    )
+    assert claim.authority_profile_refs == (
+        ["authority.global"] if componentized else ["authority.global", "authority.local"]
+    )
 
 
 def test_llm_candidate_obligation_is_downgraded_to_context_only_not_authority() -> None:

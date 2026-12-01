@@ -246,13 +246,33 @@ class ClaimDecompositionCompiler:
         claim_type = _type_for_family(family)
         blocked_reasons: list[str] = []
         publishability = ClaimPublishability.DRAFT
+        unlinked_compound = not obligation.facet_refs and any(
+            "component_id" in facet.metadata for facet in item.facets
+        )
+        if unlinked_compound:
+            global_facets = [facet for facet in item.facets if "component_id" not in facet.metadata]
+            facet_refs = _dedupe_strings(facet.facet_id for facet in global_facets)
+            concept_refs = _with_fallback(
+                (ref for facet in global_facets for ref in facet.concept_spine_refs),
+                item.concept_spine_refs or ["concept_spine.unresolved"],
+            )
+            authority_refs = _with_fallback(
+                (ref for facet in global_facets for ref in facet.authority_profile_refs),
+                item.authority_profile_refs or ["authority_profile.unresolved"],
+            )
+            if not facet_refs:
+                blocked_reasons.append("obligation_scope_not_established")
+        else:
+            facet_refs = _with_fallback(obligation.facet_refs, _all_facet_refs(item))
+            concept_refs = _concept_refs_for_facets(item, facet_refs)
+            authority_refs = _authority_refs_for_facets(item, facet_refs)
         if obligation.source_class in _LLM_SOURCE_CLASSES:
+            blocked_reasons.append("candidate_source_not_authority")
+        if blocked_reasons:
             family = ClaimFamily.CONTEXT_ONLY
             claim_type = ClaimType.FACTUAL
             claim_use = ClaimUse.CONTEXT_ONLY
-            blocked_reasons.append("candidate_source_not_authority")
             publishability = ClaimPublishability.BLOCKED
-        facet_refs = _with_fallback(obligation.facet_refs, _all_facet_refs(item))
         explicit_method_modes = (
             _explicit_method_mode_facets(item, set(obligation.facet_refs))
             if claim_type is ClaimType.CAUSAL
@@ -267,13 +287,9 @@ class ClaimDecompositionCompiler:
             source_label=f"claim_decomposition.obligation.{obligation.obligation_id}",
             facet_refs=facet_refs,
             obligation_refs=[obligation.obligation_id],
-            concept_spine_refs=_with_fallback(
-                obligation.concept_spine_refs,
-                _concept_refs_for_facets(item, facet_refs),
-            ),
+            concept_spine_refs=_with_fallback(obligation.concept_spine_refs, concept_refs),
             authority_profile_refs=_with_fallback(
-                obligation.authority_profile_refs,
-                _authority_refs_for_facets(item, facet_refs),
+                obligation.authority_profile_refs, authority_refs
             ),
             source_class=obligation.source_class,
             publishability=publishability,

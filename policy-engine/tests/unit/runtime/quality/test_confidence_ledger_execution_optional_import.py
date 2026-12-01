@@ -29,6 +29,7 @@ from polisyos.runtime.quality import confidence_ledger as ledger
         "package-reexport",
         "unconsumed-alias",
         "module-alias",
+        "atomic-bank",
     ],
 )
 def test_n5_capture_requires_actual_initializer_and_locked_members(
@@ -76,15 +77,48 @@ def test_n5_capture_requires_actual_initializer_and_locked_members(
             "import e02_locked_provider as family\nimport e02_locked_provider.base as leaf\n"
         ),
     }
+    if profile == "atomic-bank":
+        sources["tools/_e02_atomic_wrapper.py"] = (
+            "from __future__ import annotations\n"
+            "ROOT_ERROR: Exception | None = None\n"
+            "BANK_ERROR: Exception | None = None\n"
+            "try:\n"
+            "    import e02_locked_provider\n"
+            "except Exception as exc:\n"
+            "    e02_locked_provider = None\n"
+            "    ROOT_ERROR = exc\n"
+            "try:\n"
+            "    if e02_locked_provider is None:\n"
+            "        raise RuntimeError('provider required')\n"
+            "    from e02_locked_provider import Model, measure\n"
+            "    from e02_locked_provider.base import SVC\n"
+            "except Exception as exc:\n"
+            "    Model = None\n"
+            "    measure = None\n"
+            "    SVC = None\n"
+            "    BANK_ERROR = exc\n"
+        )
+        sources["tools/_e02_atomic_consumer.py"] = (
+            "from tools._e02_atomic_wrapper import Model, measure\n"
+            "def observed(): return Model().predict() + measure(4)\n"
+            "def deferred():\n"
+            "    from tools._e02_atomic_wrapper import SVC\n"
+            "    return SVC().predict()\n"
+        )
     for relative, content in sources.items():
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     wheel_sources = {
-        "e02_locked_provider/__init__.py": "from .base import Model, SVC\n",
+        "e02_locked_provider/__init__.py": (
+            "from .base import Model, SVC, measure\n"
+            if profile == "atomic-bank"
+            else "from .base import Model, SVC\n"
+        ),
         "e02_locked_provider/base.py": (
             "class Model:\n    def predict(self): return 17\n"
             "class SVC:\n    def predict(self): return 29\n"
+            + ("def measure(value): return value * 2\n" if profile == "atomic-bank" else "")
         ),
         "e02_locked_provider-1.0.dist-info/METADATA": (
             "Metadata-Version: 2.1\nName: e02-locked-provider\nVersion: 1.0\n\n"
@@ -725,9 +759,12 @@ assert "tools" not in sys.modules
 
 site = root / "site"
 lock = (root / "uv.lock").read_bytes()
-wheel = next(root.glob("*.whl")).read_bytes()
-host._LockedWheelSourceSelector._archive_bytes = staticmethod(lambda url, size: wheel)
-selector = host._LockedWheelSourceSelector(root, site, lock)
+if profile == "atomic-bank":
+    selector = host._LockedWheelSourceSelector(root, site, lock, wheel_directory=root)
+else:
+    wheel = next(root.glob("*.whl")).read_bytes()
+    host._LockedWheelSourceSelector._archive_bytes = staticmethod(lambda url, size: wheel)
+    selector = host._LockedWheelSourceSelector(root, site, lock)
 consumer = "tools._e02_locked_consumer"
 wrapper = "tools._e02_locked_wrapper"
 facade = "e02_locked_provider"
@@ -750,6 +787,8 @@ for source in (root / "tools").rglob("*.py"):
     for provider, names in host._source_export_candidates(name, relative, content).items():
         exports.setdefault(provider, set()).update(names)
 assert "SVC" in exports[wrapper]
+if profile == "atomic-bank":
+    exports.setdefault("tools._e02_atomic_wrapper", set()).add(facade)
 capture = recorder.SourceExecutionCapture(
     root,
     sources,
@@ -930,8 +969,149 @@ def observe_module_aliases():
     refuse(without_member, "n5_optional_locked_python_member_not_established")
 
 
+def observe_atomic_bank():
+    owner = "tools._e02_atomic_wrapper"
+    consumer_name = "tools._e02_atomic_consumer"
+    relative = Path("tools/_e02_atomic_consumer.py")
+
+    def closure(binding=None, *, discover=False):
+        return ledger._resolve_authority_import_closure(
+            root, consumer_name, include_tools=True, _n5_optional_imports=binding,
+            _allow_unrecorded_optional_import_candidates=discover,
+        )
+
+    def fresh_binding(member=selected_member):
+        return ledger._N5LockedOptionalImports(
+            root, ledger._IntegrityAnalysisContext(), capture, member,
+        )
+
+    def refuse(binding, reason):
+        try:
+            closure(binding)
+        except ledger.ConfidenceLedgerError as exc:
+            assert exc.code == "canonical_loaded_runtime_mismatch", exc
+            assert str(exc.__cause__) == reason, exc.__cause__
+        else:
+            raise AssertionError("unqualified optional bank was admitted")
+
+    declared = closure(discover=True)
+    assert set(dict(declared)) == {"tools", consumer_name, owner}
+    assert owner not in sys.modules and facade not in sys.modules
+    sys.path.insert(0, str(site))
+    consumer = importlib.import_module(consumer_name)
+    assert consumer.observed() == 25
+    refuse(None, "None")
+
+    recorded = fresh_binding()
+    assert closure(recorded) == declared
+    ((owner_edge, group),) = (
+        (edge, row) for edge, row in recorded.rows.items()
+        if "locked_reset_optional_imports" in row
+    )
+    assert owner_edge[0] == owner and owner_edge[3:] == (facade, "<module>", facade)
+    assert [row[:2] for row in group["locked_reset_optional_imports"]] == [
+        (facade, "module"), ("Model", "class"), ("measure", "function"), ("SVC", "class"),
+    ]
+    assert group["locked_python_members"] == (selected_member(facade), selected_member(terminal))
+    assert sum(row.get("predicate_provenance") == "independently_reconciled" for row in recorded.rows.values()) == 3
+    assert [
+        (row["source_import"][-1], row["scope"])
+        for row in recorded.rows.values() if row.get("predicate_provenance") == "not_established"
+    ] == [("SVC", "deferred")]
+    tree = recorded.analysis.source_tree(root / relative)
+    eager = tree.body[0]
+    assert recorded.reset_optional_site_is_reconciled(
+        consumer_name, relative, owner, eager, eager.names[0], ("module", "<module>"),
+    )
+    recorded.assert_reset_optional_banks_current()
+    recorded.analysis.assert_sources_unchanged()
+
+    missing_sibling = fresh_binding()
+    missing_sibling.events.pop((owner, terminal))
+    assert consumer.observed() == 25
+    refuse(missing_sibling, "n5_optional_initializer_edge_not_established")
+    assert not missing_sibling.rows
+    missing_module = fresh_binding(lambda name: None if name == facade else selected_member(name))
+    refuse(missing_module, "n5_optional_locked_python_member_not_established")
+    assert not missing_module.rows
+
+    function = consumer.measure
+    code = function.__code__
+    try:
+        function.__code__ = code.replace()
+        assert consumer.measure is function and consumer.observed() == 25
+        refuse(fresh_binding(), "n5_optional_locked_symbol_source_not_established")
+    finally:
+        function.__code__ = code
+
+    executed_code = []
+
+    def observe(frame, event, _value):
+        module = frame.f_globals.get("__name__")
+        if event == "call" and module in {consumer_name, terminal}:
+            executed_code.append((module, frame.f_code))
+
+    sys.setprofile(observe)
+    try:
+        assert consumer.observed() == 25
+    finally:
+        sys.setprofile(None)
+    assert [code.co_qualname for _module, code in executed_code] == [
+        "observed", "Model.predict", "measure",
+    ]
+
+    original_resolve = ledger._resolve_authority_import_closure
+
+    def fixture_resolve(*args, **settings):
+        # The physical miniature uses the resolver's existing tools-root profile.
+        settings.setdefault("include_tools", True)
+        return original_resolve(*args, **settings)
+
+    def fixture_capture(selected_root, analysis):
+        assert selected_root == root
+        return ledger._N5LockedOptionalImports(root, analysis, capture, selected_member)
+
+    ledger._loaded_policy_engine_root = lambda: root
+    ledger._n5_locked_optional_imports = fixture_capture
+    ledger._resolve_authority_import_closure = fixture_resolve
+
+    evidence = ledger.capture_execution_source_bindings((consumer_name,), tuple(executed_code))
+    assert evidence["loaded_module_count"] == 1
+    assert evidence["source_module_count"] == 3
+    assert {row[1] for row in evidence["executed_code"]} == {"observed", "Model.predict", "measure"}
+    evidence_rows = evidence["locked_optional_import_bindings"]
+    assert sum(row.get("predicate_provenance") == "independently_reconciled" for row in evidence_rows) == 3
+    assert [
+        row["scope"] for row in evidence_rows if row.get("predicate_provenance") == "not_established"
+    ] == ["deferred"]
+
+    original_read_slots = ledger._execution_loaded_slot_bindings
+
+    def read_slots_then_execute_local(*args, **settings):
+        loaded = original_read_slots(*args, **settings)
+        assert consumer.deferred() == 29
+        return loaded
+
+    ledger._execution_loaded_slot_bindings = read_slots_then_execute_local
+    try:
+        ledger.capture_execution_source_bindings((consumer_name,), tuple(executed_code))
+    except ledger.ConfidenceLedgerError as exc:
+        assert exc.code == "canonical_loaded_runtime_mismatch", exc
+        assert exc.detail == "reset optional bank is not current", exc
+        assert str(exc.__cause__) == "n5_reset_optional_local_binding_not_established", exc
+    else:
+        raise AssertionError("N5 returned a source-only row after its local import executed")
+    finally:
+        ledger._execution_loaded_slot_bindings = original_read_slots
+    assert consumer.observed() == 25
+    refuse(fresh_binding(), "n5_reset_optional_local_binding_not_established")
+
+
 if profile == "module-alias":
     observe_module_aliases()
+    raise SystemExit(0)
+if profile == "atomic-bank":
+    observe_atomic_bank()
     raise SystemExit(0)
 
 candidate_closure = ledger._resolve_authority_import_closure(

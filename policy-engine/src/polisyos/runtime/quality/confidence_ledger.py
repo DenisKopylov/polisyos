@@ -22208,6 +22208,166 @@ def _source_optional_repository_origin_matches(
     )
 
 
+_SOURCE_RESET_OPTIONAL_BUILTINS = frozenset({"Exception", "RuntimeError", "__builtins__"})
+
+
+def _source_reset_optional_import_arm(
+    tree: ast.Module, statement: ast.Try
+) -> tuple[str | None, tuple[str, ...], str, ast.AnnAssign] | None:
+    """Find one optional import arm with exact ordered resets and the caught cause."""
+
+    if statement.orelse or statement.finalbody:
+        return None
+    match statement.handlers:
+        case [
+            ast.ExceptHandler(
+                type=ast.Name(id="Exception"),
+                name=str() as caught,
+                body=[
+                    *resets,
+                    ast.Assign(targets=[ast.Name(id=error_name)], value=ast.Name(id=cause)),
+                ],
+            )
+        ] if cause == caught:
+            pass
+        case _:
+            return None
+
+    match statement.body:
+        case [ast.Import(names=[ast.alias(name=external, asname=None)])] if (
+            "." not in external and external not in {"polisyos", "tools", "__future__"}
+        ):
+            prerequisite = None
+            names = (external,)
+        case [
+            ast.If(
+                test=ast.Compare(
+                    left=ast.Name(id=prerequisite),
+                    ops=[ast.Is()],
+                    comparators=[ast.Constant(value=None)],
+                ),
+                body=[
+                    ast.Raise(
+                        exc=ast.Call(
+                            func=ast.Name(id="RuntimeError"),
+                            args=[ast.Constant(value=str())],
+                            keywords=[],
+                        ),
+                        cause=None,
+                    )
+                ],
+                orelse=[],
+            ),
+            *imports,
+        ]:
+            import_names: list[str] = []
+            for node in imports:
+                if (
+                    not isinstance(node, ast.ImportFrom)
+                    or node.level
+                    or node.module is None
+                    or _repository_module_root(node.module) in {"polisyos", "tools", "__future__"}
+                    or any(alias.name == "*" for alias in node.names)
+                ):
+                    return None
+                import_names.extend(alias.asname or alias.name for alias in node.names)
+            names = tuple(import_names)
+        case _:
+            return None
+
+    if (
+        not names
+        or len(set(names)) != len(names)
+        or caught == error_name
+        or caught in names
+        or error_name in names
+        or not _SOURCE_RESET_OPTIONAL_BUILTINS.isdisjoint((*names, error_name, caught))
+        or len(resets) != len(names)
+    ):
+        return None
+    for name, reset in zip(names, resets, strict=True):
+        match reset:
+            case ast.Assign(targets=[ast.Name(id=target)], value=ast.Constant(value=None)) if (
+                target == name
+            ):
+                pass
+            case _:
+                return None
+        if _module_scope_direct_binding_sites(tree, name) != (("unsupported", statement, None),):
+            return None
+
+    match _module_scope_direct_binding_sites(tree, error_name):
+        case [
+            (
+                "assignment",
+                ast.AnnAssign(
+                    annotation=ast.BinOp(
+                        left=ast.Name(id="Exception"),
+                        op=ast.BitOr(),
+                        right=ast.Constant(value=None),
+                    ),
+                    value=ast.Constant(value=None),
+                    simple=1,
+                ) as initial,
+                None,
+            ),
+            ("unsupported", binding, None),
+        ] if initial in tree.body and binding is statement:
+            return prerequisite, names, error_name, initial
+        case _:
+            return None
+
+
+def _source_reset_optional_import_candidate(
+    tree: ast.Module, selected: ast.Try, export_name: str
+) -> bool:
+    """Keep an atomic optional bank's repository owner in cold source discovery."""
+
+    if selected not in tree.body:
+        return False
+    selected_arm = _source_reset_optional_import_arm(tree, selected)
+    if selected_arm is None or export_name not in selected_arm[1]:
+        return False
+
+    watched = set(_SOURCE_RESET_OPTIONAL_BUILTINS)
+    accepted: set[ast.stmt] = set()
+    module_names: set[str] = set()
+    for statement in tree.body:
+        if not isinstance(statement, ast.Try):
+            continue
+        arm = (
+            selected_arm
+            if statement is selected
+            else _source_reset_optional_import_arm(tree, statement)
+        )
+        if arm is None:
+            continue
+        prerequisite, names, error_name, initial = arm
+        if prerequisite is None:
+            module_names.update(names)
+        elif prerequisite not in module_names:
+            continue
+        accepted.update((statement, initial))
+        watched.update((*names, error_name))
+
+    if selected not in accepted:
+        return False
+
+    remainder = ast.Module(
+        body=[statement for statement in tree.body if statement not in accepted],
+        type_ignores=tree.type_ignores,
+    )
+    if any(
+        not watched.isdisjoint(_module_scope_statement_binding_names(statement))
+        for statement in remainder.body
+    ) or any(
+        isinstance(node, ast.Global) and not watched.isdisjoint(node.names)
+        for node in ast.walk(tree)
+    ):
+        return False
+    return not _source_package_initializer_effect_is_unknown(remainder)
+
+
 def _source_optional_import_binding_route(
     repo_root: Path,
     module_name: str,
@@ -22222,12 +22382,12 @@ def _source_optional_import_binding_route(
     visited: frozenset[tuple[str, str]],
     discovery_only: bool = False,
 ) -> tuple[str, str, str | None] | None:
-    """Resolve a finite first-party optional import candidate or live selection.
+    """Resolve an optional import source candidate or live first-party selection.
 
-    Discovery returns only the successful source-import candidate. Runtime
-    resolution separately binds either that imported provider object or an
-    exact local fallback defined by the selected handler. Neither route proves
-    package initializer purity or that telemetry is operational.
+    Cold discovery can nominate an external optional import owner without
+    selecting a branch. Runtime first-party resolution binds the imported
+    provider object or the exact fallback defined by the selected handler.
+    Neither route proves package initializer purity.
     """
 
     if (
@@ -22237,6 +22397,15 @@ def _source_optional_import_binding_route(
         or (discovery_only and len(statement.handlers) != 1)
     ):
         return None
+    if (
+        discovery_only
+        and source_index.source_closure_candidate
+        and source_index.n5_recorded_optional_imports is None
+        and _source_reset_optional_import_candidate(tree, statement, export_name)
+    ):
+        # Nominate the repository owner only. Neither arm earns authority here.
+        return "module", module_name, None
+
     # Passive success bookkeeping does not change an imported object's owner.
     # Keep this separate from initializer-effect authority: only names/literals
     # and containers that cannot invoke user code may accompany the imports.
@@ -22742,12 +22911,16 @@ def _source_module_direct_binding_route(
         )
         if selected_import_route is not None:
             if binding_basis_out is not None:
-                binding_basis_out.append(
-                    "optional_fallback"
-                    if not discovery_only
-                    and selected_import_route == ("symbol", module_name, export_name)
-                    else "direct"
-                )
+                if discovery_only and selected_import_route == ("module", module_name, None):
+                    binding_basis_out.append("source_expression")
+                elif not discovery_only and selected_import_route == (
+                    "symbol",
+                    module_name,
+                    export_name,
+                ):
+                    binding_basis_out.append("optional_fallback")
+                else:
+                    binding_basis_out.append("direct")
             return selected_import_route
     if (
         binding_kind == "import_from"

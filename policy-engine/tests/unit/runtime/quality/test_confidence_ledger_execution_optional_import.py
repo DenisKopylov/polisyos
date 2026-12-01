@@ -147,6 +147,138 @@ def test_observability_optional_candidate_keeps_live_selected_binding(
     assert result.returncode == 0, result.stderr
 
 
+def test_n11_atomic_optional_search_candidates_nominate_only_the_owner() -> None:
+    """The real dependency bank is discoverable without executing either arm."""
+
+    root = ledger._loaded_policy_engine_root()
+    owner = "polisyos.scientist.methods.search.strategies._deps"
+    exports = (
+        "torch",
+        "ExactMarginalLogLikelihood",
+        "ExpectedHypervolumeImprovement",
+        "ExpectedImprovement",
+        "ModelListGP",
+        "NondominatedPartitioning",
+        "Normalize",
+        "ProbabilityOfImprovement",
+        "SingleTaskGP",
+        "Standardize",
+        "SumMarginalLogLikelihood",
+        "UpperConfidenceBound",
+        "fit_gpytorch_mll",
+        "is_non_dominated",
+        "optimize_acqf",
+        "qExpectedHypervolumeImprovement",
+        "qExpectedImprovement",
+    )
+    modules_before = {
+        name: sys.modules.get(name) for name in (owner, "torch", "botorch", "gpytorch")
+    }
+    index = ledger._AuthorityImportClosureSourceIndex({}, {}, source_closure_candidate=True)
+    for export in exports:
+        result = ledger._source_module_import_route_candidate(
+            root, owner, export, directory_entries={}, source_index=index, discovery_only=True
+        )
+        assert result.route == ("module", owner, None)
+        assert result.binding_basis == "source_expression"
+        with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported direct source binding"):
+            ledger._source_module_import_route(
+                root, owner, export, directory_entries={}, source_index=index
+            )
+    with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported direct source binding"):
+        ledger._source_module_import_route_candidate(
+            root,
+            owner,
+            "ExactMarginalLogLikelihood",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex({}, {}),
+            discovery_only=True,
+        )
+
+    assert all(sys.modules.get(name) is previous for name, previous in modules_before.items())
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        (
+            (
+                "from gpytorch.mlls import ExactMarginalLogLikelihood, SumMarginalLogLikelihood",
+                "from gpytorch.mlls import SumMarginalLogLikelihood",
+            ),
+        ),
+        (
+            (
+                "if torch is None:  # type: ignore[truthy-function]\n        raise RuntimeError",
+                "if torch is not None:  # type: ignore[truthy-function]\n        raise RuntimeError",
+            ),
+        ),
+        (
+            (
+                "    from botorch import fit_gpytorch_mll",
+                "    note_selection()\n    from botorch import fit_gpytorch_mll",
+            ),
+        ),
+        (("BOTORCH_IMPORT_ERROR = exc", "BOTORCH_IMPORT_ERROR = None"),),
+        (("def require_torch()", "torch = None\n\n\ndef require_torch()"),),
+        (("def require_torch()", "RuntimeError = Exception\n\n\ndef require_torch()"),),
+        (
+            (
+                "def require_torch()",
+                "TYPE_CHECKING = True\nif TYPE_CHECKING:\n"
+                "    RuntimeError = Exception\n\ndef require_torch()",
+            ),
+        ),
+        (("def require_torch()", "globals()['torch'] = None\n\n\ndef require_torch()"),),
+        (
+            (
+                "from botorch import fit_gpytorch_mll",
+                "from botorch import fit_gpytorch_mll as RuntimeError",
+            ),
+            ("fit_gpytorch_mll = None", "RuntimeError = None"),
+        ),
+    ],
+    ids=(
+        "import_removed",
+        "opposite_guard",
+        "extra_success_effect",
+        "caught_cause_replaced",
+        "prerequisite_rebound",
+        "guard_exception_rebound",
+        "outer_conditional_exception_rebound",
+        "indirect_outer_rebind",
+        "guard_exception_bound_in_arm",
+    ),
+)
+def test_n11_atomic_optional_source_candidate_requires_the_complete_arm(
+    tmp_path: Path, changes: tuple[tuple[str, str], ...]
+) -> None:
+    """A remaining None slot does not name a provider when the arm is invalid."""
+
+    root = ledger._loaded_policy_engine_root()
+    source = (root / "src/polisyos/scientist/methods/search/strategies/_deps.py").read_text()
+    for original, replacement in changes:
+        assert source.count(original) == 1
+        source = source.replace(original, replacement)
+
+    package = tmp_path / "tools"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "_deps.py").write_text(source)
+
+    with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported direct source binding"):
+        ledger._source_module_import_route_candidate(
+            tmp_path,
+            "tools._deps",
+            "ExactMarginalLogLikelihood",
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, source_closure_candidate=True
+            ),
+            discovery_only=True,
+        )
+
+
 def test_n11_callable_facades_have_only_finite_cold_candidates() -> None:
     """The N11 source view keeps actual initialization and child routes unqualified."""
     root = ledger._loaded_policy_engine_root()

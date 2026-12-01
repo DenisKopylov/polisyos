@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+import polisyos.scientist.methods.search.strategies._deps as _deps
 from polisyos.common.logger import get_logger
 
 logger = get_logger(__name__)
@@ -67,11 +68,8 @@ class EnsembleSurrogate:
             from polisyos.scientist.methods.search.strategies._deps import (
                 fit_gpytorch_mll as _fit,
             )
-            from polisyos.scientist.methods.search.strategies._deps import (
-                require_torch,
-            )
 
-            self._torch = require_torch()
+            self._torch = _deps.require_torch()
             self._SGP = _SGP
             self._Normalize = _Norm
             self._Standardize = _Std

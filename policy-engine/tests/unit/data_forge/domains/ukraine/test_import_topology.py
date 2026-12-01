@@ -167,16 +167,22 @@ _FACADE = "polisyos.data_forge.domains.ukraine"
 
 def test_facade_preserves_every_legacy_provider_identity() -> None:
     facade = importlib.import_module(_FACADE)
-    expected = {
-        **_EXPECTED_EXPORTS,
-        **{name: (module, None) for name, module in _EXPECTED_CHILD_MODULES.items()},
-    }
     assert facade.__all__ == list(_EXPECTED_ALL)
-    assert expected == facade._LAZY_EXPORTS
-    for name, (module_name, attribute_name) in expected.items():
+    expected_exports = {
+        name: (_FACADE + module_name, attribute_name)
+        for name, (module_name, attribute_name) in _EXPECTED_EXPORTS.items()
+    }
+    expected_modules = {
+        name: _FACADE + module_name for name, module_name in _EXPECTED_CHILD_MODULES.items()
+    }
+    assert expected_exports == facade._LAZY_EXPORTS
+    assert expected_modules == facade._LAZY_MODULE_EXPORTS
+    assert {*_EXPECTED_EXPORTS, *_EXPECTED_CHILD_MODULES} <= set(dir(facade))
+    for name, module_name in _EXPECTED_CHILD_MODULES.items():
+        assert getattr(facade, name) is importlib.import_module(module_name, facade.__name__)
+    for name, (module_name, attribute_name) in _EXPECTED_EXPORTS.items():
         module = importlib.import_module(module_name, facade.__name__)
-        provider = module if attribute_name is None else getattr(module, attribute_name)
-        assert getattr(facade, name) is provider
+        assert getattr(facade, name) is getattr(module, attribute_name)
 
 
 @pytest.mark.parametrize(

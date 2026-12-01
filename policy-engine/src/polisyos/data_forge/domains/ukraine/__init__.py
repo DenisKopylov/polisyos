@@ -5,58 +5,90 @@ from __future__ import annotations
 from importlib import import_module
 from typing import TYPE_CHECKING
 
-_LAZY_EXPORTS: dict[str, tuple[str, str | None]] = {
-    "UKRAINE_ASSET_GROUP": (".assets", "UKRAINE_ASSET_GROUP"),
-    "UKRAINE_DEMOGRAPHY_DONOR_POOL_KEY": (".assets", "UKRAINE_DEMOGRAPHY_DONOR_POOL_KEY"),
-    "UKRAINE_DEMOGRAPHY_PRIORS_KEY": (".assets", "UKRAINE_DEMOGRAPHY_PRIORS_KEY"),
+_PROVIDER_PACKAGE = "polisyos.data_forge.domains.ukraine"
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "UKRAINE_ASSET_GROUP": (_PROVIDER_PACKAGE + ".assets", "UKRAINE_ASSET_GROUP"),
+    "UKRAINE_DEMOGRAPHY_DONOR_POOL_KEY": (
+        _PROVIDER_PACKAGE + ".assets",
+        "UKRAINE_DEMOGRAPHY_DONOR_POOL_KEY",
+    ),
+    "UKRAINE_DEMOGRAPHY_PRIORS_KEY": (
+        _PROVIDER_PACKAGE + ".assets",
+        "UKRAINE_DEMOGRAPHY_PRIORS_KEY",
+    ),
     "UKRAINE_DEMOGRAPHY_SOURCE_INVENTORY_KEY": (
-        ".assets",
+        _PROVIDER_PACKAGE + ".assets",
         "UKRAINE_DEMOGRAPHY_SOURCE_INVENTORY_KEY",
     ),
-    "UKRAINE_DEMOGRAPHY_TARGETS_KEY": (".assets", "UKRAINE_DEMOGRAPHY_TARGETS_KEY"),
-    "UKRAINE_NORMALIZED_SOURCES_KEY": (".assets", "UKRAINE_NORMALIZED_SOURCES_KEY"),
-    "UKRAINE_RAW_SOURCES_KEY": (".assets", "UKRAINE_RAW_SOURCES_KEY"),
-    "UKRAINE_READINESS_KEY": (".assets", "UKRAINE_READINESS_KEY"),
-    "UKRAINE_SOURCE_CONFIG_KEY": (".assets", "UKRAINE_SOURCE_CONFIG_KEY"),
-    "UKRAINE_STATIC_AGING_INPUTS_KEY": (".assets", "UKRAINE_STATIC_AGING_INPUTS_KEY"),
-    "REAL_BACKTEST_BUNDLE_CONTRACT_FQN": (".contracts", "REAL_BACKTEST_BUNDLE_CONTRACT_FQN"),
-    "RealBacktestBundleContract": (".contracts", "RealBacktestBundleContract"),
-    "DemographyRoleProjection": (".demography", "DemographyRoleProjection"),
-    "DemographySourceEvidence": (".demography", "DemographySourceEvidence"),
-    "DemographySourceRequest": (".demography", "DemographySourceRequest"),
-    "HistoricalLayoutRequest": (".demography", "HistoricalLayoutRequest"),
-    "InventorySourceRequest": (".demography", "InventorySourceRequest"),
-    "SourceResolutionRefusalError": (".demography", "SourceResolutionRefusalError"),
-    "UkraineDemographyArtifacts": (".demography", "UkraineDemographyArtifacts"),
-    "load_demography_artifacts": (".demography", "load_demography_artifacts"),
-    "load_donor_pool": (".demography", "load_donor_pool"),
-    "load_reconciled_targets": (".demography", "load_reconciled_targets"),
-    "load_transition_priors": (".demography", "load_transition_priors"),
-    "UkraineReadinessSummary": (".shadow", "UkraineReadinessSummary"),
-    "UkraineShadowArtifact": (".shadow", "UkraineShadowArtifact"),
-    "UkraineShadowBundle": (".shadow", "UkraineShadowBundle"),
-    "UkraineShadowDiff": (".shadow", "UkraineShadowDiff"),
-    "UkraineSourceSummary": (".shadow", "UkraineSourceSummary"),
-    "compare_ukraine_shadow_bundles": (".shadow", "compare_ukraine_shadow_bundles"),
-    "load_ukraine_shadow_bundle": (".shadow", "load_ukraine_shadow_bundle"),
-    "UkraineLexPreShardDiff": (".sharding", "UkraineLexPreShardDiff"),
-    "UkraineLexPreShardSummary": (".sharding", "UkraineLexPreShardSummary"),
-    "UkraineLexShardEntry": (".sharding", "UkraineLexShardEntry"),
-    "UkraineLexShardPassSummary": (".sharding", "UkraineLexShardPassSummary"),
-    "compare_lex_pre_shard_summaries": (".sharding", "compare_lex_pre_shard_summaries"),
-    "infer_lex_snapshot_label": (".sharding", "infer_lex_snapshot_label"),
-    "lex_pre_shard_index": (".sharding", "lex_pre_shard_index"),
-    "lex_pre_shard_pass_name": (".sharding", "lex_pre_shard_pass_name"),
-    "load_lex_pre_shard_summary": (".sharding", "load_lex_pre_shard_summary"),
-    "build_static_aging_state": (".static_aging", "build_static_aging_state"),
-    "assets": (".assets", None),
-    "contracts": (".contracts", None),
-    "demography": (".demography", None),
-    "manifests": (".manifests", None),
-    "models": (".models", None),
-    "shadow": (".shadow", None),
-    "sharding": (".sharding", None),
-    "static_aging": (".static_aging", None),
+    "UKRAINE_DEMOGRAPHY_TARGETS_KEY": (
+        _PROVIDER_PACKAGE + ".assets",
+        "UKRAINE_DEMOGRAPHY_TARGETS_KEY",
+    ),
+    "UKRAINE_NORMALIZED_SOURCES_KEY": (
+        _PROVIDER_PACKAGE + ".assets",
+        "UKRAINE_NORMALIZED_SOURCES_KEY",
+    ),
+    "UKRAINE_RAW_SOURCES_KEY": (_PROVIDER_PACKAGE + ".assets", "UKRAINE_RAW_SOURCES_KEY"),
+    "UKRAINE_READINESS_KEY": (_PROVIDER_PACKAGE + ".assets", "UKRAINE_READINESS_KEY"),
+    "UKRAINE_SOURCE_CONFIG_KEY": (_PROVIDER_PACKAGE + ".assets", "UKRAINE_SOURCE_CONFIG_KEY"),
+    "UKRAINE_STATIC_AGING_INPUTS_KEY": (
+        _PROVIDER_PACKAGE + ".assets",
+        "UKRAINE_STATIC_AGING_INPUTS_KEY",
+    ),
+    "REAL_BACKTEST_BUNDLE_CONTRACT_FQN": (
+        _PROVIDER_PACKAGE + ".contracts",
+        "REAL_BACKTEST_BUNDLE_CONTRACT_FQN",
+    ),
+    "RealBacktestBundleContract": (_PROVIDER_PACKAGE + ".contracts", "RealBacktestBundleContract"),
+    "DemographyRoleProjection": (_PROVIDER_PACKAGE + ".demography", "DemographyRoleProjection"),
+    "DemographySourceEvidence": (_PROVIDER_PACKAGE + ".demography", "DemographySourceEvidence"),
+    "DemographySourceRequest": (_PROVIDER_PACKAGE + ".demography", "DemographySourceRequest"),
+    "HistoricalLayoutRequest": (_PROVIDER_PACKAGE + ".demography", "HistoricalLayoutRequest"),
+    "InventorySourceRequest": (_PROVIDER_PACKAGE + ".demography", "InventorySourceRequest"),
+    "SourceResolutionRefusalError": (
+        _PROVIDER_PACKAGE + ".demography",
+        "SourceResolutionRefusalError",
+    ),
+    "UkraineDemographyArtifacts": (_PROVIDER_PACKAGE + ".demography", "UkraineDemographyArtifacts"),
+    "load_demography_artifacts": (_PROVIDER_PACKAGE + ".demography", "load_demography_artifacts"),
+    "load_donor_pool": (_PROVIDER_PACKAGE + ".demography", "load_donor_pool"),
+    "load_reconciled_targets": (_PROVIDER_PACKAGE + ".demography", "load_reconciled_targets"),
+    "load_transition_priors": (_PROVIDER_PACKAGE + ".demography", "load_transition_priors"),
+    "UkraineReadinessSummary": (_PROVIDER_PACKAGE + ".shadow", "UkraineReadinessSummary"),
+    "UkraineShadowArtifact": (_PROVIDER_PACKAGE + ".shadow", "UkraineShadowArtifact"),
+    "UkraineShadowBundle": (_PROVIDER_PACKAGE + ".shadow", "UkraineShadowBundle"),
+    "UkraineShadowDiff": (_PROVIDER_PACKAGE + ".shadow", "UkraineShadowDiff"),
+    "UkraineSourceSummary": (_PROVIDER_PACKAGE + ".shadow", "UkraineSourceSummary"),
+    "compare_ukraine_shadow_bundles": (
+        _PROVIDER_PACKAGE + ".shadow",
+        "compare_ukraine_shadow_bundles",
+    ),
+    "load_ukraine_shadow_bundle": (_PROVIDER_PACKAGE + ".shadow", "load_ukraine_shadow_bundle"),
+    "UkraineLexPreShardDiff": (_PROVIDER_PACKAGE + ".sharding", "UkraineLexPreShardDiff"),
+    "UkraineLexPreShardSummary": (_PROVIDER_PACKAGE + ".sharding", "UkraineLexPreShardSummary"),
+    "UkraineLexShardEntry": (_PROVIDER_PACKAGE + ".sharding", "UkraineLexShardEntry"),
+    "UkraineLexShardPassSummary": (_PROVIDER_PACKAGE + ".sharding", "UkraineLexShardPassSummary"),
+    "compare_lex_pre_shard_summaries": (
+        _PROVIDER_PACKAGE + ".sharding",
+        "compare_lex_pre_shard_summaries",
+    ),
+    "infer_lex_snapshot_label": (_PROVIDER_PACKAGE + ".sharding", "infer_lex_snapshot_label"),
+    "lex_pre_shard_index": (_PROVIDER_PACKAGE + ".sharding", "lex_pre_shard_index"),
+    "lex_pre_shard_pass_name": (_PROVIDER_PACKAGE + ".sharding", "lex_pre_shard_pass_name"),
+    "load_lex_pre_shard_summary": (_PROVIDER_PACKAGE + ".sharding", "load_lex_pre_shard_summary"),
+    "build_static_aging_state": (_PROVIDER_PACKAGE + ".static_aging", "build_static_aging_state"),
+}
+
+_LAZY_MODULE_EXPORTS: dict[str, str] = {
+    "assets": _PROVIDER_PACKAGE + ".assets",
+    "contracts": _PROVIDER_PACKAGE + ".contracts",
+    "demography": _PROVIDER_PACKAGE + ".demography",
+    "manifests": _PROVIDER_PACKAGE + ".manifests",
+    "models": _PROVIDER_PACKAGE + ".models",
+    "shadow": _PROVIDER_PACKAGE + ".shadow",
+    "sharding": _PROVIDER_PACKAGE + ".sharding",
+    "static_aging": _PROVIDER_PACKAGE + ".static_aging",
 }
 
 __all__ = [
@@ -105,18 +137,25 @@ __all__ = [
 
 def __getattr__(name: str) -> object:
     """Resolve the historical compatibility surface to its original provider."""
-    if name not in _LAZY_EXPORTS:
+    is_module = name in _LAZY_MODULE_EXPORTS
+    if is_module:
+        module_name = _LAZY_MODULE_EXPORTS[name]
+        export_name = name
+    elif name in _LAZY_EXPORTS:
+        module_name, export_name = _LAZY_EXPORTS[name]
+    else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module_name, export_name = _LAZY_EXPORTS[name]
-    module = import_module(module_name, __name__)
-    value = module if export_name is None else getattr(module, export_name)
+    module = import_module(module_name)
+    value = module
+    if not is_module:
+        value = getattr(module, export_name)
     globals()[name] = value
     return value
 
 
 def __dir__() -> list[str]:
     """List the compatibility surface without importing its providers."""
-    return sorted({*globals(), *_LAZY_EXPORTS})
+    return sorted({*globals(), *_LAZY_EXPORTS, *_LAZY_MODULE_EXPORTS})
 
 
 if TYPE_CHECKING:

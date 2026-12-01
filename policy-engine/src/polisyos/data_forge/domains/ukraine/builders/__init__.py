@@ -78,76 +78,114 @@ if TYPE_CHECKING:
     )
     STAGE_BUILDERS: dict[StageId, Callable[[PipelineConfig], StageBuildResult]]
 
-_LAZY_EXPORTS: dict[str, tuple[str, str | None]] = {
-    "_bindings_validation": (".bindings_validation", None),
-    "_common": (".common", None),
-    "_demography": (".demography", None),
-    "_io": (".io", None),
-    "_observation": (".observation", None),
-    "_sources": (".sources", None),
-    "MONTHLY_END_MONTH": (".observation", "MONTHLY_END_MONTH"),
-    "OBSERVATION_FRAME_COLUMNS": (".observation", "OBSERVATION_FRAME_COLUMNS"),
-    "MemoryAwareScheduler": (".common", "MemoryAwareScheduler"),
-    "ScheduledTask": (".common", "ScheduledTask"),
-    "StageBuildResult": (".contracts", "StageBuildResult"),
-    "build_d3_stage": (".demography", "build_d3_stage"),
+_PROVIDER_PACKAGE = "polisyos.data_forge.domains.ukraine.builders"
+
+_LAZY_MODULE_EXPORTS: dict[str, str] = {
+    "_bindings_validation": _PROVIDER_PACKAGE + ".bindings_validation",
+    "_common": _PROVIDER_PACKAGE + ".common",
+    "_demography": _PROVIDER_PACKAGE + ".demography",
+    "_io": _PROVIDER_PACKAGE + ".io",
+    "_observation": _PROVIDER_PACKAGE + ".observation",
+    "_sources": _PROVIDER_PACKAGE + ".sources",
+}
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "MONTHLY_END_MONTH": (_PROVIDER_PACKAGE + ".observation", "MONTHLY_END_MONTH"),
+    "OBSERVATION_FRAME_COLUMNS": (_PROVIDER_PACKAGE + ".observation", "OBSERVATION_FRAME_COLUMNS"),
+    "MemoryAwareScheduler": (_PROVIDER_PACKAGE + ".common", "MemoryAwareScheduler"),
+    "ScheduledTask": (_PROVIDER_PACKAGE + ".common", "ScheduledTask"),
+    "StageBuildResult": (_PROVIDER_PACKAGE + ".contracts", "StageBuildResult"),
+    "build_d3_stage": (_PROVIDER_PACKAGE + ".demography", "build_d3_stage"),
     "build_demography_source_inventory_stage": (
-        ".demography_inventory",
+        _PROVIDER_PACKAGE + ".demography_inventory",
         "build_demography_source_inventory_stage",
     ),
-    "build_d4_stage": (".governance_handoff", "build_d4_stage"),
-    "build_d5_stage": (".release", "build_d5_stage"),
-    "build_d0_p0_stage": (".sources", "build_d0_p0_stage"),
-    "build_d1_stage": (".sources", "build_d1_stage"),
-    "build_d2_stage": (".sources", "build_d2_stage"),
+    "build_d4_stage": (_PROVIDER_PACKAGE + ".governance_handoff", "build_d4_stage"),
+    "build_d5_stage": (_PROVIDER_PACKAGE + ".release", "build_d5_stage"),
+    "build_d0_p0_stage": (_PROVIDER_PACKAGE + ".sources", "build_d0_p0_stage"),
+    "build_d1_stage": (_PROVIDER_PACKAGE + ".sources", "build_d1_stage"),
+    "build_d2_stage": (_PROVIDER_PACKAGE + ".sources", "build_d2_stage"),
     "_build_synthetic_multiscale_payload": (
-        ".bindings_validation",
+        _PROVIDER_PACKAGE + ".bindings_validation",
         "_build_synthetic_multiscale_payload",
     ),
-    "_collect_graph_node_ids": (".common", "_collect_graph_node_ids"),
-    "_compact_locator_value": (".common", "_compact_locator_value"),
-    "_directory_file_size_gib": (".io", "_directory_file_size_gib"),
-    "_ensure_agent_numeric_columns": (".common", "_ensure_agent_numeric_columns"),
+    "_collect_graph_node_ids": (_PROVIDER_PACKAGE + ".common", "_collect_graph_node_ids"),
+    "_compact_locator_value": (_PROVIDER_PACKAGE + ".common", "_compact_locator_value"),
+    "_directory_file_size_gib": (_PROVIDER_PACKAGE + ".io", "_directory_file_size_gib"),
+    "_ensure_agent_numeric_columns": (
+        _PROVIDER_PACKAGE + ".common",
+        "_ensure_agent_numeric_columns",
+    ),
     "_extract_unresolved_identity_rows": (
-        ".bindings_validation",
+        _PROVIDER_PACKAGE + ".bindings_validation",
         "_extract_unresolved_identity_rows",
     ),
-    "_filter_identity_bridge_inputs": (".bindings_validation", "_filter_identity_bridge_inputs"),
-    "_graph_arrays_from_edges": (".common", "_graph_arrays_from_edges"),
-    "_kernel_safe_id": (".common", "_kernel_safe_id"),
-    "_link_participants": (".bindings_validation", "_link_participants"),
-    "_load_source_frame": (".io", "_load_source_frame"),
+    "_filter_identity_bridge_inputs": (
+        _PROVIDER_PACKAGE + ".bindings_validation",
+        "_filter_identity_bridge_inputs",
+    ),
+    "_graph_arrays_from_edges": (_PROVIDER_PACKAGE + ".common", "_graph_arrays_from_edges"),
+    "_kernel_safe_id": (_PROVIDER_PACKAGE + ".common", "_kernel_safe_id"),
+    "_link_participants": (_PROVIDER_PACKAGE + ".bindings_validation", "_link_participants"),
+    "_load_source_frame": (_PROVIDER_PACKAGE + ".io", "_load_source_frame"),
     "_participant_resolution_coverage": (
-        ".bindings_validation",
+        _PROVIDER_PACKAGE + ".bindings_validation",
         "_participant_resolution_coverage",
     ),
-    "_read_parquet_frame": (".io", "_read_parquet_frame"),
-    "_reindex_edge_arrays_to_node_subset": (".common", "_reindex_edge_arrays_to_node_subset"),
-    "_resolve_agent_id": (".bindings_validation", "_resolve_agent_id"),
-    "_resolve_agent_lookup": (".bindings_validation", "_resolve_agent_lookup"),
-    "_select_contract_graph_node_ids": (".common", "_select_contract_graph_node_ids"),
-    "_stream_parquet_numeric_column_stats": (".io", "_stream_parquet_numeric_column_stats"),
-    "_validation_subset": (".bindings_validation", "_validation_subset"),
-    "_write_frame": (".io", "_write_frame"),
-    "_write_json": (".io", "_write_json"),
-    "_aggregate_employment_admin_panel": (".demography", "_aggregate_employment_admin_panel"),
+    "_read_parquet_frame": (_PROVIDER_PACKAGE + ".io", "_read_parquet_frame"),
+    "_reindex_edge_arrays_to_node_subset": (
+        _PROVIDER_PACKAGE + ".common",
+        "_reindex_edge_arrays_to_node_subset",
+    ),
+    "_resolve_agent_id": (_PROVIDER_PACKAGE + ".bindings_validation", "_resolve_agent_id"),
+    "_resolve_agent_lookup": (_PROVIDER_PACKAGE + ".bindings_validation", "_resolve_agent_lookup"),
+    "_select_contract_graph_node_ids": (
+        _PROVIDER_PACKAGE + ".common",
+        "_select_contract_graph_node_ids",
+    ),
+    "_stream_parquet_numeric_column_stats": (
+        _PROVIDER_PACKAGE + ".io",
+        "_stream_parquet_numeric_column_stats",
+    ),
+    "_validation_subset": (_PROVIDER_PACKAGE + ".bindings_validation", "_validation_subset"),
+    "_write_frame": (_PROVIDER_PACKAGE + ".io", "_write_frame"),
+    "_write_json": (_PROVIDER_PACKAGE + ".io", "_write_json"),
+    "_aggregate_employment_admin_panel": (
+        _PROVIDER_PACKAGE + ".demography",
+        "_aggregate_employment_admin_panel",
+    ),
     "_build_household_distribution_observation_panel": (
-        ".demography",
+        _PROVIDER_PACKAGE + ".demography",
         "_build_household_distribution_observation_panel",
     ),
-    "_build_labor_validation_artifacts": (".demography", "_build_labor_validation_artifacts"),
-    "_period_series_to_iso_bounds": (".observation", "_period_series_to_iso_bounds"),
-    "_period_to_dates": (".observation", "_period_to_dates"),
+    "_build_labor_validation_artifacts": (
+        _PROVIDER_PACKAGE + ".demography",
+        "_build_labor_validation_artifacts",
+    ),
+    "_period_series_to_iso_bounds": (
+        _PROVIDER_PACKAGE + ".observation",
+        "_period_series_to_iso_bounds",
+    ),
+    "_period_to_dates": (_PROVIDER_PACKAGE + ".observation", "_period_to_dates"),
     "_augment_lookup_with_identity_bridge": (
-        ".bindings_validation",
+        _PROVIDER_PACKAGE + ".bindings_validation",
         "_augment_lookup_with_identity_bridge",
     ),
-    "_build_edr_identity_bridge": (".bindings_validation", "_build_edr_identity_bridge"),
-    "_build_unique_name_lookup": (".bindings_validation", "_build_unique_name_lookup"),
-    "_entity_scope_identity": (".sources", "_entity_scope_identity"),
-    "_identity_resolution_cohort_rows": (".sources", "_identity_resolution_cohort_rows"),
-    "_select_procurement_frame": (".io", "_select_procurement_frame"),
-    "StageId": ("..models", "StageId"),
+    "_build_edr_identity_bridge": (
+        _PROVIDER_PACKAGE + ".bindings_validation",
+        "_build_edr_identity_bridge",
+    ),
+    "_build_unique_name_lookup": (
+        _PROVIDER_PACKAGE + ".bindings_validation",
+        "_build_unique_name_lookup",
+    ),
+    "_entity_scope_identity": (_PROVIDER_PACKAGE + ".sources", "_entity_scope_identity"),
+    "_identity_resolution_cohort_rows": (
+        _PROVIDER_PACKAGE + ".sources",
+        "_identity_resolution_cohort_rows",
+    ),
+    "_select_procurement_frame": (_PROVIDER_PACKAGE + ".io", "_select_procurement_frame"),
+    "StageId": ("polisyos.data_forge.domains.ukraine.models", "StageId"),
 }
 
 __all__ = (
@@ -187,18 +225,26 @@ def _stage_builders() -> dict[StageId, Callable[[PipelineConfig], StageBuildResu
 
 def __getattr__(name: str) -> object:
     """Resolve one retained name, or activate the stage registry on explicit access."""
+    value: object
     if name == "STAGE_BUILDERS":
         value = _stage_builders()
-    elif name in _LAZY_EXPORTS:
-        module_name, export_name = _LAZY_EXPORTS[name]
-        module = import_module(module_name, __name__)
-        value = module if export_name is None else getattr(module, export_name)
     else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        is_module = name in _LAZY_MODULE_EXPORTS
+        if is_module:
+            module_name = _LAZY_MODULE_EXPORTS[name]
+            export_name = name
+        elif name in _LAZY_EXPORTS:
+            module_name, export_name = _LAZY_EXPORTS[name]
+        else:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        module = import_module(module_name)
+        value = module
+        if not is_module:
+            value = getattr(module, export_name)
     globals()[name] = value
     return value
 
 
 def __dir__() -> list[str]:
     """List retained names without importing their implementation modules."""
-    return sorted({*globals(), *_LAZY_EXPORTS, "STAGE_BUILDERS"})
+    return sorted({*globals(), *_LAZY_EXPORTS, *_LAZY_MODULE_EXPORTS, "STAGE_BUILDERS"})

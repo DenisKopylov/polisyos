@@ -17,6 +17,22 @@ jobs:
   runtime-http:
     name: Standard PR / Runtime HTTP
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        # Docker Official Image postgres:16.15 OCI index, pinned to the verified registry digest.
+        # Its linux/amd64 child manifest is sha256:43f9275df91e012c3da3d86bea5d7bb5e67a473296cc906c5f9e80b8176b1a37.
+        image: postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+        env:
+          POSTGRES_DB: polisyos_test
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d polisyos_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     # The retained serial suite reached only 13% before the previous job limit.
     timeout-minutes: 150
     defaults:
@@ -51,10 +67,53 @@ jobs:
           opa check --strict ops/cloud/helm/polisyos-cell/policies
           opa test --fail-on-empty ops/cloud/helm/polisyos-cell/policies ops/policy/policies/*_test.rego
 
+      - name: Run retained PostgreSQL concurrency and cancellation cases
+        env:
+          POLISYOS_TEST_PG_DSN: postgresql://postgres:postgres@127.0.0.1:5432/polisyos_test
+          POLISYOS_DS9_REQUIRE_PG: "1"
+          POLISYOS_TEST_C57_DISPOSABLE_PG_DSN: postgresql://postgres:postgres@127.0.0.1:5432/polisyos_test
+          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/policyos-runtime-postgres-venv
+          UV_NO_BUILD_PACKAGE: pillow
+        run: |
+          set -euo pipefail
+          test -n "$POLISYOS_TEST_PG_DSN"
+          test "$POLISYOS_DS9_REQUIRE_PG" = "1"
+          test -n "$POLISYOS_TEST_C57_DISPOSABLE_PG_DSN"
+          uv sync --frozen --extra lint --extra test --extra runtime --extra multi-tenant
+          mkdir -p _build/.tmp/test-reports
+          uv run --no-sync pytest -q --junitxml=_build/.tmp/test-reports/runtime-postgres.xml \
+            tests/unit/runtime/http/test_runtime_postgres_linearizability.py::test_postgres_acquisition_frontier_cas_race_is_linearizable \
+            tests/unit/runtime/http/test_control_cancel_postgres.py::test_pg_pending_cancel_persists_without_a_lease_owner \
+            'tests/unit/runtime/http/test_control_cancel_postgres.py::test_pg_progress_cancel_serializes_without_losing_cancellation_or_prior_progress[progress]' \
+            tests/unit/runtime/http/test_control_cancel_postgres.py::test_pg_identical_cancel_retry_reconciles_the_committed_winner
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("_build/.tmp/test-reports/runtime-postgres.xml").findall(".//testcase")
+          expected = {
+              "test_postgres_acquisition_frontier_cas_race_is_linearizable",
+              "test_pg_pending_cancel_persists_without_a_lease_owner",
+              "test_pg_progress_cancel_serializes_without_losing_cancellation_or_prior_progress[progress]",
+              "test_pg_identical_cancel_retry_reconciles_the_committed_winner",
+          }
+          names = {case.attrib.get("name", "") for case in cases}
+          if len(cases) != 4 or names != expected or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit(f"PostgreSQL selector JUnit mismatch: count={len(cases)}, names={sorted(names)}")
+          PY
+
+      - name: Upload retained PostgreSQL JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junit-runtime-postgres
+          path: policy-engine/_build/.tmp/test-reports/runtime-postgres.xml
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Run runtime HTTP suite
         run: |
           mkdir -p _build/.tmp/test-reports
-          uv run pytest -vv tests/unit/runtime/http -m "not quarantine" --durations=25 --junitxml=_build/.tmp/test-reports/runtime-http.xml
+          uv run pytest -vv tests/unit/runtime/http -m "not quarantine" --durations=25 --maxfail=16 --tb=short --junitxml=_build/.tmp/test-reports/runtime-http.xml
 
       - name: Upload runtime HTTP JUnit
         if: always()

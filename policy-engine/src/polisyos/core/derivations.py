@@ -3385,14 +3385,7 @@ def _bounded_recipe_replay(
         reserved_edges=len(recipe.inputs),
         reserved_points=len(recipe.context.years),
     )
-    depth = max(
-        (
-            replay.preflight(_projection_ref(item.certificate))
-            for item in recipe.inputs
-            if item.certificate is not None
-        ),
-        default=0,
-    )
+    depth = replay.preflight_input_depth(recipe.inputs)
     if depth + 1 > replay.limits.max_depth:
         raise DerivationRefusalError(
             DerivationRefusalCode.INPUT_ARTIFACT_DRIFT, "combined recipe depth budget exceeded"
@@ -3506,14 +3499,7 @@ def materialize_composition(
 def _materialize_composition(
     store: artifacts.FileSystemCAS, recipe: CompositionRecipe, replay: _CompositionReplay
 ) -> CompositionMaterialization:
-    prior_depth = max(
-        (
-            replay.preflight(_projection_ref(item.certificate))
-            for item in recipe.inputs
-            if item.certificate is not None
-        ),
-        default=0,
-    )
+    prior_depth = replay.preflight_input_depth(recipe.inputs)
     if prior_depth + 1 > replay.limits.max_depth:
         raise DerivationRefusalError(
             DerivationRefusalCode.INPUT_ARTIFACT_DRIFT, "combined composition depth budget exceeded"
@@ -3600,6 +3586,17 @@ class _CompositionReplay:
         self.edges = reserved_edges
         self.points = reserved_points
         self.sources: set[tuple[str, str, str, str]] = set()
+
+    def preflight_input_depth(self, inputs: tuple[CompositionRecipeInput, ...]) -> int:
+        """Preflight every certified input and return the greatest ancestor depth."""
+        depth: int | None = None
+        for item in inputs:
+            if item.certificate is None:
+                continue
+            input_depth = self.preflight(_projection_ref(item.certificate))
+            if depth is None or input_depth > depth:
+                depth = input_depth
+        return depth if depth is not None else 0
 
     def preflight(
         self, ref: artifacts.ArtifactRef, *, selected_recipe: CompositionRecipe | None = None

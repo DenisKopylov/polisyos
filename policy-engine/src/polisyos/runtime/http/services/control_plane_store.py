@@ -9284,7 +9284,7 @@ class ControlPlaneStore:
                 UPDATE control_jobs SET state = 'cancelled', finished_at = ?,
                     lease_owner = NULL, lease_expires_at = NULL
                 WHERE job_id = ? AND state = ? AND attempt = ?
-                  AND ((? IS NULL AND lease_owner IS NULL) OR lease_owner = ?)
+                  AND ((CAST(? AS TEXT) IS NULL AND lease_owner IS NULL) OR lease_owner = ?)
                 """,
                 (
                     _iso(now),

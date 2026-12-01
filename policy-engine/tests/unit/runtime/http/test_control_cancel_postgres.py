@@ -103,6 +103,27 @@ def _stores(tmp_path: Path) -> tuple[ControlPlaneStore, ControlPlaneStore]:
     )
 
 
+def test_pg_pending_cancel_persists_without_a_lease_owner(tmp_path: Path) -> None:
+    store, _ = _stores(tmp_path)
+    job = _job(store)
+    proof = _cancellation_proof(job.job_id, operation_id="pg-pending-cancel")
+
+    cancelled = _sql_cancel(
+        store,
+        job_id=job.job_id,
+        authorization_proof=proof,
+        operation_id="pg-pending-cancel",
+    )
+
+    assert cancelled.state == "cancelled"
+    verified = store.get_cancelled_job_verified_record(job.job_id)
+    assert verified.state == "cancelled"
+    assert verified.lease_owner is None
+    assert verified.progress["cancellation"]["expected_lease_owner"] is None
+    late_lease = store.lease_next_job(worker_id="late-worker")
+    assert late_lease is None or late_lease.job_id != job.job_id
+
+
 @pytest.mark.parametrize("first", ["progress", "cancel"])
 def test_pg_progress_cancel_serializes_without_losing_cancellation_or_prior_progress(
     tmp_path: Path, first: str

@@ -1061,6 +1061,7 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
         self._calibration_state: dict[str, Any] = {}
         self._runtime_history = SelectionHistoryStore()
         self._runtime_predictor = RuntimePredictor()
+        self._runtime_predictor_record_count = 0
 
     @property
     def training_config(self) -> VOITrainingConfig:
@@ -1090,6 +1091,7 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
         disagreement: float | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> None:
+        """Record stage evidence for the next prediction, report, or snapshot."""
         features = _feature_vector(
             cheap_signal=cheap_signal,
             frontier_position=frontier_position,
@@ -1201,6 +1203,7 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
         self._calibration_state = dict(metrics)
 
     def snapshot(self) -> VOIModelSnapshot:
+        self._refresh_runtime_predictor()
         return VOIModelSnapshot(
             training_config=self._training_config,
             stage_costs={level: float(cost) for level, cost in self._stage_costs.items()},
@@ -1239,12 +1242,12 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
         scheduler._promotion_observations = list(snapshot.promotion_observations)
         scheduler._calibration_state = dict(snapshot.calibration_state)
         for observation in scheduler._observations:
-            scheduler._record_runtime_history(observation, refit=False)
-        if len(scheduler._runtime_history):
-            scheduler._runtime_predictor.fit(scheduler._runtime_history)
+            scheduler._record_runtime_history(observation)
+        scheduler._refresh_runtime_predictor()
         return scheduler
 
     def model_status(self) -> list[VOIModelStatus]:
+        self._refresh_runtime_predictor()
         stage_count = len(self._observations)
         promotion_count = len(self._promotion_observations)
         calibration_mode = str(self._calibration_state.get("routing_mode", "normal"))
@@ -1302,6 +1305,8 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
     ) -> list[SchedulingDecision]:
         if self._predictive_disabled():
             return super().prioritize(candidates, budget_remaining, frontier)
+        if len(candidates) > 0:
+            self._refresh_runtime_predictor()
 
         snapshot = frontier or ParetoSnapshot()
         decisions: list[SchedulingDecision] = []
@@ -1466,8 +1471,8 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
             cross_domain_weight=self._training_config.cross_domain_weight,
         )
 
-    def _record_runtime_history(self, observation: VOIObservation, *, refit: bool = True) -> None:
-        """Append an admitted observation and optionally refresh the runtime predictor."""
+    def _record_runtime_history(self, observation: VOIObservation) -> None:
+        """Append an admitted observation to the scheduler's runtime history."""
         if observation.actual_objective_value is None:
             return
         complexity = (
@@ -1489,8 +1494,14 @@ class PredictiveVOIScheduler(SimpleVOIScheduler):
                 failure_type="timeout" if observation.timeout_occurred else None,
             )
         )
-        if refit:
-            self._runtime_predictor.fit(self._runtime_history)
+
+    def _refresh_runtime_predictor(self) -> None:
+        """Fit the current append-only history once before reading or persisting it."""
+        record_count = len(self._runtime_history)
+        if record_count == self._runtime_predictor_record_count:
+            return
+        self._runtime_predictor.fit(self._runtime_history)
+        self._runtime_predictor_record_count = record_count
 
     def _predict_duration_seconds(
         self,

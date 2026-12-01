@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from polisyos.foundry.methods.selection.history import RuntimePredictor
+from polisyos.foundry.methods.selection.history import RuntimePredictor, SelectionHistoryStore
 from polisyos.scientist.methods.search.funnel.types import CheapSignalVector, FunnelStageResult
 from polisyos.scientist.methods.search.objective import GDPGrowthObjective
 from polisyos.scientist.methods.search.pareto_registry import (
@@ -451,9 +451,11 @@ def test_predictive_voi_snapshot_fits_runtime_history_once_after_admission(monke
     )
     scheduler.update_calibration_state({"routing_mode": "normal", "cohort": "fixture"})
 
-    assert fit_sizes == [1, 2, 3, 4, 5]
-    assert len(scheduler.snapshot().observations) == 6
-    assert scheduler.snapshot().observations[-1].actual_objective_value is None
+    assert fit_sizes == []
+    snapshot = scheduler.snapshot()
+    assert fit_sizes == [5]
+    assert len(snapshot.observations) == 6
+    assert snapshot.observations[-1].actual_objective_value is None
     assert len(scheduler._runtime_history.all_records()) == 5
     warm_history = scheduler._runtime_history.all_records()
     warm_predictions = {
@@ -482,7 +484,7 @@ def test_predictive_voi_snapshot_fits_runtime_history_once_after_admission(monke
     warm_decision = scheduler.prioritize([ticket], _budget(), frontier)[0]
 
     fit_sizes.clear()
-    restored = PredictiveVOIScheduler.from_snapshot(scheduler.snapshot())
+    restored = PredictiveVOIScheduler.from_snapshot(snapshot)
 
     assert fit_sizes == [5]
     assert restored.snapshot() == scheduler.snapshot()
@@ -494,6 +496,121 @@ def test_predictive_voi_snapshot_fits_runtime_history_once_after_admission(monke
         for level in (4, 5, 6)
     } == warm_predictions
     assert restored.prioritize([ticket], _budget(), frontier)[0] == warm_decision
+
+
+def test_predictive_voi_refits_once_for_each_consumed_history(monkeypatch) -> None:
+    scheduler = PredictiveVOIScheduler(stage_costs={3: Decimal("0.5"), 4: Decimal("1.0")})
+    objective = GDPGrowthObjective(expected_unit="fixture-unit")
+    fit_sizes: list[int] = []
+    original_fit = RuntimePredictor.fit
+    fit_unavailable = False
+
+    def counted_fit(self: RuntimePredictor, history: SelectionHistoryStore) -> None:
+        fit_sizes.append(len(history))
+        if fit_unavailable:
+            raise RuntimeError("runtime fit unavailable")
+        original_fit(self, history)
+
+    monkeypatch.setattr(RuntimePredictor, "fit", counted_fit)
+
+    def observe(
+        index: int,
+        stage_level: int,
+        seconds: float,
+        *,
+        bind_score: bool = True,
+        timed_out: bool = False,
+        cost: float | None = None,
+    ) -> None:
+        value = 0.3 + index / 20
+        source = {
+            "simulation_results": {"gdp_change": value},
+            "metric_units": {"gdp_change": "fixture-unit"},
+        }
+        score = objective.evaluate(source)
+        assert score.score_assessment is not None
+        scheduler.observe_stage_result(
+            candidate_id=f"row-{index}",
+            task_family="policy",
+            domain="fiscal",
+            tenant_hash="tenant",
+            stage_level=stage_level,
+            frontier_position="near_frontier",
+            cheap_signal=CheapSignalVector(
+                expected_value_proxy=value,
+                expected_information_gain=0.3,
+                uncertainty_prior=0.1 + index / 20,
+            ),
+            actual_objective_value=score.raw_value,
+            score_assessment=score.score_assessment if bind_score else None,
+            objective_source=source,
+            actual_promising=not timed_out,
+            duration_seconds=seconds,
+            compute_cost_usd=cost,
+            compute_cost_origin="unknown",
+            timeout_occurred=timed_out,
+        )
+
+    context = {"task_family": "policy", "domain": "fiscal", "tenant_hash": "tenant"}
+    tickets = [
+        _ticket(
+            candidate_hash=name,
+            next_level=level,
+            expected_value_proxy=proxy,
+            expected_information_gain=0.3,
+            context=context,
+        )
+        for name, level, proxy in (("fast", 3, 0.85), ("slow", 4, 0.63))
+    ]
+    frontier = ParetoSnapshot(
+        near_frontier_candidate_hashes=frozenset({"fast", "slow"}),
+        assessment_status="complete",
+    )
+
+    def decide():
+        return scheduler.prioritize(tickets, _budget(), frontier)
+
+    cold = decide()
+    assert [item.economics.estimated_wall_seconds for item in cold] == [0.0, 0.0]
+    assert fit_sizes == []
+    for index, (level, seconds) in enumerate(
+        ((3, 0.3), (4, 1.0), (3, 0.35), (4, 1.1), (3, 0.4), (4, 1.2)), start=1
+    ):
+        observe(index, level, seconds)
+    assert scheduler.prioritize([], _budget(), frontier) == []
+    assert fit_sizes == []
+
+    warm = decide()
+    assert [item.candidate_id for item in warm] == ["fast", "slow"]
+    durations = [item.economics.estimated_wall_seconds for item in warm]
+    assert durations[0] < durations[1]
+    assert decide() == warm
+    assert fit_sizes == [6]
+
+    observe(7, 4, 1.3, bind_score=False)
+    with pytest.raises(ValueError, match="cost amount and origin"):
+        observe(8, 4, 2.0, cost=1.0)
+    assert decide() == warm
+    assert fit_sizes == [6]
+
+    observe(9, 4, 5.0, timed_out=True)
+    assert fit_sizes == [6]
+    fit_unavailable = True
+    for read in (scheduler.snapshot, scheduler.model_status, decide):
+        with pytest.raises(RuntimeError, match="runtime fit unavailable"):
+            read()
+    assert fit_sizes == [6, 7, 7, 7]
+
+    fit_unavailable = False
+    status = next(
+        status for status in scheduler.model_status() if status.model_name == "runtime_timeout"
+    )
+    assert status.notes == ["runtime_predictor_fitted"]
+    refreshed = decide()
+    assert [item.candidate_id for item in refreshed] == ["fast", "slow"]
+    assert [item.economics.estimated_wall_seconds for item in refreshed] != durations
+    assert len(scheduler.snapshot().observations) == 8
+    assert fit_sizes == [6, 7, 7, 7, 7]
 
 
 def test_predictive_voi_falls_back_under_drift() -> None:

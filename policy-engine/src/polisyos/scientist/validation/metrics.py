@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
-from importlib import import_module
 from math import sqrt
 from types import ModuleType
 from typing import Any, ClassVar, Literal, cast
@@ -131,11 +130,12 @@ class TestConfig(BaseModel):
 def _load_sklearn_metrics() -> ModuleType:
     """Import the optional scoring backend when a requested metric requires it."""
     try:
-        return import_module("sklearn.metrics")
+        from sklearn import metrics
     except ModuleNotFoundError as exc:
         if exc.name != "sklearn":
             raise
         raise MetricValidationBackendUnavailable from exc
+    return metrics
 
 
 def _load_sklearn_metric_function(

@@ -12,7 +12,7 @@ from polisyos.common.async_tools import run_coro_sync
 from polisyos.core.artifacts import ArtifactRef
 from polisyos.core.artifacts.async_store import AsyncArtifactStoreAdapter
 from polisyos.core.artifacts.backends.config import ArtifactStoreConfig
-from polisyos.core.artifacts.manifest import CanonInfo, SchemaInfo
+from polisyos.core.artifacts.manifest import CanonInfo, SchemaInfo, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.security.tenant_context import tenant_scope
@@ -731,11 +731,16 @@ def test_checkpoint_hook_runtime_metadata_roundtrip_preserves_sequence(
     assert second is not None
     assert first.sequence_number == 0
     assert second.sequence_number == 1
-    resolved = resolve_latest_checkpoint(store, run_id)
+    fresh_store = FileSystemCAS(tmp_path)
+    resolved = resolve_latest_checkpoint(fresh_store, run_id)
     assert resolved is not None
     assert resolved[0].sequence_number == 1
     assert resolved[1].metadata.tenant_id == "tenant-a"
     assert resolved[1].metadata.cell_id == "cell-a"
+    assert resolved[1].metadata.snapshot_mode == "incremental"
+    assert resolved[1].base_checkpoint_ref == first.checkpoint_ref
+    recovered = materialize_checkpoint_state(fresh_store, resolved[0].checkpoint_ref)
+    assert recovered["params"] == {"phase": "EXECUTE", "step": 2}
 
 
 def test_checkpoint_hook_runtime_metadata_serializes_store_config(
@@ -1370,8 +1375,17 @@ def test_resume_refuses_status_blind_checkpoint_completed_nodes(tmp_path: Path) 
         resume_from_checkpoint(store, run_id, workflow=workflow)
 
 
-def test_incremental_checkpoint_materializes_full_state(tmp_path: Path) -> None:
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+def test_incremental_checkpoint_materializes_full_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_async: bool
+) -> None:
     store = FileSystemCAS(tmp_path)
+
+    def write(args):
+        if use_async:
+            return run_coro_sync(create_checkpoint_async(AsyncArtifactStoreAdapter(store), **args))
+        return create_checkpoint(store, **args)
+
     base_state = ExperimentState(run_id="R_incremental", params={"phase": "PLAN", "step1": 1})
     base = create_checkpoint(
         store,
@@ -1388,8 +1402,7 @@ def test_incremental_checkpoint_materializes_full_state(tmp_path: Path) -> None:
     )
     next_state = base_state.model_copy(deep=True)
     next_state.params["step2"] = 2
-    incremental = create_checkpoint(
-        store,
+    args = dict(
         run_id=next_state.run_id,
         state=next_state.model_dump(mode="python", by_alias=True, exclude_none=False),
         sequence_number=1,
@@ -1404,12 +1417,45 @@ def test_incremental_checkpoint_materializes_full_state(tmp_path: Path) -> None:
         previous_checkpoint_ref=base.checkpoint_ref,
         previous_chain_depth=base.chain_depth,
     )
+    incremental = write(args)
 
-    raw_incremental = load_checkpoint(store, incremental.checkpoint_ref)
+    fresh_store = FileSystemCAS(tmp_path)
+    raw_incremental = load_checkpoint(fresh_store, incremental.checkpoint_ref)
     assert raw_incremental.metadata.snapshot_mode == "incremental"
     assert raw_incremental.state is None
     assert raw_incremental.base_checkpoint_ref == base.checkpoint_ref
-    assert materialize_checkpoint_state(store, incremental.checkpoint_ref)["params"]["step2"] == 2
+    manifest = fresh_store.get_manifest(incremental.checkpoint_ref)
+    assert manifest.inputs == [
+        input_ref_from_artifact_ref(base.checkpoint_ref, role="checkpoint_base")
+    ]
+    assert materialize_checkpoint_state(fresh_store, incremental.checkpoint_ref)["params"] == {
+        "phase": "PLAN",
+        "step1": 1,
+        "step2": 2,
+    }
+
+    stale_args = args | {"previous_state": args["state"]}
+    with pytest.raises(CheckpointCorruptedError, match="previous state differs"):
+        write(stale_args)
+    assert len(fresh_store.iter_artifact_ids()) == 2
+
+    type_change = next_state.model_copy(deep=True)
+    type_change.params["step1"] = True
+    typed_state = type_change.model_dump(mode="python", by_alias=True, exclude_none=False)
+    full = write(args | {"sequence_number": 2, "state": typed_state})
+    assert full.snapshot_mode == "full"
+    recovered = materialize_checkpoint_state(fresh_store, full.checkpoint_ref)
+    assert recovered["params"]["step1"] is True
+    assert recovered["params"]["step2"] == 2
+
+    with monkeypatch.context() as legacy_store:
+        legacy_store.setattr(store, "get_raw_manifest_bytes", None)
+        fallback = write(args | {"sequence_number": 3})
+    assert fallback.snapshot_mode == "full"
+    assert fresh_store.get_manifest(fallback.checkpoint_ref).inputs == []
+    assert (
+        materialize_checkpoint_state(fresh_store, fallback.checkpoint_ref)["params"]["step2"] == 2
+    )
 
 
 def test_incremental_checkpoint_rejects_cross_tenant_base(tmp_path: Path) -> None:
@@ -1433,8 +1479,11 @@ def test_incremental_checkpoint_rejects_cross_tenant_base(tmp_path: Path) -> Non
         )
     next_state = base_state.model_copy(deep=True)
     next_state.params["step"] = 2
-    with tenant_scope(None, tenant_id="tenant-b", cell_id="cell-a"):
-        incremental = create_checkpoint(
+    with (
+        tenant_scope(None, tenant_id="tenant-b", cell_id="cell-a"),
+        pytest.raises(CheckpointCorruptedError, match="chain scope mismatch"),
+    ):
+        create_checkpoint(
             store,
             run_id=next_state.run_id,
             state=next_state.model_dump(mode="python", by_alias=True, exclude_none=False),
@@ -1452,9 +1501,6 @@ def test_incremental_checkpoint_rejects_cross_tenant_base(tmp_path: Path) -> Non
             previous_checkpoint_ref=base.checkpoint_ref,
             previous_chain_depth=base.chain_depth,
         )
-
-    with pytest.raises(CheckpointCorruptedError, match="chain scope mismatch"):
-        materialize_checkpoint_state(store, incremental.checkpoint_ref)
 
 
 def test_compute_workflow_fingerprint_accepts_finite_nested_workflow_numbers() -> None:

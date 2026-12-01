@@ -8,7 +8,7 @@ import os
 import socket
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -28,6 +28,7 @@ from polisyos.core.artifacts import (
     AsyncFileSystemArtifactStore,
     CoreArtifactOwnerProfile,
     CoreOwnedModelRead,
+    artifact_ref_for_manifest,
     ensure_async_artifact_store,
     load_core_json_artifact,
     validate_owned_core_model_json_artifact,
@@ -37,7 +38,12 @@ from polisyos.core.artifacts.backends.config import (
     build_artifact_store,
     infer_artifact_store_config,
 )
-from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
+from polisyos.core.artifacts.manifest import (
+    ArtifactManifest,
+    ArtifactRef,
+    SchemaInfo,
+    input_ref_from_artifact_ref,
+)
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec, content_hash, to_canonical_bytes
 from polisyos.core.components import ComponentId
@@ -62,6 +68,10 @@ logger = get_logger(__name__)
 
 CHECKPOINT_KIND = "scientist.checkpoint"
 CHECKPOINT_SCHEMA_VERSION = "1.4"
+_CHECKPOINT_BASE_MANIFEST_VERSION = "1.5"
+_CHECKPOINT_BASE_ROLE = "checkpoint_base"
+_MAX_CHECKPOINT_CHAIN_DEPTH = 100
+_CHECKPOINT_CANON = CanonSpec(forbid_floats=False)
 _CHECKPOINT_MEDIA_TYPE = "application/json"
 _CHECKPOINT_SCHEMA_NAME = "polisyos.scientist.checkpoint.CheckpointArtifact"
 _CHECKPOINT_OWNER_PROFILE = CoreArtifactOwnerProfile(
@@ -70,6 +80,7 @@ _CHECKPOINT_OWNER_PROFILE = CoreArtifactOwnerProfile(
     schema_variants=(
         SchemaInfo(name=_CHECKPOINT_SCHEMA_NAME, version="1.3"),
         SchemaInfo(name=_CHECKPOINT_SCHEMA_NAME, version=CHECKPOINT_SCHEMA_VERSION),
+        SchemaInfo(name=_CHECKPOINT_SCHEMA_NAME, version=_CHECKPOINT_BASE_MANIFEST_VERSION),
     ),
     payload_schema_version_by_manifest="not_applicable",
 )
@@ -628,7 +639,7 @@ class CheckpointGCPolicy(BaseModel):
 
     max_checkpoints: int = Field(default=10, ge=1, le=100)
     max_age_hours: float = Field(default=72.0, ge=1.0, le=720.0)
-    max_incremental_chain: int = Field(default=6, ge=1, le=100)
+    max_incremental_chain: int = Field(default=6, ge=1, le=_MAX_CHECKPOINT_CHAIN_DEPTH)
 
 
 class CheckpointStore(Protocol):
@@ -2048,6 +2059,75 @@ def _checkpoint_payload(
     )
 
 
+def _can_write_incremental_checkpoint(
+    previous_state: dict[str, Any] | None,
+    previous_ref: ArtifactRef | None,
+    previous_depth: int,
+    max_depth: int,
+) -> bool:
+    return (
+        previous_state is not None
+        and previous_ref is not None
+        and previous_depth < min(_MAX_CHECKPOINT_CHAIN_DEPTH, max(1, int(max_depth)))
+    )
+
+
+def _build_checkpoint_increment(
+    base: CoreOwnedModelRead[CheckpointArtifact],
+    base_state: dict[str, Any],
+    previous_state: dict[str, Any],
+    current_state: dict[str, Any],
+    *,
+    run_id: str,
+    workflow_id: str,
+    origin: str,
+    sequence_number: int,
+    scope: tuple[str | None, str | None],
+    previous_chain_depth: int,
+) -> tuple[dict[str, Any] | None, tuple[str, ...]]:
+    _validate_checkpoint_base(
+        base.value.metadata,
+        run_id=run_id,
+        workflow_id=workflow_id,
+        origin=origin,
+        sequence_number=sequence_number,
+        scope=scope,
+        expected_base_depth=previous_chain_depth,
+    )
+    if to_canonical_bytes(base_state, _CHECKPOINT_CANON) != to_canonical_bytes(
+        previous_state, _CHECKPOINT_CANON
+    ):
+        raise CheckpointCorruptedError("checkpoint previous state differs from the selected base")
+    delta, changed_paths = _build_state_delta(base_state, current_state)
+    if delta is None:
+        return None, ()
+    restored_state = _apply_state_delta(base_state, delta)
+    if to_canonical_bytes(restored_state, _CHECKPOINT_CANON) != to_canonical_bytes(
+        current_state, _CHECKPOINT_CANON
+    ):
+        return None, ()
+    return delta, changed_paths
+
+
+def _checkpoint_write_options(checkpoint: CheckpointArtifact) -> ArtifactWriteOptions:
+    base = checkpoint.base_checkpoint_ref
+    return ArtifactWriteOptions(
+        kind=CHECKPOINT_KIND,
+        media_type=_CHECKPOINT_MEDIA_TYPE,
+        schema=SchemaInfo(
+            name=_CHECKPOINT_SCHEMA_NAME,
+            version=(
+                _CHECKPOINT_BASE_MANIFEST_VERSION if base is not None else CHECKPOINT_SCHEMA_VERSION
+            ),
+        ),
+        inputs=(
+            [input_ref_from_artifact_ref(base, role=_CHECKPOINT_BASE_ROLE)]
+            if base is not None
+            else []
+        ),
+    )
+
+
 def create_checkpoint(
     store: ArtifactStore,
     *,
@@ -2072,7 +2152,7 @@ def create_checkpoint(
     execution_budget_contract: Literal["admitted_workflow_budget_v1"] | None = None,
     execution_deadline_at: datetime | None = None,
 ) -> CreatedCheckpoint:
-    """Create checkpoint."""
+    """Create a checkpoint using the store's available selected-manifest reader."""
     tenant_id, cell_id = _reconcile_checkpoint_scope(
         tenant_id,
         cell_id,
@@ -2087,15 +2167,30 @@ def create_checkpoint(
     changed_paths: tuple[str, ...] = ()
     chain_depth = 0
 
-    if (
-        previous_state is not None
-        and previous_checkpoint_ref is not None
-        and previous_chain_depth < max(1, int(max_incremental_chain))
-    ):
-        state_delta, changed_paths = _build_state_delta(previous_state, state)
+    if _can_write_incremental_checkpoint(
+        previous_state, previous_checkpoint_ref, previous_chain_depth, max_incremental_chain
+    ) and callable(getattr(store, "get_raw_manifest_bytes", None)):
+        assert previous_checkpoint_ref is not None
+        assert previous_state is not None
+        scope = (tenant_id, cell_id)
+        base, base_state = _resolve_checkpoint_chain(
+            store, previous_checkpoint_ref, expected_scope=scope
+        )
+        state_delta, changed_paths = _build_checkpoint_increment(
+            base,
+            base_state,
+            previous_state,
+            state,
+            run_id=run_id,
+            workflow_id=workflow_id,
+            origin=origin_workflow_fingerprint or workflow_fingerprint,
+            sequence_number=sequence_number,
+            scope=scope,
+            previous_chain_depth=previous_chain_depth,
+        )
         if state_delta is not None:
             snapshot_mode = "incremental"
-            base_checkpoint_ref = previous_checkpoint_ref
+            base_checkpoint_ref = base.artifact_ref
             state_payload = None
             chain_depth = previous_chain_depth + 1
         else:
@@ -2126,15 +2221,8 @@ def create_checkpoint(
     )
     ref = store.put_json(
         checkpoint.model_dump(mode="python", by_alias=True, exclude_none=False),
-        ArtifactWriteOptions(
-            kind=CHECKPOINT_KIND,
-            media_type=_CHECKPOINT_MEDIA_TYPE,
-            schema=SchemaInfo(
-                name=_CHECKPOINT_SCHEMA_NAME,
-                version=CHECKPOINT_SCHEMA_VERSION,
-            ),
-        ),
-        canon_spec=CanonSpec(forbid_floats=False),
+        _checkpoint_write_options(checkpoint),
+        canon_spec=_CHECKPOINT_CANON,
         return_selected_profile=True,
     )
     duration_ms = int((time.perf_counter() - t0) * 1000)
@@ -2173,7 +2261,10 @@ async def create_checkpoint_async(
     execution_budget_contract: Literal["admitted_workflow_budget_v1"] | None = None,
     execution_deadline_at: datetime | None = None,
 ) -> CreatedCheckpoint:
-    """Create a checkpoint without blocking the active event loop."""
+    """Create a checkpoint without blocking the active event loop.
+
+    An async store without a raw selected-manifest reader persists a full snapshot.
+    """
     if publication_budget is not None:
         publication_budget = _budget_with_store_policy(publication_budget, store)
     tenant_id, cell_id = _reconcile_checkpoint_scope(
@@ -2190,19 +2281,46 @@ async def create_checkpoint_async(
     changed_paths: tuple[str, ...] = ()
     chain_depth = 0
 
-    if (
-        previous_state is not None
-        and previous_checkpoint_ref is not None
-        and previous_chain_depth < max(1, int(max_incremental_chain))
+    if _can_write_incremental_checkpoint(
+        previous_state, previous_checkpoint_ref, previous_chain_depth, max_incremental_chain
     ):
-        state_delta, changed_paths = _build_state_delta(previous_state, state)
-        if state_delta is not None:
-            snapshot_mode = "incremental"
-            base_checkpoint_ref = previous_checkpoint_ref
-            state_payload = None
-            chain_depth = previous_chain_depth + 1
-        else:
-            changed_paths = ()
+        assert previous_checkpoint_ref is not None
+        assert previous_state is not None
+        raw_reader = getattr(store, "get_raw_manifest_bytes", None)
+        if isinstance(store, (AsyncArtifactStoreAdapter, AsyncFileSystemArtifactStore)) and (
+            not callable(getattr(store.store, "get_raw_manifest_bytes", None))
+        ):
+            raw_reader = None
+        if callable(raw_reader):
+            scope = (tenant_id, cell_id)
+            timeout = (
+                publication_budget.remaining_seconds("checkpoint_base_read")
+                if publication_budget is not None
+                else None
+            )
+            async with asyncio.timeout(timeout):
+                base, base_state = await _resolve_checkpoint_chain_async(
+                    store, previous_checkpoint_ref, raw_reader=raw_reader, expected_scope=scope
+                )
+            state_delta, changed_paths = _build_checkpoint_increment(
+                base,
+                base_state,
+                previous_state,
+                state,
+                run_id=run_id,
+                workflow_id=workflow_id,
+                origin=origin_workflow_fingerprint or workflow_fingerprint,
+                sequence_number=sequence_number,
+                scope=scope,
+                previous_chain_depth=previous_chain_depth,
+            )
+            if state_delta is not None:
+                snapshot_mode = "incremental"
+                base_checkpoint_ref = base.artifact_ref
+                state_payload = None
+                chain_depth = previous_chain_depth + 1
+            else:
+                changed_paths = ()
 
     checkpoint = _checkpoint_payload(
         run_id,
@@ -2228,14 +2346,7 @@ async def create_checkpoint_async(
         state_delta=state_delta,
     )
     payload = checkpoint.model_dump(mode="python", by_alias=True, exclude_none=False)
-    opts = ArtifactWriteOptions(
-        kind=CHECKPOINT_KIND,
-        media_type=_CHECKPOINT_MEDIA_TYPE,
-        schema=SchemaInfo(
-            name=_CHECKPOINT_SCHEMA_NAME,
-            version=CHECKPOINT_SCHEMA_VERSION,
-        ),
-    )
+    opts = _checkpoint_write_options(checkpoint)
     if publication_budget is not None and isinstance(
         store, (AsyncArtifactStoreAdapter, AsyncFileSystemArtifactStore)
     ):
@@ -2245,7 +2356,7 @@ async def create_checkpoint_async(
             store.store.put_json,
             payload,
             opts,
-            canon_spec=CanonSpec(forbid_floats=False),
+            canon_spec=_CHECKPOINT_CANON,
             return_selected_profile=True,
             publication_budget=publication_budget,
             operation="checkpoint_artifact",
@@ -2257,7 +2368,7 @@ async def create_checkpoint_async(
                 ref = await store.put_json(
                     payload,
                     opts,
-                    canon_spec=CanonSpec(forbid_floats=False),
+                    canon_spec=_CHECKPOINT_CANON,
                     return_selected_profile=True,
                 )
         except TimeoutError:
@@ -2268,7 +2379,7 @@ async def create_checkpoint_async(
         ref = await store.put_json(
             payload,
             opts,
-            canon_spec=CanonSpec(forbid_floats=False),
+            canon_spec=_CHECKPOINT_CANON,
             return_selected_profile=True,
         )
     duration_ms = int((time.perf_counter() - t0) * 1000)
@@ -2595,12 +2706,217 @@ def _load_checkpoint_read(
     checkpoint_ref: ArtifactRef,
 ) -> CoreOwnedModelRead[CheckpointArtifact]:
     """Read a checkpoint through its selected owner ABI and retain the actual view."""
-    return validate_owned_core_model_json_artifact(
+    read = validate_owned_core_model_json_artifact(
         CheckpointArtifact,
         store,
         checkpoint_ref,
         expected_owner=_CHECKPOINT_OWNER_PROFILE,
     )
+    _validate_checkpoint_base_manifest(read.value, store.get_manifest(read.artifact_ref))
+    return read
+
+
+def _validate_checkpoint_base_manifest(
+    checkpoint: CheckpointArtifact, manifest: ArtifactManifest
+) -> None:
+    base = checkpoint.base_checkpoint_ref
+    required = (
+        manifest.artifact_schema is not None
+        and manifest.artifact_schema.version == _CHECKPOINT_BASE_MANIFEST_VERSION
+    )
+    declared = [edge for edge in manifest.inputs if edge.role == _CHECKPOINT_BASE_ROLE]
+    if not required and not declared:
+        return
+    if (
+        checkpoint.metadata.snapshot_mode != "incremental"
+        or base is None
+        or base.manifest_profile_sha256 is None
+        or declared != [input_ref_from_artifact_ref(base, role=_CHECKPOINT_BASE_ROLE)]
+    ):
+        raise CheckpointCorruptedError("checkpoint base manifest edge mismatch")
+
+
+def _checkpoint_origin(metadata: CheckpointMetadata) -> str:
+    return metadata.origin_workflow_fingerprint or metadata.workflow_fingerprint
+
+
+def _validate_checkpoint_base(
+    base: CheckpointMetadata,
+    *,
+    run_id: str,
+    workflow_id: str,
+    origin: str,
+    sequence_number: int,
+    scope: tuple[str | None, str | None],
+    expected_base_depth: int,
+) -> None:
+    _validate_checkpoint_scope(base, expected_scope=scope, chain_member=True)
+    if (
+        base.run_id != run_id
+        or base.workflow_id != workflow_id
+        or _checkpoint_origin(base) != origin
+    ):
+        raise CheckpointCorruptedError("checkpoint base ancestry mismatch")
+    if base.sequence_number >= sequence_number:
+        raise CheckpointCorruptedError("checkpoint base sequence mismatch")
+    if base.chain_depth != expected_base_depth:
+        raise CheckpointCorruptedError("checkpoint chain depth mismatch")
+
+
+def _next_checkpoint_base(
+    chain: list[CoreOwnedModelRead[CheckpointArtifact]],
+    read: CoreOwnedModelRead[CheckpointArtifact],
+    *,
+    expected_scope: tuple[str | None, str | None] | None = None,
+) -> ArtifactRef | None:
+    checkpoint = read.value
+    metadata = checkpoint.metadata
+    if expected_scope is not None:
+        _validate_checkpoint_scope(metadata, expected_scope=expected_scope, chain_member=True)
+    if chain:
+        child = chain[-1].value.metadata
+        _validate_checkpoint_base(
+            metadata,
+            run_id=child.run_id,
+            workflow_id=child.workflow_id,
+            origin=_checkpoint_origin(child),
+            sequence_number=child.sequence_number,
+            scope=(child.tenant_id, child.cell_id),
+            expected_base_depth=child.chain_depth - 1,
+        )
+    if metadata.chain_depth > _MAX_CHECKPOINT_CHAIN_DEPTH:
+        raise CheckpointCorruptedError("checkpoint chain depth exceeds supported bound")
+    chain.append(read)
+    if metadata.snapshot_mode == "full":
+        if checkpoint.state is None:
+            raise CheckpointCorruptedError("full checkpoint is missing state payload")
+        if metadata.chain_depth != 0:
+            raise CheckpointCorruptedError("checkpoint chain depth mismatch")
+        return None
+    if metadata.chain_depth == 0:
+        raise CheckpointCorruptedError("checkpoint chain depth mismatch")
+    if checkpoint.base_checkpoint_ref is None:
+        raise CheckpointCorruptedError("incremental checkpoint is missing base_checkpoint_ref")
+    if checkpoint.state_delta is None:
+        raise CheckpointCorruptedError("incremental checkpoint is missing state_delta")
+    return checkpoint.base_checkpoint_ref
+
+
+def _observe_checkpoint_ref(ref: ArtifactRef, seen_refs: set[str]) -> None:
+    ref_id = str(ref.artifact_id)
+    if ref_id in seen_refs:
+        raise CheckpointCorruptedError("checkpoint chain contains a cycle")
+    seen_refs.add(ref_id)
+
+
+def _resolve_checkpoint_chain(
+    store: ArtifactStore,
+    checkpoint_ref: ArtifactRef,
+    *,
+    seen_refs: set[str] | None = None,
+    expected_scope: tuple[str | None, str | None] | None = None,
+) -> tuple[CoreOwnedModelRead[CheckpointArtifact], dict[str, Any]]:
+    observed = set() if seen_refs is None else seen_refs
+    chain: list[CoreOwnedModelRead[CheckpointArtifact]] = []
+    ref: ArtifactRef | None = checkpoint_ref
+    while ref is not None:
+        _observe_checkpoint_ref(ref, observed)
+        verification = store.verify(ref)
+        if not verification.ok:
+            raise CheckpointCorruptedError(
+                f"checkpoint artifact failed integrity verification: {verification.error}"
+            )
+        try:
+            read = _load_checkpoint_read(store, ref)
+        except CheckpointCorruptedError:
+            raise
+        except (ValueError, TypeError, FileNotFoundError) as exc:
+            raise CheckpointCorruptedError(
+                f"checkpoint artifact payload is invalid: {exc}"
+            ) from exc
+        ref = _next_checkpoint_base(chain, read, expected_scope=expected_scope)
+    return chain[0], _fold_checkpoint_chain(chain)
+
+
+@dataclass(frozen=True, slots=True)
+class _AsyncCheckpointRead:
+    requested_ref: ArtifactRef
+    selected_ref: ArtifactRef
+    manifest: ArtifactManifest
+    raw_manifest: bytes
+    payload: bytes
+
+    def get_raw_manifest_bytes(
+        self, ref: ArtifactRef, *, manifest_profile_sha256: str | None = None
+    ) -> bytes:
+        if manifest_profile_sha256 not in (None, self.selected_ref.manifest_profile_sha256):
+            raise CheckpointCorruptedError("checkpoint manifest profile mismatch")
+        self.get_manifest(ref)
+        return self.raw_manifest
+
+    def get_manifest(self, ref: ArtifactRef) -> ArtifactManifest:
+        if ref not in (self.requested_ref, self.selected_ref):
+            raise CheckpointCorruptedError("checkpoint manifest reference mismatch")
+        return self.manifest
+
+    def get_bytes(self, ref: ArtifactRef) -> bytes:
+        self.get_manifest(ref)
+        return self.payload
+
+
+async def _resolve_checkpoint_chain_async(
+    store: AsyncArtifactStore,
+    checkpoint_ref: ArtifactRef,
+    *,
+    raw_reader: Callable[[ArtifactRef], Awaitable[bytes]],
+    expected_scope: tuple[str | None, str | None],
+) -> tuple[CoreOwnedModelRead[CheckpointArtifact], dict[str, Any]]:
+    observed: set[str] = set()
+    chain: list[CoreOwnedModelRead[CheckpointArtifact]] = []
+    ref: ArtifactRef | None = checkpoint_ref
+    while ref is not None:
+        _observe_checkpoint_ref(ref, observed)
+        verification = await store.verify(ref)
+        if not verification.ok:
+            raise CheckpointCorruptedError(
+                f"checkpoint artifact failed integrity verification: {verification.error}"
+            )
+        try:
+            manifest = await store.get_manifest(ref)
+            selected_ref = artifact_ref_for_manifest(manifest)
+            selected = _AsyncCheckpointRead(
+                ref,
+                selected_ref,
+                manifest,
+                await raw_reader(ref),
+                await store.get_bytes(ref),
+            )
+            read = validate_owned_core_model_json_artifact(
+                CheckpointArtifact,
+                selected,
+                ref,
+                expected_owner=_CHECKPOINT_OWNER_PROFILE,
+            )
+        except (ValueError, TypeError, FileNotFoundError) as exc:
+            raise CheckpointCorruptedError(
+                f"checkpoint artifact payload is invalid: {exc}"
+            ) from exc
+        _validate_checkpoint_base_manifest(read.value, manifest)
+        ref = _next_checkpoint_base(chain, read, expected_scope=expected_scope)
+    return chain[0], _fold_checkpoint_chain(chain)
+
+
+def _fold_checkpoint_chain(
+    chain: list[CoreOwnedModelRead[CheckpointArtifact]],
+) -> dict[str, Any]:
+    base_state = chain[-1].value.state
+    assert base_state is not None
+    state = deepcopy(base_state)
+    for read in reversed(chain[:-1]):
+        delta = read.value.state_delta
+        assert delta is not None
+        state = _apply_state_delta(state, delta)
+    return state
 
 
 def materialize_checkpoint_state(
@@ -2610,53 +2926,11 @@ def materialize_checkpoint_state(
     _seen_refs: set[str] | None = None,
     _expected_scope: tuple[str | None, str | None] | None = None,
 ) -> dict[str, Any]:
-    """Resolve full state for a checkpoint, following any incremental chain."""
-
-    seen_refs = set() if _seen_refs is None else _seen_refs
-    ref_id = str(checkpoint_ref.artifact_id)
-    if ref_id in seen_refs:
-        raise CheckpointCorruptedError("checkpoint chain contains a cycle")
-    seen_refs.add(ref_id)
-
-    verification = store.verify(checkpoint_ref)
-    if not verification.ok:
-        raise CheckpointCorruptedError(
-            f"checkpoint artifact failed integrity verification: {verification.error}"
-        )
-
-    try:
-        checkpoint = load_checkpoint(store, checkpoint_ref)
-    except (ValidationError, ValueError, TypeError) as exc:
-        raise CheckpointCorruptedError(f"checkpoint artifact payload is invalid: {exc}") from exc
-
-    checkpoint_scope = (checkpoint.metadata.tenant_id, checkpoint.metadata.cell_id)
-    if _expected_scope is None:
-        expected_scope = checkpoint_scope
-    else:
-        _validate_checkpoint_scope(
-            checkpoint.metadata,
-            expected_scope=_expected_scope,
-            chain_member=True,
-        )
-        expected_scope = _expected_scope
-
-    if checkpoint.metadata.snapshot_mode == "full":
-        if checkpoint.state is None:
-            raise CheckpointCorruptedError("full checkpoint is missing state payload")
-        return deepcopy(checkpoint.state)
-
-    if checkpoint.base_checkpoint_ref is None:
-        raise CheckpointCorruptedError("incremental checkpoint is missing base_checkpoint_ref")
-    if checkpoint.state_delta is None:
-        raise CheckpointCorruptedError("incremental checkpoint is missing state_delta")
-
-    base_state = materialize_checkpoint_state(
-        store,
-        checkpoint.base_checkpoint_ref,
-        _seen_refs=seen_refs,
-        _expected_scope=expected_scope,
+    """Resolve full state for a checkpoint through its verified, bounded ancestry."""
+    _, state = _resolve_checkpoint_chain(
+        store, checkpoint_ref, seen_refs=_seen_refs, expected_scope=_expected_scope
     )
-    return _apply_state_delta(base_state, checkpoint.state_delta)
+    return state
 
 
 def resolve_latest_checkpoint(
@@ -2699,12 +2973,12 @@ def resolve_latest_checkpoint(
     # CoreOwnedModelRead already detached this selected ref; transfer its ownership
     # to the returned head instead of deep-copying the same ref again.
     head = head.model_copy(update={"checkpoint_ref": checkpoint_read.artifact_ref})
-    _reconcile_checkpoint_history(run_dir, head=head)
     materialized_state = materialize_checkpoint_state(
         store,
         head.checkpoint_ref,
         _expected_scope=(checkpoint.metadata.tenant_id, checkpoint.metadata.cell_id),
     )
+    _reconcile_checkpoint_history(run_dir, head=head)
     return head, checkpoint.model_copy(update={"state": materialized_state})
 
 

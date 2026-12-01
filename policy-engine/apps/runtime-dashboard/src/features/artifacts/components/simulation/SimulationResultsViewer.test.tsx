@@ -1,6 +1,6 @@
 import type { PropsWithChildren } from "react";
 
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, vi } from "vitest";
 
@@ -74,6 +74,68 @@ describe("SimulationResultsViewer", () => {
       screen.queryByRole("img", { name: /95% confidence interval/i }),
     ).toBeNull();
   });
+
+  function renderUkrainianScalarInterval(level: number | null) {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+    renderWithProviders(
+      <SimulationResultsViewer
+        artifactKind="ir.uncertainty_envelope"
+        preview={{
+          point_estimate: 0.002,
+          confidence_interval: [0.001, 0.004],
+          confidence_level: level,
+          interval_semantics: "confidence_interval",
+        }}
+      />,
+    );
+  }
+
+  it("shows the actual Ukrainian scalar interval in text and the chart", () => {
+    renderUkrainianScalarInterval(0.8);
+
+    expect(screen.getByText("0,002000")).toBeVisible();
+    expect(
+      screen.getByText(/Довірчий інтервал \[0,001, 0,004\]/u),
+    ).toHaveTextContent(/80\s*%/u);
+    const chart = screen.getByRole("img");
+    expect(chart).toHaveAccessibleName(
+      /Результати симуляції\. Точкова оцінка 0,002\. Довірчий інтервал рівня 80%.*0,001.*0,004/u,
+    );
+    expect(within(chart).getByText("0,001")).toBeVisible();
+    expect(within(chart).getByText("0,004")).toBeVisible();
+    expect(within(chart).queryByText("0,00")).not.toBeInTheDocument();
+    expect(screen.queryByText(/95\s*%/u)).not.toBeInTheDocument();
+  });
+
+  it("keeps the Ukrainian scalar bounds when the confidence level is unknown", () => {
+    renderUkrainianScalarInterval(null);
+
+    expect(screen.getByText("0,002000")).toBeVisible();
+    expect(
+      screen.getByText(/Довірчий інтервал \[0,001, 0,004\]/u),
+    ).toHaveTextContent("Рівень невідомий");
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.queryByText(/95\s*%/u)).not.toBeInTheDocument();
+  });
+
+  it.each([0, null])(
+    "shows a measured zero and an unavailable scalar as distinct Ukrainian values (%s)",
+    (pointEstimate) => {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+      renderWithProviders(
+        <SimulationResultsViewer
+          artifactKind="ir.uncertainty_envelope"
+          preview={{ point_estimate: pointEstimate }}
+        />,
+      );
+
+      expect(
+        screen.getByText(pointEstimate === null ? "Недоступно" : "0,000000", {
+          exact: true,
+        }),
+      ).toBeVisible();
+    },
+  );
 
   it.each([
     {

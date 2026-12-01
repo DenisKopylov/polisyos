@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import { beforeEach } from "vitest";
 
 import MetricsPanel from "@/features/artifacts/components/simulation/MetricsPanel";
@@ -67,6 +67,47 @@ describe("MetricsPanel", () => {
     expect(view.baseElement.innerHTML).not.toMatch(
       /data-(interaction-purpose|severity|intent)=/u,
     );
+  });
+
+  it("uses the same Ukrainian metric and its known unit in the interval and chart", () => {
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+    const model = normalizeSimulationPayload("foundry.metrics", {
+      values: { gdp_change: 0.0023 },
+      uncertainty: {
+        intervals_by_metric: {
+          gdp_change: {
+            lower: 0.00091,
+            upper: 0.00371,
+            point: 0.0023,
+            confidence_level: 0.8,
+            interval_semantics: "confidence_interval",
+          },
+        },
+      },
+    });
+    if (!model) throw new Error("Expected a simulation metrics model");
+
+    renderWithProviders(
+      <MetricsPanel
+        metricComparisons={[]}
+        metricValidationFamilyAdjustment={null}
+        metrics={model.metrics}
+        showUncertainty
+        timeSeries={[]}
+      />,
+    );
+
+    expect(screen.getByText("+0,23 %")).toBeVisible();
+    expect(
+      screen.getByText(/Довірчий інтервал \[0,091 %, 0,371 %\]/u),
+    ).toHaveTextContent(/80\s*%/u);
+    const chart = screen.getByRole("img");
+    expect(chart).toHaveAccessibleName(
+      /Інтервал для GDP Change\. Точкова оцінка 0,230 %\. Довірчий інтервал рівня 80%.*0,091.*0,371 %/u,
+    );
+    expect(within(chart).getByText("0,091 %")).toBeVisible();
+    expect(within(chart).getByText("0,371 %")).toBeVisible();
+    expect(screen.queryByText(/95\s*%/u)).not.toBeInTheDocument();
   });
 
   it.each([

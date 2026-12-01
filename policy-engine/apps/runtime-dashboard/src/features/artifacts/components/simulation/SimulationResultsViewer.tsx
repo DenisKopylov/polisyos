@@ -3,10 +3,12 @@ import { useMemo, useState } from "react";
 import CalibrationReport from "@/features/artifacts/components/simulation/CalibrationReport";
 import DistributionalPanel from "@/features/artifacts/components/simulation/DistributionalPanel";
 import MetricsPanel, {
+  reportedIntervalBoundFormat,
   ReportedIntervalSummary,
 } from "@/features/artifacts/components/simulation/MetricsPanel";
 import UncertaintyOverlay from "@/features/artifacts/components/simulation/UncertaintyOverlay";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { formatNumber } from "@/shared/i18n/formatters/number";
 import {
   getConfidenceBands,
   normalizeSimulationPayload,
@@ -22,7 +24,7 @@ export default function SimulationResultsViewer({
   artifactKind,
   preview,
 }: SimulationResultsViewerProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const model = useMemo(
     () => normalizeSimulationPayload(artifactKind, preview),
     [artifactKind, preview],
@@ -103,7 +105,8 @@ export default function SimulationResultsViewer({
               <UncertaintyBand
                 estimate={model.envelope.pointEstimate}
                 bands={envelopeBands}
-                label="Simulation envelope"
+                label={t("pages.artifacts.simulation.viewer.resultsTitle")}
+                boundFormat={reportedIntervalBoundFormat}
                 identifiability="estimated"
                 height={82}
               />
@@ -114,7 +117,17 @@ export default function SimulationResultsViewer({
                   {t("pages.artifacts.simulation.viewer.pointEstimate")}
                 </p>
                 <p className="font-semibold">
-                  {model.envelope.pointEstimate?.toFixed(6) ?? "-"}
+                  {model.envelope.pointEstimate === null
+                    ? t("common.unavailable")
+                    : formatNumber(
+                        model.envelope.pointEstimate,
+                        {
+                          minimumFractionDigits: 6,
+                          maximumFractionDigits: 6,
+                          useGrouping: false,
+                        },
+                        locale,
+                      )}
                 </p>
               </div>
               <div className="bg-surface/60 border-line rounded-lg border p-2 text-sm">

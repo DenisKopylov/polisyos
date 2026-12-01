@@ -45,6 +45,7 @@ type UncertaintyBandProps = {
   counterfactual?: SeriesPoint[];
   label?: string;
   unit?: string;
+  boundFormat?: Intl.NumberFormatOptions;
   height?: number;
   asOf?: string;
   asOfIndex?: number;
@@ -140,6 +141,7 @@ export function UncertaintyBand({
   counterfactual,
   label,
   unit = "",
+  boundFormat,
   height = 120,
   asOf,
   asOfIndex,
@@ -174,6 +176,7 @@ export function UncertaintyBand({
             bands={bands}
             label={resolvedLabel}
             unit={unit}
+            boundFormat={boundFormat}
             disputed={disputed}
             identifiability={identifiability}
             className="block w-full"

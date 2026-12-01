@@ -26,6 +26,7 @@ type GradedErrorBarProps = {
   bands: CIBand[];
   label?: string;
   unit?: string;
+  boundFormat?: Intl.NumberFormatOptions;
   height?: number;
   disputed?: boolean;
   identifiability?: IdentifiabilityState;
@@ -34,12 +35,17 @@ type GradedErrorBarProps = {
 
 const BAR_HEIGHT = 16;
 const PADDING = { left: 8, right: 8 };
+const DEFAULT_BOUND_FORMAT: Intl.NumberFormatOptions = {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+};
 
 export function GradedErrorBar({
   estimate,
   bands,
   label,
   unit = "",
+  boundFormat = DEFAULT_BOUND_FORMAT,
   height = 80,
   disputed = false,
   identifiability = "unknown",
@@ -86,6 +92,8 @@ export function GradedErrorBar({
     { minimumFractionDigits: 3, maximumFractionDigits: 3 },
     locale,
   );
+  const formatBound = (bound: number) =>
+    formatNumber(bound, boundFormat, locale);
   const primaryBand = sorted[0];
   const ariaDescription = primaryBand
     ? t("shared.charts.uncertaintyBand.scalarDescription", {
@@ -97,16 +105,8 @@ export function GradedErrorBar({
           { maximumFractionDigits: 1 },
           locale,
         ),
-        lower: formatNumber(
-          primaryBand.lower,
-          { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-          locale,
-        ),
-        upper: formatNumber(
-          primaryBand.upper,
-          { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-          locale,
-        ),
+        lower: formatBound(primaryBand.lower),
+        upper: formatBound(primaryBand.upper),
         unit: unitSuffix,
       })
     : label
@@ -196,11 +196,7 @@ export function GradedErrorBar({
               fontSize={10}
               fill={chartTheme.neutral}
             >
-              {formatNumber(
-                band.lower,
-                { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-                locale,
-              )}
+              {formatBound(band.lower)}
               {unitSuffix}
             </text>
             <text
@@ -210,11 +206,7 @@ export function GradedErrorBar({
               fontSize={10}
               fill={chartTheme.neutral}
             >
-              {formatNumber(
-                band.upper,
-                { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-                locale,
-              )}
+              {formatBound(band.upper)}
               {unitSuffix}
             </text>
           </g>

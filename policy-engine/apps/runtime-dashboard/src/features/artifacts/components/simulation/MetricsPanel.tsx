@@ -41,6 +41,8 @@ type MetricsPanelProps = {
   showUncertainty: boolean;
 };
 
+export const reportedIntervalBoundFormat = { maximumFractionDigits: 3 };
+
 function normalizeMagnitude(value: number, max: number): number {
   if (max <= 0) {
     return 0.1;
@@ -56,6 +58,24 @@ function formatPValue(value: number, locale: ProductLocale): string {
   return formatNumber(
     value,
     { minimumFractionDigits: 4, maximumFractionDigits: 4 },
+    locale,
+  );
+}
+
+function formatMetricPoint(formatted: string, locale: ProductLocale): string {
+  // Preserve the model's selected decimal precision and explicit positive sign.
+  const decimal = /^[+-]?\d+(?:\.(\d+))?$/u.exec(formatted);
+  if (!decimal) return formatted;
+
+  const precision = decimal[1]?.length ?? 0;
+  return formatNumber(
+    Number(formatted),
+    {
+      minimumFractionDigits: precision,
+      maximumFractionDigits: precision,
+      signDisplay: formatted.startsWith("+") ? "always" : "auto",
+      useGrouping: false,
+    },
     locale,
   );
 }
@@ -109,7 +129,7 @@ export function ReportedIntervalSummary({
   unit?: string;
 }) {
   const { locale, t } = useI18n();
-  const boundFormat = { minimumFractionDigits, maximumFractionDigits: 3 };
+  const boundFormat = { ...reportedIntervalBoundFormat, minimumFractionDigits };
   const formatBound = (bound: number) =>
     `${formatNumber(bound, boundFormat, locale)}${unit ? ` ${unit}` : ""}`;
   const level =
@@ -203,7 +223,7 @@ export default function MetricsPanel({
                 >
                   <p className="text-muted text-xs uppercase">{metric.label}</p>
                   <p className="text-lg font-semibold">
-                    {metric.formatted}
+                    {formatMetricPoint(metric.formatted, locale)}
                     {metric.unit ? ` ${metric.unit}` : ""}
                   </p>
                   {interval ? (
@@ -239,8 +259,11 @@ export default function MetricsPanel({
                     <UncertaintyBand
                       estimate={interval?.point ?? metric.value}
                       bands={bands}
-                      label={`${metric.label} interval`}
+                      label={t("pages.artifacts.decisionCard.intervalLabel", {
+                        metric: metric.label,
+                      })}
                       unit={metric.unit ? ` ${metric.unit}` : ""}
+                      boundFormat={reportedIntervalBoundFormat}
                       disputed={Boolean(metric.assumptionWarnings?.length)}
                       identifiability={
                         metric.assumptionWarnings?.length

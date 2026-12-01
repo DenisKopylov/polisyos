@@ -20,7 +20,7 @@ from polisyos.core.artifacts import (
     read_core_manifest_profile,
 )
 from polisyos.core.canon import CanonSpec
-from polisyos.runtime.quality.memory_influence import (
+from polisyos.core.contracts import (
     MEMORY_FORBIDDEN_CURRENT_USES,
     MEMORY_FUTURE_AUTHORITY_USES,
     MEMORY_INFLUENCE_RECORD_KIND,
@@ -54,8 +54,8 @@ from polisyos.scientist.orchestration.memory.retrieval import BalancedMemoryRetr
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from polisyos.core import run as core_run
     from polisyos.core.artifacts import ArtifactStore, ArtifactTenantContextInfo
-    from polisyos.core.run.context import RunContext
     from polisyos.scientist.methods.search.lessons import LessonCard
     from polisyos.scientist.orchestration.engine.checkpoint import CheckpointPublicationBudget
 
@@ -213,7 +213,7 @@ class MemoryAuthorityContaminationCheck(BaseModel):
 
 
 def _verify_memory_advisory_source(
-    run_context: RunContext,
+    run_context: core_run.RunContext,
     *,
     run_id: str,
     workflow_id: str | None,
@@ -424,7 +424,7 @@ def _verify_memory_advisory_source(
 
 
 def verify_memory_advisory_source(
-    run_context: RunContext,
+    run_context: core_run.RunContext,
     *,
     run_id: str,
     workflow_id: str | None,
@@ -443,7 +443,7 @@ def verify_memory_advisory_source(
 
 
 def _verify_retained_memory_advisory_source(
-    run_context: RunContext,
+    run_context: core_run.RunContext,
     *,
     run_id: str,
     workflow_id: str | None,
@@ -462,7 +462,7 @@ def _verify_retained_memory_advisory_source(
 
 
 def prepare_verified_memory_advisory(
-    run_context: RunContext,
+    run_context: core_run.RunContext,
     *,
     run_id: str,
     workflow_id: str | None,

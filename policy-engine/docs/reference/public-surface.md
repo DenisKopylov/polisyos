@@ -380,7 +380,7 @@ timestamps
 | `polisyos.core.canon` | `src/polisyos/core/canon/__init__.py` | `eager_exports` | 12 |
 | `polisyos.core.compiler` | `src/polisyos/core/compiler/__init__.py` | `eager_exports` | 3 |
 | `polisyos.core.components` | `src/polisyos/core/components/__init__.py` | `eager_exports` | 64 |
-| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 996 |
+| `polisyos.core.contracts` | `src/polisyos/core/contracts/__init__.py` | `lazy_facade` | 1009 |
 | `polisyos.core.contracts.forecast_profile_member` | `src/polisyos/core/contracts/forecast_profile_member.py` | `eager_exports` | 8 |
 | `polisyos.core.derivations` | `src/polisyos/core/derivations.py` | `eager_exports` | 72 |
 | `polisyos.core.governance` | `src/polisyos/core/governance/__init__.py` | `eager_exports` | 5 |
@@ -825,7 +825,7 @@ validate_metadata
 - Facade: `lazy_facade`
 - Summary: Lazy facade for the stable DTOs shared across PolicyOS subsystem boundaries.
 
-<details><summary>Entrypoint exports (996)</summary>
+<details><summary>Entrypoint exports (1009)</summary>
 
 ```text
 DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION
@@ -1824,6 +1824,19 @@ ProtectedPromotionRequest
 ProtectedPromotionResult
 ProtectedPromotionRunPort
 ProtectedPromotionScope
+CLAIM_EVIDENCE_SLOT_KEYS
+CORE_FORBIDDEN_CURRENT_USES
+FORBIDDEN_MEMORY_KEY_TOKENS
+MEMORY_FORBIDDEN_CURRENT_USES
+MEMORY_FUTURE_AUTHORITY_USES
+MEMORY_INFLUENCE_ADR_REF
+MEMORY_INFLUENCE_RECORD_KIND
+MEMORY_INFLUENCE_REF_PREFIXES
+MEMORY_INFLUENCE_SCHEMA_VERSION
+MemoryInfluenceRecord
+assert_memory_influence_not_claim_evidence
+build_memory_influence_record
+is_memory_influence_ref
 ```
 
 </details>

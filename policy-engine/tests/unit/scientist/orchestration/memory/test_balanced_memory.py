@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 # ruff: noqa: S101
+import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -9,10 +10,22 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
+from polisyos.core.artifacts import ArtifactWriteOptions, input_ref_from_artifact_ref
 from polisyos.core.artifacts.store import FileSystemCAS
-from polisyos.scientist.methods.search.lessons import LessonKind, LessonQuery, LessonRegistry
+from polisyos.core.security import AccessScope, reset_current_access_scope, set_current_access_scope
+from polisyos.scientist.methods.search.lessons import (
+    LessonKind,
+    LessonQuery,
+    LessonRegistry,
+    load_lesson_card,
+)
+from polisyos.scientist.methods.search.transfer_context import (
+    anonymize_tenant_id,
+    resolve_transfer_context,
+)
 from polisyos.scientist.orchestration.memory import (
     BalancedMemoryKind,
+    BalancedMemoryRetrievalResult,
     BalancedMemoryScope,
     MemoryApplicabilityContext,
     MemorySourceKind,
@@ -86,6 +99,154 @@ def test_success_and_opportunity_memories_persist_as_balanced_records(tmp_path: 
         for memory in round_tripped
     )
     assert all(memory.scope.expires_at == expires_at for memory in round_tripped)
+
+    target_context = MemoryApplicabilityContext(
+        run_id="run-target",
+        domain="tax",
+        workflow_id="scientist_policy_design",
+        task_family="policy",
+    )
+    retrieval = retrieve_balanced_memories_from_registry(
+        registry,
+        LessonQuery(domain="tax", task_family="policy", limit=10),
+        context=target_context,
+        limit=10,
+    )
+    index_context = resolve_transfer_context(
+        task_family="policy",
+        domain="tax",
+        fallback_run_id="unknown",
+        tenant_hash=None,
+        tenant_hash_is_explicit=False,
+    )
+    index_entries = {
+        entry.lesson_id: entry
+        for entry in registry.index_snapshot(context=index_context).entries
+        if not entry.invalidated
+    }
+    assert retrieval.retrieved_memories
+    for retrieved in retrieval.retrieved_memories:
+        source_ref = retrieved.source_artifact_ref
+        assert source_ref is not None
+        assert source_ref == index_entries[retrieved.memory.memory_id].artifact_ref
+        fresh_reader = FileSystemCAS(store.root)
+        source_card = load_lesson_card(fresh_reader, source_ref)
+        assert balanced_memory_from_lesson_card(source_card) == retrieved.memory
+
+
+def test_balanced_memory_retrieval_refuses_a_removed_index_source(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = LessonRegistry(root=tmp_path / "lessons", store=store)
+    memory = build_balanced_memory_record(
+        kind=BalancedMemoryKind.SUCCESS,
+        summary="A verified search path can guide later review.",
+        pattern_type="verified_search_path",
+        stage_name="review",
+        source_run_id="run-source",
+        candidate_hash="candidate-source",
+        scope=BalancedMemoryScope(domain="general"),
+        source_kind=MemorySourceKind.DETERMINISTIC_PRODUCER,
+    )
+    source_ref = ReflexiveMemoryFacade(registry).record_balanced_memory(memory)
+    blob_path, _manifest_path = store._paths(source_ref.artifact_id)
+    blob_path.unlink()
+
+    with pytest.raises(FileNotFoundError):
+        retrieve_balanced_memories_from_registry(
+            registry,
+            LessonQuery(task_family="policy", domain="general", limit=1),
+            context=MemoryApplicabilityContext(
+                run_id="run-target",
+                domain="general",
+                task_family="policy",
+            ),
+            limit=1,
+        )
+
+
+def test_balanced_memory_aggregate_keeps_the_ranked_lesson_profile(tmp_path: Path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    registry = LessonRegistry(root=tmp_path / "lessons", store=store)
+    tenant_id = "tenant-selected-memory"
+    tenant_hash = anonymize_tenant_id(tenant_id)
+    access = set_current_access_scope(
+        AccessScope.for_service(
+            tenant_id=tenant_id,
+            cell_id="cell-selected-memory",
+            spiffe_id="spiffe://policyos.test/scientist",
+        )
+    )
+    try:
+        facade = ReflexiveMemoryFacade(registry)
+        now = datetime.now(UTC)
+        newest = build_balanced_memory_record(
+            kind=BalancedMemoryKind.SUCCESS,
+            summary="The primary fiscal source is available.",
+            pattern_type="access_to_primary_source",
+            stage_name="search",
+            source_run_id="run-fiscal",
+            candidate_hash="candidate-fiscal",
+            scope=BalancedMemoryScope(
+                visibility=MemoryVisibility.TENANT, tenant_hash=tenant_hash, domain="fiscal"
+            ),
+            source_kind=MemorySourceKind.DETERMINISTIC_PRODUCER,
+            created_at=now - timedelta(days=1),
+        )
+        older = newest.model_copy(
+            update={
+                "summary": "The primary health source is available.",
+                "source_run_id": "run-health",
+                "candidate_hash": "candidate-health",
+                "scope": newest.scope.model_copy(update={"domain": "health"}),
+                "created_at": now - timedelta(days=2),
+            }
+        )
+        older_ref = facade.record_balanced_memory(older)
+        source = store.put_json(
+            {"domain": "fiscal", "observation": "recorded"},
+            ArtifactWriteOptions(
+                kind="scientist.test.lesson_source", media_type="application/json"
+            ),
+            return_selected_profile=True,
+        )
+        newest_ref = registry._record_local(
+            balanced_memory_to_lesson_card(newest),
+            inputs=[input_ref_from_artifact_ref(source, role="source_selection")],
+        )
+        assert older_ref.artifact_id != newest_ref.artifact_id
+        assert older_ref.manifest_profile_sha256
+        assert newest_ref.manifest_profile_sha256
+        assert older_ref.manifest_profile_sha256 != newest_ref.manifest_profile_sha256
+
+        query = LessonQuery(task_family="policy", limit=2)
+        assert [(card.lesson_id, card.domain) for card in registry.query(query)] == [
+            (newest.memory_id, "fiscal"),
+            (newest.memory_id, "health"),
+        ]
+        context = MemoryApplicabilityContext(run_id="run-target", tenant_hash=tenant_hash)
+        result = facade.retrieve_balanced(query, context=context, limit=1)
+        assert isinstance(result, BalancedMemoryRetrievalResult)
+        (selected,) = result.retrieved_memories
+        assert selected.source_artifact_ref == newest_ref
+        fresh_reader = FileSystemCAS(store.root)
+        assert (
+            balanced_memory_from_lesson_card(load_lesson_card(fresh_reader, newest_ref))
+            == selected.memory
+        )
+        assert load_lesson_card(fresh_reader, older_ref).domain == "health"
+
+        store._manifest_path_for_ref(
+            newest_ref.artifact_id, newest_ref.manifest_profile_sha256
+        ).unlink()
+        assert (
+            fresh_reader.get_manifest(newest_ref.artifact_id).artifact_id == newest_ref.artifact_id
+        )
+        assert json.loads(fresh_reader.get_bytes(newest_ref.artifact_id))["domain"] == "fiscal"
+        assert load_lesson_card(fresh_reader, older_ref).domain == "health"
+        with pytest.raises(FileNotFoundError):
+            facade.retrieve_balanced(query, context=context, limit=1)
+    finally:
+        reset_current_access_scope(access)
 
 
 def test_balanced_memory_applicability_uses_scope_expiry_and_revocation() -> None:

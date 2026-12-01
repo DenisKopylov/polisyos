@@ -464,6 +464,7 @@ class AsyncWorkflowExecutor:
             prepared_state, authority_to_record = await _run_checkpoint_blocking(
                 partial(
                     _ensure_memory_authority_for_serious_output,
+                    workflow_id=workflow.workflow_id,
                     publication_budget=checkpoint_budget,
                 ),
                 self._ctx,
@@ -473,7 +474,7 @@ class AsyncWorkflowExecutor:
             )
             if authority_to_record is not None:
                 checkpoint_budget.require_active("workflow_memory_authority_event")
-                _emit_workflow_memory_authority(self._ctx, *authority_to_record)
+                _emit_workflow_memory_authority(self._ctx, authority_to_record)
                 checkpoint_budget.require_active(
                     "workflow_memory_authority_event", execution_state="unknown"
                 )

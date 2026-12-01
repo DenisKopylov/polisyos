@@ -1477,7 +1477,7 @@ async def test_async_executor_memory_event_deadline_expires_after_worker_before_
         if operation == "workflow_memory_authority":
             _, authority_to_record = result
             assert authority_to_record is not None
-            _, reference = authority_to_record
+            reference = authority_to_record.authority_ref
             assert reference.manifest_profile_sha256 and ctx.store.verify(reference).ok
             remaining = publication_budget.remaining_seconds(operation)
             assert remaining is not None and remaining > 0

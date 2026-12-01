@@ -6,15 +6,62 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import Field, ValidationError
 
+from polisyos.core.contracts import (
+    CORE_FORBIDDEN_CURRENT_USES as CORE_CORE_FORBIDDEN_CURRENT_USES,
+)
+from polisyos.core.contracts import (
+    MEMORY_FORBIDDEN_CURRENT_USES as CORE_MEMORY_FORBIDDEN_CURRENT_USES,
+)
+from polisyos.core.contracts import (
+    MEMORY_FUTURE_AUTHORITY_USES as CORE_MEMORY_FUTURE_AUTHORITY_USES,
+)
+from polisyos.core.contracts import (
+    MEMORY_INFLUENCE_RECORD_KIND as CORE_MEMORY_INFLUENCE_RECORD_KIND,
+)
+from polisyos.core.contracts import (
+    MEMORY_INFLUENCE_SCHEMA_VERSION as CORE_MEMORY_INFLUENCE_SCHEMA_VERSION,
+)
+from polisyos.core.contracts import (
+    MemoryInfluenceRecord as CoreMemoryInfluenceRecord,
+)
+from polisyos.core.contracts import (
+    _payload_provenance_values as core_payload_provenance_values,
+)
+from polisyos.core.contracts import (
+    _ProvenancePayloadError as CoreProvenancePayloadError,
+)
+from polisyos.core.contracts import (
+    assert_memory_influence_not_claim_evidence as core_assert_memory_influence_not_claim_evidence,
+)
+from polisyos.core.contracts import (
+    build_memory_influence_record as core_build_memory_influence_record,
+)
+from polisyos.core.contracts import (
+    is_memory_influence_ref as core_is_memory_influence_ref,
+)
+from polisyos.runtime.quality import MemoryInfluenceRecord as RuntimeQualityMemoryInfluenceRecord
 from polisyos.runtime.quality.claim_registry import normalize_runtime_claim_registry
 from polisyos.runtime.quality.memory_influence import (
+    CORE_FORBIDDEN_CURRENT_USES,
+    MEMORY_FORBIDDEN_CURRENT_USES,
+    MEMORY_FUTURE_AUTHORITY_USES,
+    MEMORY_INFLUENCE_RECORD_KIND,
+    MEMORY_INFLUENCE_SCHEMA_VERSION,
     MemoryInfluenceRecord,
     assert_memory_influence_not_claim_evidence,
     build_memory_influence_record,
     is_memory_influence_ref,
     memory_influence_claim_evidence_issues,
 )
+from polisyos.runtime.quality.memory_influence import (
+    _payload_provenance_values as runtime_payload_provenance_values,
+)
+from polisyos.runtime.quality.memory_influence import (
+    _ProvenancePayloadError as RuntimeProvenancePayloadError,
+)
 from polisyos.scientist.orchestration.memory import (
+    BALANCED_MEMORY_LESSON_SCHEMA_VERSION,
+    BalancedMemoryAuthorityBoundary,
     BalancedMemoryKind,
     BalancedMemoryRecord,
     BalancedMemoryScope,
@@ -40,6 +87,46 @@ def _success_memory() -> BalancedMemoryRecord:
         ),
         source_kind=MemorySourceKind.HUMAN_REVIEW,
     )
+
+
+def test_runtime_compatibility_exports_are_core_contract_identities() -> None:
+    assert MemoryInfluenceRecord is CoreMemoryInfluenceRecord
+    assert RuntimeQualityMemoryInfluenceRecord is CoreMemoryInfluenceRecord
+    assert assert_memory_influence_not_claim_evidence is (
+        core_assert_memory_influence_not_claim_evidence
+    )
+    assert build_memory_influence_record is core_build_memory_influence_record
+    assert is_memory_influence_ref is core_is_memory_influence_ref
+    assert RuntimeProvenancePayloadError is CoreProvenancePayloadError
+    assert runtime_payload_provenance_values is core_payload_provenance_values
+
+    assert MEMORY_INFLUENCE_SCHEMA_VERSION == CORE_MEMORY_INFLUENCE_SCHEMA_VERSION
+    assert MEMORY_INFLUENCE_SCHEMA_VERSION == "policyos.runtime.quality.memory_influence_record.v1"
+    assert MEMORY_INFLUENCE_RECORD_KIND == CORE_MEMORY_INFLUENCE_RECORD_KIND
+    assert MEMORY_INFLUENCE_RECORD_KIND == "runtime.quality.memory_influence"
+    assert MEMORY_FORBIDDEN_CURRENT_USES is CORE_MEMORY_FORBIDDEN_CURRENT_USES
+    assert MEMORY_FUTURE_AUTHORITY_USES is CORE_MEMORY_FUTURE_AUTHORITY_USES
+    assert CORE_FORBIDDEN_CURRENT_USES is CORE_CORE_FORBIDDEN_CURRENT_USES
+    assert CORE_FORBIDDEN_CURRENT_USES == (
+        "current_claim_evidence",
+        "current_claim_closure",
+        "claim_support",
+        "claim_refutation",
+    )
+    assert BalancedMemoryAuthorityBoundary.model_fields["may_not_use_for"].default is (
+        CORE_MEMORY_FORBIDDEN_CURRENT_USES
+    )
+    assert BALANCED_MEMORY_LESSON_SCHEMA_VERSION == "2.0"
+
+    record = build_memory_influence_record(
+        _success_memory(),
+        run_id="run-target",
+        context=MemoryApplicabilityContext(run_id="run-target", domain="tax"),
+        contamination_check_ref="quality_evidence/memory_contamination_pass.json",
+    )
+    assert record.schema_version == "policyos.runtime.quality.memory_influence_record.v1"
+    assert record.record_kind == "runtime.quality.memory_influence"
+    assert CoreMemoryInfluenceRecord.model_validate_json(record.model_dump_json()) == record
 
 
 def test_success_memory_influence_guides_search_and_review_but_not_claim_evidence() -> None:

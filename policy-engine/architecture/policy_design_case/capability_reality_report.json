@@ -834,7 +834,7 @@
         "typed_contract_ref": "repo://src/polisyos/scientist/orchestration/memory/balanced.py",
         "producer_ref": "repo://src/polisyos/scientist/orchestration/memory/balanced.py#build_balanced_memory_record",
         "artifact_ref": "repo://architecture/policy_design_case/wave2_i2_walking_skeleton/memory_influence_firewall.json",
-        "bridge_ref": "repo://src/polisyos/runtime/quality/memory_influence.py#build_memory_influence_record",
+        "bridge_ref": "repo://src/polisyos/core/contracts/memory_influence.py#build_memory_influence_record",
         "consumer_ref": "repo://src/polisyos/runtime/quality/memory_influence.py#memory_influence_claim_evidence_issues",
         "verification_ref": "repo://tests/unit/scientist/orchestration/memory/test_balanced_memory.py",
         "semantic_test_ref": "repo://tests/unit/runtime/quality/test_memory_influence_records.py#test_memory_influence_ref_cannot_satisfy_claim_registry_evidence_slot"
@@ -902,9 +902,9 @@
         "artifact_ref": "repo://architecture/policy_design_case/wave2_i2_walking_skeleton/manifest.json",
         "bridge_ref": "repo://src/polisyos/runtime/quality/policy_design_case_integration_skeleton.py#persist_wave2_policy_design_case_walking_skeleton",
         "consumer_ref": "repo://src/polisyos/runtime/quality/closeout_reader.py",
-        "verification_ref": "repo://tests/unit/runtime/quality/test_wave2_walking_skeleton.py",
+        "verification_ref": "repo://tests/unit/runtime/quality/test_policy_design_case_integration_skeleton.py",
         "surface_ref": "repo://docs/archive/reports/2026-05-22-policy-design-case-wave2-closeout.md",
-        "semantic_test_ref": "repo://tests/unit/runtime/quality/test_wave2_walking_skeleton.py#test_wave2_i2_negative_rejects_projection_as_closeout_substitute"
+        "semantic_test_ref": "repo://tests/unit/runtime/quality/test_policy_design_case_integration_skeleton.py#test_wave2_i2_negative_rejects_projection_as_closeout_substitute"
       },
       "traceability": {
         "research_refs": [
@@ -2711,7 +2711,7 @@
         "closure_move": "Preserve the evidence chain and prevent regression."
       },
       "evidence_refs": {
-        "typed_contract_ref": "repo://src/polisyos/runtime/quality/memory_influence.py#MemoryInfluenceRecord",
+        "typed_contract_ref": "repo://src/polisyos/core/contracts/memory_influence.py#MemoryInfluenceRecord",
         "producer_ref": "repo://src/polisyos/scientist/orchestration/memory/retrieval.py#retrieve_balanced_memories",
         "artifact_ref": "repo://architecture/policy_design_case/wave5_i5_external_consumer_truth_manifest.json#w5d_balanced_memory_behavior",
         "bridge_ref": "repo://src/polisyos/scientist/methods/research_dag/projections.py#project_memory_influence_records_to_research_dag",
@@ -3803,12 +3803,12 @@
       "reported_reality_state": "implemented",
       "reality_state": "implemented",
       "purpose": "diagnostic_only",
-      "authority_scope": "wave9_exit_acceptance_evidence",
+      "authority_scope": "wave9_detector_review_and_retained_rule_replay",
       "validation_profile": "production",
       "chain_id": "wave9-advanced-lifecycle-drift-replay",
       "owner": "team-runtime-quality",
       "expiry": "2026-12-01",
-      "hold_reason": "implemented as an integration smoke over detector, partial reissue, lifecycle bridge, provenance, memory decay, and rule replay",
+      "hold_reason": "implemented for persisted detector review, provenance, memory decay, and original-rule replay; authorized positive reissue requires separate evidence",
       "next_wave_target": "Wave 10 advanced lifecycle acceptance baseline",
       "base_points": 0.0,
       "purpose_multiplier": 0.75,
@@ -3830,13 +3830,13 @@
       },
       "evidence_refs": {
         "typed_contract_ref": "repo://docs/plans/active/POLICYOS_UNIVERSAL_POLICY_DESIGN_CASE_IMPLEMENTATION_PLAN.md#Wave-9---Advanced-Lifecycle-Drift-Detection-And-Rule-Replay",
-        "producer_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_partial_reissue_and_rule_replay",
+        "producer_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_review_and_rule_replay",
         "artifact_ref": "repo://architecture/policy_design_case/capability_reality_report.json#w9i9_lifecycle_drift_smoke",
         "bridge_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#bridge_governance_events_to_claim_lifecycle",
         "consumer_ref": "repo://tools/quality/validation/check_policy_design_case_capability_ratchet.py#validate_capability_reality_report",
         "verification_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py",
         "surface_ref": "repo://architecture/policy_design_case/capability_reality_report.json#w9i9_lifecycle_drift_smoke",
-        "semantic_test_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_partial_reissue_and_rule_replay"
+        "semantic_test_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_review_and_rule_replay"
       },
       "traceability": {
         "research_refs": [
@@ -4923,7 +4923,7 @@
       "typed_contract_ref": "repo://src/polisyos/scientist/orchestration/memory/balanced.py",
       "producer_ref": "repo://src/polisyos/scientist/orchestration/memory/balanced.py#build_balanced_memory_record",
       "artifact_ref": "repo://architecture/policy_design_case/wave2_i2_walking_skeleton/memory_influence_firewall.json",
-      "bridge_ref": "repo://src/polisyos/runtime/quality/memory_influence.py#build_memory_influence_record",
+      "bridge_ref": "repo://src/polisyos/core/contracts/memory_influence.py#build_memory_influence_record",
       "consumer_ref": "repo://src/polisyos/runtime/quality/memory_influence.py#memory_influence_claim_evidence_issues",
       "verification_ref": "repo://tests/unit/scientist/orchestration/memory/test_balanced_memory.py",
       "surface_out_of_scope": {
@@ -4967,9 +4967,9 @@
       "artifact_ref": "repo://architecture/policy_design_case/wave2_i2_walking_skeleton/manifest.json",
       "bridge_ref": "repo://src/polisyos/runtime/quality/policy_design_case_integration_skeleton.py#persist_wave2_policy_design_case_walking_skeleton",
       "consumer_ref": "repo://src/polisyos/runtime/quality/closeout_reader.py",
-      "verification_ref": "repo://tests/unit/runtime/quality/test_wave2_walking_skeleton.py",
+      "verification_ref": "repo://tests/unit/runtime/quality/test_policy_design_case_integration_skeleton.py",
       "surface_ref": "repo://docs/archive/reports/2026-05-22-policy-design-case-wave2-closeout.md",
-      "semantic_test_ref": "repo://tests/unit/runtime/quality/test_wave2_walking_skeleton.py#test_wave2_i2_negative_rejects_projection_as_closeout_substitute"
+      "semantic_test_ref": "repo://tests/unit/runtime/quality/test_policy_design_case_integration_skeleton.py#test_wave2_i2_negative_rejects_projection_as_closeout_substitute"
     },
     {
       "capability_id": "w3a_ir_analytics_bridge",
@@ -6036,7 +6036,7 @@
         "canary_or_revalidation": "uv run pytest tests/unit/scientist/orchestration/memory/test_balanced_memory.py tests/unit/runtime/quality/test_memory_influence_records.py tests/unit/scientist/orchestration/memory/test_research_dag_projection.py -q",
         "rollback_or_reversal": "disable balanced-memory retrieval and keep failure-lesson storage without current-run influence"
       },
-      "typed_contract_ref": "repo://src/polisyos/runtime/quality/memory_influence.py#MemoryInfluenceRecord",
+      "typed_contract_ref": "repo://src/polisyos/core/contracts/memory_influence.py#MemoryInfluenceRecord",
       "producer_ref": "repo://src/polisyos/scientist/orchestration/memory/retrieval.py#retrieve_balanced_memories",
       "artifact_ref": "repo://architecture/policy_design_case/wave5_i5_external_consumer_truth_manifest.json#w5d_balanced_memory_behavior",
       "bridge_ref": "repo://src/polisyos/scientist/methods/research_dag/projections.py#project_memory_influence_records_to_research_dag",
@@ -6651,11 +6651,11 @@
       "capability_name": "I9 Lifecycle Drift Smoke",
       "reality_state": "implemented",
       "purpose": "diagnostic_only",
-      "authority_scope": "wave9_exit_acceptance_evidence",
+      "authority_scope": "wave9_detector_review_and_retained_rule_replay",
       "validation_profile": "production",
       "owner": "team-runtime-quality",
       "expiry": "2026-12-01",
-      "hold_reason": "implemented as an integration smoke over detector, partial reissue, lifecycle bridge, provenance, memory decay, and rule replay",
+      "hold_reason": "implemented for persisted detector review, provenance, memory decay, and original-rule replay; authorized positive reissue requires separate evidence",
       "next_wave_target": "Wave 10 advanced lifecycle acceptance baseline",
       "chain_id": "wave9-advanced-lifecycle-drift-replay",
       "research_refs": [
@@ -6677,13 +6677,13 @@
         "rollback_or_reversal": "treat Wave 9 exit as blocked until smoke emits either closed lifecycle drift flow or typed lifecycle blocker"
       },
       "typed_contract_ref": "repo://docs/plans/active/POLICYOS_UNIVERSAL_POLICY_DESIGN_CASE_IMPLEMENTATION_PLAN.md#Wave-9---Advanced-Lifecycle-Drift-Detection-And-Rule-Replay",
-      "producer_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_partial_reissue_and_rule_replay",
+      "producer_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_review_and_rule_replay",
       "artifact_ref": "repo://architecture/policy_design_case/capability_reality_report.json#w9i9_lifecycle_drift_smoke",
       "bridge_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#bridge_governance_events_to_claim_lifecycle",
       "consumer_ref": "repo://tools/quality/validation/check_policy_design_case_capability_ratchet.py#validate_capability_reality_report",
       "verification_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py",
       "surface_ref": "repo://architecture/policy_design_case/capability_reality_report.json#w9i9_lifecycle_drift_smoke",
-      "semantic_test_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_partial_reissue_and_rule_replay"
+      "semantic_test_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_review_and_rule_replay"
     },
     {
       "capability_id": "w10a_bounded_liveness_deadline_invariants",

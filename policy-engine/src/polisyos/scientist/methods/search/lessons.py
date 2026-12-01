@@ -590,6 +590,11 @@ class LessonRegistry:
         self._root.mkdir(parents=True, exist_ok=True)
         self._last_snapshot_ref: ArtifactRef | None = None
 
+    @property
+    def root(self) -> Path:
+        """Return the canonical filesystem root owned by this registry."""
+        return self._root
+
     def record(self, card: LessonCard) -> ArtifactRef:
         return self.record_local(card)
 
@@ -598,10 +603,21 @@ class LessonRegistry:
         card: LessonCard,
         *,
         context: TransferContext | None = None,
+        inputs: list[InputRef] | None = None,
     ) -> ArtifactRef:
+        """Persist one local lesson with its exact source lineage when supplied.
+
+        Args:
+            card: Lesson to persist.
+            context: Authenticated destination scope for the lesson.
+            inputs: Selected artifact inputs to attach to the stored lesson.
+
+        Returns:
+            The exact selected artifact reference written to the registry.
+        """
         if card.failure_type == _PREDICTIVE_LESSON_TYPE:
             raise ValueError("predictive assessment requires selected evidence")
-        return self._record_local(card, context=context)
+        return self._record_local(card, context=context, inputs=inputs)
 
     def record_predictive_assessment(
         self,
@@ -936,6 +952,11 @@ class LessonRegistry:
         return card_ref
 
     def query(self, context: LessonQuery) -> list[LessonCard]:
+        """Return the ranked local lesson cards."""
+        return [card for card, _ in self.query_with_source_refs(context)]
+
+    def query_with_source_refs(self, context: LessonQuery) -> list[tuple[LessonCard, ArtifactRef]]:
+        """Return ranked local cards with the retained refs of their selected index entries."""
         now = self._query_time(context)
         target = resolve_transfer_context(
             task_family=context.task_family,
@@ -975,17 +996,18 @@ class LessonRegistry:
         now = self._query_time(context, target_context=target_context)
         active_target = active_target.model_copy(update={"timestamp": now})
         if self._should_use_aggregated_local_transfer_lookup(context, active_target):
-            results = self._query_local_aggregated(
+            local_selection = self._query_local_aggregated(
                 context, target_context=active_target, policy=policy
             )
-            return results[: context.limit]
+            return [card for card, _ in local_selection[: context.limit]]
 
-        results = self._query_local(
+        local_selection = self._query_local(
             context,
             target_context=active_target,
             policy=policy,
             select_transfer_source_domain=True,
         )
+        results = [card for card, _ in local_selection]
         if len(results) >= context.limit:
             return results[: context.limit]
 
@@ -1484,13 +1506,13 @@ class LessonRegistry:
         target_context: TransferContext,
         policy: TransferPolicy | None = None,
         select_transfer_source_domain: bool = False,
-    ) -> list[LessonCard]:
+    ) -> list[tuple[LessonCard, ArtifactRef]]:
         now = self._query_time(query, target_context=target_context)
         accessed_at = datetime.now(UTC)
         snapshot = self.index_snapshot(context=target_context)
         source_domain = query.domain if select_transfer_source_domain else None
         card_query = query.model_copy(update={"domain": None}) if source_domain else query
-        results: list[LessonCard] = []
+        results: list[tuple[LessonCard, ArtifactRef]] = []
         for entry in self._sorted_entries(snapshot):
             if entry.invalidated:
                 continue
@@ -1506,7 +1528,7 @@ class LessonRegistry:
             )
             if card is None or not self._matches_query(card, card_query):
                 continue
-            results.append(card)
+            results.append((card, entry.artifact_ref))
             self._record_access(
                 entry,
                 index_path=self._index_path_for_context(target_context),
@@ -1522,7 +1544,7 @@ class LessonRegistry:
         *,
         target_context: TransferContext,
         policy: TransferPolicy | None = None,
-    ) -> list[LessonCard]:
+    ) -> list[tuple[LessonCard, ArtifactRef]]:
         now = self._query_time(query, target_context=target_context)
         accessed_at = datetime.now(UTC)
         candidates: list[
@@ -1553,7 +1575,7 @@ class LessonRegistry:
                     continue
                 candidates.append((self._entry_priority(entry), entry, namespace_context))
 
-        results: list[LessonCard] = []
+        results: list[tuple[LessonCard, ArtifactRef]] = []
         seen: set[bytes] = set()
         for _, entry, namespace_context in sorted(candidates, key=lambda item: item[0]):
             card = self._materialize_query_card(
@@ -1569,7 +1591,7 @@ class LessonRegistry:
             if identity in seen:
                 continue
             seen.add(identity)
-            results.append(card)
+            results.append((card, entry.artifact_ref))
             self._record_access(
                 entry,
                 index_path=self._index_path_for_context(namespace_context),

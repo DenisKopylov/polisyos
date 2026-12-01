@@ -1209,6 +1209,22 @@ _MODULE_SYMBOLS[".epoch"] = (
     "verify_l5_candidate_scope_assumption",
 )
 
+_MODULE_SYMBOLS[".memory_influence"] = (
+    "CLAIM_EVIDENCE_SLOT_KEYS",
+    "CORE_FORBIDDEN_CURRENT_USES",
+    "FORBIDDEN_MEMORY_KEY_TOKENS",
+    "MEMORY_FORBIDDEN_CURRENT_USES",
+    "MEMORY_FUTURE_AUTHORITY_USES",
+    "MEMORY_INFLUENCE_ADR_REF",
+    "MEMORY_INFLUENCE_RECORD_KIND",
+    "MEMORY_INFLUENCE_REF_PREFIXES",
+    "MEMORY_INFLUENCE_SCHEMA_VERSION",
+    "MemoryInfluenceRecord",
+    "assert_memory_influence_not_claim_evidence",
+    "build_memory_influence_record",
+    "is_memory_influence_ref",
+)
+
 _SUBMODULES = frozenset({"chronology", "epoch"})
 
 if TYPE_CHECKING:
@@ -1611,6 +1627,21 @@ if TYPE_CHECKING:
         RuleBackend,
         RuleType,
     )
+    from .memory_influence import (
+        CLAIM_EVIDENCE_SLOT_KEYS,
+        CORE_FORBIDDEN_CURRENT_USES,
+        FORBIDDEN_MEMORY_KEY_TOKENS,
+        MEMORY_FORBIDDEN_CURRENT_USES,
+        MEMORY_FUTURE_AUTHORITY_USES,
+        MEMORY_INFLUENCE_ADR_REF,
+        MEMORY_INFLUENCE_RECORD_KIND,
+        MEMORY_INFLUENCE_REF_PREFIXES,
+        MEMORY_INFLUENCE_SCHEMA_VERSION,
+        MemoryInfluenceRecord,
+        assert_memory_influence_not_claim_evidence,
+        build_memory_influence_record,
+        is_memory_influence_ref,
+    )
     from .normative_arbitration import (
         NormativeArbitrationResultRef,
     )
@@ -1988,6 +2019,10 @@ _LAZY_IMPORTS.update(
         "VerifiedPolicyReportRef": "polisyos.core.contracts.scientist",
         "c4_framed_semantic_projection_digest": "polisyos.core.contracts.c4_persisted_profiles",
         "validate_producer_call_observation": "polisyos.core.contracts.control_admission_attempt",
+        # Runtime keeps these historical private names as identity aliases.
+        "_ProvenancePayloadError": "polisyos.core.contracts.memory_influence",
+        "_payload_path": "polisyos.core.contracts.memory_influence",
+        "_payload_provenance_values": "polisyos.core.contracts.memory_influence",
     }
 )
 
@@ -3133,3 +3168,21 @@ if TYPE_CHECKING:
         ProtectedPromotionRunPort,
         ProtectedPromotionScope,
     )
+
+__all__.extend(
+    [
+        "CLAIM_EVIDENCE_SLOT_KEYS",
+        "CORE_FORBIDDEN_CURRENT_USES",
+        "FORBIDDEN_MEMORY_KEY_TOKENS",
+        "MEMORY_FORBIDDEN_CURRENT_USES",
+        "MEMORY_FUTURE_AUTHORITY_USES",
+        "MEMORY_INFLUENCE_ADR_REF",
+        "MEMORY_INFLUENCE_RECORD_KIND",
+        "MEMORY_INFLUENCE_REF_PREFIXES",
+        "MEMORY_INFLUENCE_SCHEMA_VERSION",
+        "MemoryInfluenceRecord",
+        "assert_memory_influence_not_claim_evidence",
+        "build_memory_influence_record",
+        "is_memory_influence_ref",
+    ]
+)

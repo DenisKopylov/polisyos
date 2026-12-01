@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         EngineMetricsCollector,
     )
     from polisyos.scientist.orchestration.engine.state import ExperimentState
+    from polisyos.scientist.orchestration.memory.authority import MemoryUseAdmission
     from polisyos.scientist.validation.epoch_certificate_issuance import (
         EpochCertificateIssuanceOwner,
     )
@@ -281,6 +282,11 @@ class ExecutionContext:
     lex: LexPort | None = None
 
     memory: Any | None = None  # PersistentMemoryStore (lazy import to avoid cycles)
+    memory_use_admission: MemoryUseAdmission | None = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+    )
 
     eval_safety_execution_context: EvaluationExecutionContext | None = field(
         default=None,

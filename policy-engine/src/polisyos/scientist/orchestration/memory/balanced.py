@@ -9,6 +9,10 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from polisyos.core.contracts import (
+    MEMORY_FORBIDDEN_CURRENT_USES,
+    MEMORY_FUTURE_AUTHORITY_USES,
+)
 from polisyos.scientist.methods.search.lessons import LessonCard, LessonKind
 from polisyos.scientist.orchestration.memory.contracts import MemoryVisibility
 
@@ -22,27 +26,8 @@ if TYPE_CHECKING:
 BALANCED_MEMORY_SCHEMA_VERSION = "policyos.scientist.balanced_memory_record.v1"
 BALANCED_MEMORY_ADR_REF = "ADR-0172"
 BALANCED_MEMORY_METADATA_KEY = "balanced_memory_record"
-BALANCED_MEMORY_LESSON_SCHEMA_VERSION = "1.1"
+BALANCED_MEMORY_LESSON_SCHEMA_VERSION = "2.0"
 
-MEMORY_FORBIDDEN_CURRENT_USES: tuple[str, ...] = (
-    "current_claim_evidence",
-    "current_claim_closure",
-    "claim_support",
-    "claim_refutation",
-    "legal_authority",
-    "data_authority",
-    "method_authority",
-    "closeout_verdict",
-    "producer_evidence_replacement",
-    "claim_registry_ref_replacement",
-)
-MEMORY_FUTURE_AUTHORITY_USES: tuple[str, ...] = (
-    "future_search",
-    "future_review",
-    "future_routing",
-    "future_acquisition_suggestion",
-    "memory_lifecycle",
-)
 _LLM_SOURCE_KINDS = frozenset({"llm_candidate", "llm_critic", "llm_drafter"})
 
 

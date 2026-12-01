@@ -590,7 +590,7 @@ DEFAULT_WAVE2_CAPABILITY_CLAIMS: tuple[dict[str, Any], ...] = (
             "wave2_i2_walking_skeleton/memory_influence_firewall.json"
         ),
         "bridge_ref": (
-            "repo://src/polisyos/runtime/quality/memory_influence.py#build_memory_influence_record"
+            "repo://src/polisyos/core/contracts/memory_influence.py#build_memory_influence_record"
         ),
         "consumer_ref": (
             "repo://src/polisyos/runtime/quality/memory_influence.py"
@@ -656,12 +656,14 @@ DEFAULT_WAVE2_CAPABILITY_CLAIMS: tuple[dict[str, Any], ...] = (
             "#persist_wave2_policy_design_case_walking_skeleton"
         ),
         "consumer_ref": "repo://src/polisyos/runtime/quality/closeout_reader.py",
-        "verification_ref": ("repo://tests/unit/runtime/quality/test_wave2_walking_skeleton.py"),
+        "verification_ref": (
+            "repo://tests/unit/runtime/quality/test_policy_design_case_integration_skeleton.py"
+        ),
         "surface_ref": (
             "repo://docs/archive/reports/2026-05-22-policy-design-case-wave2-closeout.md"
         ),
         "semantic_test_ref": (
-            "repo://tests/unit/runtime/quality/test_wave2_walking_skeleton.py"
+            "repo://tests/unit/runtime/quality/test_policy_design_case_integration_skeleton.py"
             "#test_wave2_i2_negative_rejects_projection_as_closeout_substitute"
         ),
     },
@@ -2031,7 +2033,7 @@ DEFAULT_CAPABILITY_CLAIMS: tuple[dict[str, Any], ...] = (
             ),
         },
         "typed_contract_ref": (
-            "repo://src/polisyos/runtime/quality/memory_influence.py#MemoryInfluenceRecord"
+            "repo://src/polisyos/core/contracts/memory_influence.py#MemoryInfluenceRecord"
         ),
         "producer_ref": (
             "repo://src/polisyos/scientist/orchestration/memory/retrieval.py"
@@ -2790,11 +2792,11 @@ DEFAULT_CAPABILITY_CLAIMS: tuple[dict[str, Any], ...] = (
         "capability_name": "I9 Lifecycle Drift Smoke",
         "reality_state": "implemented",
         "purpose": "diagnostic_only",
-        "authority_scope": "wave9_exit_acceptance_evidence",
+        "authority_scope": "wave9_detector_review_and_retained_rule_replay",
         "validation_profile": "production",
         "owner": "team-runtime-quality",
         "expiry": "2026-12-01",
-        "hold_reason": "implemented as an integration smoke over detector, partial reissue, lifecycle bridge, provenance, memory decay, and rule replay",
+        "hold_reason": "implemented for persisted detector review, provenance, memory decay, and original-rule replay; authorized positive reissue requires separate evidence",
         "next_wave_target": "Wave 10 advanced lifecycle acceptance baseline",
         "chain_id": "wave9-advanced-lifecycle-drift-replay",
         "research_refs": ["E15", "E20", "E21", "C20", "C33", "P01", "P02", "P07", "P09"],
@@ -2809,7 +2811,7 @@ DEFAULT_CAPABILITY_CLAIMS: tuple[dict[str, Any], ...] = (
             "rollback_or_reversal": "treat Wave 9 exit as blocked until smoke emits either closed lifecycle drift flow or typed lifecycle blocker",
         },
         "typed_contract_ref": "repo://docs/plans/active/POLICYOS_UNIVERSAL_POLICY_DESIGN_CASE_IMPLEMENTATION_PLAN.md#Wave-9---Advanced-Lifecycle-Drift-Detection-And-Rule-Replay",
-        "producer_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_partial_reissue_and_rule_replay",
+        "producer_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#test_i9_lifecycle_drift_smoke_runs_detector_to_review_and_rule_replay",
         "artifact_ref": "repo://architecture/policy_design_case/capability_reality_report.json#w9i9_lifecycle_drift_smoke",
         "bridge_ref": "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py#bridge_governance_events_to_claim_lifecycle",
         "consumer_ref": "repo://tools/quality/validation/check_policy_design_case_capability_ratchet.py#validate_capability_reality_report",
@@ -2817,7 +2819,7 @@ DEFAULT_CAPABILITY_CLAIMS: tuple[dict[str, Any], ...] = (
         "surface_ref": "repo://architecture/policy_design_case/capability_reality_report.json#w9i9_lifecycle_drift_smoke",
         "semantic_test_ref": (
             "repo://tests/repo_quality/tools/test_lifecycle_drift_smoke.py"
-            "#test_i9_lifecycle_drift_smoke_runs_detector_to_partial_reissue_and_rule_replay"
+            "#test_i9_lifecycle_drift_smoke_runs_detector_to_review_and_rule_replay"
         ),
     },
     {

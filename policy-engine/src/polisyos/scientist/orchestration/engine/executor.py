@@ -33,16 +33,17 @@ from polisyos.core.artifacts.manifest import (
 )
 from polisyos.core.artifacts.store import PutOptions
 from polisyos.core.canon import CanonSpec, CanonViolation, to_canonical_bytes
+from polisyos.core.contracts import (
+    MEMORY_INFLUENCE_RECORD_KIND,
+    MemoryInfluenceRecord,
+    assert_memory_influence_not_claim_evidence,
+)
 from polisyos.core.contracts.skip_blockers import (
     SkippedNodeBlocker,
     build_skip_blocker_record,
     classify_optional_analytic_node,
 )
 from polisyos.data_forge.read_api.academic import retained_skg_source_binding
-from polisyos.runtime.quality.memory_influence import (
-    MemoryInfluenceRecord,
-    assert_memory_influence_not_claim_evidence,
-)
 from polisyos.scientist.methods.research_dag.persistence import persist_research_dag
 from polisyos.scientist.methods.research_dag.projections import (
     SELECTED_RESEARCH_DAG_WORKFLOWS,
@@ -124,7 +125,6 @@ from polisyos.scientist.orchestration.engine.telemetry import (
 )
 from polisyos.scientist.orchestration.engine.workflow_spec import ErrorPolicy
 from polisyos.scientist.orchestration.memory.authority import (
-    MEMORY_INFLUENCE_RECORD_KIND,
     MEMORY_INFLUENCE_SCHEMA,
     MemoryUseAdmission,
     _load_memory_authority_artifact,

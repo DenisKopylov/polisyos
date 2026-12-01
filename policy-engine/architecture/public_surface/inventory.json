@@ -2226,8 +2226,8 @@
         {
           "module": "polisyos.core.contracts",
           "facade_mode_observed": "lazy_facade",
-          "export_count": 996,
-          "known_export_count": 996,
+          "export_count": 1009,
+          "known_export_count": 1009,
           "exports": [
             "DATA_SNAPSHOT_SEMANTIC_INPUT_LINEAGE_SCHEMA_VERSION",
             "FixedUnitTransformWitness",
@@ -3224,7 +3224,20 @@
             "ProtectedPromotionRequest",
             "ProtectedPromotionResult",
             "ProtectedPromotionRunPort",
-            "ProtectedPromotionScope"
+            "ProtectedPromotionScope",
+            "CLAIM_EVIDENCE_SLOT_KEYS",
+            "CORE_FORBIDDEN_CURRENT_USES",
+            "FORBIDDEN_MEMORY_KEY_TOKENS",
+            "MEMORY_FORBIDDEN_CURRENT_USES",
+            "MEMORY_FUTURE_AUTHORITY_USES",
+            "MEMORY_INFLUENCE_ADR_REF",
+            "MEMORY_INFLUENCE_RECORD_KIND",
+            "MEMORY_INFLUENCE_REF_PREFIXES",
+            "MEMORY_INFLUENCE_SCHEMA_VERSION",
+            "MemoryInfluenceRecord",
+            "assert_memory_influence_not_claim_evidence",
+            "build_memory_influence_record",
+            "is_memory_influence_ref"
           ],
           "has___getattr__": true,
           "has___dir__": true,
@@ -3250,8 +3263,8 @@
                 "path": "src/polisyos/core/contracts/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 108526,
-                "sha256": "b8c8da041f7c441f76b8e02ae5b478e3fa5a398ee7cab181be729cc95f405c85"
+                "bytes": 110425,
+                "sha256": "e7453a607f51b4d781f04e12373c68612ffa84c1544edb8fda25cad9c7ba46e2"
               },
               {
                 "path": "src/polisyos/core/contracts",
@@ -3417,6 +3430,12 @@
               },
               {
                 "path": "src/polisyos/core/contracts/lex.py",
+                "operation": "is_file",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/core/contracts/memory_influence.py",
                 "operation": "is_file",
                 "status": "present",
                 "result": true

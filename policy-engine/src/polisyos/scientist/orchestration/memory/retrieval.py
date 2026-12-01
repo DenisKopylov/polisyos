@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from polisyos.core.artifacts import ArtifactRef
 from polisyos.scientist.orchestration.memory.applicability import (
     MemoryApplicabilityContext,
     evaluate_lesson_applicability,
@@ -94,6 +95,9 @@ class BalancedMemoryRetrievedRecord(BaseModel):
     applicability: BalancedMemoryApplicability
     influence_modes: tuple[MemoryInfluenceMode, ...] = Field(default=())
     source_run_id: str = Field(min_length=1)
+    source_artifact_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda ref: ref is None
+    )
 
     @model_validator(mode="after")
     def _validate_future_influence_only(self) -> BalancedMemoryRetrievedRecord:
@@ -167,8 +171,8 @@ def retrieve_balanced_memories_from_registry(
     active_limit = max(1, limit)
     candidate_limit = min(100, max(query.limit, active_limit * len(BalancedMemoryKind)))
     active_query = query.model_copy(update={"limit": candidate_limit})
-    return retrieve_balanced_memories(
-        registry.query(active_query),
+    return _retrieve_balanced_memories(
+        registry.query_with_source_refs(active_query),
         context=context,
         contamination_policy=contamination_policy,
         decay_policy=decay_policy,
@@ -189,7 +193,27 @@ def retrieve_balanced_memories(
     limit: int = 10,
 ) -> BalancedMemoryRetrievalResult:
     """Return balanced memory as future influence while preserving rejection reasons."""
+    return _retrieve_balanced_memories(
+        [(lesson, None) for lesson in lessons],
+        context=context,
+        contamination_policy=contamination_policy,
+        decay_policy=decay_policy,
+        bias_policy=bias_policy,
+        revoked_memory_ids=revoked_memory_ids,
+        limit=limit,
+    )
 
+
+def _retrieve_balanced_memories(
+    lessons: Sequence[tuple[LessonCard, ArtifactRef | None]],
+    *,
+    context: MemoryApplicabilityContext,
+    contamination_policy: MemoryContaminationPolicy | None,
+    decay_policy: BalancedMemoryDecayPolicy | dict[str, Any] | None,
+    bias_policy: BalancedMemoryBiasPolicy | dict[str, Any] | None,
+    revoked_memory_ids: Iterable[str],
+    limit: int,
+) -> BalancedMemoryRetrievalResult:
     active_decay_policy = _coerce_decay_policy(decay_policy)
     active_bias_policy = _coerce_bias_policy(bias_policy)
     candidates: list[BalancedMemoryRetrievedRecord] = []
@@ -197,7 +221,7 @@ def retrieve_balanced_memories(
     rejected_events: list[ReflexiveMemoryEvent] = []
     active_revoked = set(revoked_memory_ids)
 
-    for lesson in lessons:
+    for lesson, source_ref in lessons:
         try:
             memory_kind = BalancedMemoryKind(lesson.kind.value)
         except ValueError:
@@ -259,6 +283,7 @@ def retrieve_balanced_memories(
                 applicability=applicability,
                 influence_modes=applicability.influence_modes,
                 source_run_id=memory.source_run_id,
+                source_artifact_ref=source_ref,
             )
         )
 

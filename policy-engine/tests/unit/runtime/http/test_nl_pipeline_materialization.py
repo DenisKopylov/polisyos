@@ -4533,6 +4533,24 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
     tmp_path: Path,
     execution_profile: str,
 ) -> None:
+    from contextlib import closing
+
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
+    from tests._helpers.candidate_cycle_source_profile import (
+        build_candidate_cycle_catalog_serving_source,
+    )
+
+    catalog_owner_root = tmp_path / "catalog-owner"
+    catalog_owner_root.mkdir()
+    initial_selection, catalog_source = build_candidate_cycle_catalog_serving_source(
+        catalog_owner_root,
+    )
+    selected_catalog = CatalogServingSourceSelection(
+        snapshot_root=initial_selection.snapshot_root,
+        source_owner_root=catalog_owner_root,
+        catalog_run_profile=initial_selection.catalog_run_profile,
+    )
     captured: dict[str, Any] = {}
 
     def _capture_state(payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -4566,11 +4584,6 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
             run_id=run_id,
         ),
     )
-    monkeypatch.setattr(
-        "polisyos.foundry.methods.persist_method_catalog_snapshot",
-        lambda _store, _snapshot: MethodCatalogSnapshotRef(artifact_id="sha256:" + "7" * 64),
-    )
-
     service = ControlPlaneService(
         cas_root=tmp_path / "cas",
         core_runs_root=tmp_path / "runs",
@@ -4581,8 +4594,11 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
             sqlite_path=str(tmp_path / f"control-phase-24-{execution_profile}.sqlite3"),
             postgres_dsn=None,
         ),
-        registry_providers=_registry_providers(),
+        registry_providers=replace(
+            _registry_providers(), catalog_source_selection=selected_catalog
+        ),
     )
+    assert service._catalog_serving_source.database_path == catalog_source.database_path
     job_id = f"job_phase_24_{execution_profile}"
     run_id = f"R_nl_phase_24_{execution_profile}"
     execution_fence = _prepare_running_scoped_control_job(
@@ -4593,7 +4609,10 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
         context=context,
     )
 
-    try:
+    with (
+        tenant_scope(None, tenant_id=context["tenant_id"], cell_id=context["cell_id"]),
+        closing(service),
+    ):
         with execution_fence:
             result = service._execute_nl_pipeline(
                 run_id=run_id,
@@ -4696,7 +4715,7 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
 
             envelope = from_canonical_bytes(fresh_store.get_bytes(envelope_ref))
             event_payload = from_canonical_bytes(fresh_store.get_bytes(event_ref))
-            if report_key == "production_data_quality":
+            if report_key == "fabric_retrieval_trace":
                 production_payload_edges = [
                     item
                     for item in report_manifest.inputs
@@ -4704,10 +4723,15 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
                 ]
                 assert len(production_payload_edges) == 1
                 production_payload_edge = production_payload_edges[0]
-                snapshot_ref = ArtifactRef.model_validate(
-                    captured["payload"]["inputs"]["data_snapshot_ref"]
+                snapshot_edges = [
+                    item for item in report_manifest.inputs if item.role == "data_snapshot"
+                ]
+                assert len(snapshot_edges) == 1
+                snapshot_edge = snapshot_edges[0]
+                assert snapshot_edge.manifest_profile_sha256 is not None
+                snapshot_manifest = fresh_store.get_manifest_by_profile(
+                    snapshot_edge.artifact_id, snapshot_edge.manifest_profile_sha256
                 )
-                snapshot_manifest = fresh_store.get_manifest(snapshot_ref)
                 parent_edges = [
                     item
                     for item in snapshot_manifest.inputs
@@ -4746,6 +4770,8 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
                 )
                 assert envelope["same_input_closure"]["production_data_manifest_ref"] != ref
                 assert envelope["same_input_closure"]["legal_snapshot_ref"] is None
+            else:
+                assert envelope["same_input_closure"]["production_data_manifest_ref"] is None
             input_ids = [str(item.artifact_id) for item in report_manifest.inputs]
             assert envelope["input_refs"] == input_ids
             assert event_payload["input_refs"] == input_ids
@@ -4756,8 +4782,11 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
             assert envelope["same_input_closure"]["evidence_input_refs"] == input_ids
             assert event_manifest.same_input_closure == report_manifest.same_input_closure
             assert envelope_manifest.same_input_closure == report_manifest.same_input_closure
-            assert envelope["authority_role"] == "producer_authority"
-            assert envelope["provenance_kind"] == "runtime_emitted"
+            assert envelope["same_input_closure"]["status"] == "not_closed"
+            assert envelope["same_input_closure"]["time_context_ref"] is None
+            assert envelope.get("same_input_closure_ref") is None
+            assert envelope["authority_role"] == "runtime_blocker"
+            assert envelope["provenance_kind"] == "runtime_blocker"
             assert envelope["artifact_kind"] == report_manifest.kind
             assert envelope["governance"]["classification"] == "runtime_quality_evidence"
             assert envelope["governance"]["authority_boundary"] == "runtime_control_plane"
@@ -4777,9 +4806,7 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
                 else "fail"
             )
             assert envelope["validation_status"] == expected_validation_status
-            assert envelope["blocking_status"] == (
-                "non_blocking" if expected_validation_status == "pass" else "blocking"
-            )
+            assert envelope["blocking_status"] == "blocking"
             reconciliation = reconcile_authority_ref(
                 artifact_store=service._artifact_store,
                 event_log=service._diagnostic_event_log,
@@ -4815,7 +4842,6 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
             "cell_id",
             "policy_intent_ref",
             "time_context_ref",
-            "production_data_manifest_ref",
             "legal_snapshot_ref",
             "method_plan_ref",
             "provider_mode_ref",
@@ -4828,8 +4854,6 @@ def test_serious_nl_pipeline_phase_24_persists_runtime_quality_refs_fail_closed(
             closure = envelope["same_input_closure"]
             closure_identities.add(tuple(closure.get(field) for field in closure_identity_fields))
         assert len(closure_identities) == 1
-    finally:
-        service.close()
 
 
 @pytest.mark.parametrize(

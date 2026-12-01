@@ -21,9 +21,11 @@ from polisyos.common import serialization
 from polisyos.pdc import gy_content_hash
 from polisyos.runtime.http.services.acquisition_surface_contracts import (
     AcquisitionGrowthPayload,
+    AcquisitionGrowthPayloadV2,
 )
 from polisyos.runtime.http.services.acquisition_surface_projection import (
     build_acquisition_growth_projection,
+    build_acquisition_growth_projection_v2,
 )
 from polisyos.runtime.http.services.channel_contracts import (
     RUNS_CHANNEL_DATA_EVENT_CONTRACT,
@@ -638,6 +640,7 @@ ProjectionPayload = (
     | N13AAcquisitionCensusPayload
     | N13ALiveProbeJournalPayload
     | AcquisitionGrowthPayload
+    | AcquisitionGrowthPayloadV2
     | CapabilityRealityPayload
     | ClusterOwnershipPayload
     | Layer3HealthMetricsPayload
@@ -683,7 +686,12 @@ class AvailableGovernedProjectionPacket(_GovernedProjectionPacketBase):
     @model_validator(mode="after")
     def _payload_matches_projection(self) -> Self:
         expected_model = _PAYLOAD_MODEL_BY_ID[self.projection_id]
-        if not isinstance(self.payload, expected_model):
+        allowed_models = (
+            (AcquisitionGrowthPayload, AcquisitionGrowthPayloadV2)
+            if self.projection_id is ProjectionId.ACQUISITION_GROWTH
+            else (expected_model,)
+        )
+        if not isinstance(self.payload, allowed_models):
             raise ValueError(f"{self.projection_id.value} requires {expected_model.__name__}")
         return self
 
@@ -1315,11 +1323,18 @@ def _run_owner_validation(
     resolved_root = repository_root.resolve()
     payload_data = payload.model_dump(mode="json")
     payload_hash = hash_export_projection(payload_data)
+    validator_version = definition.owner_validator_version
+    payload_schema_version = payload_data.get("schema_version")
+    if definition.projection_id is ProjectionId.ACQUISITION_GROWTH and payload_schema_version in {
+        "policyos.runtime.acquisition_growth_projection.v1",
+        "policyos.runtime.acquisition_growth_projection.v2",
+    }:
+        validator_version = str(payload_schema_version)
     cache_key = (
         str(resolved_root),
         definition.projection_id,
         definition.owner_validator_id,
-        definition.owner_validator_version,
+        validator_version,
         loaded.content_hash,
         loaded.component_bindings,
         payload_hash,
@@ -1332,6 +1347,11 @@ def _run_owner_validation(
         ProjectionId.N13A_ACQUISITION_CENSUS,
         ProjectionId.N13A_LIVE_PROBE_JOURNAL,
     }
+    if (
+        definition.projection_id is ProjectionId.ACQUISITION_GROWTH
+        and payload_schema_version == "policyos.runtime.acquisition_growth_projection.v2"
+    ):
+        cache_enabled = False
     if cache_enabled:
         cached = _OWNER_VALIDATION_CACHE.get(cache_key)
         if cached is not None and dependency_manifest_matches(
@@ -1402,7 +1422,7 @@ def _run_owner_validation(
         receipt_mismatch = (
             result.projection_id is not definition.projection_id
             or result.validator_id != definition.owner_validator_id
-            or result.validator_version != definition.owner_validator_version
+            or result.validator_version != validator_version
             or result.bound_aggregate_identity != hash_export_projection(expected_bindings)
             or result.bound_source_identities != expected_bindings
             or result.bound_projection_payload_hash != payload_hash
@@ -1597,9 +1617,14 @@ class GovernedProjectionService:
         projection_hash: str | None = None,
         source_dependency_hash: str | None = None,
         source_as_of: datetime | None = None,
+        payload_schema_version: Literal["v1", "v2"] = "v1",
     ) -> GovernedProjectionPacket:
         """Return one packet and optionally enforce byte and projection replay pins."""
         resolved_id = ProjectionId(projection_id)
+        if payload_schema_version not in {"v1", "v2"}:
+            raise ValueError("governed_projection_payload_version_unsupported")
+        if payload_schema_version == "v2" and resolved_id is not ProjectionId.ACQUISITION_GROWTH:
+            raise ValueError("payload_schema_version_v2_only_supported_for_acquisition_growth")
         definition = _DEFINITION_BY_ID[resolved_id]
         observed_at = datetime.now(UTC)
         try:
@@ -1623,7 +1648,11 @@ class GovernedProjectionService:
             )
         else:
             try:
-                payload = self._project(definition, loaded)
+                payload = self._project(
+                    definition,
+                    loaded,
+                    payload_schema_version=payload_schema_version,
+                )
             except (InvalidProjectionSourceError, KeyError, TypeError, ValueError) as exc:
                 packet = self._invalid_packet(
                     definition,
@@ -1636,10 +1665,17 @@ class GovernedProjectionService:
                     ),
                 )
             else:
-                if self._catalog_run_profile is not None and resolved_id in {
-                    ProjectionId.N13A_ACQUISITION_CENSUS,
-                    ProjectionId.N13A_LIVE_PROBE_JOURNAL,
-                }:
+                if self._catalog_run_profile is not None and (
+                    resolved_id
+                    in {
+                        ProjectionId.N13A_ACQUISITION_CENSUS,
+                        ProjectionId.N13A_LIVE_PROBE_JOURNAL,
+                    }
+                    or (
+                        resolved_id is ProjectionId.ACQUISITION_GROWTH
+                        and payload_schema_version == "v2"
+                    )
+                ):
                     validation = _run_owner_validation(
                         repository_root=self._repository_root,
                         definition=definition,
@@ -1710,6 +1746,7 @@ class GovernedProjectionService:
                             projection_hash=resolved_projection_hash,
                             source_dependency_hash=(validation.bound_dependency_aggregate_identity),
                             source_as_of=as_of,
+                            payload_schema_version=payload_schema_version,
                         ),
                         payload=payload,
                     )
@@ -2050,15 +2087,32 @@ class GovernedProjectionService:
         self,
         definition: _ProjectionDefinition,
         loaded: _LoadedSource,
+        *,
+        payload_schema_version: Literal["v1", "v2"] = "v1",
     ) -> _StrictModel:
-        cache_key = (definition.projection_id, loaded.content_hash)
-        payload_model = _PAYLOAD_MODEL_BY_ID[definition.projection_id]
+        cache_key = (
+            definition.projection_id,
+            f"{payload_schema_version}:{loaded.content_hash}"
+            if definition.projection_id is ProjectionId.ACQUISITION_GROWTH
+            else loaded.content_hash,
+        )
+        payload_model = (
+            AcquisitionGrowthPayloadV2
+            if definition.projection_id is ProjectionId.ACQUISITION_GROWTH
+            and payload_schema_version == "v2"
+            else _PAYLOAD_MODEL_BY_ID[definition.projection_id]
+        )
         cached = self._projection_cache.get(cache_key)
         if cached is not None:
             return payload_model.model_validate_json(cached)
         projector = _PROJECTORS[definition.projection_id]
         raw_payload = _mapping(
-            _json_ready(projector(loaded.parsed)),
+            _json_ready(
+                _project_acquisition_growth_v2(loaded.parsed)
+                if definition.projection_id is ProjectionId.ACQUISITION_GROWTH
+                and payload_schema_version == "v2"
+                else projector(loaded.parsed)
+            ),
             "projection_payload",
         )
         payload = payload_model.model_validate(raw_payload)
@@ -2416,6 +2470,18 @@ def _project_acquisition_growth(source: dict[str, Any]) -> dict[str, Any]:
     ).model_dump(mode="json")
 
 
+def _project_acquisition_growth_v2(source: dict[str, Any]) -> dict[str, Any]:
+    return build_acquisition_growth_projection_v2(
+        census=_required_mapping(source, "census"),
+        journal=_required_mapping(source, "journal"),
+        carrier_liveness=_required_mapping(source, "carrier_liveness"),
+        executor_contract=_required_mapping(source, "executor_contract"),
+        lifecycle_manifest=_required_mapping(source, "lifecycle_manifest"),
+        reentry_trace=_required_mapping(source, "reentry_trace"),
+        non_data_routes=source.get("non_data_routes", ()),
+    ).model_dump(mode="json")
+
+
 def _project_capability_reality(source: dict[str, Any]) -> dict[str, Any]:
     return _required_projection_fields(
         source,
@@ -2686,16 +2752,17 @@ def _replay_address(
     projection_hash: str,
     source_dependency_hash: str,
     source_as_of: datetime,
+    payload_schema_version: Literal["v1", "v2"] = "v1",
 ) -> str:
-    return build_export_replay_address(
-        _stable_address(projection_id),
-        {
-            "artifact_content_hash": artifact_content_hash,
-            "projection_hash": projection_hash,
-            "source_dependency_hash": source_dependency_hash,
-            "source_as_of": _replay_datetime(source_as_of),
-        },
-    )
+    pins = {
+        "artifact_content_hash": artifact_content_hash,
+        "projection_hash": projection_hash,
+        "source_dependency_hash": source_dependency_hash,
+        "source_as_of": _replay_datetime(source_as_of),
+    }
+    if projection_id is ProjectionId.ACQUISITION_GROWTH and payload_schema_version == "v2":
+        pins["payload_schema_version"] = "v2"
+    return build_export_replay_address(_stable_address(projection_id), pins)
 
 
 def _enforce_replay_pins(

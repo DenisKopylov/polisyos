@@ -13,6 +13,7 @@ from polisyos.runtime.http.services.acquisition_surface_contracts import (
 )
 from polisyos.runtime.http.services.acquisition_surface_projection import (
     build_acquisition_growth_projection,
+    build_acquisition_growth_projection_v2,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -150,6 +151,76 @@ def test_acquisition_growth_discloses_zero_ranking_basis_and_voi_owner() -> None
     assert {row.voi_owner_ref for row in payload.backlog} == {
         "polisyos.runtime.quality.acquisition_planner.plan_evidence_acquisition"
     }
+
+
+def test_acquisition_growth_v2_distinguishes_unbound_from_measured_zero() -> None:
+    sources = _sources()
+    census = sources["census"]
+    backlog_rows = census["growth_backlog"]
+    residual_rows = census["reverse_demand_residuals"]
+    assert isinstance(backlog_rows, list) and isinstance(residual_rows, list)
+    measured_id = backlog_rows[0]["variable_id"]
+    measured_backlog = next(row for row in backlog_rows if row["variable_id"] == measured_id)
+    measured_residual = next(row for row in residual_rows if row["variable_id"] == measured_id)
+    measured_backlog["gap_kind"] = "connector_gap"
+    measured_backlog["binding_confidence"] = 0.0
+    measured_backlog["ranking_score"] = 0.0
+    measured_residual["gap_kind"] = "connector_gap"
+    measured_residual["binding_count"] = 1
+    measured_residual["binding_tier_counts"] = {"catalog": 1}
+    measured_residual["connector_ids"] = ["fixture.connector"]
+    measured_residual["best_binding_confidence"] = 0.0
+
+    legacy = build_acquisition_growth_projection(**sources)
+    versioned = build_acquisition_growth_projection_v2(**sources)
+    legacy_by_id = {row.variable_id: row for row in legacy.backlog}
+    versioned_by_id = {row.variable_id: row for row in versioned.backlog}
+
+    assert versioned.schema_version == "policyos.runtime.acquisition_growth_projection.v2"
+    assert tuple(row.variable_id for row in versioned.backlog) == tuple(
+        row.variable_id for row in legacy.backlog
+    )
+    assert tuple(row.rank for row in versioned.backlog) == tuple(row.rank for row in legacy.backlog)
+    established = versioned_by_id[measured_id]
+    assert established.binding_count == 1
+    assert established.gap_kind == "connector_gap"
+    assert established.score_status == "established"
+    assert established.score_unavailable_reason is None
+    assert established.binding_confidence == 0.0
+    assert established.ranking_score == 0.0
+    assert legacy_by_id[measured_id].ranking_score == 0.0
+
+    unbound = next(row for row in versioned.backlog if row.binding_count == 0)
+    assert unbound.gap_kind == "binding_gap"
+    assert unbound.score_status == "not_established"
+    assert unbound.score_unavailable_reason == "no_binding"
+    assert unbound.binding_confidence is None
+    assert unbound.ranking_score is None
+
+
+@pytest.mark.parametrize(
+    ("mismatch", "expected_error"),
+    [
+        ("binding_count", "bound_growth_backlog_gap_kind_mismatch"),
+        ("gap_kind", "growth_backlog_residual_gap_kind_mismatch"),
+    ],
+)
+def test_acquisition_growth_v2_rejects_source_evidence_mismatch(
+    mismatch: str,
+    expected_error: str,
+) -> None:
+    sources = copy.deepcopy(_sources())
+    residual_rows = sources["census"]["reverse_demand_residuals"]
+    assert isinstance(residual_rows, list) and residual_rows
+    if mismatch == "binding_count":
+        residual_rows[0]["binding_count"] = 1
+    else:
+        backlog_rows = sources["census"]["growth_backlog"]
+        assert isinstance(backlog_rows, list) and backlog_rows
+        backlog_rows[0]["gap_kind"] = "connector_gap"
+
+    with pytest.raises(ValueError, match=expected_error):
+        build_acquisition_growth_projection_v2(**sources)
 
 
 @pytest.mark.parametrize("score_state", ["absent", "null"])

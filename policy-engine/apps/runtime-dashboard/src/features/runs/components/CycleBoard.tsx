@@ -267,6 +267,7 @@ function LoadedAcquisitionGrowth({
       className="space-y-4"
       data-acquisition-growth-packet=""
       data-acquisition-raw={JSON.stringify(projection.packet)}
+      data-source-version={projection.kind}
       data-testid="acquisition-growth-surface"
     >
       <header className="space-y-1">
@@ -326,6 +327,11 @@ function LoadedAcquisitionGrowth({
       <AcquisitionGrowthBacklog
         backlog={payload.backlog}
         freshness={projection.packet.freshness}
+        legacyFallbackReason={
+          projection.kind === "legacy_v1_descriptive_only"
+            ? projection.fallbackReason
+            : null
+        }
         payloadAsOf={projection.packet.as_of}
       />
 

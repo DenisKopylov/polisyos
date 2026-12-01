@@ -19,7 +19,7 @@ from polisyos.runtime.http.dependencies import (
     require_access_scope,
     set_authz_resource,
 )
-from polisyos.runtime.http.errors import RuntimeHTTPError, conflict
+from polisyos.runtime.http.errors import RuntimeHTTPError, bad_request, conflict
 from polisyos.runtime.http.permissions import RuntimePermission
 from polisyos.runtime.http.services.confidence_ledger_risk_spend_contracts import (
     ConfidenceLedgerRiskSpendPacket,
@@ -259,11 +259,17 @@ if router is not None:
     def get_governed_projection(
         projection_id: ProjectionId,
         request: Request,
+        payload_schema_version: Literal["v1", "v2"] = Query(default="v1"),
         artifact_content_hash: str | None = Query(default=None, max_length=128),
         projection_hash: str | None = Query(default=None, max_length=128),
         source_dependency_hash: str | None = Query(default=None, max_length=128),
         source_as_of: Annotated[datetime | None, Query()] = None,
     ) -> GovernedProjectionPacket:
+        if payload_schema_version == "v2" and projection_id is not ProjectionId.ACQUISITION_GROWTH:
+            raise bad_request(
+                "payload_schema_version_v2_only_supported_for_acquisition_growth",
+                code="governed_projection_payload_version_unsupported",
+            )
         set_authz_resource(
             request,
             tenant_id=getattr(request.state, "tenant_id", None),
@@ -276,6 +282,7 @@ if router is not None:
                 projection_hash=projection_hash,
                 source_dependency_hash=source_dependency_hash,
                 source_as_of=source_as_of,
+                payload_schema_version=payload_schema_version,
             )
         except ReplayPinMismatchError as exc:
             raise conflict(

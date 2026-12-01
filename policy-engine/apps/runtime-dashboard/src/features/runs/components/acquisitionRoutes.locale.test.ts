@@ -19,7 +19,7 @@ describe("DS15 acquisition surface locale contract", () => {
 
     expect(englishPaths).toEqual(ukrainianPaths);
     expect(new Set(englishPaths).size).toBe(englishPaths.length);
-    expect(Object.keys(english.backlog).length).toBe(
+    expect(leafPaths(english.backlog)).toHaveLength(
       englishPaths.filter((path) => path.startsWith("backlog.")).length,
     );
   });
@@ -58,6 +58,24 @@ describe("DS15 acquisition surface locale contract", () => {
       expect(
         catalog.pages.cycleBoard.acquisition.backlog.zeroScoreBasis,
       ).toContain("0.0");
+      expect(
+        catalog.pages.cycleBoard.acquisition.backlog.scoreCoverage,
+      ).toContain("{scored}/{total}");
+      expect(
+        catalog.pages.cycleBoard.acquisition.backlog.legacySourceNotice,
+      ).toMatch(/legacy v1|спадков/iu);
+      expect(
+        catalog.pages.cycleBoard.acquisition.backlog.legacyScoreUnestablished,
+      ).toMatch(/unavailable|недоступн/iu);
+      expect(
+        catalog.pages.cycleBoard.acquisition.backlog.emptyQueue,
+      ).toBeTruthy();
+      expect(
+        catalog.pages.cycleBoard.acquisition.backlog.tiedScoreGroups,
+      ).toContain("{tiedGroupCount, plural");
+      expect(
+        catalog.pages.cycleBoard.acquisition.backlog.noBinding,
+      ).toBeTruthy();
     }
   });
 });

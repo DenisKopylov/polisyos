@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 from polisyos.runtime.http.services.acquisition_surface_contracts import (
     AcquisitionBacklogProjection,
+    AcquisitionBacklogProjectionV2,
     AcquisitionGrowthPayload,
+    AcquisitionGrowthPayloadV2,
     AcquisitionGrowthSummary,
     EpochQualificationDisclosure,
     GapClass,
@@ -171,6 +173,106 @@ def build_acquisition_growth_projection(
                 appointment_would_not_establish=_QUALIFICATION_NON_EFFECTS,
             ),
         ),
+    )
+
+
+def build_acquisition_growth_projection_v2(
+    *,
+    census: Mapping[str, object],
+    journal: Mapping[str, object],
+    carrier_liveness: Mapping[str, object],
+    executor_contract: Mapping[str, object],
+    lifecycle_manifest: Mapping[str, object],
+    reentry_trace: Mapping[str, object],
+    non_data_routes: tuple[VerifiedNonDataRoute, ...] = (),
+) -> AcquisitionGrowthPayloadV2:
+    """Project the same ranked rows with score availability bound to N13a evidence."""
+
+    legacy = build_acquisition_growth_projection(
+        census=census,
+        journal=journal,
+        carrier_liveness=carrier_liveness,
+        executor_contract=executor_contract,
+        lifecycle_manifest=lifecycle_manifest,
+        reentry_trace=reentry_trace,
+        non_data_routes=non_data_routes,
+    )
+    backlog_rows = _records(census, "growth_backlog")
+    residual_rows = _records(census, "reverse_demand_residuals")
+    backlog_by_id: dict[str, Mapping[str, object]] = {}
+    for row in backlog_rows:
+        variable_id = _text(row, "variable_id")
+        if variable_id in backlog_by_id:
+            raise ValueError("growth_backlog_variable_ids_must_be_unique")
+        backlog_by_id[variable_id] = row
+    residual_by_id: dict[str, Mapping[str, object]] = {}
+    for row in residual_rows:
+        variable_id = _text(row, "variable_id")
+        if variable_id in residual_by_id:
+            raise ValueError("reverse_demand_residual_variable_ids_must_be_unique")
+        residual_by_id[variable_id] = row
+    if set(backlog_by_id) != set(residual_by_id):
+        raise ValueError("growth_backlog_residual_denominator_mismatch")
+
+    versioned_backlog: list[AcquisitionBacklogProjectionV2] = []
+    for projected in legacy.backlog:
+        source_row = backlog_by_id[projected.variable_id]
+        residual = residual_by_id[projected.variable_id]
+        gap_kind = _text(source_row, "gap_kind")
+        if gap_kind not in {"binding_gap", "connector_gap"}:
+            raise ValueError("growth_backlog_gap_kind_unknown")
+        residual_gap_kind = _text(residual, "gap_kind")
+        binding_count = _integer(residual, "binding_count")
+        if gap_kind != residual_gap_kind:
+            raise ValueError("growth_backlog_residual_gap_kind_mismatch")
+        binding_confidence = _number(residual, "best_binding_confidence")
+        if binding_confidence != projected.binding_confidence:
+            raise ValueError("growth_backlog_residual_confidence_mismatch")
+        if _number(source_row, "ranking_score") != round(
+            binding_confidence * projected.route_demand,
+            12,
+        ):
+            raise ValueError("growth_backlog_score_formula_mismatch")
+        if binding_count == 0:
+            if gap_kind != "binding_gap" or binding_confidence != 0.0:
+                raise ValueError("unbound_growth_backlog_evidence_mismatch")
+            score_status: Literal["established", "not_established"] = "not_established"
+            score_unavailable_reason: Literal["no_binding"] | None = "no_binding"
+            reported_confidence = None
+            reported_score = None
+        else:
+            if gap_kind != "connector_gap":
+                raise ValueError("bound_growth_backlog_gap_kind_mismatch")
+            score_status = "established"
+            score_unavailable_reason = None
+            reported_confidence = binding_confidence
+            reported_score = projected.ranking_score
+        versioned_backlog.append(
+            AcquisitionBacklogProjectionV2(
+                variable_id=projected.variable_id,
+                rank=projected.rank,
+                binding_count=binding_count,
+                gap_kind=cast("Literal['binding_gap', 'connector_gap']", gap_kind),
+                score_status=score_status,
+                score_unavailable_reason=score_unavailable_reason,
+                binding_confidence=reported_confidence,
+                ranking_score=reported_score,
+                route_demand=projected.route_demand,
+                ranking_method=projected.ranking_method,
+                authority_boundary=projected.authority_boundary,
+                voi_owner_fit=projected.voi_owner_fit,
+                voi_owner_integration=projected.voi_owner_integration,
+                voi_owner_ref=projected.voi_owner_ref,
+                gap_class=projected.gap_class,
+                classification_basis=projected.classification_basis,
+            )
+        )
+    return AcquisitionGrowthPayloadV2(
+        summary=legacy.summary,
+        backlog=tuple(versioned_backlog),
+        structural_routes=legacy.structural_routes,
+        carrier_liveness=legacy.carrier_liveness,
+        n13b_history=legacy.n13b_history,
     )
 
 
@@ -368,5 +470,6 @@ def _number(source: Mapping[str, object], field: str) -> float:
 
 __all__ = [
     "build_acquisition_growth_projection",
+    "build_acquisition_growth_projection_v2",
     "find_raw_acquisition_sibling_consumers",
 ]

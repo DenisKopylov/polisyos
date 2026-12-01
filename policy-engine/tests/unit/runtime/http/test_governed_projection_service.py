@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import SimpleNamespace
@@ -1451,6 +1452,52 @@ def test_n13a_census_returns_typed_absence_when_source_is_missing(tmp_path: Path
 
     assert packet.availability is ProjectionAvailability.ARTIFACT_MISSING
     assert packet.payload is None
+
+
+def test_acquisition_growth_schema_selector_is_separate_from_legacy_projection_cache() -> None:
+    service = GovernedProjectionService(REPO_ROOT)
+    definition = MODULE._DEFINITION_BY_ID[ProjectionId.ACQUISITION_GROWTH]
+    loaded = service._load(definition)
+
+    legacy = service._project(definition, loaded)
+    versioned = service._project(definition, loaded, payload_schema_version="v2")
+    legacy_again = service._project(definition, loaded, payload_schema_version="v1")
+
+    assert legacy.schema_version == "policyos.runtime.acquisition_growth_projection.v1"
+    assert versioned.schema_version == "policyos.runtime.acquisition_growth_projection.v2"
+    assert legacy_again.model_dump(mode="json") == legacy.model_dump(mode="json")
+    assert "score_status" not in legacy.backlog[0].model_dump(mode="json")
+    assert versioned.backlog[0].score_status == "not_established"
+
+
+def test_v2_payload_selector_is_limited_to_acquisition_growth(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="payload_schema_version_v2_only_supported"):
+        GovernedProjectionService(tmp_path).get(
+            ProjectionId.ENGINE_CENSUS,
+            payload_schema_version="v2",
+        )
+
+
+def test_acquisition_growth_v2_replay_address_preserves_payload_version() -> None:
+    common = {
+        "artifact_content_hash": f"sha256:{'a' * 64}",
+        "projection_hash": f"sha256:{'b' * 64}",
+        "source_dependency_hash": f"sha256:{'c' * 64}",
+        "source_as_of": datetime(2026, 12, 1, tzinfo=UTC),
+    }
+
+    legacy = MODULE._replay_address(
+        ProjectionId.ACQUISITION_GROWTH,
+        **common,
+    )
+    versioned = MODULE._replay_address(
+        ProjectionId.ACQUISITION_GROWTH,
+        **common,
+        payload_schema_version="v2",
+    )
+
+    assert "payload_schema_version" not in legacy
+    assert "payload_schema_version=v2" in versioned
 
 
 def test_n13a_census_fails_closed_when_recompute_catalog_is_absent() -> None:

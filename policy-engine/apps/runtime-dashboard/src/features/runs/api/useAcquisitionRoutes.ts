@@ -6,11 +6,19 @@ import {
 import {
   acquisitionDecisionRequestResponseSchema,
   acquisitionExecutionResponseSchema,
+  acquisitionGrowthInvalidV2BatchPacketSchema,
   acquisitionGrowthPacketSchema,
+  acquisitionGrowthPacketV2Schema,
+  asLegacyDescriptiveAcquisitionGrowthPacket,
   acquisitionRouteListResponseSchema,
   acquisitionRouteProjectionSchema,
   type AcquisitionDecisionRequestResponseCurrent,
   type AcquisitionExecutionResponseCurrent,
+  type AcquisitionGrowthInvalidV2BatchPacket,
+  type AcquisitionGrowthPacketV2,
+  type AcquisitionGrowthPayloadV2,
+  type LegacyDescriptiveAcquisitionGrowthPacket,
+  type LegacyDescriptiveAcquisitionGrowthPayload,
   type AcquisitionRouteListResponse,
   type AcquisitionRouteProjection,
 } from "@/features/runs/api/acquisitionRouteValidators";
@@ -20,7 +28,6 @@ import {
 } from "@/api/governedQueryPolicy";
 import { queryKeys } from "@/api/queryKeys";
 import { authAwareRuntimeFetch } from "@/app/auth/authSession";
-import type { AcquisitionGrowthPacket } from "@/features/runs/domain/acquisitionRoutePresentation";
 import { API_BASE_URL } from "@/shared/lib/constants";
 
 type CapturedResponse<T> = Readonly<{
@@ -28,10 +35,30 @@ type CapturedResponse<T> = Readonly<{
   rawPacketBytes: Uint8Array;
 }>;
 
-export type AcquisitionGrowthProjection = Readonly<{
-  packet: AcquisitionGrowthPacket;
-  payload: AcquisitionGrowthPacket["payload"];
-  rawPacketBytes: Uint8Array;
+type CapturedGrowthResponse<T> = CapturedResponse<T> &
+  Readonly<{ httpStatus: number }>;
+
+export type AcquisitionGrowthProjection =
+  | Readonly<{
+      kind: "typed_v2";
+      packet: AcquisitionGrowthPacketV2;
+      payload: AcquisitionGrowthPayloadV2;
+      rawPacketBytesV2: Uint8Array;
+    }>
+  | Readonly<{
+      fallbackReason: "unmatched_batch_database";
+      kind: "legacy_v1_descriptive_only";
+      legacyV1RawPacketBytes: Uint8Array;
+      packet: LegacyDescriptiveAcquisitionGrowthPacket;
+      payload: LegacyDescriptiveAcquisitionGrowthPayload;
+      rejectedV2Packet: AcquisitionGrowthInvalidV2BatchPacket;
+      rejectedV2RawPacketBytes: Uint8Array;
+    }>;
+
+export type AcquisitionGrowthRequest = Readonly<{
+  artifactContentHash?: string;
+  payloadSchemaVersion: "v1" | "v2";
+  sourceAsOf?: string;
 }>;
 
 export type AcquisitionRouteCollection =
@@ -40,7 +67,9 @@ export type AcquisitionRouteDetail =
   CapturedResponse<AcquisitionRouteProjection>;
 
 export type AcquisitionRoutesClient = Readonly<{
-  getAcquisitionGrowth: () => Promise<CapturedResponse<unknown>>;
+  getAcquisitionGrowth: (
+    request: AcquisitionGrowthRequest,
+  ) => Promise<CapturedGrowthResponse<unknown>>;
   getAcquisitionRoute: (
     runId: string,
     routeId: string,
@@ -58,32 +87,44 @@ function runtimeApiBaseUrl(): string {
 
 async function captureRuntimeResponse<T>(
   invoke: (client: RuntimeApiClient) => Promise<T>,
-): Promise<CapturedResponse<T>> {
+): Promise<CapturedGrowthResponse<T>> {
   let rawPacketBytes: Uint8Array | null = null;
+  let httpStatus: number | null = null;
   const client = new RuntimeApiClient({
     baseUrl: runtimeApiBaseUrl(),
     fetchImpl: async (input, init) => {
       const response = await authAwareRuntimeFetch(new Request(input, init));
+      httpStatus = response.status;
       rawPacketBytes = new Uint8Array(await response.clone().arrayBuffer());
       return response;
     },
   });
   const packet = await invoke(client);
-  if (rawPacketBytes === null) {
+  if (rawPacketBytes === null || httpStatus === null) {
     throw new TypeError(
-      "contract_error: acquisition response bytes were not captured",
+      "contract_error: acquisition response metadata was not captured",
     );
   }
   return Object.freeze({
+    httpStatus,
     packet,
     rawPacketBytes: new Uint8Array(rawPacketBytes),
   });
 }
 
 const runtimeAcquisitionRoutesClient: AcquisitionRoutesClient = Object.freeze({
-  getAcquisitionGrowth: () =>
+  getAcquisitionGrowth: ({
+    artifactContentHash,
+    payloadSchemaVersion,
+    sourceAsOf,
+  }) =>
     captureRuntimeResponse((client) =>
-      client.getGovernedProjection({ projection_id: "acquisition-growth" }),
+      client.getGovernedProjection({
+        artifact_content_hash: artifactContentHash,
+        payload_schema_version: payloadSchemaVersion,
+        projection_id: "acquisition-growth",
+        source_as_of: sourceAsOf,
+      }),
     ),
   getAcquisitionRoute: (runId, routeId) =>
     captureRuntimeResponse((client) =>
@@ -103,15 +144,90 @@ function requireCapturedBytes(rawPacketBytes: Uint8Array) {
 }
 
 export function narrowAcquisitionGrowthProjection(
-  response: CapturedResponse<unknown>,
+  response: CapturedGrowthResponse<unknown>,
 ): AcquisitionGrowthProjection {
-  const packet = acquisitionGrowthPacketSchema.parse(
-    response.packet,
-  ) as AcquisitionGrowthPacket;
+  if (response.httpStatus !== 200) {
+    throw new TypeError(
+      "contract_error: acquisition growth response status was not 200",
+    );
+  }
+  const packet = acquisitionGrowthPacketV2Schema.parse(response.packet);
   return Object.freeze({
+    kind: "typed_v2",
     packet,
     payload: packet.payload,
-    rawPacketBytes: requireCapturedBytes(response.rawPacketBytes),
+    rawPacketBytesV2: requireCapturedBytes(response.rawPacketBytes),
+  });
+}
+
+function sameSourceIdentity(
+  rejected: AcquisitionGrowthInvalidV2BatchPacket,
+  legacy: ReturnType<typeof acquisitionGrowthPacketSchema.parse>,
+) {
+  const source = rejected.source;
+  const legacySource = legacy.source;
+  return (
+    rejected.projection_id === legacy.projection_id &&
+    rejected.as_of === legacy.as_of &&
+    legacy.freshness.source_as_of === rejected.as_of &&
+    source.relative_path === legacySource.relative_path &&
+    source.artifact_content_hash === legacySource.artifact_content_hash &&
+    source.declared_content_hash === legacySource.declared_content_hash &&
+    source.artifact_content_hash ===
+      legacySource.validation.bound_artifact_content_hash &&
+    rejected.source_schema_version === legacy.source_schema_version &&
+    rejected.source_rule_version === legacy.source_rule_version &&
+    legacySource.validation.status === "passed"
+  );
+}
+
+async function acquireGrowthProjection(
+  client: AcquisitionRoutesClient,
+): Promise<AcquisitionGrowthProjection> {
+  const v2Response = await client.getAcquisitionGrowth({
+    payloadSchemaVersion: "v2",
+  });
+  const parsedV2 = acquisitionGrowthPacketV2Schema.safeParse(v2Response.packet);
+  if (parsedV2.success) {
+    return narrowAcquisitionGrowthProjection({
+      ...v2Response,
+      packet: parsedV2.data,
+    });
+  }
+
+  const rejectedV2 = acquisitionGrowthInvalidV2BatchPacketSchema.safeParse(
+    v2Response.packet,
+  );
+  if (!rejectedV2.success || v2Response.httpStatus !== 200) {
+    return narrowAcquisitionGrowthProjection(v2Response);
+  }
+
+  const legacyResponse = await client.getAcquisitionGrowth({
+    artifactContentHash: rejectedV2.data.source.artifact_content_hash,
+    payloadSchemaVersion: "v1",
+    sourceAsOf: rejectedV2.data.as_of,
+  });
+  const legacyWirePacket = acquisitionGrowthPacketSchema.parse(
+    legacyResponse.packet,
+  );
+  if (
+    legacyResponse.httpStatus !== 200 ||
+    !sameSourceIdentity(rejectedV2.data, legacyWirePacket)
+  ) {
+    throw new TypeError(
+      "contract_error: legacy v1 fallback source identity mismatch",
+    );
+  }
+
+  const packet = asLegacyDescriptiveAcquisitionGrowthPacket(legacyWirePacket);
+  return Object.freeze({
+    fallbackReason: "unmatched_batch_database",
+    kind: "legacy_v1_descriptive_only",
+    legacyV1RawPacketBytes: requireCapturedBytes(legacyResponse.rawPacketBytes),
+    packet,
+    payload: packet.payload,
+    rejectedV2Packet: rejectedV2.data,
+    rejectedV2RawPacketBytes: requireCapturedBytes(v2Response.rawPacketBytes),
   });
 }
 
@@ -150,9 +266,11 @@ export function acquisitionGrowthQueryOptions(
   client: AcquisitionRoutesClient = runtimeAcquisitionRoutesClient,
 ) {
   return {
-    queryFn: async () =>
-      narrowAcquisitionGrowthProjection(await client.getAcquisitionGrowth()),
-    queryKey: queryKeys.acquisitionGrowth(),
+    queryFn: async () => acquireGrowthProjection(client),
+    queryKey: [
+      ...queryKeys.acquisitionGrowth(),
+      { payloadSchemaVersion: "v2" },
+    ] as const,
   };
 }
 

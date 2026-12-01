@@ -1,63 +1,23 @@
-import type {
-  AcquisitionBacklogProjection,
-  AcquisitionGrowthPayload,
-  StructuralRouteProjection,
-} from "@polisyos/runtime-api-client";
+import type { StructuralRouteProjection } from "@polisyos/runtime-api-client";
 
 import type {
+  AcquisitionBacklogProjectionV2,
+  AcquisitionGrowthPayloadV1,
+  AcquisitionGrowthPacketV2,
+  AcquisitionGrowthPayloadV2,
   AcquisitionRouteProjection,
+  LegacyDescriptiveAcquisitionBacklogProjection,
+  LegacyDescriptiveAcquisitionGrowthPacket,
   PaidInputAdmissionAcquisitionRouteV12,
 } from "@/features/runs/api/acquisitionRouteValidators";
 
-export type AcquisitionGrowthPacket = Readonly<{
-  absence_reason?: null;
-  as_of: string;
-  authoritative_for: readonly string[];
-  availability: "available";
-  export_replay_contract: "policyos.runtime.export_replay_binding.v1";
-  freshness: Readonly<{
-    basis: "source_timestamp" | "filesystem_mtime" | "request_observation";
-    observed_at: string;
-    source_as_of?: string | null;
-    state: "observed";
-  }>;
-  intended_audience: "REVIEWER" | "EXPERT" | "MACHINE";
-  may_not_use_for: readonly string[];
-  packet_schema_version: "policyos.runtime.governed_projection_packet.v1";
-  payload: AcquisitionGrowthPayload;
-  projection_hash: string;
-  projection_id: "acquisition-growth";
-  projection_rule_version: "policyos.runtime.governed_projection.v1";
-  replay_address: string;
-  source: Readonly<{
-    artifact_content_hash: string;
-    declared_content_hash?: string | null;
-    related_artifact_bindings: readonly Readonly<{
-      binding_name: string;
-      owner_semantic_hash: string;
-      relation: "semantic_projection";
-      relative_path: string;
-      resolved_artifact_content_hash: string;
-      semantic_hash_rule_version: string;
-    }>[];
-    relative_path: string;
-    validation: Readonly<{
-      bound_artifact_content_hash: string;
-      bound_dependency_aggregate_identity: string;
-      bound_dependency_count: number;
-      issue_codes: readonly string[];
-      semantic_projection_hash?: string | null;
-      semantic_projection_hash_rule_version?: string | null;
-      status: "passed" | "failed" | "not_run";
-      validator_id: string;
-      validator_version: string;
-    }>;
-  }>;
-  source_dependency_hash: string;
-  source_rule_version?: string | null;
-  source_schema_version?: string | null;
-  stable_address: string;
-}>;
+export type AcquisitionGrowthPacket =
+  | AcquisitionGrowthPacketV2
+  | LegacyDescriptiveAcquisitionGrowthPacket;
+
+export type AcquisitionBacklogRow =
+  | AcquisitionBacklogProjectionV2
+  | LegacyDescriptiveAcquisitionBacklogProjection;
 
 export type AcquisitionBacklogOrder =
   | "server_rank"
@@ -65,7 +25,14 @@ export type AcquisitionBacklogOrder =
   | "variable_id";
 
 export type VisibleBacklogRow = Readonly<
-  AcquisitionBacklogProjection & { serverRank: number }
+  | (AcquisitionBacklogProjectionV2 & {
+      serverRank: number;
+      sourceVersion: "typed_v2";
+    })
+  | (LegacyDescriptiveAcquisitionBacklogProjection & {
+      serverRank: number;
+      sourceVersion: "legacy_v1_descriptive_only";
+    })
 >;
 
 export type VisibleAcquisitionBacklog = Readonly<{
@@ -75,8 +42,10 @@ export type VisibleAcquisitionBacklog = Readonly<{
   order: AcquisitionBacklogOrder;
   rows: readonly VisibleBacklogRow[];
   scoreSpread: "empty" | "not_established" | "single" | "tied" | "varies";
+  tiedScoreGroupCount: number;
   scoredCount: number;
   totalCount: number;
+  unavailableCount: number;
   voiEstablished: false;
   zeroConfidenceCount: number;
   zeroScoreCount: number;
@@ -94,10 +63,16 @@ export type VisibleConnectorAcquisitionScorecard = Readonly<{
 export type VisibleAcquisitionGrowth = Readonly<{
   backlog: VisibleAcquisitionBacklog;
   connector: VisibleConnectorAcquisitionScorecard;
-  history: AcquisitionGrowthPayload["n13b_history"];
+  history:
+    | AcquisitionGrowthPayloadV1["n13b_history"]
+    | AcquisitionGrowthPayloadV2["n13b_history"];
+  kind: "typed_v2" | "legacy_v1_descriptive_only";
+  legacyReason: "unmatched_batch_database" | null;
   packet: AcquisitionGrowthPacket;
   structuralRoutes: readonly StructuralRouteProjection[];
-  summary: AcquisitionGrowthPayload["summary"];
+  summary:
+    | AcquisitionGrowthPayloadV1["summary"]
+    | AcquisitionGrowthPayloadV2["summary"];
 }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -123,7 +98,7 @@ function recordStrings(
 }
 
 export function presentConnectorAcquisitionScorecard(
-  carrierLiveness: AcquisitionGrowthPayload["carrier_liveness"],
+  carrierLiveness: AcquisitionGrowthPayloadV2["carrier_liveness"],
 ): VisibleConnectorAcquisitionScorecard {
   const raw = isRecord(carrierLiveness) ? carrierLiveness : {};
   const carrierDisposition = recordText(raw, "carrier_disposition");
@@ -167,19 +142,34 @@ function orderedBacklog(
 }
 
 export function presentAcquisitionBacklog(
-  backlog: readonly AcquisitionBacklogProjection[],
+  backlog: readonly AcquisitionBacklogRow[],
   order: AcquisitionBacklogOrder = "server_rank",
 ): VisibleAcquisitionBacklog {
-  const rows = backlog.map((row) =>
-    Object.freeze({ ...row, serverRank: row.rank }),
+  const rows: VisibleBacklogRow[] = backlog.map((row) =>
+    Object.freeze(
+      "source_version" in row
+        ? {
+            ...row,
+            serverRank: row.rank,
+            sourceVersion: "legacy_v1_descriptive_only",
+          }
+        : { ...row, serverRank: row.rank, sourceVersion: "typed_v2" },
+    ),
   );
-  const zeroConfidenceCount = rows.filter(
+  const scoredRows = rows.filter((row) => row.score_status === "established");
+  const zeroConfidenceCount = scoredRows.filter(
     (row) => row.binding_confidence === 0,
   ).length;
-  const zeroScoreCount = rows.filter((row) => row.ranking_score === 0).length;
-  const scoredRows = rows.filter((row) => Number.isFinite(row.ranking_score));
+  const zeroScoreCount = scoredRows.filter(
+    (row) => row.ranking_score === 0,
+  ).length;
   const methods = new Set(scoredRows.map((row) => row.ranking_method));
   const scores = new Set(scoredRows.map((row) => row.ranking_score));
+  const scoreCounts = new Map<number, number>();
+  for (const row of scoredRows) {
+    const score = row.ranking_score;
+    scoreCounts.set(score, (scoreCounts.get(score) ?? 0) + 1);
+  }
   const scoreSpread =
     rows.length === 0
       ? "empty"
@@ -187,7 +177,7 @@ export function presentAcquisitionBacklog(
         ? "not_established"
         : scores.size > 1
           ? "varies"
-          : rows.length === 1
+          : scoredRows.length === 1
             ? "single"
             : "tied";
   return Object.freeze({
@@ -197,8 +187,11 @@ export function presentAcquisitionBacklog(
     order,
     rows: Object.freeze(orderedBacklog(rows, order)),
     scoreSpread,
+    tiedScoreGroupCount: [...scoreCounts.values()].filter((count) => count > 1)
+      .length,
     scoredCount: scoredRows.length,
     totalCount: rows.length,
+    unavailableCount: rows.length - scoredRows.length,
     voiEstablished: false,
     zeroConfidenceCount,
     zeroScoreCount,
@@ -209,12 +202,17 @@ export function presentAcquisitionGrowth(
   packet: AcquisitionGrowthPacket,
   order: AcquisitionBacklogOrder = "server_rank",
 ): VisibleAcquisitionGrowth {
+  const isLegacy =
+    packet.payload.schema_version ===
+    "policyos.runtime.acquisition_growth_projection.v1";
   return Object.freeze({
     backlog: presentAcquisitionBacklog(packet.payload.backlog, order),
     connector: presentConnectorAcquisitionScorecard(
       packet.payload.carrier_liveness,
     ),
     history: packet.payload.n13b_history,
+    kind: isLegacy ? "legacy_v1_descriptive_only" : "typed_v2",
+    legacyReason: isLegacy ? "unmatched_batch_database" : null,
     packet,
     structuralRoutes: Object.freeze([...packet.payload.structural_routes]),
     summary: packet.payload.summary,

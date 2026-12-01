@@ -2,8 +2,23 @@ import { render, screen, within } from "@testing-library/react";
 import type { AcquisitionGrowthProjection } from "@/features/runs/api/useAcquisitionRoutes";
 
 import { cycleBoardProjectionPacketFixture } from "@/test/fixtures/depthNCycleBoard";
+import {
+  acquisitionGrowthInvalidV2BatchPacketSchema,
+  acquisitionGrowthPacketSchema,
+  asLegacyDescriptiveAcquisitionGrowthPacket,
+  type LegacyDescriptiveAcquisitionGrowthPacket,
+} from "@/features/runs/api/acquisitionRouteValidators";
 
 import { CycleBoard } from "./CycleBoard";
+
+type TypedV2AcquisitionGrowthProjection = Extract<
+  AcquisitionGrowthProjection,
+  { kind: "typed_v2" }
+>;
+type LegacyAcquisitionGrowthProjection = Extract<
+  AcquisitionGrowthProjection,
+  { kind: "legacy_v1_descriptive_only" }
+>;
 
 const { useAcquisitionGrowthMock } = vi.hoisted(() => ({
   useAcquisitionGrowthMock: vi.fn(),
@@ -32,14 +47,18 @@ const acquisitionGrowthFixture = {
   payload: {
     backlog: Array.from({ length: 15 }, (_, index) => ({
       authority_boundary: "ranking_only_not_voi",
+      binding_count: 1,
       binding_confidence: 0,
       classification_basis:
         index === 7 ? "independently_reconciled" : "not_established",
       gap_class: index === 7 ? "data_gap" : "not_established",
+      gap_kind: "connector_gap",
       rank: index + 1,
       ranking_method: "interim_binding_confidence_x_route_demand",
       ranking_score: 0,
       route_demand: index < 3 ? 2 : 1,
+      score_status: "established",
+      score_unavailable_reason: null,
       variable_id: index === 7 ? "government.balance" : `residual.${index + 1}`,
       voi_owner_fit: "metric_residual_granularity_not_supported",
       voi_owner_integration: "routed_to_gy_n13b",
@@ -83,7 +102,7 @@ const acquisitionGrowthFixture = {
       terminal_count: 5,
       world_growth: "no_growth",
     },
-    schema_version: "policyos.runtime.acquisition_growth_projection.v1",
+    schema_version: "policyos.runtime.acquisition_growth_projection.v2",
     structural_routes: [
       {
         action_eligibility: "not_applicable",
@@ -141,6 +160,17 @@ vi.mock("@/shared/i18n/LocaleProvider", () => {
     if (key === "pages.cycleBoard.acquisition.backlog.zeroScoreBasis") {
       return `${String(values?.scoreCount)} of ${String(values?.total)} ranking scores are 0.0; ${String(values?.confidenceCount)} of ${String(values?.total)} binding-confidence values are 0.0`;
     }
+    if (key === "pages.cycleBoard.acquisition.backlog.legacySourceNotice") {
+      return "Legacy v1 descriptive ranking; scores and binding confidence are not established.";
+    }
+    if (
+      key === "pages.cycleBoard.acquisition.backlog.legacyScoreUnestablished"
+    ) {
+      return "Legacy v1 score unavailable.";
+    }
+    if (key === "pages.cycleBoard.acquisition.backlog.scoreNotEstablished") {
+      return "not established";
+    }
     if (key === "pages.cycleBoard.acquisition.quarantine.counts") {
       return `${String(values?.raw)} raw responses · ${String(values?.admitted)} admitted`;
     }
@@ -161,27 +191,128 @@ function projectionFixture() {
   };
 }
 
-function growthProjectionFixture(): AcquisitionGrowthProjection {
+function growthProjectionFixture(): TypedV2AcquisitionGrowthProjection {
   const packet =
-    acquisitionGrowthFixture as unknown as AcquisitionGrowthProjection["packet"];
+    acquisitionGrowthFixture as unknown as TypedV2AcquisitionGrowthProjection["packet"];
   return {
+    kind: "typed_v2",
     packet,
     payload: packet.payload,
-    rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+    rawPacketBytesV2: new TextEncoder().encode(JSON.stringify(packet)),
   };
 }
 
-function growthProjectionAt(asOf: string): AcquisitionGrowthProjection {
+function growthProjectionAt(asOf: string): TypedV2AcquisitionGrowthProjection {
   const opening = growthProjectionFixture();
-  const packet: AcquisitionGrowthProjection["packet"] = {
+  const packet: TypedV2AcquisitionGrowthProjection["packet"] = {
     ...opening.packet,
     as_of: asOf,
     freshness: { ...opening.packet.freshness, observed_at: asOf },
   };
   return {
+    kind: "typed_v2",
     packet,
     payload: packet.payload,
-    rawPacketBytes: new TextEncoder().encode(JSON.stringify(packet)),
+    rawPacketBytesV2: new TextEncoder().encode(JSON.stringify(packet)),
+  };
+}
+
+function legacyGrowthProjectionFixture(): LegacyAcquisitionGrowthProjection {
+  const current = growthProjectionFixture();
+  const legacyWire = {
+    ...current.packet,
+    payload: {
+      ...current.payload,
+      backlog: [
+        {
+          authority_boundary: "ranking_only_not_voi",
+          binding_confidence: 0.75,
+          classification_basis: "independently_reconciled",
+          gap_class: "data_gap",
+          rank: 3,
+          ranking_method: "interim_binding_confidence_x_route_demand",
+          ranking_score: 2.25,
+          route_demand: 3,
+          variable_id: "legacy.first",
+          voi_owner_fit: "metric_residual_granularity_not_supported",
+          voi_owner_integration: "routed_to_gy_n13b",
+          voi_owner_ref:
+            "polisyos.runtime.quality.acquisition_planner.plan_evidence_acquisition",
+        },
+      ],
+      schema_version: "policyos.runtime.acquisition_growth_projection.v1",
+      structural_routes: current.payload.structural_routes.map((route) => ({
+        action_eligibility: route.action_eligibility,
+        gap_class: route.gap_class,
+        missing_link: route.missing_link,
+        route_class: route.route_class,
+        route_id: route.route_id,
+        witness_kind: route.witness_kind,
+      })),
+      summary: {
+        ...current.payload.summary,
+        backlog_count: 1,
+        structural_route_count: current.payload.structural_routes.length,
+      },
+    },
+    source: {
+      ...current.packet.source,
+      artifact_content_hash: `sha256:${"a".repeat(64)}`,
+      validation: {
+        ...current.packet.source.validation,
+        bound_artifact_content_hash: `sha256:${"a".repeat(64)}`,
+        validator_version: "policyos.runtime.acquisition_growth_projection.v1",
+      },
+    },
+  };
+  const legacyPacket: LegacyDescriptiveAcquisitionGrowthPacket =
+    asLegacyDescriptiveAcquisitionGrowthPacket(
+      acquisitionGrowthPacketSchema.parse(legacyWire),
+    );
+
+  const rejectedV2 = acquisitionGrowthInvalidV2BatchPacketSchema.parse({
+    ...current.packet,
+    absence_reason: "owner validation did not run: unmatched_batch_database",
+    availability: "invalid_source",
+    freshness: {
+      ...current.packet.freshness,
+      source_as_of: current.packet.as_of,
+      state: "invalid_source",
+    },
+    payload: null,
+    projection_hash: null,
+    replay_address: null,
+    source: {
+      ...current.packet.source,
+      artifact_content_hash: `sha256:${"a".repeat(64)}`,
+      validation: {
+        ...current.packet.source.validation,
+        bound_artifact_content_hash: `sha256:${"a".repeat(64)}`,
+        bound_dependency_aggregate_identity: `sha256:${"b".repeat(64)}`,
+        issue_codes: ["unmatched_batch_database"],
+        semantic_projection_hash: null,
+        semantic_projection_hash_rule_version: null,
+        status: "not_run",
+        validator_id:
+          "polisyos.runtime.http.services.governed_projection_validation_worker:validate_acquisition_growth",
+        validator_version: "policyos.runtime.acquisition_growth_projection.v2",
+      },
+    },
+    source_dependency_hash: null,
+  });
+
+  return {
+    fallbackReason: "unmatched_batch_database",
+    kind: "legacy_v1_descriptive_only",
+    legacyV1RawPacketBytes: new TextEncoder().encode(
+      JSON.stringify(legacyWire),
+    ),
+    packet: legacyPacket,
+    payload: legacyPacket.payload,
+    rejectedV2Packet: rejectedV2,
+    rejectedV2RawPacketBytes: new TextEncoder().encode(
+      JSON.stringify(rejectedV2),
+    ),
   };
 }
 
@@ -237,6 +368,44 @@ describe("CycleBoard honest hero rendering", () => {
     expect(structural).toHaveTextContent("not_a_data_gap");
     expect(structural).toHaveTextContent("not_applicable");
     expect(within(structural).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("labels pinned legacy v1 rows as descriptive and strips their numeric scores", () => {
+    render(
+      <CycleBoard
+        acquisitionGrowth={legacyGrowthProjectionFixture()}
+        projection={projectionFixture()}
+      />,
+    );
+
+    const surface = screen.getByTestId("acquisition-growth-surface");
+    const backlog = screen.getByTestId("acquisition-growth-backlog");
+    expect(surface).toHaveAttribute(
+      "data-source-version",
+      "legacy_v1_descriptive_only",
+    );
+    expect(backlog).toHaveAttribute(
+      "data-source-version",
+      "legacy_v1_descriptive_only",
+    );
+    expect(
+      screen.getByTestId("acquisition-backlog-legacy-source"),
+    ).toHaveTextContent(/scores and binding confidence are not established/iu);
+    const row = within(backlog).getByRole("listitem");
+    expect(row).toHaveTextContent("legacy.first");
+    expect(row).toHaveTextContent("not established");
+    expect(row).toHaveTextContent(/Legacy v1 score unavailable/iu);
+    expect(row).not.toHaveTextContent("0.75");
+    expect(row).not.toHaveTextContent("2.25");
+    expect(row).not.toHaveTextContent("Supported bindings");
+    expect(surface.getAttribute("data-acquisition-raw")).toContain(
+      '"binding_confidence":null',
+    );
+    expect(surface.getAttribute("data-acquisition-raw")).toContain(
+      '"ranking_score":null',
+    );
+    expect(surface.getAttribute("data-acquisition-raw")).not.toContain("0.75");
+    expect(surface.getAttribute("data-acquisition-raw")).not.toContain("2.25");
   });
 
   it("renders all known rows and the board's own two typed absences", () => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import tomllib
 from dataclasses import dataclass
 from datetime import date
@@ -29,6 +30,10 @@ class Vulnerability:
     fix_version: str
 
 
+class _VulnerabilityReportError(ValueError):
+    """Raised when a scanner report cannot establish a complete result."""
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Evaluate SBOM vulnerability policy")
     parser.add_argument("--report", required=True, help="Grype JSON report path")
@@ -40,18 +45,85 @@ def parse_args() -> argparse.Namespace:
 
 def load_vulnerabilities(path: Path) -> list[Vulnerability]:
     payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise _VulnerabilityReportError("report root must be a JSON object")
+    if "matches" not in payload:
+        raise _VulnerabilityReportError("report is missing required 'matches' array")
+
+    matches = payload["matches"]
+    if not isinstance(matches, list):
+        raise _VulnerabilityReportError("report 'matches' must be an array")
+
+    errors = payload.get("errors", [])
+    if not isinstance(errors, list):
+        raise _VulnerabilityReportError("report 'errors' must be an array when present")
+    if errors:
+        raise _VulnerabilityReportError(
+            f"scanner reported {len(errors)} error(s); results are incomplete"
+        )
+
     vulns: list[Vulnerability] = []
-    for match in payload.get("matches", []):
-        vuln = match.get("vulnerability") or {}
-        artifact = match.get("artifact") or {}
-        fix = match.get("fix") or {}
+    for index, match in enumerate(matches):
+        if not isinstance(match, dict):
+            raise _VulnerabilityReportError(f"report match {index} must be an object")
+
+        vuln = match.get("vulnerability")
+        if not isinstance(vuln, dict):
+            raise _VulnerabilityReportError(
+                f"report match {index} is missing a vulnerability object"
+            )
+        artifact = match.get("artifact")
+        if not isinstance(artifact, dict):
+            raise _VulnerabilityReportError(f"report match {index} is missing an artifact object")
+
+        vuln_id = vuln.get("id")
+        if not isinstance(vuln_id, str) or not vuln_id.strip():
+            raise _VulnerabilityReportError(
+                f"report match {index} vulnerability id must be a non-empty string"
+            )
+        # Grype permits an omitted severity. Preserve the established policy that
+        # missing/unknown severity maps to rank zero; reject only malformed types.
+        severity = vuln.get("severity", "unknown")
+        if not isinstance(severity, str):
+            raise _VulnerabilityReportError(
+                f"report match {index} vulnerability severity must be a string"
+            )
+
+        package = artifact.get("name")
+        if not isinstance(package, str) or not package.strip():
+            raise _VulnerabilityReportError(
+                f"report match {index} artifact name must be a non-empty string"
+            )
+        version = artifact.get("version", "")
+        if not isinstance(version, str):
+            raise _VulnerabilityReportError(
+                f"report match {index} artifact version must be a string"
+            )
+
+        # Grype attaches fix metadata to the vulnerability record, not the match.
+        raw_fix = vuln.get("fix")
+        if raw_fix is not None and not isinstance(raw_fix, dict):
+            raise _VulnerabilityReportError(
+                f"report match {index} vulnerability fix must be an object"
+            )
+        fix = raw_fix or {}
+        fix_versions = fix.get("versions", [])
+        if fix_versions is None:
+            fix_versions = []
+        elif not isinstance(fix_versions, list) or any(
+            not isinstance(fix_version, str) for fix_version in fix_versions
+        ):
+            raise _VulnerabilityReportError(
+                f"report match {index} vulnerability fix versions must be an array "
+                "of strings or null"
+            )
         vulns.append(
             Vulnerability(
-                vuln_id=str(vuln.get("id", "unknown")),
-                severity=str(vuln.get("severity", "unknown")).lower(),
-                package=str(artifact.get("name", "unknown")),
-                version=str(artifact.get("version", "")),
-                fix_version=str(fix.get("versions", [""])[0]) if fix.get("versions") else "",
+                vuln_id=vuln_id,
+                severity=severity.lower(),
+                package=package,
+                version=version,
+                fix_version=fix_versions[0] if fix_versions else "",
             )
         )
     return vulns
@@ -142,7 +214,11 @@ def write_summary(
 
 def main() -> int:
     args = parse_args()
-    vulnerabilities = load_vulnerabilities(Path(args.report))
+    try:
+        vulnerabilities = load_vulnerabilities(Path(args.report))
+    except _VulnerabilityReportError as exc:
+        print(f"Invalid vulnerability report: {exc}", file=sys.stderr)
+        return 2
     exceptions = load_exceptions(Path(args.exceptions))
     blockers, notes = evaluate(vulnerabilities, exceptions, args.fail_on_severity)
 

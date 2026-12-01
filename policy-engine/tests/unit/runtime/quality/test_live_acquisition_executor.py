@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import socket
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,7 +21,9 @@ from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.security.tenant_context import tenant_scope
 from polisyos.data_forge.read_api import catalog as catalog_read_api
 from polisyos.fabric.connectors import (
+    ConnectorRegistry,
     SourceProfileRegistry,
+    resolve_connection_config,
 )
 from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
 from polisyos.fabric.data_plane import (
@@ -563,6 +566,26 @@ def test_live_executor_does_not_fall_back_when_injected_profile_is_absent(
     assert not (tmp_path / "cas").exists()
 
 
+def test_live_executor_requires_the_registered_transport_capability_before_journaling(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
+
+    monkeypatch.setattr(WorldBankConnector, "live_acquisition_transport", None)
+
+    with pytest.raises(LiveAcquisitionExecutionError) as refusal:
+        _run(
+            tmp_path,
+            monkeypatch,
+            execution_dependencies={"artifact_store": None},
+        )
+
+    assert refusal.value.code == "live_transport_capability_unresolved"
+    assert not (tmp_path / "journal.jsonl").exists()
+    assert not (tmp_path / "cas").exists()
+
+
 def test_live_executor_rejects_an_injected_store_with_different_artifact_backing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -923,6 +946,121 @@ def test_live_executor_recomputes_every_selected_harness_carrier_binding(
     _assert_error_code(exc_info.value, expected_code)
 
 
+def test_live_executor_rejects_harness_receipt_from_a_different_registered_class(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_root = tmp_path / "repo"
+    entry = _entry()
+    receipt = _family_receipt()
+    receipt["connector_class"] = "polisyos.tests.replacement.WorldBankConnector"
+    receipt_provision = _write_family_receipt(
+        repo_root,
+        entry_id=entry.entry_id,
+        attempt_id=_ATTEMPT_ID,
+        receipt=receipt,
+    )
+    authority, entry = _resolver(
+        repo_root,
+        authority_entry=entry,
+        live_harness_receipts=(receipt_provision,),
+    )
+
+    def _unexpected_orchestration(**_kwargs: object) -> object:
+        pytest.fail("owner mismatch must be rejected before orchestration")
+
+    monkeypatch.setattr(
+        acquisition_executor_module,
+        "run_orchestrated_ingestion",
+        _unexpected_orchestration,
+    )
+    cas_root = tmp_path / "cas"
+    with pytest.raises(LiveAcquisitionExecutionError) as exc_info:
+        execute_live_catalog_acquisition(
+            authority=authority,
+            entry_id=entry.entry_id,
+            attempt_id=_ATTEMPT_ID,
+            constraints=_constraints(),
+            journal_path=tmp_path / "journal.jsonl",
+            cas_root=cas_root,
+            artifact_store=FileSystemCAS(cas_root),
+        )
+
+    assert exc_info.value.code == "live_harness_connector_owner_drift"
+    assert not (tmp_path / "journal.jsonl").exists()
+
+
+def test_live_executor_rejects_e7_class_copy_with_the_same_fully_qualified_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """A matching class-name string does not replace the canonical component owner."""
+
+    copied_class = type(WorldBankConnector.__name__, (WorldBankConnector,), {})
+    copied_class.__module__ = WorldBankConnector.__module__
+    copied_class.__qualname__ = WorldBankConnector.__qualname__
+    assert (
+        f"{copied_class.__module__}.{copied_class.__qualname__}"
+        == f"{WorldBankConnector.__module__}.{WorldBankConnector.__qualname__}"
+    )
+    assert copied_class is not WorldBankConnector
+
+    selected_registry = ConnectorRegistry()
+    selected_profile = SourceProfileRegistry.get_instance().get(_PROFILE_ID)
+    assert selected_profile is not None
+    selected_registry.register(
+        copied_class,
+        config=resolve_connection_config(selected_profile),
+    )
+    request.addfinalizer(lambda: asyncio.run(selected_registry.shutdown_async()))
+    monkeypatch.setattr(
+        ConnectorRegistry,
+        "get_instance",
+        classmethod(lambda _cls, **_kwargs: selected_registry),
+    )
+
+    authority, entry = _resolved_live_worldbank_authority(tmp_path)
+    journal_path = tmp_path / "journal.jsonl"
+    cas_root = tmp_path / "cas"
+    with (
+        tenant_scope(None, tenant_id=_TENANT_WDI, cell_id="cell-wdi"),
+        pytest.raises(LiveAcquisitionExecutionError) as exc_info,
+    ):
+        execute_live_catalog_acquisition(
+            authority=authority,
+            entry_id=entry.entry_id,
+            attempt_id=_ATTEMPT_ID,
+            constraints=_constraints(),
+            journal_path=journal_path,
+            cas_root=cas_root,
+            artifact_store=FileSystemCAS(cas_root),
+        )
+
+    assert exc_info.value.code == "live_transport_capability_unresolved"
+    assert not journal_path.exists()
+
+
+def test_ordinary_registry_get_keeps_same_id_subclass_factory_behavior() -> None:
+    """Exact factory-class admission is opt-in for protected live leases only."""
+
+    class SameIdWorldBankConnector(WorldBankConnector):
+        """Ordinary dependency-injected connector factory result."""
+
+    selected_registry = ConnectorRegistry()
+    selected_profile = SourceProfileRegistry.get_instance().get(_PROFILE_ID)
+    assert selected_profile is not None
+    selected_registry.register(
+        WorldBankConnector,
+        config=resolve_connection_config(selected_profile),
+        factory=SameIdWorldBankConnector,
+    )
+
+    connector = selected_registry.get(_CONNECTOR_ID, enable_cache=False)
+
+    assert type(connector._connector) is SameIdWorldBankConnector
+
+
 @pytest.mark.parametrize(
     "scenario",
     [
@@ -961,9 +1099,32 @@ def test_live_executor_binds_raw_page_metadata_to_the_full_denominator(
     _assert_error_code(exc_info.value, "live_raw_page_metadata_drift")
 
 
+@pytest.mark.parametrize(
+    "late_replacement",
+    [
+        "none",
+        "pool_factory",
+        "before_factory",
+        "before_request",
+        "capability_before_request",
+        "warmed_idle_override",
+        "ordinary_pool_isolation",
+    ],
+    ids=[
+        "selected-owner",
+        "registered-factory-substitutes-same-id-class",
+        "replaced-before-pool-factory",
+        "replaced-before-http-request",
+        "capability-object-replaced-before-http-request",
+        "registration-replaced-while-live-lease-waits-for-warmed-idle-handle",
+        "ordinary-and-protected-pools-are-purpose-isolated",
+    ],
+)
 def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_transport(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    late_replacement: str,
 ) -> None:
     """Prove the real Fabric/WorldBank handshake without opening a socket."""
 
@@ -971,8 +1132,43 @@ def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_tra
 
     from polisyos.fabric.connectors.pool import ConnectionPool
 
+    class SameIdWorldBankConnector(WorldBankConnector):
+        """Test owner with the same public id and inherited transport capability."""
+
+    selected_registry = ConnectorRegistry()
+    selected_profile = SourceProfileRegistry.get_instance().get(_PROFILE_ID)
+    assert selected_profile is not None
+    factory_calls = 0
+
+    def _base_then_same_id_factory() -> WorldBankConnector:
+        nonlocal factory_calls
+        factory_calls += 1
+        if factory_calls == 1:
+            return WorldBankConnector()
+        return SameIdWorldBankConnector()
+
+    if late_replacement == "pool_factory":
+        selected_registry.register(
+            WorldBankConnector,
+            config=resolve_connection_config(selected_profile),
+            factory=_base_then_same_id_factory,
+        )
+    else:
+        selected_registry.register(
+            WorldBankConnector,
+            config=resolve_connection_config(selected_profile),
+        )
+    request.addfinalizer(lambda: asyncio.run(selected_registry.shutdown_async()))
+    monkeypatch.setattr(
+        ConnectorRegistry,
+        "get_instance",
+        classmethod(lambda _cls, **_kwargs: selected_registry),
+    )
+
     scope_entries, scoped_permits = _spy_on_journal_permit_scope(monkeypatch)
     pool_permits: list[object] = []
+    warmed_idle_counts: list[int] = []
+    pool_isolation_results: list[tuple[bool, int, int]] = []
     repo_root = tmp_path / "repo"
     entry = _entry()
     receipt = _family_receipt()
@@ -990,6 +1186,14 @@ def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_tra
     body = _raw_body(_normalized_rows())
     transport_calls: list[tuple[str, str, dict[str, str]]] = []
     health_checks: list[str] = []
+    connect_calls: list[str] = []
+    original_connect = WorldBankConnector.connect
+
+    async def _track_connect(self: WorldBankConnector, config: Any):
+        connect_calls.append(type(self).__qualname__)
+        return await original_connect(self, config)
+
+    monkeypatch.setattr(WorldBankConnector, "connect", _track_connect)
     original_health_check = WorldBankConnector.health_check
 
     async def _track_health_check(self: WorldBankConnector, handle: object):
@@ -1004,6 +1208,7 @@ def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_tra
         *,
         connector_id: str,
         dataset_id: str,
+        _live_registration_guard: Callable[[], None] | None = None,
     ) -> Any:
         pool_permits.append(permit)
         issued = AppendOnlyEvidenceJournal._live_acquire_permits.get(permit)
@@ -1034,6 +1239,8 @@ def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_tra
             with pytest.raises(AttributeError):
                 object.__setattr__(permit, name, value)
         assert AppendOnlyEvidenceJournal._live_acquire_permits.get(permit) is issued
+        if late_replacement == "before_factory":
+            selected_registry.register(SameIdWorldBankConnector, override=True)
         if os.environ.get("POLISYOS_R7_REMOVE_ACTIVE_PROBE_SUPPRESSION") == "1":
             _consume_live_acquire_permit(
                 permit,
@@ -1041,12 +1248,74 @@ def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_tra
                 dataset_id=dataset_id,
             )
             return await pool.acquire_with_connector()
-        return await original_acquire(
+        if late_replacement == "warmed_idle_override":
+            assert _live_registration_guard is not None
+            waiting_on_semaphore = asyncio.Event()
+
+            class _ObservedSemaphore(asyncio.Semaphore):
+                async def acquire(self) -> bool:
+                    if self.locked():
+                        waiting_on_semaphore.set()
+                    return await super().acquire()
+
+            pool._semaphore = _ObservedSemaphore(1)
+            pool._config.validate_on_acquire = False
+            warm_connector, warm_handle = await pool.acquire_with_connector()
+            assert type(warm_connector) is WorldBankConnector
+            waiter = asyncio.create_task(
+                original_acquire(
+                    pool,
+                    permit,
+                    connector_id=connector_id,
+                    dataset_id=dataset_id,
+                    _live_registration_guard=_live_registration_guard,
+                )
+            )
+            await waiting_on_semaphore.wait()
+            selected_registry.register(SameIdWorldBankConnector, override=True)
+            await pool.release(warm_handle)
+            try:
+                acquired = await waiter
+            except Exception:
+                warmed_idle_counts.append(pool.get_stats().idle_connections)
+                raise
+            pytest.fail(f"stale live pool lease unexpectedly acquired {acquired!r}")
+        if late_replacement == "ordinary_pool_isolation":
+            registration_binding = selected_registry._capture_registration_binding(connector_id)
+            ordinary_pool, _ordinary_pool_key = await selected_registry._resolve_connection_pool(
+                connector_id,
+                pool._connection_config,
+                _registration_binding=registration_binding,
+            )
+            assert ordinary_pool is not pool
+            ordinary_pool._config.validate_on_acquire = False
+            ordinary_connector, ordinary_handle = await ordinary_pool.acquire_with_connector()
+            assert type(ordinary_connector) is WorldBankConnector
+            await ordinary_pool.release(ordinary_handle)
+            pool_isolation_results.append(
+                (
+                    ordinary_pool is not pool,
+                    ordinary_pool.get_stats().idle_connections,
+                    pool.get_stats().idle_connections,
+                )
+            )
+
+        acquired = await original_acquire(
             pool,
             permit,
             connector_id=connector_id,
             dataset_id=dataset_id,
+            _live_registration_guard=_live_registration_guard,
         )
+        if late_replacement == "before_request":
+            selected_registry.register(SameIdWorldBankConnector, override=True)
+        elif late_replacement == "capability_before_request":
+            monkeypatch.setattr(
+                WorldBankConnector,
+                "live_acquisition_transport",
+                copy.copy(WorldBankConnector.live_acquisition_transport),
+            )
+        return acquired
 
     monkeypatch.setattr(
         ConnectionPool,
@@ -1099,22 +1368,71 @@ def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_tra
 
     cas_root = tmp_path / "cas"
     store = FileSystemCAS(cas_root).with_ambient_ownership_enforcement()
+    is_replacement = late_replacement in {
+        "pool_factory",
+        "before_factory",
+        "before_request",
+        "capability_before_request",
+        "warmed_idle_override",
+    }
     with tenant_scope(None, tenant_id=_TENANT_WDI, cell_id="cell-wdi"):
-        evidence = execute_live_catalog_acquisition(
-            authority=authority,
-            entry_id=entry.entry_id,
-            attempt_id=_ATTEMPT_ID,
-            constraints=_constraints(),
-            journal_path=tmp_path / "journal.jsonl",
-            cas_root=cas_root,
-            artifact_store=store,
+        if is_replacement:
+            with pytest.raises(LiveAcquisitionExecutionError):
+                execute_live_catalog_acquisition(
+                    authority=authority,
+                    entry_id=entry.entry_id,
+                    attempt_id=_ATTEMPT_ID,
+                    constraints=_constraints(),
+                    journal_path=tmp_path / "journal.jsonl",
+                    cas_root=cas_root,
+                    artifact_store=store,
+                )
+        else:
+            evidence = execute_live_catalog_acquisition(
+                authority=authority,
+                entry_id=entry.entry_id,
+                attempt_id=_ATTEMPT_ID,
+                constraints=_constraints(),
+                journal_path=tmp_path / "journal.jsonl",
+                cas_root=cas_root,
+                artifact_store=store,
+            )
+
+    if is_replacement:
+        expected_connects = (
+            ["WorldBankConnector"]
+            if late_replacement
+            in {
+                "before_request",
+                "capability_before_request",
+                "warmed_idle_override",
+            }
+            else []
         )
+        assert connect_calls == expected_connects
+        assert transport_calls == []
+        if late_replacement == "warmed_idle_override":
+            assert health_checks == []
+            assert warmed_idle_counts == [1]
+        else:
+            assert health_checks == []
+        if late_replacement == "pool_factory":
+            assert factory_calls == 2
+        events = _journal_events(tmp_path / "journal.jsonl")
+        assert sum(event["event_kind"] == "transport_attempt" for event in events) == 0
+        assert all(event["event_kind"] != "raw_response" for event in events)
+        return
 
     assert transport_calls == [("GET", _URL, _PARAMS)]
     assert scope_entries == [(_ATTEMPT_ID, _CONNECTOR_ID, _INDICATOR_ID)]
     assert len(scoped_permits) == len(pool_permits) == 1
     assert scoped_permits[0] is pool_permits[0]
     assert health_checks == []
+    if late_replacement == "ordinary_pool_isolation":
+        assert connect_calls == ["WorldBankConnector", "WorldBankConnector"]
+        assert pool_isolation_results == [(True, 1, 0)]
+    else:
+        assert connect_calls == ["WorldBankConnector"]
     assert evidence.call_count == 1
     assert evidence.variable_count == 1
     assert evidence.transport_trace.raw_evidence_ref == evidence.raw_evidence_ref
@@ -1125,6 +1443,14 @@ def test_live_executor_runs_real_orchestrator_and_connector_with_intercepted_tra
             store,
         )
         assert reopened.row_count == 2
+
+    selected_registry.register(SameIdWorldBankConnector, override=True)
+    with (
+        tenant_scope(None, tenant_id=_TENANT_WDI, cell_id="cell-wdi"),
+        pytest.raises(Exception) as exc_info,
+    ):
+        authority.resolve_live_source_execution(entry.entry_id, evidence, store)
+    _assert_error_code(exc_info.value, "live_harness_connector_owner_drift")
 
     foreign_store = FileSystemCAS(cas_root).for_tenant(_TENANT_FOREIGN, "cell-other")
     with (
@@ -1201,6 +1527,7 @@ def test_live_acquire_permit_rejects_a_reconstructed_copy_before_pool_io(
         *,
         connector_id: str,
         dataset_id: str,
+        _live_registration_guard: Callable[[], None] | None = None,
     ) -> Any:
         clone = object.__new__(type(permit))
         forged_issuer = SimpleNamespace(_consume_live_acquire_permit=lambda **_kwargs: None)
@@ -1222,6 +1549,7 @@ def test_live_acquire_permit_rejects_a_reconstructed_copy_before_pool_io(
             clone,
             connector_id=connector_id,
             dataset_id=dataset_id,
+            _live_registration_guard=_live_registration_guard,
         )
 
     async def _track_connect(self: WorldBankConnector, config: Any):
@@ -1388,6 +1716,7 @@ def test_pool_rejects_concurrent_reuse_before_a_second_health_check(
         *,
         connector_id: str,
         dataset_id: str,
+        _live_registration_guard: Callable[[], None] | None = None,
     ) -> Any:
         attempted_permits.append(permit)
         results = await asyncio.gather(
@@ -1396,12 +1725,14 @@ def test_pool_rejects_concurrent_reuse_before_a_second_health_check(
                 permit,
                 connector_id=connector_id,
                 dataset_id=dataset_id,
+                _live_registration_guard=_live_registration_guard,
             ),
             original_acquire(
                 pool,
                 permit,
                 connector_id=connector_id,
                 dataset_id=dataset_id,
+                _live_registration_guard=_live_registration_guard,
             ),
             return_exceptions=True,
         )

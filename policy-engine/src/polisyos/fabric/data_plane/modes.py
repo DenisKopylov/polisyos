@@ -68,6 +68,7 @@ def _argument_was_provided[T](value: T | _ArgumentNotProvided) -> TypeGuard[T]:
 class _RegistryGetKwargs(TypedDict, total=False):
     enable_cache: bool
     _registration_binding: _ConnectorRegistrationBinding | None
+    _require_exact_live_class: bool
 
 
 class _RegistryConnectionKwargs(TypedDict, total=False):
@@ -363,6 +364,7 @@ class _CursorAwareRegistry:
         _registration_binding: _ConnectorRegistrationBinding
         | None
         | _ArgumentNotProvided = _ARGUMENT_NOT_PROVIDED,
+        _require_exact_live_class: bool | _ArgumentNotProvided = _ARGUMENT_NOT_PROVIDED,
     ) -> SourceConnectorValue[object]:
         """Resolve and wrap one connector, preserving supplied argument presence."""
         kwargs: _RegistryGetKwargs = {}
@@ -370,6 +372,8 @@ class _CursorAwareRegistry:
             kwargs["enable_cache"] = enable_cache
         if _argument_was_provided(_registration_binding):
             kwargs["_registration_binding"] = _registration_binding
+        if _argument_was_provided(_require_exact_live_class):
+            kwargs["_require_exact_live_class"] = _require_exact_live_class
 
         if _argument_was_provided(version):
             connector = self._registry.get(connector_id, version, **kwargs)
@@ -433,10 +437,20 @@ class _CursorAwareRegistry:
         *,
         dataset_id: str,
         permit: object,
+        _registration_binding: _ConnectorRegistrationBinding
+        | None
+        | _ArgumentNotProvided = _ARGUMENT_NOT_PROVIDED,
     ) -> ConnectionHandle:
         """Forward live-permit acquisition to the exact registry owner."""
+        kwargs: _RegistryConnectionKwargs = {}
+        if _argument_was_provided(_registration_binding):
+            kwargs["_registration_binding"] = _registration_binding
         return await self._registry._get_connection_with_live_permit(
-            connector_id, config, dataset_id=dataset_id, permit=permit
+            connector_id,
+            config,
+            dataset_id=dataset_id,
+            permit=permit,
+            **kwargs,
         )
 
     async def release_connection(self, connector_id: str, handle: ConnectionHandle) -> None:

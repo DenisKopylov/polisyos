@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from packaging.version import Version
 from packaging.version import parse as parse_version
@@ -46,6 +46,7 @@ from polisyos.fabric.connectors._registry_models import (
     RegistryStats,
     _ConnectorRegistrationBinding,
 )
+from polisyos.fabric.connectors.live_transport import LiveAcquisitionTransportSelection
 from polisyos.ir.connectors import ConnectorCapability, ConnectorMetadataSpec, TrustLevel
 
 __all__ = [
@@ -73,6 +74,9 @@ if TYPE_CHECKING:
     )
     from polisyos.fabric.connectors.cache.store import ConnectorCacheStore
     from polisyos.fabric.connectors.contracts import ContractRegistry
+    from polisyos.fabric.connectors.live_transport import (
+        LiveAcquisitionTransportCapability,
+    )
     from polisyos.fabric.connectors.pool import ConnectionPool
 
 logger = get_logger(__name__)
@@ -197,17 +201,30 @@ def create_selected_connector(
     registry: ConnectorRegistry,
     entry: ConnectorEntry,
     selected_owner_id: str,
+    *,
+    expected_binding: _ConnectorRegistrationBinding | None = None,
+    require_exact_live_class: bool = False,
 ) -> SourceConnectorValue[Any]:
     """Invoke only the factory captured for this exact registration."""
-    binding = _registration_binding_for_entry(registry, entry)
+    binding = _require_expected_registration_binding(registry, entry, expected_binding)
     if binding.runtime_connector_id != selected_owner_id:
         raise ConnectorConfigError(
             connector_id=entry.fqid,
             reason="Selected connector owner no longer matches its registration binding",
         )
+    connector = binding.factory()
+    _require_expected_registration_binding(registry, entry, binding)
+    if require_exact_live_class and (
+        getattr(binding.connector_class, "live_acquisition_transport", None) is None
+        or type(connector) is not binding.connector_class
+    ):
+        raise ConnectorConfigError(
+            connector_id=entry.fqid,
+            reason="Live connector factory class differs from its registered transport owner",
+        )
     return require_selected_connector_owner(
         entry,
-        binding.factory(),
+        connector,
         binding.runtime_connector_id,
         source="factory",
     )
@@ -397,6 +414,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
         *,
         enable_cache: bool = True,
         _registration_binding: _ConnectorRegistrationBinding | None = None,
+        _require_exact_live_class: bool = False,
     ) -> SourceConnectorValue[Any]:
         """
         Get connector instance by ID.
@@ -433,7 +451,13 @@ class ConnectorRegistry(RegistryLifecycleMixin):
                 binding = _require_expected_registration_binding(self, entry, _registration_binding)
                 if binding.instance is None:
                     selected_owner_id = binding.runtime_connector_id
-                    admitted_instance = create_selected_connector(self, entry, selected_owner_id)
+                    admitted_instance = create_selected_connector(
+                        self,
+                        entry,
+                        selected_owner_id,
+                        expected_binding=binding,
+                        require_exact_live_class=_require_exact_live_class,
+                    )
                     with self._instance_lock:
                         current_binding = self._registered_owner_bindings.get(id(entry))
                         if (
@@ -468,6 +492,11 @@ class ConnectorRegistry(RegistryLifecycleMixin):
             raise ConnectorConfigError(
                 connector_id=fqid,
                 reason="Registered connector has no registry-admitted instance",
+            )
+        if _require_exact_live_class and type(connector) is not binding.connector_class:
+            raise ConnectorConfigError(
+                connector_id=fqid,
+                reason="Live connector instance class differs from its registered transport owner",
             )
         connector = require_selected_connector_owner(
             entry,
@@ -579,6 +608,96 @@ class ConnectorRegistry(RegistryLifecycleMixin):
                 reason="Captured connector registration is no longer registered",
             )
         return _require_expected_registration_binding(self, entry, expected)
+
+    def _live_acquisition_transport_for(
+        self,
+        connector_id: str,
+        *,
+        expected_binding: _ConnectorRegistrationBinding | None = None,
+    ) -> LiveAcquisitionTransportSelection | None:
+        """Resolve the capability and exact registered owner for a live acquisition."""
+        fqid = self._resolve_id(connector_id)
+        with self._instance_lock:
+            entry = self._connectors.get(fqid)
+            if entry is None:
+                raise ConnectorNotFoundError(connector_id)
+            binding = _registration_binding_for_entry(self, entry)
+            if expected_binding is not None and not _same_registration_binding(
+                binding,
+                expected_binding,
+            ):
+                raise ConnectorConfigError(
+                    connector_id=entry.fqid,
+                    reason="Live transport registration differs from the selected owner",
+                )
+        capability = getattr(binding.connector_class, "live_acquisition_transport", None)
+        if capability is None:
+            return None
+        if (
+            getattr(binding.connector_class, "connector_id", None) != binding.runtime_connector_id
+            or getattr(capability, "connector_id", None) != binding.runtime_connector_id
+            or not callable(getattr(capability, "project_request", None))
+            or not callable(getattr(capability, "validate_response", None))
+        ):
+            raise ConnectorConfigError(
+                connector_id=entry.fqid,
+                reason="Registered live transport capability does not match its connector owner",
+            )
+
+        component_id = str(binding.connector_class.metadata.fully_qualified_id)
+        connector_class = (
+            f"{binding.connector_class.__module__}.{binding.connector_class.__qualname__}"
+        )
+        if component_id != entry.metadata.fully_qualified_id or not connector_class:
+            raise ConnectorConfigError(
+                connector_id=entry.fqid,
+                reason="Registered live transport component identity is unresolved",
+            )
+        from polisyos.fabric.connectors.components import _builtin_components
+
+        matches = tuple(
+            component
+            for component in _builtin_components()
+            if str(component.metadata.component_id) == component_id
+        )
+        if len(matches) != 1 or matches[0].connector_class is not binding.connector_class:
+            raise ConnectorConfigError(
+                connector_id=entry.fqid,
+                reason="Registered live transport class is not its canonical component owner",
+            )
+        with self._instance_lock:
+            if self._connectors.get(fqid) is not entry:
+                raise ConnectorConfigError(
+                    connector_id=entry.fqid,
+                    reason="Live transport registration changed during selection",
+                )
+            current_binding = _registration_binding_for_entry(self, entry)
+            if not _same_registration_binding(current_binding, binding) or (
+                expected_binding is not None
+                and not _same_registration_binding(current_binding, expected_binding)
+            ):
+                raise ConnectorConfigError(
+                    connector_id=entry.fqid,
+                    reason="Live transport registration changed during selection",
+                )
+            current_capability = getattr(
+                binding.connector_class,
+                "live_acquisition_transport",
+                None,
+            )
+            if current_capability is not capability:
+                raise ConnectorConfigError(
+                    connector_id=entry.fqid,
+                    reason="Live transport capability changed during selection",
+                )
+        return LiveAcquisitionTransportSelection(
+            registry=self,
+            capability=cast("LiveAcquisitionTransportCapability", capability),
+            registration_binding=binding,
+            component=matches[0],
+            component_id=component_id,
+            connector_class=connector_class,
+        )
 
     def get_metadata(self, connector_id: str) -> ConnectorMetadataSpec:
         """
@@ -993,14 +1112,29 @@ class ConnectorRegistry(RegistryLifecycleMixin):
         *,
         dataset_id: str,
         permit: object,
+        _registration_binding: _ConnectorRegistrationBinding | None = None,
     ) -> ConnectionHandle:
         """Route one journal-authorized lease through its registered pool owner."""
 
-        pool, pool_key = await self._resolve_connection_pool(connector_id, config)
+        pool, pool_key = await self._resolve_connection_pool(
+            connector_id,
+            config,
+            _registration_binding=_registration_binding,
+            _require_exact_live_class=True,
+        )
+
+        live_registration_guard = None
+        if _registration_binding is not None:
+
+            def _require_live_registration() -> None:
+                self._require_registration_binding(connector_id, _registration_binding)
+
+            live_registration_guard = _require_live_registration
         _connector, handle = await pool._acquire_with_live_permit(
             permit,
             connector_id=connector_id,
             dataset_id=dataset_id,
+            _live_registration_guard=live_registration_guard,
         )
         handle.set_state(_POOL_KEY_STATE_KEY, pool_key)
         return handle
@@ -1011,6 +1145,7 @@ class ConnectorRegistry(RegistryLifecycleMixin):
         config: ConnectionConfig | None,
         *,
         _registration_binding: _ConnectorRegistrationBinding | None = None,
+        _require_exact_live_class: bool = False,
     ) -> tuple[ConnectionPool[SourceConnectorValue[Any]], tuple[str, str, int]]:
         """Resolve or create the one pool owned for this connector/config/loop."""
 
@@ -1039,7 +1174,10 @@ class ConnectorRegistry(RegistryLifecycleMixin):
             )
 
         fingerprint = self._config_fingerprint(effective_config)
-        registration_fingerprint = f"{fingerprint}:registration:{binding.registration_generation}"
+        pool_purpose = "protected-live" if _require_exact_live_class else "ordinary"
+        registration_fingerprint = (
+            f"{fingerprint}:registration:{binding.registration_generation}:purpose:{pool_purpose}"
+        )
         with self._instance_lock:
             pool_scope = self._current_pool_scope_locked()
         pool_key = (fqid, registration_fingerprint, pool_scope)
@@ -1095,12 +1233,19 @@ class ConnectorRegistry(RegistryLifecycleMixin):
                 )
 
             new_pool = ConnectionPool(
-                connector_factory=lambda: create_selected_connector(self, entry, selected_owner_id),
+                connector_factory=lambda: create_selected_connector(
+                    self,
+                    entry,
+                    selected_owner_id,
+                    expected_binding=binding,
+                    require_exact_live_class=_require_exact_live_class,
+                ),
                 config=effective_config,
                 pool_config=pool_config,
                 pool_id=(
                     f"pool-{fqid}-{fingerprint[:8]}-"
-                    f"registration{binding.registration_generation}-loop{pool_scope}"
+                    f"registration{binding.registration_generation}-"
+                    f"{pool_purpose}-loop{pool_scope}"
                 ),
                 circuit_breaker=breaker,
                 expected_connector_id=selected_owner_id,

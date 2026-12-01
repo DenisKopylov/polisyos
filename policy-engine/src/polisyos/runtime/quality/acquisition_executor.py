@@ -20,7 +20,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
-import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 import polisyos.fabric.connectors as fabric_connectors
@@ -28,12 +27,19 @@ import polisyos.fabric.data_plane as fabric_data_plane
 import polisyos.fabric.ingestion as fabric_ingestion
 from polisyos.core import artifacts, canon, contracts, scan_secret_and_pii
 from polisyos.data_forge import read_api as data_forge_read_api
+from polisyos.fabric.connectors.live_transport import (
+    LiveAcquisitionTransportCapability,
+    LiveAcquisitionTransportSelection,
+    LiveTransportProjection,
+    LiveTransportValidationError,
+)
 
 epoch_contract = contracts.epoch
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from polisyos.fabric.connectors._registry_models import _ConnectorRegistrationBinding
     from polisyos.runtime.http.services.control_registry_providers import (
         ControlRegistryProviders,
     )
@@ -76,7 +82,6 @@ persist_quarantine_record = fabric_data_plane.persist_quarantine_record
 run_orchestrated_ingestion = fabric_data_plane.run_orchestrated_ingestion
 from_canonical_bytes = canon.from_canonical_bytes
 resolve_connection_config = fabric_connectors.resolve_connection_config
-normalize_worldbank_records = fabric_connectors.normalize_worldbank_records
 
 PASSPORT_SCHEMA_VERSION = "polisyos.runtime.acquisition_admission_passport.v2"
 SCOPED_PASSPORT_SCHEMA_VERSION = "polisyos.runtime.acquisition_admission_passport.v3"
@@ -557,6 +562,8 @@ class _LiveHTTPExecutionObserver:
         request_ref: JournalEventRef,
         authorization: fabric_data_plane.LiveExecutionAuthorization,
         artifact_store: ArtifactStore,
+        transport_selection: LiveAcquisitionTransportSelection,
+        transport_projection: LiveTransportProjection,
         expected_connector_id: str,
         expected_url: str,
         expected_params: Mapping[str, str],
@@ -565,6 +572,8 @@ class _LiveHTTPExecutionObserver:
         self.request_ref = request_ref
         self.authorization = authorization
         self.artifact_store = artifact_store
+        self.transport_selection = transport_selection
+        self.transport_projection = transport_projection
         self.expected_connector_id = expected_connector_id
         self.expected_url = expected_url
         self.expected_params = dict(expected_params)
@@ -602,6 +611,31 @@ class _LiveHTTPExecutionObserver:
         params: Mapping[str, str],
     ) -> None:
         """Persist every attempted transport, then enforce its exact scope."""
+
+        registry = fabric_connectors.get_registry()
+        if registry is not self.transport_selection.registry:
+            raise LiveAcquisitionExecutionError("live_connector_registration_drift")
+        try:
+            current_selection = registry._live_acquisition_transport_for(
+                self.transport_selection.capability.connector_id,
+                expected_binding=self.transport_selection.registration_binding,
+            )
+            if (
+                current_selection is None
+                or current_selection.registry is not self.transport_selection.registry
+                or current_selection.capability is not self.transport_selection.capability
+                or current_selection.component is not self.transport_selection.component
+                or current_selection.component.connector_class
+                is not self.transport_selection.component.connector_class
+            ):
+                raise LiveAcquisitionExecutionError("live_connector_registration_drift")
+        except LiveAcquisitionExecutionError:
+            raise
+        except Exception as exc:
+            raise LiveAcquisitionExecutionError(
+                "live_connector_registration_drift",
+                type(exc).__name__,
+            ) from exc
 
         transport_ref = self.journal.append_transport_attempt(
             attempt_id=self.authorization.attempt_id,
@@ -725,10 +759,13 @@ class _LiveHTTPExecutionObserver:
         params: Mapping[str, str],
     ) -> None:
         normalized_params = {str(key): str(value) for key, value in params.items()}
+        projected_params = self.transport_projection.params_mapping()
         if (
             connector_id != self.expected_connector_id
             or url != self.expected_url
             or normalized_params != self.expected_params
+            or url != self.transport_projection.url
+            or normalized_params != projected_params
         ):
             raise LiveAcquisitionExecutionError(
                 "live_transport_request_drift",
@@ -752,6 +789,9 @@ class _PreparedLiveCatalogAuthorization:
     request: dict[str, Any]
     schema_contract: dict[str, Any]
     authorization: fabric_data_plane.LiveExecutionAuthorization
+    transport_selection: LiveAcquisitionTransportSelection
+    fetch_request: FetchRequest
+    transport_projection: LiveTransportProjection
 
 
 def _prepare_live_catalog_authorization(
@@ -776,6 +816,18 @@ def _prepare_live_catalog_authorization(
     if registration.connector_id != "worldbank.wdi":
         raise LiveAcquisitionExecutionError(
             "live_connector_family_not_implemented", registration.connector_id
+        )
+    try:
+        transport_selection = fabric_connectors.get_registry()._live_acquisition_transport_for(
+            registration.connector_id
+        )
+    except Exception as exc:
+        raise LiveAcquisitionExecutionError(
+            "live_transport_capability_unresolved", type(exc).__name__
+        ) from exc
+    if transport_selection is None:
+        raise LiveAcquisitionExecutionError(
+            "live_transport_capability_unresolved", registration.connector_id
         )
     if resolved.license_disposition.value != "admissible_open":
         raise LiveAcquisitionExecutionError("live_license_not_admissible", resolved.license_id)
@@ -816,7 +868,31 @@ def _prepare_live_catalog_authorization(
             "live_harness_fetch_request_drift", registration.request_dataset_id
         )
     family_receipt = harness_receipt.family_receipt
+    if (
+        family_receipt.get("component_id") != transport_selection.component_id
+        or family_receipt.get("connector_class") != transport_selection.connector_class
+    ):
+        raise LiveAcquisitionExecutionError("live_harness_connector_owner_drift")
     request = _live_request_projection(resolved, constraints=constraints)
+    fetch_request = FetchRequest(
+        dataset_id=registration.request_dataset_id,
+        date_start=datetime(constraints.start_year, 1, 1, tzinfo=UTC),
+        date_end=datetime(constraints.end_year, 12, 31, tzinfo=UTC),
+        filters=(("country", (constraints.country_code,)),),
+        page_size=constraints.page_size,
+        retryable=False,
+    )
+    try:
+        transport_projection = transport_selection.capability.project_request(
+            base_url=profile.base_url.rstrip("/"),
+            request=fetch_request,
+        )
+    except LiveTransportValidationError as exc:
+        raise LiveAcquisitionExecutionError(exc.code, exc.detail) from exc
+    except Exception as exc:
+        raise LiveAcquisitionExecutionError(
+            "live_transport_projection_invalid", type(exc).__name__
+        ) from exc
     schema_contract = entry.schema_projection()
     authorization = fabric_data_plane.build_live_execution_authorization(
         attempt_id=attempt_id,
@@ -840,6 +916,9 @@ def _prepare_live_catalog_authorization(
         request=request,
         schema_contract=schema_contract,
         authorization=authorization,
+        transport_selection=transport_selection,
+        fetch_request=fetch_request,
+        transport_projection=transport_projection,
     )
 
 
@@ -924,22 +1003,15 @@ def execute_live_catalog_acquisition(
     journal = fabric_data_plane.AppendOnlyEvidenceJournal(journal_path)
     request_ref = journal.append_request(attempt_id=attempt_id, request=request)
     store = artifact_store
-    expected_url = (
-        profile.base_url.rstrip("/")
-        + f"/country/{constraints.country_code}/indicator/"
-        + registration.request_dataset_id
-    )
-    expected_params = {
-        "date": f"{constraints.start_year}:{constraints.end_year}",
-        "format": "json",
-        "page": "1",
-        "per_page": str(constraints.page_size),
-    }
+    expected_url = prepared.transport_projection.url
+    expected_params = prepared.transport_projection.params_mapping()
     observer = _LiveHTTPExecutionObserver(
         journal=journal,
         request_ref=request_ref,
         authorization=authorization,
         artifact_store=store,
+        transport_selection=prepared.transport_selection,
+        transport_projection=prepared.transport_projection,
         expected_connector_id=registration.connector_id,
         expected_url=expected_url,
         expected_params=expected_params,
@@ -995,6 +1067,9 @@ def execute_live_catalog_acquisition(
                 connection_config=connection_config,
                 cas_root=cas_root,
                 cache_namespace=cache_namespace,
+                transport_selection=prepared.transport_selection,
+                expected_fetch_request=prepared.fetch_request,
+                registration_binding=prepared.transport_selection.registration_binding,
             )
         journal.append_classification(
             attempt_id=attempt_id,
@@ -1052,6 +1127,9 @@ def _execute_authorized_live_acquisition(
     connection_config: fabric_connectors.ConnectionConfig,
     cas_root: Path,
     cache_namespace: str | None,
+    transport_selection: LiveAcquisitionTransportSelection,
+    expected_fetch_request: FetchRequest,
+    registration_binding: _ConnectorRegistrationBinding,
 ) -> LiveSourceExecutionEvidence:
     """Execute and independently reopen one already-authorized live carrier."""
     from polisyos.core.artifacts import (
@@ -1087,6 +1165,8 @@ def _execute_authorized_live_acquisition(
             connector_id=connector_id,
             dataset_id=dataset_id,
             fetch_request=fetch_request,
+            expected_fetch_request=expected_fetch_request,
+            transport_capability=transport_selection.capability,
             result=result,
             raw_body=observer.raw_body,
             raw_status_code=observer.raw_status_code,
@@ -1115,6 +1195,7 @@ def _execute_authorized_live_acquisition(
             raw_result_sink=_capture_result,
             raw_http_response_observer=observer,
             _live_acquire_permit=live_acquire_permit,
+            _registration_binding=registration_binding,
             cache_namespace=cache_namespace,
             ingestion_dependencies=fabric_ingestion.resolve_ingestion_dependencies(
                 store_factory=_owned_ingestion_store,
@@ -1284,21 +1365,22 @@ def _validate_live_result_scope(
     connector_id: str,
     dataset_id: str,
     fetch_request: FetchRequest,
+    expected_fetch_request: FetchRequest,
+    transport_capability: LiveAcquisitionTransportCapability,
     result: FetchResult[Any],
     raw_body: bytes,
     raw_status_code: int | None,
 ) -> int:
     registration = resolved.registration
     entry = resolved.entry
-    expected_start = datetime(constraints.start_year, 1, 1, tzinfo=UTC)
-    expected_end = datetime(constraints.end_year, 12, 31, tzinfo=UTC)
     if (
         connector_id != registration.connector_id
         or dataset_id != registration.request_dataset_id
+        or fetch_request != expected_fetch_request
         or fetch_request.dataset_id != registration.request_dataset_id
         or dict(fetch_request.filters) != {"country": (constraints.country_code,)}
-        or fetch_request.date_start != expected_start
-        or fetch_request.date_end != expected_end
+        or fetch_request.date_start != datetime(constraints.start_year, 1, 1, tzinfo=UTC)
+        or fetch_request.date_end != datetime(constraints.end_year, 12, 31, tzinfo=UTC)
         or fetch_request.page_size != constraints.page_size
         or fetch_request.retryable is not False
     ):
@@ -1306,79 +1388,23 @@ def _validate_live_result_scope(
             "live_normalized_request_drift",
             registration.request_dataset_id,
         )
-    if raw_status_code is None or not 200 <= raw_status_code < 300:
-        raise LiveAcquisitionExecutionError(
-            "live_http_status_not_success",
-            str(raw_status_code),
-        )
     try:
-        raw_payload = json.loads(raw_body)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise LiveAcquisitionExecutionError(
-            "live_raw_response_not_json",
-            type(exc).__name__,
-        ) from exc
-    if (
-        not isinstance(raw_payload, list)
-        or len(raw_payload) < 2
-        or not isinstance(raw_payload[0], Mapping)
-        or not isinstance(raw_payload[1], list)
-    ):
-        raise LiveAcquisitionExecutionError("live_raw_response_shape_drift")
-    metadata = raw_payload[0]
-    raw_rows = raw_payload[1]
-    try:
-        page = int(str(metadata.get("page")))
-        pages = int(str(metadata.get("pages")))
-        per_page = int(str(metadata.get("per_page")))
-        total = int(str(metadata.get("total")))
-    except (TypeError, ValueError) as exc:
-        raise LiveAcquisitionExecutionError(
-            "live_raw_page_metadata_drift",
-        ) from exc
-    if page != 1 or pages != 1 or per_page != constraints.page_size or total != len(raw_rows):
-        raise LiveAcquisitionExecutionError("live_raw_page_metadata_drift")
-    if any(
-        not _raw_worldbank_row_in_scope(
-            row,
-            indicator_id=registration.request_dataset_id,
-            country_code=constraints.country_code,
-            start_year=constraints.start_year,
-            end_year=constraints.end_year,
+        response = transport_capability.validate_response(
+            request=fetch_request,
+            raw_body=raw_body,
+            status_code=raw_status_code,
+            data=result.data,
+            row_count=result.row_count,
         )
-        for row in raw_rows
-    ):
-        raise LiveAcquisitionExecutionError("live_normalized_scope_drift")
-    normalized_rows = _normalized_result_rows(result.data)
-    if (
-        result.row_count != len(normalized_rows)
-        or len(raw_rows) != len(normalized_rows)
-        or any(
-            row.get("indicator_id") != registration.request_dataset_id
-            or row.get("country_code") != constraints.country_code
-            or not _year_in_scope(
-                row.get("year"),
-                start_year=constraints.start_year,
-                end_year=constraints.end_year,
-            )
-            for row in normalized_rows
+    except LiveTransportValidationError as exc:
+        code = (
+            "live_normalized_scope_drift"
+            if exc.code == "live_raw_response_row_shape_drift"
+            else exc.code
         )
-    ):
-        raise LiveAcquisitionExecutionError("live_normalized_scope_drift")
-    if any(not isinstance(row, Mapping) for row in raw_rows):
-        raise LiveAcquisitionExecutionError("live_normalized_raw_projection_drift")
-    expected_frame = normalize_worldbank_records(
-        [row for row in raw_rows if isinstance(row, Mapping)],
-        registration.request_dataset_id,
-    )
-    if isinstance(result.data, pd.DataFrame):
-        actual_frame = result.data
-    else:
-        actual_frame = pd.DataFrame(normalized_rows)
-    if list(actual_frame.columns) != list(expected_frame.columns) or not actual_frame.reset_index(
-        drop=True
-    ).equals(expected_frame.reset_index(drop=True)):
-        raise LiveAcquisitionExecutionError("live_normalized_raw_projection_drift")
+        if exc.code == "live_normalized_rows_unresolved":
+            code = "live_normalized_rows_unresolved"
+        raise LiveAcquisitionExecutionError(code, exc.detail) from exc
     schema_ref = entry.schema_contract_ref
     if not schema_ref.startswith("fabric://") or "@" not in schema_ref:
         raise LiveAcquisitionExecutionError("live_schema_contract_ref_invalid")
@@ -1392,55 +1418,7 @@ def _validate_live_result_scope(
         or result.next_page_token is not None
     ):
         raise LiveAcquisitionExecutionError("live_normalized_contract_drift")
-    return pages
-
-
-def _raw_worldbank_row_in_scope(
-    row: object,
-    *,
-    indicator_id: str,
-    country_code: str,
-    start_year: int,
-    end_year: int,
-) -> bool:
-    if not isinstance(row, Mapping):
-        return False
-    indicator = row.get("indicator")
-    return bool(
-        isinstance(indicator, Mapping)
-        and indicator.get("id") == indicator_id
-        and row.get("countryiso3code") == country_code
-        and _year_in_scope(
-            row.get("date"),
-            start_year=start_year,
-            end_year=end_year,
-        )
-    )
-
-
-def _year_in_scope(value: object, *, start_year: int, end_year: int) -> bool:
-    if isinstance(value, bool):
-        return False
-    try:
-        year = int(str(value))
-    except TypeError, ValueError:
-        return False
-    return start_year <= year <= end_year
-
-
-def _normalized_result_rows(data: object) -> list[dict[str, object]]:
-    if hasattr(data, "to_dict"):
-        records = data.to_dict(orient="records")
-    elif isinstance(data, Sequence) and not isinstance(
-        data,
-        (str, bytes, bytearray),
-    ):
-        records = list(data)
-    else:
-        raise LiveAcquisitionExecutionError("live_normalized_rows_unresolved")
-    if any(not isinstance(row, Mapping) for row in records):
-        raise LiveAcquisitionExecutionError("live_normalized_rows_unresolved")
-    return [{str(key): value for key, value in row.items()} for row in records]
+    return response.page_count
 
 
 def _require_same_fetch_result(

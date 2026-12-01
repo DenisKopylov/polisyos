@@ -50,6 +50,11 @@ from polisyos.fabric.connectors import (
     load_source_metric_unit_declaration,
     verify_selected_cache_payload_ref,
 )
+from polisyos.fabric.connectors.live_transport import (
+    LiveAcquisitionTransportCapability,
+    LiveAcquisitionTransportSelection,
+    LiveTransportValidationError,
+)
 from polisyos.fabric.data_plane import parse_datetime_utc
 
 from .overlay import (
@@ -69,6 +74,7 @@ DataSnapshotRef = contracts.DataSnapshotRef
 EvidenceBundle = contracts.EvidenceBundle
 EvidenceBundleRef = contracts.EvidenceBundleRef
 FetchResult = fabric_connectors.FetchResult
+FetchRequest = fabric_connectors.FetchRequest
 JournalEventRef = fabric_data_plane.JournalEventRef
 LiveExecutionAuthorization = fabric_data_plane.LiveExecutionAuthorization
 ResultSerializer = fabric_connectors.ResultSerializer
@@ -152,6 +158,22 @@ class AcquisitionAuthorityError(RuntimeError):
         self.code = code
         self.query_envelope = query_envelope
         super().__init__(f"{code}: {detail or code}")
+
+
+@dataclass(frozen=True, slots=True)
+class _SelectedLiveTransport:
+    """Exact registered verifier and request reconstructed from the journal."""
+
+    selection: LiveAcquisitionTransportSelection
+    request: FetchRequest
+    raw_body: bytes
+    status_code: int
+
+    @property
+    def capability(self) -> LiveAcquisitionTransportCapability:
+        """Return the verifier selected with the exact current registration."""
+
+        return self.selection.capability
 
 
 class LicenseDisposition(StrEnum):
@@ -1420,21 +1442,6 @@ def verify_declared_source_geography(
         raise AcquisitionAuthorityError("source_declared_geography_mismatch")
 
 
-def _live_normalized_coordinates_match(
-    rows: Sequence[Mapping[str, object]],
-    *,
-    indicator_id: str,
-    country_codes: Sequence[str],
-) -> bool:
-    """Compare source-native normalized coordinates with an owner-provided scope."""
-    if not indicator_id or not country_codes or any(not code for code in country_codes):
-        return False
-    return all(
-        row.get("indicator_id") == indicator_id and row.get("country_code") in country_codes
-        for row in rows
-    )
-
-
 def build_authority_entry(**values: object) -> AcquisitionAuthorityEntry:
     """Build one content-bound authority entry without accepting a pinned id."""
 
@@ -2387,8 +2394,8 @@ class CanonicalAcquisitionAuthority:
             if resolved.entry.source_lane != "live_fetch":
                 raise AcquisitionAuthorityError("live_source_lane_required")
             self._verify_live_owner_projection(resolved, proof)
-            self._verify_live_journal_carrier(resolved, proof)
-            raw_body = fabric_data_plane.resolve_raw_response_body(proof.raw_evidence_ref)
+            transport = self._verify_live_journal_carrier(resolved, proof)
+            raw_body = transport.raw_body
             raw_hash = f"sha256:{hashlib.sha256(raw_body).hexdigest()}"
             if raw_hash != proof.raw_body_sha256:
                 raise AcquisitionAuthorityError("live_raw_body_identity_drift")
@@ -2428,7 +2435,7 @@ class CanonicalAcquisitionAuthority:
                 snapshot.data_ref,
             )
             result = ResultSerializer.deserialize(normalized_bytes)
-            self._verify_live_normalized_result(resolved, proof, result)
+            self._verify_live_normalized_result(resolved, proof, result, transport)
             self._verify_selected_fabric_writer_profiles(
                 resolved=resolved,
                 proof=proof,
@@ -2599,7 +2606,7 @@ class CanonicalAcquisitionAuthority:
         self,
         resolved: ResolvedAcquisitionAuthority,
         proof: LiveSourceExecutionEvidence,
-    ) -> None:
+    ) -> _SelectedLiveTransport:
         request_event = fabric_data_plane.resolve_journal_event_ref(proof.request_ref)
         raw_event = fabric_data_plane.resolve_journal_event_ref(proof.raw_evidence_ref)
         try:
@@ -2679,33 +2686,88 @@ class CanonicalAcquisitionAuthority:
         profile = SourceProfileRegistry.get_instance().get(registration.source_profile_id)
         if profile is None:
             raise AcquisitionAuthorityError("live_source_profile_unresolved")
-        if registration.connector_id != "worldbank.wdi":
-            raise AcquisitionAuthorityError("live_transport_owner_missing")
-        country_code = str(filters["country"][0])
-        expected_url = (
-            profile.base_url.rstrip("/")
-            + f"/country/{country_code}/indicator/"
-            + registration.request_dataset_id
+        registry = fabric_connectors.get_registry()
+        try:
+            registered_entry = registry.get_entry(registration.connector_id)
+        except Exception as exc:
+            raise AcquisitionAuthorityError(
+                "live_transport_owner_missing",
+                type(exc).__name__,
+            ) from exc
+        registered_component_id = str(registered_entry.metadata.fully_qualified_id)
+        registered_connector_class = registered_entry.connector_class
+        registered_class_name = (
+            f"{registered_connector_class.__module__}.{registered_connector_class.__qualname__}"
         )
-        expected_params = {
-            "date": f"{date_start[:4]}:{date_end[:4]}",
-            "format": "json",
-            "page": "1",
-            "per_page": str(page_size),
-        }
-        if transport_trace.url != expected_url or transport_trace.params != expected_params:
+        if (
+            proof.family_receipt.get("component_id") != registered_component_id
+            or proof.family_receipt.get("connector_class") != registered_class_name
+        ):
+            raise AcquisitionAuthorityError("live_harness_connector_owner_drift")
+        try:
+            selection = registry._live_acquisition_transport_for(registration.connector_id)
+        except Exception as exc:
+            raise AcquisitionAuthorityError(
+                "live_transport_owner_missing",
+                type(exc).__name__,
+            ) from exc
+        if selection is None:
+            raise AcquisitionAuthorityError("live_transport_owner_missing")
+        if (
+            proof.family_receipt.get("component_id") != selection.component_id
+            or proof.family_receipt.get("connector_class") != selection.connector_class
+        ):
+            raise AcquisitionAuthorityError("live_harness_connector_owner_drift")
+        try:
+            start = datetime.fromisoformat(date_start)
+            end = datetime.fromisoformat(date_end)
+        except ValueError as exc:
+            raise AcquisitionAuthorityError("live_request_scope_invalid") from exc
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=UTC)
+        fetch_request = FetchRequest(
+            dataset_id=registration.request_dataset_id,
+            date_start=start,
+            date_end=end,
+            filters=(("country", (str(filters["country"][0]),)),),
+            page_size=page_size,
+            retryable=False,
+        )
+        try:
+            projection = selection.capability.project_request(
+                base_url=profile.base_url.rstrip("/"),
+                request=fetch_request,
+            )
+        except Exception as exc:
+            raise AcquisitionAuthorityError(
+                "live_transport_owner_projection_drift",
+                type(exc).__name__,
+            ) from exc
+        if (
+            transport_trace.url != projection.url
+            or transport_trace.params != projection.params_mapping()
+        ):
             raise AcquisitionAuthorityError("live_transport_owner_projection_drift")
         if (
             fabric_data_plane.content_sha256(entry.schema_projection())
             != proof.authorization.schema_contract_sha256
         ):
             raise AcquisitionAuthorityError("live_request_schema_contract_drift")
+        return _SelectedLiveTransport(
+            selection=selection,
+            request=fetch_request,
+            raw_body=fabric_data_plane.resolve_raw_response_body(proof.raw_evidence_ref),
+            status_code=status_code,
+        )
 
     def _verify_live_normalized_result(
         self,
         resolved: ResolvedAcquisitionAuthority,
         proof: LiveSourceExecutionEvidence,
         result: FetchResult[Any],
+        transport: _SelectedLiveTransport,
     ) -> None:
         contract = resolved.entry.schema_contract_ref
         if not contract.startswith("fabric://") or "@" not in contract:
@@ -2723,85 +2785,29 @@ class CanonicalAcquisitionAuthority:
         if result.row_count != _normalized_result_row_count(result.data):
             raise AcquisitionAuthorityError("live_normalized_row_count_drift")
         try:
-            raw_payload = json.loads(
-                fabric_data_plane.resolve_raw_response_body(proof.raw_evidence_ref)
+            response = transport.capability.validate_response(
+                request=transport.request,
+                raw_body=transport.raw_body,
+                status_code=transport.status_code,
+                data=result.data,
+                row_count=result.row_count,
             )
-        except Exception as exc:
+        except LiveTransportValidationError as exc:
+            code = (
+                "live_normalized_payload_unsupported"
+                if exc.code == "live_normalized_rows_unresolved"
+                else (
+                    "live_raw_response_shape_drift"
+                    if exc.code == "live_raw_response_row_shape_drift"
+                    else exc.code
+                )
+            )
             raise AcquisitionAuthorityError(
-                "live_raw_response_not_json",
-                type(exc).__name__,
+                code,
+                exc.detail,
             ) from exc
-        if (
-            not isinstance(raw_payload, list)
-            or len(raw_payload) < 2
-            or not isinstance(raw_payload[0], Mapping)
-            or not isinstance(raw_payload[1], list)
-            or any(not isinstance(row, Mapping) for row in raw_payload[1])
-        ):
-            raise AcquisitionAuthorityError("live_raw_response_shape_drift")
-        request_event = fabric_data_plane.resolve_journal_event_ref(proof.request_ref)
-        request_value = request_event.get("request")
-        if not isinstance(request_value, Mapping):
-            raise AcquisitionAuthorityError("live_request_missing")
-        request = {str(key): value for key, value in request_value.items()}
-        filters = request.get("filters")
-        if not isinstance(filters, Mapping):
-            raise AcquisitionAuthorityError("live_request_scope_invalid")
-        countries = filters.get("country")
-        if (
-            not isinstance(countries, Sequence)
-            or isinstance(countries, (str, bytes, bytearray))
-            or len(countries) != 1
-        ):
-            raise AcquisitionAuthorityError("live_request_scope_invalid")
-        country_code = str(countries[0])
-        date_start = str(request.get("date_start") or "")
-        date_end = str(request.get("date_end") or "")
-        page_size = request.get("page_size")
-        metadata = raw_payload[0]
-        raw_rows = raw_payload[1]
-        try:
-            metadata_values = (
-                int(str(metadata.get("page"))),
-                int(str(metadata.get("pages"))),
-                int(str(metadata.get("per_page"))),
-                int(str(metadata.get("total"))),
-            )
-        except (TypeError, ValueError) as exc:
-            raise AcquisitionAuthorityError("live_raw_page_metadata_drift") from exc
-        if metadata_values != (1, 1, page_size, len(raw_rows)):
-            raise AcquisitionAuthorityError("live_raw_page_metadata_drift")
-        expected_frame = fabric_connectors.normalize_worldbank_records(
-            raw_rows,
-            resolved.registration.request_dataset_id,
-        )
-        if isinstance(result.data, pd.DataFrame):
-            actual_frame = result.data
-        elif isinstance(result.data, Sequence) and not isinstance(
-            result.data,
-            (str, bytes, bytearray),
-        ):
-            actual_frame = pd.DataFrame(result.data)
-        else:
-            raise AcquisitionAuthorityError("live_normalized_payload_unsupported")
-        if list(actual_frame.columns) != list(
-            expected_frame.columns
-        ) or not actual_frame.reset_index(drop=True).equals(expected_frame.reset_index(drop=True)):
-            raise AcquisitionAuthorityError("live_normalized_raw_projection_drift")
-        normalized_rows = expected_frame.to_dict(orient="records")
-        if not _live_normalized_coordinates_match(
-            normalized_rows,
-            indicator_id=resolved.registration.request_dataset_id,
-            country_codes=(country_code,),
-        ) or any(
-            not _live_year_is_in_scope(
-                row.get("year"),
-                date_start=date_start,
-                date_end=date_end,
-            )
-            for row in normalized_rows
-        ):
-            raise AcquisitionAuthorityError("live_normalized_scope_drift")
+        raw_rows = response.raw_rows
+        normalized_rows = response.normalized_rows
         if resolved.entry.source_unit_declaration_ref is not None:
             declaration = self._resolve_source_unit_declaration(
                 resolved.entry,
@@ -4138,25 +4144,6 @@ def _reopen_selected_semantic_definition_evidence(
             raise AcquisitionAuthorityError(
                 "model_input_source_definition_evidence_identity_mismatch"
             )
-
-
-def _live_year_is_in_scope(
-    value: object,
-    *,
-    date_start: str,
-    date_end: str,
-) -> bool:
-    """Return whether one normalized observation year belongs to the request."""
-
-    if isinstance(value, bool):
-        return False
-    try:
-        year = int(str(value))
-        start_year = int(date_start[:4])
-        end_year = int(date_end[:4])
-    except (TypeError, ValueError):
-        return False
-    return start_year <= year <= end_year
 
 
 def _file_sha256(path: Path) -> str:

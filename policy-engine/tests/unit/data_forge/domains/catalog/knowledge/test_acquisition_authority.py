@@ -959,6 +959,33 @@ def test_live_execution_evidence_reopens_raw_and_normalized_carriers(
     assert evidence.page_count == 1
 
 
+def test_live_execution_replay_requires_the_same_registered_transport_owner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from polisyos.fabric.connectors.sources.world_bank import WorldBankConnector
+
+    resolver, entry, store, evidence, _, expected = _live_execution_fixture(tmp_path)
+    admitted_result = resolver.resolve_live_source_execution(
+        entry.entry_id,
+        evidence,
+        artifact_store=store,
+    )
+    assert admitted_result.data.equals(expected.data)
+
+    monkeypatch.setattr(WorldBankConnector, "live_acquisition_transport", None)
+
+    with pytest.raises(
+        AcquisitionAuthorityError,
+        match="live_transport_owner_missing",
+    ):
+        resolver.resolve_live_source_execution(
+            entry.entry_id,
+            evidence,
+            artifact_store=store,
+        )
+
+
 def test_live_execution_reopens_carriers_through_guarded_verifiable_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

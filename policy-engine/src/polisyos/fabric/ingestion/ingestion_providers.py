@@ -118,6 +118,7 @@ class _BatchConnectorRegistry(Protocol):
         *,
         enable_cache: bool = True,
         _registration_binding: _ConnectorRegistrationBinding | None = None,
+        _require_exact_live_class: bool = False,
     ) -> SourceConnectorValue[Any]: ...
 
     def get_entry(self, connector_id: str) -> ConnectorEntry: ...
@@ -137,6 +138,7 @@ class _BatchConnectorRegistry(Protocol):
         *,
         dataset_id: str,
         permit: object,
+        _registration_binding: _ConnectorRegistrationBinding | None = None,
     ) -> ConnectionHandle: ...
 
     async def release_connection(

@@ -70,6 +70,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore, RootedArtifactStore
     from polisyos.core.observability import MetricsRegistry, PolicyOSTracer
     from polisyos.fabric.connectors import RawHTTPResponseObserver
+    from polisyos.fabric.connectors._registry_models import _ConnectorRegistrationBinding
     from polisyos.fabric.connectors.base import SourceConnectorInstance
     from polisyos.fabric.connectors.cache import CacheFetchReceipt
     from polisyos.fabric.connectors.transform.pipeline import (
@@ -777,6 +778,7 @@ def _sync_fetch(
     connection_config: ConnectionConfig | None = None,
     raw_http_response_observer: RawHTTPResponseObserver | None = None,
     _live_acquire_permit: object | None = None,
+    _registration_binding: _ConnectorRegistrationBinding | None = None,
 ) -> FetchResult[Any]:
     async def _do_fetch() -> FetchResult[Any]:
         config = connection_config
@@ -786,14 +788,30 @@ def _sync_fetch(
                 raise ValueError(f"No default_config registered for connector '{connector_id}'")
             config = entry.default_config
         if _live_acquire_permit is None:
-            handle = await registry.get_connection(connector_id, config)
+            if _registration_binding is None:
+                handle = await registry.get_connection(connector_id, config)
+            else:
+                handle = await registry.get_connection(
+                    connector_id,
+                    config,
+                    _registration_binding=_registration_binding,
+                )
         else:
-            handle = await registry._get_connection_with_live_permit(
-                connector_id,
-                config,
-                dataset_id=request.dataset_id,
-                permit=_live_acquire_permit,
-            )
+            if _registration_binding is None:
+                handle = await registry._get_connection_with_live_permit(
+                    connector_id,
+                    config,
+                    dataset_id=request.dataset_id,
+                    permit=_live_acquire_permit,
+                )
+            else:
+                handle = await registry._get_connection_with_live_permit(
+                    connector_id,
+                    config,
+                    dataset_id=request.dataset_id,
+                    permit=_live_acquire_permit,
+                    _registration_binding=_registration_binding,
+                )
         remove_observer: Callable[[Any], None] | None = None
         try:
             if raw_http_response_observer is not None:
@@ -831,6 +849,7 @@ def _sync_fetch_with_receipt(
     cas_store: RootedArtifactStore | None = None,
     raw_http_response_observer: RawHTTPResponseObserver | None = None,
     _live_acquire_permit: object | None = None,
+    _registration_binding: _ConnectorRegistrationBinding | None = None,
 ) -> tuple[FetchResult[Any], CacheFetchReceipt]:
     """Fetch through the registry's cache proxy and retain its actual write receipt."""
     from polisyos.fabric.connectors.cache import (
@@ -853,14 +872,30 @@ def _sync_fetch_with_receipt(
                 raise ValueError(f"No default_config registered for connector '{connector_id}'")
             config = entry.default_config
         if _live_acquire_permit is None:
-            handle = await registry.get_connection(connector_id, config)
+            if _registration_binding is None:
+                handle = await registry.get_connection(connector_id, config)
+            else:
+                handle = await registry.get_connection(
+                    connector_id,
+                    config,
+                    _registration_binding=_registration_binding,
+                )
         else:
-            handle = await registry._get_connection_with_live_permit(
-                connector_id,
-                config,
-                dataset_id=request.dataset_id,
-                permit=_live_acquire_permit,
-            )
+            if _registration_binding is None:
+                handle = await registry._get_connection_with_live_permit(
+                    connector_id,
+                    config,
+                    dataset_id=request.dataset_id,
+                    permit=_live_acquire_permit,
+                )
+            else:
+                handle = await registry._get_connection_with_live_permit(
+                    connector_id,
+                    config,
+                    dataset_id=request.dataset_id,
+                    permit=_live_acquire_permit,
+                    _registration_binding=_registration_binding,
+                )
         remove_observer: Callable[[Any], None] | None = None
         try:
             selected_intent = capture_cache_source_intent(
@@ -1135,6 +1170,7 @@ def run_connectors_ingestion(
     fetch_failure_sink: FetchFailureSink | None = None,
     raw_http_response_observer: RawHTTPResponseObserver | None = None,
     _live_acquire_permit: object | None = None,
+    _registration_binding: _ConnectorRegistrationBinding | None = None,
     cache_namespace: str | None = None,
     execution_context: IngestionExecutionContext | None = None,
 ) -> EvidenceBundleRef | None:
@@ -1272,11 +1308,54 @@ def run_connectors_ingestion(
                 dataset_id,
             )
 
-            connector = (
-                resolved_dependencies.registry.get(connector_id, enable_cache=False)
-                if execution_context is not None
-                else resolved_dependencies.registry.get(connector_id)
-            )
+            if execution_context is not None:
+                if _registration_binding is None:
+                    if _live_acquire_permit is None:
+                        connector = resolved_dependencies.registry.get(
+                            connector_id,
+                            enable_cache=False,
+                        )
+                    else:
+                        connector = resolved_dependencies.registry.get(
+                            connector_id,
+                            enable_cache=False,
+                            _require_exact_live_class=True,
+                        )
+                else:
+                    if _live_acquire_permit is None:
+                        connector = resolved_dependencies.registry.get(
+                            connector_id,
+                            enable_cache=False,
+                            _registration_binding=_registration_binding,
+                        )
+                    else:
+                        connector = resolved_dependencies.registry.get(
+                            connector_id,
+                            enable_cache=False,
+                            _registration_binding=_registration_binding,
+                            _require_exact_live_class=True,
+                        )
+            else:
+                if _registration_binding is None:
+                    if _live_acquire_permit is None:
+                        connector = resolved_dependencies.registry.get(connector_id)
+                    else:
+                        connector = resolved_dependencies.registry.get(
+                            connector_id,
+                            _require_exact_live_class=True,
+                        )
+                else:
+                    if _live_acquire_permit is None:
+                        connector = resolved_dependencies.registry.get(
+                            connector_id,
+                            _registration_binding=_registration_binding,
+                        )
+                    else:
+                        connector = resolved_dependencies.registry.get(
+                            connector_id,
+                            _registration_binding=_registration_binding,
+                            _require_exact_live_class=True,
+                        )
             if execution_context is not None and isinstance(connector, CachingConnectorProxy):
                 raise ValueError("record_replay_connector_cache_bypass_unavailable")
             selected_connection_config = connection_config
@@ -1319,6 +1398,7 @@ def run_connectors_ingestion(
                         cas_store=cas_store,
                         raw_http_response_observer=raw_http_response_observer,
                         _live_acquire_permit=_live_acquire_permit,
+                        _registration_binding=_registration_binding,
                     )
                 else:
                     result = _sync_fetch(
@@ -1329,6 +1409,7 @@ def run_connectors_ingestion(
                         connection_config=selected_connection_config,
                         raw_http_response_observer=raw_http_response_observer,
                         _live_acquire_permit=_live_acquire_permit,
+                        _registration_binding=_registration_binding,
                     )
             except FetchError as exc:
                 if not continue_on_fetch_error:

@@ -1135,18 +1135,24 @@ retain their own grounds. When protected use cannot be established, an allowed c
 calculation carries the missing fact as a typed limitation.
 [Custody application note](../../../system-design-decisions/stage0-custody-kernel-ratification.md#43-k06--fail-closed-binds-the-protected-action-not-the-computation)
 
-The protected paid route currently binds public HTTP request construction, response
-normalization and transport-trace replay to the World Bank WDI implementation.
-Its route lease, cost settlement, action authority and epoch checks address different
-facts and should stay in the common owners. Select the execution and reconciliation
-capability from the Catalog-issued supplier and the installed connector contract,
-using the exact profile, schema, transport scope and active deployment revision.
-The connector family translates those inputs into its native request and observation
-representation. Verify the selected capability and access before a new fetch. Before
-reusing a retained acquisition for a protected action, reconcile its recorded trace
-and observations against the same selected contract and retained bytes. Missing or
-ambiguous capability ownership withholds the protected action. Preserve
-existing WDI receipt identity and replay it using its recorded profile and rule.
+Fabric provides a registered capability for the protected HTTP request and response.
+The current WDI owner translates the authorized typed request into its expected
+transport projection and rederives observations from the captured response. The
+executor observes the actual connector operation, and the Catalog reader independently
+reopens the retained journal and bytes before calling the same projection and
+validation rules. For an existing E7 receipt, both verify the full component ID and
+class name against the exact approved component installed in the current process.
+The executor carries the selected registration and capability through factory
+creation, a distinct protected pool, and the check immediately before HTTP. This
+keeps the existing WDI receipt bytes and their historical identity.
+
+Route leases, cost settlement, license and action authority, and epoch admission
+remain separate checks in their existing owners. The deployed paid action selector
+currently provisions the WDI route. An additional qualified connector family must
+supply its registered execution and retained-verification capability and the owner's
+scope-specific evidence. A new source in an already supported family uses the same
+capability with its own selected profile, schema and applicable permission. Missing
+or ambiguous ownership withholds the protected action.
 
 Retained execution reuses the exact selected observation and its recorded acquisition.
 Use and currentness are checked against the applicable owner facts at the point of use.

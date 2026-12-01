@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     )
     from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
     from polisyos.fabric.connectors import RawHTTPResponseObserver
+    from polisyos.fabric.connectors._registry_models import _ConnectorRegistrationBinding
     from polisyos.fabric.connectors.base import ConnectionConfig
     from polisyos.fabric.ingestion import (
         ConnectorManifestSpec,
@@ -594,6 +595,7 @@ def run_orchestrated_ingestion(
     continue_on_fetch_error: bool = False,
     raw_http_response_observer: RawHTTPResponseObserver | None = None,
     _live_acquire_permit: object | None = None,
+    _registration_binding: _ConnectorRegistrationBinding | None = None,
     cache_namespace: str | None = None,
 ) -> IngestionResult:
     """Run ingestion and optionally produce a DataSnapshot.
@@ -641,6 +643,7 @@ def run_orchestrated_ingestion(
         fetch_failure_sink=_record_fetch_failure,
         raw_http_response_observer=raw_http_response_observer,
         _live_acquire_permit=_live_acquire_permit,
+        _registration_binding=_registration_binding,
         cache_namespace=cache_namespace,
     )
 

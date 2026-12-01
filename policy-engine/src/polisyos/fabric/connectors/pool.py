@@ -375,6 +375,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
         *,
         connector_id: str,
         dataset_id: str,
+        _live_registration_guard: Callable[[], None] | None = None,
     ) -> tuple[ConnectorT, ConnectionHandle]:
         """Acquire one governed live handle after consuming its journal permit."""
 
@@ -382,6 +383,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
             live_acquire_permit=permit,
             live_connector_id=connector_id,
             live_dataset_id=dataset_id,
+            live_registration_guard=_live_registration_guard,
         )
 
     def _raise_if_circuit_open(self) -> None:
@@ -411,6 +413,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
         live_acquire_permit: object | None = None,
         live_connector_id: str | None = None,
         live_dataset_id: str | None = None,
+        live_registration_guard: Callable[[], None] | None = None,
     ) -> tuple[ConnectorT, ConnectionHandle]:
         """Use one monotonic budget through final handle publication."""
         deadline = asyncio.get_running_loop().time() + self._config.acquire_timeout_seconds
@@ -424,6 +427,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
                     live_acquire_permit=live_acquire_permit,
                     live_connector_id=live_connector_id,
                     live_dataset_id=live_dataset_id,
+                    live_registration_guard=live_registration_guard,
                 )
             except asyncio.CancelledError as exc:
                 if acquisition_timer.expired():
@@ -440,6 +444,7 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
         live_acquire_permit: object | None = None,
         live_connector_id: str | None = None,
         live_dataset_id: str | None = None,
+        live_registration_guard: Callable[[], None] | None = None,
     ) -> tuple[ConnectorT, ConnectionHandle]:
         """Acquire and publish one handle while retaining ownership through failures."""
         if live_acquire_permit is not None:
@@ -480,6 +485,8 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
             if not acquired:
                 raise PoolExhaustedError(self._pool_id, self._config.acquire_timeout_seconds)
             permit_acquired = True
+            if live_acquire_permit is not None and live_registration_guard is not None:
+                live_registration_guard()
 
             async with self._lock:
                 if self._closed:
@@ -497,6 +504,8 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
                     if self._closed:
                         permit_release = True
                         raise PoolClosedError(self._pool_id)
+                    if live_acquire_permit is not None and live_registration_guard is not None:
+                        live_registration_guard()
                     generation = self._generation
                     pooled = self._idle.popleft() if self._idle else None
                     if pooled is not None:
@@ -552,6 +561,8 @@ class ConnectionPool[ConnectorT: SourceConnectorValue[Any]]:
                 admission_changed_before_publication = False
                 async with self._lock:
                     self._require_acquire_budget(deadline, cancellation_count)
+                    if live_acquire_permit is not None and live_registration_guard is not None:
+                        live_registration_guard()
                     if not pooled.matches_admission():
                         admission_changed_before_publication = True
                     elif not self._closed and generation == self._generation:

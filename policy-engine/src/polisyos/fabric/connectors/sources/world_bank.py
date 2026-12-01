@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -16,6 +17,12 @@ from polisyos.fabric.connectors.base import (
     FetchRequest,
     FetchResult,
     HealthStatus,
+)
+from polisyos.fabric.connectors.live_transport import (
+    LiveAcquisitionTransportCapability,
+    LiveTransportProjection,
+    LiveTransportResponseValidation,
+    LiveTransportValidationError,
 )
 from polisyos.fabric.connectors.sources._contracts.world_bank_contracts import WDI_GENERIC_SCHEMA
 from polisyos.fabric.connectors.sources.http_base import HTTPConnectorBase, HTTPResilienceProfile
@@ -84,6 +91,91 @@ def normalize_worldbank_records(
     return frame
 
 
+def _worldbank_country_path(request: FetchRequest) -> str:
+    """Project canonical country filters without consulting connector overrides."""
+
+    filters = {key: list(values) for key, values in request.filters}
+    countries = filters.get("country")
+    if not countries:
+        return "all"
+    encoded = [
+        safe_path_segment(str(value).strip(), what="World Bank country code")
+        for value in sorted({value for value in countries if str(value).strip()})
+    ]
+    return ";".join(encoded) if encoded else "all"
+
+
+def _worldbank_indicator_batch(dataset_id: str) -> str:
+    """Normalize the selected indicator IDs into World Bank path segments."""
+
+    indicators = [
+        token.strip() for token in str(dataset_id or "").split(";") if token and token.strip()
+    ]
+    encoded = [
+        safe_path_segment(token, what="World Bank indicator id")
+        for token in dict.fromkeys(indicators)
+    ]
+    if not encoded:
+        raise UnsafePathSegmentError("Unsafe World Bank indicator id: empty segment list")
+    return ";".join(encoded)
+
+
+def _worldbank_page_size(request: FetchRequest) -> int:
+    """Bound the requested page size to the connector's supported interval."""
+
+    return max(1, min(int(request.page_size or 1000), 20_000))
+
+
+def _worldbank_additional_params(request: FetchRequest) -> dict[str, str]:
+    """Project the supported non-core WDI filters."""
+
+    filters = {key: list(values) for key, values in request.filters}
+    params: dict[str, str] = {}
+    for key in ("mrv", "mrnev", "frequency"):
+        values = [str(value).strip() for value in filters.get(key, []) if str(value).strip()]
+        if values:
+            params[key] = values[0]
+    return params
+
+
+def _worldbank_date_range(request: FetchRequest) -> str | None:
+    """Project the request's inclusive observation year range."""
+
+    if request.date_start is not None and request.date_end is not None:
+        return f"{request.date_start.year}:{request.date_end.year}"
+    filters = {key: list(values) for key, values in request.filters}
+    date_values = filters.get("date")
+    return date_values[0] if date_values else None
+
+
+def _project_worldbank_v2_request(
+    *,
+    base_url: str,
+    indicator_id: str,
+    countries: str,
+    date_range: str | None,
+    page_size: int,
+    additional_params: Mapping[str, str],
+    page: int,
+) -> LiveTransportProjection:
+    """Build a pure World Bank v2 request from already-derived path and query inputs."""
+
+    if isinstance(page, bool) or page < 1:
+        raise LiveTransportValidationError("live_transport_page_invalid")
+    params: dict[str, str] = {
+        "format": "json",
+        "per_page": str(page_size),
+        "page": str(page),
+    }
+    if date_range:
+        params["date"] = date_range
+    params.update(additional_params)
+    return LiveTransportProjection(
+        url=f"{base_url}/country/{countries}/indicator/{indicator_id}",
+        params=tuple(params.items()),
+    )
+
+
 class WorldBankConnector(HTTPConnectorBase[pd.DataFrame]):
     """Connector for World Bank WDI indicator retrieval.
 
@@ -107,6 +199,7 @@ class WorldBankConnector(HTTPConnectorBase[pd.DataFrame]):
     connector_id: ClassVar[str] = f"{namespace}.{short_id}"
     _BASE_URL: ClassVar[str] = "https://api.worldbank.org/v2"
     resilience_profile: ClassVar[HTTPResilienceProfile] = HTTPResilienceProfile(base_delay=1.0)
+    live_acquisition_transport: ClassVar[LiveAcquisitionTransportCapability]
 
     capabilities: ClassVar[ConnectorCapability] = (
         ConnectorCapability.FULL_FETCH
@@ -222,8 +315,6 @@ class WorldBankConnector(HTTPConnectorBase[pd.DataFrame]):
     ) -> FetchResult[pd.DataFrame]:
         base_url = self._base_url(handle)
         indicator_id = self._normalize_indicator_batch(request.dataset_id)
-        countries = self._parse_countries(request)
-        date_range = self._parse_date_range(request)
         started = time.monotonic()
 
         payload_chunks: list[bytes] = []
@@ -238,17 +329,17 @@ class WorldBankConnector(HTTPConnectorBase[pd.DataFrame]):
         last_modified_conflict = False
 
         while page <= pages:
-            url = f"{base_url}/country/{countries}/indicator/{indicator_id}"
-            params: dict[str, str] = {
-                "format": "json",
-                "per_page": str(self._parse_per_page(request)),
-                "page": str(page),
-            }
-            if date_range:
-                params["date"] = date_range
-            extra_params = self._parse_additional_params(request)
-            if extra_params:
-                params.update(extra_params)
+            projection = _project_worldbank_v2_request(
+                base_url=base_url,
+                indicator_id=indicator_id,
+                countries=self._parse_countries(request),
+                date_range=self._parse_date_range(request),
+                page_size=self._parse_per_page(request),
+                additional_params=self._parse_additional_params(request),
+                page=page,
+            )
+            url = projection.url
+            params = projection.params_mapping()
 
             body, headers, raw = await self._resilient_request_json(
                 handle,
@@ -331,55 +422,23 @@ class WorldBankConnector(HTTPConnectorBase[pd.DataFrame]):
 
     @staticmethod
     def _parse_countries(request: FetchRequest) -> str:
-        filters = {key: list(values) for key, values in request.filters}
-        countries = filters.get("country")
-        if not countries:
-            return "all"
-        encoded = [
-            safe_path_segment(str(value).strip(), what="World Bank country code")
-            for value in sorted({value for value in countries if str(value).strip()})
-        ]
-        if not encoded:
-            return "all"
-        return ";".join(encoded)
+        return _worldbank_country_path(request)
 
     @staticmethod
     def _normalize_indicator_batch(dataset_id: str) -> str:
-        indicators = [
-            token.strip() for token in str(dataset_id or "").split(";") if token and token.strip()
-        ]
-        encoded = [
-            safe_path_segment(token, what="World Bank indicator id")
-            for token in dict.fromkeys(indicators)
-        ]
-        if not encoded:
-            raise UnsafePathSegmentError("Unsafe World Bank indicator id: empty segment list")
-        return ";".join(encoded)
+        return _worldbank_indicator_batch(dataset_id)
 
     @staticmethod
     def _parse_per_page(request: FetchRequest) -> int:
-        return max(1, min(int(request.page_size or 1000), 20_000))
+        return _worldbank_page_size(request)
 
     @staticmethod
     def _parse_additional_params(request: FetchRequest) -> dict[str, str]:
-        filters = {key: list(values) for key, values in request.filters}
-        params: dict[str, str] = {}
-        for key in ("mrv", "mrnev", "frequency"):
-            values = [str(value).strip() for value in filters.get(key, []) if str(value).strip()]
-            if values:
-                params[key] = values[0]
-        return params
+        return _worldbank_additional_params(request)
 
     @staticmethod
     def _parse_date_range(request: FetchRequest) -> str | None:
-        if request.date_start is not None and request.date_end is not None:
-            return f"{request.date_start.year}:{request.date_end.year}"
-
-        filters = {key: list(values) for key, values in request.filters}
-        date_values = filters.get("date")
-        if not date_values:
-            return None
-        return date_values[0]
+        return _worldbank_date_range(request)
 
     @staticmethod
     def _normalize_records(
@@ -389,6 +448,158 @@ class WorldBankConnector(HTTPConnectorBase[pd.DataFrame]):
         """Delegate connector normalization to the shared projection owner."""
 
         return normalize_worldbank_records(records, indicator_id)
+
+
+class _WorldBankWDITransportCapability:
+    """World Bank WDI's exact request and raw-response interpretation."""
+
+    connector_id = WorldBankConnector.connector_id
+
+    def project_request(
+        self,
+        *,
+        base_url: str,
+        request: FetchRequest,
+        page: int = 1,
+    ) -> LiveTransportProjection:
+        return _project_worldbank_v2_request(
+            base_url=base_url,
+            indicator_id=_worldbank_indicator_batch(request.dataset_id),
+            countries=_worldbank_country_path(request),
+            date_range=_worldbank_date_range(request),
+            page_size=_worldbank_page_size(request),
+            additional_params=_worldbank_additional_params(request),
+            page=page,
+        )
+
+    def validate_response(
+        self,
+        *,
+        request: FetchRequest,
+        raw_body: bytes,
+        status_code: int | None,
+        data: object,
+        row_count: int,
+    ) -> LiveTransportResponseValidation:
+        if status_code is None or not 200 <= status_code < 300:
+            raise LiveTransportValidationError(
+                "live_http_status_not_success",
+                str(status_code),
+            )
+        try:
+            raw_payload = json.loads(raw_body)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise LiveTransportValidationError(
+                "live_raw_response_not_json",
+                type(exc).__name__,
+            ) from exc
+        if (
+            not isinstance(raw_payload, list)
+            or len(raw_payload) < 2
+            or not isinstance(raw_payload[0], Mapping)
+            or not isinstance(raw_payload[1], list)
+        ):
+            raise LiveTransportValidationError("live_raw_response_shape_drift")
+        metadata = raw_payload[0]
+        raw_rows = raw_payload[1]
+        try:
+            page_metadata = (
+                int(str(metadata.get("page"))),
+                int(str(metadata.get("pages"))),
+                int(str(metadata.get("per_page"))),
+                int(str(metadata.get("total"))),
+            )
+        except (TypeError, ValueError) as exc:
+            raise LiveTransportValidationError("live_raw_page_metadata_drift") from exc
+        expected_page_size = WorldBankConnector._parse_per_page(request)
+        if page_metadata != (1, 1, expected_page_size, len(raw_rows)):
+            raise LiveTransportValidationError("live_raw_page_metadata_drift")
+        if any(not isinstance(row, Mapping) for row in raw_rows):
+            raise LiveTransportValidationError("live_raw_response_row_shape_drift")
+
+        filters = dict(request.filters)
+        countries = filters.get("country", ())
+        if (
+            set(filters) != {"country"}
+            or len(countries) != 1
+            or request.date_start is None
+            or request.date_end is None
+        ):
+            raise LiveTransportValidationError("live_normalized_request_drift")
+        country_code = countries[0]
+        start_year = request.date_start.year
+        end_year = request.date_end.year
+        for row in raw_rows:
+            indicator = row.get("indicator")
+            if (
+                not isinstance(indicator, Mapping)
+                or indicator.get("id") != request.dataset_id
+                or row.get("countryiso3code") != country_code
+                or not _year_in_transport_scope(
+                    row.get("date"),
+                    start_year=start_year,
+                    end_year=end_year,
+                )
+            ):
+                raise LiveTransportValidationError("live_normalized_scope_drift")
+
+        expected_frame = normalize_worldbank_records(raw_rows, request.dataset_id)
+        if isinstance(data, pd.DataFrame):
+            actual_frame = data
+        elif isinstance(data, Sequence) and not isinstance(data, (str, bytes, bytearray)):
+            records = list(data)
+            if any(not isinstance(row, Mapping) for row in records):
+                raise LiveTransportValidationError("live_normalized_rows_unresolved")
+            actual_frame = pd.DataFrame(records)
+        else:
+            raise LiveTransportValidationError("live_normalized_rows_unresolved")
+
+        normalized_rows = actual_frame.to_dict(orient="records")
+        if (
+            row_count != len(normalized_rows)
+            or len(raw_rows) != len(normalized_rows)
+            or any(
+                row.get("indicator_id") != request.dataset_id
+                or row.get("country_code") != country_code
+                or not _year_in_transport_scope(
+                    row.get("year"),
+                    start_year=start_year,
+                    end_year=end_year,
+                )
+                for row in normalized_rows
+            )
+        ):
+            raise LiveTransportValidationError("live_normalized_scope_drift")
+        if list(actual_frame.columns) != list(
+            expected_frame.columns
+        ) or not actual_frame.reset_index(drop=True).equals(expected_frame.reset_index(drop=True)):
+            raise LiveTransportValidationError("live_normalized_raw_projection_drift")
+
+        return LiveTransportResponseValidation(
+            page_count=page_metadata[1],
+            raw_rows=tuple(raw_rows),
+            normalized_rows=tuple(expected_frame.to_dict(orient="records")),
+        )
+
+
+def _year_in_transport_scope(
+    value: object,
+    *,
+    start_year: int,
+    end_year: int,
+) -> bool:
+    """Check a source-native year without accepting boolean integer aliases."""
+
+    if isinstance(value, bool):
+        return False
+    try:
+        year = int(str(value))
+    except (TypeError, ValueError):
+        return False
+    return start_year <= year <= end_year
+
+
+WorldBankConnector.live_acquisition_transport = _WorldBankWDITransportCapability()
 
 
 def _update_header_consensus(

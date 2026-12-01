@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import contextmanager
 from importlib.machinery import ModuleSpec
 from importlib.util import module_from_spec
 from pathlib import Path
@@ -450,8 +451,30 @@ def _exercise(
     renewal_calls: list[int] = []
     control_calls: list[dict] = []
     running_future = queued_future = worker = dispatch_thread = reader = removed_guard = None
+
+    @contextmanager
+    def external_dispatch_client() -> Any:
+        """Select external dispatch during the actual FastAPI lifespan startup."""
+        key = "POLISYOS_CONTROL_WORKER_BACKEND"
+        previous = os.environ.get(key)
+        os.environ[key] = "external"
+        try:
+            with client:
+                # TestClient startup resolves the lazy runtime service before returning.
+                # Restore immediately so later scenario code sees the caller's profile.
+                if previous is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = previous
+                yield
+        finally:
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
     try:
-        with client:
+        with external_dispatch_client():
             service = client.app.state.runtime_container.control_service
             assert service is not None
             worker_backend = service._policy_resolver.worker_backend

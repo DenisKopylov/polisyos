@@ -1454,8 +1454,15 @@ def serialize_checkpoint_hook_runtime_metadata(
 
 def restore_checkpoint_hook_from_runtime_metadata(
     metadata: dict[str, Any] | None,
+    *,
+    scoped_store_factory: Callable[[ArtifactStoreConfig], ArtifactStore] | None = None,
 ) -> CASCheckpointHook | None:
-    """Reconstruct a CAS checkpoint hook from serialized runtime metadata."""
+    """Reconstruct a CAS checkpoint hook from serialized runtime metadata.
+
+    An admitted worker may supply a scoped store factory to reconcile the
+    checkpoint's configuration with the worker's independently selected store.
+    Metadata-only restores keep the historical factory behavior.
+    """
     if not isinstance(metadata, dict):
         return None
 
@@ -1532,8 +1539,13 @@ def restore_checkpoint_hook_from_runtime_metadata(
     ):
         raise CheckpointCorruptedError("checkpoint runtime execution deadline is invalid")
 
+    store = (
+        scoped_store_factory(store_config)
+        if tenant_id is not None and scoped_store_factory is not None
+        else build_artifact_store(store_config)
+    )
     return CASCheckpointHook(
-        store=build_artifact_store(store_config),
+        store=store,
         run_dir=Path(run_dir),
         store_config=store_config,
         sequence_start=max(0, int(metadata.get("sequence_start", 0) or 0)),

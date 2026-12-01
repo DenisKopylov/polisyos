@@ -12,7 +12,7 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ValidationError
 
@@ -32,6 +32,10 @@ from polisyos.scientist.orchestration.engine.runner.serialization import (
     worker_dispatch_sha256,
 )
 from polisyos.scientist.orchestration.engine.runner.worker_pool import NodeTask
+
+if TYPE_CHECKING:
+    from polisyos.core.artifacts.backends.config import ArtifactStoreConfig
+    from polisyos.core.artifacts.protocol import ArtifactStore
 
 _logger = logging.getLogger(__name__)
 _TRACE_IMPORT_ERRORS = (ImportError, ModuleNotFoundError, AttributeError)
@@ -458,7 +462,19 @@ async def run_merge_checkpoint_tier_in_worker(
         )
 
         checkpoint_meta = payload.get("checkpoint_hook_meta")
-        checkpoint_hook = restore_checkpoint_hook_from_runtime_metadata(checkpoint_meta)
+        checkpoint_store: ArtifactStore | None = None
+
+        def build_scoped_checkpoint_store(config: ArtifactStoreConfig) -> ArtifactStore:
+            nonlocal checkpoint_store
+            store: ArtifactStore = _build_worker_context(
+                context_meta, store_only=True, checkpoint_store_config=config
+            )
+            checkpoint_store = store
+            return store
+
+        checkpoint_hook = restore_checkpoint_hook_from_runtime_metadata(
+            checkpoint_meta, scoped_store_factory=build_scoped_checkpoint_store
+        )
 
         from polisyos.scientist.orchestration.engine.registry import (
             NodeRegistry,
@@ -484,7 +500,9 @@ async def run_merge_checkpoint_tier_in_worker(
 
         cache = None
         if checkpoint_meta is not None:
-            store = _build_worker_context(context_meta, store_only=True)
+            store = checkpoint_store
+            if store is None:
+                store = _build_worker_context(context_meta, store_only=True)
             seed_refs = []
             if isinstance(checkpoint_meta, dict):
                 from polisyos.core.artifacts.manifest import ArtifactRef
@@ -552,12 +570,19 @@ def run_merge_checkpoint_tier_in_worker_sync(payload: dict[str, Any]) -> dict[st
     return asyncio.run(run_merge_checkpoint_tier_in_worker(payload))
 
 
-def _build_worker_context(meta: dict[str, Any], *, store_only: bool = False) -> Any:
+def _build_worker_context(
+    meta: dict[str, Any],
+    *,
+    store_only: bool = False,
+    checkpoint_store_config: ArtifactStoreConfig | None = None,
+) -> Any:
     """Build a minimal ``ExecutionContext`` for a remote worker.
 
     The worker creates its own artifact store, logger, and run context
     from the metadata shipped in the payload. Store-only consumers stop before
     claiming a RunContext lifecycle or appending a new RUN_STARTED event.
+    A scoped checkpoint restore checks its store against this configuration
+    before the worker opens the backend.
     """
     from polisyos.scientist.orchestration.engine.checkpoint import (
         CheckpointScopeMismatchError,
@@ -658,6 +683,14 @@ def _build_worker_context(meta: dict[str, Any], *, store_only: bool = False) -> 
         raise CheckpointScopeMismatchError(
             "distributed worker store backend cannot enforce tenant ownership"
         )
+    if checkpoint_store_config is not None:
+        if checkpoint_store_config.backend != store_config.backend:
+            raise CheckpointScopeMismatchError("distributed checkpoint store backend mismatch")
+        default_root = Path.cwd() / ".polisyos" / "cas"
+        worker_root = Path(store_config.root or default_root).resolve(strict=False)
+        checkpoint_root = Path(checkpoint_store_config.root or default_root).resolve(strict=False)
+        if checkpoint_root != worker_root:
+            raise CheckpointScopeMismatchError("distributed checkpoint store root mismatch")
     store = build_artifact_store(store_config, tenant_id=tenant_id, cell_id=cell_id)
     if store_only:
         return store

@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,6 +48,7 @@ from polisyos.scientist.nodes.builtins.state_keys import (
 from polisyos.scientist.orchestration.engine.checkpoint import (
     CASCheckpointHook,
     CheckpointScopeMismatchError,
+    compute_workflow_fingerprint,
     resolve_latest_checkpoint,
 )
 from polisyos.scientist.orchestration.engine.context import (
@@ -1301,6 +1303,191 @@ def test_run_merge_checkpoint_tier_in_worker_restores_checkpoint_contract(
     resolved = resolve_latest_checkpoint(store, "R_worker_merge")
     assert resolved is not None
     assert not (checkpoint_run_dir / "trace.jsonl").exists()
+
+
+def test_scoped_tier_merge_restores_checkpoint_for_fresh_owner_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_id = "R_worker_owned_checkpoint"
+    tenant_id, cell_id = "checkpoint-tenant", "checkpoint-cell"
+    root = tmp_path / "shared-cas"
+    store = FileSystemCAS(root, tenant_id=tenant_id, cell_id=cell_id)
+    node = PolicyOutputNode()
+    node_id = node.spec.metadata.component_id
+    workflow = WorkflowSpec(
+        workflow_id="wf_scoped_worker_merge",
+        required_binds=["run_id"],
+        nodes=[
+            NodeInvocation(alias="seed", node_id=node_id),
+            NodeInvocation(alias="policy", node_id=node_id, depends_on=["seed"]),
+        ],
+    )
+    fingerprint = compute_workflow_fingerprint(workflow)
+    base_state = ExperimentState(run_id=run_id, params={"retained": "seed"})
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        hook = CASCheckpointHook(store=store, run_dir=root / "runs" / run_id)
+        first = hook.on_node_complete(
+            state=base_state,
+            alias="seed",
+            node_id=str(node_id),
+            completed_nodes=["seed"],
+            workflow_id=workflow.workflow_id,
+            workflow_fingerprint=fingerprint,
+            cache_entry_ref=None,
+        )
+        output_ref = store.put_json(
+            {"amount": 42}, PutOptions(kind="policy.output", media_type="application/json")
+        )
+        checkpoint_meta = hook.export_runtime_metadata()
+    assert first is not None and first.sequence_number == 0
+    assert checkpoint_meta is not None
+
+    monkeypatch.setattr(
+        "polisyos.scientist.orchestration.engine.registry.discover_nodes",
+        lambda registry: registry.register(node),
+    )
+    result_state = base_state.model_copy(update={"policy_output_bundle_ref": output_ref})
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        result = asyncio.run(
+            run_merge_checkpoint_tier_in_worker(
+                {
+                    "workflow_spec_json": workflow.model_dump(mode="json"),
+                    "tier_aliases": ["policy"],
+                    "result_format": "node_outcome",
+                    "result_bytes_by_alias": {
+                        "policy": serialize_outcome(NodeOutcome(status="ok", state=result_state)),
+                    },
+                    "base_state_bytes": serialize_state(base_state),
+                    "context_meta": {
+                        "run_id": run_id,
+                        "tenant_id": tenant_id,
+                        "cell_id": cell_id,
+                        "store_backend": "filesystem",
+                        "store_root": str(root),
+                    },
+                    "workflow_fingerprint": fingerprint,
+                    "completed_nodes": ["seed"],
+                    "merge_conflict_policy": "error",
+                    "checkpoint_hook_meta": checkpoint_meta,
+                }
+            )
+        )
+    assert result["completed_nodes"] == ["seed", "policy"]
+    assert result["checkpoint_hook_meta"]["sequence_start"] == 2
+    selected = deserialize_state(result["state_bytes"]).last_checkpoint_ref
+    assert selected is not None
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        original_read = resolve_latest_checkpoint(
+            store, run_id, expected_scope=(tenant_id, cell_id)
+        )
+    assert original_read is not None and original_read[0].checkpoint_ref == selected
+
+    reader = """
+import json
+from pathlib import Path
+import sys
+
+from polisyos.core.artifacts.store import FileSystemCAS
+from polisyos.core.security.tenant_context import tenant_scope
+from polisyos.scientist.orchestration.engine.checkpoint import resolve_latest_checkpoint
+from polisyos.scientist.orchestration.engine.state import ExperimentState
+
+root, run_id, tenant_id, cell_id = sys.argv[1:]
+with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+    store = FileSystemCAS(Path(root), tenant_id=tenant_id, cell_id=cell_id)
+    head, checkpoint = resolve_latest_checkpoint(store, run_id, expected_scope=(tenant_id, cell_id))
+    state = ExperimentState.model_validate(checkpoint.state)
+    cache_entries = [json.loads(store.get_bytes(ref)) for ref in checkpoint.metadata.cache_entry_refs]
+    print(json.dumps({
+        "sequence": head.sequence_number,
+        "head": head.checkpoint_ref.model_dump(mode="json"),
+        "base": checkpoint.base_checkpoint_ref.model_dump(mode="json"),
+        "nodes": checkpoint.metadata.completed_nodes,
+        "retained": state.params["retained"],
+        "output_ref": state.policy_output_bundle_ref.model_dump(mode="json"),
+        "output": json.loads(store.get_bytes(state.policy_output_bundle_ref)),
+        "cache_statuses": [entry["outcome_payload"]["status"] for entry in cache_entries],
+    }))
+"""
+    source_root = Path(__file__).resolve().parents[6] / "src"
+    fresh_read = subprocess.run(
+        [sys.executable, "-B", "-c", reader, str(root), run_id, tenant_id, cell_id],
+        env={**os.environ, "PYTHONPATH": str(source_root)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert fresh_read.returncode == 0, fresh_read.stderr
+    assert json.loads(fresh_read.stdout) == {
+        "sequence": 1,
+        "head": selected.model_dump(mode="json"),
+        "base": first.checkpoint_ref.model_dump(mode="json"),
+        "nodes": ["seed", "policy"],
+        "retained": "seed",
+        "output_ref": output_ref.model_dump(mode="json"),
+        "output": {"amount": 42},
+        "cache_statuses": ["ok"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("foreign-worker", "distributed worker scope mismatch"),
+        ("other-root", "distributed checkpoint store root mismatch"),
+        ("other-backend", "distributed checkpoint store backend mismatch"),
+        ("unsupported-owned-backend", "distributed worker store backend cannot enforce"),
+    ],
+)
+def test_scoped_tier_merge_checks_store_before_opening_cas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, reason: str
+) -> None:
+    root = tmp_path / "shared-cas"
+    other_root = tmp_path / "other-cas"
+    run_dir = root / "runs" / "R_worker_store_scope"
+    tenant_id, cell_id = "checkpoint-tenant", "checkpoint-cell"
+    store = FileSystemCAS(root, tenant_id=tenant_id, cell_id=cell_id)
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        checkpoint_meta = CASCheckpointHook(store=store, run_dir=run_dir).export_runtime_metadata()
+    assert checkpoint_meta is not None
+    context_meta = {
+        "tenant_id": tenant_id,
+        "cell_id": cell_id,
+        "store_config": {"backend": "filesystem", "root": str(root)},
+    }
+    if case == "foreign-worker":
+        context_meta["tenant_id"] = "other-tenant"
+    elif case == "other-root":
+        checkpoint_meta["store_config"]["root"] = str(other_root)
+    elif case == "other-backend":
+        checkpoint_meta["store_config"] = {"backend": "s3", "bucket": "unused"}
+    elif case == "unsupported-owned-backend":
+        context_meta["store_config"] = checkpoint_meta["store_config"] = {
+            "backend": "s3",
+            "bucket": "unused",
+        }
+
+    def deny_store_open(*args, **kwargs):
+        raise AssertionError("scoped metadata must reconcile before CAS construction")
+
+    monkeypatch.setattr(
+        "polisyos.core.artifacts.backends.config.build_artifact_store", deny_store_open
+    )
+    monkeypatch.setattr(
+        "polisyos.scientist.orchestration.engine.checkpoint.build_artifact_store", deny_store_open
+    )
+    with (
+        tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id),
+        pytest.raises(CheckpointScopeMismatchError, match=reason),
+    ):
+        asyncio.run(
+            run_merge_checkpoint_tier_in_worker(
+                {"context_meta": context_meta, "checkpoint_hook_meta": checkpoint_meta}
+            )
+        )
+    assert not other_root.exists()
+    assert not run_dir.exists()
 
 
 @pytest.mark.parametrize(

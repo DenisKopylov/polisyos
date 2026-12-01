@@ -169,7 +169,16 @@ class TestDispatcherFallback:
         when NumPy fallback succeeds.
         """
         from polisyos.foundry.methods.backends.dispatch import MethodDispatcher
-        from polisyos.foundry.methods.base import ComputeBackend
+        from polisyos.foundry.methods.backends.numpy_runner import NumpyRunner
+        from polisyos.foundry.methods.base import (
+            ComplexityClass,
+            ComputeBackend,
+            FidelityLevel,
+            MethodSignature,
+            SlotSpec,
+            SlotType,
+        )
+        from polisyos.foundry.methods.types.units import Units
 
         # Trip the JAX circuit breaker
         reg = get_circuit_breaker_registry()
@@ -178,38 +187,38 @@ class TestDispatcherFallback:
 
         disp = MethodDispatcher.get_instance()
 
-        # Build a minimal mock method signature with JAX backend
-        mock_sig = mock.MagicMock()
-        mock_sig.backend = ComputeBackend.JAX
-        mock_sig.supports_jit = True
-        mock_sig.fqn = "test.mock.method@1.0.0"
+        class JaxMethod:
+            signature = MethodSignature(
+                name="method",
+                namespace="test.mock",
+                version="1.0.0",
+                input_slots=frozenset(),
+                output_slots=frozenset({SlotSpec("result", SlotType.SCALAR, Units.UNITLESS)}),
+                parameters=(),
+                fidelity=FidelityLevel.LOW,
+                complexity=ComplexityClass.O_1,
+                backend=ComputeBackend.JAX,
+                supports_jit=True,
+                supports_vmap=False,
+                supports_grad=False,
+            )
 
-        mock_method_class = mock.MagicMock()
-        mock_method_class.signature = mock_sig
+            @staticmethod
+            def pure_step(state: Any, params: Any) -> dict[str, int]:
+                return {"result": 42}
 
-        # numpy_runner should succeed
-        mock_numpy_result = mock.MagicMock()
-        mock_numpy_result.output = {"result": 42}
+        with mock.patch.object(disp, "_resolve_runner", return_value=NumpyRunner()):
+            result = disp.dispatch(
+                method_class=JaxMethod,
+                signature=JaxMethod.signature,
+                state={},
+                params={},
+                seed=0,
+            )
 
-        with mock.patch.object(disp, "_resolve_runner") as mock_resolve:
-            mock_numpy_runner = mock.MagicMock()
-            mock_numpy_runner.execute.return_value = mock_numpy_result
-            mock_resolve.return_value = mock_numpy_runner
-
-            # Should not raise — falls back to NumPy
-            try:
-                result = disp.dispatch(
-                    method_class=mock_method_class,
-                    signature=mock_sig,
-                    state={},
-                    params={},
-                    seed=0,
-                )
-                # If fallback ran, result should be the numpy mock result
-                assert result is not None
-            except BackendCircuitOpenError:
-                # Acceptable — fallback may also fail in mock context
-                pass
+        assert result.output == {"result": 42}
+        assert result.reproducibility.backend is ComputeBackend.NUMPY
+        assert result.artifacts["cost_attribution"]["backend"] == "numpy"
 
     def test_consecutive_failures_trip_backend_circuit(self) -> None:
         """

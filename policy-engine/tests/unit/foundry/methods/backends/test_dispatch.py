@@ -4,6 +4,7 @@ import time
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
@@ -29,6 +30,7 @@ from polisyos.foundry.methods.base import (
     FidelityLevel,
     MethodMetadata,
     MethodSignature,
+    ParameterSpec,
 )
 from polisyos.foundry.methods.catalog.validation.diagnostics import CalibrationDiagnosticEstimator
 from polisyos.foundry.methods.equivalence import (
@@ -41,6 +43,7 @@ from polisyos.foundry.methods.equivalence import (
     runtime_envelope_from_results,
     set_default_equivalence_resolver,
 )
+from polisyos.foundry.methods.exceptions import MethodContractError
 from polisyos.foundry.methods.selection_history import (
     ADVISOR_EXECUTION_CONTEXT_PARAM,
     AdvisorExecutionContext,
@@ -80,6 +83,73 @@ class _DummyMethod:
     @staticmethod
     def pure_step(state: Any, params: Mapping[str, Any]) -> Any:
         return state
+
+
+@pytest.mark.parametrize("mismatch", ["fqn", "abi"])
+def test_dispatcher_binds_method_signature_before_native_work(
+    tmp_path: Path, mismatch: str
+) -> None:
+    calls: list[str] = []
+
+    class Offset:
+        signature = replace(
+            _make_signature(),
+            name="native_offset",
+            backend=ComputeBackend.NUMPY,
+            supports_jit=False,
+            parameters=(ParameterSpec(name="offset", default=3),),
+        )
+
+        @staticmethod
+        def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> float:
+            calls.append("offset")
+            return float(state["value"] + params["offset"])
+
+    class OffsetAlias(Offset):
+        pass
+
+    class Difference(Offset):
+        signature = replace(Offset.signature, name="native_difference")
+
+        @staticmethod
+        def pure_step(state: Mapping[str, Any], params: Mapping[str, Any]) -> float:
+            calls.append("difference")
+            return float(state["value"] - 10)
+
+    journal = tmp_path / "executions.jsonl"
+    history = SelectionHistoryStore(persist_path=journal, auto_persist=True)
+    dispatcher = MethodDispatcher(runtime_history=history, enable_runtime_selection=False)
+    state = {"value": np.asarray(4.0)}
+    signature = replace(Offset.signature)
+    result = dispatcher.dispatch(
+        method_class=OffsetAlias, signature=signature, state=state, params={}, seed=1
+    )
+    assert result.output == 7.0
+    assert result.reproducibility.backend is ComputeBackend.NUMPY
+
+    if mismatch == "fqn":
+        method_class = Difference
+        mismatched = signature
+    else:
+        method_class = Offset
+        mismatched = replace(signature, parameters=(ParameterSpec(name="offset", default=90),))
+
+    with pytest.raises(MethodContractError, match="method_class_signature_mismatch"):
+        dispatcher.dispatch(
+            method_class=method_class, signature=mismatched, state=state, params={}, seed=2
+        )
+    with pytest.raises(ValueError, match="prepared_method_signature_mismatch"):
+        dispatcher.prepare_call(
+            method_class=method_class, signature=mismatched, state=state, params={}, seed=2
+        )
+
+    assert calls == ["offset"]
+    reopened = SelectionHistoryStore(persist_path=journal)
+    assert reopened.import_jsonl() == 1
+    [record] = reopened.all_records()
+    assert record.method_fqn == signature.fqn
+    assert record.success is True
+    assert record.data_characteristics["backend"] == "numpy"
 
 
 class _RecordingRunner(MethodRunner):
@@ -554,20 +624,14 @@ def test_dispatcher_does_not_infer_calibration_contract_from_task_label() -> Non
     receipt = TruthfulnessReceipt.model_validate(result.artifacts["truthfulness_receipt"])
     assert receipt.runtime_truthfulness_tier is TruthfulnessTier.APPROXIMATE_CALIBRATED
 
-    mismatched = dispatcher.dispatch(
-        method_class=CalibrationDiagnosticEstimator,
-        signature=_make_signature(),
-        state={},
-        params={},
-        seed=5,
-    )
-    mismatched_receipt = TruthfulnessReceipt.model_validate(
-        mismatched.artifacts["truthfulness_receipt"]
-    )
-    assert mismatched_receipt.runtime_truthfulness_tier is TruthfulnessTier.UNVERIFIED
-    assert mismatched_receipt.degradation_reasons == (
-        "calibration_diagnostics_report_not_established",
-    )
+    with pytest.raises(MethodContractError, match="method_class_signature_mismatch"):
+        dispatcher.dispatch(
+            method_class=CalibrationDiagnosticEstimator,
+            signature=_make_signature(),
+            state={},
+            params={},
+            seed=5,
+        )
 
 
 def test_dispatcher_preserves_valid_binary_calibration_receipt() -> None:

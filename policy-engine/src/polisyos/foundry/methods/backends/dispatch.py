@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, ParamSpec, Protocol, runtime_che
 from polisyos.core.backends import BackendDispatcher
 from polisyos.core.backends import BackendNotAvailableError as CoreBackendNotAvailableError
 from polisyos.core.observability import get_metrics, get_tracer
+from polisyos.foundry.methods._internal.executable_identity import _signature_matches
 from polisyos.foundry.methods._internal.logging import _infer_n_obs, get_foundry_logger
 from polisyos.foundry.methods.backends.circuit_breaker import (
     BackendCircuitOpenError,
@@ -46,7 +47,7 @@ from polisyos.foundry.methods.equivalence import (
     attach_equivalence_ref,
     get_default_equivalence_resolver,
 )
-from polisyos.foundry.methods.exceptions import FoundryMethodError
+from polisyos.foundry.methods.exceptions import FoundryMethodError, MethodContractError
 from polisyos.foundry.methods.lifecycle.output_monitor import (
     _emit_anomaly_metric,
     get_output_monitor,
@@ -823,6 +824,8 @@ class MethodDispatcher:
         method_params, validated = split_validated_execution_params(method_params)
         if {field.name for field in fields(signature)} != _PREPARED_METHOD_SIGNATURE_FIELDS:
             raise ValueError("prepared_method_signature_field_roles_not_established")
+        if not _signature_matches(method_class, signature):
+            raise ValueError("prepared_method_signature_mismatch")
         decision = self._select_backend(
             method_class=method_class,
             signature=signature,
@@ -893,6 +896,7 @@ class MethodDispatcher:
             `MethodResult` from the selected runner.
 
         Raises:
+            MethodContractError: If the supplied signature differs from the method class ABI.
             BackendCircuitOpenError: If the primary backend circuit is open and
                 no compatible fallback succeeds.
             BackendNotAvailableError: If the requested backend has no available
@@ -916,6 +920,8 @@ class MethodDispatcher:
                 raise ValueError("prepared_method_dispatch_identity_mismatch")
             decision = _prepared_call.decision
         elif runtime_context is None:
+            if not _signature_matches(method_class, signature):
+                raise MethodContractError(signature.fqn, "method_class_signature_mismatch")
             decision = self._select_backend(
                 method_class=method_class,
                 signature=signature,
@@ -931,6 +937,7 @@ class MethodDispatcher:
                 or getattr(method_class, "owned_hte_method_abi", None) != "2.0.0"
                 or getattr(capture, "method_fqn", None) != signature.fqn
                 or getattr(capture, "method_abi", None) != "2.0.0"
+                or not _signature_matches(method_class, signature)
             ):
                 raise RuntimeContextDispatchError("method_identity_mismatch")
             if signature.backend is not ComputeBackend.NUMPY:

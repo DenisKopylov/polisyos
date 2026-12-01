@@ -398,13 +398,19 @@ def test_agent_registry_has_typed_discovery_surface(
 def test_real_l4_data_state_builds_populated_world_model_record_and_executes_sim(
     tmp_path: Path,
 ) -> None:
-    store = FileSystemCAS(tmp_path / "cas")
+    workspace_dir = tmp_path / "s1-world"
+    workspace_dir.mkdir()
+    store = FileSystemCAS(workspace_dir / "cas")
+    production_data_root = (REPO_ROOT / "production_data").resolve(strict=True).parent
+    if production_data_root == REPO_ROOT.resolve():
+        production_data_root = None
 
     built = build_production_data_state_world_model_record(
         store,
         repo_root=REPO_ROOT,
-        workspace_dir=tmp_path / "s1-world",
+        workspace_dir=workspace_dir,
         agent_limit=128,
+        production_data_root=production_data_root,
         required_l1_variables=("avg_income", "employment_rate", "tax_revenue"),
         required_substrate_families=(
             "budget_flows",

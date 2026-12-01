@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections import defaultdict
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from polisyos.core.artifacts import (
     ArtifactRef,
@@ -185,6 +185,50 @@ def _input_items(
         )
     return items
 
+
+def _to_claim_row(
+    result: ArticleExtractionResult,
+    claim: CausalClaim,
+    *,
+    topic_ids: list[str],
+    topic_display_names: list[str],
+) -> dict[str, Any]:
+    subjects = _input_items([result], retracted_ids=set())
+    # The current article supplies the complete subject, never an admitted row.
+    subject = next(
+        item
+        for original, item in zip(result.causal_claims, subjects, strict=True)
+        if original == claim
+    )
+    return {
+        **subject.model_dump(mode="json"),
+        "claim_id": subject.claim_id,
+        "work_id": result.openalex_id,
+        "title": result.title,
+        "year": result.year,
+        "topic_ids": topic_ids,
+        "topic_display_names": topic_display_names,
+        "source_basis": claim.source_basis.value,
+        "claim_text": claim.claim_text,
+        "claim_type": claim.claim_type.value,
+        "cause_text": claim.cause_variable,
+        "effect_text": claim.effect_variable,
+        "direction": claim.direction.value,
+        "design_family_hint": claim.design_family_hint.value,
+        "supporting_span_ids": list(claim.supporting_span_ids),
+        "method_span_ids": list(claim.method_span_ids),
+        "supporting_spans": [span.model_dump(mode="json") for span in claim.supporting_spans],
+        "method_spans": [span.model_dump(mode="json") for span in claim.method_spans],
+        "supporting_text": "\n".join(span.text for span in claim.supporting_spans),
+        "strong_design_evidence": claim.strong_design_evidence,
+        "design_quality_tier": claim.design_quality_tier,
+        "span_contamination_detected": claim.span_contamination_detected,
+        "publish_to_graph": claim.publish_to_graph,
+        "publish_blockers": list(claim.publish_blockers),
+        "claim_extraction_confidence": float(
+            claim.claim_extraction_confidence or result.extraction_confidence
+        ),
+    }
 
 def _write_ref(path: Path, ref: ArtifactRef) -> None:
     atomic_write_json(path, ref.model_dump(mode="json"))

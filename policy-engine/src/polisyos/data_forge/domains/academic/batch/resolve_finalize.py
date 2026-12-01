@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from polisyos.common import serialization as common_serialization
 from polisyos.data_forge.domains.academic.batch.article_extractor import _to_work_record
+from polisyos.data_forge.domains.academic.batch.claim_adjudicator import _to_claim_row
 from polisyos.data_forge.domains.academic.batch.claim_ids import stable_claim_id
-from polisyos.data_forge.domains.academic.batch.resolve_extract import _to_claim_row
 from polisyos.data_forge.domains.academic.knowledge.skg_store import hash_edge_id
 from polisyos.data_forge.kernel.pipeline.manifests import write_stage_manifest
 from polisyos.ir.analytics.literature import (

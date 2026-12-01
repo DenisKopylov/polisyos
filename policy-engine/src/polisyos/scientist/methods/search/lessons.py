@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import math
 import os
 import re
-from collections.abc import Iterable, Mapping
+import stat
+import threading
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -61,6 +65,125 @@ _LESSON_INDEX_SCHEMA = SchemaInfo(
     version="3.0",
 )
 _WHITESPACE_RE = re.compile(r"\s+")
+
+
+@dataclass(slots=True)
+class _LessonIndexLockState:
+    """Track one process-owned descriptor for a reentrant index lock."""
+
+    descriptor: int
+    owner_pid: int
+    depth: int = 0
+
+
+_INDEX_WRITE_LOCK_COUNT = 64
+_INDEX_WRITE_THREAD_LOCKS = tuple(threading.RLock() for _ in range(_INDEX_WRITE_LOCK_COUNT))
+_INDEX_WRITE_ACTIVE = threading.local()
+_INDEX_WRITE_LOCK_REGISTRY: dict[int, _LessonIndexLockState] = {}
+_INDEX_WRITE_LOCK_REGISTRY_GUARD = threading.Lock()
+
+
+def _before_lesson_index_lock_fork() -> None:
+    """Keep descriptor registration stable while the process forks."""
+    _INDEX_WRITE_LOCK_REGISTRY_GUARD.acquire()
+
+
+def _after_lesson_index_lock_fork_parent() -> None:
+    """Resume descriptor registration in the parent after fork."""
+    _INDEX_WRITE_LOCK_REGISTRY_GUARD.release()
+
+
+def _after_lesson_index_lock_fork_child() -> None:
+    """Close inherited descriptor copies and reset child-only lock state."""
+    global _INDEX_WRITE_LOCK_REGISTRY
+    global _INDEX_WRITE_LOCK_REGISTRY_GUARD
+    global _INDEX_WRITE_THREAD_LOCKS
+    global _INDEX_WRITE_ACTIVE
+
+    for state in _INDEX_WRITE_LOCK_REGISTRY.values():
+        try:
+            os.close(state.descriptor)
+        except OSError:
+            pass
+    _INDEX_WRITE_LOCK_REGISTRY = {}
+    _INDEX_WRITE_LOCK_REGISTRY_GUARD = threading.Lock()
+    _INDEX_WRITE_THREAD_LOCKS = tuple(threading.RLock() for _ in range(_INDEX_WRITE_LOCK_COUNT))
+    _INDEX_WRITE_ACTIVE = threading.local()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_before_lesson_index_lock_fork,
+        after_in_parent=_after_lesson_index_lock_fork_parent,
+        after_in_child=_after_lesson_index_lock_fork_child,
+    )
+
+
+@contextmanager
+def _lesson_index_write_lock(index_path: Path) -> Iterator[None]:
+    """Serialize one local lesson-index read/modify/write across threads and processes.
+
+    The permanent lock file lives next to the selected index. This contract is
+    limited to local filesystems that honor POSIX ``flock``; it does not claim
+    coordination for remote object stores or filesystems without shared locks.
+    """
+    output_parent = index_path.parent.resolve()
+    lock_path = output_parent / ".index-write.lock"
+    lock_key = os.fspath(lock_path)
+    stripe = int.from_bytes(sha256(os.fsencode(lock_key)).digest()[:4], "big")
+    thread_lock = _INDEX_WRITE_THREAD_LOCKS[stripe % _INDEX_WRITE_LOCK_COUNT]
+
+    with thread_lock:
+        active = getattr(_INDEX_WRITE_ACTIVE, "active", None)
+        if active is None:
+            active = {}
+            _INDEX_WRITE_ACTIVE.active = active
+        state = active.get(lock_key)
+        if state is None:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            with _INDEX_WRITE_LOCK_REGISTRY_GUARD:
+                descriptor = os.open(lock_path, flags, 0o600)
+                try:
+                    is_regular_file = stat.S_ISREG(os.fstat(descriptor).st_mode)
+                except BaseException:
+                    os.close(descriptor)
+                    raise
+                if not is_regular_file:
+                    os.close(descriptor)
+                    raise OSError("lesson_index_write_lock_not_regular")
+                state = _LessonIndexLockState(descriptor=descriptor, owner_pid=os.getpid())
+                _INDEX_WRITE_LOCK_REGISTRY[id(state)] = state
+            active[lock_key] = state
+            try:
+                fcntl.flock(state.descriptor, fcntl.LOCK_EX)
+            except BaseException:
+                try:
+                    with _INDEX_WRITE_LOCK_REGISTRY_GUARD:
+                        try:
+                            os.close(state.descriptor)
+                        finally:
+                            _INDEX_WRITE_LOCK_REGISTRY.pop(id(state), None)
+                finally:
+                    active.pop(lock_key, None)
+                raise
+        state.depth += 1
+        try:
+            yield
+        finally:
+            if state.owner_pid == os.getpid():
+                state.depth -= 1
+                if state.depth == 0:
+                    try:
+                        with _INDEX_WRITE_LOCK_REGISTRY_GUARD:
+                            try:
+                                fcntl.flock(state.descriptor, fcntl.LOCK_UN)
+                            finally:
+                                os.close(state.descriptor)
+                                _INDEX_WRITE_LOCK_REGISTRY.pop(id(state), None)
+                    finally:
+                        if active.get(lock_key) is state:
+                            del active[lock_key]
 
 
 class LessonKind(str, Enum):
@@ -671,6 +794,23 @@ class LessonRegistry:
             raise ValueError("selected evidence does not match the lesson subject or cutoff")
         read_core_manifest_profile(self._store, candidate_ref)
 
+        with _lesson_index_write_lock(self._index_path_for_context(target)):
+            return self._record_predictive_assessment_locked(
+                evidence_ref=evidence_ref,
+                basis=basis,
+                prior_lesson_ref=prior_lesson_ref,
+                target=target,
+            )
+
+    def _record_predictive_assessment_locked(
+        self,
+        *,
+        evidence_ref: ArtifactRef,
+        basis: _PredictiveLessonBasis,
+        prior_lesson_ref: ArtifactRef | None,
+        target: TransferContext,
+    ) -> ArtifactRef:
+        """Replace one selected predictive assessment under its namespace lock."""
         snapshot = self.index_snapshot(context=target)
         previous = next(
             (
@@ -730,7 +870,12 @@ class LessonRegistry:
                 ),
             },
         )
-        return self._record_local(card, context=target, inputs=inputs, snapshot=snapshot)
+        return self._record_local_locked(
+            card,
+            target=target,
+            inputs=inputs,
+            snapshot=snapshot,
+        )
 
     def _selected_predictive_basis(self, ref: ArtifactRef) -> _PredictiveLessonBasis:
         """Reconcile the selected report, its observed rows, and its subject evidence."""
@@ -872,6 +1017,23 @@ class LessonRegistry:
             # source_run_id describes the source card, not a declared target run.
             fallback_run_id=card.source_run_id if context is None else None,
         )
+        with _lesson_index_write_lock(self._index_path_for_context(target)):
+            return self._record_local_locked(
+                card,
+                target=target,
+                inputs=inputs,
+                snapshot=snapshot,
+            )
+
+    def _record_local_locked(
+        self,
+        card: LessonCard,
+        *,
+        target: TransferContext,
+        inputs: list[InputRef] | None,
+        snapshot: LessonIndexSnapshot | None,
+    ) -> ArtifactRef:
+        """Merge one normalized card while its selected namespace is locked."""
         normalized_card = _prepare_lesson_card_for_write(
             self._normalize_card(card, resolved_context=target)
         )
@@ -1425,22 +1587,19 @@ class LessonRegistry:
         return patterns
 
     def invalidate(self, lesson_id: str, reason: str) -> bool:
-        matched = False
         for path_binding, path in self._iter_index_paths():
-            snapshot = self._load_scoped_index(path_binding, path)
-            for entry in snapshot.entries:
-                if entry.lesson_id != lesson_id:
-                    continue
-                entry.invalidated = True
-                entry.invalidation_reason = reason
-                matched = True
-                scope = snapshot.source_scope
-                assert scope is not None
-                self._persist_index(snapshot, context=scope.context(), path=path)
-                break
-            if matched:
-                break
-        return matched
+            with _lesson_index_write_lock(path):
+                snapshot = self._load_scoped_index(path_binding, path)
+                for entry in snapshot.entries:
+                    if entry.lesson_id != lesson_id:
+                        continue
+                    entry.invalidated = True
+                    entry.invalidation_reason = reason
+                    scope = snapshot.source_scope
+                    assert scope is not None
+                    self._persist_index(snapshot, context=scope.context(), path=path)
+                    return True
+        return False
 
     def garbage_collect(self, ttl_days: int | None = None) -> int:
         active_ttl = max(1, int(ttl_days or self._transfer_policy.ttl_days))
@@ -1448,25 +1607,28 @@ class LessonRegistry:
         archive_cutoff = now - timedelta(days=active_ttl * 2)
         removed = 0
         for path_binding, path in self._iter_index_paths():
-            snapshot = self._load_scoped_index(path_binding, path)
-            namespace_context = snapshot.source_scope.context() if snapshot.source_scope else None
-            if namespace_context is None:
-                raise TransferScopeRefusedError(
-                    [_scope_refusal(path, TransferScopeRefusalReason.LEGACY_PATH_UNBOUND)]
+            with _lesson_index_write_lock(path):
+                snapshot = self._load_scoped_index(path_binding, path)
+                namespace_context = (
+                    snapshot.source_scope.context() if snapshot.source_scope else None
                 )
-            previous_entries = snapshot.entries
-            snapshot.entries = [
-                self._demoted_entry(entry, ttl_days=active_ttl, now=now)
-                for entry in snapshot.entries
-                if not entry.invalidated
-                and (
-                    (activity_anchor := self._activity_anchor(entry)) is None
-                    or activity_anchor >= archive_cutoff
-                )
-            ]
-            removed += len(previous_entries) - len(snapshot.entries)
-            if snapshot.entries != previous_entries:
-                self._persist_index(snapshot, context=namespace_context, path=path)
+                if namespace_context is None:
+                    raise TransferScopeRefusedError(
+                        [_scope_refusal(path, TransferScopeRefusalReason.LEGACY_PATH_UNBOUND)]
+                    )
+                previous_entries = snapshot.entries
+                snapshot.entries = [
+                    self._demoted_entry(entry, ttl_days=active_ttl, now=now)
+                    for entry in snapshot.entries
+                    if not entry.invalidated
+                    and (
+                        (activity_anchor := self._activity_anchor(entry)) is None
+                        or activity_anchor >= archive_cutoff
+                    )
+                ]
+                removed += len(previous_entries) - len(snapshot.entries)
+                if snapshot.entries != previous_entries:
+                    self._persist_index(snapshot, context=namespace_context, path=path)
         return removed
 
     def snapshot_ref(self) -> ArtifactRef | None:

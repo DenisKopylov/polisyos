@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,6 +27,7 @@ from polisyos.scientist.methods.search.transfer_context import (
     TransferContext,
     TransferScopeRefusalReason,
     TransferScopeRefusedError,
+    TransferTenantScopeStatus,
 )
 
 
@@ -30,6 +35,61 @@ def _make_registry(tmp_path):
     store = FileSystemCAS(tmp_path / ".polisyos")
     registry = LessonRegistry(root=tmp_path / "search_registry" / "lessons", store=store)
     return store, registry
+
+
+def _record_shared_lesson_from_process(
+    registry_root: str,
+    cas_root: str,
+    lesson_id: str,
+    start: Any,
+    results: Any,
+) -> None:
+    """Race two independent registry instances after the same empty read."""
+    original_index_snapshot = LessonRegistry.index_snapshot
+
+    def delayed_index_snapshot(self, *, context=None):
+        snapshot = original_index_snapshot(self, context=context)
+        if context is not None:
+            time.sleep(0.2)
+        return snapshot
+
+    LessonRegistry.index_snapshot = delayed_index_snapshot
+    store = FileSystemCAS(Path(cas_root))
+    registry = LessonRegistry(root=Path(registry_root), store=store)
+    context = TransferContext(
+        task_family="policy",
+        domain="shared_namespace",
+        run_id=f"run-{lesson_id}",
+        tenant_hash="shared-tenant",
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=datetime.now(UTC),
+    )
+    card = LessonCard(
+        lesson_id=lesson_id,
+        kind=LessonKind.OPPORTUNITY,
+        summary=f"Concurrent lesson {lesson_id}.",
+        failure_type="concurrent_registry_write",
+        stage_name="registry_test",
+        fidelity_level=1,
+        candidate_hash=lesson_id,
+        source_run_id=f"run-{lesson_id}",
+    )
+    start.wait(timeout=10)
+    registry.record_local(card, context=context)
+    results.put((lesson_id, "recorded"))
+
+
+def _record_with_inherited_lesson_registry(
+    registry: LessonRegistry,
+    card: LessonCard,
+    context: TransferContext,
+    started: Any,
+    completed: Any,
+) -> None:
+    """Write through the inherited registry after a fork-safe lock handoff."""
+    started.set()
+    registry.record_local(card, context=context)
+    completed.set()
 
 
 def test_lesson_registry_dedupes_and_tracks_occurrences(tmp_path) -> None:
@@ -56,6 +116,213 @@ def test_lesson_registry_dedupes_and_tracks_occurrences(tmp_path) -> None:
     results = registry.query(LessonQuery(tags=["budget"], limit=5))
     assert len(results) == 1
     assert results[0].failure_type == "budget_violation"
+
+
+def test_lesson_registry_serializes_cross_process_index_updates(tmp_path, monkeypatch) -> None:
+    process_context = multiprocessing.get_context("spawn")
+    start = process_context.Barrier(2)
+    results = process_context.Queue()
+    registry_root = tmp_path / "shared-search-registry" / "lessons"
+    cas_root = tmp_path / "shared-cas"
+    processes = [
+        process_context.Process(
+            target=_record_shared_lesson_from_process,
+            args=(str(registry_root), str(cas_root), f"lesson-{index}", start, results),
+        )
+        for index in range(2)
+    ]
+
+    # Pytest imports this module as `search.test_lessons`; make that namespace
+    # importable to the spawned child that deserializes the top-level target.
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(timeout=20)
+    try:
+        assert all(not process.is_alive() for process in processes)
+        assert [process.exitcode for process in processes] == [0, 0]
+        assert {results.get(timeout=2) for _ in processes} == {
+            ("lesson-0", "recorded"),
+            ("lesson-1", "recorded"),
+        }
+    finally:
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=2)
+
+    registry = LessonRegistry(root=registry_root, store=FileSystemCAS(cas_root))
+    context = TransferContext(
+        task_family="policy",
+        domain="shared_namespace",
+        run_id="fresh-reader",
+        tenant_hash="shared-tenant",
+        tenant_scope_status=TransferTenantScopeStatus.AUTHENTICATED,
+        timestamp=datetime.now(UTC),
+    )
+    assert {entry.lesson_id for entry in registry.index_snapshot(context=context).entries} == {
+        "lesson-0",
+        "lesson-1",
+    }
+
+
+def test_lesson_registry_locks_output_parent_for_symlinked_index(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "shared-cas")
+    context = TransferContext(
+        task_family="policy",
+        domain="symlink_namespace",
+        run_id="symlink-source-run",
+        tenant_hash="symlink-tenant",
+        timestamp=datetime.now(UTC),
+    )
+    source_registry = LessonRegistry(
+        root=tmp_path / "source-registry" / "lessons",
+        store=store,
+    )
+    source_registry.record_local(
+        LessonCard(
+            lesson_id="symlink-seed",
+            kind=LessonKind.OPPORTUNITY,
+            summary="Seed the selected index before linking it.",
+            failure_type="symlink_registry_seed",
+            stage_name="registry_test",
+            fidelity_level=1,
+            candidate_hash="symlink-seed",
+            source_run_id="symlink-source-run",
+        ),
+        context=context,
+    )
+    source_index = source_registry._index_path_for_context(context)
+    source_bytes = source_index.read_bytes()
+    assert (source_index.parent / ".index-write.lock").is_file()
+
+    output_registry = LessonRegistry(
+        root=tmp_path / "output-registry" / "lessons",
+        store=store,
+    )
+    output_index = output_registry._index_path_for_context(context)
+    output_index.parent.mkdir(parents=True, exist_ok=True)
+    output_index.symlink_to(source_index)
+    output_lock = output_index.parent / ".index-write.lock"
+    assert not output_lock.exists()
+
+    output_registry.record_local(
+        LessonCard(
+            lesson_id="symlink-output",
+            kind=LessonKind.OPPORTUNITY,
+            summary="Append through a symlinked selected index.",
+            failure_type="symlink_registry_output",
+            stage_name="registry_test",
+            fidelity_level=1,
+            candidate_hash="symlink-output",
+            source_run_id="symlink-output-run",
+        ),
+        context=context,
+    )
+
+    assert output_lock.is_file()
+    assert output_index.is_file()
+    assert not output_index.is_symlink()
+    assert source_index.read_bytes() == source_bytes
+    assert {
+        entry.lesson_id for entry in output_registry.index_snapshot(context=context).entries
+    } == {
+        "symlink-seed",
+        "symlink-output",
+    }
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(),
+    reason="the lesson index lock's fork safety requires POSIX fork support",
+)
+def test_lesson_registry_resets_inherited_lock_state_after_fork(tmp_path, monkeypatch) -> None:
+    store, registry = _make_registry(tmp_path)
+    context = TransferContext(
+        task_family="policy",
+        domain="fork_namespace",
+        run_id="fork-parent-run",
+        tenant_hash="fork-tenant",
+        timestamp=datetime.now(UTC),
+    )
+    parent_card = LessonCard(
+        lesson_id="fork-parent",
+        kind=LessonKind.OPPORTUNITY,
+        summary="Parent write held while a child forks.",
+        failure_type="fork_registry_write",
+        stage_name="registry_test",
+        fidelity_level=1,
+        candidate_hash="fork-parent",
+        source_run_id="fork-parent-run",
+    )
+    child_card = parent_card.model_copy(
+        update={
+            "lesson_id": "fork-child",
+            "summary": "Child write follows the parent lock owner.",
+            "candidate_hash": "fork-child",
+            "source_run_id": "fork-child-run",
+        }
+    )
+    parent_entered = threading.Event()
+    release_parent = threading.Event()
+    parent_finished = threading.Event()
+    parent_errors: list[BaseException] = []
+    original_record_locked = LessonRegistry._record_local_locked
+
+    def pause_parent_write(self, card, **kwargs):
+        if card.lesson_id == "fork-parent":
+            parent_entered.set()
+            if not release_parent.wait(timeout=10):
+                raise TimeoutError("parent lesson write was not released")
+        return original_record_locked(self, card, **kwargs)
+
+    monkeypatch.setattr(LessonRegistry, "_record_local_locked", pause_parent_write)
+
+    def record_parent() -> None:
+        try:
+            registry.record_local(parent_card, context=context)
+        except BaseException as error:
+            parent_errors.append(error)
+        finally:
+            parent_finished.set()
+
+    parent_thread = threading.Thread(target=record_parent)
+    parent_thread.start()
+    assert parent_entered.wait(timeout=10)
+
+    process_context = multiprocessing.get_context("fork")
+    child_started = process_context.Event()
+    child_finished = process_context.Event()
+    child = process_context.Process(
+        target=_record_with_inherited_lesson_registry,
+        args=(registry, child_card, context, child_started, child_finished),
+    )
+    try:
+        child.start()
+        assert child_started.wait(timeout=10)
+        assert not child_finished.wait(timeout=0.2)
+    finally:
+        release_parent.set()
+        parent_thread.join(timeout=10)
+        if child.pid is not None:
+            child.join(timeout=10)
+            if child.is_alive():
+                child.terminate()
+                child.join(timeout=2)
+
+    assert parent_finished.is_set()
+    assert parent_errors == []
+    assert not parent_thread.is_alive()
+    assert not child.is_alive()
+    assert child.exitcode == 0
+    assert child_finished.is_set()
+
+    fresh_reader = LessonRegistry(root=registry.root, store=store)
+    assert {entry.lesson_id for entry in fresh_reader.index_snapshot(context=context).entries} == {
+        "fork-parent",
+        "fork-child",
+    }
 
 
 def test_persist_lesson_card_profile_selection_is_opt_in(tmp_path, monkeypatch) -> None:

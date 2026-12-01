@@ -1105,6 +1105,12 @@ or ambiguous coordinates remain visible and can require clarification. Policy ti
 or a source's default unit cannot fill an observation coordinate. The persisted
 compiler selection binds the candidate request to the later Catalog lookup.
 
+The observation population belongs to the particular measurement. A method may
+consume a wider population as contextual input when its port declares that purpose
+and the applicable relation to the target scope. Keep both populations visible in
+the binding and its verification. The current same-population scalar profile withholds
+a national measurement when the required facet selects a particular subgroup.
+
 Managed installation belongs to server-side Fabric composition. A configured deployment
 selects an approved, versioned set of profiles through the existing profile-registry
 provider. It validates the connector family, transport, applicable schema contract and

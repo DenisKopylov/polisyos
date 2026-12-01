@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import pytest
@@ -244,6 +247,97 @@ def test_missing_compiled_source_does_not_block_fenced_job_completion(tmp_path: 
     assert tuple(registry_root.iterdir()) == ()
 
 
+@pytest.mark.asyncio
+async def test_external_advisory_memory_maintenance_waits_for_runtime_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An app that fails its last startup binding never runs its outbox consumer."""
+    from threading import Event
+
+    from polisyos.core.artifacts.store import FileSystemCAS
+    from polisyos.core.security.tenant_context import TenantContext
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.container import RuntimeContainerOverrides
+    from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
+    from polisyos.runtime.http.services.control_registry_providers import (
+        AdvisoryMemoryRetentionProfile,
+        resolve_control_registry_providers,
+    )
+    from polisyos.scientist.methods.search.lessons import LessonRegistry
+    from polisyos.scientist.orchestration.memory.balanced import BalancedMemoryDecayPolicy
+
+    for name, value in {
+        "POLISYOS_EXECUTION_PROFILE": "dev",
+        "POLISYOS_CONTROL_WORKER_BACKEND": "external",
+        "POLISYOS_CONTROL_STATE_STORE_BACKEND": "sqlite",
+        "POLISYOS_CONTROL_SQLITE_PATH": str(tmp_path / "control.sqlite3"),
+        "POLISYOS_CACHE_HOME": str(tmp_path / "runtime-cache"),
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    cas_root = tmp_path / "cas"
+    registry_root = tmp_path / "lessons"
+    profile = AdvisoryMemoryRetentionProfile(
+        scope=TenantContext(tenant_id="startup-tenant", cell_id="startup-cell"),
+        purpose="advisory_run_memory.v1",
+        retention_rule_id="verified_prior_n4_advisory",
+        retention_rule_version="1.0",
+        lesson_registry_root=registry_root,
+        decay_policy=BalancedMemoryDecayPolicy(
+            default_ttl_days=90,
+            half_life_days=30,
+            minimum_influence_weight=0.1,
+            governed_config_ref="runtime-config:verified-prior-n4-v1",
+        ),
+        lesson_registry=LessonRegistry(registry_root, store=FileSystemCAS(cas_root)),
+    )
+    callback_started = Event()
+    original_reconcile = ControlPlaneService.reconcile_pending_n4_advisory_memory_retention_events
+
+    def observe_reconcile(service: ControlPlaneService) -> int:
+        callback_started.set()
+        return original_reconcile(service)
+
+    monkeypatch.setattr(
+        ControlPlaneService,
+        "reconcile_pending_n4_advisory_memory_retention_events",
+        observe_reconcile,
+    )
+    app = create_runtime_api_app(
+        cas_root=cas_root,
+        core_runs_root=tmp_path / "runs",
+        allow_fixture_identity=True,
+        container_overrides=RuntimeContainerOverrides(
+            control_registry_providers=resolve_control_registry_providers(
+                advisory_memory_profiles=(profile,),
+            ),
+        ),
+    )
+    container = app.state.runtime_container
+    bind_legacy_state = container._bind_legacy_state
+
+    def refuse_final_binding(bound_app: object) -> None:
+        bind_legacy_state(bound_app)
+        raise RuntimeError("runtime_test_final_binding_failed")
+
+    try:
+        with monkeypatch.context() as failed_startup:
+            failed_startup.setattr(container, "_bind_legacy_state", refuse_final_binding)
+            with pytest.raises(RuntimeError, match="runtime_test_final_binding_failed"):
+                async with app.router.lifespan_context(app):
+                    pytest.fail("the failed app should never serve")
+        service = container.control_service
+        assert service is not None
+        assert container.lifecycle.status == "failed"
+        assert service._worker is None
+        assert not callback_started.is_set()
+        assert service._control_store.list_outbox_events(state=None, limit=10) == []
+        assert service._control_store.list_worker_leases(active_only=False) == []
+        assert tuple(registry_root.iterdir()) == ()
+    finally:
+        await container.shutdown(app, await_worker_drain=True)
+
+
 @pytest.fixture
 def controlled_candidate_gateway(monkeypatch: pytest.MonkeyPatch):
     """Route local compiler and N4 calls through the selected recording gateway."""
@@ -272,15 +366,22 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
     omit_retention_selection_during_dispatch: bool,
 ) -> None:
     """A completed synthetic N4 source is refused by a fresh scoped memory reader."""
+    from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from polisyos.core.artifacts import (
         ArtifactRef,
         read_core_json_artifact,
     )
-    from polisyos.core.security.tenant_context import TenantContext, tenant_scope
+    from polisyos.core.security.tenant_context import (
+        TenantContext,
+        get_current_access_scope_or_none,
+        get_current_cell_id,
+        get_current_tenant_id_or_none,
+        tenant_scope,
+    )
     from polisyos.runtime.http.app import create_runtime_api_app
-    from polisyos.runtime.http.dependencies import build_runtime_api_context
+    from polisyos.runtime.http.dependencies import RuntimeApiContext, build_runtime_api_context
     from polisyos.runtime.http.security import build_fixture_identity_claims
     from polisyos.runtime.http.services.control import generation_cycle as served_owner
     from polisyos.runtime.http.services.control import run_lifecycle as lifecycle_owner
@@ -319,6 +420,7 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
     from tests._helpers.runtime_http import _DeterministicSpanSupportClient
 
     publisher_attempts: list[tuple[object, object]] = []
+    publisher_scopes: list[tuple[str | None, str | None, object]] = []
     retention_diagnostics: list[str] = []
     original_publish = served_owner._publish_n4_owner_bound_search_cue
     original_warning = lifecycle_owner.logger.warning
@@ -328,6 +430,13 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         return original_warning(message, *args, **kwargs)
 
     def observe_publish(**kwargs: Any) -> Any:
+        publisher_scopes.append(
+            (
+                get_current_tenant_id_or_none(),
+                get_current_cell_id(),
+                get_current_access_scope_or_none(),
+            )
+        )
         result = original_publish(**kwargs)
         publisher_attempts.append((kwargs.get("delivery"), result))
         return result
@@ -437,34 +546,43 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         registry_root,
         store=prepared.runtime_api_context.store,
     )
-    retention_profile = AdvisoryMemoryRetentionProfile(
-        scope=TenantContext(tenant_id=tenant_id, cell_id=cell_id),
-        purpose="advisory_run_memory.v1",
-        retention_rule_id="verified_prior_n4_advisory",
-        retention_rule_version="1.0",
-        lesson_registry_root=registry_root,
-        decay_policy=BalancedMemoryDecayPolicy(
-            default_ttl_days=90,
-            half_life_days=30,
-            minimum_influence_weight=0.1,
-            governed_config_ref="runtime-config:verified-prior-n4-v1",
-        ),
-        lesson_registry=lesson_registry,
+    decay_policy = BalancedMemoryDecayPolicy(
+        default_ttl_days=90,
+        half_life_days=30,
+        minimum_influence_weight=0.1,
+        governed_config_ref="runtime-config:verified-prior-n4-v1",
     )
-    providers = resolve_control_registry_providers(
-        catalog_source_selection=prepared.app_kwargs["catalog_source_selection"],
-        advisory_memory_profiles=(retention_profile,),
-    )
-    container_overrides = replace(
-        prepared.app_kwargs["container_overrides"],
-        control_registry_providers=providers,
-    )
-    app = create_runtime_api_app(
-        **{
-            **prepared.app_kwargs,
-            "container_overrides": container_overrides,
-        }
-    )
+
+    def app_for(context: RuntimeApiContext, registry: LessonRegistry) -> FastAPI:
+        profile = AdvisoryMemoryRetentionProfile(
+            scope=TenantContext(tenant_id=tenant_id, cell_id=cell_id),
+            purpose="advisory_run_memory.v1",
+            retention_rule_id="verified_prior_n4_advisory",
+            retention_rule_version="1.0",
+            lesson_registry_root=registry_root,
+            decay_policy=decay_policy,
+            lesson_registry=registry,
+        )
+        providers = resolve_control_registry_providers(
+            catalog_source_selection=prepared.app_kwargs["catalog_source_selection"],
+            advisory_memory_profiles=(profile,),
+        )
+        return create_runtime_api_app(
+            **{
+                **prepared.app_kwargs,
+                "container_overrides": replace(
+                    prepared.app_kwargs["container_overrides"],
+                    runtime_api_context=context,
+                    control_registry_providers=providers,
+                ),
+            }
+        )
+
+    app = app_for(prepared.runtime_api_context, lesson_registry)
+    failed_delivery = None
+    waiting_job_id = "job-awaiting-external-worker"
+    waiting_job = None
+    worker_leases = None
     with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id), TestClient(app) as client:
         phase_callback("route.post.start")
         accepted = client.post(
@@ -593,26 +711,57 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
                     mismatched_current_job,
                 )
                 assert service.reconcile_pending_n4_advisory_memory_retention_events() == 0
+            mismatched_delivery = service._control_store.get_outbox_topic_event(
+                topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
+                event_key=f"{job_id}:job_completed:{terminal_id}",
+                job_id=job_id,
+            )
+            assert mismatched_delivery is not None and mismatched_delivery.state == "pending"
+            assert mismatched_delivery.error_message == (
+                "n4_advisory_memory_current_job_payload_ref_mismatch"
+            )
+            assert publisher_attempts == []
+            resolve_scope = service._control_store.historical_completed_job_execution_scope
+
+            def refuse_request_read(*args: object, **kwargs: object) -> None:
+                pytest.fail("a historical owner mismatch must precede selected CAS reads")
+
+            with monkeypatch.context() as mismatched_scope:
+                mismatched_scope.setattr(
+                    service._control_store,
+                    "historical_completed_job_execution_scope",
+                    lambda **kwargs: replace(resolve_scope(**kwargs), cell_id="other-cell"),
+                )
+                mismatched_scope.setattr(
+                    service, "_load_control_nl_job_payload", refuse_request_read
+                )
+                assert service.reconcile_pending_n4_advisory_memory_retention_events() == 0
             failed_delivery = service._control_store.get_outbox_topic_event(
                 topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
                 event_key=f"{job_id}:job_completed:{terminal_id}",
                 job_id=job_id,
             )
             assert failed_delivery is not None and failed_delivery.state == "pending"
-            assert failed_delivery.error_message == (
-                "n4_advisory_memory_current_job_payload_ref_mismatch"
-            )
+            assert failed_delivery.event_id == memory_delivery.event_id
+            assert failed_delivery.error_message == "n4_advisory_memory_current_owner_mismatch"
             assert publisher_attempts == []
-            assert service.reconcile_pending_n4_advisory_memory_retention_events() == 1
-            memory_delivery = service._control_store.get_outbox_topic_event(
-                topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
-                event_key=f"{job_id}:job_completed:{terminal_id}",
-                job_id=job_id,
+
+            service._control_store.create_job(
+                job_id=waiting_job_id,
+                kind="workflow_run",
+                run_id="run-awaiting-external-worker",
+                pipeline_id=None,
+                requested_execution_profile=None,
+                effective_execution_profile="dev",
+                policy_flags={},
+                capability_manifest_ref=None,
+                payload_ref=None,
+                submitted_by="fixture",
             )
-            assert memory_delivery is not None
-            assert memory_delivery.state == "published"
-            assert memory_delivery.payload["purpose"] == "advisory_run_memory.v1"
-            assert "memory_use_intent" not in prepared.request_json
+            waiting_job = original_get_job(waiting_job_id)
+            assert waiting_job is not None and waiting_job.state == "pending"
+            assert waiting_job.attempt == 0
+            worker_leases = service._control_store.list_worker_leases(active_only=False)
 
         compiled_ref_data = completed.progress["compiled_recursive_generation_cycle_artifact_ref"]
         compiled_ref = ArtifactRef.model_validate(compiled_ref_data)
@@ -639,19 +788,69 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         assert source.generation_result.status == "generated"
         assert source.synthetic is True
 
-        if omit_retention_selection_during_dispatch:
-            assert publisher_attempts == []
-        else:
-            assert len(publisher_attempts) == 1
-            selected_delivery, publisher_result = publisher_attempts[0]
+        assert publisher_attempts == []
+
+    assert lesson_registry.root == registry_root.resolve(strict=True)
+    assert tuple(registry_root.iterdir()) == ()
+    assert get_current_tenant_id_or_none() is None
+    assert get_current_access_scope_or_none() is None
+    fresh_context = build_runtime_api_context(
+        cas_root=prepared.cas_root,
+        core_runs_root=prepared.runtime_api_context.core_runs_root,
+    )
+    fresh_registry = LessonRegistry(registry_root, store=fresh_context.store)
+    with ExitStack() as fresh_readers:
+        if failed_delivery is not None:
+            fresh_app = app_for(fresh_context, fresh_registry)
+            fresh_client = fresh_readers.enter_context(TestClient(fresh_app))
+            fresh_service = fresh_app.state._control_service
+            assert fresh_service is not service
+            assert fresh_service._control_store is not service._control_store
+            assert fresh_service._artifact_store is not service._artifact_store
+            restart_deadline = monotonic() + 10
+            while True:
+                delivered = fresh_service._control_store.get_outbox_topic_event(
+                    topic=_N4_ADVISORY_MEMORY_RETENTION_OUTBOX_TOPIC,
+                    event_key=failed_delivery.event_key,
+                    job_id=job_id,
+                )
+                assert delivered is not None
+                if delivered.state == "published":
+                    break
+                assert monotonic() < restart_deadline, delivered.error_message
+                await asyncio.sleep(0.05)
+            assert delivered.event_id == failed_delivery.event_id
+            assert delivered.payload == failed_delivery.payload
+            assert delivered.attempt == failed_delivery.attempt + 1
+            assert delivered.error_message is None
+            assert delivered.payload["purpose"] == "advisory_run_memory.v1"
+            assert "memory_use_intent" not in prepared.request_json
+
+            [publisher_attempt] = publisher_attempts
+            selected_delivery, publisher_result = publisher_attempt
             assert selected_delivery is not None
             assert selected_delivery.job_id == job_id
             assert selected_delivery.compiled_artifact_ref == compiled_ref
             assert publisher_result is None
+            assert publisher_scopes == [(tenant_id, cell_id, None)]
+            assert fresh_service._control_store.get_job(waiting_job_id) == waiting_job
+            assert (
+                fresh_service._control_store.list_worker_leases(active_only=False) == worker_leases
+            )
+            assert fresh_service._control_store.get_job(job_id) == completed
+            status = fresh_client.get(f"/api/v1/control/jobs/{job_id}")
+            assert status.status_code == 200, status.text
+            status_payload = status.json()
+            assert status_payload["state"] == "completed"
+            assert status_payload["job_id"] == job_id
+            assert status_payload["run_id"] == completed.run_id
+            assert (
+                status_payload["progress"]["compiled_recursive_generation_cycle_artifact_ref"]
+                == compiled_ref_data
+            )
 
-    assert lesson_registry.root == registry_root.resolve(strict=True)
-    assert tuple(registry_root.iterdir()) == ()
-    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        assert tuple(registry_root.iterdir()) == ()
+        fresh_readers.enter_context(tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id))
         tenant_hash = anonymize_tenant_id(tenant_id)
         assert tenant_hash is not None
         registry_context = TransferContext(
@@ -670,14 +869,6 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
         assert entries == ()
         assert tuple(registry_root.iterdir()) == ()
 
-        fresh_context = build_runtime_api_context(
-            cas_root=prepared.cas_root,
-            core_runs_root=prepared.runtime_api_context.core_runs_root,
-        )
-        fresh_registry = LessonRegistry(
-            registry_root,
-            store=fresh_context.store,
-        )
         assert tuple(fresh_registry.index_snapshot(context=registry_context).entries) == ()
 
         target_context = MemoryApplicabilityContext(
@@ -696,6 +887,6 @@ async def test_served_n4_synthetic_completion_refuses_advisory_memory(
                 limit=10,
             ),
             context=target_context,
-            decay_policy=retention_profile.decay_policy,
+            decay_policy=decay_policy,
         )
         assert len(retrieval.retrieved_memories) == 0

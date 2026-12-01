@@ -8959,6 +8959,21 @@ class ControlPlaneService(
             )
             self._worker.start()
 
+    def _start_external_advisory_memory_maintenance(self) -> None:
+        """Start the configured outbox consumer after successful Runtime startup."""
+        if (
+            self._policy_resolver.worker_backend != "external"
+            or not self._registry_providers.advisory_memory_profiles
+            or self._worker is not None
+        ):
+            return
+        self._worker = ControlWorker(
+            store=self._control_store,
+            handler=None,
+            maintenance_callback=self.reconcile_pending_n4_advisory_memory_retention_events,
+        )
+        self._worker.start()
+
     @property
     def scenario_head_store(self) -> ScenarioHeadStore:
         """Expose the narrow durable scenario-head authority to the runtime container."""
@@ -16625,7 +16640,6 @@ class ControlPlaneService(
             terminal = self._control_store.get_job_terminal_source_event_record(job.job_id)
             created = self._control_store.get_job_created_event_payload(job.job_id)
             completed_outbox = self._control_store.get_job_completed_outbox_event(job.job_id)
-            request_payload = self._load_control_nl_job_payload(job)
         except Exception:
             logger.exception(
                 "N4 advisory memory durable owner re-read failed for %s",
@@ -16645,6 +16659,8 @@ class ControlPlaneService(
             )
         except (TypeError, ValueError):
             return leave_pending("n4_advisory_memory_creation_selection_invalid")
+        if completed_outbox is None:
+            return leave_pending("n4_advisory_memory_current_owner_mismatch")
         actor_subject_sha256 = (
             "sha256:" + hashlib.sha256(scope.actor_subject.encode("utf-8")).hexdigest()
             if scope.actor_subject
@@ -16683,20 +16699,32 @@ class ControlPlaneService(
             or created.get("payload_ref") != job.payload_ref
             or created.get("run_id") != job.run_id
             or created.get("submitted_by") != scope.actor_subject
-            or request_payload.get("execution_intent_binding")
-            != created.get("execution_intent_binding")
-            or request_payload.get("run_id") != job.run_id
-            or request_payload.get("tenant_id") != scope.tenant_id
-            or request_payload.get("cell_id") != scope.cell_id
             or completed_outbox.topic != "control.job.completed"
             or completed_outbox.event_key != f"{job.job_id}:job_completed"
-            or (completed_outbox.job_id, completed_outbox.run_id)
-            != (job.job_id, job.run_id)
+            or (completed_outbox.job_id, completed_outbox.run_id) != (job.job_id, job.run_id)
             or completed_outbox.payload.get("attempt") != selected.attempt
             or completed_outbox.payload.get("lease_owner") != selected.worker_id
             or completed_progress != job.progress
             or artifact_ref_identity_key(completed_compiled_ref)
             != artifact_ref_identity_key(selected.compiled_artifact_ref)
+        ):
+            return leave_pending("n4_advisory_memory_current_owner_mismatch")
+
+        try:
+            with self._install_execution_scope(scope):
+                request_payload = self._load_control_nl_job_payload(job)
+        except Exception:
+            logger.exception(
+                "N4 advisory memory durable owner request read failed for %s",
+                delivery_record.event_id,
+            )
+            return leave_pending("n4_advisory_memory_durable_owner_read_failed")
+        if (
+            request_payload.get("execution_intent_binding")
+            != created.get("execution_intent_binding")
+            or request_payload.get("run_id") != job.run_id
+            or request_payload.get("tenant_id") != scope.tenant_id
+            or request_payload.get("cell_id") != scope.cell_id
         ):
             return leave_pending("n4_advisory_memory_current_owner_mismatch")
 
@@ -16718,22 +16746,23 @@ class ControlPlaneService(
             configured_registry = profile.lesson_registry
             if configured_registry.root != registry_root:
                 return leave_pending("n4_advisory_memory_retention_profile_not_current")
-            read_core_manifest_profile(self._artifact_store, selected.compiled_artifact_ref)
-            if not self._artifact_store.verify(selected.compiled_artifact_ref).ok:
-                return leave_pending("n4_advisory_memory_compiled_artifact_integrity_failed")
-            compiled = CompiledRecursiveGenerationCycleRun.model_validate(
-                read_core_json_artifact(
-                    self._artifact_store,
-                    selected.compiled_artifact_ref,
-                ).value
-            )
-            published_ref = _publish_n4_owner_bound_search_cue(
-                profile=profile,
-                delivery=selected,
-                source_repository=GenerationSourceRepository(self._artifact_store),
-                compiled=compiled,
-                repo_root=self._repo_root,
-            )
+            with self._install_execution_scope(scope):
+                read_core_manifest_profile(self._artifact_store, selected.compiled_artifact_ref)
+                if not self._artifact_store.verify(selected.compiled_artifact_ref).ok:
+                    return leave_pending("n4_advisory_memory_compiled_artifact_integrity_failed")
+                compiled = CompiledRecursiveGenerationCycleRun.model_validate(
+                    read_core_json_artifact(
+                        self._artifact_store,
+                        selected.compiled_artifact_ref,
+                    ).value
+                )
+                published_ref = _publish_n4_owner_bound_search_cue(
+                    profile=profile,
+                    delivery=selected,
+                    source_repository=GenerationSourceRepository(self._artifact_store),
+                    compiled=compiled,
+                    repo_root=self._repo_root,
+                )
             if published_ref is not None and published_ref.manifest_profile_sha256 is None:
                 return leave_pending("n4_advisory_memory_published_ref_unprofiled")
             self._control_store.mark_outbox_published(event_id=delivery_record.event_id)

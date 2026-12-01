@@ -1,4 +1,4 @@
-"""Lease and execute durable control-plane jobs from an embedded worker thread."""
+"""Schedule control-plane maintenance and execute jobs owned by an embedded worker."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from .control_plane_store import ControlJobLeaseLostError, ControlJobRecord, Con
 logger = get_logger(__name__)
 
 JobHandler = Callable[[ControlJobRecord], None]
-MaintenanceCallback = Callable[[], None]
+MaintenanceCallback = Callable[[], object]
 
 
 def _job_progress_details(job: ControlJobRecord) -> dict[str, object]:
@@ -87,13 +87,13 @@ def _worker_handoff_refs(job: ControlJobRecord) -> tuple[str, ...]:
 
 
 class ControlWorker:
-    """Run a single embedded worker loop with lease renewal and wakeup signaling."""
+    """Run maintenance and, with a handler, lease and execute queued jobs."""
 
     def __init__(
         self,
         *,
         store: ControlPlaneStore,
-        handler: JobHandler,
+        handler: JobHandler | None,
         poll_interval_s: float = 0.25,
         lease_seconds: int = 60,
         worker_id: str | None = None,
@@ -114,8 +114,10 @@ class ControlWorker:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._wake = threading.Event()
-        self._sqlite_lease_pulse_config = _SQLiteLeasePulseConfig.from_store(
-            store, lease_seconds=self._lease_seconds
+        self._sqlite_lease_pulse_config = (
+            _SQLiteLeasePulseConfig.from_store(store, lease_seconds=self._lease_seconds)
+            if handler is not None
+            else None
         )
         self._active_sqlite_lease_pulse: _SQLiteLeasePulse | None = None
         self._sqlite_lease_pulse_lock = threading.Lock()
@@ -134,7 +136,8 @@ class ControlWorker:
             if self._active_sqlite_lease_pulse is not None:
                 raise RuntimeError("previous independent SQLite lease pulse still present")
             self._stop.clear()
-        self._heartbeat(state="idle")
+        if self._handler is not None:
+            self._heartbeat(state="idle")
         self._thread = threading.Thread(
             target=self._run_loop,
             name=self._worker_id,
@@ -163,6 +166,8 @@ class ControlWorker:
             self._dispatch_lock.release()
 
     def _release_worker_lease(self) -> bool:
+        if self._handler is None:
+            return True
         if self._active_sqlite_lease_pulse is not None:
             return False
         try:
@@ -182,8 +187,12 @@ class ControlWorker:
         self._wake.set()
 
     def dispatch_once(self) -> bool:
-        """Lease and process one job unless the worker is stopped."""
-        if self._stop.is_set() or not self._dispatch_lock.acquire(blocking=False):
+        """Lease and process one job when enabled and the worker is running."""
+        if (
+            self._handler is None
+            or self._stop.is_set()
+            or not self._dispatch_lock.acquire(blocking=False)
+        ):
             return False
         try:
             if self._stop.is_set():
@@ -237,7 +246,8 @@ class ControlWorker:
                 ran = False
                 try:
                     self.run_maintenance_once()
-                    ran = self.dispatch_once()
+                    if self._handler is not None:
+                        ran = self.dispatch_once()
                 except (RuntimeDependencyTimeoutError, RuntimeDependencyUnavailableError) as exc:
                     logger.warning("Control worker dependency unavailable: %s", exc)
                 except Exception as exc:  # pragma: no cover - defensive loop guard
@@ -251,6 +261,9 @@ class ControlWorker:
                 self._release_worker_lease()
 
     def _run_with_lease_heartbeat(self, job: ControlJobRecord) -> None:
+        handler = self._handler
+        if handler is None:
+            raise RuntimeError("control worker has no job handler")
         stop_heartbeat = threading.Event()
         lost = threading.Event()
         execution_fence = getattr(self._store, "job_execution_fence", None)
@@ -385,10 +398,10 @@ class ControlWorker:
                 ):
                     if peer is not None:
                         require_current_owner()
-                    self._handler(job)
+                    handler(job)
             else:
                 with clear_tenant_context(), job_execution_interrupt_scope(interrupt):
-                    self._handler(job)
+                    handler(job)
         except JobExecutionInterrupted:
             if not interrupt.lost.is_set():
                 raise

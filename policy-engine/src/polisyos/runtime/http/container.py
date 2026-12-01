@@ -962,6 +962,8 @@ class RuntimeServiceContainer:
             )
             self._bind_legacy_state(app)
             self.lifecycle.mark("ready")
+            if type(control_service) is ControlPlaneService:
+                control_service._start_external_advisory_memory_maintenance()
         except (
             AttributeError,
             KeyError,

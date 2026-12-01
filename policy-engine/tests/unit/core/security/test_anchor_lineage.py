@@ -70,6 +70,14 @@ def test_file_lineage_survives_restart_and_preserves_history(tmp_path: Path) -> 
     first = _record("first", ())
     result = repository.append_if_current(key=_key(), expected_head_refs=(), record=first)
     assert result.result_kind == "append_success"
+    expected_receipt_id = ArtifactID.from_sha256_hex(
+        hashlib.sha256(result.statement_bytes).hexdigest()
+    )
+    assert result.append_receipt_ref.artifact_id == expected_receipt_id
+    receipt_path = (
+        repository._directory(_key()) / "receipts" / f"{expected_receipt_id.hex}.frame"
+    )
+    assert receipt_path.read_bytes() == result.statement_bytes
     restarted = FileAnchorAcceptanceLineageRepository(tmp_path / "lineage")
     state = restarted.resolve_lineage(key=_key())
     frames = contract._split_framed_records(state.statement_bytes)

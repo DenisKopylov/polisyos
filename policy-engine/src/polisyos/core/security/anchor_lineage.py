@@ -38,7 +38,7 @@ def _semantic_hash(domain: bytes, payload: bytes) -> contract.Digest:
 def _raw_ref(payload: bytes, *, kind: str) -> ArtifactRef:
     digest = hashlib.sha256(payload).hexdigest()
     return ArtifactRef(
-        artifact_id=ArtifactID.from_sha256_hex(digest),
+        artifact_id=ArtifactID.model_validate(f"sha256:{digest}"),
         kind=kind,
         media_type=_MEDIA_TYPE,
     )

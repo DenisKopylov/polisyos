@@ -39,8 +39,6 @@ def _require_core_json_reader(store: ArtifactReader) -> CoreJSONArtifactProfileR
 def _artifact_id(value: ArtifactRef | ArtifactID | str) -> ArtifactID:
     if isinstance(value, ArtifactRef):
         return value.artifact_id
-    if isinstance(value, ArtifactID):
-        return value
     return ArtifactID.model_validate(value)
 
 

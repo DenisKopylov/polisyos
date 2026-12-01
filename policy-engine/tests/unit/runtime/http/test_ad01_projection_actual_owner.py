@@ -1,9 +1,11 @@
 """Real Runtime-owner source-selection witness; full E02 replay remains separate."""
 
+import json
 import logging
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
@@ -94,6 +96,74 @@ from tests.unit.scientist.nodes.test_build_policy_output_bundle import (
 )
 
 
+def _launch_with_ad01_cas_failure_diagnostics(
+    service: Any,
+    prepared: dict[str, Any],
+    principal: RuntimePrincipal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Any]:
+    """Report bounded CAS wait details only if the real workflow launch fails."""
+    from polisyos.runtime.http import resilience
+
+    captured: list[dict[str, object]] = []
+    total_timeouts = 0
+    capture_lock = Lock()
+    original = resilience._run_blocking_snapshot
+
+    def observe(
+        guard: Any,
+        snapshot: Any,
+        func: Any,
+        /,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        nonlocal total_timeouts
+        try:
+            return original(guard, snapshot, func, *args, **kwargs)
+        except Exception as exc:
+            if (
+                type(snapshot) is resilience._BlockingGuardSnapshot
+                and snapshot.dependency_name == "content_addressed_storage"
+                and type(exc) is resilience._BlockingDependencyWaitTimeoutError
+            ):
+                with capture_lock:
+                    total_timeouts += 1
+                    if len(captured) < 4:
+                        captured.append(
+                            {
+                                "phase": "workflow_dispatch_and_source_readback",
+                                "dependency": "content_addressed_storage",
+                                "operation_label": resilience._runtime_cas_operation_label(func),
+                                "blocking_wait": exc.diagnostic(),
+                            }
+                        )
+            raise
+
+    with monkeypatch.context() as launch_patch:
+        launch_patch.setattr(resilience, "_run_blocking_snapshot", observe)
+        try:
+            return launch_completed_ex_ante_source(service, prepared, principal)
+        except Exception:
+            with capture_lock:
+                events = captured.copy()
+                omitted_timeout_count = total_timeouts - len(events)
+            if events:
+                print(
+                    "AD01_CAS_WAIT_TIMEOUT "
+                    + json.dumps(
+                        {
+                            "events": events,
+                            "omitted_timeout_count": omitted_timeout_count,
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                    flush=True,
+                )
+            raise
+
+
 def test_real_completed_owner_is_reselected_for_current_vector_write(
     runtime_api_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -108,7 +178,7 @@ def test_real_completed_owner_is_reselected_for_current_vector_write(
         prepared = _exercise_public_execute_method_metric_source(
             tmp_path / "source", monkeypatch, artifact_store=store, prepare_only=True
         )
-    completed = launch_completed_ex_ante_source(service, prepared, principal)
+    completed = _launch_with_ad01_cas_failure_diagnostics(service, prepared, principal, monkeypatch)
     with tenant_scope(None, tenant_id=tenant, cell_id=cell):
         read = read_completed_admitted_method_metric_projection(
             store,
@@ -174,7 +244,7 @@ def test_measured_zero_is_not_an_empty_or_partial_funnel_approval(
             baseline_values=baseline,
             scenario_values=(12.0, 18.0),
         )
-    completed = launch_completed_ex_ante_source(service, prepared, principal)
+    completed = _launch_with_ad01_cas_failure_diagnostics(service, prepared, principal, monkeypatch)
     source_run_id = completed["launch"].run_id
     candidate, candidate_ref = prepared["candidate"], prepared["candidate_ref"]
     _assert_zero_funnel_projection(

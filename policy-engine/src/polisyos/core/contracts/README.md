@@ -36,6 +36,7 @@ models, and provenance payloads that let `fabric`, `foundry`, `scientist`, `lex`
   concept-spine refs, reuse evidence, audit surface, and candidate-to-authority boundaries before
   obligation/requirement compilers run.
 - **Compatibility facades** - analytics refs that migrated into `polisyos.ir.registry.refs` still have stable re-export paths here.
+- **Advisory memory influence** - [`memory_influence.py`](memory_influence.py) owns the v1 record and shared provenance checks. The stable Core facade and the existing Runtime imports expose the same types. The existing artifact kind and schema names keep historical records readable. A verified memory record can guide later search, review, or routing within its declared scope. Claim evidence and closure depend on their own current-run sources.
 - **Provenance payloads** - shared entity/agent/activity records keep audit and lineage data consistent.
 - **Execution planning** - `execution_plan.py` carries preflight, evaluator, and reproducibility artifacts.
 - **Temporal candidate inputs** - `model_input_step_coverage.py` computes exact supplied/missing

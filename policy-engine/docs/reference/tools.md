@@ -372,7 +372,7 @@ Generated from `tools.registry` command metadata.
 | `release` | `check-compatibility-release-gates` | `active` | `polisyos-tools release check-compatibility-release-gates` | Report Phase 5.10 compatibility release-gate readiness. | - | - | - |
 | `release` | `check-operability-release-gates` | `active` | `polisyos-tools release check-operability-release-gates` | Fail-closed Phase 6.3 operability, release, and supply-chain gates. | - | - | - |
 | `release` | `check-release-artifact-sizes` | `active` | `polisyos-tools release check-release-artifact-sizes` | Check release artifact sizes against repo-tracked thresholds. | - | - | - |
-| `release` | `check-release-version` | `active` | `polisyos-tools release check-release-version` | Validate that a release tag matches packaged versions and fragment state. | - | - | - |
+| `release` | `check-release-version` | `active` | `polisyos-tools release check-release-version` | Validate release version, immutable source, and fragment snapshot identity. | - | - | - |
 | `release` | `evaluate-vuln-report` | `active` | `polisyos-tools release evaluate-vuln-report` | Evaluate vulnerability reports against PolicyOS release policy exceptions. | - | - | - |
 | `release` | `run-release-canary` | `active` | `polisyos-tools release run-release-canary` | Launch a live runtime canary from the installed release artifact and probe it. | - | - | - |
 | `release` | `stage-release-snapshot` | `active` | `polisyos-tools release stage-release-snapshot` | Freeze unreleased fragments into an immutable versioned release snapshot. | - | - | `release.check-release-version`, `runtime.export-runtime-openapi` |

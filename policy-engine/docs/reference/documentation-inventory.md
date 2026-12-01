@@ -357,6 +357,22 @@ bounded prefix. A stale or invalid value beyond—or inside—a matching label i
 divergent case, so marker presence is not a freshness or compliance gate. This
 census therefore reports no runtime-verified or content-verified result.
 
+## 2026-12-01 Runtime and Scientist impact note
+
+- **Control HTE refusal capture.** The owner requires the selected refusal's
+  boolean `source_usage_complete` and `payload_integrity_verified` facts. A
+  missing or invalid fact produces `owned_attempt_refusal_usage_status_invalid`
+  at the capture boundary. [Control API](api/control.md)
+- **Serious-run advisory memory.** The authorized use applies to the selected
+  run, tenant, cell, and actor. The active executor rechecks the exact selected
+  source and its applicability before recording `MEMORY_AUTHORITY_RECORDED`.
+  Expiry or withdrawal before first application withholds influence. A retained
+  audit read verifies the exact event and manifest at its recorded time. For
+  incident triage, inspect that event, its selected CAS inputs and the first
+  node event together. Claim evidence and closure have independent inputs.
+  [Security model](../explanation/security-model.md)
+  [Operator triage](../runbooks/policy-design-case-operator-triage.md)
+
 ## 2026-09-11 instrument and custody impact note
 
 Historical slice note: this records the state as described for that local slice;

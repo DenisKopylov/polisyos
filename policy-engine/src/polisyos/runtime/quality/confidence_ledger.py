@@ -7431,7 +7431,7 @@ def _source_explicit_module_alias_reads(
     return ((*members,), reads_namespace)
 
 
-_STDLIB_SOURCE_MODULE_ALIASES = frozenset({"dataclasses", "inspect", "traceback"})
+_STDLIB_SOURCE_MODULE_ALIASES = frozenset({"dataclasses", "inspect", "subprocess", "traceback"})
 
 
 def _source_stdlib_alias_member_use(
@@ -7442,6 +7442,8 @@ def _source_stdlib_alias_member_use(
 ) -> bool:
     """Limit class, transform and diagnostic aliases to their reconciled uses."""
 
+    if provider == "subprocess":
+        return False
     parent = parents.get(member)
     if provider == "traceback":
         returned = parents.get(parent) if isinstance(parent, ast.Call) else None
@@ -8712,7 +8714,7 @@ class _N5LockedOptionalImports:
                 "selected_use": "discovery_error_diagnostic",
                 "downstream_rendered_text_provenance": "not_established",
             }
-        else:
+        elif provider_name != "subprocess" or not identity_export:
             raise ValueError("stdlib_source_alias_provider_unmodeled")
         return {
             **diagnostic_scope,

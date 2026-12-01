@@ -2079,6 +2079,7 @@ def test_retained_builtin_aliases_bind_actual_core_and_ir_consumers(
         ("inspect", "selected.Signature()"),
         ("inspect", "selected.Parameter.__new__"),
         ("inspect", "foreign = selected"),
+        ("subprocess", "selected.run([])"),
     ],
 )
 def test_stdlib_source_alias_member_uses_require_the_modeled_facets(
@@ -2665,6 +2666,107 @@ def test_retained_core_async_reader_uses_the_common_profile_refusal(
             with pytest.raises(ValueError, match="n5_optional_initializer_edge_not_established"):
                 reconcile()
         assert reconcile() == edge
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
+@pytest.mark.integration
+def test_retained_environment_subprocess_exports_hold_only_the_module_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep real environment compatibility exports and qualify their original edges."""
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    names = (
+        "environment",
+        "environment_parts",
+        "_env_capture",
+        "_env_comparison",
+        "_env_models",
+        "_env_utils",
+    )
+    modules = tuple(importlib.import_module(f"polisyos.core.artifacts.{name}") for name in names)
+    wrapper, parts, _, _, _, utilities = modules
+    provider = sys.modules["subprocess"]
+    assert wrapper.subprocess is parts.subprocess is utilities.subprocess is provider
+    assert wrapper.__all__ == parts.__all__ and "subprocess" in wrapper.__all__
+    assert all(getattr(wrapper, name) is getattr(parts, name) for name in wrapper.__all__)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+
+    def project() -> dict[str, dict[str, Any]]:
+        payload, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        return {
+            row["consumer_import"][0]: row
+            for row in json.loads(payload)["stdlib_source_module_aliases"]
+            if row["returned_module"] == "subprocess"
+        }
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        rows = project()
+        assert rows.keys() == {wrapper.__name__, parts.__name__}
+        for row in rows.values():
+            assert row["identity_only_export"] is True
+            assert row["selected_members"] == [] and row["namespace_identity_read"] is False
+            assert row["consumer_import"][3:] == ["subprocess", "subprocess"]
+            assert row["provider_relative_path"] == "subprocess.py"
+            assert (
+                row["provider_source_sha256"]
+                == "sha256:" + hashlib.sha256(Path(provider.__file__).read_bytes()).hexdigest()
+            )
+            assert row["provider_execution_history"] == "not_established"
+
+        calls: list[tuple[list[str], dict[str, object]]] = []
+
+        def patched_run(command: list[str], **kwargs: object) -> Any:
+            calls.append((command, kwargs))
+            return provider.CompletedProcess(command, returncode=0, stdout="  held result  ")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(wrapper.subprocess, "run", patched_run)
+            assert utilities.safe_run(["capture_probe"], timeout=0.5) == "held result"
+            [(arguments, options)] = calls
+            assert arguments == ["capture_probe"]
+            assert options["timeout"] == 0.5 and options["check"] is False
+            # The compatibility receipt binds the module, even when a caller
+            # substitutes a command runner via that same supported namespace.
+            assert project() == rows
+
+        for importer in (wrapper, parts):
+            label = rf"stdlib source module alias binding is unresolved: {importer.__name__}\.subprocess"
+            with monkeypatch.context() as mutation:
+                mutation.delitem(observed.events, (importer.__name__, "subprocess"))
+                assert importer.subprocess is provider
+                with pytest.raises(ledger.ConfidenceLedgerError, match=label) as missing:
+                    project()
+                assert (
+                    str(missing.value.__cause__)
+                    == "locked_module_alias_initializer_edge_not_established"
+                )
+
+        foreign = types.ModuleType("subprocess")
+        vars(foreign).update(vars(provider))
+        with monkeypatch.context() as mutation:
+            mutation.setattr(wrapper, "subprocess", foreign)
+            with pytest.raises(
+                ledger.ConfidenceLedgerError,
+                match=r"stdlib source module alias binding is unresolved: .*environment\.subprocess",
+            ) as changed:
+                project()
+            assert str(changed.value.__cause__) == "retained_explicit_module_alias_not_established"
+        assert project() == rows
         analysis.assert_sources_unchanged()
     finally:
         ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess as subprocess
+
 from .environment_parts import (
     DEFAULT_COMMAND_TIMEOUT,
     MAX_LIBRARY_BYTES,
@@ -22,7 +24,6 @@ from .environment_parts import (
     TEEInfo,
     capture_environment,
     compare_environments,
-    subprocess,
 )
 
 __all__ = [

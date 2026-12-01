@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import subprocess
+import subprocess as subprocess
 
 from ._env_capture import capture_environment
 from ._env_comparison import compare_environments

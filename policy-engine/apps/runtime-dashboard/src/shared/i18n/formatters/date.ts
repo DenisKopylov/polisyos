@@ -6,6 +6,20 @@ import {
   resolveIntlLocale,
 } from "./shared";
 
+const granularDateTimeOptionKeys = [
+  "weekday",
+  "era",
+  "year",
+  "month",
+  "day",
+  "dayPeriod",
+  "hour",
+  "minute",
+  "second",
+  "fractionalSecondDigits",
+  "timeZoneName",
+] as const satisfies readonly (keyof Intl.DateTimeFormatOptions)[];
+
 export function formatDate(
   value: DateValue,
   locale?: Locale,
@@ -20,9 +34,18 @@ export function formatDate(
     return fallbackDateValue(value);
   }
 
+  const hasGranularOptions = granularDateTimeOptionKeys.some(
+    (key) => options?.[key] !== undefined,
+  );
+  const hasExplicitStyle =
+    options?.dateStyle !== undefined || options?.timeStyle !== undefined;
+  const defaults: Intl.DateTimeFormatOptions =
+    hasGranularOptions && !hasExplicitStyle
+      ? {}
+      : { dateStyle: "medium", timeStyle: "short" };
+
   return new Intl.DateTimeFormat(resolveIntlLocale(locale), {
-    dateStyle: "medium",
-    timeStyle: "short",
+    ...defaults,
     ...options,
   }).format(date);
 }

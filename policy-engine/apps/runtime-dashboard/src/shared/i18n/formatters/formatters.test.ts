@@ -101,6 +101,63 @@ describe("i18n formatters", () => {
     expect(formatIsoDateTime(TIMESTAMP)).toBe("2026-04-22 14:30");
   });
 
+  it("formats the granular date fields used by Clerk history and exports", () => {
+    const date = new Date(TIMESTAMP);
+    const historyOptions = {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "UTC",
+    } satisfies Intl.DateTimeFormatOptions;
+    const exportOptions = {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "UTC",
+    } satisfies Intl.DateTimeFormatOptions;
+
+    expect(formatDate(TIMESTAMP, "en", historyOptions)).toBe(
+      new Intl.DateTimeFormat("en-US", historyOptions).format(date),
+    );
+    expect(formatDate(TIMESTAMP, "en", exportOptions)).toBe(
+      new Intl.DateTimeFormat("en-US", exportOptions).format(date),
+    );
+  });
+
+  it("preserves style defaults for metadata options and explicit Intl conflicts", () => {
+    const date = new Date(TIMESTAMP);
+    expect(formatDate(TIMESTAMP, "en", { timeZone: "UTC" })).toBe(
+      new Intl.DateTimeFormat("en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "UTC",
+      }).format(date),
+    );
+    expect(
+      formatDate(TIMESTAMP, "en", { weekday: "long", timeZone: "UTC" }),
+    ).toBe(
+      new Intl.DateTimeFormat("en-US", {
+        weekday: "long",
+        timeZone: "UTC",
+      }).format(date),
+    );
+    expect(formatDate(TIMESTAMP, "en", { era: "short", timeZone: "UTC" })).toBe(
+      new Intl.DateTimeFormat("en-US", {
+        era: "short",
+        timeZone: "UTC",
+      }).format(date),
+    );
+    expect(() =>
+      formatDate(TIMESTAMP, "en", { dateStyle: "medium", month: "short" }),
+    ).toThrow(TypeError);
+    expect(() =>
+      formatDate(TIMESTAMP, "en", { timeStyle: "short", hour: "2-digit" }),
+    ).toThrow(TypeError);
+  });
+
   it("formats relative time boundaries", () => {
     expect(
       formatRelativeTime("2026-04-22T14:29:30Z", "en", "2026-04-22T14:30:00Z"),

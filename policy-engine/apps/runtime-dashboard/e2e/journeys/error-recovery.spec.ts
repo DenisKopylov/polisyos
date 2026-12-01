@@ -1,4 +1,11 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { components } from "@polisyos/runtime-api-client/types";
+import {
+  expect,
+  test,
+  type Page,
+  type Request,
+  type Route,
+} from "@playwright/test";
 
 import {
   applyRuntimeApiScenario,
@@ -299,6 +306,216 @@ test.describe("runtime-dashboard error recovery", () => {
     expect(
       JSON.stringify(await readOfflineRows(page, "composer-drafts")),
     ).toContain("Working draft B");
+  });
+
+  test("restores the same Composer draft after verified access changes", async ({
+    context,
+    page,
+  }) => {
+    type AuthReply = components["schemas"]["AuthMeResponse"];
+    type StoredDraft = {
+      key: string;
+      envelope: {
+        family: string;
+        slot: string;
+        tenantId: string;
+        userId: string;
+        version: number;
+        encodedPayload: {
+          fromRunId: string | null;
+          key: string;
+          mode: string;
+          values: Record<string, unknown>;
+        };
+      };
+    };
+    const draftText =
+      "FG67 working draft B with the selected population and outcome.";
+    const authUrl = "**/api/v1/auth/me";
+    const isAuthRead = (request: Request) =>
+      new URL(request.url()).pathname === "/api/v1/auth/me" &&
+      request.method() === "GET";
+    const checking = page.getByText("Checking workspace access…", {
+      exact: true,
+    });
+    const denied = page.getByText(
+      "Your account does not have access to this workspace.",
+      { exact: true },
+    );
+    const brief = page.getByTestId("composer-nl-brief");
+    const launch = page.getByTestId("composer-launch-nl");
+    let postCount = 0;
+    await page.route(
+      /\/api\/v1\/control\/runs(?:\/nl)?(?:\?.*)?$/,
+      async (route) => {
+        if (route.request().method() === "POST") {
+          postCount += 1;
+          await route.abort("blockedbyclient");
+          return;
+        }
+        await route.continue();
+      },
+    );
+
+    const firstRead = page.waitForResponse((response) =>
+      isAuthRead(response.request()),
+    );
+    const metadata = await prepareNlLaunch(page);
+    const initialResponse = await firstRead;
+    expect(initialResponse.ok()).toBe(true);
+    const initialIdentity = (await initialResponse.json()) as AuthReply;
+    const owner = {
+      tenant_id: metadata.tenant_a,
+      cell_id: metadata.cell_a,
+      user_id: "fixture-analyst",
+    };
+    expect(initialIdentity).toMatchObject(owner);
+    expect(initialIdentity.permissions).toContain("runs.launch");
+
+    async function readDraftB() {
+      const rows = (await readOfflineRows(
+        page,
+        "composer-drafts",
+      )) as StoredDraft[];
+      const selected = rows.find(
+        ({ envelope }) =>
+          envelope?.slot === "nl:new" &&
+          envelope.encodedPayload?.values?.nlRequest === draftText,
+      );
+      if (!selected) return null;
+      const { family, slot, tenantId, userId, version, encodedPayload } =
+        selected.envelope;
+      // Retiring the form can flush the same values with a new save timestamp.
+      const { fromRunId, key, mode, values } = encodedPayload;
+      return {
+        physicalKey: selected.key,
+        family,
+        slot,
+        tenantId,
+        userId,
+        version,
+        draft: { fromRunId, key, mode, values },
+      };
+    }
+
+    await brief.fill(draftText);
+    await expect.poll(readDraftB).toMatchObject({
+      family: "composer-draft",
+      slot: "nl:new",
+      tenantId: owner.tenant_id,
+      userId: owner.user_id,
+      version: 1,
+      draft: {
+        fromRunId: null,
+        key: "nl:new",
+        mode: "nl",
+        values: {
+          nlRequest: draftText,
+          nlDataSourceRef: metadata.data_snapshot_artifact_id,
+        },
+      },
+    });
+    const savedDraft = await readDraftB();
+    if (!savedDraft)
+      throw new Error("Composer draft B is unavailable in IndexedDB");
+
+    let withdrawLaunch = false;
+    let pendingAuthReply = Promise.resolve();
+    const controlAuthReply = async (route: Route) => {
+      if (!isAuthRead(route.request())) {
+        await route.continue();
+        return;
+      }
+      const withdrawAtRead = withdrawLaunch;
+      await pendingAuthReply;
+      if (!withdrawAtRead) {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch({ maxRedirects: 0 });
+      if (!response.ok()) {
+        await route.fulfill({ response });
+        return;
+      }
+      const identity = (await response.json()) as AuthReply;
+      await route.fulfill({
+        status: response.status(),
+        json: {
+          ...identity,
+          roles: ["viewer"],
+          permissions: ["dashboard.view", "runs.view"],
+        },
+      });
+    };
+    await page.route(authUrl, controlAuthReply);
+
+    async function reconnect(withdraw: boolean) {
+      withdrawLaunch = withdraw;
+      let releaseAuthReply!: () => void;
+      pendingAuthReply = new Promise<void>((resolve) => {
+        releaseAuthReply = resolve;
+      });
+      try {
+        const nextRead = page.waitForRequest(isAuthRead);
+        await context.setOffline(false);
+        const request = await nextRead;
+        await expect(checking).toBeVisible();
+        await expect(denied).toHaveCount(0);
+        await expect(brief).toHaveCount(0);
+        await expect(launch).toHaveCount(0);
+
+        const reply = page.waitForResponse(
+          (response) => response.request() === request,
+        );
+        releaseAuthReply();
+        const response = await reply;
+        expect(response.ok()).toBe(true);
+        const identity = (await response.json()) as AuthReply;
+        expect(identity).toMatchObject(owner);
+        return identity;
+      } finally {
+        releaseAuthReply();
+      }
+    }
+
+    try {
+      await context.setOffline(true);
+      await expect
+        .poll(() => page.evaluate(() => navigator.onLine))
+        .toBe(false);
+      await expect(denied).toHaveCount(0);
+      const viewer = await reconnect(true);
+      expect(viewer.roles).toEqual(["viewer"]);
+      expect(viewer.permissions).toContain("runs.view");
+      expect(viewer.permissions).not.toContain("runs.launch");
+      await expect(denied).toBeVisible();
+      await expect(brief).toHaveCount(0);
+      await expect(launch).toHaveCount(0);
+      expect(await readDraftB()).toEqual(savedDraft);
+      expect(postCount).toBe(0);
+
+      await context.setOffline(true);
+      await expect
+        .poll(() => page.evaluate(() => navigator.onLine))
+        .toBe(false);
+      const regranted = await reconnect(false);
+      expect(regranted.roles).toEqual(initialIdentity.roles);
+      expect(regranted.permissions).toContain("runs.launch");
+      await expect(page).toHaveURL(/\/compose(?:[?#]|$)/u);
+      await expect(brief).toHaveValue(draftText);
+      await expect(brief).toBeEditable();
+      await expect(page.getByTestId("composer-nl-data-snapshot")).toHaveValue(
+        metadata.data_snapshot_artifact_id,
+      );
+      await expect(
+        page.getByText("Restored offline draft", { exact: true }),
+      ).toBeVisible();
+      expect(await readDraftB()).toEqual(savedDraft);
+      expect(postCount).toBe(0);
+    } finally {
+      await page.unroute(authUrl, controlAuthReply);
+      await context.setOffline(false);
+    }
   });
 
   test("keeps empty workspace responses stable on routes that depend on catalog data", async ({

@@ -34,8 +34,8 @@ from polisyos.scientist.orchestration.engine.runner.serialization import (
 from polisyos.scientist.orchestration.engine.runner.worker_pool import NodeTask
 
 if TYPE_CHECKING:
+    from polisyos.core.artifacts import ArtifactStore
     from polisyos.core.artifacts.backends.config import ArtifactStoreConfig
-    from polisyos.core.artifacts.protocol import ArtifactStore
 
 _logger = logging.getLogger(__name__)
 _TRACE_IMPORT_ERRORS = (ImportError, ModuleNotFoundError, AttributeError)

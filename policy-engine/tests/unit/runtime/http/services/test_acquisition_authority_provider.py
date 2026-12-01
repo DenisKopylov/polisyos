@@ -59,6 +59,8 @@ def _closure() -> SimpleNamespace:
         cost_basis_hash="sha256:" + "4" * 64,
         compiled_ref="sha256:" + "1" * 64,
         source_cycle=SimpleNamespace(cycle_index=1),
+        ordinary_offer=None,
+        prior_paid_input_admission=None,
     )
 
 

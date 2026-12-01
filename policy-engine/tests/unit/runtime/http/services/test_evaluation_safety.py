@@ -664,6 +664,7 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         COMPILED_RECURSIVE_GENERATION_CYCLE_SCHEMA_VERSION,
         CompiledRecursiveGenerationCycleRun,
     )
+    from polisyos.runtime.quality import confidence_ledger as confidence_ledger_module
     from polisyos.runtime.quality import promotion_sequence as n9
     from polisyos.runtime.quality.design_axes.coupling_composition import (
         derive_recursive_design_graph,
@@ -685,7 +686,6 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
     from tests.unit.runtime.quality.test_generation_cycle import (
         REPO_ROOT,
         _budget,
-        _canonical_loaded_deployment_identity,
         _CounterexampleAwareGenerator,
         _CurrentValidGrounding,
         _positive_epoch_admitted_batch,
@@ -883,10 +883,15 @@ def test_persisted_eval_safety_source_blocks_terminal_n6_before_n9_receipt_read(
         repo_root=REPO_ROOT,
         context_provider=lambda _summary, _problem: {"value_receipt": value},
     )
+    deployment_identity = confidence_ledger_module.capture_loaded_deployment_identity()
+    assert deployment_identity.status == "established", (
+        f"status={deployment_identity.status!r}; reason_code={deployment_identity.reason_code!r}"
+    )
+    assert deployment_identity.deployment_identity is not None
     n9_observation = n9_port(
         admitted_batch=admitted,
         problem=problem,
-        deployment_identity=_canonical_loaded_deployment_identity(),
+        deployment_identity=deployment_identity.deployment_identity,
     )
     assert n9_observation.status == "not_promoted"
     assert n9_observation.reason
@@ -1651,6 +1656,7 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
         ExecutionContext,
         _EngineInvocationBinding,
     )
+    from polisyos.scientist.orchestration.engine.errors import UnknownNodeError
     from polisyos.scientist.orchestration.engine.executor import WorkflowExecutor
     from polisyos.scientist.orchestration.engine.idempotency import (
         NodeResultCache,
@@ -1663,13 +1669,15 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
         NodeSpec,
         OutputAwareNodeOutcome,
     )
+    from polisyos.scientist.orchestration.engine.registry import (
+        SCIENTIST_NODE_BUILTIN_LOADER,
+        NodeBootstrapReport,
+    )
     from polisyos.scientist.orchestration.engine.state import ExperimentState
     from polisyos.scientist.orchestration.engine.state_branching import branch_state
     from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation
-    from polisyos.scientist.orchestration.workflows.builder import (
-        _default_execution_workflow,
-        build_registry_with_builtin_nodes,
-    )
+    from polisyos.scientist.orchestration.workflows import builder as workflow_builder
+    from polisyos.scientist.orchestration.workflows.builder import _default_execution_workflow
     from tests._helpers.acquisition_served_history import CELL, TENANT, _ExternalTrust
     from tests._helpers.control_worker import stop_embedded_control_worker
 
@@ -1790,9 +1798,63 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
             eval_safety_execution_context=fixture.execution_context,
             eval_safety_verifier=verifier,
         )
-        registry = build_registry_with_builtin_nodes(include_discovered_nodes=False)
+        observed_discovery_calls: list[
+            tuple[tuple[Any, ...], dict[str, Any], NodeBootstrapReport]
+        ] = []
+        discover_nodes = workflow_builder.discover_nodes
+
+        def observe_discover_nodes(*args: Any, **kwargs: Any) -> NodeBootstrapReport:
+            report = discover_nodes(*args, **kwargs)
+            observed_discovery_calls.append((args, dict(kwargs), report))
+            return report
+
+        monkeypatch.setattr(workflow_builder, "discover_nodes", observe_discover_nodes)
+        registry = workflow_builder.build_registry_with_builtin_nodes(
+            include_discovered_nodes=False
+        )
         executor = WorkflowExecutor(ctx, registry)
-        leaf_spec = registry.get(leaf.node_id).spec
+        try:
+            leaf_node = registry.get(leaf.node_id)
+        except UnknownNodeError as exc:
+            expected_route = {
+                "include_entry_points": False,
+                "include_builtin_nodes": True,
+                "include_dev_scan": False,
+            }
+            matching_reports = [
+                report
+                for args, kwargs, report in observed_discovery_calls
+                if len(args) == 1 and args[0] is registry and kwargs == expected_route
+            ]
+            if len(matching_reports) == 1:
+                report = matching_reports[0]
+                target_provider_error = any(
+                    detail.startswith(f"{leaf.node_id}: ") for detail in report.errors
+                )
+                builtin_loader_error = any(
+                    detail.startswith(f"builtin_loader:{SCIENTIST_NODE_BUILTIN_LOADER}:")
+                    for detail in report.discovery_errors
+                )
+                diagnostic = (
+                    "FG35_BUILTIN_REGISTRY_DIAGNOSTIC "
+                    f"route_match=true; registered_count={len(report.registered)}; "
+                    f"duplicate_count={len(report.duplicates)}; "
+                    f"provider_error_count={len(report.errors)}; "
+                    f"discovery_error_count={len(report.discovery_errors)}; "
+                    f"target_registered={leaf.node_id in report.registered}; "
+                    f"target_duplicate={leaf.node_id in report.duplicates}; "
+                    f"target_provider_error={target_provider_error}; "
+                    f"builtin_loader_error={builtin_loader_error}"
+                )
+            else:
+                diagnostic = (
+                    "FG35_BUILTIN_REGISTRY_DIAGNOSTIC "
+                    f"route_match=false; matching_report_count={len(matching_reports)}; "
+                    f"discovery_call_count={len(observed_discovery_calls)}"
+                )
+            exc.add_note(diagnostic)
+            raise
+        leaf_spec = leaf_node.spec
         slot = ARTIFACT_BINARY_RISK_SENSITIVITY_RESULT_REF
 
         @dataclass(frozen=True)

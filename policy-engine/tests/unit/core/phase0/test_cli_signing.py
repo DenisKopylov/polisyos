@@ -53,7 +53,7 @@ def test_sign_verify_cli_roundtrip(tmp_path: Path) -> None:
     sign_code = main(
         [
             "sign",
-            str(ref.artifact_id),
+            ref.artifact_id.hex,
             "--cas-root",
             str(cas_root),
             "--key",
@@ -67,7 +67,7 @@ def test_sign_verify_cli_roundtrip(tmp_path: Path) -> None:
     verify_code = main(
         [
             "verify",
-            str(ref.artifact_id),
+            f"sha256:{ref.artifact_id.hex.upper()}",
             "--cas-root",
             str(cas_root),
             "--trust-dir",

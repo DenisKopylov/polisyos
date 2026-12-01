@@ -290,6 +290,125 @@ describe("CaseWorkspacePage", () => {
     expect(writes).toBe(0);
   });
 
+  it("clears a selected gate on route denial and rereads it after regrant", async () => {
+    const sourceRef = humanDecisionSourceRef;
+    const entry =
+      `/runs/run-1/case?source_kind=agent_action_authority&source_ref=` +
+      `${encodeURIComponent(sourceRef)}&action_kind=data_request`;
+    const gate = availableHumanDecisionGate();
+    const regrantedGate = availableHumanDecisionGate({
+      decision_request: {
+        ...gate.decision_request!,
+        decision_due_at: "2026-08-24T12:21:00Z",
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const route = () => (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[entry]}>
+          <Routes>
+            <Route element={<CaseWorkspacePage />} path="/runs/:runId/case" />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    useCaseInspectionMock.mockReturnValue({
+      data: {
+        packet: runPaperPacketFixture(),
+        rawPacketBytes: new TextEncoder().encode("{}"),
+      },
+      isError: false,
+      isLoading: false,
+    });
+    const sameAccountPermissions = new Set([
+      "runs.view",
+      "runs.review",
+      "runs.human_decisions.create",
+    ]);
+    const sameAccountDecision = {
+      can: (permission: string) => sameAccountPermissions.has(permission),
+      kind: "verified",
+    };
+    useAuthzDecisionMock.mockReturnValue(sameAccountDecision);
+
+    let gateReads = 0;
+    const gateUrls: URL[] = [];
+    server.use(
+      http.get("*/api/v1/runs/:runId/human-decision-gate", ({ request }) => {
+        gateReads += 1;
+        gateUrls.push(new URL(request.url));
+        return HttpResponse.json(gateReads === 1 ? gate : regrantedGate);
+      }),
+    );
+
+    const rendered = render(route());
+    const gateQueryKey = ["runtime", "run", "run-1", "human-decision-gate"];
+    await screen.findByTestId("human-decision-gate");
+    const initialGate = screen.getByTestId("human-decision-gate");
+    expect(initialGate).toBeVisible();
+    const expectDisplayedDecisionDue = (
+      gateElement: HTMLElement,
+      dueAt: string,
+    ) => {
+      const ttl = within(gateElement).getByRole("region", {
+        name: "pages.runs.report.humanDecision.gate.ttlAria",
+      });
+      expect(within(ttl).getByText(dueAt, { selector: "dd" })).toBeVisible();
+    };
+    expectDisplayedDecisionDue(initialGate, "2026-08-24T12:20:00Z");
+    expect(gateReads).toBe(1);
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: gateQueryKey }),
+    ).toHaveLength(1);
+    expect(gateUrls[0]?.pathname).toBe(
+      "/api/v1/runs/run-1/human-decision-gate",
+    );
+    expect(gateUrls[0]?.searchParams.get("source_kind")).toBe(
+      "agent_action_authority",
+    );
+    expect(gateUrls[0]?.searchParams.get("source_ref")).toBe(sourceRef);
+    expect(gateUrls[0]?.searchParams.get("action_kind")).toBe("data_request");
+
+    sameAccountPermissions.delete("runs.review");
+    sameAccountPermissions.delete("runs.human_decisions.create");
+    rendered.rerender(route());
+    await screen.findByTestId("case-inspection-access-denied");
+    expect(screen.queryByTestId("human-decision-gate")).not.toBeInTheDocument();
+    expect(screen.queryAllByText("pdc://s7/contract")).toHaveLength(0);
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryCache().findAll({ queryKey: gateQueryKey }),
+      ).toHaveLength(0),
+    );
+    expect(gateReads).toBe(1);
+
+    sameAccountPermissions.add("runs.review");
+    sameAccountPermissions.add("runs.human_decisions.create");
+    rendered.rerender(route());
+    await waitFor(() => expect(gateReads).toBe(2));
+    await screen.findByTestId("human-decision-gate");
+    const reloadedGate = screen.getByTestId("human-decision-gate");
+    expect(reloadedGate).toBeVisible();
+    expectDisplayedDecisionDue(reloadedGate, "2026-08-24T12:21:00Z");
+    expect(gateUrls[1]?.pathname).toBe(
+      "/api/v1/runs/run-1/human-decision-gate",
+    );
+    expect(gateUrls[1]?.searchParams.get("source_kind")).toBe(
+      "agent_action_authority",
+    );
+    expect(gateUrls[1]?.searchParams.get("source_ref")).toBe(sourceRef);
+    expect(gateUrls[1]?.searchParams.get("action_kind")).toBe("data_request");
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: gateQueryKey }),
+    ).toHaveLength(1);
+    expect(
+      queryClient.getQueryCache().findAll({ queryKey: gateQueryKey })[0]?.state
+        .data,
+    ).toMatchObject({ packet: regrantedGate });
+  });
+
   it("keeps a nonreceipt in recovery-only mode and surfaces pending custody", async () => {
     useCaseInspectionMock.mockReturnValue({
       data: {

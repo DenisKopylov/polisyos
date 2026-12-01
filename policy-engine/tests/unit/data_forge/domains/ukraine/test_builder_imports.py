@@ -26,7 +26,12 @@ assert loaded == [], loaded
 builders = importlib.import_module(prefix)
 assert builders.StageBuildResult is contracts.StageBuildResult
 assert [name for name in unrelated if prefix + "." + name in sys.modules] == []
+assert "STAGE_BUILDERS" not in vars(builders)
+orchestrator = importlib.import_module("polisyos.data_forge.domains.ukraine.orchestrator")
+assert orchestrator._builders is builders
+assert "STAGE_BUILDERS" not in vars(builders)
 registry = builders.STAGE_BUILDERS
+assert "STAGE_BUILDERS" in vars(builders)
 from polisyos.data_forge.domains.ukraine.models import StageId
 expected = {
     StageId.D0_P0: ("sources", "build_d0_p0_stage"),
@@ -45,6 +50,7 @@ for stage_id, (module_name, function_name) in expected.items():
     assert registry[stage_id] is canonical
     assert getattr(builders, function_name) is canonical
 assert builders.STAGE_BUILDERS is registry
+assert orchestrator._builders.STAGE_BUILDERS is registry
 calibration = importlib.import_module(prefix + ".calibration")
 handoff = importlib.import_module(prefix + ".governance_handoff")
 assert calibration.build_d4_stage is handoff.build_d4_stage is builders.build_d4_stage
@@ -96,6 +102,7 @@ def test_stage_result_preserves_positional_fields_and_independent_defaults(tmp_p
 def test_orchestrator_revalidates_returned_input_records(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str
 ) -> None:
+    from polisyos.data_forge.domains.ukraine import builders
     from polisyos.data_forge.domains.ukraine import orchestrator as owner
     from polisyos.data_forge.domains.ukraine.builders.contracts import StageBuildResult
     from polisyos.data_forge.domains.ukraine.manifests import (
@@ -127,7 +134,7 @@ def test_orchestrator_revalidates_returned_input_records(
         returned_inputs = [record.model_copy(update={"path": str(tmp_path / "missing.json")})]
     # Mutate only after the producer's result constructor has run.
     result.inputs.extend(returned_inputs)
-    monkeypatch.setitem(owner.STAGE_BUILDERS, StageId.D4, lambda _config: result)
+    monkeypatch.setitem(builders.STAGE_BUILDERS, StageId.D4, lambda _config: result)
     config = build_default_pipeline_config(root=tmp_path / "build")
     orchestrator = owner.UkraineDataOrchestrator(config)
     summary = orchestrator._run_stage_with_tracking(StageId.D4, inputs=[])
@@ -141,6 +148,7 @@ def test_orchestrator_revalidates_returned_input_records(
 def test_orchestrator_accepts_actual_content_bound_builder_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from polisyos.data_forge.domains.ukraine import builders
     from polisyos.data_forge.domains.ukraine import orchestrator as owner
     from polisyos.data_forge.domains.ukraine.builders.contracts import StageBuildResult
     from polisyos.data_forge.domains.ukraine.manifests import ArtifactRecord
@@ -153,7 +161,7 @@ def test_orchestrator_accepts_actual_content_bound_builder_input(
     result = StageBuildResult(
         outputs={"derived": ArtifactRecord.from_path(output_path)}, inputs=[record]
     )
-    monkeypatch.setitem(owner.STAGE_BUILDERS, StageId.D4, lambda _config: result)
+    monkeypatch.setitem(builders.STAGE_BUILDERS, StageId.D4, lambda _config: result)
     orchestrator = owner.UkraineDataOrchestrator(
         build_default_pipeline_config(root=tmp_path / "build")
     )

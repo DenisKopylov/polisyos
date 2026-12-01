@@ -11,12 +11,12 @@ from uuid import uuid4
 
 import pandas as pd
 
+import polisyos.data_forge.domains.ukraine.builders as _builders
 from polisyos.data_forge.domains.ukraine.adapters import (
     AgentIdentityResolver,
     SourceExecutionContext,
     build_default_adapter_registry,
 )
-from polisyos.data_forge.domains.ukraine.builders import STAGE_BUILDERS
 from polisyos.data_forge.domains.ukraine.builders.sources import ObservationStagePartialError
 from polisyos.data_forge.domains.ukraine.manifests import (
     ArtifactRecord,
@@ -347,7 +347,7 @@ class UkraineDataOrchestrator:
         status = "completed"
         start = time.perf_counter()
         try:
-            builder = STAGE_BUILDERS[stage_id]
+            builder = _builders.STAGE_BUILDERS[stage_id]
             self._log(f"building stage {stage_id.value}")
             result = builder(self.config)
             result.validate_inputs()
@@ -483,7 +483,7 @@ class UkraineDataOrchestrator:
         )
 
     def build_stage(self, stage_id: StageId, *, resume: bool = False) -> StageRunSummary:
-        if stage_id not in STAGE_BUILDERS:
+        if stage_id not in _builders.STAGE_BUILDERS:
             raise ValueError(f"unsupported build stage: {stage_id.value}")
         assert_server_execution_allowed(self.config.server)
         self.ensure_layout()

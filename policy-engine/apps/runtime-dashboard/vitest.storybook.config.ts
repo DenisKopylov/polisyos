@@ -34,6 +34,9 @@ export default defineConfig({
       "react-dom/client",
       "react-hook-form",
       "web-vitals",
+      "@dnd-kit/core",
+      "@dnd-kit/sortable",
+      "@dnd-kit/utilities",
     ],
   },
   test: {

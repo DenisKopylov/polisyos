@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { epochNonreceipt } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
+import { bureaucraticRenderSchema } from "@/api/validators";
 
 import type { BureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 
@@ -81,6 +82,63 @@ describe("BureaucraticArtifactView", () => {
       },
       trustView: false,
     });
+  });
+
+  it("keeps selected decision quantity when response scope has no source Epoch", () => {
+    const { temporal_semantics: _sourceEpoch, ...document } =
+      fixtureDocument("postanova_kmu");
+    const selectedResponse = bureaucraticRenderSchema.parse({
+      meta: {
+        generated_at: "2026-02-11T12:05:00Z",
+        request_id: "request-bureaucratic-selected-packet",
+      },
+      document: {
+        ...document,
+        temporal_scope: {
+          tx_at: "2026-02-11T12:05:00Z",
+          valid_at: "2026-02-11T12:00:00Z",
+        },
+      },
+    });
+    expect(selectedResponse.document.packet_id).toBe("sha256:abc");
+    expect(selectedResponse.document.temporal_scope).toEqual({
+      tx_at: "2026-02-11T12:05:00Z",
+      valid_at: "2026-02-11T12:00:00Z",
+    });
+
+    useBureaucraticRenderMock.mockReturnValue({
+      data: selectedResponse,
+      isError: false,
+      isLoading: false,
+    });
+    render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+
+    const documentView = screen.getByRole("article", {
+      name: "Постанова КМУ: Test document",
+    });
+    expect(within(documentView).getByText("sha256:abc")).toBeInTheDocument();
+    expect(within(documentView).getByTestId("quantity")).toHaveTextContent(
+      "100",
+    );
+    expect(
+      within(documentView).getByText(
+        new Date("2026-02-11T12:00:00Z").toLocaleString(),
+      ),
+    ).toBeInTheDocument();
+
+    const selectedDocument = within(documentView);
+    expect(
+      selectedDocument.getByTestId("time-semantics-epoch-status"),
+    ).toHaveTextContent(/not established/iu);
+    expect(
+      selectedDocument.getByTestId("time-semantics-epoch"),
+    ).toHaveTextContent(/not established/iu);
+    expect(
+      selectedDocument.getByTestId("time-semantics-valid-at"),
+    ).toHaveTextContent("unknown");
+    expect(
+      selectedDocument.getByTestId("time-semantics-tx-at"),
+    ).toHaveTextContent("unknown");
   });
 
   it("preserves packet content while switching genre and trust view", async () => {

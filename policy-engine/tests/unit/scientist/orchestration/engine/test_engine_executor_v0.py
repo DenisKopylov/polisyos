@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, get_ident
@@ -10,6 +11,8 @@ from time import sleep
 
 import pytest
 
+import polisyos.scientist.orchestration.engine.executor as sync_executor
+from polisyos.core.artifacts import ArtifactWriteOptions
 from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo, artifact_ref_identity_key
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.components import Capability, ComponentId, ComponentKind, ComponentMetadata
@@ -21,6 +24,12 @@ from polisyos.core.security.access_scope import AccessScope
 from polisyos.core.security.tenant_context import clear_tenant_context, tenant_scope
 from polisyos.core.trace import TraceRecord
 from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+from polisyos.runtime.quality.memory_influence import (
+    MemoryInfluenceRecord,
+    assert_memory_influence_not_claim_evidence,
+)
+from polisyos.scientist.methods.search.lessons import LessonQuery, LessonRegistry, load_lesson_card
+from polisyos.scientist.methods.search.transfer_context import anonymize_tenant_id
 from polisyos.scientist.orchestration.engine import async_executor
 from polisyos.scientist.orchestration.engine.builtins import builtin_nodes
 from polisyos.scientist.orchestration.engine.checkpoint import CheckpointPublicationBudget
@@ -34,6 +43,8 @@ from polisyos.scientist.orchestration.engine.executor import (
     WorkflowExecutionResult,
     WorkflowExecutor,
     WorkflowReport,
+    _emit_workflow_memory_authority,
+    _ensure_memory_authority_for_serious_output,
 )
 from polisyos.scientist.orchestration.engine.finalization import (
     FINAL_WORKFLOW_REPORT_STATE_PATH,
@@ -54,8 +65,21 @@ from polisyos.scientist.orchestration.engine.runner.local_runner import LocalWor
 from polisyos.scientist.orchestration.engine.state import ExperimentState
 from polisyos.scientist.orchestration.engine.state_branching import branch_state
 from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
+from polisyos.scientist.orchestration.memory import (
+    BalancedMemoryKind,
+    BalancedMemoryScope,
+    MemoryApplicabilityContext,
+    MemorySourceKind,
+    MemorySourceStatus,
+    MemoryVisibility,
+    ReflexiveMemoryFacade,
+    build_balanced_memory_record,
+    retrieve_balanced_memories_from_registry,
+)
 from polisyos.scientist.orchestration.memory.authority import (
+    AuthorizedNLAdvisoryMemoryRequest,
     MemoryAuthorityRecord,
+    MemoryUseAdmission,
     _persist_memory_authority_record,
     build_no_memory_abstention_record,
 )
@@ -382,6 +406,107 @@ def _execute_memory_workflow(
     return WorkflowExecutor(context, registry).execute(workflow, state)
 
 
+def _admit_balanced_memory(
+    tmp_path: Path,
+    ctx: ExecutionContext,
+    workflow: WorkflowSpec,
+    state: ExperimentState,
+    *,
+    source_status: MemorySourceStatus = MemorySourceStatus.VERIFIED,
+    authoritative_for: tuple[str, ...] | None = None,
+    expires_at: datetime | None = None,
+) -> tuple[ExecutionContext, ArtifactRef, ArtifactRef]:
+    owner = ctx.run.artifact_tenant_context()
+    assert owner is not None
+    lesson_registry = LessonRegistry(root=tmp_path / "balanced-lessons", store=ctx.store)
+    facade = ReflexiveMemoryFacade(lesson_registry)
+    memory = build_balanced_memory_record(
+        kind=BalancedMemoryKind.SUCCESS,
+        summary="Verified source comparison improves future search guidance.",
+        pattern_type="verified_source_comparison",
+        stage_name="research",
+        source_run_id="R_memory_source",
+        candidate_hash="candidate-memory-source",
+        scope=BalancedMemoryScope(
+            visibility=MemoryVisibility.DOMAIN,
+            domain="general",
+            workflow_id=workflow.workflow_id,
+            task_family="policy",
+            expires_at=expires_at,
+        ),
+        source_kind=MemorySourceKind.DETERMINISTIC_PRODUCER,
+        source_status=source_status,
+        created_at=ctx.run.run_manifest.started_at,
+        guidance="Search the primary source before comparing secondary estimates.",
+    )
+    if authoritative_for is not None:
+        memory = memory.model_copy(
+            update={
+                "authority_boundary": memory.authority_boundary.model_copy(
+                    update={"authoritative_for": authoritative_for}
+                )
+            }
+        )
+    facade.record_balanced_memory(memory)
+    applicability_context = MemoryApplicabilityContext(
+        run_id=state.run_id,
+        tenant_hash=anonymize_tenant_id(owner.tenant_id),
+        domain="general",
+        workflow_id=workflow.workflow_id,
+        task_family="policy",
+        now=ctx.run.run_manifest.started_at,
+    )
+    retrieval = retrieve_balanced_memories_from_registry(
+        lesson_registry,
+        LessonQuery(
+            domain="general",
+            task_family="policy",
+            tenant_hash=anonymize_tenant_id(owner.tenant_id),
+            limit=1,
+        ),
+        context=applicability_context,
+        limit=1,
+    )
+    (selected,) = retrieval.retrieved_memories
+    (retrieval_event,) = [
+        event
+        for event in retrieval.events
+        if event.action == "retrieved" and event.lesson_id == selected.memory.memory_id
+    ]
+    assert selected.source_artifact_ref is not None
+    request_ref = ctx.store.put_json(
+        {
+            "run_id": state.run_id,
+            "tenant_id": owner.tenant_id,
+            "cell_id": owner.cell_id,
+            "memory_use_intent": "advisory_run_memory.v1",
+            "nl_request_snapshot": {
+                "schema_version": "polisyos.runtime.control_nl_request_snapshot.v6",
+                "request": {"memory_use_intent": "advisory_run_memory.v1"},
+            },
+        },
+        ArtifactWriteOptions(
+            kind="runtime.control_job_payload.natural_language_run",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.runtime.ControlJobPayload", version="1.0"),
+            tenant_context=owner,
+        ),
+        return_selected_profile=True,
+    )
+    admission = MemoryUseAdmission(
+        run_id=state.run_id,
+        tenant_id=owner.tenant_id,
+        cell_id=owner.cell_id,
+        actor_subject="user-memory-requester",
+        retrieval_registry=lesson_registry,
+        authorized_request_ref=request_ref,
+        applicability_context=applicability_context,
+        selected_memory=selected,
+        retrieval_event=retrieval_event,
+    )
+    return replace(ctx, memory_use_admission=admission), selected.source_artifact_ref, request_ref
+
+
 @pytest.mark.parametrize("backend", ["sync", "async"])
 def test_executor_emits_memory_authority_before_serious_run_nodes(tmp_path, backend):
     store, bundle, ctx, registry = _ctx_and_registry(tmp_path)
@@ -445,6 +570,480 @@ def test_executor_emits_memory_authority_before_serious_run_nodes(tmp_path, back
     memory_event = events[memory_event_index]
     assert memory_event.refs.outputs == [memory_ref]
     assert (memory_event.tenant_id, memory_event.cell_id) == (None, None)
+
+
+@pytest.mark.parametrize("backend", ["sync", "async"])
+def test_executor_persists_runtime_selected_balanced_memory_before_serious_run_nodes(
+    tmp_path: Path, scoped_memory_workflow, backend: str
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    ctx, source_ref, request_ref = _admit_balanced_memory(tmp_path, ctx, workflow, initial)
+
+    result = _execute_memory_workflow(backend, ctx, registry, workflow, initial)
+
+    authority_payload = result.state.params["memory_authority_record"]
+    authority = MemoryAuthorityRecord.model_validate(
+        {
+            key: value
+            for key, value in authority_payload.items()
+            if key not in {"tenant_scope", "emitted_before_serious_output_influence"}
+        }
+    )
+    authority_ref = ArtifactRef.model_validate(result.state.params["memory_authority_record_ref"])
+    influence_ref = ArtifactRef.model_validate(result.state.params["memory_influence_record_ref"])
+    assert authority.authority_kind == "memory_use_authority"
+    assert authority.memory_used is True
+    assert authority.selected_memory_refs
+    assert authority.retrieval_event_refs
+    assert authority.applicability_refs == [str(influence_ref.artifact_id)]
+
+    fresh_store = FileSystemCAS(tmp_path / "cas").for_tenant(
+        "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "cell-memory"
+    )
+    fresh_authority = MemoryAuthorityRecord.model_validate_json(
+        fresh_store.get_bytes(authority_ref)
+    )
+    influence = MemoryInfluenceRecord.model_validate_json(fresh_store.get_bytes(influence_ref))
+    assert fresh_authority == authority
+    assert influence.run_id == initial.run_id
+    assert influence.memory_id == authority.selected_memory_refs[0]
+    assert "current_claim_evidence" in influence.may_not_use_for
+    assert influence.influence_modes
+    assert influence.applicability_reasons == tuple(
+        ctx.memory_use_admission.selected_memory.applicability.reasons
+    )
+    persisted_applicability = influence.metadata["applicability"]
+    selected_applicability = ctx.memory_use_admission.selected_memory.applicability
+    assert persisted_applicability["memory_id"] == selected_applicability.memory_id
+    assert persisted_applicability["reasons"] == list(selected_applicability.reasons)
+    assert persisted_applicability["scope"] == selected_applicability.scope
+    assert persisted_applicability["decay_status"] == selected_applicability.decay_status
+    assert (
+        datetime.fromisoformat(influence.metadata["applicability_evaluated_at"]).tzinfo is not None
+    )
+    assert influence.evidence_slot_refs == ()
+    assert influence.closes_claim_ids == ()
+    assert_memory_influence_not_claim_evidence(influence)
+
+    source_card = load_lesson_card(fresh_store, source_ref)
+    assert source_card.lesson_id == authority.selected_memory_refs[0]
+    events = _memory_trace(ctx.run)
+    memory_event_index = next(
+        index for index, event in enumerate(events) if event.event == "MEMORY_AUTHORITY_RECORDED"
+    )
+    first_node_index = next(
+        index for index, event in enumerate(events) if event.event == "NODE_STARTED"
+    )
+    memory_event = events[memory_event_index]
+    assert memory_event_index < first_node_index
+    assert memory_event.refs.inputs == [request_ref, source_ref, influence_ref]
+    assert memory_event.refs.outputs == [authority_ref, influence_ref]
+
+
+def test_executor_requires_current_memory_index_and_runtime_applicability_scope(
+    tmp_path: Path, scoped_memory_workflow
+) -> None:
+    ctx, _registry, workflow, initial = scoped_memory_workflow
+    ctx, _source_ref, _request_ref = _admit_balanced_memory(tmp_path, ctx, workflow, initial)
+    admission = ctx.memory_use_admission
+    assert admission is not None and admission.selected_memory is not None
+    registry = admission.retrieval_registry
+    assert registry is not None
+
+    assert registry.invalidate(admission.selected_memory.memory.memory_id, "test invalidation")
+    with pytest.raises(ValueError, match="memory_authority_current_index_selection_mismatch"):
+        _execute_memory_workflow("sync", ctx, _registry, workflow, initial)
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+
+
+def test_executor_rejects_caller_selected_memory_tenant_hash(
+    tmp_path: Path, scoped_memory_workflow
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    ctx, _source_ref, _request_ref = _admit_balanced_memory(tmp_path, ctx, workflow, initial)
+    admission = ctx.memory_use_admission
+    assert admission is not None
+    context = admission.applicability_context
+    changed = context.model_copy(update={"tenant_hash": "caller-selected-foreign-hash"})
+    ctx = replace(
+        ctx,
+        memory_use_admission=admission.model_copy(update={"applicability_context": changed}),
+    )
+    with pytest.raises(ValueError, match="memory_authority_applicability_runtime_binding_mismatch"):
+        _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+
+
+def test_executor_uses_runtime_admission_time_not_admission_context_clock(
+    tmp_path: Path, scoped_memory_workflow, monkeypatch
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    ctx, _source_ref, _request_ref = _admit_balanced_memory(tmp_path, ctx, workflow, initial)
+    admission = ctx.memory_use_admission
+    assert admission is not None
+    caller_time = admission.applicability_context.now + timedelta(days=300)
+    context = admission.applicability_context.model_copy(update={"now": caller_time})
+    ctx = replace(
+        ctx,
+        memory_use_admission=admission.model_copy(update={"applicability_context": context}),
+    )
+    runtime_time = datetime.now(UTC)
+    monkeypatch.setattr(sync_executor, "_memory_application_now", lambda: runtime_time)
+
+    result = _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+
+    influence_ref = ArtifactRef.model_validate(result.state.params["memory_influence_record_ref"])
+    influence = MemoryInfluenceRecord.model_validate_json(ctx.store.get_bytes(influence_ref))
+    assert influence.metadata["applicability_evaluated_at"] == runtime_time.isoformat()
+    assert influence.metadata["applicability_evaluated_at"] != caller_time.isoformat()
+
+
+@pytest.mark.parametrize("backend", ["sync", "async"])
+def test_executor_refuses_memory_expired_before_first_application_without_nodes(
+    tmp_path: Path, scoped_memory_workflow, backend: str
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    expires_at = datetime.now(UTC) + timedelta(milliseconds=50)
+    ctx, _source_ref, _request_ref = _admit_balanced_memory(
+        tmp_path, ctx, workflow, initial, expires_at=expires_at
+    )
+    assert ctx.run.run_manifest.started_at < expires_at
+    wait_seconds = max(0.0, (expires_at - datetime.now(UTC)).total_seconds() + 0.02)
+    if wait_seconds:
+        sleep(wait_seconds)
+
+    with pytest.raises(
+        ValueError,
+        match="memory_authority_source_expired_before_application",
+    ):
+        _execute_memory_workflow(backend, ctx, registry, workflow, initial)
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+
+
+@pytest.mark.parametrize("backend", ["sync", "async"])
+def test_executor_rechecks_memory_expiry_after_authority_cas_before_owner_event(
+    tmp_path: Path, scoped_memory_workflow, backend: str, monkeypatch
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    expires_at = datetime.now(UTC) + timedelta(seconds=2)
+    ctx, _source_ref, _request_ref = _admit_balanced_memory(
+        tmp_path, ctx, workflow, initial, expires_at=expires_at
+    )
+    application_times: list[datetime] = []
+    actual_clock = sync_executor._memory_application_now
+
+    def capture_runtime_time() -> datetime:
+        current = actual_clock()
+        application_times.append(current)
+        return current
+
+    monkeypatch.setattr(sync_executor, "_memory_application_now", capture_runtime_time)
+    persist_authority = sync_executor._persist_memory_authority_record
+    cas_returned = False
+
+    def hold_authority_handoff_until_expired(*args, **kwargs):
+        nonlocal cas_returned
+        authority_ref = persist_authority(*args, **kwargs)
+        cas_returned = True
+        if application_times and application_times[0] < expires_at:
+            delay = (expires_at - datetime.now(UTC)).total_seconds() + 0.02
+            if delay > 0:
+                sleep(delay)
+        return authority_ref
+
+    monkeypatch.setattr(
+        sync_executor,
+        "_persist_memory_authority_record",
+        hold_authority_handoff_until_expired,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="memory_authority_source_expired_before_application",
+    ):
+        _execute_memory_workflow(backend, ctx, registry, workflow, initial)
+
+    assert cas_returned is True
+    assert len(application_times) == 2
+    assert application_times[0] < expires_at < application_times[1]
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+
+
+def test_executor_rejects_nonverified_memory_status_before_first_influence(
+    tmp_path: Path, scoped_memory_workflow
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    ctx, _source_ref, _request_ref = _admit_balanced_memory(
+        tmp_path,
+        ctx,
+        workflow,
+        initial,
+        source_status=MemorySourceStatus.CANDIDATE_UNVERIFIED,
+    )
+    with pytest.raises(ValueError, match="memory_authority_source_status_not_verified"):
+        _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+
+
+def test_executor_rejects_noncanonical_memory_future_authorities_before_first_influence(
+    tmp_path: Path, scoped_memory_workflow
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    ctx, _source_ref, _request_ref = _admit_balanced_memory(
+        tmp_path,
+        ctx,
+        workflow,
+        initial,
+        authoritative_for=("future_search", "current_claim_authority"),
+    )
+    with pytest.raises(ValueError, match="memory_authority_source_status_not_verified"):
+        _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+    assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+        event.event for event in _memory_trace(ctx.run)
+    )
+
+
+def test_executor_replays_exact_memory_owner_event_after_expiry_and_index_invalidation(
+    tmp_path: Path, scoped_memory_workflow
+) -> None:
+    ctx, _registry, workflow, initial = scoped_memory_workflow
+    expires_at = datetime.now(UTC) + timedelta(seconds=3)
+    ctx, source_ref, request_ref = _admit_balanced_memory(
+        tmp_path, ctx, workflow, initial, expires_at=expires_at
+    )
+
+    produced_state, publication = _ensure_memory_authority_for_serious_output(
+        ctx,
+        initial,
+        workflow_id=workflow.workflow_id,
+    )
+    assert publication is not None and publication.influence_ref is not None
+    influence = MemoryInfluenceRecord.model_validate_json(
+        ctx.store.get_bytes(publication.influence_ref)
+    )
+    assert datetime.fromisoformat(influence.metadata["applicability_evaluated_at"]) < expires_at
+    _emit_workflow_memory_authority(ctx, publication)
+    registry = ctx.memory_use_admission.retrieval_registry
+    assert registry is not None
+    selected = ctx.memory_use_admission.selected_memory
+    assert selected is not None
+    assert registry.invalidate(selected.memory.memory_id, "invalidated after admitted event")
+    wait_seconds = max(0.0, (expires_at - datetime.now(UTC)).total_seconds() + 0.02)
+    if wait_seconds:
+        sleep(wait_seconds)
+
+    replayed_state, replay_publication = _ensure_memory_authority_for_serious_output(
+        ctx,
+        produced_state,
+        workflow_id=workflow.workflow_id,
+    )
+    assert replay_publication is None
+    assert (
+        replayed_state.params["memory_authority_record_ref"]
+        == produced_state.params["memory_authority_record_ref"]
+    )
+    assert (
+        replayed_state.params["memory_influence_record_ref"]
+        == produced_state.params["memory_influence_record_ref"]
+    )
+    (memory_event,) = [
+        event for event in _memory_trace(ctx.run) if event.event == "MEMORY_AUTHORITY_RECORDED"
+    ]
+    assert memory_event.refs.inputs == [
+        request_ref,
+        source_ref,
+        publication.influence_ref,
+    ]
+    assert sum(event.event == "MEMORY_AUTHORITY_RECORDED" for event in _memory_trace(ctx.run)) == 1
+
+    forged_state = produced_state.model_copy(deep=True)
+    forged_ref = ArtifactRef.model_validate(forged_state.params["memory_influence_record_ref"])
+    forged_state.params["memory_influence_record_ref"] = forged_ref.model_copy(
+        update={"manifest_profile_sha256": "0" * 64}
+    ).model_dump(mode="json")
+    with pytest.raises(ValueError, match="memory_authority_history_not_established"):
+        _ensure_memory_authority_for_serious_output(
+            ctx,
+            forged_state,
+            workflow_id=workflow.workflow_id,
+        )
+
+
+@pytest.mark.parametrize(
+    ("case", "refusal"),
+    [
+        ("positive", None),
+        ("missing_typed_intent", "memory_authority_authorized_request_binding_mismatch"),
+        ("missing_active_input", "memory_authority_request_not_active_run_input"),
+        ("foreign_job", "memory_authority_authorized_request_binding_mismatch"),
+    ],
+)
+def test_control_owned_memory_requires_exact_selected_job_request_input(
+    tmp_path: Path, scoped_memory_workflow, case: str, refusal: str | None
+) -> None:
+    ctx, registry, workflow, initial = scoped_memory_workflow
+    ctx, _source_ref, _prior_request_ref = _admit_balanced_memory(tmp_path, ctx, workflow, initial)
+    owner = ctx.run.artifact_tenant_context()
+    assert owner is not None and owner.cell_id is not None
+    control_job_id = "control-job-memory"
+    job_run_id = "control-run-memory"
+    ctx.run.update_manifest(control_job_id=control_job_id)
+    request_ref = ctx.store.put_json(
+        {
+            "run_id": job_run_id,
+            "tenant_id": owner.tenant_id,
+            "cell_id": owner.cell_id,
+            "memory_use_intent": "advisory_run_memory.v1",
+            "nl_request_snapshot": {
+                "schema_version": "polisyos.runtime.control_nl_request_snapshot.v6",
+                "request": {"memory_use_intent": "advisory_run_memory.v1"},
+            },
+        },
+        ArtifactWriteOptions(
+            kind="runtime.control_job_payload.natural_language_run",
+            media_type="application/json",
+            schema=SchemaInfo(name="polisyos.runtime.ControlJobPayload", version="1.0"),
+            tenant_context=owner,
+        ),
+        return_selected_profile=True,
+    )
+    source_admission = ctx.memory_use_admission
+    assert source_admission is not None
+    typed_request = AuthorizedNLAdvisoryMemoryRequest(
+        control_job_id="foreign-job" if case == "foreign_job" else control_job_id,
+        job_run_id=job_run_id,
+        tenant_id=owner.tenant_id,
+        cell_id=owner.cell_id,
+        actor_subject=source_admission.actor_subject,
+        authorized_request_ref=request_ref,
+    )
+    admission = MemoryUseAdmission(
+        run_id=source_admission.run_id,
+        tenant_id=owner.tenant_id,
+        cell_id=owner.cell_id,
+        actor_subject=source_admission.actor_subject,
+        authorized_nl_request=(None if case == "missing_typed_intent" else typed_request),
+        retrieval_registry=source_admission.retrieval_registry,
+        authorized_request_ref=request_ref,
+        applicability_context=source_admission.applicability_context,
+        selected_memory=source_admission.selected_memory,
+        retrieval_event=source_admission.retrieval_event,
+    )
+    if case != "missing_active_input":
+        ctx.run.add_input(request_ref)
+    ctx = replace(ctx, memory_use_admission=admission)
+
+    if refusal is not None:
+        with pytest.raises(ValueError, match=refusal):
+            _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+        assert not {"MEMORY_AUTHORITY_RECORDED", "NODE_STARTED"}.intersection(
+            event.event for event in _memory_trace(ctx.run)
+        )
+        return
+
+    result = _execute_memory_workflow("sync", ctx, registry, workflow, initial)
+    assert result.report.status == "ok"
+    (memory_event,) = [
+        event for event in _memory_trace(ctx.run) if event.event == "MEMORY_AUTHORITY_RECORDED"
+    ]
+    assert memory_event.refs.inputs[0] == request_ref
+    assert memory_event.refs.inputs[0].manifest_profile_sha256 is not None
+
+
+@pytest.mark.parametrize("backend", ["sync", "async"])
+def test_executor_refuses_runtime_selected_memory_owned_by_another_tenant(
+    tmp_path: Path, scoped_memory_workflow, backend: str
+) -> None:
+    source_ctx, registry, workflow, source_state = scoped_memory_workflow
+    source_ctx, source_ref, _source_request_ref = _admit_balanced_memory(
+        tmp_path, source_ctx, workflow, source_state
+    )
+    source_admission = source_ctx.memory_use_admission
+    assert source_admission is not None
+    assert source_admission.selected_memory is not None
+    assert source_admission.retrieval_event is not None
+
+    foreign_tenant = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    foreign_cell = "cell-foreign-memory"
+    foreign_run_id = "R_foreign_memory_use"
+    with tenant_scope(None, tenant_id=foreign_tenant, cell_id=foreign_cell):
+        foreign_ctx = _start_scoped_memory_run(
+            tmp_path / "cas",
+            tenant=foreign_tenant,
+            cell=foreign_cell,
+            run_id=foreign_run_id,
+        )
+        owner = foreign_ctx.run.artifact_tenant_context()
+        assert owner is not None
+        request_ref = foreign_ctx.store.put_json(
+            {
+                "run_id": foreign_run_id,
+                "tenant_id": owner.tenant_id,
+                "cell_id": owner.cell_id,
+                "memory_use_intent": "advisory_run_memory.v1",
+                "nl_request_snapshot": {
+                    "schema_version": "polisyos.runtime.control_nl_request_snapshot.v6",
+                    "request": {"memory_use_intent": "advisory_run_memory.v1"},
+                },
+            },
+            ArtifactWriteOptions(
+                kind="runtime.control_job_payload.natural_language_run",
+                media_type="application/json",
+                schema=SchemaInfo(name="polisyos.runtime.ControlJobPayload", version="1.0"),
+                tenant_context=owner,
+            ),
+            return_selected_profile=True,
+        )
+        foreign_context = source_admission.applicability_context.model_copy(
+            update={
+                "run_id": foreign_run_id,
+                "tenant_hash": anonymize_tenant_id(owner.tenant_id),
+                "now": foreign_ctx.run.run_manifest.started_at,
+            }
+        )
+        foreign_event = source_admission.retrieval_event.model_copy(
+            update={"run_id": foreign_run_id}
+        )
+        foreign_admission = MemoryUseAdmission(
+            run_id=foreign_run_id,
+            tenant_id=owner.tenant_id,
+            cell_id=owner.cell_id,
+            actor_subject=source_admission.actor_subject,
+            retrieval_registry=source_admission.retrieval_registry,
+            authorized_request_ref=request_ref,
+            applicability_context=foreign_context,
+            selected_memory=source_admission.selected_memory,
+            retrieval_event=foreign_event,
+            contamination_policy=source_admission.contamination_policy,
+        )
+        foreign_ctx = replace(foreign_ctx, memory_use_admission=foreign_admission)
+        foreign_state = ExperimentState(
+            run_id=foreign_run_id,
+            execution_profile="production",
+            inputs={"registry_bundle_ref": foreign_ctx.run.run_manifest.registry_bundle},
+        )
+
+        with pytest.raises(ValueError, match="memory_authority_current_index_selection_mismatch"):
+            _execute_memory_workflow(backend, foreign_ctx, registry, workflow, foreign_state)
+
+        assert not {
+            "MEMORY_AUTHORITY_RECORDED",
+            "NODE_STARTED",
+            "RUN_FINALIZED",
+        }.intersection(event.event for event in _memory_trace(foreign_ctx.run))
+        foreign_store = FileSystemCAS(tmp_path / "cas").for_tenant(foreign_tenant, foreign_cell)
+        with pytest.raises(OSError):
+            foreign_store.get_bytes(source_ref)
 
 
 def _start_scoped_memory_run(

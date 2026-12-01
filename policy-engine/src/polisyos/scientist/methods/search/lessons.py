@@ -841,7 +841,7 @@ class LessonRegistry:
             self._normalize_card(card, resolved_context=target)
         )
         card_ref = _write_lesson_card(
-            self._store, normalized_card, inputs=inputs, return_selected_profile=bool(inputs)
+            self._store, normalized_card, inputs=inputs, return_selected_profile=True
         )
         if snapshot is None:
             snapshot = self.index_snapshot(context=target)

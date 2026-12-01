@@ -16,7 +16,14 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from polisyos.common.logger import get_logger
-from polisyos.core.artifacts import ArtifactWriteOptions, FileSystemCAS
+from polisyos.core.artifacts import (
+    ArtifactWriteOptions,
+    FileSystemCAS,
+    artifact_ref_for_manifest,
+    input_ref_from_artifact_ref,
+    load_core_json_artifact,
+    read_core_manifest_profile,
+)
 from polisyos.core.artifacts.manifest import (
     ArtifactRef,
     InputRef,
@@ -32,6 +39,10 @@ from polisyos.core.contracts.skip_blockers import (
     classify_optional_analytic_node,
 )
 from polisyos.data_forge.read_api.academic import retained_skg_source_binding
+from polisyos.runtime.quality.memory_influence import (
+    MemoryInfluenceRecord,
+    assert_memory_influence_not_claim_evidence,
+)
 from polisyos.scientist.methods.research_dag.persistence import persist_research_dag
 from polisyos.scientist.methods.research_dag.projections import (
     SELECTED_RESEARCH_DAG_WORKFLOWS,
@@ -113,17 +124,30 @@ from polisyos.scientist.orchestration.engine.telemetry import (
 )
 from polisyos.scientist.orchestration.engine.workflow_spec import ErrorPolicy
 from polisyos.scientist.orchestration.memory.authority import (
+    MEMORY_INFLUENCE_RECORD_KIND,
+    MEMORY_INFLUENCE_SCHEMA,
+    MemoryUseAdmission,
     _load_memory_authority_artifact,
     _persist_memory_authority_record,
     _revalidate_memory_authority_record,
+    _verify_retained_memory_advisory_source,
     assert_memory_authority_for_serious_output,
+    build_memory_use_authority_record,
     build_no_memory_abstention_record,
+    prepare_verified_memory_advisory,
+    verify_memory_advisory_source,
+)
+from polisyos.scientist.orchestration.memory.balanced import (
+    BalancedMemoryApplicability,
+    BalancedMemoryRecord,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from polisyos.core.artifacts import ArtifactTenantContextInfo
     from polisyos.data_forge.read_api.academic import PreparedSKGRead
+    from polisyos.scientist.methods.search.lessons import LessonCard
     from polisyos.scientist.orchestration.engine.checkpoint import (
         CheckpointHook,
         CheckpointPublicationBudget,
@@ -133,6 +157,7 @@ if TYPE_CHECKING:
     from polisyos.scientist.orchestration.engine.state import ExperimentState
     from polisyos.scientist.orchestration.engine.workflow_spec import NodeInvocation, WorkflowSpec
     from polisyos.scientist.orchestration.memory.authority import MemoryAuthorityRecord
+    from polisyos.scientist.orchestration.memory.contracts import ReflexiveMemoryEvent
 
 _CACHE_BYPASS_DISABLED = 1
 _CACHE_BYPASS_KEY_ERROR = 2
@@ -186,8 +211,21 @@ _NODE_EXECUTION_ERRORS = _EXECUTOR_DEGRADED_ERRORS
 _SERIOUS_EXECUTION_PROFILES = frozenset({"research", "governed", "production"})
 _MEMORY_AUTHORITY_RECORD_PARAM = "memory_authority_record"
 _MEMORY_AUTHORITY_REF_PARAM = "memory_authority_record_ref"
+_MEMORY_INFLUENCE_REF_PARAM = "memory_influence_record_ref"
 _MEMORY_AUTHORITY_PHASE = "scientist.memory.authority"
 _MEMORY_AUTHORITY_EVENT = "MEMORY_AUTHORITY_RECORDED"
+
+
+@dataclass(frozen=True, slots=True)
+class _MemoryAuthorityPublication:
+    """Fresh runtime-owned memory records and their exact trace inputs."""
+
+    record: MemoryAuthorityRecord
+    authority_ref: ArtifactRef
+    influence_ref: ArtifactRef | None = None
+    input_refs: tuple[ArtifactRef, ...] = ()
+    memory_admission: MemoryUseAdmission | None = None
+    workflow_id: str | None = None
 
 
 class _WorkflowResumeFrontierUnreconciledError(ValueError):
@@ -1067,12 +1105,150 @@ def _string_mapping_param(state: ExperimentState, key: str) -> dict[str, str]:
     }
 
 
+def _fresh_admitted_memory_source(
+    ctx: ExecutionContext,
+    state: ExperimentState,
+    *,
+    owner: ArtifactTenantContextInfo | None,
+    workflow_id: str,
+    admission: MemoryUseAdmission,
+    application_at: datetime,
+    retained: bool = False,
+) -> (
+    tuple[
+        ArtifactRef,
+        BalancedMemoryRecord,
+        BalancedMemoryApplicability,
+        ReflexiveMemoryEvent,
+        LessonCard,
+    ]
+    | None
+):
+    """Adapt the shared fresh-source verifier to the legacy executor tuple."""
+    verify = _verify_retained_memory_advisory_source if retained else verify_memory_advisory_source
+    source = verify(
+        ctx.run,
+        run_id=state.run_id,
+        workflow_id=workflow_id,
+        admission=admission,
+        application_at=application_at,
+    )
+    if source is None:
+        return None
+    return (
+        source.source_ref,
+        source.memory,
+        source.applicability,
+        source.retrieval_event,
+        source.lesson,
+    )
+
+
+def _memory_application_now() -> datetime:
+    """Return the current time from the Runtime consumer at first application."""
+    return datetime.now(UTC)
+
+
+def _retained_memory_application_time(
+    ctx: ExecutionContext,
+    admission: MemoryUseAdmission,
+) -> datetime:
+    """Resolve the original decision time only from the exact owned replay event."""
+    selected = admission.selected_memory
+    source_ref = selected.source_artifact_ref if selected is not None else None
+    if source_ref is None or source_ref.manifest_profile_sha256 is None:
+        raise ValueError("memory_authority_history_not_established")
+    trace = ctx.run._read_active_runtime_owner_trace()
+    prior_events = [
+        event
+        for event in trace
+        if event.phase == _MEMORY_AUTHORITY_PHASE and event.event == _MEMORY_AUTHORITY_EVENT
+    ]
+    if len(prior_events) != 1:
+        raise ValueError("memory_authority_history_not_established")
+    (event,) = prior_events
+    owner = ctx.run.artifact_tenant_context()
+    if (
+        owner is None
+        or event.worker_invocation_id is not None
+        or (event.tenant_id, event.cell_id) != (owner.tenant_id, owner.cell_id)
+    ):
+        raise ValueError("memory_authority_history_not_established")
+    authority_outputs = [
+        reference
+        for reference in event.refs.outputs
+        if reference.kind == "scientist.memory_authority_record"
+    ]
+    influence_outputs = [
+        reference
+        for reference in event.refs.outputs
+        if reference.kind == MEMORY_INFLUENCE_RECORD_KIND
+    ]
+    if (
+        len(authority_outputs) != 1
+        or len(influence_outputs) != 1
+        or event.refs.outputs != [*authority_outputs, *influence_outputs]
+    ):
+        raise ValueError("memory_authority_history_not_established")
+    (influence_ref,) = influence_outputs
+    expected_inputs = [admission.authorized_request_ref, source_ref, influence_ref]
+    if influence_ref.manifest_profile_sha256 is None or event.refs.inputs != expected_inputs:
+        raise ValueError("memory_authority_history_not_established")
+    try:
+        manifest, _profile = read_core_manifest_profile(ctx.store, influence_ref)
+        influence = MemoryInfluenceRecord.model_validate(
+            load_core_json_artifact(ctx.store, influence_ref)
+        )
+        raw_at = influence.metadata.get("applicability_evaluated_at")
+        if not isinstance(raw_at, str):
+            raise ValueError("memory_authority_history_not_established")
+        application_at = datetime.fromisoformat(raw_at.replace("Z", "+00:00"))
+        if application_at.tzinfo is None or application_at.utcoffset() is None:
+            raise ValueError("memory_authority_history_not_established")
+        application_at = application_at.astimezone(UTC)
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        raise ValueError("memory_authority_history_not_established") from error
+    floor_at = application_at.replace(microsecond=0)
+    expected_manifest_inputs = (
+        input_ref_from_artifact_ref(
+            admission.authorized_request_ref,
+            role="authorized_memory_use_request",
+        ),
+        input_ref_from_artifact_ref(source_ref, role="balanced_memory_source"),
+    )
+    try:
+        persisted_applicability = BalancedMemoryApplicability.model_validate(
+            influence.metadata.get("applicability")
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError("memory_authority_history_not_established") from error
+    if (
+        manifest.kind != MEMORY_INFLUENCE_RECORD_KIND
+        or manifest.media_type != "application/json"
+        or manifest.artifact_schema != MEMORY_INFLUENCE_SCHEMA
+        or tuple(manifest.inputs or ()) != expected_manifest_inputs
+        or influence.run_id != ctx.run.run_manifest.run_id
+        or influence.memory_id != selected.memory.memory_id
+        or influence.metadata.get("authorized_request_ref")
+        != admission.authorized_request_ref.model_dump(mode="json")
+        or influence.metadata.get("selected_source_ref") != source_ref.model_dump(mode="json")
+        or influence.applicability_reasons != persisted_applicability.reasons
+        or influence.scope != persisted_applicability.scope
+        or influence.emitted_at.astimezone(UTC) < application_at
+        or event.ts.astimezone(UTC) < floor_at
+        or manifest.created_at.astimezone(UTC) < floor_at
+    ):
+        raise ValueError("memory_authority_history_not_established")
+    return application_at.astimezone(UTC)
+
+
 def _ensure_memory_authority_for_serious_output(
     ctx: ExecutionContext,
     state: ExperimentState,
     *,
+    workflow_id: str,
     publication_budget: CheckpointPublicationBudget | None = None,
-) -> tuple[ExperimentState, tuple[MemoryAuthorityRecord, ArtifactRef] | None]:
+) -> tuple[ExperimentState, _MemoryAuthorityPublication | None]:
     """Prepare verified memory state and any new record for the active run owner."""
     owner = ctx.run.artifact_tenant_context()
     if state.run_id != ctx.run.run_manifest.run_id:
@@ -1100,6 +1276,7 @@ def _ensure_memory_authority_for_serious_output(
             "retrieval_event_refs",
             "memory_retrieval_event_refs",
             "retrieved_memory_refs",
+            "memory_use_admission",
         )
     ):
         if owned_tenant_id is None or owned_cell_id is None:
@@ -1116,15 +1293,56 @@ def _ensure_memory_authority_for_serious_output(
         for event in trace[:first_node]
         if event.phase == _MEMORY_AUTHORITY_PHASE and event.event == _MEMORY_AUTHORITY_EVENT
     ]
+    admission = ctx.memory_use_admission
+    application_at = None
+    if admission is not None:
+        if admission.selected_memory is not None and prior_memory_events:
+            application_at = _retained_memory_application_time(ctx, admission)
+        else:
+            application_at = _memory_application_now()
+        if application_at is None:
+            raise ValueError("memory_authority_application_time_not_established")
+    selected_source = (
+        _fresh_admitted_memory_source(
+            ctx,
+            state,
+            owner=owner,
+            workflow_id=workflow_id,
+            admission=admission,
+            application_at=application_at,
+            retained=bool(prior_memory_events),
+        )
+        if admission is not None
+        else None
+    )
+    if admission is not None and admission.selected_memory is not None and selected_source is None:
+        raise ValueError("memory_authority_source_not_established")
+
     producer_ref = None
+    producer_influence_ref = None
     if len(prior_memory_events) == 1:
         (memory_event,) = prior_memory_events
+        authority_outputs = [
+            reference
+            for reference in memory_event.refs.outputs
+            if reference.kind == "scientist.memory_authority_record"
+        ]
+        influence_outputs = [
+            reference
+            for reference in memory_event.refs.outputs
+            if reference.kind == MEMORY_INFLUENCE_RECORD_KIND
+        ]
         if (
-            len(memory_event.refs.outputs) == 1
+            len(authority_outputs) == 1
+            and len(influence_outputs) <= 1
+            and len(memory_event.refs.outputs) == len(authority_outputs) + len(influence_outputs)
+            and memory_event.refs.outputs == [*authority_outputs, *influence_outputs]
             and memory_event.worker_invocation_id is None
             and (memory_event.tenant_id, memory_event.cell_id) == (owned_tenant_id, owned_cell_id)
         ):
-            (producer_ref,) = memory_event.refs.outputs
+            (producer_ref,) = authority_outputs
+            if influence_outputs:
+                (producer_influence_ref,) = influence_outputs
     supplied_record = None
     if _MEMORY_AUTHORITY_RECORD_PARAM in state.params:
         supplied_record = _revalidate_memory_authority_record(
@@ -1134,14 +1352,26 @@ def _ensure_memory_authority_for_serious_output(
             cell_id=cell_id,
         )
         try:
-            selector = ArtifactRef.model_validate(state.params.get(_MEMORY_AUTHORITY_REF_PARAM))
+            selector = ArtifactRef.model_validate(
+                state.params.get(_MEMORY_AUTHORITY_REF_PARAM), strict=True
+            )
         except ValueError as error:
             raise ValueError("memory_authority_producer_not_established") from error
         if selector != producer_ref:
             raise ValueError("memory_authority_producer_not_established")
     elif _MEMORY_AUTHORITY_REF_PARAM in state.params:
         raise ValueError("memory_authority_history_not_established")
-    authority_to_record = None
+    if _MEMORY_INFLUENCE_REF_PARAM in state.params:
+        try:
+            influence_selector = ArtifactRef.model_validate(
+                state.params[_MEMORY_INFLUENCE_REF_PARAM], strict=True
+            )
+        except ValueError as error:
+            raise ValueError("memory_authority_history_not_established") from error
+        if influence_selector != producer_influence_ref:
+            raise ValueError("memory_authority_history_not_established")
+    publication = None
+    influence_ref = producer_influence_ref
     if producer_ref is not None:
         record_ref = producer_ref
         record = _load_memory_authority_artifact(
@@ -1154,59 +1384,208 @@ def _ensure_memory_authority_for_serious_output(
         )
         if supplied_record is not None and supplied_record != record:
             raise ValueError("memory_authority_evidence_mismatch")
-        authorized = assert_memory_authority_for_serious_output(record, replay_surface_empty=True)
+        if record.memory_used != (selected_source is not None):
+            raise ValueError("memory_authority_evidence_mismatch")
+        if selected_source is None:
+            if (
+                producer_influence_ref is not None
+                or record.authority_kind != "no_memory_abstention"
+            ):
+                raise ValueError("memory_authority_evidence_mismatch")
+            expected_event_inputs = (
+                [admission.authorized_request_ref] if admission is not None else []
+            )
+            if memory_event.refs.inputs != expected_event_inputs:
+                raise ValueError("memory_authority_history_not_established")
+        else:
+            if producer_influence_ref is None or record.authority_kind != "memory_use_authority":
+                raise ValueError("memory_authority_evidence_mismatch")
+            source_ref, memory, applicability, event, _lesson = selected_source
+            if (
+                record.selected_memory_refs != [memory.memory_id]
+                or record.retrieval_event_refs != [event.event_id]
+                or record.applicability_refs != [str(producer_influence_ref.artifact_id)]
+            ):
+                raise ValueError("memory_authority_evidence_mismatch")
+            influence_manifest = ctx.store.get_manifest(producer_influence_ref)
+            influence_record = MemoryInfluenceRecord.model_validate(
+                load_core_json_artifact(ctx.store, producer_influence_ref)
+            )
+            assert_memory_influence_not_claim_evidence(influence_record)
+            expected_manifest_inputs = (
+                input_ref_from_artifact_ref(
+                    admission.authorized_request_ref,
+                    role="authorized_memory_use_request",
+                ),
+                input_ref_from_artifact_ref(source_ref, role="balanced_memory_source"),
+            )
+            if (
+                influence_manifest.kind != MEMORY_INFLUENCE_RECORD_KIND
+                or influence_manifest.artifact_schema != MEMORY_INFLUENCE_SCHEMA
+                or tuple(influence_manifest.inputs or ()) != expected_manifest_inputs
+                or (influence_record.run_id, influence_record.memory_id)
+                != (state.run_id, memory.memory_id)
+                or influence_record.applicability_reasons != applicability.reasons
+                or influence_record.scope != applicability.scope
+                or tuple(influence_record.influence_modes)
+                != tuple(mode.value for mode in applicability.influence_modes)
+                or influence_record.metadata.get("applicability")
+                != applicability.model_dump(mode="json")
+            ):
+                raise ValueError("memory_authority_influence_record_mismatch")
+            expected_event_inputs = [
+                admission.authorized_request_ref,
+                source_ref,
+                producer_influence_ref,
+            ]
+            if memory_event.refs.inputs != expected_event_inputs:
+                raise ValueError("memory_authority_history_not_established")
+        authorized = assert_memory_authority_for_serious_output(
+            record, replay_surface_empty=record.replay_surface_empty
+        )
     else:
         if first_node != len(trace) or prior_memory_events:
             raise ValueError("memory_authority_history_not_established")
-        record = build_no_memory_abstention_record(
-            run_id=state.run_id,
-            tenant_id=tenant_id,
-            cell_id=cell_id,
-            replay_surface_empty=True,
-            prompt_authority_refs=_prompt_authority_refs_for_memory(state),
-            tool_authority_refs=_tool_authority_refs_for_memory(),
-            contamination_checks=_contamination_checks_for_memory(
-                state, tenant_id=tenant_id, cell_id=cell_id
-            ),
-            emission_order=0,
-            serious_output_influence_order=1,
+        input_refs: list[ArtifactRef] = []
+        influence_ref = None
+        if admission is not None and selected_source is None:
+            input_refs.append(admission.authorized_request_ref)
+        if selected_source is None:
+            record = build_no_memory_abstention_record(
+                run_id=state.run_id,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                replay_surface_empty=True,
+                prompt_authority_refs=_prompt_authority_refs_for_memory(state),
+                tool_authority_refs=_tool_authority_refs_for_memory(),
+                contamination_checks=_contamination_checks_for_memory(
+                    state, tenant_id=tenant_id, cell_id=cell_id
+                ),
+                emission_order=0,
+                serious_output_influence_order=1,
+                no_memory_reason=(admission.no_memory_reason if admission is not None else None),
+            )
+        else:
+            prepared = prepare_verified_memory_advisory(
+                ctx.run,
+                run_id=state.run_id,
+                workflow_id=workflow_id,
+                admission=admission,
+                application_at=application_at,
+                publication_budget=publication_budget,
+            )
+            if prepared is None:
+                raise ValueError("memory_authority_source_not_established")
+            source_ref = prepared.source.source_ref
+            memory = prepared.source.memory
+            applicability = prepared.source.applicability
+            event = prepared.source.retrieval_event
+            contamination_check = prepared.contamination_check
+            influence_record = prepared.influence_record
+            influence_ref = prepared.influence_ref
+            input_refs.extend((admission.authorized_request_ref, source_ref, influence_ref))
+            record = build_memory_use_authority_record(
+                run_id=state.run_id,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+                selected_memory_refs=[memory.memory_id],
+                retrieval_event_refs=[event.event_id],
+                applicability_refs=[str(influence_ref.artifact_id)],
+                prompt_authority_refs=_prompt_authority_refs_for_memory(state),
+                tool_authority_refs=_tool_authority_refs_for_memory(),
+                contamination_checks=[contamination_check.model_dump(mode="python")],
+                emission_order=0,
+                serious_output_influence_order=1,
+            )
+        authorized = assert_memory_authority_for_serious_output(
+            record, replay_surface_empty=record.replay_surface_empty
         )
-        authorized = assert_memory_authority_for_serious_output(record, replay_surface_empty=True)
         if publication_budget is not None:
             publication_budget.require_active("workflow_memory_authority")
-        record_ref = _persist_memory_authority_record(ctx.store, authorized, tenant_context=owner)
+        record_inputs = [
+            input_ref_from_artifact_ref(reference, role="memory_authority_basis")
+            for reference in input_refs
+        ]
+        record_ref = _persist_memory_authority_record(
+            ctx.store,
+            authorized,
+            tenant_context=owner,
+            inputs=record_inputs,
+        )
         if record_ref.manifest_profile_sha256 is None:
             raise ValueError("memory_authority_producer_not_established")
         if publication_budget is not None:
             publication_budget.require_active(
                 "workflow_memory_authority", execution_state="unknown"
             )
-        authority_to_record = (authorized, record_ref)
+        publication = _MemoryAuthorityPublication(
+            authorized,
+            record_ref,
+            influence_ref,
+            tuple(input_refs),
+            memory_admission=admission if authorized.memory_used else None,
+            workflow_id=workflow_id,
+        )
     next_state = branch_state(
         state,
         write_paths=(
             f"params.{_MEMORY_AUTHORITY_RECORD_PARAM}",
             f"params.{_MEMORY_AUTHORITY_REF_PARAM}",
+            f"params.{_MEMORY_INFLUENCE_REF_PARAM}",
         ),
     ).state
     next_state.params[_MEMORY_AUTHORITY_RECORD_PARAM] = authorized.to_trace_dict()
     next_state.params[_MEMORY_AUTHORITY_REF_PARAM] = record_ref.model_dump(mode="json")
-    return next_state, authority_to_record
+    if producer_influence_ref is not None:
+        influence_ref = producer_influence_ref
+    if influence_ref is not None:
+        next_state.params[_MEMORY_INFLUENCE_REF_PARAM] = influence_ref.model_dump(mode="json")
+    return next_state, publication
 
 
 def _emit_workflow_memory_authority(
-    ctx: ExecutionContext, record: MemoryAuthorityRecord, reference: ArtifactRef
+    ctx: ExecutionContext, publication: _MemoryAuthorityPublication
 ) -> None:
+    if publication.record.memory_used:
+        admission = publication.memory_admission
+        if admission is None or publication.workflow_id is None:
+            raise ValueError("memory_authority_publication_currentness_not_established")
+        application_at = _memory_application_now()
+        source = verify_memory_advisory_source(
+            ctx.run,
+            run_id=publication.record.run_id,
+            workflow_id=publication.workflow_id,
+            admission=admission,
+            application_at=application_at,
+        )
+        if source is None or publication.influence_ref is None:
+            raise ValueError("memory_authority_publication_currentness_not_established")
+        expected_inputs = (
+            admission.authorized_request_ref,
+            source.source_ref,
+            publication.influence_ref,
+        )
+        if (
+            publication.input_refs != expected_inputs
+            or publication.record.selected_memory_refs != [source.memory.memory_id]
+            or publication.record.retrieval_event_refs != [source.retrieval_event.event_id]
+            or publication.record.applicability_refs != [str(publication.influence_ref.artifact_id)]
+        ):
+            raise ValueError("memory_authority_publication_source_mismatch")
+    outputs = [publication.authority_ref]
+    if publication.influence_ref is not None:
+        outputs.append(publication.influence_ref)
     ctx.run.emit(
         _MEMORY_AUTHORITY_PHASE,
         _MEMORY_AUTHORITY_EVENT,
-        outputs=[reference],
+        inputs=list(publication.input_refs),
+        outputs=outputs,
         metrics={
             "authority_recorded": 1,
-            "memory_used": int(record.memory_used),
-            "runtime_owned": int(record.runtime_owned),
-            "emission_order": record.emission_order,
-            "serious_output_influence_order": record.serious_output_influence_order,
+            "memory_used": int(publication.record.memory_used),
+            "runtime_owned": int(publication.record.runtime_owned),
+            "emission_order": publication.record.emission_order,
+            "serious_output_influence_order": (publication.record.serious_output_influence_order),
         },
     )
 
@@ -1357,10 +1736,12 @@ class WorkflowExecutor:
         replay_source_ref = state.inputs.get(SNAPSHOT_INPUT_KEY)
         if _requires_workflow_memory_authority(state):
             state, authority_to_record = _ensure_memory_authority_for_serious_output(
-                self._ctx, state
+                self._ctx,
+                state,
+                workflow_id=workflow.workflow_id,
             )
             if authority_to_record is not None:
-                _emit_workflow_memory_authority(self._ctx, *authority_to_record)
+                _emit_workflow_memory_authority(self._ctx, authority_to_record)
 
         initial_state = snapshot_state(state)
         workflow_ref = self._persist_workflow_spec(workflow, return_selected_profile=True)

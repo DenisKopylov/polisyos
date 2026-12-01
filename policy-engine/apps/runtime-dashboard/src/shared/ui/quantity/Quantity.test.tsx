@@ -2,6 +2,10 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { readAuthMeSessionGeneration } from "@/api/hooks/useAuthMe";
+import { queryKeys } from "@/api/queryKeys";
+import type { AuthMePayload } from "@/api/validators";
+import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import {
   lineageGraphFixture,
   profileTrustMetadataFixture,
@@ -166,7 +170,73 @@ describe("Quantity", () => {
       screen.getByTestId("quantity-uncertainty-disputed"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("quantity")).toHaveAccessibleName(/stale/u);
-    expect(screen.getByTestId("quantity")).toHaveAccessibleName(/disputed/u);
+    expect(screen.getByTestId("quantity")).toHaveAccessibleName(
+      /estimate disputed/u,
+    );
+  });
+
+  it("announces an unestablished profile separately from source provenance and estimate disputes", () => {
+    renderWithProviders(
+      <div>
+        <Quantity
+          precision={2}
+          provenanceMode="off"
+          value={{
+            ...verifiedQuantity,
+            lineage: { ...verifiedQuantity.lineage, hash: "sha256:abc" },
+            profile_binding_status: "not_established",
+          }}
+        />
+        <Quantity
+          precision={2}
+          provenanceMode="off"
+          value={{
+            ...verifiedQuantity,
+            lineage: { ...verifiedQuantity.lineage, status: "disputed" },
+            profile_binding_status: "not_established",
+            uncertainty: { disputed: true, identifiability: "unknown" },
+          }}
+        />
+      </div>,
+    );
+
+    const [reported, disputed] = screen.getAllByTestId("quantity");
+    expect(reported).toHaveAccessibleName(
+      "Effect size 0.23 ratio, 95 percent confidence interval 0.15 to 0.31, source reports provenance as verified, Profile binding not established",
+    );
+    expect(disputed).toHaveAccessibleName(
+      "Effect size 0.23 ratio, source reports provenance as disputed, Profile binding not established, estimate disputed",
+    );
+  });
+
+  it("announces a reported source, profile limitation and estimate dispute in Ukrainian", () => {
+    const previousLocale = window.localStorage.getItem(LOCALE_STORAGE_KEY);
+    const previousLanguage = document.documentElement.lang;
+    window.localStorage.setItem(LOCALE_STORAGE_KEY, "uk");
+
+    try {
+      renderWithProviders(
+        <Quantity
+          provenanceMode="off"
+          value={{
+            ...verifiedQuantity,
+            label: "Оцінка ефекту",
+            profile_binding_status: "not_established",
+            uncertainty: { disputed: true, identifiability: "unknown" },
+          }}
+        />,
+      );
+      expect(screen.getByTestId("quantity")).toHaveAccessibleName(
+        /джерело повідомляє про\s+статус походження «перевірено», Прив’язку профілю не встановлено, оцінку оскаржено/u,
+      );
+    } finally {
+      document.documentElement.lang = previousLanguage;
+      if (previousLocale === null) {
+        window.localStorage.removeItem(LOCALE_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
+      }
+    }
   });
 
   it("does not append a ratio unit to percent-formatted values", () => {
@@ -261,16 +331,43 @@ describe("Quantity", () => {
     expect(getSpy).not.toHaveBeenCalled();
   });
 
-  it("opens deep dive from the active popover keyboard path", async () => {
-    const user = userEvent.setup();
-    mockRuntimeGetSuccess({ meta, temporal_scope: null, lineage });
-    renderWithProviders(<Quantity value={verifiedQuantity} precision={2} />);
+  it.each([
+    { name: "Enter", key: "{Enter}" },
+    { name: "Space", key: " " },
+  ])(
+    "opens deep dive from the active popover keyboard path with $name",
+    async ({ key }) => {
+      const user = userEvent.setup();
+      mockRuntimeGetSuccess({ meta, temporal_scope: null, lineage });
+      const { queryClient } = renderWithProviders(
+        <Quantity value={verifiedQuantity} precision={2} />,
+      );
+      await waitFor(() => {
+        expect(queryClient.getQueryState(queryKeys.authMe())?.fetchStatus).toBe(
+          "idle",
+        );
+        expect(
+          readAuthMeSessionGeneration(
+            queryClient.getQueryData<AuthMePayload>(queryKeys.authMe()),
+          ),
+        ).not.toBeNull();
+      });
 
-    await user.tab();
-    await user.keyboard("{Enter}");
-    expect(await screen.findByText("Provenance")).toBeInTheDocument();
+      await user.tab();
+      expect(screen.getByTestId("quantity")).toHaveFocus();
+      await user.keyboard(key);
+      expect(
+        await screen.findByRole("dialog", { name: "Provenance" }),
+      ).toBeVisible();
+      expect(screen.getByTestId("quantity")).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
 
-    await user.keyboard("d");
-    expect(await screen.findByText("Provenance deep dive")).toBeInTheDocument();
-  });
+      await user.keyboard("d");
+      expect(
+        await screen.findByRole("dialog", { name: "Provenance deep dive" }),
+      ).toBeVisible();
+    },
+  );
 });

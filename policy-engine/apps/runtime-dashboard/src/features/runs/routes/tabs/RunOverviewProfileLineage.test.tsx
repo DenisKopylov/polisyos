@@ -127,7 +127,13 @@ describe("RunOverviewProfileLineage", () => {
       "data-profile-binding-status",
       "verified",
     );
-    await user.click(quantityTrigger);
+    await user.tab();
+    const focusedQuantity = screen.getByTestId("quantity");
+    expect(focusedQuantity).toHaveFocus();
+    expect(focusedQuantity).toHaveAccessibleName(
+      /pending provenance available/i,
+    );
+    await user.click(focusedQuantity);
     expect(
       await screen.findByTestId("popover-profile-binding-status"),
     ).toHaveTextContent("verified");
@@ -261,6 +267,7 @@ describe("RunOverviewProfileLineage", () => {
   });
 
   it("keeps source lineage status separate when the profile binding is not established", async () => {
+    const user = userEvent.setup();
     const unprofiledQuantity = {
       ...quantity,
       lineage: {
@@ -277,6 +284,7 @@ describe("RunOverviewProfileLineage", () => {
           temporal_scope: trustScope,
         },
       },
+      uncertainty: { disputed: true, identifiability: "unknown" },
     } as unknown as QuantityValue;
     mocks.useRunFabricDecisionData.mockReturnValue({
       data: {
@@ -323,6 +331,12 @@ describe("RunOverviewProfileLineage", () => {
     expect(screen.getByTestId("profile-binding-status")).toHaveTextContent(
       "Profile binding not established",
     );
+    await user.tab();
+    const focusedQuantity = screen.getByTestId("quantity");
+    expect(focusedQuantity).toHaveFocus();
+    expect(focusedQuantity).toHaveAccessibleName(
+      "Decision cost 120 USD, source reports provenance as verified, Profile binding not established, Freshness Unknown, estimate disputed",
+    );
     expect(within(quantityRow).getAllByRole("button")).toHaveLength(1);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -361,6 +375,9 @@ describe("RunOverviewProfileLineage", () => {
     expect(quantityTrigger).toBeVisible();
     expect(screen.getByTestId("profile-binding-status")).toHaveTextContent(
       "Profile binding not established",
+    );
+    expect(quantityTrigger).toHaveAccessibleName(
+      /source reports provenance as pending, Profile binding not established/i,
     );
     expect(within(quantityRow).getAllByRole("button")).toHaveLength(1);
     expect(

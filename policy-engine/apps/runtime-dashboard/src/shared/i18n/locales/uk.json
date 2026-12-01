@@ -2608,15 +2608,18 @@
       "quantity": {
         "valueLabel": "Значення",
         "aria": {
-          "withCi95": "{label} {value}, 95 percent confidence interval {lower} to {upper}, {status} provenance available",
-          "withoutCi": "{label} {value}, {status} provenance available"
+          "withCi95": "{label} {value}, 95-відсотковий довірчий інтервал від {lower} до {upper}, {status}",
+          "withoutCi": "{label} {value}, {status}",
+          "availableProvenanceStatus": "статус походження «{status}»",
+          "reportedProvenanceStatus": "джерело повідомляє про статус походження «{status}»",
+          "estimateDisputed": "оцінку оскаржено"
         },
         "status": {
-          "verified": "verified",
-          "pending": "pending",
-          "disputed": "disputed",
-          "stale": "stale",
-          "untraced": "untraced"
+          "verified": "перевірено",
+          "pending": "очікує на перевірку",
+          "disputed": "оспорено",
+          "stale": "застаріло",
+          "untraced": "не простежено"
         },
         "kind": {
           "source": "Source",

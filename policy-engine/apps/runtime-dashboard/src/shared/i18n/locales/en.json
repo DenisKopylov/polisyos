@@ -2605,8 +2605,11 @@
       "quantity": {
         "valueLabel": "Value",
         "aria": {
-          "withCi95": "{label} {value}, 95 percent confidence interval {lower} to {upper}, {status} provenance available",
-          "withoutCi": "{label} {value}, {status} provenance available"
+          "withCi95": "{label} {value}, 95 percent confidence interval {lower} to {upper}, {status}",
+          "withoutCi": "{label} {value}, {status}",
+          "availableProvenanceStatus": "{status} provenance available",
+          "reportedProvenanceStatus": "source reports provenance as {status}",
+          "estimateDisputed": "estimate disputed"
         },
         "status": {
           "verified": "verified",

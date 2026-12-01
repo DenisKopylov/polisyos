@@ -360,20 +360,31 @@ function buildQuantityA11yDescription({
   const label =
     quantity.label ?? quantity.metric_id ?? t("shared.ui.quantity.valueLabel");
   const interval = finiteInterval(quantity.uncertainty?.ci_95);
+  const profileBindingNotEstablished =
+    quantity.profile_binding_status === "not_established";
+  const status = t(
+    profileBindingNotEstablished
+      ? "shared.ui.quantity.aria.reportedProvenanceStatus"
+      : "shared.ui.quantity.aria.availableProvenanceStatus",
+    { status: t(`shared.ui.quantity.status.${quantity.lineage.status}`) },
+  );
   const description = interval
     ? t("shared.ui.quantity.aria.withCi95", {
         label,
         value: formattedText,
         lower: interval[0],
         upper: interval[1],
-        status: t(`shared.ui.quantity.status.${quantity.lineage.status}`),
+        status,
       })
     : t("shared.ui.quantity.aria.withoutCi", {
         label,
         value: formattedText,
-        status: t(`shared.ui.quantity.status.${quantity.lineage.status}`),
+        status,
       });
   const qualifiers: string[] = [];
+  if (profileBindingNotEstablished) {
+    qualifiers.push(t("shared.ui.trustView.profileBindingNotEstablished"));
+  }
   if (quantity.lineage.freshness !== "current") {
     const freshness =
       quantity.lineage.freshness === "stale"
@@ -384,7 +395,7 @@ function buildQuantityA11yDescription({
     );
   }
   if (quantity.uncertainty?.disputed) {
-    qualifiers.push(t("shared.ui.quantity.status.disputed"));
+    qualifiers.push(t("shared.ui.quantity.aria.estimateDisputed"));
   }
   return [description, ...qualifiers].join(", ");
 }

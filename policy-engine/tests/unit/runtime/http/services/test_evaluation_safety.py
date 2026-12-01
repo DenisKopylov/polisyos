@@ -1604,7 +1604,10 @@ def test_cas_backed_admission_verifier_is_fresh_and_current(tmp_path) -> None:
 
 
 def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pytestconfig: pytest.Config,
+    runtime_api_env: dict[str, Any],
 ) -> None:
     """Read a retained protected candidate under a new authenticated HTTP reader."""
     import json
@@ -2177,9 +2180,15 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
 
     path = f"/api/v1/runs/{run_id}/authority-values"
     try:
+        fixture_app = runtime_api_env["app"]
+        catalog_selection = fixture_app.state.runtime_container.config.catalog_source_selection
+        assert catalog_selection is not None
         app = create_runtime_api_app(
             cas_root=store.root,
             core_runs_root=runs_root,
+            repo_root=Path(pytestconfig.rootpath).resolve(strict=True),
+            catalog_source_selection=catalog_selection,
+            catalog_run_profile=catalog_selection.catalog_run_profile,
             deployment_security=build_deployment_security(
                 DeploymentSecurityConfig.from_mapping(trust.raw)
             ),
@@ -2188,7 +2197,12 @@ def test_protected_causal_evaluation_emits_a_separate_binary_risk_candidate(
         monkeypatch.setattr(TMLEEstimator, "pure_step", repeat_calculation)
         monkeypatch.setattr(TMLEEstimator, "replay_selected_binary_risks", repeat_calculation)
         with TestClient(app) as reader:
-            stop_embedded_control_worker(app.state._control_service)
+            control = app.state._control_service
+            stop_embedded_control_worker(control)
+            assert (
+                control._catalog_serving_source
+                == fixture_app.state._control_service._catalog_serving_source
+            )
 
             def read():
                 response = reader.get(path, headers=headers())

@@ -41,8 +41,8 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.scientist.validation.source_admission_owner import _RegisteredSourceAdmissionOwner
 
+from polisyos.common import logger as common_logger
 from polisyos.common.async_tools import get_shared_executor
-from polisyos.common.logger import get_logger
 from polisyos.fabric.connectors.resilience.circuit_breaker import (
     CircuitAttemptLease,
     CircuitBreaker,
@@ -56,7 +56,7 @@ from polisyos.runtime.http.errors import (
 T = TypeVar("T")
 _RuntimeCasGuardFailureKind = Literal["timeout", "os_error", "dependency_unavailable"]
 _MIN_BLOCKING_TIMEOUT_SECONDS = 0.1
-logger = get_logger(__name__)
+logger = common_logger.get_logger(__name__)
 _CAS_OPERATION_METHOD_LABELS = (
     ("get_bytes", "cas_get_bytes"),
     ("get_manifest", "cas_get_manifest"),

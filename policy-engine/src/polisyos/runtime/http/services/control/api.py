@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import ModuleType as _ModuleType
 
+import polisyos.runtime.http.services._control_contracts as _contracts
 import polisyos.runtime.http.services.control.admission as _admission
 import polisyos.runtime.http.services.control.artifacts as _artifacts
 import polisyos.runtime.http.services.control.nl_pipeline as _nl_pipeline
@@ -20,6 +21,13 @@ _PUBLIC_EXPORTS = {
     and hasattr(module, name)
     and not isinstance(getattr(module, name), _ModuleType)
 }
+_PUBLIC_EXPORTS.update(
+    {
+        "_build_api_meta": _contracts._build_api_meta,
+        "_coerce_control_job_kind": _contracts._coerce_control_job_kind,
+        "_resolve_data_source": _contracts._resolve_data_source,
+    }
+)
 __all__ = sorted(_PUBLIC_EXPORTS)
 globals().update(_PUBLIC_EXPORTS)
 

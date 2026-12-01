@@ -1095,6 +1095,16 @@ from the selected rows. Provider names and field spellings carry no independent
 admission authority. A new transport or representation family earns its own conformance
 at the existing adapter boundary. [Organizing Rule 12](../../../system-design-decisions/universal-policy-design-system-vision-and-organizing-rules.md#5-organizing-rules-the-laws)
 
+Before discovery, the selected design compiler carries each measurement need with
+its own proposed construct and declared observation scope. Resolve the proposal
+against the existing construct and capability indexes, then project it through the
+requirement compiler. Preserve explicit units, basis, population, geography and
+observation interval for the corresponding need. Distinct occurrences may share
+a candidate source while retaining separate scope and coverage obligations. Missing
+or ambiguous coordinates remain visible and can require clarification. Policy time
+or a source's default unit cannot fill an observation coordinate. The persisted
+compiler selection binds the candidate request to the later Catalog lookup.
+
 Catalog discovery, permission to acquire, custody of the returned bytes and permission to
 use the resulting observation are distinct. Fabric and the Catalog own the exact selected
 plan, source/profile binding and persisted capture. Runtime owns the active job/attempt and

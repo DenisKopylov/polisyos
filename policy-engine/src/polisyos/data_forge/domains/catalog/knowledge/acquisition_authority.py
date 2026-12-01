@@ -2402,6 +2402,9 @@ class CanonicalAcquisitionAuthority:
             raw_cas = read_selected_live_raw_source(artifact_store, proof.raw_artifact_ref)
             if raw_cas != raw_body:
                 raise AcquisitionAuthorityError("live_raw_journal_cas_mismatch")
+            verify_declared_source_geography(
+                resolved.entry, connector_id=resolved.registration.connector_id, raw_body=raw_body
+            )
             evidence_bundle = EvidenceBundle.model_validate(
                 from_canonical_bytes(
                     self._reopen_artifact_ref(

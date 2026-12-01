@@ -1017,6 +1017,131 @@ def test_live_scoped_measurement_replays_in_a_fresh_reader_and_refuses_removed_r
         history.overlay.close()
 
 
+def test_live_owner_replay_checks_declared_source_geography_beyond_transport_country(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retained transport country and declared source-native geography are distinct."""
+    from polisyos.data_forge.read_api import catalog as catalog_read_api
+    from polisyos.fabric.data_plane import resolve_raw_response_body
+    from polisyos.runtime.quality.acquisition_executor import (
+        LiveAcquisitionExecutionError,
+        execute_live_catalog_acquisition,
+    )
+    from tests._helpers.acquisition_production import (
+        _constraints,
+        _entry,
+        _family_receipt,
+        _normalized_rows,
+        _raw_body,
+        _resolver,
+        _write_family_receipt,
+        intercepted_wdi_transport,
+    )
+
+    repo_root = tmp_path / "catalog"
+    original_entry = _entry()
+    entry_values = {
+        name: getattr(original_entry, name)
+        for name in type(original_entry).model_fields
+        if name != "entry_id"
+    }
+    entry_values["source_measure_scope"] = catalog_read_api.AcquisitionSourceMeasureScope(
+        source_geography_id="UA",
+        geography_ref="UA",
+        jurisdiction_ref="UA",
+        population="national_economy",
+        temporal_granularity="annual",
+        time_period_basis="calendar_year",
+    )
+    entry = catalog_read_api.build_authority_entry(**entry_values)
+    valid_attempt, mismatched_attempt = "wdi-geography-accepted", "wdi-geography-refused"
+    provisions = tuple(
+        _write_family_receipt(
+            repo_root,
+            entry_id=entry.entry_id,
+            attempt_id=attempt,
+            receipt=_family_receipt(attempt_id=attempt),
+            receipt_path=f"evidence/{attempt}.json",
+        )
+        for attempt in (valid_attempt, mismatched_attempt)
+    )
+    authority, _ = _resolver(repo_root, authority_entry=entry, live_harness_receipts=provisions)
+    fresh_authority = catalog_read_api.CanonicalAcquisitionAuthority.from_provision(
+        repo_root=repo_root, baseline_path=authority.baseline_path
+    )
+    store = FileSystemCAS(tmp_path / "cas")
+    constraints = _constraints()
+
+    valid_body = _raw_body(_normalized_rows())
+    changed = json.loads(valid_body)
+    assert changed[1][0]["countryiso3code"] == "UKR"
+    assert changed[1][0]["country"]["id"] == "UA"
+    changed[1][0]["country"]["id"] = "US"
+    changed_body = json.dumps(changed, sort_keys=True, separators=(",", ":")).encode()
+    responses = iter((valid_body, changed_body))
+    transport_calls = intercepted_wdi_transport(
+        monkeypatch, response_factory=lambda _method, _url, _params: next(responses)
+    )
+
+    def acquire(attempt: str) -> catalog_read_api.LiveSourceExecutionEvidence:
+        return execute_live_catalog_acquisition(
+            authority=authority,
+            entry_id=entry.entry_id,
+            attempt_id=attempt,
+            constraints=constraints,
+            journal_path=tmp_path / "live-journal.jsonl",
+            cas_root=store.root,
+            artifact_store=store,
+        )
+
+    healthy = acquire(valid_attempt)
+    fresh_store = FileSystemCAS(store.root)
+    result = fresh_authority.resolve_live_source_execution(entry.entry_id, healthy, fresh_store)
+    assert result.data.to_dict(orient="records") == _normalized_rows()
+    assert healthy.raw_artifact_ref is not None
+    assert (
+        resolve_raw_response_body(healthy.raw_evidence_ref)
+        == (fresh_store.get_bytes(healthy.raw_artifact_ref))
+        == valid_body
+    )
+
+    built_proofs: list[catalog_read_api.LiveSourceExecutionEvidence] = []
+    original_replay = authority.resolve_live_source_execution
+
+    def observe_proof(
+        entry_id: str,
+        proof: catalog_read_api.LiveSourceExecutionEvidence,
+        artifact_store: FileSystemCAS,
+    ):
+        built_proofs.append(proof)
+        return original_replay(entry_id, proof, artifact_store)
+
+    with monkeypatch.context() as context:
+        context.setattr(authority, "resolve_live_source_execution", observe_proof)
+        with pytest.raises(
+            LiveAcquisitionExecutionError, match=r"^source_declared_geography_mismatch:"
+        ) as exc:
+            acquire(mismatched_attempt)
+
+    assert isinstance(exc.value.__cause__, catalog_read_api.AcquisitionAuthorityError)
+    assert exc.value.__cause__.code == "source_declared_geography_mismatch"
+    (rejected,) = built_proofs
+    assert rejected.raw_artifact_ref is not None
+    assert (
+        resolve_raw_response_body(rejected.raw_evidence_ref)
+        == (fresh_store.get_bytes(rejected.raw_artifact_ref))
+        == changed_body
+    )
+    assert rejected.raw_body_sha256 == "sha256:" + hashlib.sha256(changed_body).hexdigest()
+    assert rejected.normalized_result_content_sha256 == rejected.raw_body_sha256
+    with pytest.raises(
+        catalog_read_api.AcquisitionAuthorityError, match=r"^source_declared_geography_mismatch"
+    ):
+        fresh_authority.resolve_live_source_body(entry.entry_id, rejected, fresh_store)
+    assert len(transport_calls) == 2
+    assert transport_calls[0] == transport_calls[1]
+
+
 def test_live_v2_passport_replays_owner_body_but_keeps_missing_population_limit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

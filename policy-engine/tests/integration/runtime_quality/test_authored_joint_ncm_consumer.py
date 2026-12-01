@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import subprocess
+import sys
+from dataclasses import replace
+from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -21,6 +27,385 @@ from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationHor
 from tests.unit.remediation import test_cyc05_authored_relation as authored_witness
 
 controlled_candidate_gateway = authored_witness.controlled_candidate_gateway
+
+
+def _assert_declared_scope_resolutions(
+    components: dict[str, list[str]], query_rows: list[list[str]]
+) -> None:
+    assert components == {
+        "industrial_retention_tax_credit": ["firms", "rural", "sequential", "annual"],
+        "procurement_distress_backstop": ["workers", "rural", "bounds_only", "annual"],
+    }
+    tax_constructs = {
+        "budget_flow",
+        "inflation",
+        "macro_state",
+        "regulatory_compliance_rate",
+        "risk_score",
+        "tax_debt",
+    }
+    procurement_constructs = {
+        "employment_count",
+        "informal_economy_indicator",
+        "labor_force_participation",
+    }
+    assert {tuple(query) for query in query_rows} == {
+        *(("firms", "rural", construct, "binding_returned") for construct in tax_constructs),
+        *(
+            ("workers", "rural", construct, "binding_returned")
+            for construct in procurement_constructs
+        ),
+    }
+
+
+@pytest.mark.asyncio
+async def test_authored_joint_requirement_report_is_selected_before_first_leaf(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    controlled_candidate_gateway: Any,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.security import build_fixture_identity_claims
+    from polisyos.runtime.http.services.control import generation_cycle as served_owner
+    from polisyos.runtime.http.services.control_registry_providers import (
+        resolve_control_registry_providers,
+    )
+    from polisyos.runtime.quality.acquisition_planner import (
+        validate_persisted_data_requirement_compilation_report,
+    )
+    from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
+    from polisyos.runtime.quality.generation_cycle import GenerationCycleController
+    from tests._helpers.control_worker import dispatch_one_control_job
+    from tests._helpers.generic_n4_served_replay import (
+        REPO_ROOT,
+        prepare_generic_n4_served_replay,
+    )
+    from tests._helpers.runtime_http import _DeterministicSpanSupportClient
+
+    identity = build_fixture_identity_claims()
+    prepared = await prepare_generic_n4_served_replay(
+        tmp_path=tmp_path,
+        controlled_candidate_gateway=controlled_candidate_gateway,
+        monkeypatch=monkeypatch,
+        tenant_id=identity.tenant_id,
+        cell_id=identity.cell_id,
+        recording_mode="scoped_second_capture",
+        materialize_source_parameters=True,
+        synthetic_settled_provider=True,
+    )
+    original_compiler = served_owner.build_design_problem_from_nl_request
+
+    async def compile_with_scoped_span_support(**kwargs: Any) -> Any:
+        kwargs["span_support_client"] = _DeterministicSpanSupportClient()
+        return await original_compiler(**kwargs)
+
+    monkeypatch.setattr(
+        served_owner, "build_design_problem_from_nl_request", compile_with_scoped_span_support
+    )
+    providers = resolve_control_registry_providers(
+        catalog_source_selection=prepared.app_kwargs["catalog_source_selection"],
+        capability_resolver=RequirementToCapabilityResolver.governed_fixture(REPO_ROOT),
+    )
+    app = create_runtime_api_app(
+        **{
+            **prepared.app_kwargs,
+            "container_overrides": replace(
+                prepared.app_kwargs["container_overrides"], control_registry_providers=providers
+            ),
+        }
+    )
+    reports = []
+    first_leaves = []
+    produce = served_owner._persist_authored_joint_candidate_requirements
+
+    def observe_report(**kwargs: Any) -> Any:
+        result = produce(**kwargs)
+        assert kwargs["capability_resolver"] is providers.capability_resolver
+        reports.append(result)
+        return result
+
+    async def stop_at_first_leaf(_controller: Any, problem: Any, **_kwargs: Any) -> None:
+        assert len(reports) == 1
+        first_leaves.append(problem.design_problem_id)
+        raise GenerationCycleError("authored_joint_requirements_test_pre_leaf_stop")
+
+    def forbid_paid_stage(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("parent requirement preflight entered a paid stage")
+
+    monkeypatch.setattr(
+        served_owner, "_persist_authored_joint_candidate_requirements", observe_report
+    )
+    monkeypatch.setattr(GenerationCycleController, "run", stop_at_first_leaf)
+    monkeypatch.setattr(
+        GenerationCycleController, "_run_n7_acquisition_if_requested", forbid_paid_stage
+    )
+    monkeypatch.setattr(JointSimulationHorizonController, "run", forbid_paid_stage)
+    with (
+        tenant_scope(None, tenant_id=prepared.tenant_id, cell_id=prepared.cell_id),
+        TestClient(app) as client,
+    ):
+        response = client.post(
+            "/api/v1/control/runs/nl",
+            headers={"Idempotency-Key": "dc01-authored-requirements-before-leaf"},
+            json={
+                **prepared.request_json,
+                "joint_interaction_candidate_intent": "authored_joint_components.v1",
+            },
+        )
+        assert response.status_code == 200, response.text
+        job_id = response.json()["job_id"]
+        service = app.state._control_service
+        assert (
+            dispatch_one_control_job(
+                store=service._control_store,
+                handler=service._process_control_job,
+                expected_job_id=job_id,
+            )
+            == job_id
+        )
+        job = service._control_store.get_job(job_id)
+        assert job is not None
+        assert len(first_leaves) == 1, job.error_message
+        assert "compiled_recursive_generation_cycle_artifact_ref" not in job.progress
+
+    (selected,) = reports
+    assert selected.source.job_id == job_id
+    assert selected.source.run_id == job.run_id
+    reader = FileSystemCAS(prepared.cas_root).for_tenant(prepared.tenant_id, prepared.cell_id)
+    assert not validate_persisted_data_requirement_compilation_report(
+        reader, selected.binding, authored_source=selected.source
+    )
+    assert validate_persisted_data_requirement_compilation_report(reader, selected.binding) == (
+        {"code": "authored_joint_report_not_acquisition_basis"},
+    )
+    foreign_source = replace(selected.source, context_job_ref=selected.source.profile_ref)
+    assert validate_persisted_data_requirement_compilation_report(
+        reader, selected.binding, authored_source=foreign_source
+    ) == ({"code": "n7_compiler_report_selected_writer_profile_mismatch"},)
+    source_path, _ = reader._paths(selected.source.n4_source_ref.artifact_id)
+    held_path = source_path.with_suffix(".held-for-dc01-test")
+    source_path.rename(held_path)
+    try:
+        assert validate_persisted_data_requirement_compilation_report(
+            reader, selected.binding, authored_source=selected.source
+        ) == (
+            {"code": "authored_joint_requirement_report_source_unavailable", "role": "n4_source"},
+        )
+    finally:
+        held_path.rename(source_path)
+    assert not validate_persisted_data_requirement_compilation_report(
+        reader, selected.binding, authored_source=selected.source
+    )
+
+    report_ref = selected.binding.compiler_report_ref
+    probe = """
+import json, sys
+from pathlib import Path
+from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, load_core_json_artifact
+from polisyos.data_requirement import DataRequirementCompilationReport
+root, tenant, cell, ref = sys.argv[1:]
+store = FileSystemCAS(Path(root)).for_tenant(tenant, cell)
+selected_ref = ArtifactRef.model_validate_json(ref)
+report = DataRequirementCompilationReport.model_validate(load_core_json_artifact(store, selected_ref))
+manifest = store.get_manifest(selected_ref)
+components = report.metadata['policy_design_case']['components']
+print(json.dumps({
+    'purpose': report.metadata['authority_purpose'],
+    'closure': manifest.same_input_closure.model_dump(mode='json'),
+    'inputs': [[item.role, str(item.artifact_id), item.manifest_profile_sha256]
+               for item in manifest.inputs],
+    'components': {item['component_id']: [item['facets'][name]['value'] for name in (
+                    'population_predicate', 'geography_predicate', 'method_need', 'time_predicate')]
+                   for item in components},
+    'queries': sorted({(row.query.population_filter['type'], row.query.geography,
+                        row.query.construct_id, row.state)
+                       for row in report.capability_requirement_resolutions}),
+}))
+"""
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            probe,
+            str(prepared.cas_root),
+            prepared.tenant_id,
+            prepared.cell_id,
+            report_ref.model_dump_json(),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=40,
+    )
+    assert completed.returncode == 0, completed.stderr
+    actual = json.loads(completed.stdout.splitlines()[-1])
+    assert actual["purpose"] == "candidate_only"
+    assert actual["closure"]["status"] == "candidate_only"
+    assert actual["closure"]["job_id"] == selected.source.job_id
+    assert actual["closure"]["run_id"] == selected.source.run_id
+    assert actual["closure"]["tenant_id"] == prepared.tenant_id
+    assert actual["closure"]["cell_id"] == prepared.cell_id
+    assert actual["inputs"] == [
+        [role, str(ref.artifact_id), ref.manifest_profile_sha256]
+        for role, ref in selected.source.inputs()
+    ]
+    _assert_declared_scope_resolutions(actual["components"], actual["queries"])
+
+
+def test_compound_frontier_with_equal_scopes_keeps_unlinked_global_rows() -> None:
+    from polisyos.data_requirement import (
+        DataRequirementCompiler,
+        PolicyGrammarConceptSpineRefs,
+        PolicyGrammarIntent,
+        UniversalAuthorityProfile,
+    )
+    from polisyos.ir.governance import PolicyLayerLevel, PolicySpec
+    from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
+    from polisyos.runtime.quality.workspace.foundry_consumption import (
+        _claim_decomposition_input_from_selected_graph,
+    )
+    from polisyos.scientist.policy_design import compile_claim_decomposition
+    from tests._helpers import generic_n4_served_replay as replay
+
+    source = next(
+        row
+        for row in replay.n4_contract._load_recordings(replay.REPO_ROOT)
+        if row.get("design_problem_id") == replay._RECORDING_ID
+    )
+    problem = replay._current_compiler_problem(source)
+    selected = replay._two_child_recording(
+        source,
+        outcome_variable=problem.outcome_of_interest.target_variable,
+        declared_component_scopes=True,
+    )
+    policy_fields = json.loads(selected["responses"][8]["raw_response"])["policy_spec"]
+    for component in policy_fields["interventions"]:
+        component["target_region_ids"] = ["rural"]
+    run_id = "dc01_equal_declared_component_scopes"
+    authority = UniversalAuthorityProfile(
+        profile_id="dc01_equal_scope_compilation", authority_type=PolicyLayerLevel.ORGANIZATIONAL
+    )
+    concepts = PolicyGrammarConceptSpineRefs(
+        concept_spine_ref="concept-spine://dc01-equal-scopes",
+        jurisdiction_spine_ref="jurisdiction-spine://dc01-equal-scopes",
+        canonical_concept_refs=("concept://dc01-equal-scopes",),
+    )
+    compiler = DataRequirementCompiler(
+        capability_resolver=RequirementToCapabilityResolver.governed_fixture(replay.REPO_ROOT)
+    )
+    basis = compiler.compile_obligation_basis(
+        intent=PolicyGrammarIntent.from_problem_policy(
+            intent_id=run_id,
+            problem_frame=problem.to_ir_problem_frame(),
+            policy_spec=PolicySpec.model_validate(policy_fields),
+        ),
+        authority_profile=authority,
+        concept_spine_refs=concepts,
+        run_id=run_id,
+        generated_at=datetime(2026, 12, 1, tzinfo=UTC),
+        intent_text=problem.problem_statement,
+    )
+    assert basis.obligation_graph is not None and basis.facets is not None
+    assert len(basis.case.components) == 2
+    assert {row["scope"] for row in basis.facets} == {"workers:rural"}
+    assert any(
+        item.bundle_key.component_id is None
+        and any(
+            len(row.get("selected_case_facet_refs", ())) == 22
+            for row in item.metadata.get("candidate_metadata_refs", {}).values()
+        )
+        for item in basis.obligation_graph.blocking_frontier
+    )
+    payload = _claim_decomposition_input_from_selected_graph(
+        run_id=run_id,
+        intent=problem.problem_statement,
+        graph=basis.obligation_graph,
+        concept_spine_refs=concepts.canonical_concept_refs,
+        authority_profile_refs=(authority.profile_id,),
+    )
+    global_ids = {
+        row.frontier_id
+        for row in basis.obligation_graph.blocking_frontier
+        if row.bundle_key.component_id is None
+    }
+    assert global_ids and all(
+        not row.facet_refs for row in payload.obligations if row.obligation_id in global_ids
+    )
+    ledger = compile_claim_decomposition(payload)
+    report = compiler.compile_for_claim_ledger(
+        run_id=run_id,
+        scenario_id=run_id,
+        claim_ledger=ledger,
+        facet_snapshots=basis.facets,
+        obligation_graph=basis.obligation_graph,
+    )
+    assert report.capability_requirement_resolutions
+    assert {row.query.geography for row in report.capability_requirement_resolutions} == {"rural"}
+    assert all(row.state == "binding_returned" for row in report.capability_requirement_resolutions)
+    claims_by_query_id = {claim.claim_id.replace("_", "-"): claim for claim in ledger.claims}
+    facet_owners = {
+        facet.facet_id: (
+            facet.metadata["component_id"],
+            facet.metadata["source_intervention_sha256"],
+        )
+        for facet in basis.obligation_graph.facets
+    }
+    frontier = {item.frontier_id: item for item in basis.obligation_graph.blocking_frontier}
+    obligation_owners = {
+        item.frontier_id: (item.bundle_key.component_id, item.bundle_key.source_intervention_sha256)
+        for item in frontier.values()
+    }
+    unscoped_context_ids = {
+        claim.obligation_refs[0]
+        for claim in ledger.claims
+        if "obligation_scope_not_established" in claim.blocked_reasons
+        and not claim.facet_refs
+        and len(claim.obligation_refs) == 1
+    }
+    assert unscoped_context_ids == global_ids
+    declared_constructs = {
+        (obligation_owners[item.frontier_id], construct.removeprefix("construct:"))
+        for item in frontier.values()
+        for construct in item.metadata.get("required_evidence_constructs", ())
+    }
+    observed_owners = set()
+    for resolution in report.capability_requirement_resolutions:
+        assert resolution.query.population_filter["type"] == "workers"
+        claim = claims_by_query_id[resolution.query.requirement_id.split(":")[2]]
+        source_kind, _, source_ref = (
+            claim.metadata["source_label"].removeprefix("claim_decomposition.").partition(".")
+        )
+        contexts = claim.metadata["source_facet_contexts"]
+        context_refs = {ctx["facet_ref"] for ctx in contexts}
+        assert context_refs == set(claim.facet_refs)
+        assert len(context_refs) == len(contexts) > 0
+        if source_kind == "facet":
+            owner = facet_owners[source_ref]
+            assert source_ref in context_refs
+        else:
+            assert source_kind == "obligation"
+            owner = obligation_owners[source_ref]
+            assert context_refs == set(frontier[source_ref].metadata["component_facet_refs"])
+        assert owner[0] and owner[1]
+        assert {facet_owners[ref] for ref in context_refs} == {owner}
+        assert {
+            (ctx["metadata"]["component_id"], ctx["metadata"]["source_intervention_sha256"])
+            for ctx in contexts
+        } == {owner}
+        assert all(
+            obligation_owners[ref] == owner or ref in unscoped_context_ids
+            for ref in claim.obligation_refs
+        )
+        assert (owner, resolution.query.construct_id) in declared_constructs
+        observed_owners.add(owner)
+    assert observed_owners == {
+        (component.component_id, component.source_intervention_sha256)
+        for component in basis.case.components
+    }
 
 
 def _declared_joint_polynomial_profile(**kwargs: Any) -> dict[str, Any]:
@@ -146,10 +531,12 @@ def _declared_joint_polynomial_profile(**kwargs: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("declared_component_scope", [False, True], ids=["legacy", "declared"])
 async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     controlled_candidate_gateway: Any,
+    declared_component_scope: bool,
 ) -> None:
     """A source-selected two-component candidate runs its declared additive SCM.
 
@@ -159,10 +546,19 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     """
     from fastapi.testclient import TestClient
 
+    from polisyos.data_requirement import DataRequirementCompilationReport
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.container import RuntimeContainerOverrides
+    from polisyos.runtime.http.dependencies import build_runtime_api_context
     from polisyos.runtime.http.security import build_fixture_identity_claims
     from polisyos.runtime.http.services.control.generation_cycle import (
         CompiledRecursiveGenerationCycleRun,
     )
+    from polisyos.runtime.quality.capability_resolver import (
+        GOVERNED_CAPABILITY_ROWS_PATH,
+        RequirementToCapabilityResolver,
+    )
+    from polisyos.runtime.quality.credal_reference import CredalReferenceCatalogSourceProfile
     from polisyos.runtime.quality.recursive_generation_cycle import (
         ParentJointCandidateSelectionV3,
     )
@@ -170,10 +566,15 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     from tests._helpers.authored_joint_relationship_order import (
         verify_authored_joint_relationship_order_consumer,
     )
+    from tests._helpers.candidate_cycle_source_profile import (
+        candidate_cycle_catalog_source_readback,
+    )
 
     authored_inputs: list[dict[str, Any]] = []
     writes: list[tuple[Any, Any, Any]] = []
-    served: list[dict[str, Any]] = []
+    served: list[tuple[str, dict[str, Any]]] = []
+    scoped_replays: list[generic_n4_served_replay.PreparedGenericN4ServedReplay] = []
+    index_reads: list[tuple[Path, str, str]] = []
     original_authored = recursive_cycle.persist_authored_joint_components
     original_persist = recursive_cycle.persist_joint_simulation_result
     original_get = TestClient.get
@@ -191,7 +592,7 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     def observe_get(client: Any, *args: Any, **kwargs: Any) -> Any:
         response = original_get(client, *args, **kwargs)
         if args and str(args[0]).startswith("/api/v1/runs/") and response.status_code == 200:
-            served.append(response.json())
+            served.append((str(args[0]), response.json()))
         return response
 
     monkeypatch.setattr(recursive_cycle, "persist_authored_joint_components", observe_authored)
@@ -202,6 +603,45 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
         "_declared_additive_joint_root_fields",
         _declared_joint_polynomial_profile,
     )
+    index_path = generic_n4_served_replay.REPO_ROOT / GOVERNED_CAPABILITY_ROWS_PATH
+    if declared_component_scope:
+        prepare = generic_n4_served_replay.prepare_generic_n4_served_replay
+        load_governed = RequirementToCapabilityResolver.governed_fixture
+
+        async def prepare_declared(**kwargs: Any) -> Any:
+            kwargs["recording_mode"] = "scoped_second_capture"
+            prepared = await prepare(**kwargs)
+            assert prepared.source_root is not None
+            selected_index = prepared.source_root / GOVERNED_CAPABILITY_ROWS_PATH
+            selected_index.parent.mkdir(parents=True, exist_ok=True)
+            selected_index.symlink_to(index_path)
+            scoped_replays.append(prepared)
+            return prepared
+
+        def load_selected_governed_index(
+            _cls: type[RequirementToCapabilityResolver], repo_root: Path | None = None
+        ) -> RequirementToCapabilityResolver:
+            resolver = load_governed(repo_root)
+            if scoped_replays and repo_root == scoped_replays[0].source_root:
+                source = repo_root / GOVERNED_CAPABILITY_ROWS_PATH
+                assert source.samefile(index_path)
+                index_reads.append(
+                    (
+                        repo_root,
+                        hashlib.sha256(source.read_bytes()).hexdigest(),
+                        resolver.capability_index_ref,
+                    )
+                )
+            return resolver
+
+        monkeypatch.setattr(
+            generic_n4_served_replay, "prepare_generic_n4_served_replay", prepare_declared
+        )
+        monkeypatch.setattr(
+            RequirementToCapabilityResolver,
+            "governed_fixture",
+            classmethod(load_selected_governed_index),
+        )
     await (
         authored_witness.test_authored_joint_relation_replays_real_source_request_and_selected_cas(
             tmp_path, monkeypatch, controlled_candidate_gateway
@@ -218,8 +658,8 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
     assert len(selected_writes) == 1
     produced, ref, writer = selected_writes[0]
     assert ref.manifest_profile_sha256
-    assert len(served) == 1
-    projection = served[0]["run"]["generic_cycle_simulation"]
+    ((run_url, served_payload),) = served
+    projection = served_payload["run"]["generic_cycle_simulation"]
     parent_rows = [
         row
         for row in projection["joint_parent_observations"]
@@ -239,12 +679,119 @@ async def test_authored_compound_runs_real_joint_ncm_and_fresh_selected_reader(
         reader = FileSystemCAS(tmp_path / ".polisyos")
         assert reader is not writer
         reopened = load_joint_simulation_result(ref, store=reader, expected_request=request)
+        compiled_ref = ArtifactRef.model_validate(projection["source_ref"])
         compiled = CompiledRecursiveGenerationCycleRun.model_validate(
-            read_core_json_artifact(
-                reader, ArtifactRef.model_validate(projection["source_ref"])
-            ).value
+            read_core_json_artifact(reader, compiled_ref).value
         )
+        (requirements_edge,) = tuple(
+            edge
+            for edge in reader.get_manifest(compiled_ref).inputs
+            if edge.role == "authored_joint_candidate_requirements"
+        )
+        report_ref = ArtifactRef(
+            artifact_id=requirements_edge.artifact_id,
+            kind="runtime.data_requirement_compilation_report",
+            media_type="application/json",
+            manifest_profile_sha256=requirements_edge.manifest_profile_sha256,
+        )
+        candidate_requirements = read_core_json_artifact(reader, report_ref).value
+        assert candidate_requirements["metadata"]["authority_purpose"] == "candidate_only"
+        assert candidate_requirements["specs"] == []
+        if declared_component_scope:
+            (prepared,) = scoped_replays
+            index_bytes = index_path.read_bytes()
+            index_ref = json.loads(index_bytes)["capability_index_ref"]
+            assert set(index_reads) == {
+                (prepared.source_root, hashlib.sha256(index_bytes).hexdigest(), index_ref)
+            }
+            metadata = candidate_requirements["metadata"]
+            assert metadata["declared_component_scope"] == "present"
+            assert metadata["capability_index_refs"] == [index_ref]
+            typed_report = DataRequirementCompilationReport.model_validate(candidate_requirements)
+            assert typed_report.requirement_basis.state == "not_established"
+            resolutions = typed_report.capability_requirement_resolutions
+            assert resolutions is not None
+            assert len({row.query.requirement_id for row in resolutions}) == len(resolutions) == 72
+            assert all(row.binding is not None for row in resolutions)
+            assert {
+                (row.binding.capability_index_ref, row.binding.status)
+                for row in resolutions
+                if row.binding is not None
+            } == {(index_ref, "blocked_construct_not_observed")}
+            _assert_declared_scope_resolutions(
+                {
+                    row["component_id"]: [
+                        row["facets"][name]["value"]
+                        for name in (
+                            "population_predicate",
+                            "geography_predicate",
+                            "method_need",
+                            "time_predicate",
+                        )
+                    ]
+                    for row in metadata["policy_design_case"]["components"]
+                },
+                [
+                    [
+                        row.query.population_filter["type"],
+                        row.query.geography,
+                        row.query.construct_id,
+                        row.state,
+                    ]
+                    for row in resolutions
+                ],
+            )
+            assert compiled.n4_recursive_source_ref is not None
+            n4_payload = read_core_json_artifact(reader, compiled.n4_recursive_source_ref).value
+            kref = n4_payload["credal_reference_payload"]
+            catalog = CredalReferenceCatalogSourceProfile.model_validate(
+                kref["data_forge_catalog_source_profile"]
+            )
+            expected_catalog = prepared.source_root_witness["actual_kref"]["l1_catalog"]
+            readback = candidate_cycle_catalog_source_readback(Path(catalog.source_database_path))
+            assert readback == {name: expected_catalog[name] for name in readback}
+            assert catalog.selection_basis == "explicit_path_candidate_only"
+            assert catalog.catalog_run_profile == prepared.app_kwargs["catalog_run_profile"]
+            assert (
+                catalog.content_hash
+                == kref["component_versions"]["DATA_FORGE_CATALOG_SOURCE_PROFILE"]
+            )
+            assert catalog.alignment_row_count == readback["alignment_row_count"] == 0
+        else:
+            assert (
+                candidate_requirements["metadata"]["declared_component_scope"] == "not_established"
+            )
     assert reopened.model_dump(mode="json") == produced.model_dump(mode="json")
+
+    if declared_component_scope:
+        writes_before_read = len(writes)
+        fresh_context = build_runtime_api_context(
+            cas_root=prepared.cas_root, core_runs_root=prepared.runtime_api_context.core_runs_root
+        )
+        assert fresh_context.store is not prepared.runtime_api_context.store
+        fresh_app = create_runtime_api_app(
+            **{
+                **prepared.app_kwargs,
+                "container_overrides": RuntimeContainerOverrides(runtime_api_context=fresh_context),
+                "generic_cycle_simulation_profiles": (),
+                "generic_cycle_simulation_root_profile_id": None,
+            }
+        )
+        with (
+            tenant_scope(None, tenant_id=claims.tenant_id, cell_id=claims.cell_id),
+            TestClient(fresh_app) as fresh,
+        ):
+            fresh_response = original_get(fresh, run_url)
+            assert fresh_response.status_code == 200, fresh_response.text
+            fresh_projection = fresh_response.json()["run"]["generic_cycle_simulation"]
+            assert fresh_projection == projection
+            fresh_compiled_ref = ArtifactRef.model_validate(fresh_projection["source_ref"])
+            assert requirements_edge in fresh_context.store.get_manifest(fresh_compiled_ref).inputs
+            assert (
+                read_core_json_artifact(fresh_context.store, report_ref).value
+                == candidate_requirements
+            )
+        assert len(writes) == writes_before_read
 
     # Full-run validation rechecks the embedded node before folding: a supported
     # candidate lacking coupling cannot be relabeled as unsupported.

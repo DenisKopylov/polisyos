@@ -1634,14 +1634,37 @@ class ControlNLJobExecutionMixin:
             context, compiled
         )
         completed_outputs = (*candidate_outputs, *generic_outputs)
+        authored_inputs: tuple[ArtifactRef, ...] = ()
+        authored_roles: tuple[str, ...] = ()
+        authored_basis = compiled._authored_joint_requirement_basis
+        if authored_basis is not None:
+            from polisyos.runtime.quality.acquisition_planner import (
+                validate_persisted_data_requirement_compilation_report,
+            )
+
+            binding, source = authored_basis.binding, authored_basis.source
+            if (
+                source.job_id != job.job_id
+                or source.run_id != job.run_id
+                or source.tenant_id != execution_scope.tenant_id
+                or source.cell_id != execution_scope.cell_id
+                or source.n4_source_ref != compiled.n4_recursive_source_ref
+                or validate_persisted_data_requirement_compilation_report(
+                    self._artifact_store, binding, authored_source=source
+                )
+            ):
+                raise ValueError("authored_joint_requirement_report_completion_source_mismatch")
+            authored_inputs = (binding.compiler_report_ref,)
+            authored_roles = ("authored_joint_candidate_requirements",)
         compiled_artifact_ref = self._put_json_artifact_ref(
             compiled.model_dump(mode="json"),
             kind="runtime.compiled_recursive_generation_cycle",
             schema_name=("polisyos.runtime.CompiledRecursiveGenerationCycleRun"),
-            inputs=list(completed_outputs),
+            inputs=[*completed_outputs, *authored_inputs],
             input_roles=(
                 *("completed_candidate_simulation" for _ in candidate_outputs),
                 *("completed_generic_initial_observation" for _ in generic_outputs),
+                *authored_roles,
             ),
             tenant_context=(
                 ArtifactTenantContextInfo(

@@ -491,6 +491,30 @@ def _hashed_model(model_type: type[Any], fields: dict[str, Any], *, hash_fn: Any
     return model_type.model_validate({**body, "content_hash": hash_fn(body)})
 
 
+def _declare_selected_child_scopes(
+    interventions: list[dict[str, Any]],
+    *,
+    tax_scope: tuple[str, str] = ("workers", "rural"),
+    procurement_scope: tuple[str, str] = ("workers", "municipal"),
+) -> None:
+    """Add explicit declarations to the tax and procurement fixture rows only."""
+    scopes = {
+        "tax_relief_rate": (*tax_scope, "sequential"),
+        "procurement_shock_intensity": (*procurement_scope, "bounds_only"),
+    }
+    scoped_rows = [row for row in interventions if row.get("kind") in scopes]
+    if len(scoped_rows) != len(scopes) or {row["kind"] for row in scoped_rows} != set(scopes):
+        raise AssertionError("controlled_recording_child_interventions_changed")
+    for row in scoped_rows:
+        population, region, identification_mode = scopes[row["kind"]]
+        row.update(
+            target_population_type=population,
+            target_region_ids=[region],
+            identification_mode=identification_mode,
+            schedule={**row["schedule"], "duration_steps": 12},
+        )
+
+
 def _two_child_recording(
     recording: dict[str, Any], *, outcome_variable: str, declared_component_scopes: bool = False
 ) -> dict[str, Any]:
@@ -525,18 +549,8 @@ def _two_child_recording(
         }:
             raise AssertionError("controlled_recording_child_interventions_changed")
         if declared_component_scopes:
-            scopes = {
-                "tax_relief_rate": ("workers", "rural", "sequential"),
-                "procurement_shock_intensity": ("workers", "municipal", "bounds_only"),
-            }
+            _declare_selected_child_scopes(retained)
             for row in retained:
-                population, region, identification_mode = scopes[row["kind"]]
-                row.update(
-                    target_population_type=population,
-                    target_region_ids=[region],
-                    identification_mode=identification_mode,
-                    schedule={**row["schedule"], "duration_steps": 12},
-                )
                 if row["kind"] == "procurement_shock_intensity":
                     row["params"] = {**row["params"], "budget": 10}
         removed_ids = {row.get("intervention_id") for row in interventions if row not in retained}
@@ -572,6 +586,44 @@ def _two_child_recording(
     )
     n4_contract._validate_recording_fixture(controlled)  # type: ignore[arg-type]
     return controlled
+
+
+def _scoped_second_capture_recording(recording: dict[str, Any]) -> dict[str, Any]:
+    """Declare two scopes while keeping all three original N4 proposals available."""
+    scoped = copy.deepcopy(recording)
+    response_hashes = []
+    for response_index in (4, 8):
+        payload = json.loads(scoped["responses"][response_index]["raw_response"])
+        _declare_selected_child_scopes(
+            payload["policy_spec"]["interventions"],
+            tax_scope=("firms", "rural"),
+            procurement_scope=("workers", "rural_municipalities"),
+        )
+        response_hashes.append(
+            _replace_recording_response_payload(
+                scoped, response_index=response_index, payload=payload
+            )
+        )
+    source_id = str(recording["recording_id"])
+    source_hash = str(recording["recording_content_hash"])
+    fixture_id = (
+        "synthetic_scoped_second_capture_"
+        + gy_content_hash(
+            {"source_id": source_id, "source_hash": source_hash, "response_hashes": response_hashes}
+        ).removeprefix("sha256:")[:20]
+    )
+    scoped.update(
+        recording_id=fixture_id,
+        fixture_id=fixture_id,
+        recording_source="synthetic_scoped_second_capture",
+        derived_from_recording_id=source_id,
+        derived_from_content_hash=source_hash,
+    )
+    scoped["recording_content_hash"] = gy_content_hash(
+        {key: value for key, value in scoped.items() if key != "recording_content_hash"}
+    )
+    n4_contract._validate_recording_fixture(scoped)  # type: ignore[arg-type]
+    return scoped
 
 
 def _three_child_recording(recording: dict[str, Any], *, outcome_variable: str) -> dict[str, Any]:
@@ -1548,10 +1600,7 @@ def _generic_profile_for_selection(
     cell_id: str,
     candidate_scm_overrides: dict[str, float] | None = None,
     include_cyclic_ncm_alternative: bool = False,
-    supported_ncm_alternative_order: Literal[
-        "declared_first", "alternative_first"
-    ]
-    | None = None,
+    supported_ncm_alternative_order: Literal["declared_first", "alternative_first"] | None = None,
     component_rule_spec: dict[str, Any] | None = None,
 ):
     """Build a profile from declared models, retaining every chosen CAS alternative."""
@@ -1669,9 +1718,7 @@ def _generic_profile_for_selection(
             # These two explicit candidate assumptions share target, outcome,
             # baseline, units and intervention request. Only the declared
             # affine slope differs; neither model is empirically grounded.
-            alternative_fields = declaration.model_dump(
-                mode="python", exclude={"content_hash"}
-            )
+            alternative_fields = declaration.model_dump(mode="python", exclude={"content_hash"})
             alternative_fields["outcome_per_target_unit"] = (
                 declaration.outcome_per_target_unit * 1.5
             )
@@ -1687,9 +1734,7 @@ def _generic_profile_for_selection(
             declared_ref = persist_ncm_spec(ensure_ir_artifact_store(store), ncm)
             declared_ref = ArtifactRef.model_validate(declared_ref.model_dump(mode="python"))
             alternative_ref = persist_ncm_spec(ensure_ir_artifact_store(store), alternative_ncm)
-            alternative_ref = ArtifactRef.model_validate(
-                alternative_ref.model_dump(mode="python")
-            )
+            alternative_ref = ArtifactRef.model_validate(alternative_ref.model_dump(mode="python"))
             if supported_ncm_alternative_order == "alternative_first":
                 declaration = alternative_declaration
                 ncm = alternative_ncm
@@ -2129,6 +2174,7 @@ async def prepare_generic_n4_served_replay(
     recording_mode: Literal[
         "controlled_overlay",
         "original_second_capture",
+        "scoped_second_capture",
         "served_wdi_global_scalar",
         "served_tax_global_scalar",
     ] = "controlled_overlay",
@@ -2140,10 +2186,7 @@ async def prepare_generic_n4_served_replay(
     candidate_scm_overrides_by_child_index: dict[int, dict[str, float]] | None = None,
     source_root: Path | None = None,
     include_cyclic_ncm_alternative: bool = False,
-    supported_ncm_alternative_order: Literal[
-        "declared_first", "alternative_first"
-    ]
-    | None = None,
+    supported_ncm_alternative_order: Literal["declared_first", "alternative_first"] | None = None,
     materialize_source_parameters: bool = False,
     joint_numeric_model: Literal["additive", "cubic_binary64"] = "additive",
     synthetic_settled_provider: bool = False,
@@ -2308,7 +2351,7 @@ async def prepare_generic_n4_served_replay(
         )
     source_recordings = n4_contract._load_recordings(REPO_ROOT)
     recorded_problem_override = None
-    if recording_mode == "original_second_capture":
+    if recording_mode in {"original_second_capture", "scoped_second_capture"}:
         if recording_id != _RECORDING_ID or child_count != 2:
             raise ValueError("original_second_capture_selector_or_child_count_mismatch")
         matches = [
@@ -2325,7 +2368,11 @@ async def prepare_generic_n4_served_replay(
             != _ORIGINAL_SECOND_CAPTURE_CONTENT_HASH
         ):
             raise RuntimeError("original_second_capture_identity_or_content_hash_mismatch")
-        recording = copy.deepcopy(source_recording)
+        recording = (
+            _scoped_second_capture_recording(source_recording)
+            if recording_mode == "scoped_second_capture"
+            else copy.deepcopy(source_recording)
+        )
     elif recording_mode == "controlled_overlay":
         source_recording = next(
             item for item in source_recordings if item.get("design_problem_id") == recording_id
@@ -2806,6 +2853,7 @@ async def prepare_generic_n4_served_replay(
     if recording_mode == "original_second_capture":
         if recording != source_recording_snapshot or source_recording != source_recording_snapshot:
             raise AssertionError("original_second_capture_recording_was_mutated")
+    if recording_mode in {"original_second_capture", "scoped_second_capture"}:
         original_candidate_semantics = _assert_original_second_capture_generation_result(
             generation_result,
             design_problem_ref=cycle_job_design_problem_ref(recorded_problem),
@@ -2829,7 +2877,7 @@ async def prepare_generic_n4_served_replay(
             f"summary={generation_result.grounding_disposition_summary.model_dump(mode='json')!r};"
             f"dispositions={_grounding_disposition_diagnostic(generation_result)!r}"
         )
-    if recording_mode == "original_second_capture":
+    if recording_mode in {"original_second_capture", "scoped_second_capture"}:
         if original_candidate_semantics is None:
             raise AssertionError("original_second_capture_candidate_contract_not_loaded")
         _assert_original_second_capture_child_semantic_join(

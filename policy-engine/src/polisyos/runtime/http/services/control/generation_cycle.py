@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime  # Pydantic resolves at runtime
 from pathlib import Path
@@ -75,6 +76,10 @@ if TYPE_CHECKING:
         _DesignProblemGatewayClient,
         _SpanSupportVerifierClient,
     )
+    from polisyos.runtime.quality.acquisition_planner import (
+        AcquisitionRequirementBasisBinding,
+        AuthoredJointRequirementReportSource,
+    )
     from polisyos.runtime.quality.acquisition_world_growth import NativeDerivationPlanningSelection
     from polisyos.runtime.quality.confidence_ledger import (
         N6DeploymentCurrentnessObservation,
@@ -101,6 +106,9 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.joint_simulation_horizon import JointSimulationRequest
     from polisyos.runtime.quality.open_world_risk import PromotionRuntime
     from polisyos.runtime.quality.recursive_generation_cycle import (
+        ParentJointCandidateSelectionV2,
+        ParentJointCandidateSelectionV3,
+        ParentJointCandidateSelectionV4,
         RecursiveCycleBudget,
         RecursiveGenerationCycleController,
     )
@@ -859,10 +867,21 @@ def replay_normative_run_disposition(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _AuthoredJointCandidateRequirements:
+    """Transport a verified candidate report to the existing compiled manifest writer."""
+
+    binding: AcquisitionRequirementBasisBinding
+    source: AuthoredJointRequirementReportSource
+
+
 class CompiledRecursiveGenerationCycleRun(BaseModel):
     """Content-bound plain-language problem and its canonical recursive run."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+    _authored_joint_requirement_basis: _AuthoredJointCandidateRequirements | None = PrivateAttr(
+        default=None
+    )
 
     schema_version: Literal[
         "policyos.runtime.http.compiled_recursive_generation_cycle.v1",
@@ -1378,7 +1397,12 @@ def _build_parent_joint_candidate_request(
     source_repository: GenerationSourceRepository | None = None,
     verified_nl_job_scope: VerifiedNLJobScope | None = None,
     request_payload_ref: ArtifactRef | None = None,
-) -> tuple[object, object]:
+) -> tuple[
+    ParentJointCandidateSelectionV2
+    | ParentJointCandidateSelectionV3
+    | ParentJointCandidateSelectionV4,
+    JointSimulationRequest,
+]:
     """Build an explicitly requested all-member hypothetical N5 diagnostic.
 
     The profile supplies every simulation axis. The selected atoms and child
@@ -1675,6 +1699,206 @@ def _build_parent_joint_candidate_request(
             "recursive_parent_joint_candidate_request_member_mismatch"
         )
     return selection, request
+
+
+def _persist_authored_joint_candidate_requirements(
+    *,
+    selection: ParentJointCandidateSelectionV3,
+    request: JointSimulationRequest,
+    handoff: GenericCycleSimulationContextHandoffV1,
+    admission_owner: GenericCycleSimulationAdmissionOwner,
+    source_repository: GenerationSourceRepository,
+    capability_resolver: CapabilityResolverPort | None,
+    repo_root: Path | None,
+) -> _AuthoredJointCandidateRequirements:
+    """Compile only the verified parent members before handing off to the leaves."""
+    from polisyos.data_requirement import (
+        DataRequirementCompilationReport,
+        DataRequirementCompiler,
+        PolicyGrammarConceptSpineRefs,
+        PolicyGrammarIntent,
+        UniversalAuthorityProfile,
+    )
+    from polisyos.ir.governance import PolicyLayerLevel
+    from polisyos.runtime.quality.acquisition_planner import (
+        AuthoredJointRequirementReportSource,
+        persist_and_verify_data_requirement_compilation_report,
+    )
+    from polisyos.runtime.quality.capability_resolver import RequirementToCapabilityResolver
+    from polisyos.runtime.quality.recursive_generation_cycle import load_authored_joint_components
+    from polisyos.runtime.quality.workspace.foundry_consumption import (
+        _claim_decomposition_input_from_selected_graph,
+    )
+    from polisyos.scientist.policy_design import compile_claim_decomposition
+
+    store = admission_owner.store
+    relation = load_authored_joint_components(
+        store=store,
+        relation_ref=selection.relation_ref,
+        source_repository=source_repository,
+        parent_handoff=handoff,
+        admission_owner=admission_owner,
+        request=request,
+        selection=selection,
+    )
+    source = source_repository.load(
+        relation.n4_source_ref,
+        run_id=relation.source_run_id,
+        expected_run_id=relation.run_id,
+        expected_job_id=relation.job_id,
+        expected_tenant_id=relation.tenant_id,
+        expected_cell_id=relation.cell_id,
+        context_job_ref=relation.context_job_ref,
+        profile_ref=relation.profile_ref,
+        n4_child_profile_family_ref=handoff.n4_child_profile_family_ref,
+    )
+    if source.trinity_bundle is None or source.content_hash != relation.n4_source_content_hash:
+        raise DesignProblemAuthorityError("authored_joint_requirement_source_mismatch")
+    candidate_interventions = {
+        candidate.candidate_id: candidate.intervention_id for candidate in source.candidate_sources
+    }
+    policy = source.trinity_bundle.policy_spec
+    interventions_by_id = {item.intervention_id: item for item in policy.interventions}
+    interventions = [
+        interventions_by_id[candidate_interventions[member.source_candidate_id]]
+        for member in relation.members
+    ]
+    selected_ids = {item.intervention_id for item in interventions}
+    if len(selected_ids) != len(relation.members):
+        raise DesignProblemAuthorityError("authored_joint_requirement_member_identity_mismatch")
+    selected_bindings = [
+        binding
+        for binding in policy.mechanism_bindings
+        if selected_ids.issuperset(binding.intervention_ids)
+    ]
+    has_split_mechanism = any(
+        selected_ids.intersection(binding.intervention_ids)
+        and not selected_ids.issuperset(binding.intervention_ids)
+        for binding in policy.mechanism_bindings
+    )
+    design = policy.mechanism_design
+    design_is_bound = design is None or set(design.mechanism_ids).issubset(
+        binding.mechanism_id for binding in selected_bindings
+    )
+    selected_policy = policy.model_copy(
+        update={
+            "interventions": interventions,
+            "parameters": [
+                param for param in policy.parameters if param.intervention_id in selected_ids
+            ],
+            "mechanism_bindings": selected_bindings,
+            "mechanism_design": design if design_is_bound else None,
+        }
+    )
+
+    problem = source.problem
+    if capability_resolver is None:
+        with suppress(OSError, TypeError, ValueError):
+            capability_resolver = RequirementToCapabilityResolver.governed_fixture(repo_root)
+    compiler = DataRequirementCompiler(capability_resolver=capability_resolver)
+    authority = UniversalAuthorityProfile(
+        profile_id="authored_joint_compilation",
+        authority_type=PolicyLayerLevel.ORGANIZATIONAL,
+        source_classification="mixed",
+        may_not_use_for=(
+            "legal_authority",
+            "data_authority",
+            "method_authority",
+            "closeout_authority",
+            "publication_authority",
+        ),
+    )
+    concept_refs = PolicyGrammarConceptSpineRefs(
+        concept_spine_ref=str(relation.n4_source_ref.artifact_id),
+        jurisdiction_spine_ref=str(relation.context_job_ref.artifact_id),
+        canonical_concept_refs=(str(selection.relation_ref.artifact_id),),
+    )
+    basis = compiler.compile_obligation_basis(
+        intent=PolicyGrammarIntent.from_problem_policy(
+            intent_id=problem.design_problem_id,
+            problem_frame=source.trinity_bundle.problem_frame,
+            policy_spec=selected_policy,
+        ),
+        authority_profile=authority,
+        concept_spine_refs=concept_refs,
+        run_id=relation.run_id,
+        generated_at=store.get_manifest(selection.relation_ref).created_at,
+        intent_text=problem.problem_statement,
+    )
+    scope_declared = all(
+        item.target_population_type and item.target_region_ids and item.identification_mode
+        for item in interventions
+    )
+    context_is_bound = design_is_bound and not has_split_mechanism
+    facets: tuple[Mapping[str, object], ...] = ()
+    graph: object | None = None
+    claim_ledger: object = {"claims": ()}
+    if (
+        scope_declared
+        and context_is_bound
+        and basis.facets is not None
+        and basis.obligation_graph is not None
+    ):
+        facets, graph = basis.facets, basis.obligation_graph
+        claim_ledger = compile_claim_decomposition(
+            _claim_decomposition_input_from_selected_graph(
+                run_id=relation.run_id,
+                intent=problem.problem_statement,
+                graph=graph,
+                concept_spine_refs=concept_refs.canonical_concept_refs,
+                authority_profile_refs=(authority.profile_id,),
+            )
+        )
+    report = compiler.compile_for_claim_ledger(
+        run_id=relation.run_id,
+        scenario_id=problem.design_problem_id,
+        claim_ledger=claim_ledger,
+        facet_snapshots=facets,
+        obligation_graph=graph,
+    )
+    authored_report = DataRequirementCompilationReport.model_validate(
+        {
+            **report.model_dump(mode="python"),
+            "authority_boundary": {
+                "authoritative_for": ["component_requirement_compilation"],
+                "may_not_use_for": [
+                    *report.authority_boundary["may_not_use_for"],
+                    "acquisition_dispatch",
+                ],
+            },
+            "metadata": {
+                **report.metadata,
+                "authority_purpose": "candidate_only",
+                "authored_joint_relation_ref": selection.relation_ref.model_dump(mode="json"),
+                "policy_design_case": basis.case.model_dump(mode="json")
+                if context_is_bound
+                else None,
+                "declared_component_scope": "present" if scope_declared else "not_established",
+                **(
+                    {"limitation_code": "selected_mechanism_context_not_established"}
+                    if not context_is_bound
+                    else {}
+                ),
+            },
+        }
+    )
+    authored_source = AuthoredJointRequirementReportSource(
+        relation_ref=selection.relation_ref,
+        n4_source_ref=relation.n4_source_ref,
+        context_job_ref=relation.context_job_ref,
+        profile_ref=relation.profile_ref,
+        run_id=relation.run_id,
+        job_id=relation.job_id,
+        tenant_id=relation.tenant_id,
+        cell_id=relation.cell_id,
+    )
+    binding = persist_and_verify_data_requirement_compilation_report(
+        store,
+        authored_report,
+        expected_scenario_id=problem.design_problem_id,
+        authored_source=authored_source,
+    )
+    return _AuthoredJointCandidateRequirements(binding=binding, source=authored_source)
 
 
 def _generic_root_n4_generation_port(
@@ -2890,6 +3114,7 @@ async def compile_and_run_recursive_generation_cycle(
     parent_joint_requests = _parent_joint_simulation_requests_by_node(root_ref, problem)
     parent_joint_candidate_selections: dict[str, object] = {}
     parent_joint_candidate_currentness: dict[str, object] = {}
+    authored_joint_requirement_basis = None
     if joint_interaction_candidate_intent is not None:
         if any(
             key in problem.runtime_hints
@@ -2971,6 +3196,9 @@ async def compile_and_run_recursive_generation_cycle(
             from polisyos.runtime.http.services.control.temporal_scope import (
                 read_authored_joint_request_payload,
             )
+            from polisyos.runtime.quality.recursive_generation_cycle import (
+                ParentJointCandidateSelectionV3,
+            )
 
             if verified_nl_job_scope is None or joint_interaction_request_payload_ref is None:
                 raise DesignProblemAuthorityError("recursive_authored_joint_request_owner_missing")
@@ -2999,6 +3227,20 @@ async def compile_and_run_recursive_generation_cycle(
                 return payload["request"] == source_question
 
             parent_joint_candidate_currentness = {root_ref: authored_request_is_current}
+            if (
+                type(selection) is not ParentJointCandidateSelectionV3
+                or not authored_request_is_current()
+            ):
+                raise DesignProblemAuthorityError("recursive_authored_joint_request_not_current")
+            authored_joint_requirement_basis = _persist_authored_joint_candidate_requirements(
+                selection=selection,
+                request=request,
+                handoff=generic_cycle_simulation_handoff,
+                admission_owner=generic_cycle_simulation_admission_owner,
+                source_repository=generation_source_repository,
+                capability_resolver=capability_resolver,
+                repo_root=repo_root,
+            )
         else:
             parent_joint_candidate_currentness = {root_ref: selected_parent_currentness}
     from polisyos.runtime.quality.generation_cycle import (
@@ -3243,7 +3485,7 @@ async def compile_and_run_recursive_generation_cycle(
         payload["open_world_risk_limitations"] = tuple(
             row.model_dump(mode="json") for row in limitations
         )
-    return CompiledRecursiveGenerationCycleRun.model_validate(
+    compiled = CompiledRecursiveGenerationCycleRun.model_validate(
         {
             **payload,
             # Preserve the live recursive object so its leaf simulation keeps
@@ -3279,6 +3521,8 @@ async def compile_and_run_recursive_generation_cycle(
             "content_hash": gy_content_hash(payload),
         }
     )
+    compiled._authored_joint_requirement_basis = authored_joint_requirement_basis
+    return compiled
 
 
 @dataclass(frozen=True, slots=True)

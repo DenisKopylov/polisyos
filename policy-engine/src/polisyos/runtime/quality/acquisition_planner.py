@@ -1306,6 +1306,29 @@ class AcquisitionRequirementBasisBinding(BaseModel):
         return self
 
 
+@dataclass(frozen=True, slots=True)
+class AuthoredJointRequirementReportSource:
+    """Selected source of a parent candidate report, outside N7 dispatch."""
+
+    relation_ref: artifacts.ArtifactRef
+    n4_source_ref: artifacts.ArtifactRef
+    context_job_ref: artifacts.ArtifactRef
+    profile_ref: artifacts.ArtifactRef
+    run_id: str
+    job_id: str
+    tenant_id: str
+    cell_id: str
+
+    def inputs(self) -> tuple[tuple[str, artifacts.ArtifactRef], ...]:
+        """Return the roles used to reopen the report's selected source."""
+        return (
+            ("authored_joint_relation", self.relation_ref),
+            ("n4_source", self.n4_source_ref),
+            ("parent_context_job", self.context_job_ref),
+            ("parent_generic_profile", self.profile_ref),
+        )
+
+
 # Enable only after every reader of v1 planner reports accepts an existing
 # candidate-only limitation paired with the stronger blocked status.
 _N7_BLOCKED_CANDIDATE_REPORT_EMISSION_ENABLED = False
@@ -8832,6 +8855,8 @@ def data_requirement_compilation_report_digest(
 
 def _data_requirement_compilation_write_profile(
     report: DataRequirementCompilationReport,
+    *,
+    authored_source: AuthoredJointRequirementReportSource | None = None,
 ) -> tuple[artifacts.PutOptions, canon.CanonSpec]:
     """Declare the actual compiler-report representation shared by writer/readers."""
 
@@ -8845,6 +8870,33 @@ def _data_requirement_compilation_write_profile(
                 version=report.schema_version,
             ),
             canon=artifacts.CanonInfo.from_spec(spec),
+            inputs=(
+                [
+                    artifacts.input_ref_from_artifact_ref(ref, role=role)
+                    for role, ref in authored_source.inputs()
+                ]
+                if authored_source is not None
+                else None
+            ),
+            tenant_context=(
+                artifacts.ArtifactTenantContextInfo(
+                    tenant_id=authored_source.tenant_id, cell_id=authored_source.cell_id
+                )
+                if authored_source is not None
+                else None
+            ),
+            same_input_closure=(
+                artifacts.ArtifactSameInputClosureInfo(
+                    closure_id=f"authored-joint-requirements:{authored_source.relation_ref.artifact_id}",
+                    status="candidate_only",
+                    run_id=authored_source.run_id,
+                    job_id=authored_source.job_id,
+                    tenant_id=authored_source.tenant_id,
+                    cell_id=authored_source.cell_id,
+                )
+                if authored_source is not None
+                else None
+            ),
         ),
         spec,
     )
@@ -8855,15 +8907,18 @@ def persist_and_verify_data_requirement_compilation_report(
     report: DataRequirementCompilationReport,
     *,
     expected_scenario_id: str,
+    authored_source: AuthoredJointRequirementReportSource | None = None,
 ) -> AcquisitionRequirementBasisBinding:
-    """Persist and read back the exact compiler report used by N7."""
+    """Persist and reopen an exact compiler report in its declared scope."""
 
     if type(report) is not DataRequirementCompilationReport:
         raise TypeError("n7_compiler_report_untyped")
     scenario_id = _required_text(expected_scenario_id)
     if not _compiler_report_source_binding_is_complete(report, scenario_id=scenario_id):
         raise ValueError("n7_compiler_report_subject_or_input_binding_mismatch")
-    options, spec = _data_requirement_compilation_write_profile(report)
+    options, spec = _data_requirement_compilation_write_profile(
+        report, authored_source=authored_source
+    )
     ref = store.put_json(
         report,
         options,
@@ -8883,6 +8938,7 @@ def persist_and_verify_data_requirement_compilation_report(
         binding=binding,
         expected_report=report,
         require_selected_writer_profile=True,
+        authored_source=authored_source,
     )
     if issues:
         raise ValueError(json.dumps(issues, sort_keys=True))
@@ -8895,10 +8951,12 @@ def _validate_persisted_data_requirement_compilation_report(
     binding: AcquisitionRequirementBasisBinding,
     expected_report: DataRequirementCompilationReport | None = None,
     require_selected_writer_profile: bool = False,
+    authored_source: AuthoredJointRequirementReportSource | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Resolve a basis CAS ref and compare its complete typed report and digest."""
 
     ref = binding.compiler_report_ref
+    require_selected_writer_profile |= authored_source is not None
     if require_selected_writer_profile and ref.manifest_profile_sha256 is None:
         return ({"code": "n7_compiler_report_selected_writer_profile_missing"},)
     try:
@@ -8923,8 +8981,32 @@ def _validate_persisted_data_requirement_compilation_report(
 
         payload = load_core_json_artifact(store, ref)
         report = DataRequirementCompilationReport.model_validate(payload)
+        authored_relation = report.metadata.get("authored_joint_relation_ref")
+        closure = manifest.same_input_closure
+        if authored_source is None and (
+            authored_relation is not None
+            or (closure is not None and closure.status == "candidate_only")
+        ):
+            return ({"code": "authored_joint_report_not_acquisition_basis"},)
+        if authored_source is not None:
+            if (
+                report.run_id != authored_source.run_id
+                or authored_relation != authored_source.relation_ref.model_dump(mode="json")
+                or report.metadata.get("authority_purpose") != "candidate_only"
+            ):
+                return ({"code": "authored_joint_requirement_report_source_mismatch"},)
+            for role, source_ref in authored_source.inputs():
+                if not source_ref.manifest_profile_sha256 or not store.verify(source_ref).ok:
+                    return (
+                        {
+                            "code": "authored_joint_requirement_report_source_unavailable",
+                            "role": role,
+                        },
+                    )
         if require_selected_writer_profile:
-            options, spec = _data_requirement_compilation_write_profile(report)
+            options, spec = _data_requirement_compilation_write_profile(
+                report, authored_source=authored_source
+            )
             expected_manifest = artifacts.expected_artifact_manifest_for_write(
                 artifact_id=ref.artifact_id,
                 data=canon.to_canonical_bytes(report, spec),
@@ -8993,6 +9075,7 @@ def validate_persisted_data_requirement_compilation_report(
     *,
     expected_report: DataRequirementCompilationReport | None = None,
     require_selected_writer_profile: bool = False,
+    authored_source: AuthoredJointRequirementReportSource | None = None,
 ) -> tuple[dict[str, Any], ...]:
     """Validate compiler content and optionally its exact current write representation.
 
@@ -9007,6 +9090,7 @@ def validate_persisted_data_requirement_compilation_report(
         binding=binding,
         expected_report=expected_report,
         require_selected_writer_profile=require_selected_writer_profile,
+        authored_source=authored_source,
     )
 
 

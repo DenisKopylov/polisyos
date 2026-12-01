@@ -964,7 +964,12 @@ def _selected_frontier_facet_refs(frontier: object, graph_facets: Sequence[objec
     if component_id is None:
         if declared_refs is not None or metadata.get("component_id") is not None:
             raise ValueError("constraint_component_facet_scope_unbound")
-        return _selected_v1_case_facet_refs(frontier, graph_facets, metadata)
+        global_facets = tuple(
+            facet for facet in graph_facets if "component_id" not in facet.metadata
+        )
+        if not global_facets:
+            return []
+        return _selected_v1_case_facet_refs(frontier, global_facets, metadata)
     if metadata.get("component_id") != component_id:
         raise ValueError("constraint_component_facet_scope_mismatch")
     if metadata.get("source_intervention_sha256") != getattr(

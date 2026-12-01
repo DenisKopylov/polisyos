@@ -2,8 +2,12 @@ from __future__ import annotations
 
 # ruff: noqa: S101
 import copy
+import hashlib
 import json
-from pathlib import Path
+import subprocess
+from pathlib import Path, PurePosixPath
+
+import pytest
 
 from tools.quality.validation import check_policy_design_case_capability_ratchet as ratchet
 
@@ -23,6 +27,12 @@ WAVE6E_MANIFEST_PATH = (
     REPO_ROOT
     / "architecture/policy_design_case/wave6e_llm_formulator_critic_ensemble_manifest.json"
 )
+# These locations are evaluated against the immutable Wave 5 publication tree.
+WAVE5_PUBLICATION_REVISION = "da54f58206f396d8620425a6d45464640e650dd9"
+WAVE5_PUBLICATION_TREE = "2c66e430a71b2dcfe5702da0892f328ee2a7404e"
+WAVE5_MANIFEST_SHA256 = "a1ecd3ccbce72bb4b19d4c07d9f59878025fa0e456dbcf5df4f058c3b86cd095"
+WAVE5_REFERENCE_COUNT = 36
+WAVE5_UNIQUE_REFERENCE_PATH_COUNT = 30
 WAVE6_UNIVERSAL_KERNEL_IDS = {
     "w6a_universal_policy_grammar_compiler",
     "w6b_governed_obligation_rule_catalog",
@@ -416,11 +426,13 @@ def test_wave5_external_surface_claims_are_closed_in_exit_report() -> None:
     _assert_only_phase0_policy_evidence_debt_is_open(payload)
 
 
-def test_wave5_exit_records_i5_manifest_and_influence_boundaries() -> None:
+def test_wave5_exit_records_i5_manifest_and_influence_boundaries(tmp_path: Path) -> None:
     manifest_path = (
         REPO_ROOT / "architecture/policy_design_case/wave5_i5_external_consumer_truth_manifest.json"
     )
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_bytes = manifest_path.read_bytes()
+    assert hashlib.sha256(manifest_bytes).hexdigest() == WAVE5_MANIFEST_SHA256
+    manifest = json.loads(manifest_bytes)
 
     assert manifest["schema_version"] == (
         "policyos.policy_design_case.wave5.i5_external_consumer_truth_manifest.v1"
@@ -464,7 +476,35 @@ def test_wave5_exit_records_i5_manifest_and_influence_boundaries() -> None:
     assert manifest["i5_evidence"]["calibration_boundary"]["current_run_evidence_effect"] == "none"
     assert manifest["i5_evidence"]["memory_boundary"]["evidence_slot_admission"] == "forbidden"
     assert manifest["deferred_blockers"] == []
-    _assert_repo_refs_resolve(manifest)
+    references = ratchet._iter_repo_refs(manifest, "$")
+    assert len(references) == WAVE5_REFERENCE_COUNT
+    publication_paths = {
+        ref.removeprefix("repo://").partition("#")[0]
+        for _, ref in references
+    }
+    assert len(publication_paths) == WAVE5_UNIQUE_REFERENCE_PATH_COUNT
+    publication_root, publication_blobs = _materialize_wave5_publication_refs(
+        publication_paths,
+        tmp_path,
+    )
+    _assert_repo_refs_resolve(manifest, repo_root=publication_root)
+
+    retired_raw_ref = "repo://packages/runtime-api-client/runtimeApiClient.ts"
+    missing_root = tmp_path / "missing-publication-input"
+    missing_root.mkdir()
+    issue = ratchet.validate_repo_reference(
+        retired_raw_ref,
+        repo_root=missing_root,
+        path="$.negative_missing_publication_input",
+    )
+    assert issue is not None
+    assert issue["code"] == "capability_repo_ref_file_missing"
+
+    sample_path = "packages/runtime-api-client/runtimeApiClient.ts"
+    sample_bytes = (publication_root / sample_path).read_bytes()
+    sample_blob = publication_blobs[sample_path]
+    with pytest.raises(AssertionError, match="historical_git_blob_identity_mismatch"):
+        _assert_git_blob_identity(sample_bytes + b"\n", sample_blob, sample_path)
 
 
 def test_wave6a_local_validation_ladder_claim_is_closed_in_exit_report() -> None:
@@ -836,21 +876,128 @@ def _issue_codes(validation: dict[str, object]) -> set[str]:
     }
 
 
-def _assert_repo_refs_resolve(value: object, path: str = "$") -> None:
+def _assert_repo_refs_resolve(
+    value: object,
+    path: str = "$",
+    *,
+    repo_root: Path = REPO_ROOT,
+) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
-            _assert_repo_refs_resolve(item, f"{path}.{key}")
+            _assert_repo_refs_resolve(item, f"{path}.{key}", repo_root=repo_root)
         return
     if isinstance(value, list):
         for index, item in enumerate(value):
-            _assert_repo_refs_resolve(item, f"{path}[{index}]")
+            _assert_repo_refs_resolve(item, f"{path}[{index}]", repo_root=repo_root)
         return
     if isinstance(value, str) and value.startswith("repo://"):
         assert (
             ratchet.validate_repo_reference(
                 value,
-                repo_root=REPO_ROOT,
+                repo_root=repo_root,
                 path=path,
             )
             is None
         )
+
+
+def _materialize_wave5_publication_refs(
+    relative_paths: set[str],
+    temporary_root: Path,
+) -> tuple[Path, dict[str, str]]:
+    repository_root = REPO_ROOT.parent
+    revision_check = subprocess.run(
+        ["git", "cat-file", "-e", f"{WAVE5_PUBLICATION_REVISION}^{{commit}}"],
+        cwd=repository_root,
+        check=False,
+        capture_output=True,
+    )
+    if revision_check.returncode != 0:
+        shallow_check = subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            cwd=repository_root,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if shallow_check.returncode == 0 and shallow_check.stdout.strip() == "true":
+            pytest.skip(
+                "UNRUN_MISSING_INPUT: Wave 5 publication commit "
+                f"{WAVE5_PUBLICATION_REVISION} is unavailable in this shallow checkout; "
+                "no network fetch attempted"
+            )
+        pytest.fail(
+            "Wave 5 publication commit is unavailable in a non-shallow repository: "
+            f"{WAVE5_PUBLICATION_REVISION}"
+        )
+
+    tree_result = subprocess.run(
+        ["git", "rev-parse", f"{WAVE5_PUBLICATION_REVISION}^{{tree}}"],
+        cwd=repository_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert tree_result.stdout.strip() == WAVE5_PUBLICATION_TREE
+
+    publication_root = temporary_root / "wave5-publication-policy-engine"
+    publication_blobs: dict[str, str] = {}
+    for relative_path in sorted(relative_paths):
+        path = PurePosixPath(relative_path)
+        assert not path.is_absolute()
+        assert ".." not in path.parts
+        data, object_id = _read_wave5_publication_blob(relative_path)
+        _assert_git_blob_identity(data, object_id, relative_path)
+        destination = publication_root.joinpath(*path.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+        publication_blobs[relative_path] = object_id
+    return publication_root, publication_blobs
+
+
+def _read_wave5_publication_blob(relative_path: str) -> tuple[bytes, str]:
+    repository_root = REPO_ROOT.parent
+    path = PurePosixPath(relative_path)
+    assert not path.is_absolute()
+    assert ".." not in path.parts
+    tree_path = f"policy-engine/{path.as_posix()}"
+    listing = subprocess.run(
+        [
+            "git",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            WAVE5_PUBLICATION_REVISION,
+            "--",
+            f":(literal){tree_path}",
+        ],
+        cwd=repository_root,
+        check=True,
+        capture_output=True,
+    ).stdout
+    entries = [row for row in listing.split(b"\0") if row]
+    assert len(entries) == 1, f"historical_publication_path_count_mismatch:{relative_path}"
+    header, listed_path = entries[0].split(b"\t", 1)
+    mode_bytes, kind_bytes, object_id_bytes = header.split(b" ")
+    assert listed_path.decode("utf-8") == tree_path
+    assert mode_bytes.decode("ascii") in {"100644", "100755"}
+    assert kind_bytes.decode("ascii") == "blob"
+    object_id = object_id_bytes.decode("ascii")
+    payload = subprocess.run(
+        ["git", "cat-file", "blob", object_id],
+        cwd=repository_root,
+        check=True,
+        capture_output=True,
+    ).stdout
+    return payload, object_id
+
+
+def _assert_git_blob_identity(payload: bytes, expected_object_id: str, path: str) -> None:
+    object_header = b"blob " + str(len(payload)).encode("ascii") + b"\0"
+    actual_object_id = hashlib.sha1(
+        object_header + payload,
+        usedforsecurity=False,
+    ).hexdigest()
+    assert actual_object_id == expected_object_id, (
+        "historical_git_blob_identity_mismatch:" + path
+    )

@@ -12461,23 +12461,31 @@ def _source_facade_runtime_projection(
         closure_by_name = dict(closure)
         directory_entries: dict[Path, frozenset[str]] = {}
         source_index = _AuthorityImportClosureSourceIndex(
-            {}, {}, n5_recorded_optional_imports=n5_recorded_optional_imports
+            {},
+            {},
+            n5_recorded_optional_imports=n5_recorded_optional_imports,
+            max_cached_source_bytes=(
+                _OWNER_CLOSURE_AST_CACHE_SOURCE_BYTES
+                if n5_recorded_optional_imports is not None
+                else None
+            ),
         )
         source_rows: dict[
-            str, tuple[ast.Module, _LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]]
-        ] = {}
-        runtime_scopes: dict[
-            str,
-            tuple[
-                dict[int, tuple[str, str]],
-                dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-                dict[str, types.CodeType | None],
-            ],
+            str, tuple[_LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]]
         ] = {}
         facade_rows: list[dict[str, object]] = []
         live_map_objects: dict[tuple[str, str], object] = {}
         supplemental_modules: dict[str, str] = {}
         callable_facades: dict[str, _CallableFacadeEffectView] = {}
+
+        def source_tree(module_name: str) -> ast.Module:
+            view = callable_facades.get(module_name)
+            if view is not None:
+                return view.tree
+            relative = closure_by_name[module_name]
+            return source_index.parse(
+                analysis.source_bytes(repo_root / relative), filename=relative
+            )
 
         def resolve_source_target(
             facade_name: str,
@@ -12565,7 +12573,7 @@ def _source_facade_runtime_projection(
             base_row = source_rows.get(facade_name)
             if base_row is None:
                 raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-            _base_tree, base_index, base_maps = base_row
+            base_index, base_maps = base_row
             qualified_targets: set[tuple[str, str, str | None]] = set()
             module_exports = base_index.module_providers_by_export or {}
             for source_map in base_maps.values():
@@ -12597,9 +12605,8 @@ def _source_facade_runtime_projection(
             return candidate.route
 
         for module_name, relative_path in closure:
-            source_path = (repo_root / relative_path).resolve()
             try:
-                source_bytes = analysis.source_bytes(source_path)
+                source_bytes = analysis.source_bytes(repo_root / relative_path)
                 tree = source_index.parse(source_bytes, filename=relative_path)
             except (OSError, SyntaxError, ValueError) as exc:
                 raise ConfidenceLedgerError(
@@ -12846,16 +12853,12 @@ def _source_facade_runtime_projection(
                 if callable_facade is not None:
                     facade_row["callable_installation_sha256"] = callable_facade.installation_sha256
                 facade_rows.append(facade_row)
-            source_rows[module_name] = (tree, provider_index, maps)
-            runtime_scopes[module_name] = _runtime_import_scope_index(
-                tree,
-                filename=relative_path,
-            )
+            source_rows[module_name] = (provider_index, maps)
 
         read_api_surface_projection = _read_api_surface_runtime_identity_projection(
             repo_root,
             closure_by_name,
-            source_rows,
+            source_tree,
             runtime_binding_references=runtime_binding_references,
         )
         bindings_to_check: dict[tuple[str, str], tuple[str, str, bool]] = {}
@@ -12863,7 +12866,7 @@ def _source_facade_runtime_projection(
         function_import_routes: dict[
             tuple[str, str], list[tuple[str, ast.ImportFrom, str, str, str, str]]
         ] = {}
-        for module_name, (_tree, provider_index, maps) in source_rows.items():
+        for module_name, (provider_index, maps) in source_rows.items():
             if not maps:
                 continue
             facade_module = sys.modules.get(module_name)
@@ -12920,15 +12923,24 @@ def _source_facade_runtime_projection(
                     target = resolve_source_target(module_name, export, raw_target)
                     bindings_to_check[(module_name, export)] = (*target, False)
 
+        # The later module-value walk uses exact AST identity for selected import sites.
+        function_route_trees: dict[str, ast.Module] = {}
+        selected_function_scopes: dict[
+            tuple[str, str], tuple[ast.FunctionDef | ast.AsyncFunctionDef, types.CodeType]
+        ] = {}
         module_value_bindings: list[tuple[str, str, str, str, tuple[tuple[str, str], ...]]] = []
         module_source_route_owners: dict[tuple[str, str], set[tuple[str, str]]] = {}
-        for module_name, (tree, _provider_index, _maps) in source_rows.items():
+        for module_name in source_rows:
+            tree = source_tree(module_name)
+            relative = closure_by_name[module_name]
             package = (
                 module_name
-                if Path(closure_by_name[module_name]).name == "__init__.py"
+                if Path(relative).name == "__init__.py"
                 else module_name.rpartition(".")[0]
             )
-            scope_index, function_nodes, function_codes = runtime_scopes[module_name]
+            scope_index, function_nodes, function_codes = _runtime_import_scope_index(
+                tree, filename=relative
+            )
             for node in _runtime_ast_nodes(tree):
                 if not isinstance(node, (ast.Import, ast.ImportFrom)):
                     continue
@@ -12981,7 +12993,7 @@ def _source_facade_runtime_projection(
                 base = _resolve_import_from_base(node, package)
                 if base is None or base not in source_rows:
                     continue
-                _base_tree, _base_index, base_maps = source_rows[base]
+                _base_index, base_maps = source_rows[base]
                 if any(alias.name == "*" for alias in node.names) and base_maps:
                     raise ConfidenceLedgerError(
                         "canonical_loaded_runtime_mismatch",
@@ -13028,11 +13040,16 @@ def _source_facade_runtime_projection(
                             )
                         if scope_kind == "function_local":
                             owner = function_nodes.get(scope_owner)
-                            if owner is None or not _source_function_import_binding_is_unique(
-                                owner,
-                                owner_code=function_codes.get(scope_owner),
-                                local_name=local_name,
-                                import_node=node,
+                            owner_code = function_codes.get(scope_owner)
+                            if (
+                                owner is None
+                                or owner_code is None
+                                or not _source_function_import_binding_is_unique(
+                                    owner,
+                                    owner_code=owner_code,
+                                    local_name=local_name,
+                                    import_node=node,
+                                )
                             ):
                                 raise ConfidenceLedgerError(
                                     "canonical_loaded_runtime_mismatch",
@@ -13047,6 +13064,11 @@ def _source_facade_runtime_projection(
                             if target_path is None:
                                 raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
                             supplemental_modules[target_module] = target_path.as_posix()
+                            function_route_trees[module_name] = tree
+                            selected_function_scopes[(module_name, scope_owner)] = (
+                                owner,
+                                owner_code,
+                            )
                             function_import_routes.setdefault(
                                 (module_name, scope_owner), []
                             ).append(
@@ -13096,16 +13118,26 @@ def _source_facade_runtime_projection(
                         )
                     if scope_kind == "function_local":
                         owner = function_nodes.get(scope_owner)
-                        if owner is None or not _source_function_import_binding_is_unique(
-                            owner,
-                            owner_code=function_codes.get(scope_owner),
-                            local_name=local_name,
-                            import_node=node,
+                        owner_code = function_codes.get(scope_owner)
+                        if (
+                            owner is None
+                            or owner_code is None
+                            or not _source_function_import_binding_is_unique(
+                                owner,
+                                owner_code=owner_code,
+                                local_name=local_name,
+                                import_node=node,
+                            )
                         ):
                             raise ConfidenceLedgerError(
                                 "canonical_loaded_runtime_mismatch",
                                 f"unsupported local facade binding: {module_name}.{local_name}",
                             )
+                        function_route_trees[module_name] = tree
+                        selected_function_scopes[(module_name, scope_owner)] = (
+                            owner,
+                            owner_code,
+                        )
                         function_import_routes.setdefault((module_name, scope_owner), []).append(
                             (
                                 local_name,
@@ -13117,17 +13149,20 @@ def _source_facade_runtime_projection(
                             )
                         )
 
+            del scope_index, function_nodes, function_codes
         locked_module_alias_sites: dict[tuple[str, str], tuple[ast.Import, ast.alias]] = {}
         # Reconcile final module-level aliases from actual source transfer. A
         # temporary package alias may be deleted after its selected member has
         # been bound; only the final consumer binding is authoritative.
-        for module_name, (tree, _provider_index, _maps) in source_rows.items():
+        for module_name in source_rows:
+            tree = function_route_trees.pop(module_name, None)
+            if tree is None:
+                tree = source_tree(module_name)
             package = (
                 module_name
                 if Path(closure_by_name[module_name]).name == "__init__.py"
                 else module_name.rpartition(".")[0]
             )
-            scope_index, function_nodes, function_codes = runtime_scopes[module_name]
             state: dict[str, tuple[str, str, str | None, str]] = {}
             state_owners: dict[str, set[tuple[str, str]]] = {}
             callable_state: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
@@ -13135,8 +13170,7 @@ def _source_facade_runtime_projection(
             deferred_global_reads: set[str] = set()
             for statement in tree.body:
                 if isinstance(statement, (ast.Import, ast.ImportFrom)):
-                    if scope_index.get(id(statement), ("", ""))[0] != "module":
-                        continue
+                    # Direct children of the module have module scope.
                     if isinstance(statement, ast.Import):
                         for alias in statement.names:
                             if alias.asname is None:
@@ -13177,7 +13211,7 @@ def _source_facade_runtime_projection(
                     base = _resolve_import_from_base(statement, package)
                     if base is None or base not in source_rows:
                         continue
-                    _base_tree, _base_index, base_maps = source_rows[base]
+                    _base_index, base_maps = source_rows[base]
                     for alias in statement.names:
                         if alias.name == "*":
                             continue
@@ -13352,11 +13386,12 @@ def _source_facade_runtime_projection(
                         ):
                             deferred_global_reads.add(child.id)
                     callable_state.pop(statement.name, None)
+                    selected_scope = selected_function_scopes.get((module_name, statement.name))
                     if (
                         isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef))
                         and not statement.decorator_list
-                        and function_nodes.get(statement.name) is statement
-                        and function_codes.get(statement.name) is not None
+                        and selected_scope is not None
+                        and selected_scope[0] is statement
                     ):
                         callable_state[statement.name] = statement
                     if statement.name in state:
@@ -13711,16 +13746,8 @@ def _source_facade_runtime_projection(
                                 f"selected importer binding differs: {importer_name}.{local_name}",
                             )
                     elif binding_scope == "function_local":
-                        importer_scope = runtime_scopes.get(importer_name)
-                        expected_owner_code = (
-                            importer_scope[2].get(scope_owner)
-                            if importer_scope is not None
-                            else None
-                        )
-                        owner_node = (
-                            importer_scope[1].get(scope_owner)
-                            if importer_scope is not None
-                            else None
+                        owner_node, expected_owner_code = selected_function_scopes.get(
+                            (importer_name, scope_owner), (None, None)
                         )
                         owner_binding = _source_live_scope_owner(
                             importer_module,
@@ -13885,7 +13912,8 @@ def _source_facade_runtime_projection(
             module = sys.modules.get(module_name)
             if module is None:
                 raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-            tree, _index, maps = source_rows[module_name]
+            _index, maps = source_rows[module_name]
+            tree = source_tree(module_name)
             callable_facade = callable_facades.get(module_name)
             if n5_recorded_optional_imports is not None and callable_facade is not None:
                 relative = Path(closure_by_name[module_name])
@@ -15753,10 +15781,7 @@ def _append_source_identity_reference(
 def _read_api_surface_runtime_identity_projection(
     repo_root: Path,
     closure_by_name: Mapping[str, str],
-    source_rows: Mapping[
-        str,
-        tuple[ast.Module, _LiteralModuleGetattrProviderIndex, dict[str, dict[str, object]]],
-    ],
+    source_tree: Callable[[str], ast.Module],
     *,
     runtime_binding_references: list[_FacadeRuntimeBindingReference] | None,
 ) -> dict[str, object] | None:
@@ -15769,10 +15794,10 @@ def _read_api_surface_runtime_identity_projection(
         _READ_API_SURFACE_ROUTES_MODULE,
         _READ_API_PACKAGE_MODULE,
     )
-    if any(name not in closure_by_name or name not in source_rows for name in required_modules):
+    if any(name not in closure_by_name for name in required_modules):
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
-    surfaces_tree = source_rows[_READ_API_SURFACES_MODULE][0]
-    routes_tree = source_rows[_READ_API_SURFACE_ROUTES_MODULE][0]
+    surfaces_tree = source_tree(_READ_API_SURFACES_MODULE)
+    routes_tree = source_tree(_READ_API_SURFACE_ROUTES_MODULE)
     if not _read_api_surface_source_declaration_supported(surfaces_tree):
         raise ConfidenceLedgerError(
             "canonical_loaded_runtime_mismatch",

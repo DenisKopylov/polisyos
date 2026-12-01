@@ -8879,7 +8879,7 @@ def test_source_facade_projection_tracks_lexical_imports_and_temporary_module_al
     (repo_root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     (package_root / "__init__.py").write_text("", encoding="utf-8")
     (package_root / "facade.py").write_text(
-        "import importlib as _importlib\n"
+        "from importlib import import_module as _load\n"
         "_LAZY_EXPORTS = {\n"
         f'    "One": ("polisyos.{package_name}.provider", "One"),\n'
         "}\n"
@@ -8887,7 +8887,7 @@ def test_source_facade_projection_tracks_lexical_imports_and_temporary_module_al
         "    if name not in _LAZY_EXPORTS:\n"
         "        raise AttributeError(name)\n"
         "    module_name, symbol_name = _LAZY_EXPORTS[name]\n"
-        "    return getattr(_importlib.import_module(module_name), symbol_name)\n",
+        "    return getattr(_load(module_name), symbol_name)\n",
         encoding="utf-8",
     )
     (package_root / "provider.py").write_text("class One:\n    pass\n", encoding="utf-8")
@@ -8925,8 +8925,13 @@ def test_source_facade_projection_tracks_lexical_imports_and_temporary_module_al
     (package_root / "local_owner_rebound.py").write_text(
         f"def load():\n    from polisyos.{package_name}.facade import One as _one\n"
         "    return _one\n"
-        "def replacement():\n    return None\n"
-        "load = replacement\n",
+        "def replacement():\n    return None\n",
+        encoding="utf-8",
+    )
+    (package_root / "local_duplicate_owner.py").write_text(
+        "def load():\n    return None\n"
+        f"def load():\n    from polisyos.{package_name}.facade import One as _one\n"
+        "    return _one\n",
         encoding="utf-8",
     )
     (package_root / "local_owner_code_mutated.py").write_text(
@@ -8961,6 +8966,7 @@ import importlib
 import importlib.util
 import json
 import sys
+import weakref
 from pathlib import Path
 
 repo_root = Path(sys.argv[1])
@@ -8974,6 +8980,24 @@ spec = importlib.util.spec_from_file_location("n11_scope_candidate_ledger", cand
 ledger = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ledger
 spec.loader.exec_module(ledger)
+
+class ScopeIndex(dict):
+    pass
+
+previous_index = None
+compiled_paths = []
+original_index = ledger._runtime_import_scope_index
+
+def observe_index(tree, *, filename):
+    global previous_index
+    assert previous_index is None or previous_index() is None, "previous module scope survived"
+    scopes, functions, codes = original_index(tree, filename=filename)
+    tracked_scopes = ScopeIndex(scopes)
+    previous_index = weakref.ref(tracked_scopes)
+    compiled_paths.append(filename)
+    return tracked_scopes, functions, codes
+
+ledger._runtime_import_scope_index = observe_index
 observations = {}
 for entry_name in (
     "local_good",
@@ -8982,6 +9006,7 @@ for entry_name in (
     "local_nested_nonlocal_rebound",
     "local_nested_shadowed",
     "local_owner_rebound",
+    "local_duplicate_owner",
     "local_owner_code_mutated",
     "class_method_good",
     "module_good",
@@ -8999,6 +9024,8 @@ for entry_name in (
         else:
             imported.load.__code__ = imported.replacement.__code__
         owner_identity_preserved = imported.load is original_owner
+    previous_index = None
+    compiled_paths.clear()
     try:
         projection, supplemental = ledger._source_facade_runtime_projection(repo_root, closure)
     except ledger.ConfidenceLedgerError as exc:
@@ -9006,6 +9033,8 @@ for entry_name in (
         if owner_identity_preserved is not None:
             observations[entry_name]["same_owner_object"] = owner_identity_preserved
         continue
+    assert compiled_paths == [path for _name, path in closure], compiled_paths
+    assert previous_index is not None and previous_index() is None
     bindings = json.loads(projection)["bindings"]
     observations[entry_name] = {
         "status": "admitted",
@@ -9045,7 +9074,7 @@ print(json.dumps(observations, sort_keys=True, default=str))
     )
     assert result.returncode == 0, result.stdout + result.stderr
     observations = json.loads(result.stdout)
-    assert observations["local_good"]["status"] == "admitted"
+    assert observations["local_good"]["status"] == "admitted", observations["local_good"]
     assert observations["local_good"]["local_value"] == (f"polisyos.{package_name}.provider.One")
     local_binding = next(
         row
@@ -9073,6 +9102,8 @@ print(json.dumps(observations, sort_keys=True, default=str))
     for entry_name in ("local_owner_rebound", "local_owner_code_mutated"):
         assert observations[entry_name]["status"] == "refused"
         assert observations[entry_name]["code"] == "canonical_loaded_runtime_mismatch"
+    assert observations["local_duplicate_owner"]["status"] == "refused"
+    assert "unsupported local facade binding" in observations["local_duplicate_owner"]["detail"]
     assert observations["local_owner_rebound"]["same_owner_object"] is False
     assert observations["local_owner_code_mutated"]["same_owner_object"] is True
     assert observations["class_method_good"]["status"] == "admitted"

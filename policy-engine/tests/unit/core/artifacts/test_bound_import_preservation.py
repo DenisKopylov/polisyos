@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from polisyos.core.artifacts import (
+    ArtifactID,
     ArtifactRef,
     artifact_manifest_profile_sha256,
 )
@@ -22,6 +23,17 @@ from polisyos.core.artifacts.ownership import ArtifactOwnershipError
 from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 
 PAYLOAD = b"existing bound artifact remains readable"
+
+
+def test_artifact_id_from_member_accepts_supported_paths_and_rejects_other_suffixes() -> None:
+    digest = "a" * 64
+    profile = "b" * 64
+
+    assert transfer.artifact_id_from_member(f"{digest}.blob") == ArtifactID("sha256:" + digest)
+    assert transfer.artifact_id_from_member(f"{digest}.view.{profile}.manifest.json") == ArtifactID(
+        "sha256:" + digest
+    )
+    assert transfer.artifact_id_from_member(f"{digest}.txt") is None
 
 
 def _options(tenant: str, cell: str | None) -> PutOptions:

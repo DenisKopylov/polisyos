@@ -392,7 +392,9 @@ def _revalidate_artifact_id(value: object) -> ArtifactID:
         raw_value = _native_model_fields(value).get("root")
     if not type.__subclasscheck__(str, type(raw_value)):
         raw_value = None
-    return ArtifactID.model_validate(raw_value)
+    # The validated value is the original string subclass or None. The cast
+    # satisfies RootModel[str]'s constructor annotation without coercing None.
+    return ArtifactID(cast("Any", raw_value))
 
 
 def artifact_reference_parts(

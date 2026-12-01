@@ -513,4 +513,4 @@ def enforce_artifact_tenant_access(
 
 def parse_artifact_ids(values: list[str]) -> list[ArtifactID]:
     """Parse URL/query artifact references into validated `ArtifactID` objects."""
-    return [ArtifactID.model_validate(value) for value in values]
+    return [ArtifactID(value) for value in values]

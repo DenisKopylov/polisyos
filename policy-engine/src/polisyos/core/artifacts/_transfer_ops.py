@@ -779,7 +779,7 @@ def artifact_id_from_member(path: str) -> ArtifactID | None:
     )
     if match is None:
         return None
-    return ArtifactID.model_validate("sha256:" + match.group("artifact_id"))
+    return ArtifactID("sha256:" + match.group("artifact_id"))
 
 
 def member_profile_sha256(path: str) -> str | None:

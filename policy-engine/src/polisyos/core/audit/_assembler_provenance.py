@@ -253,7 +253,7 @@ def _extract_provenance_artifact_id(value: Any) -> ArtifactID | None:
         inner = value.get("artifact_id")
         if isinstance(inner, str):
             try:
-                return ArtifactID.model_validate(inner)
+                return ArtifactID(inner)
             except (TypeError, ValueError) as exc:
                 logger.debug(
                     "Failed to parse artifact id from nested provenance payload %s: %s", inner, exc
@@ -261,7 +261,7 @@ def _extract_provenance_artifact_id(value: Any) -> ArtifactID | None:
                 return None
     if isinstance(value, str):
         try:
-            return ArtifactID.model_validate(value)
+            return ArtifactID(value)
         except (TypeError, ValueError) as exc:
             logger.debug("Failed to parse provenance artifact id from value %s: %s", value, exc)
             return None

@@ -1,5 +1,7 @@
 """Direct vector selections reuse the canonical origin and coverage predicates."""
 
+import json
+import sys
 from decimal import Decimal
 from pathlib import Path
 
@@ -43,6 +45,7 @@ from tests.unit.core.contracts.test_entity_vector_binding import (
     _scope,
     _vector_row,
 )
+from tests.unit.core.contracts.test_temporal_data_snapshot_owner import _resolved_derived_input
 
 
 def _original_subjects(
@@ -183,6 +186,246 @@ def test_vector_normalizer_retains_full_denominator_and_original_predecessor(
     assert missing.missing_step_scopes == original.required_step_scopes[1:]
     with pytest.raises(ValueError, match="model_input_step_coverage_incomplete"):
         missing.require_complete()
+
+
+@pytest.mark.integration
+def test_retained_vector_coverage_uses_lexical_import_owners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polisyos.core import artifacts
+    from polisyos.core.artifacts import canonical_profile
+    from polisyos.core.contracts import foundry, semantic_input_binding, semantic_step_binding
+    from polisyos.runtime.quality import confidence_ledger as ledger
+
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    assert Path(__file__).resolve().is_relative_to(root / "tests")
+    coverage_modules = (semantic_input_binding, semantic_step_binding, foundry)
+    retained_sources = tuple(
+        (module, Path(module.__file__).relative_to(root))
+        for module in (*coverage_modules, artifacts, canonical_profile, model_input_requirements)
+    )
+    closure = tuple(
+        (module.__name__, relative.as_posix())
+        for module, relative in retained_sources
+        if module in coverage_modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, relative in retained_sources:
+        assert observed.retains_repository_source(module, module.__name__, relative)
+
+    store = FileSystemCAS(tmp_path / "cas")
+    fresh = FileSystemCAS.open_existing_read_only(store.root)
+    with monkeypatch.context() as setup:
+        manifest, original = _original_subjects(store, setup)
+        selected = persist_resolved_input_binding_manifest(store, manifest)
+        before = len(capture.import_events())
+        assert load_resolved_input_binding_manifest(fresh, selected) == manifest
+        vector_events = capture.import_events()[before:]
+
+        row = manifest.entity_vector_steps[0]
+        scalar = _resolved_derived_input(
+            100,
+            binding_id="selected_scalar",
+            year=row.step_scope.scope.period_start.year,
+            obligation_ref=row.selection.model_input_obligation_ref,
+        ).model_copy(
+            update={
+                "model_interface_ref": row.selection.model_interface_ref,
+                "model_port_id": row.selection.model_port_id,
+            }
+        )
+        scalar_row = semantic_input_binding.ResolvedDerivedInputAtStep(
+            step_scope=row.step_scope, selection=scalar
+        )
+        with pytest.raises(
+            ValueError, match=r"^model_input_step_selection_mixed_profile_unsupported$"
+        ):
+            semantic_step_binding.resolve_model_input_step_selections(
+                fresh,
+                obligation_set_ref=manifest.model_input_obligation_set_ref,
+                selections=(scalar_row, row),
+            )
+        scalar_manifest = ResolvedInputBindingManifest(
+            schema_version="3.0",
+            data_snapshot_ref=manifest.data_snapshot_ref,
+            model_input_obligation_set_ref=manifest.model_input_obligation_set_ref,
+            method_input_steps=(scalar_row,),
+        )
+        scalar_ref = persist_resolved_input_binding_manifest(store, scalar_manifest)
+        before = len(capture.import_events())
+        assert load_resolved_input_binding_manifest(fresh, scalar_ref) == scalar_manifest
+        assert (
+            recompute_resolved_step_input_coverage(fresh, scalar_manifest).missing_step_scopes
+            == original.required_step_scopes[1:]
+        )
+        assert not any(
+            item.caller_code
+            is semantic_step_binding._require_original_entity_vector_predecessor.__code__
+            for item in capture.import_events()[before:]
+        )
+
+    # Removing the independently reopened test subjects reaches the genuine
+    # obligation reader and fails on the absent selected original CAS record.
+    before = len(capture.import_events())
+    with pytest.raises(FileNotFoundError):
+        load_resolved_input_binding_manifest(store, selected)
+    original_reader_events = capture.import_events()[before:]
+
+    wrong_lineage = store.put_json(
+        manifest,
+        PutOptions(
+            kind=manifest.ARTIFACT_KIND,
+            media_type=manifest.ARTIFACT_MEDIA_TYPE,
+            schema=SchemaInfo(name=manifest.ARTIFACT_SCHEMA_NAME, version="4.0"),
+        ),
+        return_selected_profile=True,
+    )
+
+    def forbidden_dispatch(*_args: object) -> None:
+        pytest.fail("source proof or rejected lineage dispatched the selected consumer")
+
+    compare_owner = semantic_input_binding._reconcile_selected_step_input_coverage
+    predecessor_owner = semantic_step_binding._require_original_entity_vector_predecessor
+    subject_owner = semantic_step_binding.resolve_model_input_step_selections
+    routes = (
+        (
+            semantic_input_binding,
+            compare_owner,
+            semantic_step_binding,
+            ("recompute_resolved_step_input_coverage",),
+            vector_events,
+        ),
+        (
+            semantic_step_binding,
+            predecessor_owner,
+            foundry,
+            ("FoundryInputBindings",),
+            vector_events,
+        ),
+        (
+            semantic_step_binding,
+            predecessor_owner,
+            artifacts,
+            ("validate_core_model_json_artifact",),
+            vector_events,
+        ),
+        (
+            semantic_step_binding,
+            subject_owner,
+            semantic_input_binding,
+            ("ResolvedDerivedInputAtStep", "ResolvedEntityVectorInputAtStep"),
+            vector_events,
+        ),
+        (
+            semantic_step_binding,
+            subject_owner,
+            model_input_requirements,
+            ("load_model_input_obligation_set",),
+            original_reader_events,
+        ),
+    )
+
+    def project() -> str:
+        return ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )[0]
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        first = project()
+        bindings = json.loads(first)["bindings"]
+        for importer, owner, provider, exports, events in routes:
+            initializer = capture.completed(importer.__name__).code
+            assert capture._code_belongs_to(initializer, owner.__code__)
+            [event] = [
+                item
+                for item in events
+                if item.caller_code is owner.__code__ and item.requested_exports == exports
+            ]
+            capture._check_import_event_anchor(event)
+            assert event.importer is importer and event.provider is event.returned is provider
+            for export in exports:
+                assert export in owner.__code__.co_varnames
+                assert export not in owner.__code__.co_cellvars
+                if provider is artifacts:
+                    assert event.route == "builtin_import"
+                    assert event.unresolved_exports == (export,)
+                    assert export not in vars(artifacts)
+                    lazy_owner = vars(artifacts)["__getattr__"]
+                    assert capture._code_belongs_to(
+                        capture.completed(artifacts.__name__).code, lazy_owner.__code__
+                    )
+                    forwards = [
+                        item
+                        for item in events
+                        if item.caller_code is lazy_owner.__code__
+                        and item.route == "import_module"
+                        and item.provider is canonical_profile
+                    ]
+                    assert forwards
+                    for forwarded in forwards:
+                        capture._check_import_event_anchor(forwarded)
+                        assert forwarded.importer is artifacts
+                        assert forwarded.returned is canonical_profile
+                    reader = vars(canonical_profile)[export]
+                    assert capture._code_belongs_to(
+                        capture.completed(canonical_profile.__name__).code, reader.__code__
+                    )
+                    assert reader.__globals__ is vars(canonical_profile)
+                    assert getattr(artifacts, export) is reader is validate_core_model_json_artifact
+                    continue
+                assert event.retained_exports[export] is vars(provider)[export]
+                if provider not in coverage_modules:
+                    continue
+                assert any(
+                    item["facade"] == provider.__name__
+                    and item["export"] == export
+                    and item["selected"] == "true"
+                    and {
+                        "module": importer.__name__,
+                        "name": export,
+                        "scope": "function_local",
+                        "owner": owner.__name__,
+                        "line": str(event.caller_line),
+                    }
+                    in item["importers"]
+                    for item in bindings
+                ), (provider.__name__, export, owner.__name__)
+
+        for importer, owner in (
+            (semantic_input_binding, compare_owner),
+            (semantic_step_binding, predecessor_owner),
+            (semantic_step_binding, subject_owner),
+        ):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(importer, owner.__name__, forbidden_dispatch)
+                if importer is semantic_input_binding:
+                    with pytest.raises(
+                        ValueError, match=r"^resolved_input_binding_manifest_lineage_mismatch$"
+                    ):
+                        load_resolved_input_binding_manifest(
+                            fresh,
+                            ResolvedInputBindingManifestRef.model_validate(
+                                wrong_lineage.model_dump(mode="python")
+                            ),
+                        )
+                with pytest.raises(ledger.ConfidenceLedgerError) as failure:
+                    project()
+                assert failure.value.detail == (
+                    f"selected importer owner differs from pinned source: "
+                    f"{importer.__name__}.{owner.__name__}"
+                ), failure.value.detail
+        assert project() == first
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 @pytest.mark.parametrize("mutation", ["origin", "axis", "scope", "predecessor"])

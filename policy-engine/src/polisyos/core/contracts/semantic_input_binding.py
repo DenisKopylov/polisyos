@@ -413,10 +413,16 @@ def load_resolved_input_binding_manifest(
     value = validate_core_model_json_artifact(ResolvedInputBindingManifest, store, ref)
     value.require_lineage(store.get_manifest(ref))
     if value.schema_version in {"3.0", "4.0"}:
-        from .semantic_step_binding import recompute_resolved_step_input_coverage
-
         # A partial selection is candidate staging.  This checks exact selected
         # subjects; execution additionally requires source/NPY replay and full
         # computed coverage before reserving numerical work.
-        recompute_resolved_step_input_coverage(store, value)
+        _reconcile_selected_step_input_coverage(store, value)
     return value
+
+
+def _reconcile_selected_step_input_coverage(
+    store: ArtifactStore, manifest: ResolvedInputBindingManifest
+) -> None:
+    from .semantic_step_binding import recompute_resolved_step_input_coverage
+
+    recompute_resolved_step_input_coverage(store, manifest)

@@ -194,25 +194,33 @@ def recompute_resolved_step_input_coverage(
         ),
     )
     if manifest.schema_version == "4.0":
-        from polisyos.core.artifacts import validate_core_model_json_artifact
-
-        from .foundry import FoundryInputBindings
-
-        predecessor = validate_core_model_json_artifact(
-            FoundryInputBindings, store, resolved.obligation_set.invocation.input_bindings_ref
-        )
-        if (
-            predecessor.selected_method_inputs is not None
-            or predecessor.selected_method_input_steps is not None
-        ):
-            raise ValueError("resolved_entity_vector_original_prestate_required")
-        if artifact_ref_identity_key(manifest.data_snapshot_ref) != artifact_ref_identity_key(
-            predecessor.data_snapshot_ref
-        ) or artifact_ref_identity_key(
-            resolved.obligation_set.prestate_ref
-        ) != artifact_ref_identity_key(predecessor.bound_state_snapshot_ref):
-            raise ValueError("resolved_entity_vector_original_predecessor_mismatch")
+        _require_original_entity_vector_predecessor(store, manifest, resolved)
     return resolved.coverage
+
+
+def _require_original_entity_vector_predecessor(
+    store: ArtifactStore,
+    manifest: ResolvedInputBindingManifest,
+    resolved: ModelInputStepSelectionResolution,
+) -> None:
+    from polisyos.core.artifacts import validate_core_model_json_artifact
+
+    from .foundry import FoundryInputBindings
+
+    predecessor = validate_core_model_json_artifact(
+        FoundryInputBindings, store, resolved.obligation_set.invocation.input_bindings_ref
+    )
+    if (
+        predecessor.selected_method_inputs is not None
+        or predecessor.selected_method_input_steps is not None
+    ):
+        raise ValueError("resolved_entity_vector_original_prestate_required")
+    if artifact_ref_identity_key(manifest.data_snapshot_ref) != artifact_ref_identity_key(
+        predecessor.data_snapshot_ref
+    ) or artifact_ref_identity_key(
+        resolved.obligation_set.prestate_ref
+    ) != artifact_ref_identity_key(predecessor.bound_state_snapshot_ref):
+        raise ValueError("resolved_entity_vector_original_predecessor_mismatch")
 
 
 def resolve_model_input_step_selections(
@@ -242,11 +250,11 @@ def resolve_model_input_step_selections(
     from .model_input_requirements import load_model_input_obligation_set
     from .semantic_input_binding import ResolvedDerivedInputAtStep, ResolvedEntityVectorInputAtStep
 
-    if type(selections) is not tuple or any(
-        type(row) not in {ResolvedDerivedInputAtStep, ResolvedEntityVectorInputAtStep}
-        for row in selections
-    ):
+    if type(selections) is not tuple:
         raise ValueError("model_input_step_selection_row_untyped")
+    for row in selections:
+        if type(row) not in {ResolvedDerivedInputAtStep, ResolvedEntityVectorInputAtStep}:
+            raise ValueError("model_input_step_selection_row_untyped")
     if len({type(row) for row in selections}) > 1:
         raise ValueError("model_input_step_selection_mixed_profile_unsupported")
     selected_set, members = load_model_input_obligation_set(store, obligation_set_ref)

@@ -236,6 +236,84 @@ def _install_bound_test_step_up(client) -> str:
     return "test-only-external-step-up"
 
 
+@pytest.fixture(scope="module")
+def _runtime_api_authz_catalog_selection(
+    tmp_path_factory: pytest.TempPathFactory,
+    pytestconfig: pytest.Config,
+) -> Iterator[CatalogServingSourceSelection]:
+    """Keep one immutable published Catalog owner for the authorization cases."""
+    from polisyos.runtime.quality.substrate_registry import (
+        CatalogServingSourceSelection,
+        default_substrate_catalog_paths,
+    )
+    from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
+    from tests._helpers.published_catalog_fixture import _build_complete_published_fixture
+
+    owner_patch = pytest.MonkeyPatch()
+    published_fixture: Any | None = None
+    try:
+        owner_root = tmp_path_factory.mktemp("runtime-api-authz-catalog")
+        _write_substrate_catalog_fixture(owner_root)
+        owner_paths = default_substrate_catalog_paths(
+            Path(pytestconfig.rootpath).resolve(strict=True),
+            source_owner_root=owner_root,
+        )
+        # Avoid composing duplicate epoch regimes into the synthetic owner.
+        owner_paths.schema_regime_registry_path.write_text('{"regimes": {}}\n', encoding="utf-8")
+        published_fixture = _build_complete_published_fixture(owner_root / "published", owner_patch)
+        yield CatalogServingSourceSelection(
+            snapshot_root=published_fixture.snapshot_root,
+            source_owner_root=owner_root,
+            catalog_run_profile="prod_full",
+        )
+    finally:
+        try:
+            if published_fixture is not None:
+                try:
+                    published_fixture.producer_graph.close()
+                finally:
+                    published_fixture.close()
+        finally:
+            owner_patch.undo()
+
+
+@pytest.fixture
+def runtime_api_env(
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+    _runtime_api_authz_catalog_selection: CatalogServingSourceSelection,
+) -> Iterator[dict[str, object]]:
+    """Open an isolated Runtime app against the module-owned immutable Catalog."""
+    from tests._helpers.runtime_http import (
+        build_runtime_api_env_with_fixture_catalog,
+        close_runtime_api_env,
+    )
+
+    project_root = Path(pytestconfig.rootpath).resolve(strict=True)
+    env = build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={
+            "repo_root": project_root,
+            "catalog_source_selection": _runtime_api_authz_catalog_selection,
+        },
+        monkeypatch=monkeypatch,
+    )
+    try:
+        if "_runtime_http_catalog_fixture" in env:
+            raise AssertionError("runtime_api_authz_case_rebuilt_published_catalog")
+        container = env["app"].state.runtime_container
+        config = container.config
+        if config.repo_root != project_root:
+            raise AssertionError("runtime_api_authz_case_changed_repo_root")
+        if config.catalog_source_selection is not _runtime_api_authz_catalog_selection:
+            raise AssertionError("runtime_api_authz_case_changed_catalog_selection")
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _PATH_PARAMETER = re.compile(r"\{([^}]+)\}")
 _ACTION_PERMISSION_MARKER = "__polisyos_action_permission__"
@@ -1620,6 +1698,19 @@ def _build_secure_client(
     catalog_source_selection: CatalogServingSourceSelection | None = None,
     cell_spec: CellSpec | None = None,
 ):
+    runtime_app = runtime_api_env.get("app")
+    runtime_container = getattr(
+        getattr(runtime_app, "state", None), "runtime_container", None
+    )
+    runtime_config = getattr(runtime_container, "config", None)
+    selected_repo_root = (
+        repo_root if repo_root is not None else getattr(runtime_config, "repo_root", None)
+    )
+    selected_catalog_source = (
+        catalog_source_selection
+        if catalog_source_selection is not None
+        else getattr(runtime_config, "catalog_source_selection", None)
+    )
     registry = CellRegistry()
     if cell_spec is not None and type(cell_spec) is not CellSpec:
         raise TypeError("test cell must be an actual CellSpec")
@@ -1650,9 +1741,11 @@ def _build_secure_client(
         trusted_delegators=trusted_delegators,
         service_spiffe_id=service_spiffe_id,
         container_overrides=container_overrides,
-        repo_root=repo_root,
-        catalog_source_selection=catalog_source_selection,
+        repo_root=selected_repo_root,
+        catalog_source_selection=selected_catalog_source,
     )
+    if app.state.runtime_container.config.catalog_source_selection is not selected_catalog_source:
+        raise AssertionError("runtime_api_authz_secure_sibling_changed_catalog_selection")
     return TestClient(app, raise_server_exceptions=raise_server_exceptions), cell, provider
 
 

@@ -124,14 +124,14 @@ publish recommendation, rollout, closeout, or policy-design authority.
 | --- | --- | --- | ---: |
 | `polisyos.common` | `src/polisyos/common/__init__.py` | `lazy_facade` | 10 |
 | `polisyos.common.serialization` | `src/polisyos/common/serialization/__init__.py` | `eager_exports` | 15 |
-| `polisyos.common.text` | `src/polisyos/common/text.py` | `eager_exports` | 1 |
+| `polisyos.common.text` | `src/polisyos/common/text/__init__.py` | `eager_exports` | 1 |
 | `polisyos.common.config` | `src/polisyos/common/config/__init__.py` | `eager_exports` | 8 |
 | `polisyos.common.canonical` | `src/polisyos/common/canonical.py` | `eager_exports` | 10 |
 | `polisyos.common.canonical_profile` | `src/polisyos/common/canonical_profile.py` | `eager_exports` | 9 |
 | `polisyos.common.producer_request` | `src/polisyos/common/producer_request.py` | `eager_exports` | 14 |
 | `polisyos.common.hashing` | `src/polisyos/common/hashing.py` | `eager_exports` | 5 |
 | `polisyos.common.migrations` | `src/polisyos/common/migrations/__init__.py` | `eager_exports` | 6 |
-| `polisyos.common.numeric_reductions` | `src/polisyos/common/numeric_reductions.py` | `eager_exports` | 2 |
+| `polisyos.common.numeric_reductions` | `src/polisyos/common/numeric_reductions/__init__.py` | `eager_exports` | 2 |
 
 #### `polisyos.common`
 
@@ -186,7 +186,7 @@ to_python_data
 
 #### `polisyos.common.text`
 
-- Source: `src/polisyos/common/text.py`
+- Source: `src/polisyos/common/text/__init__.py`
 - Facade: `eager_exports`
 - Summary: Pure text normalization helpers shared across PolicyOS packages.
 
@@ -330,7 +330,7 @@ run_linear_migration
 
 #### `polisyos.common.numeric_reductions`
 
-- Source: `src/polisyos/common/numeric_reductions.py`
+- Source: `src/polisyos/common/numeric_reductions/__init__.py`
 - Facade: `eager_exports`
 - Summary: Finite binary64 point reductions over CPython's exact-sum mean owner.
 

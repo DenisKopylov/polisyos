@@ -186,7 +186,7 @@ assertion/serialization mistakes, corrected without changing repository owners.
 
 ## Root placement decision before execution
 
-The Python syntax owner will be `src/polisyos/common/markdown.py`, a small
+The Python syntax owner will be `src/polisyos/common/markdown/__init__.py`, a small
 stdlib-only row tokenizer imported by the existing ledger, trust compiler and
 Scientist custody validator. Common's existing serialization owner is JSON-only;
 the complete Common Python AST walk plus case-insensitive Markdown/split discovery

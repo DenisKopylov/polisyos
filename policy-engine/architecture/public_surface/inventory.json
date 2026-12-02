@@ -268,14 +268,14 @@
                 "result": false
               },
               {
-                "path": "src/polisyos/common/_producer_request.py",
-                "operation": "is_file",
+                "path": "src/polisyos/common/_producer_request",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },
               {
-                "path": "src/polisyos/common/_selected_artifact_intake.py",
-                "operation": "is_file",
+                "path": "src/polisyos/common/_selected_artifact_intake",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },
@@ -304,8 +304,8 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/common/exception_metadata.py",
-                "operation": "is_file",
+                "path": "src/polisyos/common/exception_metadata",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },
@@ -322,8 +322,8 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/common/job_execution_interrupt.py",
-                "operation": "is_file",
+                "path": "src/polisyos/common/job_execution_interrupt",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },
@@ -334,8 +334,8 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/common/markdown.py",
-                "operation": "is_file",
+                "path": "src/polisyos/common/markdown",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },
@@ -346,8 +346,8 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/common/numeric_reductions.py",
-                "operation": "is_file",
+                "path": "src/polisyos/common/numeric_reductions",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },
@@ -364,8 +364,8 @@
                 "result": true
               },
               {
-                "path": "src/polisyos/common/text.py",
-                "operation": "is_file",
+                "path": "src/polisyos/common/text",
+                "operation": "is_dir",
                 "status": "present",
                 "result": true
               },
@@ -470,7 +470,7 @@
           ],
           "has___getattr__": false,
           "has___dir__": false,
-          "source_file": "src/polisyos/common/text.py",
+          "source_file": "src/polisyos/common/text/__init__.py",
           "summary": "Pure text normalization helpers shared across PolicyOS packages.",
           "export_resolution": {
             "complete_verdict": true,
@@ -479,17 +479,17 @@
               {
                 "path": "src/polisyos/common/text.py",
                 "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/text/__init__.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
               {
                 "path": "src/polisyos/common/text/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/common/text.py",
                 "operation": "read_bytes",
                 "status": "read",
                 "bytes": 383,
@@ -498,7 +498,13 @@
               {
                 "path": "src/polisyos/common/text",
                 "operation": "is_dir",
-                "status": "absent",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/text/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
                 "result": false
               }
             ],
@@ -909,7 +915,7 @@
           ],
           "has___getattr__": false,
           "has___dir__": false,
-          "source_file": "src/polisyos/common/numeric_reductions.py",
+          "source_file": "src/polisyos/common/numeric_reductions/__init__.py",
           "summary": "Finite binary64 point reductions over CPython's exact-sum mean owner.",
           "export_resolution": {
             "complete_verdict": true,
@@ -918,17 +924,17 @@
               {
                 "path": "src/polisyos/common/numeric_reductions.py",
                 "operation": "is_file",
+                "status": "absent",
+                "result": false
+              },
+              {
+                "path": "src/polisyos/common/numeric_reductions/__init__.py",
+                "operation": "is_file",
                 "status": "present",
                 "result": true
               },
               {
                 "path": "src/polisyos/common/numeric_reductions/__init__.py",
-                "operation": "is_file",
-                "status": "absent",
-                "result": false
-              },
-              {
-                "path": "src/polisyos/common/numeric_reductions.py",
                 "operation": "read_bytes",
                 "status": "read",
                 "bytes": 2351,
@@ -937,7 +943,13 @@
               {
                 "path": "src/polisyos/common/numeric_reductions",
                 "operation": "is_dir",
-                "status": "absent",
+                "status": "present",
+                "result": true
+              },
+              {
+                "path": "src/polisyos/common/numeric_reductions/__init__.py",
+                "operation": "is_dir",
+                "status": "present",
                 "result": false
               }
             ],

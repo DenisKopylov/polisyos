@@ -18,7 +18,7 @@ migration primitives. Keep domain logic out of this package.
 - `src/polisyos/common/async_tools/__init__.py` owns the sync/async bridge API, shared worker
   admission, and Future lifecycle classes. Keep those class bodies in this owner so reflection and
   pickle lookup resolve the real definitions.
-- `src/polisyos/common/job_execution_interrupt.py` carries a context-local signal bound to a
+- `src/polisyos/common/job_execution_interrupt/__init__.py` carries a context-local signal bound to a
   leased job, worker and attempt. It reports observed lease loss to cooperating owners;
   it does not attest that a thread, provider, or external effect has stopped.
 - `src/polisyos/common/config/__init__.py` owns process configuration and private environment
@@ -27,7 +27,7 @@ migration primitives. Keep domain logic out of this package.
   private pure backend-selection predicate.
 - `src/polisyos/common/logger/__init__.py` owns the logger adapter classes and trace-context behavior.
 - `src/polisyos/common/migrations/README.md` documents package-local artifact migrations.
-- `src/polisyos/common/numeric_reductions.py` owns finite binary64 mean and
+- `src/polisyos/common/numeric_reductions/__init__.py` owns finite binary64 mean and
   midpoint for numerical consumers. It delegates accumulation to CPython's
   `statistics.mean`, refuses non-finite inputs/results and preserves typed
   overflow rather than silently emitting infinity. It is a supported direct
@@ -35,7 +35,7 @@ migration primitives. Keep domain logic out of this package.
 
 ## Internal Markdown table syntax
 
-`markdown.py` owns `split_markdown_table_row(text: str) -> list[str]`, an internal,
+`polisyos.common.markdown` owns `split_markdown_table_row(text: str) -> list[str]`, an internal,
 stdlib-only syntax API. It separates delimiter pipes from escaped pipes and
 pipes inside matched, equal-length backtick runs (including multiple backticks).
 Unmatched runs remain literal. Optional outer delimiters are removed; empty cells
@@ -52,12 +52,13 @@ follow the [measurement register decision](../../../docs/superpowers/specs/2026-
 
 ## Public API
 
-- Supported package entrypoints: `polisyos.common`, `polisyos.common.text`,
+- Supported package entrypoints: `polisyos.common`,
+  `polisyos.common.serialization`, `polisyos.common.text`,
   `polisyos.common.config`, `polisyos.common.canonical`,
   `polisyos.common.canonical_profile`, `polisyos.common.producer_request`,
   `polisyos.common.hashing`, `polisyos.common.migrations`,
-  `polisyos.common.numeric_reductions`, and `polisyos.common.serialization`
-  (the existing explicit serialization exports).
+  `polisyos.common.numeric_reductions` (existing explicit serialization exports
+  remain unchanged).
 - `polisyos.common.text` provides pure shared whitespace normalization through
   `collapse_ws`; existing Lex consumers retain that same function object through
   the lazy root facade.
@@ -103,7 +104,7 @@ codec does not by itself establish persisted-profile or E02 acceptance.
 ## Internal Layout
 
 - `__init__.py` owns the public lazy facade.
-- The six stable helper module identities are implemented as same-name packages. Their package
+- Stable helper module identities are implemented as same-name packages. Their package
   initializers preserve existing public module paths and define every pre-existing class at its natural
   owner FQN, so `__module__`, `inspect.getsource`, and class-object pickle lookup resolve to the class
   body. Cohesive children hold only extracted helper concerns: logging sinks, JAX backend selection,
@@ -113,14 +114,15 @@ codec does not by itself establish persisted-profile or E02 acceptance.
   manifest, distinguishes a missing declaration from malformed-present data, verifies declared
   payload bytes with caller-supplied codecs, and preserves the shared selected-read distinction
   between true absence and owner-coded refusal. Callers retain their own typed tags, exception codes,
-  and admission rules. `common/_selected_artifact_intake.py` is an identity-preserving compatibility
-  import path to the same selected-read helper. Neither helper establishes writer identity or producer
-  authority.
+  and admission rules. `src/polisyos/common/_selected_artifact_intake/__init__.py` is an
+  identity-preserving compatibility import path to the same selected-read helper.
+  Neither helper establishes writer identity or producer authority.
 - `migrations/` owns package-local migration manifest helpers.
 
-`exception_metadata.py` provides one private storage primitive for producer-owned
-failure progress. It accesses the real `BaseException` instance dictionary without
-running subclass attribute hooks, preserving the original error, args and cause.
+`src/polisyos/common/exception_metadata/__init__.py` provides one private storage
+primitive for producer-owned failure progress. It accesses the real
+`BaseException` instance dictionary without running subclass attribute hooks,
+preserving the original error, args and cause.
 Stored data still needs its caller's issuer, scope, reference and current-attempt
 verification; this helper grants no publication or execution authority.
 
@@ -284,8 +286,10 @@ the final JSON serializer; it does not introduce another codec or budget owner.
 ## Candidate producer request boundary
 
 The governed `polisyos.common.producer_request` facade routes the generic
-stdlib-only implementation. Actual owners issue complete prepared calls; async
-scopes reconcile the complete signature-derived quantity and mandatory context.
+stdlib-only implementation at
+`src/polisyos/common/_producer_request/__init__.py`.
+Actual owners issue complete prepared calls; async scopes reconcile the complete
+signature-derived quantity and mandatory context.
 The actual Gateway prepares an immutable emission obligation and checks it at
 send, including deferred execution and its closed JSON-only fallback. This
 carrier has no N4 stage vocabulary and authenticates no external issuer.

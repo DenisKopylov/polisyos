@@ -464,7 +464,7 @@ def test_internal_markdown_is_not_admitted_by_child_existence_or_fromlist_fallba
     tree = ast.parse(source.read_text(encoding="utf-8"))
     prove = getattr(_guardrails(), "_facade_lazy_child_target", None)
     assert callable(prove), "the source-backed lazy child resolver is missing"
-    assert (SRC_ROOT / "common" / "markdown.py").is_file()
+    assert (SRC_ROOT / "common" / "markdown" / "__init__.py").is_file()
     assert prove("polisyos.common", source, tree, "markdown") is None
 
     script = """

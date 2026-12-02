@@ -11,7 +11,35 @@ import sys
 import textwrap
 from pathlib import Path
 
-_PACKAGE_NAMES = ("async_tools", "config", "jax_env", "logger", "serialization", "timestamps")
+_PACKAGE_NAMES = (
+    "async_tools",
+    "config",
+    "jax_env",
+    "logger",
+    "serialization",
+    "timestamps",
+    "_producer_request",
+    "_selected_artifact_intake",
+    "exception_metadata",
+    "job_execution_interrupt",
+    "markdown",
+    "numeric_reductions",
+    "text",
+)
+_FACADE_NAMES = frozenset(
+    {
+        "async_tools",
+        "config",
+        "exception_metadata",
+        "jax_env",
+        "logger",
+        "migrations",
+        "producer_request",
+        "serialization",
+        "text",
+        "timestamps",
+    }
+)
 _PUBLIC_DECLARATIONS = {
     "async_tools": {
         "SharedExecutionCompletion",
@@ -48,8 +76,20 @@ _PUBLIC_DECLARATIONS = {
         "configure_logging",
         "current_runtime_toggles",
     },
+    "job_execution_interrupt": {
+        "JobExecutionInterrupted",
+        "JobExecutionOwnerNotEstablishedError",
+        "JobExecutionInterrupt",
+        "job_execution_interrupt_scope",
+        "raise_if_job_execution_interrupted",
+        "require_current_job_execution_owner",
+        "has_job_execution_owner_check",
+        "has_job_execution_scope",
+    },
     "jax_env": {"apply_jax_env_defaults"},
     "logger": {"get_logger"},
+    "markdown": {"split_markdown_table_row"},
+    "numeric_reductions": {"finite_binary64_mean", "finite_binary64_midpoint"},
     "serialization": {
         "SerializationError",
         "SerializationCycleError",
@@ -109,6 +149,11 @@ _EXPLICIT_ALL = {
         "strip_none",
         "to_python_data",
     },
+    "_selected_artifact_intake": {
+        "CanonicalProfileRefusalError",
+        "read_optional_selected_artifact",
+    },
+    "numeric_reductions": {"finite_binary64_mean", "finite_binary64_midpoint"},
     "text": {"collapse_ws"},
     "timestamps": {
         "ensure_utc",
@@ -124,13 +169,17 @@ _EXPLICIT_ALL = {
 
 
 def test_common_helper_modules_keep_their_facade_identity_as_packages() -> None:
-    """The existing lazy facade resolves each moved owner to its same FQN."""
+    """Moved owners keep their FQN, with root bindings only where declared."""
     common = importlib.import_module("polisyos.common")
+    assert set(common.__all__) == _FACADE_NAMES
     for name in _PACKAGE_NAMES:
         qualified = f"polisyos.common.{name}"
         module = importlib.import_module(qualified)
         assert module.__name__ == qualified
-        assert getattr(common, name) is module
+        if name in _FACADE_NAMES:
+            assert getattr(common, name) is module
+        else:
+            assert name not in common.__all__
         assert module.__spec__ is not None
         assert module.__spec__.submodule_search_locations is not None
         assert module.__file__ is not None

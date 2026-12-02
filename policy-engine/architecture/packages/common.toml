@@ -22,11 +22,18 @@ readme = "src/polisyos/common/README.md"
 root_facade_policy = "root package is a lazy public facade over shared helpers and migration primitives"
 implementation_roots = [
   "src/polisyos/common/async_tools",
+  "src/polisyos/common/_producer_request",
+  "src/polisyos/common/_selected_artifact_intake",
   "src/polisyos/common/config",
+  "src/polisyos/common/exception_metadata",
   "src/polisyos/common/jax_env",
+  "src/polisyos/common/job_execution_interrupt",
   "src/polisyos/common/logger",
+  "src/polisyos/common/markdown",
   "src/polisyos/common/migrations",
+  "src/polisyos/common/numeric_reductions",
   "src/polisyos/common/serialization",
+  "src/polisyos/common/text",
   "src/polisyos/common/timestamps",
 ]
 legacy_layout_mirror = ""
@@ -42,7 +49,7 @@ classification = "public_stable"
 facade_mode = "lazy_facade"
 registry_owner = "team-polisyos"
 reference_doc = "docs/reference/public-surface.md"
-supported_entrypoints = ["polisyos.common", "polisyos.common.text", "polisyos.common.config", "polisyos.common.canonical", "polisyos.common.canonical_profile", "polisyos.common.producer_request", "polisyos.common.hashing", "polisyos.common.migrations"]
+supported_entrypoints = ["polisyos.common", "polisyos.common.serialization", "polisyos.common.text", "polisyos.common.config", "polisyos.common.canonical", "polisyos.common.canonical_profile", "polisyos.common.producer_request", "polisyos.common.hashing", "polisyos.common.migrations", "polisyos.common.numeric_reductions"]
 major_subsystem = false
 notes = "Shared helper boundary for config, logging, serialization, and migrations."
 

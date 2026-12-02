@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TemporalCursorProvider } from "@/app/providers/TemporalCursorProvider";
@@ -9,6 +10,7 @@ import {
   mockRuntimeGetSuccess,
   mockRuntimePostSuccess,
 } from "@/test/runtimeApi";
+import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import { TrustInspector } from "@/shared/ui/trust-view";
 import { unknownTrustViewStatusButton } from "@/test/trustViewQueries";
 import {
@@ -264,6 +266,77 @@ describe("run overview profile lineage admission", () => {
     expect(postSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("links the selected quantity to each exact source profile while both are available", async () => {
+    const sourceV1: SelectedArtifactRef = {
+      artifact_id: `sha256:${"d".repeat(64)}`,
+      kind: "fabric.data_snapshot",
+      media_type: "application/json",
+      manifest_profile_sha256: `sha256:${"e".repeat(64)}`,
+    };
+    const sourceV2 = {
+      ...sourceV1,
+      manifest_profile_sha256: `sha256:${"f".repeat(64)}`,
+    };
+    const nodes = [sourceV1, sourceV2].map((ref, index) => ({
+      id: ref.artifact_id,
+      kind: ref.kind,
+      label: `Source V${index + 1}`,
+      media_type: ref.media_type,
+      manifest_profile_sha256: ref.manifest_profile_sha256,
+    }));
+    const response = batchResponse("verified", [
+      ...nodes,
+      {
+        id: `sha256:${"0".repeat(64)}`,
+        kind: "fabric.data_snapshot",
+        label: "Source without an exact profile",
+      },
+    ]);
+    const user = userEvent.setup();
+    mockRuntimeGetSuccess(fabricDecisionDataPayload());
+    mockRuntimePostSuccess(response);
+    renderSelectedOverview();
+
+    const row = await screen.findByTestId("overview-decision-quantity");
+    expect(row).toHaveTextContent("120");
+    await waitFor(() =>
+      expect(row).toHaveAttribute("data-profile-binding-status", "verified"),
+    );
+    await user.click(within(row).getByTestId("quantity"));
+    await user.keyboard("d");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Provenance deep dive",
+    });
+
+    for (const [label, ref] of [
+      ["Source V1", sourceV1],
+      ["Source V2", sourceV2],
+    ] as const) {
+      const link = within(dialog).getByRole("link", {
+        name: new RegExp(label),
+      });
+      const href = new URL(link.getAttribute("href")!, window.location.origin);
+      expect(href.pathname).toBe(`/artifacts/${ref.artifact_id}`);
+      expect(href.searchParams.get("artifactRefKey")).toBe(
+        evidenceArtifactRefKey(ref),
+      );
+      expect(link).toHaveTextContent(ref.manifest_profile_sha256);
+    }
+    expect(
+      within(dialog).queryByRole("link", { name: /without an exact profile/ }),
+    ).toBeNull();
+    expect(
+      within(dialog).getByText("Exact source link unavailable"),
+    ).toBeVisible();
+    const selectedSource = within(dialog).getByRole("link", {
+      name: /Source V1/,
+    });
+    await user.click(selectedSource);
+    expect(screen.getByTestId("mounted-location")).toHaveTextContent(
+      selectedSource.getAttribute("href")!,
+    );
+  });
+
   it("restores trust only after matching profile revalidation and rejects mismatched tuple responses", async () => {
     const user = userEvent.setup();
     mockRuntimeGetSuccess(fabricDecisionDataPayload());
@@ -449,8 +522,18 @@ function renderSelectedOverview() {
         <RunOverviewProfileLineage runId={runId} />
       </WorkspaceBoundary>
       <TrustInspector />
+      <MountedLocation />
     </TemporalCursorProvider>,
     { initialEntries: [selectionUrl] },
+  );
+}
+
+function MountedLocation() {
+  const { pathname, search } = useLocation();
+  return (
+    <span hidden data-testid="mounted-location">
+      {pathname + search}
+    </span>
   );
 }
 
@@ -546,7 +629,10 @@ function mismatchedBatchResponse(
   return { ...response, lineages: [mismatchedLineage] };
 }
 
-function batchResponse(status: LineageGraphView["status"]) {
+function batchResponse(
+  status: LineageGraphView["status"],
+  nodes: NonNullable<LineageGraphView["nodes"]> = [],
+) {
   const lineage = profileBoundLineageGraphFixture({
     lineageId,
     status,
@@ -554,7 +640,7 @@ function batchResponse(status: LineageGraphView["status"]) {
     hash: "sha256:lineage-proof",
     compactSummary: [],
     metadata: {},
-    nodes: [],
+    nodes,
     edges: [],
     selectedArtifactRef,
     artifactRefProvenance: "reader_materialized",

@@ -64,10 +64,34 @@ describe("ProvenanceDeepDiveDialog", () => {
       "href",
       "/artifacts/sha256:source",
     );
+    expect(screen.getByText("Not selected (legacy profile)")).toBeVisible();
     expect(screen.getByRole("link", { name: /OpenLineage/i })).toHaveAttribute(
       "href",
       "/api/v1/lineage/artifact:sha256:fixture/export/openlineage?valid_at=2026-04-15T12%3A00%3A00.000Z",
     );
+  });
+
+  it("withholds a cached raw source link when its required profile is withdrawn", () => {
+    const source = {
+      id: `sha256:${"a".repeat(64)}`,
+      kind: "fabric.data_snapshot",
+      label: "Cached input",
+      media_type: "application/json",
+      manifest_profile_sha256: `sha256:${"b".repeat(64)}`,
+    };
+    renderWithProviders(
+      <ProvenanceDeepDiveDialog
+        open
+        onOpenChange={() => undefined}
+        quantity={quantity}
+        lineage={{ ...lineage, nodes: [source] }}
+        profileBindingStatus="not_established"
+      />,
+    );
+
+    expect(screen.getAllByText("Cached input")).toHaveLength(2);
+    expect(screen.getByText("Exact source link unavailable")).toBeVisible();
+    expect(screen.queryByRole("link", { name: /Cached input/ })).toBeNull();
   });
 
   it.each([false, true])(

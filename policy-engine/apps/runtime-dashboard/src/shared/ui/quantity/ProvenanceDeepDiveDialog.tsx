@@ -2,6 +2,11 @@ import { ExternalLink } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import {
+  artifactManifestProfileKey,
+  evidenceArtifactRefKey,
+} from "@/shared/lib/domain/evidence";
+import { buildSearchHref } from "@/shared/lib/searchParams";
 import { cn } from "@/shared/lib/utils";
 import { exportJson } from "@/shared/ui/dataExport";
 import {
@@ -24,6 +29,7 @@ import type {
 import {
   quantityHasExactProfileTrust,
   sameProfileBindingContext,
+  selectedArtifactRef,
 } from "./useLineageBatch";
 
 type ProvenanceDeepDiveDialogProps = {
@@ -56,6 +62,11 @@ export function ProvenanceDeepDiveDialog({
     profileBindingStatus !== undefined ||
     quantity.profile_binding_status !== undefined ||
     boundProfileContext !== null;
+  const exactSourceAvailable =
+    !requiresSelectedProfile ||
+    (boundProfileContext !== null &&
+      (profileBindingStatus ?? quantity.profile_binding_status) !==
+        "not_established");
   const selectedAudit = selectedLineageAudit(quantity, profileBindingContext);
 
   return (
@@ -83,7 +94,10 @@ export function ProvenanceDeepDiveDialog({
             <div className="divide-border divide-y">
               {(graph.nodes ?? []).map((node) => (
                 <div
-                  key={node.id}
+                  key={artifactManifestProfileKey(
+                    node.id,
+                    node.manifest_profile_sha256,
+                  )}
                   className="grid grid-cols-[minmax(0,1fr)_120px_120px] gap-2 px-3 py-2 text-xs"
                 >
                   <span className="min-w-0 truncate font-medium">
@@ -183,7 +197,15 @@ export function ProvenanceDeepDiveDialog({
           </h3>
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             {rawSources.map((node) => (
-              <RawSourceLink key={node.id} node={node} />
+              <RawSourceLink
+                key={artifactManifestProfileKey(
+                  node.id,
+                  node.manifest_profile_sha256,
+                )}
+                node={node}
+                allowLegacySource={!requiresSelectedProfile}
+                allowExactSource={exactSourceAvailable}
+              />
             ))}
             {rawSources.length === /* policyos-quantity: layout */ 0 ? (
               <p className="text-muted text-sm">
@@ -275,28 +297,67 @@ function InfoBlock({ title, value }: { title: string; value: string }) {
   );
 }
 
-function RawSourceLink({ node }: { node: LineageGraphNode }) {
+function RawSourceLink({
+  node,
+  allowLegacySource,
+  allowExactSource,
+}: {
+  node: LineageGraphNode;
+  allowLegacySource: boolean;
+  allowExactSource: boolean;
+}) {
+  const { t } = useI18n();
   const artifactId = artifactIdFromNode(node);
+  const ref = allowExactSource
+    ? selectedArtifactRef({
+        artifact_id: node.id.replace(/^artifact:/u, ""),
+        kind: node.kind,
+        media_type: node.media_type,
+        manifest_profile_sha256: node.manifest_profile_sha256,
+      })
+    : null;
+  let href: string | null = null;
+  let detail = t("pages.artifacts.bureaucratic.sourceLinkUnavailable");
+  if (ref) {
+    href = buildSearchHref(`/artifacts/${ref.artifact_id}`, {
+      tab: "content",
+      artifactRefKey: evidenceArtifactRefKey(ref),
+    });
+    detail = ref.manifest_profile_sha256;
+  } else if (
+    allowLegacySource &&
+    artifactId &&
+    node.manifest_profile_sha256 == null
+  ) {
+    href = `/artifacts/${artifactId}`;
+    detail = t("common.lineageGraph.unqualifiedProfile");
+  }
   const content = (
     <>
-      <span className="min-w-0 truncate">{node.label}</span>
-      <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+      <span className="min-w-0">
+        <span className="block truncate">{node.label}</span>
+        <span className="text-muted block text-xs break-all">{detail}</span>
+      </span>
+      {href ? (
+        <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+      ) : null}
     </>
   );
   const className =
-    "border-border hover:bg-muted/40 focus:ring-ring flex min-w-0 items-center gap-2 rounded-md border px-3 py-2 text-sm focus:ring-2 focus:outline-none";
+    "border-border flex min-w-0 items-center gap-2 rounded-md border px-3 py-2 text-sm";
 
-  if (artifactId) {
-    return (
-      <Link className={className} to={`/artifacts/${artifactId}`}>
-        {content}
-      </Link>
-    );
-  }
-  return (
-    <a className={className} href={`#${node.id}`}>
+  return href ? (
+    <Link
+      className={cn(
+        className,
+        "hover:bg-muted/40 focus:ring-ring focus:ring-2 focus:outline-none",
+      )}
+      to={href}
+    >
       {content}
-    </a>
+    </Link>
+  ) : (
+    <div className={className}>{content}</div>
   );
 }
 
@@ -336,6 +397,7 @@ function isRawSourceNode(node: LineageGraphNode) {
   return (
     kind.includes("source") ||
     kind.includes("dataset") ||
+    kind === "fabric.data_snapshot" ||
     kind.includes("artifact")
   );
 }

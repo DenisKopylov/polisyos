@@ -231,9 +231,13 @@ describe("ProvenancePopover", () => {
     expect(screen.getByTestId("provenance-profile-time")).toHaveTextContent(
       "null",
     );
+    expect(within(deepDive).getAllByText("QES 2024 Q3")).toHaveLength(2);
     expect(
-      within(deepDive).getByRole("link", { name: /QES 2024 Q3/i }),
+      within(deepDive).getByText("Exact source link unavailable"),
     ).toBeVisible();
+    expect(
+      within(deepDive).queryByRole("link", { name: /QES 2024 Q3/i }),
+    ).toBeNull();
     expect(
       within(deepDive).queryByRole("link", { name: /openlineage|prov/i }),
     ).not.toBeInTheDocument();

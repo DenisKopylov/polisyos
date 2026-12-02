@@ -225,6 +225,12 @@ configured profile. The advisory can shape the first uncached N4 draft in an
 initial Generic generation. Omission, `null`, or the absence of a current
 eligible lesson leaves the draft input unchanged.
 
+When `data_source.data_snapshot_ref` selects a retained MeasurementRoot
+snapshot, Runtime binds that exact reference to the admitted job. The N7
+candidate reader reconciles the selected producer event and captured Catalog
+receipt, checks paging and row counts, and reads the retained rows. The read
+makes zero new supplier calls and retains the candidate input's recorded scope.
+
 The run timeline at `GET /api/v1/runs/{run_id}/timeline` records
 `ADVISORY_MEMORY_PRE_USE_COMMITTED` when Runtime admits the advisory for use.
 The event links the exact selected request, source lesson, and advisory
@@ -324,6 +330,24 @@ default, and no historical eligibility is inferred. It does not imply producer
 attestation, currentness, or authority. The
 status is copied from the exact generation-source read used by the job and is
 paired with `candidate_proposal_ref`, rather than recomputed by a preview.
+
+An authenticated `RUNS_VIEW` reader in the job's tenant and cell can receive an
+optional normative applicability publication under `progress`.
+
+- `candidate_normative_applicability_publication.status` is `published` after
+  Runtime verifies the exact completion pointer and replays the scoped
+  projection. The response includes `candidate_normative_applicability_projection`
+  and `candidate_normative_applicability_projection_artifact_ref`.
+- A verified job scope with an unreadable or changed selected artifact returns
+  publication `status: unavailable` and a `reason_code`. The projection and
+  its artifact reference are omitted.
+- An absent pointer or unmatched reader scope omits the optional fields.
+
+The projection is `candidate_only`. Its `source_binding_status` reports the
+verified source separately from legal applicability and currentness, which
+remain `not_established`. `retrieval_status: missing_store` indicates that no
+Lex store was available for the candidate query. P20 normative disposition
+has its own evidence and remains separate from this readback.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \

@@ -139,6 +139,9 @@ class _DecisionLineageState(BaseModel):
 
     decision_lineage_key: str
     head_packet_ref: str
+    selected_head_packet_ref: ArtifactRef | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     evaluation_ref: str | None = None
     updated_at: datetime = Field(default_factory=utc_now)
 
@@ -1787,9 +1790,39 @@ class DecisionValidityService:
         envelope: DecisionValidityEnvelope,
         baseline: DecisionValidityEvaluation,
         monitoring_contract_ref: str | None = None,
+        selected_packet_ref: ArtifactRef | None = None,
+        expected_head_packet_ref: ArtifactRef | None = None,
     ) -> DecisionValidityEvaluation:
+        """Register a packet under its computed lineage and optional exact head fence.
+
+        Raises:
+            ValueError: A supplied selected identity or expected head is unavailable.
+        """
         dependency_keys = envelope.dependency_keys()
         head = self._state.load_lineage(envelope.decision_lineage_key)
+        if selected_packet_ref is not None and (
+            str(selected_packet_ref.artifact_id) != packet_ref
+            or selected_packet_ref.kind != "scientist.decision_packet"
+            or selected_packet_ref.media_type != "application/json"
+            or selected_packet_ref.manifest_profile_sha256 is None
+        ):
+            raise ValueError("decision_validity_selected_packet_ref_invalid")
+        if expected_head_packet_ref is not None:
+            if head is None or head.selected_head_packet_ref is None or selected_packet_ref is None:
+                raise ValueError("decision_validity_expected_head_not_established")
+            if (
+                str(expected_head_packet_ref.artifact_id) != head.head_packet_ref
+                or artifact_ref_identity_key(expected_head_packet_ref)
+                != artifact_ref_identity_key(head.selected_head_packet_ref)
+            ):
+                raise ValueError("decision_validity_expected_head_not_current")
+            if (
+                not self._store.verify(expected_head_packet_ref).ok
+                or not self._store.verify(selected_packet_ref).ok
+            ):
+                raise ValueError("decision_validity_selected_packet_unavailable")
+        if selected_packet_ref is None and head is not None and head.head_packet_ref == packet_ref:
+            selected_packet_ref = head.selected_head_packet_ref
         supersedes_ref = head.head_packet_ref if head is not None else None
 
         evaluation = baseline.model_copy(
@@ -1827,6 +1860,7 @@ class DecisionValidityService:
             _DecisionLineageState(
                 decision_lineage_key=envelope.decision_lineage_key,
                 head_packet_ref=packet_ref,
+                selected_head_packet_ref=selected_packet_ref,
                 evaluation_ref=packet_state.evaluation_ref if packet_state is not None else None,
                 updated_at=utc_now(),
             )

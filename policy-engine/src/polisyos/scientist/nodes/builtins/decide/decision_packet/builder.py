@@ -639,6 +639,7 @@ class BuildDecisionPacketNode:
             envelope=validity_envelope,
             baseline=validity_baseline,
             monitoring_contract_ref=monitoring_contract_ref,
+            selected_packet_ref=packet_ref_payload,
         )
 
         new_state = branch_state(

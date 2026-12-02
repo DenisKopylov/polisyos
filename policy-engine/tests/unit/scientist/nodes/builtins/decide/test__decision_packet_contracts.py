@@ -7,7 +7,14 @@ from typing import Any, cast
 import pytest
 
 import polisyos.scientist.nodes.builtins.decide.decision_packet as decision_packet
-from polisyos.core.artifacts.manifest import ArtifactRef
+from polisyos.core.artifacts import FileSystemCAS
+from polisyos.core.artifacts.manifest import ArtifactRef, SchemaInfo
+from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.contracts.decision_validity import (
+    DecisionValidityEnvelope,
+    DecisionValidityEvaluation,
+    DecisionValidityStatus,
+)
 from polisyos.scientist.nodes.builtins.decide import build_decision_packet as runtime
 from polisyos.scientist.nodes.builtins.decide._decision_packet_contracts import (
     ClaimLedgerAttachment,
@@ -22,6 +29,7 @@ from polisyos.scientist.nodes.builtins.decide.decision_packet import (
 )
 from polisyos.scientist.nodes.builtins.state_keys import ARTIFACT_CLAIMS_REF
 from polisyos.scientist.orchestration.engine.state import ExperimentState
+from polisyos.scientist.validation.decision_validity import DecisionValidityService
 
 
 def test_decision_packet_contracts_are_reexported_from_runtime_module() -> None:
@@ -50,6 +58,73 @@ def test_decision_validity_preparation_is_owned_by_validation() -> None:
     assert prepare.__module__ == validation.__name__
     assert builder.__prepare_decision_validity__ is prepare
     assert not hasattr(validation, "_prepare_decision_validity")
+
+
+def test_decision_validity_registration_checks_exact_expected_head(tmp_path) -> None:
+    store = FileSystemCAS(tmp_path / "cas")
+    owner = DecisionValidityService(store)
+    envelope = DecisionValidityEnvelope(decision_lineage_key="lineage", policy_fingerprint="policy")
+    baseline = DecisionValidityEvaluation(
+        decision_lineage_key=envelope.decision_lineage_key,
+        status=DecisionValidityStatus.REVIEW_REQUIRED,
+    )
+
+    def packet(edition: int, profile_version: str = "3.0.0") -> ArtifactRef:
+        return store.put_json(
+            {"edition": edition},
+            PutOptions(
+                kind="scientist.decision_packet",
+                media_type="application/json",
+                schema=SchemaInfo(
+                    name="polisyos.scientist.DecisionPacket", version=profile_version
+                ),
+            ),
+            return_selected_profile=True,
+        )
+
+    original, revised, future = packet(1), packet(2), packet(3)
+    sibling = packet(1, "3.0.1")
+    assert sibling.artifact_id == original.artifact_id
+    assert sibling.manifest_profile_sha256 != original.manifest_profile_sha256
+
+    def register(ref: ArtifactRef, **head_checks: ArtifactRef) -> DecisionValidityEvaluation:
+        return owner.register_decision_packet(
+            packet_ref=str(ref.artifact_id), envelope=envelope, baseline=baseline, **head_checks
+        )
+
+    register(original)
+
+    def state_files() -> dict[str, bytes]:
+        return {
+            path.relative_to(owner._state._base).as_posix(): path.read_bytes()
+            for path in owner._state._base.rglob("*.json")
+        }
+
+    legacy_state = state_files()
+    with pytest.raises(ValueError, match="decision_validity_expected_head_not_established"):
+        register(revised, selected_packet_ref=revised, expected_head_packet_ref=original)
+    assert state_files() == legacy_state
+
+    register(original, selected_packet_ref=original)
+    register(original)
+    anchored_state = state_files()
+    with pytest.raises(ValueError, match="decision_validity_expected_head_not_current"):
+        register(revised, selected_packet_ref=revised, expected_head_packet_ref=sibling)
+    assert state_files() == anchored_state
+
+    successor = register(revised, selected_packet_ref=revised, expected_head_packet_ref=original)
+    assert successor.supersedes_decision_ref == str(original.artifact_id)
+    fresh = DecisionValidityService(FileSystemCAS(tmp_path / "cas"))
+    head = fresh._state.load_lineage(envelope.decision_lineage_key)
+    assert head is not None and head.selected_head_packet_ref == revised
+    predecessor = fresh.read_current_projection(str(original.artifact_id))
+    assert predecessor.status is DecisionValidityStatus.SUPERSEDED
+    assert predecessor.superseded_by_ref == str(revised.artifact_id)
+
+    committed_state = state_files()
+    with pytest.raises(ValueError, match="decision_validity_expected_head_not_current"):
+        register(future, selected_packet_ref=future, expected_head_packet_ref=original)
+    assert state_files() == committed_state
 
 
 def test_decision_packet_section_owners_preserve_legacy_aliases() -> None:

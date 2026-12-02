@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions
+from polisyos.core.artifacts import ArtifactRef, ArtifactWriteOptions, artifact_ref_for_manifest
 from polisyos.core.contracts.decision_validity import (
     DecisionValidityEnvelope,
     DecisionValidityEvaluation,
@@ -18,6 +18,7 @@ from polisyos.scientist.evidence.claims.export import ClaimExportAudience, Claim
 from polisyos.scientist.evidence.claims.head_index import UnappointedClaimLedgerOwner
 from polisyos.scientist.evidence.claims.lifecycle import ClaimLifecycleAction
 from polisyos.scientist.governance.continuous.lifecycle_bridge import load_lifecycle_bridge_result
+from tests._helpers.runtime_http import _record_fixture_owner
 from tests.unit.runtime.http.test_runtime_api_authz import (
     _AllowOPA,
     _build_secure_client,
@@ -44,6 +45,10 @@ def http_owner_case(tmp_path):
 def _http_client(http_owner_case, *, owner=None):
     context, case = http_owner_case
     store, _, _, _, monitor, _ = case
+    packet_ref = monitor.event.decision_packet_ref
+    packet_view_ref = artifact_ref_for_manifest(store.get_manifest(packet_ref))
+    assert packet_view_ref.artifact_id == packet_ref.artifact_id
+    assert packet_view_ref.manifest_profile_sha256 is not None
     tenant = "d7cb6a1c-5a36-4d3d-8da7-4ba22149b967"
     bearer = _fixture_bearer("claim-owner-http")
     client, cell, provider = _build_secure_client(
@@ -75,12 +80,13 @@ def _http_client(http_owner_case, *, owner=None):
             cell_id=cell.cell_id,
             writer="tests.integration.claim_owner_http",
         )
+    _record_fixture_owner(store, packet_view_ref, tenant_id=tenant, cell_id=cell.cell_id)
     envelope = DecisionValidityEnvelope(
         decision_lineage_key="claim-owner-http-lineage", policy_fingerprint="claim-owner-http-v1"
     )
     with tenant_scope(None, tenant_id=tenant, cell_id=cell.cell_id):
         client.app.state.runtime_container.decision_validity_service.register_decision_packet(
-            packet_ref=str(monitor.event.decision_packet_ref.artifact_id),
+            packet_ref=str(packet_ref.artifact_id),
             envelope=envelope,
             baseline=DecisionValidityEvaluation(
                 decision_lineage_key=envelope.decision_lineage_key,

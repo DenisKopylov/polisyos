@@ -109,6 +109,14 @@ profiles.
    profile; do not replace an unavailable observation with a function name,
    object type or producer assertion. Production protected use still needs its
    current independently issued appointment and deployment trust checks.
+   For an installed confidence-ledger worker source-binding refusal, retain the
+   source commit and tree, provider wheel digests, and the original Catalog and
+   Level 5 input identities. Reopen the specific rejected binding through the
+   isolated `tools/authority` host before repeating the full writer. Keep the
+   original stage and refusal if the selected provider or source cannot be
+   reopened. A successful source probe establishes that binding in the named
+   installed profile. Numerical execution and fresh ledger readback require
+   their own results.
 
 The [Foundry execution guide](https://github.com/DenisKopylov/polisyos/blob/main/policy-engine/src/polisyos/foundry/execute/README.md)
 identifies the maintained reader and source owners. This procedure adds no new

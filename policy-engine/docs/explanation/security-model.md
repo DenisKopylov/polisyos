@@ -86,6 +86,20 @@ General CAS signing lives in `core.artifacts.signing`. It provides cryptographic
 
 The Runtime CAS guard may repeat an eligible immutable read once after its own wait expires. The second attempt uses the same exact selector and rechecks the active tenant and cell, ownership, and the selected artifact view. Authority reconciliation still requires the resolved content and durable evidence. The retry grants no acting permission and leaves write recovery with the operation owner.
 
+For a scoped root-wide filesystem CAS inventory, the stock reader verifies one
+signed ownership snapshot per before-and-after capture under the root-exclusive
+lease. The snapshot binds its generation token and selects entries by tenant,
+cell, and manifest profile. Legacy signed pairs retain their verified digest
+token. Single-artifact inventories and custom ownership readers retain per-view
+verification.
+
+The isolated `tools/authority` host records technical source and provider evidence
+for the installed confidence-ledger worker. For local TypeVars used in explicit
+standard-library `Protocol` or `Generic` bases, the host records candidates and the
+worker verifies the held source and import identities. A missing or changed
+binding leaves that evidence unestablished. The separate Runtime owner verifies
+the deployment trust and appointment for any protected decision.
+
 Human-decision custody has a narrower owner. The deployment bundle may contain `human_decision_custody`; that section is optional. When it is absent or invalid, the Runtime container creates a typed unavailable custody result and the human-decision service refuses operations that require it. When configured, `HumanDecisionService` combines the deployment-bound signer, verifier, trust policy, and `HumanDecisionAuthoritySink`; the create route separately requires its action permission and the `HUMAN_DECISION` step-up class. This is a purpose-specific record path, not a general Runtime signing facility.
 
 Public verification reports use another owner, `PublicDecisionVerificationService`, with an issuer key and trust policy scoped to the verification-report purpose. Its `verification_report_only` record authenticates a retained report and document; it does not issue a policy decision or confer publication authority. A governed public policy record is a separate path delegated to `GovernedPublicRecordOwner`. The report signer, human-decision custodian, Runtime caller, and governed-record owner must not be conflated.

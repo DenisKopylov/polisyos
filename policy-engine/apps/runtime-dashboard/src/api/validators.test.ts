@@ -5000,6 +5000,7 @@ const decisionPacketContentApiResponseFixture = {
       "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     canon_read_status: "declared_bytes_conformant",
     decision_packet_preview: {
+      causal_projection_status: "absent",
       hte_projection_status: "absent",
       document_outline: [
         {
@@ -5283,6 +5284,15 @@ describe("artifact preview canonical read status custody", () => {
     );
     expect(decisionPacket.artifact.decision_packet_preview).toEqual(
       decisionPacketContentApiResponseFixture.artifact.decision_packet_preview,
+    );
+
+    const legacyDecisionPacket = structuredClone(
+      decisionPacketContentApiResponseFixture,
+    );
+    delete mutableRecord(legacyDecisionPacket.artifact.decision_packet_preview)
+      .causal_projection_status;
+    expect(artifactContentSchema.parse(legacyDecisionPacket).artifact).toEqual(
+      legacyDecisionPacket.artifact,
     );
 
     const schema = artifactSchemaSchema.parse(artifactSchemaApiResponseFixture);

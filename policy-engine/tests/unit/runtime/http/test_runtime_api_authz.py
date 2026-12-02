@@ -317,6 +317,8 @@ def runtime_api_env(
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _PATH_PARAMETER = re.compile(r"\{([^}]+)\}")
 _ACTION_PERMISSION_MARKER = "__polisyos_action_permission__"
+_HUMAN_DECISION_RECOVERY_CASE_ID = "recover-run-human-decision-receipt"
+_HUMAN_DECISION_RECOVERY_EXPOSURE_REF = "sha256:" + "e" * 64
 _CANDIDATE_EXPERIMENT_MUTATIONS = (
     ("POST", "/api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/decision-request"),
     ("POST", "/api/v1/runs/{run_id}/candidate-acquisition-experiment/{route_id}/execute"),
@@ -397,6 +399,7 @@ _EXPECTED_MUTATING_OPERATIONS = (
     *_CANDIDATE_EXPERIMENT_REUSE_MUTATIONS,
     _CANDIDATE_EXPERIMENT_TERMINAL_CUSTODY,
     ("POST", "/api/v1/runs/{run_id}/human-decisions"),
+    ("POST", "/api/v1/runs/{run_id}/human-decisions/recovery"),
     *_MODEL_INPUT_USE_MUTATIONS,
     _NATIVE_MODEL_INPUT_USE_TERMINAL_CUSTODY,
     ("POST", "/api/v1/runs/{run_id}/predictive-calibration"),
@@ -488,6 +491,10 @@ _EXPECTED_MUTATING_PERMISSIONS = {
         "POST",
         "/api/v1/runs/{run_id}/human-decisions",
     ): RuntimePermission.RUNS_HUMAN_DECISIONS_CREATE,
+    (
+        "POST",
+        "/api/v1/runs/{run_id}/human-decisions/recovery",
+    ): RuntimePermission.RUNS_REVIEW,
     **dict.fromkeys(_MODEL_INPUT_USE_MUTATIONS, RuntimePermission.RUNS_LAUNCH),
     _NATIVE_MODEL_INPUT_USE_TERMINAL_CUSTODY: RuntimePermission.RUNS_LAUNCH,
     (
@@ -560,6 +567,10 @@ _MUTATING_OPERATION_CASE_IDS = {
     _CANDIDATE_EXPERIMENT_TERMINAL_CUSTODY: "settle-run-candidate-experiment-terminal",
     _CANDIDATE_MODEL_REVISION_TERMINAL_CUSTODY: "settle-run-model-revision-terminal",
     ("POST", "/api/v1/runs/{run_id}/human-decisions"): ("create-run-human-decision"),
+    (
+        "POST",
+        "/api/v1/runs/{run_id}/human-decisions/recovery",
+    ): _HUMAN_DECISION_RECOVERY_CASE_ID,
     _MODEL_INPUT_USE_MUTATIONS[0]: "request-run-model-input-use-decision",
     _MODEL_INPUT_USE_MUTATIONS[1]: "execute-run-model-input-use",
     _NATIVE_MODEL_INPUT_USE_TERMINAL_CUSTODY: ("settle-run-native-model-input-use-terminal"),
@@ -877,6 +888,22 @@ def _fetch_plan() -> dict[str, Any]:
         "max_preview_rows": 10,
         "fallbacks": [],
         "metadata": {},
+    }
+
+
+def _human_decision_recovery_request_body() -> dict[str, Any]:
+    digest = "sha256:" + "d" * 64
+    return {
+        "source_kind": "production_approval",
+        "source_ref": digest,
+        "decision_request_ref": "decision-request:authz-matrix-recovery",
+        "decision_request_digest": digest,
+        "basis_ref": "basis:authz-matrix-recovery",
+        "basis_digest": digest,
+        "action": "approve",
+        "decision_mode": "ordinary",
+        "accountability_statement": "I am checking the original decision receipt.",
+        "dissent_statement": "No dissent was recorded.",
     }
 
 
@@ -1514,6 +1541,8 @@ def _authorized_mutation_request(
             "accountability_statement": "I accept this exact decision authority.",
             "dissent_statement": "No dissent was recorded.",
         }
+    if case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
+        return default_path, _human_decision_recovery_request_body()
     if case_id == "create-run-predictive-calibration":
         from polisyos.runtime.http.dependencies import get_runtime_api_context
 
@@ -1790,6 +1819,7 @@ def test_mutating_operation_without_permission_is_denied_403(
     runtime_api_env,
 ) -> None:
     method, route_path = operation
+    case_id = _MUTATING_OPERATION_CASE_IDS[operation]
     permission = _EXPECTED_MUTATING_PERMISSIONS[operation]
     opa = _CaptureOPA()
     bearer = _fixture_bearer(f"matrix-no-permission-{_MUTATING_OPERATION_CASE_IDS[operation]}")
@@ -1810,14 +1840,22 @@ def test_mutating_operation_without_permission_is_denied_403(
     )
     audit = _install_authorization_audit_capture(client)
 
+    request_headers = {
+        "Authorization": f"Bearer {bearer}",
+        "X-Tenant-ID": runtime_api_env["tenant_a"],
+    }
+    request_body: dict[str, Any] = {}
+    if case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
+        request_headers["X-PolicyOS-Human-Decision-Exposure"] = (
+            _HUMAN_DECISION_RECOVERY_EXPOSURE_REF
+        )
+        request_body = _human_decision_recovery_request_body()
+
     response = client.request(
         method,
         _operation_path(route_path, runtime_api_env),
-        headers={
-            "Authorization": f"Bearer {bearer}",
-            "X-Tenant-ID": runtime_api_env["tenant_a"],
-        },
-        json={},
+        headers=request_headers,
+        json=request_body,
     )
 
     assert response.status_code == 403, response.json()
@@ -1835,6 +1873,7 @@ def test_mutating_operation_without_identity_is_denied_401(
     runtime_api_env,
 ) -> None:
     method, route_path = operation
+    case_id = _MUTATING_OPERATION_CASE_IDS[operation]
     opa = _CaptureOPA()
     client, _cell, _provider = _build_secure_client(
         runtime_api_env,
@@ -1844,11 +1883,19 @@ def test_mutating_operation_without_identity_is_denied_401(
     )
     audit = _install_authorization_audit_capture(client)
 
+    request_headers = {"X-Tenant-ID": runtime_api_env["tenant_a"]}
+    request_body: dict[str, Any] = {}
+    if case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
+        request_headers["X-PolicyOS-Human-Decision-Exposure"] = (
+            _HUMAN_DECISION_RECOVERY_EXPOSURE_REF
+        )
+        request_body = _human_decision_recovery_request_body()
+
     response = client.request(
         method,
         _operation_path(route_path, runtime_api_env),
-        headers={"X-Tenant-ID": runtime_api_env["tenant_a"]},
-        json={},
+        headers=request_headers,
+        json=request_body,
     )
 
     assert response.status_code == 401, response.json()
@@ -1913,6 +1960,7 @@ def test_mutating_operation_authorized_request_reaches_handler(
             "get-artifact-batch",
             "get-lineage-batch",
             "create-run-predictive-calibration",
+            _HUMAN_DECISION_RECOVERY_CASE_ID,
             "settle-run-native-model-input-use-terminal",
         }:
             observed_calls, observed_operation_id = _observe_actual_route_handler(
@@ -1924,8 +1972,15 @@ def test_mutating_operation_authorized_request_reaches_handler(
         expected_step_up = _expected_mutating_step_up_class(operation)
         if expected_step_up is not None:
             headers["X-PolicyOS-Step-Up"] = _install_bound_test_step_up(client)
-        if case_id == "create-run-human-decision":
-            headers["X-PolicyOS-Human-Decision-Exposure"] = "sha256:" + "e" * 64
+        if case_id in {
+            "create-run-human-decision",
+            _HUMAN_DECISION_RECOVERY_CASE_ID,
+        }:
+            headers["X-PolicyOS-Human-Decision-Exposure"] = (
+                _HUMAN_DECISION_RECOVERY_EXPOSURE_REF
+                if case_id == _HUMAN_DECISION_RECOVERY_CASE_ID
+                else "sha256:" + "e" * 64
+            )
         request_options = {} if body is None else {"json": body}
 
         response = client.request(
@@ -1950,6 +2005,7 @@ def test_mutating_operation_authorized_request_reaches_handler(
         "get-artifact-batch": (200, None),
         "get-lineage-batch": (409, "authority_surface_admission_blocked"),
         "create-run-human-decision": (409, "DS9-DECISION-ARTIFACT-MISSING"),
+        _HUMAN_DECISION_RECOVERY_CASE_ID: (200, None),
         "create-run-predictive-calibration": (
             503,
             "candidate_predictive_diagnostic_surface_disabled",
@@ -2011,6 +2067,9 @@ def test_mutating_operation_authorized_request_reaches_handler(
         assert opa.inputs[0].resource_kind == (
             "runtime.evidence.model_input.use.terminal_custody.request_bound"
         )
+    elif case_id == _HUMAN_DECISION_RECOVERY_CASE_ID:
+        assert response.json()["status"] == "not_established"
+        assert response.json()["operational_authority"] is False
     assert opa.inputs[0].request_method == method
     assert opa.inputs[0].resource_kind
     assert opa.inputs[0].resource_artifact_id
@@ -2193,14 +2252,21 @@ def test_mutating_routes_have_exactly_one_action_permission_dependency(
 
     behaviorally_uncovered: list[str] = []
     for method, route_path in operations:
+        request_headers = {
+            "Authorization": f"Bearer {claims_bearer}",
+            "X-Tenant-ID": runtime_api_env["tenant_a"],
+        }
+        request_body: dict[str, Any] = {}
+        if route_path == "/api/v1/runs/{run_id}/human-decisions/recovery":
+            request_headers["X-PolicyOS-Human-Decision-Exposure"] = (
+                _HUMAN_DECISION_RECOVERY_EXPOSURE_REF
+            )
+            request_body = _human_decision_recovery_request_body()
         response = client.request(
             method,
             _operation_path(route_path, runtime_api_env),
-            headers={
-                "Authorization": f"Bearer {claims_bearer}",
-                "X-Tenant-ID": runtime_api_env["tenant_a"],
-            },
-            json={},
+            headers=request_headers,
+            json=request_body,
         )
         if not _is_action_permission_denial(response):
             behaviorally_uncovered.append(

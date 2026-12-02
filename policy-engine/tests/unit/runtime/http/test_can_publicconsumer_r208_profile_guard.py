@@ -3,32 +3,18 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-import pytest
-from _helpers.runtime_http import (
-    _record_fixture_owner,
-    _runtime_api_request,
-    build_runtime_api_env,
-    close_runtime_api_env,
-)
+from _helpers.runtime_http import _record_fixture_owner, _runtime_api_request
 
 from polisyos.core.artifacts import PutOptions, profile_bound_ref
 from polisyos.core.security.tenant_context import tenant_scope
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
-    from pathlib import Path
+    from collections.abc import Mapping
+
+    import pytest
 
 # Raw packet fixtures deliberately use runtime assertions for behavioral signals.
 # ruff: noqa: S101
-
-
-@pytest.fixture
-def runtime_api_env(tmp_path: Path) -> Iterator[Mapping[str, object]]:
-    env = build_runtime_api_env(tmp_path, include_test_client=True)
-    try:
-        yield env
-    finally:
-        close_runtime_api_env(env)
 
 
 def test_equilibria_refuses_selected_profile_instead_of_softening_to_missing(

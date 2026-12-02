@@ -12,7 +12,7 @@ import { Link, type LinkProps } from "react-router-dom";
 import { cn } from "../lib/cn";
 
 export const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 rounded-[var(--radius-pill)] font-extrabold leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center gap-2 rounded-[var(--radius-pill)] font-extrabold leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:-outline-offset-2 active:[outline:2px_solid_currentColor] disabled:pointer-events-none disabled:opacity-50 forced-colors:focus-visible:[outline:2px_solid_var(--focus-ring)]",
   {
     variants: {
       variant: {

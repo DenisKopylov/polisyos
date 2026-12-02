@@ -1106,6 +1106,8 @@ The pattern pass applies P05/P10/P15 to the exact candidate report, unknown unit
 
 Current local receipts are under `policy-engine/_cache/e02/open-local-17-20261202/`, `policy-engine/_cache/e02/reconciliation-20261202/{ux04-edition-reader-scope-final,ux05-completed-identity-postimage,zip-night-n08-stock}/` and `policy-engine/_cache/e02/s03-source-revision-20261202/exact-head-packet-owner/`. Counts here are scoped checks and leave the original acceptance rows in place.
 
+The parallel disk reserve moves 6,740,414,464 allocated bytes to native Trash across 180 source paths. It includes exact historical Git source copies, 108 duplicate snapshot paths, and generated scratch whose current inputs and deciding logs are retained. Original C R13/R14, the R16 Catalog and active paid Native inputs stay at their selected paths. The receipts in `policy-engine/_cache/e02/open-local-17-20261202/trash-*.json` record original and Trash paths. The move stays on the same APFS volume and the available-block count was checked separately.
+
 ### Audit records (116)
 
 | Original ID | Status | Verified scope and evidence | Remaining criterion or trigger |

@@ -236,6 +236,115 @@ test.describe("runtime-dashboard route accessibility", () => {
     );
   });
 
+  test("nested run navigation retains the selected run through Back and reload", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const metadata = readFixtureMetadata();
+    const runPath = `/runs/${metadata.core_run_id}`;
+    const tabs = DASHBOARD_ROUTE_SURFACES.filter((surface) =>
+      surface.routeId?.startsWith("runs.tab."),
+    );
+    expect(tabs).toHaveLength(8);
+
+    await page.goto(runPath);
+    await waitForDashboardSurface(page, "run-overview");
+    await expect(page).toHaveURL(`${runPath}/overview`);
+
+    for (const tab of tabs) {
+      const link = page.getByTestId(`run-tab-link-${tab.name.slice(4)}`);
+      const target = tab.path(metadata);
+      await expect(link).toHaveAttribute("href", target);
+      await link.press("Enter");
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              (routeId) => ({
+                path: window.location.pathname,
+                loaderMarks: performance
+                  .getEntriesByType("mark")
+                  .filter((entry) =>
+                    entry.name.startsWith(`${routeId}:loader:`),
+                  )
+                  .map((entry) => entry.name),
+              }),
+              tab.routeId,
+            ),
+          {
+            message: `Navigate to the mounted ${tab.routeId} route`,
+            timeout: 15_000,
+          },
+        )
+        .toMatchObject({ path: target });
+      await waitForDashboardSurface(page, tab.ready);
+      await expect(link).toHaveAttribute("aria-current", "page");
+    }
+
+    await page.goBack();
+    await expect(page).toHaveURL(`${runPath}/agents`);
+    await waitForDashboardSurface(page, "run-agents");
+    await page.reload();
+    await waitForDashboardSurface(page, "run-agents");
+    await expect(page.getByTestId("run-tab-link-agents")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+
+    await page.getByTestId("run-tab-link-overview").click();
+    await waitForDashboardSurface(page, "run-overview");
+    const globalCohort = page.getByRole("link", {
+      name: "Open Cycle Board global cohort — not this run",
+    });
+    await expect(globalCohort).toHaveAttribute("href", "/runs/cycle-board");
+    const board = page.waitForResponse(
+      (response) =>
+        response.request().method() === "GET" &&
+        new URL(response.url()).pathname ===
+          "/api/v1/exports/governed-projections/depth-n-cycle-board",
+    );
+    await globalCohort.click();
+    expect((await board).status()).toBe(200);
+    await expect(page.getByTestId("cycle-board")).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(`${runPath}/overview`);
+    await waitForDashboardSurface(page, "run-overview");
+  });
+
+  test("an explicitly disabled Runs workspace refuses its nested entry points", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      window.__RUNTIME_DASHBOARD_FLAGS__ = {
+        schemaVersion: 1,
+        ttlMs: 60_000,
+        updatedAt: Date.now(),
+        flags: { enableRunsWorkspace: false },
+      };
+    });
+    const metadata = readFixtureMetadata();
+    const disabled = page.getByText(
+      "This workspace is disabled by feature flags for the current deployment.",
+      { exact: true },
+    );
+    const boardRequests: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.endsWith("/depth-n-cycle-board")) {
+        boardRequests.push(pathname);
+      }
+    });
+
+    await page.goto(`/runs/${metadata.core_run_id}/overview`);
+    await expect(disabled).toBeVisible();
+    await expect(page.getByTestId("run-tab-link-overview")).toHaveCount(0);
+
+    await page.goto("/runs/cycle-board");
+    await expect(disabled).toBeVisible();
+    await expect(page.getByTestId("cycle-board")).toHaveCount(0);
+    expect(boardRequests).toEqual([]);
+  });
+
   test("axe detects a mounted known unlabeled button in the scoped WCAG rules", async ({
     page,
   }) => {

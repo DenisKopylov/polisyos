@@ -75,6 +75,11 @@ Not accepted as-is:
 | D12 | `--paper`, `--sand`, `--ink`, `--graphite`, `--slate`, `--line`, `--canvas`, `--teal`, `--ember`, `--gold`, `--teal-soft`, `--ember-soft`, `--gold-soft`, `--panel`, `--panel-strong`, `--surface`, `--shell-border`, `--shell-glass-start`, `--shell-glass-end`, `--shell-glass-base`, `--page-gradient-start`, `--page-gradient-mid`, `--page-gradient-end`, `--page-glow-teal`, `--page-glow-ember` in dark theme                                                                                                                                                                                                                                                  | Production keeps warm dark as canonical and rejects the archive's blue dark palette. See ADR-047.                                                                   |
 | D13 | `--accent`, `--success`, `--warning`, `--danger`, `--button-primary-start`, `--button-primary-end`, `--button-primary-text`, `--chart-grid`, `--chart-axis`, `--chart-primary`, `--chart-alert`, `--chart-neutral`, `--chart-secondary`, `--color-governance-review`, `--color-ci-50`, `--color-ci-80`, `--color-ci-95`, `--color-bounds-fill`, `--color-bounds-stroke`, `--color-confidence-high`, `--color-confidence-medium`, `--color-confidence-low`, `--color-waterfall-positive`, `--color-waterfall-negative`, `--color-waterfall-total`, `--rail-active-bg`, `--rail-hover-bg`, `--rail-link`, `--focus-ring`, `--shadow-panel`, `--rim-light` in dark theme | Dark theme semantic tokens are recalibrated for warm-dark contrast, not copied from the archive's light aliases. See ADR-047.                                       |
 
+**D14. Primary action text contrast.** The light `--button-primary-start`
+uses `#19766e` for readable action labels across the gradient. The dark stops
+retain their D13 theme policy. The Atlas Button and the dashboard's legacy
+primary class both consume the shared stop and foreground tokens.
+
 ## 3. Asset Decisions
 
 | Area                   | Decision                                                                                                                                                                      |

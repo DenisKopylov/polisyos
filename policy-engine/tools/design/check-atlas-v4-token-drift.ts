@@ -44,16 +44,118 @@ const DARK_THEME_PATH = path.join(
   POLICY_ENGINE_ROOT,
   "apps/runtime-dashboard/src/styles/theme-dark.css",
 );
+const PROJECTED_TOKENS_PATH = path.join(
+  POLICY_ENGINE_ROOT,
+  "packages/atlas-ui/src/generated/tokens.css",
+);
+const THEME_TOKENS = [
+  "--accent",
+  "--button-primary-end",
+  "--button-primary-start",
+  "--button-primary-text",
+  "--canvas",
+  "--color-action-primary",
+  "--focus-ring",
+  "--ink",
+  "--muted",
+  "--panel",
+  "--panel-strong",
+  "--paper",
+  "--sand",
+  "--slate",
+  "--surface",
+  "--teal",
+  "--text",
+] as const;
+const CONTRAST_TOKENS = [
+  "--accent",
+  "--canvas",
+  "--focus-ring",
+  "--ghost-bg",
+  "--ink",
+  "--muted",
+  "--panel",
+  "--panel-strong",
+  "--paper",
+  "--sand",
+  "--surface",
+  "--text",
+] as const;
+const CONTROL_TOKENS = [
+  "--control-height-icon",
+  "--control-height-lg",
+  "--control-height-md",
+  "--control-height-sm",
+  "--control-px-lg",
+  "--control-px-md",
+  "--control-px-sm",
+  "--control-py-md",
+  "--control-radius",
+  "--control-text-lg",
+  "--control-text-md",
+  "--control-text-sm",
+  "--root-font-size",
+] as const;
+const DASHBOARD_TOKEN_MIRRORS = [
+  {
+    label: "light theme",
+    selector: ':root[data-theme="light"]',
+    stylesheets: [LIGHT_THEME_PATH],
+    tokens: THEME_TOKENS,
+  },
+  {
+    label: "dark theme",
+    selector: ':root[data-theme="dark"]',
+    stylesheets: [DARK_THEME_PATH],
+    tokens: [...THEME_TOKENS, "--teal-on-dark"],
+  },
+  {
+    label: "high contrast theme",
+    selector: ':root[data-contrast="more"]',
+    // The dashboard entry stylesheet applies the final `more` overrides.
+    stylesheets: [
+      path.join(path.dirname(LIGHT_THEME_PATH), "theme-high-contrast.css"),
+      STYLES_PATH,
+    ],
+    tokens: CONTRAST_TOKENS,
+  },
+  ...["comfortable", "compact", "condensed"].map((density) => ({
+    label: `${density} density`,
+    selector: `:root[data-density="${density}"]`,
+    stylesheets: [
+      path.join(path.dirname(LIGHT_THEME_PATH), `density-${density}.css`),
+    ],
+    tokens: CONTROL_TOKENS,
+  })),
+];
 
-const allowedDifferences = new Map<string, string>();
+const allowedDifferences = new Map<
+  string,
+  { decision: string; productionValue?: string }
+>();
 
-function allow(themes: ThemeName[], tokens: string[], decision: string) {
+function allow(
+  themes: ThemeName[],
+  tokens: string[],
+  decision: string,
+  productionValue?: string,
+) {
   for (const theme of themes) {
     for (const token of tokens) {
-      allowedDifferences.set(`${theme}:${token}`, decision);
+      allowedDifferences.set(`${theme}:${token}`, {
+        decision,
+        productionValue,
+      });
     }
   }
 }
+
+allow(
+  ["light"],
+  ["--button-primary-start"],
+  "D14 primary action text contrast",
+  "#19766e",
+);
 
 allow(
   ["light"],
@@ -197,6 +299,10 @@ function readFile(filePath: string) {
 }
 
 function assertRequiredArtifactsExist() {
+  const stylesheets = new Set([
+    STYLES_PATH,
+    ...DASHBOARD_TOKEN_MIRRORS.flatMap((mode) => mode.stylesheets),
+  ]);
   const requiredArtifacts = [
     ["Atlas v4 reference tokens", REFERENCE_PATH],
     ["Atlas design-system doc", DESIGN_SYSTEM_DOC_PATH],
@@ -204,9 +310,11 @@ function assertRequiredArtifactsExist() {
     ["Atlas v4 dark-theme ADR", DARK_THEME_ADR_PATH],
     ["Atlas v4 Storybook reference", STORYBOOK_REFERENCE_PATH],
     ["runtime dashboard package.json", PACKAGE_JSON_PATH],
-    ["runtime dashboard base styles", STYLES_PATH],
-    ["runtime dashboard light theme", LIGHT_THEME_PATH],
-    ["runtime dashboard dark theme", DARK_THEME_PATH],
+    ["generated Atlas token projection", PROJECTED_TOKENS_PATH],
+    ...Array.from(
+      stylesheets,
+      (stylesheet) => ["runtime dashboard stylesheet", stylesheet] as const,
+    ),
   ] as const;
 
   return requiredArtifacts
@@ -327,14 +435,20 @@ function assertPackageScripts() {
     );
   }
 
-  if (!scripts["design:polish"]?.includes("corepack pnpm run design:atlas-v4")) {
+  if (
+    !scripts["design:polish"]?.includes("corepack pnpm run design:atlas-v4")
+  ) {
     failures.push("package.json design:polish must run design:atlas-v4 first");
   }
 
   return failures;
 }
 
-function extractCssBlocks(source: string, selector: string) {
+function extractCssBlocks(
+  source: string,
+  selector: string,
+  options?: { exactSelector?: boolean },
+) {
   const blocks: string[] = [];
   let cursor = 0;
 
@@ -360,6 +474,18 @@ function extractCssBlocks(source: string, selector: string) {
     if (selector === ":root" && selectorText.includes("[data-theme")) {
       cursor = openBraceIndex + 1;
       continue;
+    }
+    if (options?.exactSelector) {
+      const selectorStart =
+        Math.max(
+          source.lastIndexOf("{", selectorIndex),
+          source.lastIndexOf("}", selectorIndex),
+        ) + 1;
+      const selectors = source.slice(selectorStart, openBraceIndex).split(",");
+      if (!selectors.some((candidate) => candidate.trim() === selector)) {
+        cursor = openBraceIndex + 1;
+        continue;
+      }
     }
 
     let depth = 0;
@@ -397,9 +523,12 @@ function parseCssVariables(source: string): TokenMap {
   return variables;
 }
 
+function stripCssComments(css: string) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, "");
+}
+
 function normalizeValue(value: string) {
-  return value
-    .replace(/\/\*[\s\S]*?\*\//g, "")
+  return stripCssComments(value)
     .replace(/\s+/g, " ")
     .replace(/\(\s+/g, "(")
     .replace(/\s+\)/g, ")")
@@ -430,6 +559,62 @@ function loadProductionTokens() {
   return { dark, light };
 }
 
+function readModeDeclarations(css: string, selector: string) {
+  const declarations = extractCssBlocks(stripCssComments(css), selector, {
+    exactSelector: true,
+  });
+  return parseCssVariables(declarations.join("\n"));
+}
+
+function assertDashboardTokenMirrors() {
+  const canonical = readFile(PROJECTED_TOKENS_PATH);
+  const dashboardEntry = readFile(STYLES_PATH);
+  const stylesheetImports = new Set(
+    Array.from(
+      stripCssComments(dashboardEntry).matchAll(
+        /@import\s+(?:url\(\s*)?['"]([^'"]+)['"]\s*\)?\s*;/g,
+      ),
+      ([, stylesheet]) => path.resolve(path.dirname(STYLES_PATH), stylesheet),
+    ),
+  );
+  const failures: string[] = [];
+  for (const {
+    label,
+    selector,
+    stylesheets,
+    tokens,
+  } of DASHBOARD_TOKEN_MIRRORS) {
+    for (const stylesheet of stylesheets) {
+      if (stylesheet !== STYLES_PATH && !stylesheetImports.has(stylesheet)) {
+        failures.push(
+          `dashboard ${label} stylesheet is missing from the entry imports`,
+        );
+      }
+    }
+    const projected = readModeDeclarations(canonical, selector);
+    const dashboard = readModeDeclarations(
+      stylesheets.map(readFile).join("\n"),
+      selector,
+    );
+    for (const token of tokens) {
+      const expected = projected[token];
+      const actual = dashboard[token];
+      if (expected === undefined) {
+        failures.push(`Atlas projection ${label} is missing ${token}`);
+      } else if (actual === undefined) {
+        failures.push(
+          `dashboard ${label} is missing ${token}; projected=${expected}`,
+        );
+      } else if (actual !== expected) {
+        failures.push(
+          `dashboard ${label} ${token} differs from Atlas; projected=${expected}; dashboard=${actual}`,
+        );
+      }
+    }
+  }
+  return failures;
+}
+
 function formatFailure(
   theme: ThemeName,
   token: string,
@@ -447,12 +632,15 @@ function assertAllowedDecisionsAreDocumented() {
   const adoptionDoc = readFile(ADOPTION_DOC_PATH);
   const failures: string[] = [];
 
-  for (const [key, decision] of allowedDifferences) {
+  for (const [key, { decision, productionValue }] of allowedDifferences) {
     const token = key.split(":")[1];
     if (!adoptionDoc.includes(token)) {
       failures.push(
         `${key} is allowlisted by ${decision} but missing from docs`,
       );
+    }
+    if (productionValue && !adoptionDoc.includes(productionValue)) {
+      failures.push(`${key} has an undocumented ${decision} value`);
     }
   }
 
@@ -470,6 +658,7 @@ if (artifactFailures.length === 0) {
     ...assertStorybookReferenceContract(),
     ...assertPackageScripts(),
     ...assertAllowedDecisionsAreDocumented(),
+    ...assertDashboardTokenMirrors(),
   );
 
   const referenceTokens = loadReferenceTokens(readFile(REFERENCE_PATH));
@@ -486,22 +675,23 @@ if (artifactFailures.length === 0) {
 
       comparedCount += 1;
 
-      if (actual === undefined) {
-        if (allowedDifferences.has(key)) {
-          acceptedDifferenceCount += 1;
-          continue;
-        }
-        failures.push(formatFailure(theme, token, expected));
+      if (
+        actual !== undefined &&
+        normalizeValue(actual) === normalizeValue(expected)
+      ) {
         continue;
       }
-
-      if (normalizeValue(actual) !== normalizeValue(expected)) {
-        if (allowedDifferences.has(key)) {
-          acceptedDifferenceCount += 1;
-          continue;
-        }
-        failures.push(formatFailure(theme, token, expected, actual));
+      const allowed = allowedDifferences.get(key);
+      if (
+        allowed &&
+        (allowed.productionValue === undefined ||
+          (actual !== undefined &&
+            normalizeValue(actual) === normalizeValue(allowed.productionValue)))
+      ) {
+        acceptedDifferenceCount += 1;
+        continue;
       }
+      failures.push(formatFailure(theme, token, expected, actual));
     }
   }
 }
@@ -519,4 +709,7 @@ if (failures.length > 0) {
 
 console.log(
   `Atlas v4 canonicalization check passed: ${comparedCount} token/theme pairs compared, ${acceptedDifferenceCount} intentional differences documented, required docs and Storybook references present.`,
+);
+console.log(
+  `Dashboard mirrors ${DASHBOARD_TOKEN_MIRRORS.reduce((count, { tokens }) => count + tokens.length, 0)} Atlas token declarations across ${DASHBOARD_TOKEN_MIRRORS.length} modes.`,
 );

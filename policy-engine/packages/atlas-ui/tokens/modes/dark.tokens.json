@@ -208,7 +208,7 @@
           "colorScheme": "dark",
           "tokens": {
             "--accent": "var(--teal-on-dark)",
-            "--button-primary-end": "color-mix(in srgb, var(--teal) 70%, black)",
+            "--button-primary-end": "color-mix(in srgb, var(--teal) 64%, white)",
             "--button-primary-start": "color-mix(in srgb, var(--teal) 38%, white)",
             "--chart-alert": "var(--ember-on-dark)",
             "--chart-axis": "rgba(245, 239, 226, 0.78)",

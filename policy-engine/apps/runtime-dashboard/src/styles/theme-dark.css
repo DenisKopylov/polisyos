@@ -29,7 +29,7 @@
     --warning: var(--gold-on-dark);
     --danger: var(--ember-on-dark);
     --button-primary-start: color-mix(in srgb, var(--teal) 38%, white);
-    --button-primary-end: color-mix(in srgb, var(--teal) 70%, black);
+    --button-primary-end: color-mix(in srgb, var(--teal) 64%, white);
     --button-primary-text: #120f0e;
     --chart-grid: rgba(245, 239, 226, 0.1);
     --chart-axis: rgba(245, 239, 226, 0.78);

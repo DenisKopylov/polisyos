@@ -27,7 +27,7 @@
   --color-secondary: var(--surface);
   --color-secondary-foreground: var(--ink);
   --color-muted: var(--sand);
-  --color-muted-foreground: var(--slate);
+  --color-muted-foreground: var(--muted);
   --color-accent: var(--teal-soft);
   --color-accent-foreground: var(--accent);
   --color-destructive: var(--danger);
@@ -101,6 +101,13 @@
   --animate-accordion-up: accordion-up 200ms ease-out;
   --animate-collapsible-down: collapsible-down 200ms ease-out;
   --animate-collapsible-up: collapsible-up 200ms ease-out;
+}
+
+@layer utilities {
+  /* The dashboard's legacy text class uses the foreground of the muted surface. */
+  .text-muted {
+    @apply text-muted-foreground;
+  }
 }
 
 @keyframes accordion-down {
@@ -401,7 +408,7 @@
 
   .eyebrow {
     margin: 0;
-    color: rgba(64, 81, 95, 0.86);
+    color: var(--muted);
     font-family: var(--font-mono);
     font-size: 12px;
     letter-spacing: 0.14em;
@@ -550,8 +557,12 @@
   }
 
   .primary-button {
-    color: #fff9f1;
-    background: linear-gradient(135deg, #1d8d84, #1a6c66);
+    color: var(--button-primary-text);
+    background: linear-gradient(
+      135deg,
+      var(--button-primary-start),
+      var(--button-primary-end)
+    );
     box-shadow: 0 16px 28px rgba(28, 139, 130, 0.22);
   }
 

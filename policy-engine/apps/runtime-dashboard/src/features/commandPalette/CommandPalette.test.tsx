@@ -24,6 +24,8 @@ const {
   useAuthzDecisionMock,
   useCapabilitySearchMock,
   useMaybeAuthzMock,
+  listComposerDraftsMock,
+  buildComposerHrefMock,
 } = vi.hoisted(() => ({
   cycleDensityMock: vi.fn(),
   locationPathnameMock: vi.fn(),
@@ -34,6 +36,8 @@ const {
   useAuthzDecisionMock: vi.fn(),
   useCapabilitySearchMock: vi.fn(),
   useMaybeAuthzMock: vi.fn(),
+  listComposerDraftsMock: vi.fn(),
+  buildComposerHrefMock: vi.fn(),
 }));
 
 vi.mock("@/api/hooks/useCapabilitySearch", async () => {
@@ -68,6 +72,13 @@ vi.mock("react-router-dom", async () => {
 vi.mock("@/app/authz/AuthzProvider", () => ({
   useAuthzDecision: () => useAuthzDecisionMock(),
   useMaybeAuthz: () => useMaybeAuthzMock(),
+}));
+
+vi.mock("@/features/composer", () => ({
+  composerRouteHandle: {
+    buildHref: (...args: unknown[]) => buildComposerHrefMock(...args),
+  },
+  listComposerDrafts: (...args: unknown[]) => listComposerDraftsMock(...args),
 }));
 
 vi.mock("@/app/providers/FeatureFlagProvider", () => ({
@@ -347,6 +358,8 @@ describe("CommandPalette", () => {
     useAuthzDecisionMock.mockReset();
     useCapabilitySearchMock.mockReset();
     useMaybeAuthzMock.mockReset();
+    listComposerDraftsMock.mockReset();
+    buildComposerHrefMock.mockReset();
     locationPathnameMock.mockReturnValue("/runs/run-1/overview");
     mockRuntimeGetSuccess(ownerCapabilityManifest);
     useFeatureFlagsMock.mockReturnValue({
@@ -556,6 +569,159 @@ describe("CommandPalette", () => {
     expect(
       screen.getByRole("option", { name: /pages\.runs\.tabs\.evidence/i }),
     ).toBeInTheDocument();
+  });
+
+  it("discovers the verified user's saved drafts and opens their exact composer context", async () => {
+    const user = userEvent.setup();
+    const draft = {
+      fromRunId: "run-7",
+      key: "workflow:run-7",
+      mode: "workflow",
+      updatedAt: 1_710_000_000_000,
+      values: { executionIntent: "Assess regional energy affordability" },
+    };
+    useMaybeAuthzMock.mockReturnValue({
+      decision: {
+        kind: "verified",
+        isWorkspaceAllowed: () => true,
+      },
+      sessionGeneration: 17,
+      status: "ready",
+      user: {
+        principal_type: "user",
+        tenant_id: "tenant-a",
+        user_id: "analyst-a",
+      },
+    });
+    listComposerDraftsMock.mockResolvedValue({
+      status: "available",
+      drafts: [draft],
+    });
+    buildComposerHrefMock.mockReturnValue(
+      "/compose?mode=workflow&fromRun=run-7",
+    );
+    renderCommandPalette();
+    openCommandPalette();
+
+    const savedDraft = await screen.findByRole("option", {
+      name: /pages\.composer\.workflow · Assess regional energy affordability · run-7/i,
+    });
+    expect(listComposerDraftsMock).toHaveBeenCalledExactlyOnceWith({
+      tenantId: "tenant-a",
+      userId: "analyst-a",
+    });
+    await user.click(savedDraft);
+
+    expect(buildComposerHrefMock).toHaveBeenCalledExactlyOnceWith({
+      mode: "workflow",
+      fromRun: "run-7",
+    });
+    expect(navigateMock).toHaveBeenCalledExactlyOnceWith(
+      "/compose?mode=workflow&fromRun=run-7",
+    );
+  });
+
+  it("does not present an unavailable local read as an empty draft list", async () => {
+    useMaybeAuthzMock.mockReturnValue({
+      decision: {
+        kind: "verified",
+        isWorkspaceAllowed: () => true,
+      },
+      sessionGeneration: 17,
+      status: "ready",
+      user: {
+        principal_type: "user",
+        tenant_id: "tenant-a",
+        user_id: "analyst-a",
+      },
+    });
+    listComposerDraftsMock.mockResolvedValue({ status: "unavailable" });
+    renderCommandPalette();
+    openCommandPalette();
+
+    expect(
+      await screen.findByText("commandPalette.draftsUnavailable"),
+    ).toBeVisible();
+    expect(
+      screen.queryByText("commandPalette.noSavedDrafts"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not list drafts for a denied workspace or a changed unverified session", async () => {
+    const pending: { resolve?: (value: unknown) => void } = {};
+    listComposerDraftsMock.mockReturnValue(
+      new Promise((resolve) => {
+        pending.resolve = resolve;
+      }),
+    );
+    useMaybeAuthzMock.mockReturnValue({
+      decision: {
+        kind: "verified",
+        isWorkspaceAllowed: () => false,
+      },
+      sessionGeneration: 17,
+      status: "ready",
+      user: {
+        principal_type: "user",
+        tenant_id: "tenant-a",
+        user_id: "viewer-a",
+      },
+    });
+    const view = renderCommandPalette();
+    openCommandPalette();
+    expect(listComposerDraftsMock).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("heading", { name: "commandPalette.savedDrafts" }),
+    ).not.toBeInTheDocument();
+
+    useMaybeAuthzMock.mockReturnValue({
+      decision: {
+        kind: "verified",
+        isWorkspaceAllowed: () => true,
+      },
+      sessionGeneration: 18,
+      status: "ready",
+      user: {
+        principal_type: "user",
+        tenant_id: "tenant-a",
+        user_id: "analyst-a",
+      },
+    });
+    view.rerender(<CommandPalette />);
+    await vi.waitFor(() =>
+      expect(listComposerDraftsMock).toHaveBeenCalledExactlyOnceWith({
+        tenantId: "tenant-a",
+        userId: "analyst-a",
+      }),
+    );
+
+    useMaybeAuthzMock.mockReturnValue({
+      decision: { kind: "unknown" },
+      sessionGeneration: null,
+      status: "unverified",
+      user: undefined,
+    });
+    view.rerender(<CommandPalette />);
+    await act(async () => {
+      pending.resolve?.({
+        status: "available",
+        drafts: [
+          {
+            fromRunId: null,
+            key: "nl:new",
+            mode: "nl",
+            updatedAt: 1,
+            values: { nlRequest: "Do not disclose to the next session" },
+          },
+        ],
+      });
+    });
+    expect(
+      screen.queryByText("Do not disclose to the next session"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "commandPalette.savedDrafts" }),
+    ).not.toBeInTheDocument();
   });
 
   it("renders open capability candidates only from the generic search hook", async () => {

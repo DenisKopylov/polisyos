@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { queryHelpers, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -7,16 +7,20 @@ import {
   authorityAbstainingRunPaperPacketFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
+import { formatDate } from "@/shared/i18n/formatters/date";
+import { formatNumber } from "@/shared/i18n/formatters/number";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 
 const {
   downloadRunPaperPacketMock,
+  locale,
   useAuthzDecisionMock,
   useEpochStalenessMock,
   useRunDetailsMock,
   useRunPaperMock,
 } = vi.hoisted(() => ({
   downloadRunPaperPacketMock: vi.fn(),
+  locale: { value: "en" as "en" | "uk" },
   useAuthzDecisionMock: vi.fn(),
   useEpochStalenessMock: vi.fn(),
   useRunDetailsMock: vi.fn(),
@@ -45,8 +49,12 @@ vi.mock("@/features/runs/components/runPaperExport", () => ({
 }));
 
 vi.mock("@/shared/i18n/LocaleProvider", () => ({
-  useI18n: () => ({ t: (key: string) => key }),
-  useOptionalI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({
+    label: (_map: string, value: string) => value,
+    locale: locale.value,
+    t: (key: string) => key,
+  }),
+  useOptionalI18n: () => ({ locale: locale.value, t: (key: string) => key }),
 }));
 
 vi.mock("@/app/providers/TelemetryProvider", () => ({
@@ -78,7 +86,11 @@ vi.mock("@/api/hooks/useRunErrors", () => ({
 
 import RunReportPage from "./RunReportPage";
 
-function renderReport(entry = "/runs/run-1/report?paper_projection_hash=pin") {
+function renderReport(
+  entry = "/runs/run-1/report?paper_projection_hash=pin",
+  displayLocale: "en" | "uk" = "en",
+) {
+  locale.value = displayLocale;
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -101,6 +113,7 @@ describe("RunReportPage", () => {
     useRunDetailsMock.mockReset();
     useRunPaperMock.mockReset();
     downloadRunPaperPacketMock.mockReset();
+    locale.value = "en";
     useAuthzDecisionMock.mockReturnValue({
       can: (permission: string) => permission === "runs.review",
       kind: "verified",
@@ -213,6 +226,9 @@ describe("RunReportPage", () => {
     expect(
       within(timeSemantics).getByTestId("time-semantics-valid-at"),
     ).toBeInTheDocument();
+    expect(
+      within(timeSemantics).getByTestId("time-semantics-valid-at"),
+    ).toHaveTextContent("unknown");
     expect(documentRoot).toHaveTextContent("artifact_missing");
     expect(documentRoot).toHaveTextContent("producer_missing");
     expect(documentRoot).toHaveTextContent("case-record-not-run-bound");
@@ -247,6 +263,121 @@ describe("RunReportPage", () => {
     );
     expect(useRunPaperMock).toHaveBeenCalledTimes(1);
     expect(screen.queryAllByTestId("run-paper-document")).toHaveLength(1);
+  });
+
+  it.each(["en", "uk"] as const)(
+    "formats typed timestamps and duration for %s without changing the machine source",
+    async (displayLocale) => {
+      const user = userEvent.setup();
+      const packet = runPaperPacketFixture();
+      const rawPacketBytes = new TextEncoder().encode(
+        ` ${JSON.stringify(packet)}\n`,
+      );
+      useRunPaperMock.mockReturnValue({
+        data: { packet, rawPacketBytes },
+        isError: false,
+        isLoading: false,
+      });
+
+      renderReport(undefined, displayLocale);
+
+      const documentRoot = screen.getByTestId("run-paper-document");
+      const paperValue = (field: string) => {
+        const fact = queryHelpers.queryByAttribute(
+          "data-run-paper-field",
+          documentRoot,
+          field,
+        );
+        if (!fact) {
+          throw queryHelpers.getElementError(
+            `Missing run-paper field ${field}`,
+            documentRoot,
+          );
+        }
+        return within(fact).getByRole("definition");
+      };
+      const startedValue = paperValue("run.started_at");
+      const durationValue = paperValue("run.duration_ms");
+      const expectedDate = formatDate(packet.run.started_at, displayLocale, {
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        month: "short",
+        second: "2-digit",
+        timeZone: "UTC",
+        timeZoneName: "short",
+        year: "numeric",
+      });
+      expect(startedValue.textContent).toBe(expectedDate);
+      expect(startedValue.textContent).not.toBe(packet.run.started_at);
+      expect(durationValue.textContent).toBe(
+        formatNumber(
+          packet.run.duration_ms,
+          { maximumFractionDigits: 0 },
+          displayLocale,
+        ),
+      );
+
+      await user.click(
+        screen.getByRole("button", {
+          name: "pages.runs.report.exportMachine",
+        }),
+      );
+      expect(downloadRunPaperPacketMock).toHaveBeenCalledWith(
+        packet.run.run_id,
+        rawPacketBytes,
+      );
+    },
+  );
+
+  it("localizes the admitted epoch timestamps while preserving unknown time semantics", () => {
+    const timestamp = "2026-08-21T10:00:00Z";
+    const epochRef = `sha256:${"a".repeat(64)}`;
+    useEpochStalenessMock.mockReturnValue({
+      data: {
+        projection: {
+          current_epoch_ref: epochRef,
+          decision_validity_status: "active",
+          owner_as_of: timestamp,
+          owner_time_reason: null,
+          projection_semantic_hash: epochRef,
+          revalidation_required: false,
+          scoped_epoch_refs: [epochRef],
+          status: "stale",
+          temporal_scope: { tx_at: timestamp, valid_at: timestamp },
+        },
+      },
+    });
+    useRunPaperMock.mockReturnValue({
+      data: {
+        packet: runPaperPacketFixture(),
+        rawPacketBytes: new TextEncoder().encode("{}"),
+      },
+      isError: false,
+      isLoading: false,
+    });
+
+    renderReport(undefined, "uk");
+
+    const timeSemantics = screen.getByTestId("run-paper-time-semantics");
+    const expected = formatDate(timestamp, "uk", {
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      month: "short",
+      second: "2-digit",
+      timeZone: "UTC",
+      timeZoneName: "short",
+      year: "numeric",
+    });
+    for (const field of ["valid-at", "tx-at", "payload-as-of", "as-of"]) {
+      const temporalField = within(timeSemantics).getByTestId(
+        `time-semantics-${field}`,
+      );
+      expect(within(temporalField).getByRole("definition")).toHaveTextContent(
+        expected,
+      );
+    }
   });
 
   it("renders same-blob run-paper profiles as separate selected links", () => {

@@ -1,5 +1,12 @@
+import { afterEach } from "vitest";
+
 import { COMPOSER_DRAFTS_STORE, openOfflineDb } from "@/app/offline/db";
-import { updateComposerDraftRecord } from "@/app/offline/composerDraftDb";
+import {
+  loadComposerDraftRecordsForScope,
+  updateComposerDraftRecord,
+} from "@/app/offline/composerDraftDb";
+
+afterEach(() => vi.unstubAllGlobals());
 
 vi.mock("@/app/offline/db", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/app/offline/db")>()),
@@ -80,5 +87,58 @@ describe("updateComposerDraftRecord", () => {
     abort(new DOMException("Aborted", "AbortError"));
     await expect(result).rejects.toThrow("Aborted");
     expect(database.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("loadComposerDraftRecordsForScope", () => {
+  it("uses a bounded owner-prefix key range and closes the read database", async () => {
+    const records = [{ key: "scoped-key", envelope: { version: 1 } }];
+    const prefix =
+      "polisyos.authority-local-state.v1:composer-draft:tenant-a:user-a:";
+    const range = {
+      lower: prefix,
+      lowerOpen: false,
+      upper: `${prefix}\uffff`,
+      upperOpen: false,
+    } as IDBKeyRange;
+    const bound = vi.fn(() => range);
+    vi.stubGlobal("IDBKeyRange", { bound });
+    const database = {
+      close: vi.fn(),
+      getAll: vi.fn(
+        async (
+          _store: typeof COMPOSER_DRAFTS_STORE,
+          _query?: IDBValidKey | IDBKeyRange,
+        ) => records,
+      ),
+    };
+    vi.mocked(openOfflineDb).mockResolvedValue(
+      database as unknown as Awaited<ReturnType<typeof openOfflineDb>>,
+    );
+    await expect(loadComposerDraftRecordsForScope(prefix)).resolves.toEqual(
+      records,
+    );
+
+    expect(bound).toHaveBeenCalledExactlyOnceWith(prefix, `${prefix}\uffff`);
+    expect(database.getAll).toHaveBeenCalledTimes(1);
+    expect(database.getAll.mock.calls[0]?.[0]).toBe(COMPOSER_DRAFTS_STORE);
+    const usedRange = database.getAll.mock.calls[0]?.[1];
+    expect(usedRange).toBe(range);
+    expect(usedRange).toMatchObject({
+      lower: prefix,
+      lowerOpen: false,
+      upper: `${prefix}\uffff`,
+      upperOpen: false,
+    });
+    expect(database.close).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an incomplete prefix before opening the database", async () => {
+    vi.mocked(openOfflineDb).mockClear();
+
+    await expect(loadComposerDraftRecordsForScope("")).rejects.toThrow(
+      "A complete Composer draft owner prefix is required.",
+    );
+    expect(openOfflineDb).not.toHaveBeenCalled();
   });
 });

@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
+import { readAuthSessionGeneration } from "@/app/auth/authSession";
 import {
   createMemoryRouter,
   MemoryRouter,
@@ -28,13 +29,17 @@ vi.hoisted(() => {
 });
 afterAll(() => vi.unstubAllEnvs());
 
-const { causalCanvasRenderMock, useAuthzMock, useRunDetailsMock } = vi.hoisted(
-  () => ({
-    causalCanvasRenderMock: vi.fn(),
-    useAuthzMock: vi.fn(),
-    useRunDetailsMock: vi.fn(),
-  }),
-);
+const {
+  causalCanvasRenderMock,
+  useAuthzMock,
+  useMaybeAuthzMock,
+  useRunDetailsMock,
+} = vi.hoisted(() => ({
+  causalCanvasRenderMock: vi.fn(),
+  useAuthzMock: vi.fn(),
+  useMaybeAuthzMock: vi.fn(),
+  useRunDetailsMock: vi.fn(),
+}));
 
 vi.mock("@/api/hooks/useRunDetails", () => ({
   useRunDetails: (...args: unknown[]) => useRunDetailsMock(...args),
@@ -47,6 +52,7 @@ vi.mock("@/app/authz/AuthzProvider", async (importOriginal) => {
   return {
     ...actual,
     useAuthz: () => useAuthzMock(),
+    useMaybeAuthz: () => useMaybeAuthzMock(),
   };
 });
 
@@ -72,6 +78,27 @@ vi.mock("@/shared/charts", () => ({
   MetaLearnerViz: () => null,
   RDDVisualization: () => null,
   SyntheticControlViz: () => null,
+  UncertaintyBand: ({
+    estimate,
+    bands,
+    label,
+    unit = "",
+  }: {
+    estimate: number;
+    bands: Array<{ lower: number; upper: number; level: number }>;
+    label: string;
+    unit?: string;
+  }) => (
+    <div
+      role="img"
+      aria-label={`${label}: ${estimate}${unit ? ` ${unit}` : ""}`}
+      data-testid="uncertainty-band-mock"
+      data-estimate={estimate}
+      data-lower={bands[0]?.lower}
+      data-upper={bands[0]?.upper}
+      data-level={bands[0]?.level}
+    />
+  ),
 }));
 
 vi.mock("@/features/causal", async (importOriginal) => {
@@ -196,6 +223,7 @@ import {
   createCausalDraftIdentificationDisplay,
 } from "@/features/causal";
 import {
+  coreArtifactRefSchema,
   parseRunConditionalTransportCandidateProjection,
   runDetailsSchema,
   type RunConditionalTransportCandidateProjectionView,
@@ -276,10 +304,15 @@ function packetHteAuth(
 ) {
   return {
     status: "ready",
+    sessionGeneration: readAuthSessionGeneration(),
     user: {
       user_id: SCOPE_A.userId,
       tenant_id: run.tenant_id,
       cell_id: cellId,
+      principal_type: "user",
+      mfa_verified: true,
+      roles: ["analyst"],
+      permissions: ["runs.review"],
     },
     can: (permission: string) => canReview && permission === "runs.review",
   };
@@ -289,6 +322,85 @@ function packetHteHttpResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
+  });
+}
+
+function packetCausalContent(
+  fixture: ReturnType<typeof packetHteFixture>,
+  causal?: unknown,
+) {
+  return {
+    meta: {
+      generated_at: "2026-12-02T10:00:00Z",
+      request_id: "req-candidate-causal-report",
+      source_kinds: ["core_run"],
+    },
+    artifact: {
+      artifact_id: fixture.packet.artifact_id,
+      canon_read_status: "declared_bytes_conformant",
+      decision_packet_preview: {
+        causal_projection_status: causal ? "reconciled" : "absent",
+        hte_projection_status: "absent",
+        ...(causal ? { causal } : {}),
+      },
+      kind: fixture.packet.kind,
+      manifest_profile_sha256: fixture.packet.manifest_profile_sha256,
+      max_bytes: 256 * 1024,
+      media_type: fixture.packet.media_type,
+      mode: "json",
+      preview: null,
+      size_bytes: 1024,
+      truncated: false,
+    },
+  };
+}
+
+function selectedCausalReport(overrides: Record<string, unknown> = {}) {
+  return {
+    confidence_interval: [-1.25, 1.25],
+    confidence_level: 0.8,
+    diagnostics: [
+      {
+        details: {
+          limitation:
+            "Non-rejection cannot establish untreated potential-outcome parallel trends.",
+        },
+      },
+    ],
+    inference_method: "clustered_robust",
+    method: "difference_in_differences",
+    method_result_ref: {
+      artifact_id: "sha256:" + "c".repeat(64),
+      kind: "scientist.method_result.causal.inference.did",
+      media_type: "application/json",
+      manifest_profile_sha256: "sha256:" + "d".repeat(64),
+    },
+    n_control: 4,
+    n_treated: 8,
+    observational_source_ref: {
+      artifact_id: "sha256:" + "e".repeat(64),
+      kind: "ir.observation_method_input",
+      media_type: "application/json",
+      manifest_profile_sha256: "sha256:" + "f".repeat(64),
+    },
+    point_estimate: 0,
+    post_periods: 6,
+    pre_periods: 6,
+    report_manifest_profile_sha256: "sha256:" + "a".repeat(64),
+    report_ref: "sha256:" + "9".repeat(64),
+    status: "success",
+    status_reason: null,
+    ...overrides,
+  };
+}
+
+function readBlobText(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () =>
+      reject(reader.error ?? new Error("Failed to read blob text"));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsText(blob);
   });
 }
 
@@ -306,9 +418,15 @@ const enclosingRunEpoch = {
 
 function mountPacketHte(
   fixture: ReturnType<typeof packetHteFixture>,
-  { response = fixture.projection, canReview = true } = {},
+  {
+    response = fixture.projection,
+    canReview = true,
+    causal,
+  }: { response?: unknown; canReview?: boolean; causal?: unknown } = {},
 ) {
-  useAuthzMock.mockReturnValue(packetHteAuth(fixture, canReview));
+  const authz = packetHteAuth(fixture, canReview);
+  useAuthzMock.mockReturnValue(authz);
+  useMaybeAuthzMock.mockReturnValue(causal ? authz : null);
   useRunDetailsMock.mockReturnValue({
     data: { run: fixture.run },
     isSuccess: true,
@@ -316,7 +434,21 @@ function mountPacketHte(
   const fetchSpy = vi.fn(async (_request: Request) =>
     packetHteHttpResponse(response),
   );
-  vi.stubGlobal("fetch", fetchSpy);
+  const contentFetchSpy = vi.fn(async (_request: Request) =>
+    packetHteHttpResponse(packetCausalContent(fixture, causal)),
+  );
+  vi.stubGlobal(
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request =
+        input instanceof Request ? input : new Request(input, init);
+      const url = new URL(request.url);
+      if (decodeURIComponent(url.pathname).endsWith("/content")) {
+        return contentFetchSpy(request);
+      }
+      return fetchSpy(request);
+    },
+  );
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -351,6 +483,7 @@ function mountPacketHte(
   );
   const mounting = render(element());
   return {
+    contentFetchSpy,
     fetchSpy,
     queryClient,
     rerender: (scope?: TemporalScope) => mounting.rerender(element(scope)),
@@ -760,13 +893,18 @@ describe("causal draft persistence", () => {
 });
 
 describe("CausalTab", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   beforeEach(() => {
     causalCanvasRenderMock.mockClear();
     window.localStorage.clear();
     useAuthzMock.mockReset();
     useAuthzMock.mockReturnValue(readyAuthz());
+    useMaybeAuthzMock.mockReset();
+    useMaybeAuthzMock.mockReturnValue(null);
     useRunDetailsMock.mockReset();
     useRunDetailsMock.mockReturnValue({
       data: { run: { artifacts: [] } },
@@ -1184,6 +1322,393 @@ describe("CausalTab", () => {
     );
   });
 
+  it("renders and exports only the fresh typed selected candidate report", async () => {
+    const fixture = packetHteFixture();
+    const { contentFetchSpy } = mountPacketHte(fixture, {
+      causal: selectedCausalReport(),
+    });
+    const panel = await screen.findByTestId("candidate-causal-report-summary");
+
+    expect(panel).toHaveTextContent(
+      "pages.runs.causal.candidateReport.candidateOnly",
+    );
+    expect(panel).toHaveTextContent(
+      "pages.runs.causal.candidateReport.unitNotEstablished",
+    );
+    expect(panel).toHaveTextContent(
+      "pages.runs.causal.candidateReport.timeNotEstablished",
+    );
+    expect(panel).toHaveTextContent(
+      "pages.runs.causal.candidateReport.sourceCurrentnessNotEstablished",
+    );
+    expect(panel).toHaveTextContent(
+      "Non-rejection cannot establish untreated potential-outcome parallel trends.",
+    );
+    expect(
+      within(panel).getByTestId("candidate-point-estimate"),
+    ).toHaveTextContent("0.000");
+    expect(
+      within(panel).getByTestId("candidate-confidence-interval"),
+    ).toHaveTextContent("80%");
+    expect(within(panel).getByRole("img")).toBeInTheDocument();
+    expect(within(panel).getByTestId("uncertainty-band-mock")).toHaveAttribute(
+      "data-estimate",
+      "0",
+    );
+    expect(within(panel).getByTestId("uncertainty-band-mock")).toHaveAttribute(
+      "data-level",
+      "0.8",
+    );
+    expect(within(panel).getByRole("table")).toBeInTheDocument();
+    expect(panel).not.toHaveTextContent("weight");
+
+    expect(contentFetchSpy).toHaveBeenCalledTimes(1);
+    const [request] = contentFetchSpy.mock.calls[0];
+    expect(request.method).toBe("GET");
+    const url = new URL(request.url);
+    expect(decodeURIComponent(url.pathname)).toBe(
+      `/api/v1/artifacts/${fixture.packet.artifact_id}/content`,
+    );
+    expect(url.searchParams.get("manifest_profile_sha256")).toBe(
+      fixture.packet.manifest_profile_sha256,
+    );
+    expect(url.searchParams.get("candidate_causal_preview")).toBe("true");
+
+    const createObjectUrlMock = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:candidate-causal-report");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
+    );
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole("button", { name: "common.exportCsv" }));
+    const blob = createObjectUrlMock.mock.calls[0]?.[0];
+    expect(blob).toBeInstanceOf(Blob);
+    const csv = await readBlobText(blob as Blob);
+    expect(csv).toContain("authority_scope,selected_packet_artifact_id");
+    expect(csv).toContain("point_estimate_status,point_estimate");
+    expect(csv).toContain("reported,0,reported");
+    expect(csv).toContain("reported,confidence_interval,-1.25,1.25,0.8");
+    expect(csv).toContain("outcome_unit_status,outcome_unit");
+    expect(csv).toContain("not_established,");
+    expect(csv).toContain(fixture.packet.manifest_profile_sha256);
+    expect(csv).toContain("source_currentness_status");
+    expect(csv).toContain("confidence_interval_level");
+    expect(csv).not.toContain("weight");
+  });
+
+  it("keeps a missing estimate distinct from a measured zero and withholds its chart", async () => {
+    const fixture = packetHteFixture();
+    const { contentFetchSpy } = mountPacketHte(fixture, {
+      causal: selectedCausalReport({
+        confidence_interval: null,
+        confidence_level: null,
+        point_estimate: null,
+      }),
+    });
+    const panel = await screen.findByTestId("candidate-causal-report-summary");
+
+    expect(
+      within(panel).queryByTestId("candidate-causal-report-chart"),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).getByTestId("candidate-point-estimate"),
+    ).toHaveTextContent(
+      "pages.artifacts.decisionCard.causalReportEstimateUnavailable",
+    );
+    expect(
+      within(panel).getByTestId("candidate-confidence-interval"),
+    ).toHaveTextContent("common.unavailable");
+
+    const createObjectUrlMock = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:candidate-causal-missing");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
+    );
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole("button", { name: "common.exportCsv" }));
+    const blob = createObjectUrlMock.mock.calls[0]?.[0];
+    expect(blob).toBeInstanceOf(Blob);
+    const csv = await readBlobText(blob as Blob);
+    expect(csv).toContain("not_reported,,not_reported");
+    expect(contentFetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps reported bounds with an unknown confidence level explicit", async () => {
+    const fixture = packetHteFixture();
+    mountPacketHte(fixture, {
+      causal: selectedCausalReport({
+        confidence_interval: [-0.5, 0.5],
+        confidence_level: null,
+        point_estimate: 0.125,
+      }),
+    });
+    const panel = await screen.findByTestId("candidate-causal-report-summary");
+
+    expect(
+      within(panel).queryByTestId("candidate-causal-report-chart"),
+    ).not.toBeInTheDocument();
+    const intervalCell = within(panel).getByTestId(
+      "candidate-confidence-interval",
+    );
+    expect(intervalCell).toHaveTextContent("-0.5");
+    expect(intervalCell).toHaveTextContent("0.5");
+    expect(intervalCell).toHaveTextContent(
+      "pages.artifacts.decisionCard.levelUnknown",
+    );
+    expect(intervalCell).not.toHaveTextContent(/80%|95%/u);
+
+    const createObjectUrlMock = vi
+      .spyOn(URL, "createObjectURL")
+      .mockReturnValue("blob:candidate-causal-unknown-level");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+      () => undefined,
+    );
+    await userEvent
+      .setup()
+      .click(within(panel).getByRole("button", { name: "common.exportCsv" }));
+    const blob = createObjectUrlMock.mock.calls[0]?.[0];
+    expect(blob).toBeInstanceOf(Blob);
+    const csv = await readBlobText(blob as Blob);
+    const [headerLine, rowLine] = csv.trim().split(/\r?\n/u);
+    if (!headerLine || !rowLine) {
+      throw new Error("unknown-level CSV omitted its header or data row");
+    }
+    const headers = headerLine.split(",");
+    const values = rowLine.split(",");
+    const csvValue = (name: string) => {
+      const index = headers.indexOf(name);
+      expect(index).toBeGreaterThanOrEqual(0);
+      return values[index];
+    };
+    expect(csvValue("point_estimate")).toBe("0.125");
+    expect(csvValue("confidence_interval_status")).toBe("reported");
+    expect(csvValue("confidence_interval_semantics")).toBe(
+      "confidence_interval",
+    );
+    expect(csvValue("confidence_interval_lower")).toBe("-0.5");
+    expect(csvValue("confidence_interval_upper")).toBe("0.5");
+    expect(csvValue("confidence_interval_level")).toBe("");
+  });
+
+  const retainedN08CaptureDirectory =
+    process.env.POLISYOS_CAUSAL_N08_CAPTURE_DIRECTORY;
+  if (retainedN08CaptureDirectory) {
+    it("mounts the retained N08 selected projection through chart, table, CSV and graph keyboard filtering", async () => {
+      type RetainedN08Candidate = {
+        base: {
+          exact_live_typed_projection: {
+            causal: {
+              confidence_interval: [number, number];
+              confidence_level: number;
+              method_result_ref: { artifact_id: string };
+              n_control: number;
+              n_treated: number;
+              observational_source_ref: { artifact_id: string };
+              post_periods: number;
+              pre_periods: number;
+              point_estimate: number;
+              report_ref: string;
+            };
+          };
+          packet_ref: unknown;
+        };
+      };
+      const selectedCapture = JSON.parse(
+        readFileSync(
+          join(retainedN08CaptureDirectory, "live-selected-candidates.json"),
+          "utf8",
+        ),
+      ) as RetainedN08Candidate;
+      const retainedPacketRefs = JSON.parse(
+        readFileSync(
+          join(
+            retainedN08CaptureDirectory,
+            "../writer-r2/retained-packet-refs.json",
+          ),
+          "utf8",
+        ),
+      ) as { owning_runs: { base: { run_id: string } } };
+      expect(retainedPacketRefs.owning_runs.base.run_id).toBeTruthy();
+      const packetRef = coreArtifactRefSchema.parse(
+        selectedCapture.base.packet_ref,
+      );
+      const selectedProfile = packetRef.manifest_profile_sha256;
+      if (!selectedProfile) {
+        throw new Error("retained N08 packet ref omitted its selected profile");
+      }
+      const selectedPacketRef = {
+        ...packetRef,
+        manifest_profile_sha256: selectedProfile,
+      };
+      const fixture = packetHteFixture();
+      const retainedRunFixture = {
+        ...fixture,
+        packet: selectedPacketRef,
+        run: {
+          ...fixture.run,
+          artifacts: [
+            {
+              kind: "causal_graph",
+              payload: {
+                adjustment_set: [],
+                edges: [
+                  {
+                    id: "orphan-retained-edge",
+                    source: "missing-source",
+                    target: "retained-outcome",
+                  },
+                ],
+                nodes: [
+                  {
+                    id: "retained-outcome",
+                    kind: "outcome",
+                    label: "Retained outcome",
+                  },
+                ],
+              },
+            },
+          ],
+          root_artifacts: [selectedPacketRef],
+          run_id: retainedPacketRefs.owning_runs.base.run_id,
+        },
+      };
+      const causal = selectedCapture.base.exact_live_typed_projection.causal;
+      expect(causal.confidence_level).toBe(0.95);
+      const { contentFetchSpy } = mountPacketHte(retainedRunFixture, {
+        causal,
+      });
+      const panel = await screen.findByTestId(
+        "candidate-causal-report-summary",
+      );
+
+      expect(
+        within(panel).getByTestId("candidate-point-estimate"),
+      ).toHaveTextContent("3.000");
+      const intervalCell = within(panel).getByTestId(
+        "candidate-confidence-interval",
+      );
+      expect(intervalCell).toHaveTextContent("95%");
+      expect(intervalCell).toHaveTextContent(
+        causal.confidence_interval[0].toFixed(4),
+      );
+      expect(intervalCell).toHaveTextContent(
+        causal.confidence_interval[1].toFixed(4),
+      );
+      expect(
+        within(panel).getByTestId("uncertainty-band-mock"),
+      ).toHaveAttribute("data-estimate", String(causal.point_estimate));
+      expect(
+        within(panel).getByTestId("uncertainty-band-mock"),
+      ).toHaveAttribute("data-lower", String(causal.confidence_interval[0]));
+      expect(
+        within(panel).getByTestId("uncertainty-band-mock"),
+      ).toHaveAttribute("data-upper", String(causal.confidence_interval[1]));
+      expect(
+        within(panel).getByTestId("uncertainty-band-mock"),
+      ).toHaveAttribute("data-level", "0.95");
+      const table = within(panel).getByRole("table");
+      expect(table).toHaveTextContent("3.000");
+      expect(table).toHaveTextContent("95%");
+      const tableHeaders = within(table)
+        .getAllByRole("columnheader")
+        .map((header) => header.textContent?.trim());
+      const tableValues = within(table)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent?.trim());
+      const tableValueFor = (header: string) => {
+        const index = tableHeaders.indexOf(header);
+        expect(index).toBeGreaterThanOrEqual(0);
+        return tableValues[index];
+      };
+      expect(tableValueFor("pages.runs.causal.candidateReport.treated")).toBe(
+        String(causal.n_treated),
+      );
+      expect(tableValueFor("pages.runs.causal.candidateReport.controls")).toBe(
+        String(causal.n_control),
+      );
+      expect(
+        tableValueFor("pages.runs.causal.candidateReport.prePeriods"),
+      ).toBe(String(causal.pre_periods));
+      expect(
+        tableValueFor("pages.runs.causal.candidateReport.postPeriods"),
+      ).toBe(String(causal.post_periods));
+      expect(
+        within(panel).getByRole("link", {
+          name: `${selectedPacketRef.artifact_id}@${selectedPacketRef.manifest_profile_sha256}`,
+        }),
+      ).toBeVisible();
+      expect(screen.getByTestId("causal-edge-identity-warning")).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: /orphan-retained-edge/u }),
+      ).not.toBeInTheDocument();
+
+      const [request] = contentFetchSpy.mock.calls[0] ?? [];
+      if (!request) {
+        throw new Error("mounted candidate reader did not issue its GET");
+      }
+      expect(request.method).toBe("GET");
+      const url = new URL(request.url);
+      expect(decodeURIComponent(url.pathname)).toBe(
+        `/api/v1/artifacts/${selectedPacketRef.artifact_id}/content`,
+      );
+      expect(url.searchParams.get("manifest_profile_sha256")).toBe(
+        selectedPacketRef.manifest_profile_sha256,
+      );
+      expect(url.searchParams.get("candidate_causal_preview")).toBe("true");
+
+      const createObjectUrlMock = vi
+        .spyOn(URL, "createObjectURL")
+        .mockReturnValue("blob:retained-n08-causal-report");
+      vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+        () => undefined,
+      );
+      await userEvent
+        .setup()
+        .click(within(panel).getByRole("button", { name: "common.exportCsv" }));
+      const blob = createObjectUrlMock.mock.calls[0]?.[0];
+      expect(blob).toBeInstanceOf(Blob);
+      const csv = await readBlobText(blob as Blob);
+      expect(csv).toContain(selectedPacketRef.artifact_id);
+      expect(csv).toContain(selectedPacketRef.manifest_profile_sha256);
+      expect(csv).toContain(causal.report_ref);
+      expect(csv).toContain(String(causal.point_estimate));
+      expect(csv).toContain(causal.method_result_ref.artifact_id);
+      expect(csv).toContain(causal.observational_source_ref.artifact_id);
+      expect(csv).toContain(
+        `reported,confidence_interval,${causal.confidence_interval[0]},${causal.confidence_interval[1]},${causal.confidence_level}`,
+      );
+      const [headerLine, rowLine] = csv.trim().split(/\r?\n/u);
+      if (!headerLine || !rowLine) {
+        throw new Error("retained N08 CSV omitted its header or data row");
+      }
+      const unitStatusColumn = headerLine
+        .split(",")
+        .indexOf("outcome_unit_status");
+      expect(unitStatusColumn).toBeGreaterThanOrEqual(0);
+      expect(rowLine.split(",")[unitStatusColumn]).toBe("not_established");
+      const csvHeaders = headerLine.split(",");
+      const csvValues = rowLine.split(",");
+      for (const [field, value] of [
+        ["treated", causal.n_treated],
+        ["controls", causal.n_control],
+        ["pre_periods", causal.pre_periods],
+        ["post_periods", causal.post_periods],
+      ] as const) {
+        const columnIndex = csvHeaders.indexOf(field);
+        expect(columnIndex).toBeGreaterThanOrEqual(0);
+        expect(csvValues[columnIndex]).toBe(String(value));
+      }
+    });
+  }
+
   it.each(["packet_run_id", "manifest_profile_sha256"] as const)(
     "withholds packet HTE when the returned %s belongs to a different subject",
     async (field) => {
@@ -1291,7 +1816,12 @@ describe("CausalTab", () => {
       await refetch;
     });
     await waitFor(() => {
-      expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+      expect(
+        queryClient
+          .getQueryCache()
+          .getAll()
+          .some((query) => query.queryKey.includes("candidate-hte")),
+      ).toBe(false);
       expect(
         screen.queryByTestId("run-packet-hte-summary"),
       ).not.toBeInTheDocument();

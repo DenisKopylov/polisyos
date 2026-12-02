@@ -97,6 +97,9 @@ export type AuthorityLocalStateEnvelopeFamily<
     scope: AuthorityLocalScope | null | undefined;
     slot: string;
   }) => string | null;
+  keyPrefix: (input: {
+    scope: AuthorityLocalScope | null | undefined;
+  }) => string | null;
 }>;
 
 export type AuthorityLocalStateEnvelopeFamilyConfig<
@@ -191,6 +194,13 @@ function scopedKey(input: {
     .join(":");
 }
 
+function scopedKeyPrefix(input: {
+  family: string;
+  scope: AuthorityLocalScope;
+}): string {
+  return scopedKey({ ...input, slot: "" });
+}
+
 function parseEnvelope<StoreClass extends string>(input: {
   expectedFamily: StoreClass;
   expectedScope: AuthorityLocalScope;
@@ -270,6 +280,15 @@ export function createAuthorityLocalStateEnvelopeFamily<
       scope: input.scope,
       slot: input.slot,
     });
+  }
+
+  function keyPrefix(input: {
+    scope: AuthorityLocalScope | null | undefined;
+  }): string | null {
+    if (!isCompleteScope(input.scope)) {
+      return null;
+    }
+    return scopedKeyPrefix({ family: config.family, scope: input.scope });
   }
 
   return Object.freeze({
@@ -356,6 +375,7 @@ export function createAuthorityLocalStateEnvelopeFamily<
       });
     },
     key,
+    keyPrefix,
   });
 }
 

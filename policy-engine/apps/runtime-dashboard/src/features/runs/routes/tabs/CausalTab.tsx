@@ -8,7 +8,10 @@ import {
 } from "react";
 import { useParams } from "react-router-dom";
 
+import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useRunDetails } from "@/api/hooks/useRunDetails";
+import { buildArtifactHref } from "@/features/artifacts";
+import { resolveArtifactPreviewPayload } from "@/features/artifacts/domain/typedPreview";
 import { coreRunIdFromDetails } from "@/features/runs/routes/useRunDetailSummary";
 import {
   parseRunConditionalTransportCandidateProjection,
@@ -26,7 +29,9 @@ import {
   type AuthorityLocalScope,
 } from "@/app/offline/authorityLocalState";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { parseDecisionCardPayload } from "@/shared/lib/domain/decision";
 import { formatNumber, formatPercent } from "@/shared/lib/utils";
+import { exportCsv } from "@/shared/ui/dataExport";
 import { useMaybeTemporalCursor } from "@/shared/ui/temporal/TemporalRuntimeBridge";
 import {
   markUiMilestone,
@@ -62,6 +67,7 @@ import {
 } from "@/features/causal";
 import {
   ForestPlot,
+  UncertaintyBand,
   DiDVisualization,
   SyntheticControlViz,
   RDDVisualization,
@@ -735,6 +741,419 @@ function ConditionalTransportCandidateSummary({
   );
 }
 
+type CandidateCausalReportRef = {
+  artifact_id: string;
+  kind: string;
+  media_type: string;
+  manifest_profile_sha256: string;
+};
+
+function CandidateCausalSourceRefField({
+  label,
+  reference,
+}: {
+  label: string;
+  reference: CandidateCausalReportRef;
+}) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-muted text-xs font-semibold">{label}</dt>
+      <dd className="mt-1 break-all">
+        <a
+          className="underline decoration-dotted underline-offset-2"
+          href={buildArtifactHref(reference.artifact_id, {
+            artifactRef: reference,
+          })}
+        >
+          <code>
+            {reference.artifact_id}@{reference.manifest_profile_sha256}
+          </code>
+        </a>
+      </dd>
+    </div>
+  );
+}
+
+function CandidateCausalReportSummary({
+  runId,
+  packetRef,
+}: {
+  runId: string;
+  packetRef: CandidateCausalReportRef;
+}) {
+  const { t } = useI18n();
+  const query = useArtifactContent(packetRef, {
+    candidateCausalPreview: "only",
+    enabled: true,
+    maxBytes: 256 * 1024,
+  });
+  const responseIsCurrent =
+    query.isSuccess &&
+    query.isFetchedAfterMount &&
+    !query.isFetching &&
+    !query.isPaused &&
+    !query.isPlaceholderData;
+  const artifact = responseIsCurrent ? query.data?.artifact : null;
+  if (artifact?.kind !== "scientist.decision_packet") {
+    return null;
+  }
+
+  const decision = parseDecisionCardPayload(
+    resolveArtifactPreviewPayload(artifact),
+  );
+  const causalReport =
+    decision?.candidateCausalOnly === true ? decision.causalReport : undefined;
+  const basis = causalReport?.selectedBasis;
+  if (!causalReport || !basis) {
+    return null;
+  }
+
+  const interval = basis.interval;
+  const measurement = basis.measurement;
+  const point = causalReport.pointEstimate;
+  const chart =
+    point !== null &&
+    interval !== undefined &&
+    interval.semantics === "confidence_interval" &&
+    interval.level !== null &&
+    Number.isFinite(interval.lower) &&
+    Number.isFinite(interval.upper) &&
+    interval.lower <= point &&
+    point <= interval.upper
+      ? {
+          estimate: point,
+          bands: [
+            {
+              lower: interval.lower,
+              upper: interval.upper,
+              level: interval.level,
+            },
+          ],
+        }
+      : null;
+  const estimateText =
+    point === null
+      ? t("pages.artifacts.decisionCard.causalReportEstimateUnavailable")
+      : formatNumber(point, {
+          maximumFractionDigits: 4,
+          minimumFractionDigits: 3,
+        });
+  const intervalText = interval
+    ? `${formatNumber(interval.lower, { maximumFractionDigits: 4 })} – ${formatNumber(interval.upper, { maximumFractionDigits: 4 })}${interval.level === null ? ` (${t("pages.artifacts.decisionCard.levelUnknown")})` : ` (${formatPercent(interval.level, { maximumFractionDigits: 1 })})`}`
+    : t("common.unavailable");
+  const csvRow = {
+    active_temporal_scope_status: "not_established",
+    authority_scope: "descriptive_candidate_only",
+    confidence_interval_lower: interval?.lower ?? null,
+    confidence_interval_level: interval?.level ?? null,
+    confidence_interval_semantics: interval?.semantics ?? null,
+    confidence_interval_status: interval ? "reported" : "not_reported",
+    confidence_interval_upper: interval?.upper ?? null,
+    controls: basis.controls,
+    inference_method: basis.inferenceMethod,
+    limitations: causalReport.limitations.join(" | "),
+    method: basis.method,
+    outcome_population_ref: measurement?.populationRef ?? "",
+    outcome_temporal_granularity: measurement?.temporalGranularity ?? "",
+    outcome_time_support: measurement?.timeSupport ?? "",
+    outcome_unit: measurement?.unitId ?? "",
+    outcome_unit_scale_to_unit: measurement?.scaleToUnit ?? "",
+    outcome_unit_status: measurement ? "source_declared" : "not_established",
+    outcome_representation_artifact_id:
+      measurement?.representation.artifact_id ?? "",
+    outcome_representation_kind: measurement?.representation.kind ?? "",
+    outcome_representation_media_type:
+      measurement?.representation.media_type ?? "",
+    outcome_representation_manifest_profile_sha256:
+      measurement?.representation.manifest_profile_sha256 ?? "",
+    outcome_semantic_definition_artifact_id:
+      measurement?.semanticDefinition.artifact_id ?? "",
+    outcome_semantic_definition_kind:
+      measurement?.semanticDefinition.kind ?? "",
+    outcome_semantic_definition_media_type:
+      measurement?.semanticDefinition.media_type ?? "",
+    outcome_semantic_definition_manifest_profile_sha256:
+      measurement?.semanticDefinition.manifest_profile_sha256 ?? "",
+    outcome_null_effect: measurement?.nullEffect ?? null,
+    outcome_null_rejected: measurement?.nullRejected ?? null,
+    point_estimate: point,
+    point_estimate_status: point === null ? "not_reported" : "reported",
+    post_periods: basis.postPeriods,
+    pre_periods: basis.prePeriods,
+    report_manifest_profile_sha256: basis.report.manifest_profile_sha256,
+    report_status: causalReport.status ?? "",
+    report_status_reason: causalReport.statusReason ?? "",
+    report_artifact_id: basis.report.artifact_id,
+    report_kind: basis.report.kind,
+    report_media_type: basis.report.media_type,
+    method_result_artifact_id: basis.methodResult.artifact_id,
+    method_result_kind: basis.methodResult.kind,
+    method_result_media_type: basis.methodResult.media_type,
+    method_result_manifest_profile_sha256:
+      basis.methodResult.manifest_profile_sha256,
+    observational_source_artifact_id: basis.observation.artifact_id,
+    observational_source_kind: basis.observation.kind,
+    observational_source_media_type: basis.observation.media_type,
+    observational_source_manifest_profile_sha256:
+      basis.observation.manifest_profile_sha256,
+    selected_packet_artifact_id: packetRef.artifact_id,
+    selected_packet_kind: packetRef.kind,
+    selected_packet_media_type: packetRef.media_type,
+    selected_packet_manifest_profile_sha256: packetRef.manifest_profile_sha256,
+    source_currentness_status: "not_established",
+    treated: basis.treated,
+  };
+  const csvColumnKeys = [
+    "authority_scope",
+    "selected_packet_artifact_id",
+    "selected_packet_kind",
+    "selected_packet_media_type",
+    "selected_packet_manifest_profile_sha256",
+    "report_artifact_id",
+    "report_kind",
+    "report_media_type",
+    "report_manifest_profile_sha256",
+    "report_status",
+    "report_status_reason",
+    "point_estimate_status",
+    "point_estimate",
+    "confidence_interval_status",
+    "confidence_interval_semantics",
+    "confidence_interval_lower",
+    "confidence_interval_upper",
+    "confidence_interval_level",
+    "outcome_unit_status",
+    "outcome_unit",
+    "outcome_unit_scale_to_unit",
+    "outcome_representation_artifact_id",
+    "outcome_representation_kind",
+    "outcome_representation_media_type",
+    "outcome_representation_manifest_profile_sha256",
+    "outcome_semantic_definition_artifact_id",
+    "outcome_semantic_definition_kind",
+    "outcome_semantic_definition_media_type",
+    "outcome_semantic_definition_manifest_profile_sha256",
+    "outcome_population_ref",
+    "outcome_time_support",
+    "outcome_temporal_granularity",
+    "outcome_null_effect",
+    "outcome_null_rejected",
+    "method",
+    "inference_method",
+    "treated",
+    "controls",
+    "pre_periods",
+    "post_periods",
+    "method_result_artifact_id",
+    "method_result_kind",
+    "method_result_media_type",
+    "method_result_manifest_profile_sha256",
+    "observational_source_artifact_id",
+    "observational_source_kind",
+    "observational_source_media_type",
+    "observational_source_manifest_profile_sha256",
+    "source_currentness_status",
+    "active_temporal_scope_status",
+    "limitations",
+  ] as const satisfies ReadonlyArray<keyof typeof csvRow>;
+  const csvColumns = csvColumnKeys.map((key) => ({
+    key,
+    header: key,
+    exportValue: (row: typeof csvRow) => row[key],
+  }));
+
+  return (
+    <section
+      aria-labelledby="candidate-causal-report-title"
+      className="border-line bg-panel rounded-xl border p-4"
+      data-testid="candidate-causal-report-summary"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3
+            className="text-base font-semibold"
+            id="candidate-causal-report-title"
+          >
+            {t("pages.runs.causal.candidateReport.title")}
+          </h3>
+          <p className="text-muted mt-1 text-sm">
+            {t("pages.runs.causal.candidateReport.candidateOnly")}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() =>
+            exportCsv(
+              `candidate-causal-report-${runId.replace(/[^a-zA-Z0-9._-]/gu, "_")}.csv`,
+              [csvRow],
+              [...csvColumns],
+            )
+          }
+        >
+          {t("common.exportCsv")}
+        </Button>
+      </div>
+
+      <p className="text-muted mt-3 text-sm">
+        {measurement
+          ? t("pages.runs.causal.candidateReport.sourceDeclaredUnit", {
+              unit: measurement.unitId,
+              scale: measurement.scaleToUnit,
+            })
+          : t("pages.runs.causal.candidateReport.unitNotEstablished")}
+      </p>
+      <p className="text-muted mt-1 text-sm">
+        {t("pages.runs.causal.candidateReport.timeNotEstablished")}
+      </p>
+      <p className="text-muted mt-1 text-sm">
+        {t("pages.runs.causal.candidateReport.sourceCurrentnessNotEstablished")}
+      </p>
+
+      {chart ? (
+        <div data-testid="candidate-causal-report-chart" className="mt-4">
+          <UncertaintyBand
+            estimate={chart.estimate}
+            bands={chart.bands}
+            label={t("pages.runs.causal.candidateReport.estimate")}
+            unit={measurement?.unitId ?? ""}
+            height={84}
+          />
+        </div>
+      ) : null}
+
+      <div className="mt-4 overflow-x-auto">
+        <table
+          className="w-full border-collapse text-left text-sm"
+          data-testid="candidate-causal-report-table"
+        >
+          <thead>
+            <tr className="border-line border-b">
+              <th className="px-2 py-2" scope="col">
+                {t("pages.runs.causal.candidateReport.estimate")}
+              </th>
+              <th className="px-2 py-2" scope="col">
+                {interval?.level === null || !interval
+                  ? t("pages.artifacts.decisionCard.reportedIntervals")
+                  : t("pages.runs.causal.candidateReport.confidenceInterval", {
+                      level: formatPercent(interval.level, {
+                        maximumFractionDigits: 1,
+                      }),
+                    })}
+              </th>
+              <th className="px-2 py-2" scope="col">
+                {t("pages.runs.causal.candidateReport.treated")}
+              </th>
+              <th className="px-2 py-2" scope="col">
+                {t("pages.runs.causal.candidateReport.controls")}
+              </th>
+              <th className="px-2 py-2" scope="col">
+                {t("pages.runs.causal.candidateReport.prePeriods")}
+              </th>
+              <th className="px-2 py-2" scope="col">
+                {t("pages.runs.causal.candidateReport.postPeriods")}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="px-2 py-2" data-testid="candidate-point-estimate">
+                {estimateText}
+              </td>
+              <td
+                className="px-2 py-2"
+                data-testid="candidate-confidence-interval"
+              >
+                {intervalText}
+              </td>
+              <td className="px-2 py-2">{formatNumber(basis.treated)}</td>
+              <td className="px-2 py-2">{formatNumber(basis.controls)}</td>
+              <td className="px-2 py-2">{formatNumber(basis.prePeriods)}</td>
+              <td className="px-2 py-2">{formatNumber(basis.postPeriods)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
+        <div className="min-w-0">
+          <dt className="text-muted text-xs font-semibold">
+            {t("pages.runs.causal.candidateReport.status")}
+          </dt>
+          <dd className="mt-1 break-all">
+            {causalReport.status ?? t("common.unavailable")}
+          </dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-muted text-xs font-semibold">
+            {t("pages.runs.causal.candidateReport.method")}
+          </dt>
+          <dd className="mt-1 break-all">
+            <code>{basis.method}</code>
+          </dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-muted text-xs font-semibold">
+            {t("pages.runs.causal.candidateReport.inferenceMethod")}
+          </dt>
+          <dd className="mt-1 break-all">
+            <code>{basis.inferenceMethod}</code>
+          </dd>
+        </div>
+        {causalReport.statusReason ? (
+          <div className="min-w-0">
+            <dt className="text-muted text-xs font-semibold">
+              {t("pages.runs.causal.candidateReport.statusReason")}
+            </dt>
+            <dd className="mt-1 break-all">{causalReport.statusReason}</dd>
+          </div>
+        ) : null}
+        <CandidateCausalSourceRefField
+          label={t("pages.runs.causal.candidateReport.selectedPacket")}
+          reference={packetRef}
+        />
+        <CandidateCausalSourceRefField
+          label={t("pages.runs.causal.candidateReport.sourceReport")}
+          reference={basis.report}
+        />
+        <CandidateCausalSourceRefField
+          label={t("pages.runs.causal.candidateReport.methodResult")}
+          reference={basis.methodResult}
+        />
+        <CandidateCausalSourceRefField
+          label={t("pages.runs.causal.candidateReport.observationalSource")}
+          reference={basis.observation}
+        />
+        {measurement ? (
+          <>
+            <CandidateCausalSourceRefField
+              label={t("pages.runs.causal.candidateReport.representation")}
+              reference={measurement.representation}
+            />
+            <CandidateCausalSourceRefField
+              label={t("pages.runs.causal.candidateReport.semanticDefinition")}
+              reference={measurement.semanticDefinition}
+            />
+          </>
+        ) : null}
+      </dl>
+
+      {causalReport.limitations.length > 0 ? (
+        <div className="mt-4">
+          <h4 className="text-muted text-xs font-semibold">
+            {t("pages.runs.causal.candidateReport.limitations")}
+          </h4>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
+            {causalReport.limitations.map((limitation) => (
+              <li key={limitation}>{limitation}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 const INITIAL_GRAPH_INTERACTION: GraphInteractionState = {
   selectedNodeId: null,
   selectedEdgeId: null,
@@ -788,6 +1207,27 @@ function CausalTabContent({
       <RunPacketHteSummary
         runId={runId}
         scope={packetReviewScope}
+        packetRef={{
+          ...selectedPacket,
+          manifest_profile_sha256: selectedPacket.manifest_profile_sha256,
+        }}
+      />
+    ) : null;
+  const packetCausalReport =
+    packetReviewScope &&
+    runDetailsQuery.isSuccess &&
+    !runDetailsQuery.isFetching &&
+    !runDetailsQuery.isPaused &&
+    !runDetailsQuery.isPlaceholderData &&
+    !committedTemporalScope &&
+    coreRunId === runId &&
+    runDetails?.status === "completed" &&
+    runDetails.tenant_id === packetReviewScope.tenantId &&
+    runDetails.cell_id === packetReviewScope.cellId &&
+    selectedPacket?.media_type === "application/json" &&
+    selectedPacket.manifest_profile_sha256 ? (
+      <CandidateCausalReportSummary
+        runId={runId}
         packetRef={{
           ...selectedPacket,
           manifest_profile_sha256: selectedPacket.manifest_profile_sha256,
@@ -889,6 +1329,7 @@ function CausalTabContent({
       <div className="space-y-6">
         <RunHteExecutionSummary projection={methodExecutionSelection} />
         {packetHte}
+        {packetCausalReport}
         <ConditionalTransportCandidateSummary
           projection={conditionalTransportCandidate}
         />
@@ -920,6 +1361,7 @@ function CausalTabContent({
     <div className="space-y-6">
       <RunHteExecutionSummary projection={methodExecutionSelection} />
       {packetHte}
+      {packetCausalReport}
       <ConditionalTransportCandidateSummary
         projection={conditionalTransportCandidate}
       />

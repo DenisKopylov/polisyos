@@ -6,7 +6,10 @@ import {
   getChildSurfaces,
   getCommandPaletteSurfaceEntries,
   getNestedSurfacesForWorkspace,
+  getRunPanelSurfaceBySelectionSlug,
   getSurfaceById,
+  isSurfaceSelectionAvailable,
+  PANEL_SURFACES,
   RUN_DETAIL_SURFACES,
   SURFACE_REGISTRY,
 } from "./surfaceRegistry";
@@ -145,6 +148,9 @@ describe("surface registry", () => {
     expect(withoutRun.some((surface) => surface.id === "runs.causal")).toBe(
       false,
     );
+    expect(
+      withoutRun.some((surface) => surface.id === "runs.ambientTelemetry"),
+    ).toBe(false);
 
     const withRun = getCommandPaletteSurfaceEntries({
       runId: "run-42",
@@ -155,6 +161,9 @@ describe("surface registry", () => {
     expect(
       withRun.find((surface) => surface.id === "runs.runChoreography")?.href,
     ).toBe("/runs/run-42/workflow?surface=choreography");
+    expect(
+      withRun.find((surface) => surface.id === "runs.ambientTelemetry")?.href,
+    ).toBe("/runs/run-42/overview?surface=ambient-telemetry");
     expect(
       withRun.find((surface) => surface.id === "fabric.freshnessBraid")?.href,
     ).toBe("/evidence?runId=run-42&surface=freshness-braid");
@@ -257,6 +266,84 @@ describe("surface registry", () => {
         canAccessPermission: () => true,
       }).some((surface) => surface.id === "runs.cycleBoard"),
     ).toBe(true);
+  });
+
+  it("resolves unique run-panel selection slugs to their registered owners", () => {
+    const runPanels = PANEL_SURFACES.filter(
+      (surface) => surface.workspaceKey === "runsDecisions",
+    );
+    const slugs = runPanels.map((surface) => {
+      const href = surface.resolveHref({ runId: "run-42" });
+      expect(href).not.toBeNull();
+      return new URL(href!, "https://policyos.invalid").searchParams.get(
+        "surface",
+      );
+    });
+
+    expect(slugs.every(Boolean)).toBe(true);
+    expect(new Set(slugs).size).toBe(runPanels.length);
+    runPanels.forEach((surface, index) => {
+      expect(getRunPanelSurfaceBySelectionSlug(slugs[index])).toBe(surface);
+    });
+    expect(getRunPanelSurfaceBySelectionSlug("unknown-surface")).toBeNull();
+    expect(getRunPanelSurfaceBySelectionSlug("freshness-braid")).toBeNull();
+  });
+
+  it("keeps unsupported run panels targetless and checks every ancestor gate", () => {
+    const targetlessIds = [
+      "runs.cohortTimeTraveler",
+      "runs.stakeholderLens",
+      "runs.fairnessAudit",
+      "runs.harmSurface",
+      "runs.embargoOverlay",
+      "runs.slowReviewMode",
+      "runs.revocationLedger",
+      "runs.publicViewer",
+    ] as const;
+    for (const id of targetlessIds) {
+      expect(getSurfaceById(id)?.selectionTargetTestId).toBeUndefined();
+    }
+
+    const coverageMap = getRunPanelSurfaceBySelectionSlug("coverage-map");
+    const causalAtlas = getRunPanelSurfaceBySelectionSlug("causal-atlas");
+    const stressTheatre = getRunPanelSurfaceBySelectionSlug(
+      "stress-test-theatre",
+    );
+    expect(coverageMap).not.toBeNull();
+    expect(causalAtlas).not.toBeNull();
+    expect(stressTheatre).not.toBeNull();
+
+    const access = {
+      canAccessPermission: () => true,
+      isFeatureEnabled: () => true,
+      isWorkspaceAllowed: () => true,
+      isWorkspaceEnabled: () => true,
+    };
+    expect(isSurfaceSelectionAvailable(coverageMap!, access)).toBe(true);
+    expect(
+      isSurfaceSelectionAvailable(coverageMap!, {
+        ...access,
+        canAccessPermission: (permission) => permission !== "evidence.review",
+      }),
+    ).toBe(false);
+    expect(
+      isSurfaceSelectionAvailable(causalAtlas!, {
+        ...access,
+        isFeatureEnabled: (flag) => flag !== "enableCausalGraph",
+      }),
+    ).toBe(false);
+    expect(
+      isSurfaceSelectionAvailable(stressTheatre!, {
+        ...access,
+        canAccessPermission: (permission) => permission !== "runs.review",
+      }),
+    ).toBe(false);
+    expect(
+      isSurfaceSelectionAvailable(coverageMap!, {
+        ...access,
+        isWorkspaceAllowed: () => false,
+      }),
+    ).toBe(false);
   });
 
   it("filters command surfaces through fixed availability and permission gates", () => {

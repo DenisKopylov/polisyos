@@ -3,6 +3,9 @@ import {
   type RunPaperPresentation,
   type RunPaperSemanticNode,
 } from "@/features/runs/domain/runPaperPresentation";
+import { formatDate } from "@/shared/i18n/formatters/date";
+import { formatNumber } from "@/shared/i18n/formatters/number";
+import type { ProductLocale } from "@/shared/i18n/locale";
 
 function elements(root: ParentNode, selector: string): HTMLElement[] {
   return Array.from(root.querySelectorAll(selector)).map((node) => {
@@ -39,7 +42,53 @@ function hasExactKeys(
   );
 }
 
-function parseNode(element: HTMLElement): RunPaperSemanticNode {
+function isProductLocale(value: string): value is ProductLocale {
+  return value === "en" || value === "uk";
+}
+
+function isRunPaperTimestampPath(path: string): boolean {
+  return (
+    path === "/run/started_at" ||
+    path === "/run/finished_at" ||
+    /^\/caseRecord(?:\/[^/]+)*\/as_of$/u.test(path)
+  );
+}
+
+const runPaperTimestampFormat = {
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  month: "short",
+  second: "2-digit",
+  timeZone: "UTC",
+  timeZoneName: "short",
+  year: "numeric",
+} satisfies Intl.DateTimeFormatOptions;
+
+function expectedSemanticNodeText(
+  node: RunPaperSemanticNode,
+  locale: ProductLocale | undefined,
+): string {
+  if (locale && node.kind === "string" && isRunPaperTimestampPath(node.path)) {
+    return node.value
+      ? formatDate(node.value, locale, runPaperTimestampFormat)
+      : node.value;
+  }
+  if (
+    locale &&
+    node.kind === "number" &&
+    node.path === "/run/duration_ms" &&
+    Number.isFinite(node.value)
+  ) {
+    return formatNumber(node.value, { maximumFractionDigits: 0 }, locale);
+  }
+  return semanticNodeValue(node);
+}
+
+function parseNode(
+  element: HTMLElement,
+  displayLocale: ProductLocale | undefined,
+): RunPaperSemanticNode {
   const raw = element.getAttribute("data-run-paper-raw");
   if (raw === null) {
     throw new Error("Run paper semantic node has no raw fact");
@@ -117,7 +166,7 @@ function parseNode(element: HTMLElement): RunPaperSemanticNode {
     term?.tagName !== "DT" ||
     description?.tagName !== "DD" ||
     term.textContent !== (node.path || "/") ||
-    description.textContent !== semanticNodeValue(node)
+    description.textContent !== expectedSemanticNodeText(node, displayLocale)
   ) {
     throw new Error("Run paper semantic raw fact does not match printed text");
   }
@@ -178,6 +227,14 @@ function rebuild(
 export function decodeRunPaperDom(
   container: HTMLElement,
 ): RunPaperPresentation {
+  const documentRoot = singleton(container, "[data-run-paper-document]");
+  const rawDisplayLocale = documentRoot.getAttribute(
+    "data-run-paper-display-locale",
+  );
+  if (rawDisplayLocale !== null && !isProductLocale(rawDisplayLocale)) {
+    throw new Error("Run paper display locale is invalid");
+  }
+  const displayLocale = rawDisplayLocale ?? undefined;
   const roster = singleton(container, "[data-run-paper-semantic-roster]");
   const semanticElements = elements(roster, "[data-run-paper-node]");
   if (
@@ -186,7 +243,9 @@ export function decodeRunPaperDom(
   ) {
     throw new Error("Run paper semantic roster count is invalid");
   }
-  const parsed = semanticElements.map(parseNode);
+  const parsed = semanticElements.map((element) =>
+    parseNode(element, displayLocale),
+  );
   const nodeMap = new Map(parsed.map((node) => [node.path, node]));
   if (nodeMap.size !== parsed.length) {
     throw new Error("Run paper semantic roster contains a duplicate path");
@@ -200,7 +259,6 @@ export function decodeRunPaperDom(
     throw new Error("Run paper semantic roster root is not an object");
   }
   const paper = decoded as unknown as RunPaperPresentation;
-  const documentRoot = singleton(container, "[data-run-paper-document]");
   const renderedLinks = elements(documentRoot, "a[href]");
   if (renderedLinks.length !== paper.artifactLinks.length) {
     throw new Error("Run paper DOM contains an unadmitted or missing link");

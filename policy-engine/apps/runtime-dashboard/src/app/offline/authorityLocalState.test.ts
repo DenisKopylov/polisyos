@@ -136,6 +136,24 @@ describe("authority local state", () => {
     ).toEqual({ label: "threshold", revision: 1 });
   });
 
+  it("derives a family-scoped key prefix only from a complete identity", () => {
+    const owner = createAuthorityLocalStateEnvelopeFamily({
+      clock: () => new Date("2026-08-13T10:00:00.000Z"),
+      codec,
+      family: "operator-craft.threshold" as const,
+      ttlMs: 1_000,
+      version: 1,
+    });
+
+    expect(owner.keyPrefix({ scope })).toBe(
+      "polisyos.authority-local-state.v1:operator-craft.threshold:tenant-a:reviewer-a:",
+    );
+    expect(owner.keyPrefix({ scope: null })).toBeNull();
+    expect(
+      owner.keyPrefix({ scope: { tenantId: "tenant-a", userId: " " } }),
+    ).toBeNull();
+  });
+
   it("fails closed for invalid, expired, copied, foreign, and runtime-novel envelopes across every operator family", () => {
     const now = () => new Date("2026-08-13T10:00:00.000Z");
     const families = FAMILY_NAMES;

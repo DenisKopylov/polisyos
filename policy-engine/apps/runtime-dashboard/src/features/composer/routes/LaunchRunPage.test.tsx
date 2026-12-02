@@ -1,9 +1,18 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ReactElement, type ReactNode } from "react";
 
 import { runtimeApiClient } from "@/api/client";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
+import { AlertDialogProvider } from "@/app/providers/AlertDialogProvider";
+import { LiveAnnouncerProvider } from "@/app/providers/LiveAnnouncerProvider";
+import { ToastProvider } from "@/app/providers/ToastProvider";
 import {
   createComposerDraftRepository,
   type ComposerDraftDatabasePort,
@@ -15,7 +24,9 @@ import { renderRouteWithProviders } from "@/test/routes";
 
 const {
   composerLabelMock,
+  composerLocale,
   composerTMock,
+  composerUkTMock,
   deleteComposerDraftMock,
   loadComposerDraftMock,
   saveComposerDraftChangesMock,
@@ -31,9 +42,16 @@ const {
     (_namespace: string, value: string | null | undefined, fallback: string) =>
       fallback ?? value ?? "",
   ),
+  composerLocale: { current: "en" as "en" | "uk" },
   composerTMock: vi.fn((key: string, payload?: Record<string, unknown>) => {
     if (key === "pages.composer.artifactIdInvalid") {
       return "Use sha256: followed by exactly 64 hexadecimal characters.";
+    }
+    return payload ? `${key}:${JSON.stringify(payload)}` : key;
+  }),
+  composerUkTMock: vi.fn((key: string, payload?: Record<string, unknown>) => {
+    if (key === "pages.composer.runBudgetScope.limitedBudgetRequired") {
+      return "UK: enter the explicit run budget";
     }
     return payload ? `${key}:${JSON.stringify(payload)}` : key;
   }),
@@ -134,8 +152,8 @@ vi.mock("@/shared/i18n/LocaleProvider", async () => {
     ...actual,
     useI18n: () => ({
       label: composerLabelMock,
-      locale: "en",
-      t: composerTMock,
+      locale: composerLocale.current,
+      t: composerLocale.current === "uk" ? composerUkTMock : composerTMock,
     }),
   };
 });
@@ -157,8 +175,15 @@ function renderLaunchRunPage(
         {element}
       </WorkspaceBoundary>
     );
+  const routedElementWithInteractiveProviders = (
+    <LiveAnnouncerProvider>
+      <ToastProvider>
+        <AlertDialogProvider>{routedElement}</AlertDialogProvider>
+      </ToastProvider>
+    </LiveAnnouncerProvider>
+  );
   return renderRouteWithProviders({
-    element: routedElement,
+    element: routedElementWithInteractiveProviders,
     path: "/compose",
     initialEntry,
     extraRoutes: [
@@ -176,6 +201,24 @@ function ComposerIdentityRerenderHarness() {
     <>
       <button type="button" onClick={() => rerender((value) => value + 1)}>
         Refresh identity
+      </button>
+      <LaunchRunPage />
+    </>
+  );
+}
+
+function ComposerLocaleRerenderHarness() {
+  const [locale, setLocale] = useState<"en" | "uk">("en");
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          composerLocale.current = "uk";
+          setLocale("uk");
+        }}
+      >
+        Switch locale to Ukrainian
       </button>
       <LaunchRunPage />
     </>
@@ -274,7 +317,9 @@ function savedNaturalLanguageDraft(
 describe("LaunchRunPage", () => {
   beforeEach(() => {
     composerLabelMock.mockClear();
+    composerLocale.current = "en";
     composerTMock.mockClear();
+    composerUkTMock.mockClear();
     useComposerDraftStore.getState().reset();
     deleteComposerDraftMock.mockReset();
     deleteComposerDraftMock.mockResolvedValue(true);
@@ -1880,6 +1925,7 @@ describe("LaunchRunPage", () => {
       run_id: "run-A",
       kind: "natural_language_run",
       state: "completed",
+      progress: { core_run_id: "core-A" },
     };
     const get = vi
       .spyOn(runtimeApiClient, "GET")
@@ -2055,12 +2101,28 @@ describe("LaunchRunPage", () => {
     const budget = screen.getByLabelText("pages.composer.runBudgetUsd");
     const launch = screen.getByTestId("composer-launch-nl");
     await waitFor(() => expect(launch).toBeDisabled());
+    fireEvent.submit(screen.getByTestId("composer-nl-brief"));
     expect(
       screen.getByText("pages.composer.runBudgetScope.limitedBudgetRequired"),
     ).toBeInTheDocument();
+    const summary = screen.getByRole("region", {
+      name: "pages.composer.invalidFields",
+    });
+    await user.click(
+      within(summary).getByRole("button", {
+        name: "pages.composer.runBudgetUsd",
+      }),
+    );
+    expect(budget).toHaveFocus();
+    expect(budget).toHaveAccessibleDescription(
+      "pages.composer.runBudgetScope.limitedBudgetRequired",
+    );
     expect(mutate).not.toHaveBeenCalled();
     await user.type(budget, "5");
     await waitFor(() => expect(launch).toBeEnabled());
+    expect(
+      screen.queryByRole("region", { name: "pages.composer.invalidFields" }),
+    ).not.toBeInTheDocument();
     await user.click(launch);
     expect(mutate.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({
@@ -2069,6 +2131,72 @@ describe("LaunchRunPage", () => {
       }),
     );
   }, 15_000);
+
+  it("keeps an edited NL draft and validation when the locale changes", async () => {
+    const user = userEvent.setup();
+    renderLaunchRunPage("/compose", <ComposerLocaleRerenderHarness />);
+
+    const brief = screen.getByTestId("composer-nl-brief");
+    const perModelBudget = screen.getByLabelText(
+      "pages.composer.perModelBudgetUsd",
+    );
+    const scope = screen.getByLabelText("pages.composer.runBudgetScope.label");
+    await user.type(brief, "Preserve this in-progress policy brief.");
+    await user.type(perModelBudget, "17.25");
+    await user.selectOptions(
+      scope,
+      "metered_paid_producers_and_bounded_candidate",
+    );
+
+    expect(
+      screen.getByText("pages.composer.runBudgetScope.limitedBudgetRequired"),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Switch locale to Ukrainian" }),
+    );
+
+    expect(brief).toHaveValue("Preserve this in-progress policy brief.");
+    expect(perModelBudget).toHaveValue(17.25);
+    expect(scope).toHaveValue("metered_paid_producers_and_bounded_candidate");
+    expect(
+      screen.getByText("UK: enter the explicit run budget"),
+    ).toBeInTheDocument();
+  });
+
+  it("opens collapsed predictive inputs before focusing their missing field", async () => {
+    const user = userEvent.setup();
+    renderLaunchRunPage();
+    await user.type(screen.getByTestId("composer-nl-brief"), "Assess costs.");
+    await user.click(screen.getByTestId("llm-profile-openai/gpt-5.4"));
+    const launch = screen.getByTestId("composer-launch-nl");
+    await waitFor(() => expect(launch).toBeEnabled());
+
+    const sectionToggle = screen.getByText(
+      "pages.composer.predictiveInputs.title",
+    );
+    await user.click(sectionToggle);
+    const unit = screen.getByTestId("composer-nl-value-unit");
+    await user.type(unit, "USD");
+    await user.click(sectionToggle);
+    const profile = screen.getByTestId("composer-nl-snapshot-profile");
+    expect(profile).not.toBeVisible();
+    await waitFor(() => expect(launch).toBeDisabled());
+
+    const summary = await screen.findByRole("region", {
+      name: "pages.composer.invalidFields",
+    });
+    await user.click(
+      within(summary).getByRole("button", {
+        name: "pages.composer.predictiveInputs.snapshotProfile",
+      }),
+    );
+    expect(profile).toBeVisible();
+    expect(profile).toHaveFocus();
+    expect(profile).toHaveAccessibleDescription(
+      "pages.composer.predictiveInputs.bundleIncomplete",
+    );
+    expect(unit).toHaveValue("USD");
+  });
 
   it("requires explicit bounded experiment prerequisites without silently changing scope", async () => {
     const mutate = vi.fn((_body: Record<string, unknown>) => undefined);
@@ -2258,10 +2386,8 @@ describe("LaunchRunPage", () => {
     );
     await user.type(dataSourceRef, "sha256:short");
     const profile = `sha256:${"e".repeat(64)}`;
-    await user.type(
-      screen.getByTestId("composer-data-source-profile"),
-      profile,
-    );
+    const profileInput = screen.getByTestId("composer-data-source-profile");
+    await user.type(profileInput, "short");
 
     const launchButton = screen.getByTestId("composer-launch-workflow");
     await waitFor(() => expect(launchButton).toBeDisabled());
@@ -2270,11 +2396,37 @@ describe("LaunchRunPage", () => {
         "Use sha256: followed by exactly 64 hexadecimal characters.",
       ),
     ).toBeInTheDocument();
+    const summary = await screen.findByRole("region", {
+      name: "pages.composer.invalidFields",
+    });
+    await user.click(
+      within(summary).getByRole("button", {
+        name: "pages.composer.dataSourceBinding",
+      }),
+    );
+    expect(dataSourceRef).toHaveFocus();
+    expect(dataSourceRef).toHaveAccessibleDescription(
+      "Use sha256: followed by exactly 64 hexadecimal characters.",
+    );
+    await user.click(
+      within(summary).getByRole("button", {
+        name: "pages.composer.dataSource.profileSha256",
+      }),
+    );
+    expect(profileInput).toHaveFocus();
+    expect(profileInput).toHaveAccessibleDescription(
+      "pages.composer.dataSource.profileSelectorInvalid",
+    );
     expect(workflowMutateMock).not.toHaveBeenCalled();
 
+    await user.clear(profileInput);
+    await user.type(profileInput, profile);
     await user.clear(dataSourceRef);
     await user.type(dataSourceRef, VALID_ARTIFACT_ID);
     await waitFor(() => expect(launchButton).toBeEnabled());
+    expect(
+      screen.queryByRole("region", { name: "pages.composer.invalidFields" }),
+    ).not.toBeInTheDocument();
     await user.click(launchButton);
 
     expect(workflowMutateMock).toHaveBeenCalledWith(
@@ -2291,6 +2443,88 @@ describe("LaunchRunPage", () => {
       }),
       expect.any(Object),
     );
+  }, 10_000);
+
+  it("restores profile-qualified input bindings and submits the exact typed reference", async () => {
+    const { open } = createDraftStorage();
+    const scope = { tenantId: "tenant-a", userId: "reviewer-a" };
+    const workflowMutateMock = vi.fn();
+    useLaunchRunMock.mockReturnValue({
+      error: null,
+      isPending: false,
+      mutate: workflowMutateMock,
+    });
+    const writer = open();
+    loadComposerDraftMock.mockImplementation(writer.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(writer.saveChanges);
+
+    const user = userEvent.setup();
+    const { unmount } = renderLaunchRunPage("/compose?mode=workflow");
+    await user.click(
+      screen.getByRole("radio", { name: "pages.composer.dataSource.bindings" }),
+    );
+    await user.type(
+      screen.getByLabelText("pages.composer.dataSourceBinding"),
+      VALID_ARTIFACT_ID,
+    );
+    const profileInput = screen.getByTestId("composer-data-source-profile");
+    const launchButton = screen.getByTestId("composer-launch-workflow");
+    await user.type(profileInput, "short");
+    await waitFor(() => expect(launchButton).toBeDisabled());
+    expect(profileInput).toHaveAccessibleDescription(
+      "pages.composer.dataSource.profileSelectorInvalid",
+    );
+    expect(workflowMutateMock).not.toHaveBeenCalled();
+
+    const profile = `sha256:${"e".repeat(64)}`;
+    await user.clear(profileInput);
+    await user.type(profileInput, profile);
+    expect(await screen.findByText("pages.composer.draftSaved")).toBeVisible();
+    unmount();
+    useComposerDraftStore.getState().reset();
+
+    const reader = open();
+    await expect(reader.load(scope, "workflow:new")).resolves.toMatchObject({
+      mode: "workflow",
+      values: {
+        dataSourceType: "bindings",
+        dataSourceRef: VALID_ARTIFACT_ID,
+        dataSourceProfileSha256: profile,
+      },
+    });
+    loadComposerDraftMock.mockImplementation(reader.loadResult);
+    saveComposerDraftChangesMock.mockImplementation(reader.saveChanges);
+    renderLaunchRunPage("/compose?mode=workflow");
+    expect(
+      await screen.findByText("pages.composer.restoredDraftTitle"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("radio", { name: "pages.composer.dataSource.bindings" }),
+    ).toBeChecked();
+    expect(screen.getByTestId("composer-data-source-profile")).toHaveValue(
+      profile,
+    );
+    await user.click(screen.getByTestId("composer-launch-workflow"));
+    expect(workflowMutateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data_source: {
+          input_bindings_ref: {
+            artifact_id: VALID_ARTIFACT_ID,
+            kind: "foundry.input_bindings",
+            media_type: "application/json",
+            manifest_profile_sha256: profile,
+          },
+        },
+        mode: "workflow",
+      }),
+      expect.any(Object),
+    );
+    expect(workflowMutateMock).toHaveBeenCalledTimes(1);
+
+    await user.click(
+      screen.getByRole("radio", { name: "pages.composer.dataSource.view" }),
+    );
+    expect(screen.getByTestId("composer-data-source-profile")).toHaveValue("");
   }, 10_000);
 
   it("submits workflow launches and surfaces runtime API errors", async () => {

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { epochNonreceipt } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import { LOCALE_STORAGE_KEY } from "@/shared/i18n/locale";
 import { bureaucraticRenderSchema } from "@/api/validators";
+import { buildArtifactHref } from "../domain/searchParams";
 
 import type { BureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 
@@ -333,6 +334,68 @@ describe("BureaucraticArtifactView", () => {
     expect(html).toContain('<h1 id="document-title">Test document</h1>');
     expect(html).toContain("<dt>Пакет</dt>");
     await userEvent.click(screen.getByRole("button", { name: "Print" }));
+    expect(printBureaucraticHtmlMock).toHaveBeenCalledExactlyOnceWith(html);
+  });
+
+  it("exports the selected profile and temporal scope to HTML and print", async () => {
+    const packetId = `sha256:${"d".repeat(64)}`;
+    const profile = `sha256:${"e".repeat(64)}`;
+    const temporalScope = {
+      valid_at: "2026-06-15T00:00:00Z",
+      tx_at: "2026-06-16T09:30:00Z",
+      branch: "main",
+      snapshot_id: "snap-shock",
+      scenario_id: "scenario-17",
+    };
+    const artifactRef = {
+      artifact_id: packetId,
+      kind: "scientist.decision_packet",
+      media_type: "application/json",
+      manifest_profile_sha256: profile,
+    };
+    const selectedDocument = {
+      ...fixtureDocument("postanova_kmu"),
+      packet_id: packetId,
+      packet_hash: packetId.slice("sha256:".length),
+      temporal_scope: temporalScope,
+      metadata: {
+        source_artifact_kind: artifactRef.kind,
+        source_media_type: artifactRef.media_type,
+        source_manifest_profile_sha256: artifactRef.manifest_profile_sha256,
+      },
+    };
+    useBureaucraticRenderMock.mockReturnValue({
+      data: { document: selectedDocument },
+      isError: false,
+      isLoading: false,
+    });
+
+    const user = userEvent.setup();
+    render(<BureaucraticArtifactView artifactRef={artifactRef} />);
+    await user.click(screen.getByRole("button", { name: "Download HTML" }));
+
+    const [filename, bytes, mediaType] =
+      exportCapturedResponseBytesMock.mock.calls[0];
+    const html = new TextDecoder().decode(bytes);
+    const selectedScope = {
+      valid_at: "2026-06-15T00:00:00.000Z",
+      tx_at: "2026-06-16T09:30:00.000Z",
+      branch: "main",
+      snapshot_id: "snap-shock",
+      scenario_id: "scenario-17",
+    };
+    expect(filename).toBe("postanova_kmu-dddddddddddd.html");
+    expect(mediaType).toBe("text/html;charset=utf-8");
+    expect(html).toContain(
+      `<meta name="polisyos:selected-temporal-scope" content="${JSON.stringify(selectedScope).replaceAll('"', "&quot;")}">`,
+    );
+    const packetHref = new URL(
+      buildArtifactHref(packetId, { artifactRef }),
+      window.location.origin,
+    ).href.replaceAll("&", "&amp;");
+    expect(html).toContain(`<a href="${packetHref}">${packetId}</a>`);
+
+    await user.click(screen.getByRole("button", { name: "Print" }));
     expect(printBureaucraticHtmlMock).toHaveBeenCalledExactlyOnceWith(html);
   });
 

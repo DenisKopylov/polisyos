@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import type { components } from "@polisyos/runtime-api-client/types";
 import {
   expect,
@@ -773,6 +774,163 @@ test.describe("runtime-dashboard error recovery", () => {
       chosenValues.nlDataSourceRef,
     );
     expect(await readDraft(reopened)).toEqual(saved);
+    expect(launchPosts).toEqual([]);
+  });
+
+  test("keeps the saved Composer draft on native quota refusal and hands off the recovered revision", async ({
+    context,
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    type DraftRow = {
+      key: string;
+      envelope: {
+        family: string;
+        slot: string;
+        tenantId: string;
+        userId: string;
+        encodedPayload: {
+          updatedAt: number;
+          values: { nlRequest: string; nlDataSourceRef: string };
+        };
+      };
+    };
+    const metadata = readFixtureMetadata();
+    const seed = "Saved draft before the device quota changes.";
+    const unsaved = "Local draft text edited during the quota refusal. ".repeat(
+      64,
+    );
+    const handoff = "Recovered draft revised before leaving Composer.";
+    const brief = page.getByTestId("composer-nl-brief");
+    const snapshot = page.getByTestId("composer-nl-data-snapshot");
+    const savedStatus = page.getByText("Draft saved on this device", {
+      exact: true,
+    });
+    const pendingStatus = page.getByText("Unsaved changes", { exact: true });
+    const launchPosts: string[] = [];
+    context.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.method() === "POST" &&
+        /^\/api\/v1\/control\/runs(?:\/nl)?$/.test(path)
+      ) {
+        launchPosts.push(path);
+      }
+    });
+
+    async function readDraft() {
+      const rows = (await readOfflineRows(
+        page,
+        "composer-drafts",
+      )) as DraftRow[];
+      return (
+        rows.find(
+          ({ envelope }) =>
+            envelope?.family === "composer-draft" &&
+            envelope.slot === "nl:new" &&
+            envelope.tenantId === metadata.tenant_a &&
+            envelope.userId === "fixture-analyst",
+        ) ?? null
+      );
+    }
+
+    await installDashboardTestState(page, { interfaceMode: "analyst" });
+    await page.goto("/compose");
+    await waitForDashboardSurface(page, "composer");
+    await brief.fill(seed);
+    await expect(savedStatus).toBeVisible();
+    const before = await readDraft();
+    if (!before) {
+      throw new Error("The initial Composer draft did not commit.");
+    }
+    expect(before.envelope.encodedPayload.values.nlRequest).toBe(seed);
+
+    // Constrain only this temporary Chromium context's loopback origin.
+    const origin = new URL(page.url()).origin;
+    const devTools = await context.newCDPSession(page);
+    try {
+      await devTools.send("Storage.overrideQuotaForOrigin", {
+        origin,
+        quotaSize: 1,
+      });
+      const quota = await devTools.send("Storage.getUsageAndQuota", { origin });
+      expect(quota).toMatchObject({ overrideActive: true, quota: 1 });
+      // Chromium's IndexedDB bucket can use cached capacity for 30 seconds
+      // after the seed write, even while DevTools reports the new quota.
+      await delay(31_000);
+      await brief.fill(unsaved);
+      await expect(page.getByText(/^Draft save failed\./)).toHaveAttribute(
+        "role",
+        "status",
+      );
+      await expect(pendingStatus).toBeVisible();
+      await expect(brief).toHaveValue(unsaved);
+      await expect(savedStatus).toHaveCount(0);
+      expect(await readDraft()).toEqual(before);
+    } finally {
+      await devTools.send("Storage.overrideQuotaForOrigin", { origin });
+      const quota = await devTools.send("Storage.getUsageAndQuota", { origin });
+      expect(quota.overrideActive).toBe(false);
+      await devTools.detach();
+    }
+
+    await snapshot.fill(metadata.data_snapshot_artifact_id);
+    await expect(savedStatus).toBeVisible();
+    const recovered = await readDraft();
+    if (!recovered) {
+      throw new Error("The recovered Composer draft did not commit.");
+    }
+    expect(recovered.key).toBe(before.key);
+    expect(recovered.envelope.encodedPayload.updatedAt).toBeGreaterThan(
+      before.envelope.encodedPayload.updatedAt,
+    );
+    expect(recovered.envelope.encodedPayload.values).toMatchObject({
+      nlDataSourceRef: metadata.data_snapshot_artifact_id,
+      nlRequest: unsaved,
+    });
+
+    const documentTimeOrigin = await page.evaluate(
+      () => performance.timeOrigin,
+    );
+    const runs = page
+      .getByRole("link")
+      .and(page.locator('a[href="/runs"]'))
+      .first();
+    await expect(runs).toBeVisible();
+    await brief.fill(handoff);
+    await expect(pendingStatus).toBeVisible();
+    expect(await readDraft()).toEqual(recovered);
+    await runs.click();
+    await expect(page).toHaveURL(/\/runs(?:[?#]|$)/u);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(
+      documentTimeOrigin,
+    );
+    await expect
+      .poll(
+        async () =>
+          (await readDraft())?.envelope.encodedPayload.values.nlRequest,
+      )
+      .toBe(handoff);
+    const carried = await readDraft();
+    if (!carried) {
+      throw new Error("Leaving Composer did not commit the working revision.");
+    }
+    expect(carried.key).toBe(before.key);
+    expect(carried.envelope.encodedPayload.updatedAt).toBeGreaterThan(
+      recovered.envelope.encodedPayload.updatedAt,
+    );
+
+    await page.goto("/compose");
+    await expect(brief).toHaveValue(handoff);
+    expect(await readDraft()).toEqual(carried);
+    const reloadedFrom = await page.evaluate(() => performance.timeOrigin);
+    await page.reload();
+    await expect(brief).toHaveValue(handoff);
+    await expect(snapshot).toHaveValue(metadata.data_snapshot_artifact_id);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBeGreaterThan(
+      reloadedFrom,
+    );
+    expect(await readDraft()).toEqual(carried);
     expect(launchPosts).toEqual([]);
   });
 

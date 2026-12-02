@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactElement } from "react";
 
+import { runtimeApiClient } from "@/api/client";
 import { RuntimeApiRequestError } from "@/api/http";
 import type {
   DataDiscoverRequest,
@@ -13,6 +14,10 @@ import type {
   DataPreviewRequest,
   DataPreviewResponse,
 } from "@/api/hooks/usePreviewFetchPlan";
+import type {
+  DataResolveRequest,
+  DataResolveResponse,
+} from "@/api/hooks/useResolveDataNeeds";
 import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import type {
   RunEvidenceContext,
@@ -614,6 +619,155 @@ describe("DataIntelligencePanel", () => {
       expect(sourceAtlas.queryAllByText("3")).toHaveLength(isError ? 0 : 2);
     },
   );
+
+  it("offers current resolver metric choices without starting a preview or selecting a source", async () => {
+    const { useResolveDataNeeds } = await vi.importActual<
+      typeof import("@/api/hooks/useResolveDataNeeds")
+    >("@/api/hooks/useResolveDataNeeds");
+    useResolveDataNeedsMock.mockImplementation(useResolveDataNeeds);
+
+    const adult = "local.labour.adult";
+    const youth = "local.labour.youth";
+    const ambiguousMetric = "survey employment";
+    const ambiguousResults = {
+      meta: {
+        generated_at: "2026-03-10T08:00:00Z",
+        request_id: "req_0123456789abcdef",
+        source_kinds: [],
+      },
+      mode: "fastlane",
+      fetch_plans: [],
+      warnings: [
+        "FastLane metric 'survey employment' needs clarification before execution",
+      ],
+      candidates: [
+        { metric: adult, dataset: "adult-primary", confidence: 0.71 },
+        { metric: adult, dataset: "adult-fallback", confidence: 0.63 },
+        { metric: youth, dataset: "youth-primary", confidence: 0.24 },
+      ].map(({ metric: metricId, dataset, confidence }, index) => ({
+        candidate_id: dataset,
+        metric_id: metricId,
+        dataset_id: dataset,
+        connector_id: "survey",
+        source_lane: "fastlane" as const,
+        confidence,
+        freshness_score: 0.5,
+        match_reason: "curated alias",
+        rank: index + 1,
+        trust_score: 0.5,
+      })),
+    } satisfies DataResolveResponse;
+    const observedRequests: DataResolveRequest[] = [];
+    const resolvePost = vi
+      .spyOn(runtimeApiClient, "POST")
+      .mockImplementation(async (path, options: unknown) => {
+        if (path !== "/api/v1/control/data/resolve") {
+          throw new Error(`Unexpected candidate request ${path}`);
+        }
+        if (!options || typeof options !== "object" || !("body" in options)) {
+          throw new Error("Missing resolver request body");
+        }
+        const body = options.body as DataResolveRequest;
+        if (!body || !Array.isArray(body.data_needs)) {
+          throw new Error("Missing resolver data needs");
+        }
+        observedRequests.push(body);
+        const data: DataResolveResponse =
+          body.data_needs[0]?.metric === ambiguousMetric
+            ? ambiguousResults
+            : {
+                ...ambiguousResults,
+                candidates: [],
+                warnings: ["No FastLane candidates for this metric"],
+              };
+        return {
+          data,
+          error: undefined,
+          response: new Response(null, { status: 200 }),
+        } as never;
+      });
+
+    const user = userEvent.setup();
+    await renderEvidencePanel();
+    const metric = screen.getByTestId("evidence-metric-input");
+    const geography = screen.getByLabelText(
+      "panels.dataIntelligence.geography",
+    );
+    const start = screen.getByLabelText("panels.dataIntelligence.timeStart");
+    const end = screen.getByLabelText("panels.dataIntelligence.timeEnd");
+    const resolve = screen.getByTestId("evidence-resolve");
+    await user.type(metric, ambiguousMetric);
+    await user.type(geography, "UA");
+    await user.type(start, "2020");
+    await user.type(end, "2023");
+    await user.selectOptions(
+      screen.getByLabelText("panels.dataIntelligence.retrievalMode"),
+      "fastlane",
+    );
+    await user.click(
+      screen.getByRole("switch", {
+        name: "panels.dataIntelligence.allowExploreFallback",
+      }),
+    );
+    await user.click(resolve);
+    await waitFor(() => expect(observedRequests).toHaveLength(1));
+    expect(await screen.findByText(ambiguousResults.warnings[0])).toBeVisible();
+
+    const adultOption = {
+      name: `panels.dataIntelligence.useMetricCandidate:{"metric":"${adult}"}`,
+    };
+    const youthOption = {
+      name: `panels.dataIntelligence.useMetricCandidate:{"metric":"${youth}"}`,
+    };
+    expect(await screen.findByRole("button", adultOption)).toBeVisible();
+    expect(screen.getAllByRole("button", adultOption)).toHaveLength(1);
+    expect(screen.getByText(/survey \/ adult-primary/)).toBeVisible();
+    expect(screen.getByText(/survey \/ adult-fallback/)).toBeVisible();
+    expect(screen.getByText(/survey \/ youth-primary.*24%/)).toBeVisible();
+    expect(metric).toHaveValue(ambiguousMetric);
+    expect(
+      screen.queryByRole("button", { name: "panels.dataIntelligence.preview" }),
+    ).not.toBeInTheDocument();
+
+    // The same result cannot be applied to a different observation period.
+    await user.clear(end);
+    await user.type(end, "2024");
+    expect(screen.queryByRole("button", youthOption)).not.toBeInTheDocument();
+    await user.click(resolve);
+    await user.click(await screen.findByRole("button", youthOption));
+    expect(metric).toHaveValue(youth);
+    expect(metric).toHaveFocus();
+    expect(geography).toHaveValue("UA");
+    expect(start).toHaveValue("2020");
+    expect(end).toHaveValue("2024");
+    expect(observedRequests).toHaveLength(2);
+    expect(previewMutateMock).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", adultOption)).not.toBeInTheDocument();
+
+    await user.click(resolve);
+    expect(
+      await screen.findByText("No FastLane candidates for this metric"),
+    ).toBeVisible();
+    expect(observedRequests).toHaveLength(3);
+    expect(observedRequests[2]).toMatchObject({
+      data_needs: [
+        {
+          metric: youth,
+          geography: "UA",
+          time_start: "2020",
+          time_end: "2024",
+          granularity: "annual",
+        },
+      ],
+      mode: "fastlane",
+      allow_explore_fallback: false,
+    });
+    expect(
+      screen.queryByText("panels.dataIntelligence.resolvedMetricCandidates"),
+    ).not.toBeInTheDocument();
+    expect(previewMutateMock).not.toHaveBeenCalled();
+    expect(resolvePost).toHaveBeenCalledTimes(3);
+  });
 
   it("keeps the successful discovery summary when the index read fails", async () => {
     const user = userEvent.setup();

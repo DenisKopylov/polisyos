@@ -1,4 +1,4 @@
-import type { PropsWithChildren } from "react";
+import { useState, type PropsWithChildren } from "react";
 import { matchPath, useLocation } from "react-router-dom";
 
 import { useRunScenarios } from "@/api/hooks/useScenarioCapabilities";
@@ -9,6 +9,7 @@ import type { CounterfactualMode } from "@/app/providers/scenario-scope";
 import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
 import { useMaybeCounterfactual } from "@/app/providers/useCounterfactual";
 import { CommandPalette } from "@/features/commandPalette";
+import { GlobalShortcuts } from "@/app/layout/GlobalShortcuts";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import { useIsMobile } from "@/shared/ui/responsive";
 import { CounterfactualModeSwitch } from "@/shared/ui/counterfactual/CounterfactualModeSwitch";
@@ -70,6 +71,8 @@ function CounterfactualShellRail({ runId }: { runId: string }) {
 }
 
 export default function AppShell({ children }: PropsWithChildren) {
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
   const { t } = useI18n();
   const { flags } = useFeatureFlags();
   const isMobile = useIsMobile();
@@ -78,7 +81,16 @@ export default function AppShell({ children }: PropsWithChildren) {
 
   return (
     <div className="atlas-shell-frame" data-testid="app-shell">
-      {flags.enableCommandPalette ? <CommandPalette /> : null}
+      {flags.enableCommandPalette ? (
+        <CommandPalette
+          open={commandPaletteOpen}
+          onOpenChange={setCommandPaletteOpen}
+        />
+      ) : null}
+      <GlobalShortcuts
+        open={shortcutsHelpOpen}
+        onOpenChange={setShortcutsHelpOpen}
+      />
       <TrustInspector />
       <a
         href="#main-content"
@@ -92,7 +104,10 @@ export default function AppShell({ children }: PropsWithChildren) {
           <Sidebar />
           <div className="surface">
             <GlobalRuntimeBanner />
-            <Header />
+            <Header
+              onOpenHelp={() => setShortcutsHelpOpen(true)}
+              onOpenSearch={() => setCommandPaletteOpen(true)}
+            />
             <ConnectedTemporalScrubber
               className={runId ? "mb-2" : "mb-4"}
               runId={runId}

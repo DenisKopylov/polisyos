@@ -1,3 +1,4 @@
+import type { components } from "@/api/types";
 import type { QuantityValue } from "@/shared/ui/quantity";
 import {
   epochNonreceipt,
@@ -88,6 +89,7 @@ export type BureaucraticDocumentAST = {
   watermark: string;
   render_timestamp: string;
   packet_hash: string;
+  temporal_scope?: components["schemas"]["TemporalScope"] | null;
   temporal_semantics?: EpochSemantics | null;
   trust_view: boolean;
   blocks: BureaucraticBlock[];

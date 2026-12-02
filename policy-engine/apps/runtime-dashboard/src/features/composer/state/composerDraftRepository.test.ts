@@ -91,6 +91,16 @@ function createMemoryPort() {
       records.delete(key);
     }),
     get: vi.fn(async (key: string) => records.get(key)),
+    listByPrefix: vi.fn(async (prefix: string) =>
+      [...records.values()].filter(
+        (record): record is { key: string; envelope: unknown } =>
+          record !== null &&
+          typeof record === "object" &&
+          "key" in record &&
+          typeof record.key === "string" &&
+          record.key.startsWith(prefix),
+      ),
+    ),
     put: vi.fn(async (record: { envelope: unknown; key: string }) => {
       records.set(record.key, record);
     }),
@@ -133,6 +143,62 @@ describe("composerDraftRepository", () => {
   it("builds stable logical keys for new and cloned drafts", () => {
     expect(buildComposerDraftKey("workflow", null)).toBe("workflow:new");
     expect(buildComposerDraftKey("nl", "run-7")).toBe("nl:run-7");
+  });
+
+  it("lists only current, valid drafts inside the verified owner prefix without rewriting storage", async () => {
+    const database = createMemoryPort();
+    const expiredRepository = createComposerDraftRepository({
+      clock: () => new Date("2026-10-01T00:00:00.000Z"),
+      database,
+    });
+    const expiredDraft: ComposerDraftRecord = {
+      ...nlDraft,
+      fromRunId: "run-expired",
+      key: "nl:run-expired",
+    };
+    expect(await expiredRepository.save(scope, expiredDraft)).toBe(true);
+
+    const repository = createComposerDraftRepository({
+      clock: () => new Date("2026-11-02T00:00:00.000Z"),
+      database,
+    });
+    const otherOwner = { tenantId: "tenant-a", userId: "reviewer-b" };
+    expect(await repository.save(scope, nlDraft)).toBe(true);
+    expect(await repository.save(scope, workflowDraft)).toBe(true);
+    expect(await repository.save(otherOwner, nlDraft)).toBe(true);
+    const malformedPhysicalKey =
+      "polisyos.authority-local-state.v1:composer-draft:tenant-a:reviewer-a:nl%3Abroken";
+    database.records.set(malformedPhysicalKey, {
+      key: malformedPhysicalKey,
+      envelope: { family: "composer-draft", version: 0 },
+    });
+    const before = structuredClone([...database.records.entries()]);
+
+    const result = await repository.list(scope);
+
+    expect(result).toEqual({
+      status: "available",
+      drafts: [nlDraft, workflowDraft],
+    });
+    expect(database.listByPrefix).toHaveBeenCalledExactlyOnceWith(
+      "polisyos.authority-local-state.v1:composer-draft:tenant-a:reviewer-a:",
+    );
+    expect([...database.records.entries()]).toEqual(before);
+  });
+
+  it("returns unavailable when scope, owner-range reads, or the local database are unavailable", async () => {
+    const database = createMemoryPort();
+    const repository = createComposerDraftRepository({ database });
+
+    await expect(repository.list(null)).resolves.toEqual({
+      status: "unavailable",
+    });
+    expect(database.listByPrefix).not.toHaveBeenCalled();
+
+    database.listByPrefix.mockRejectedValueOnce(new Error("read failed"));
+    await expect(repository.list(scope)).resolves.toEqual({
+      status: "unavailable",
+    });
   });
 
   it("merges concurrent same-scope field edits and follows a reordered output's stable kind", async () => {
@@ -686,23 +752,41 @@ describe("composerDraftRepository", () => {
     expect(invalidPort.put).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps launch-level budget refinements when saving natural-language drafts", async () => {
+  it("round-trips incomplete natural-language text and budget fields through a fresh repository", async () => {
     const port = createMemoryPort();
     const repository = createComposerDraftRepository({
       clock: () => new Date("2026-08-14T10:00:00.000Z"),
       database: port,
     });
-    const invalidNlDraft: ComposerDraftRecord = {
+    const incompleteNlDraft: ComposerDraftRecord = {
       ...nlDraft,
       values: {
         ...nlDraft.values,
+        nlRequest: "",
         runBudgetScope: "metered_paid_producers_and_bounded_candidate",
         runBudgetUsd: "",
+        selectedLlmModels: [],
       },
     };
 
-    await expect(repository.save(scope, invalidNlDraft)).resolves.toBe(false);
-    expect(port.put).not.toHaveBeenCalled();
+    await expect(repository.save(scope, incompleteNlDraft)).resolves.toBe(true);
+
+    const freshRepository = createComposerDraftRepository({
+      clock: () => new Date("2026-08-14T10:00:00.000Z"),
+      database: port,
+    });
+    await expect(
+      freshRepository.loadResult(scope, incompleteNlDraft.key),
+    ).resolves.toEqual({ status: "found", draft: incompleteNlDraft });
+
+    const unexpectedField = structuredClone(incompleteNlDraft);
+    Reflect.set(unexpectedField, "unexpected", true);
+    await expect(repository.save(scope, unexpectedField)).resolves.toBe(false);
+
+    const unsupportedScope = structuredClone(incompleteNlDraft);
+    Reflect.set(unsupportedScope.values, "runBudgetScope", "unbounded");
+    await expect(repository.save(scope, unsupportedScope)).resolves.toBe(false);
+    expect(port.put).toHaveBeenCalledTimes(1);
   });
 
   it("serializes a pending save before a same-key delete", async () => {

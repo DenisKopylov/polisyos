@@ -13,6 +13,7 @@ const {
   toggleThemeMock,
   useCapabilitiesMock,
   useAuthzDecisionMock,
+  useMaybeAuthzMock,
   useFeatureFlagsMock,
   useHealthMock,
   useInterfaceModeMock,
@@ -36,6 +37,7 @@ const {
   useDensityMock: vi.fn(),
   useCapabilitiesMock: vi.fn(),
   useAuthzDecisionMock: vi.fn(),
+  useMaybeAuthzMock: vi.fn(),
   useFeatureFlagsMock: vi.fn(),
   useHealthMock: vi.fn(),
   useInterfaceModeMock: vi.fn(),
@@ -59,6 +61,7 @@ vi.mock("@/app/layout/ConnectedTemporalScrubber", () => ({
 
 vi.mock("@/app/authz/AuthzProvider", () => ({
   useAuthzDecision: () => useAuthzDecisionMock(),
+  useMaybeAuthz: () => useMaybeAuthzMock(),
 }));
 
 vi.mock("@/api/hooks/useCapabilities", () => ({
@@ -106,7 +109,9 @@ vi.mock("@/app/providers/RunsLiveProvider", () => ({
 }));
 
 vi.mock("@/features/commandPalette", () => ({
-  CommandPalette: () => <div data-testid="command-palette" />,
+  CommandPalette: ({ open }: { open: boolean }) => (
+    <div data-testid="command-palette" data-open={open} />
+  ),
 }));
 
 vi.mock("@/features/runs/api/useRunsSample", () => ({
@@ -200,6 +205,14 @@ describe("layout surfaces", () => {
       can: () => true,
       isWorkspaceAllowed: () => true,
       kind: "verified",
+    });
+    useMaybeAuthzMock.mockReset();
+    useMaybeAuthzMock.mockReturnValue({
+      decision: { kind: "unknown" },
+      roles: new Set<string>(),
+      sessionGeneration: null,
+      status: "loading",
+      user: undefined,
     });
     useCapabilitiesMock.mockReturnValue({
       data: {
@@ -301,6 +314,52 @@ describe("layout surfaces", () => {
     expect(screen.getByTestId("shell-sidebar")).toBeInTheDocument();
     expect(screen.getByTestId("shell-header")).toBeInTheDocument();
     expect(screen.getByText("Run workspace")).toBeInTheDocument();
+  });
+
+  it("opens visible search and keyboard help from the production shell", async () => {
+    const user = userEvent.setup();
+    useMaybeAuthzMock.mockReturnValue({
+      decision: {
+        kind: "verified",
+        isWorkspaceAllowed: () => true,
+      },
+      roles: new Set(["policy_analyst"]),
+      sessionGeneration: 17,
+      status: "ready",
+      user: {
+        principal_type: "user",
+        tenant_id: "tenant-a",
+        user_id: "analyst-a",
+      },
+    });
+
+    renderWithRouter(
+      <AppShell>
+        <div>Run workspace</div>
+      </AppShell>,
+    );
+
+    expect(screen.getByTestId("command-palette")).toHaveAttribute(
+      "data-open",
+      "false",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "shell.header.searchWork" }),
+    );
+    expect(screen.getByTestId("command-palette")).toHaveAttribute(
+      "data-open",
+      "true",
+    );
+
+    expect(screen.getByTestId("header-verified-roles")).toHaveTextContent(
+      "policy_analyst",
+    );
+    await user.click(screen.getByRole("button", { name: "shell.header.help" }));
+    expect(
+      screen.getByRole("dialog", { name: "shell.shortcuts.dialogLabel" }),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "common.close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("shows counterfactual controls on concrete run routes", async () => {

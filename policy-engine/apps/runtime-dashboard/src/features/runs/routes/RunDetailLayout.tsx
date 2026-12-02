@@ -7,6 +7,11 @@ import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
 import { useTelemetryReadyMark } from "@/app/providers/TelemetryProvider";
 import { PrefetchButton } from "@/app/routes/PrefetchButton";
 import { PrefetchNavLink } from "@/app/routes/PrefetchNavLink";
+import {
+  getRunPanelSurfaceBySelectionSlug,
+  isSurfaceSelectionAvailable,
+} from "@/app/surfaces/surfaceRegistry";
+import { WORKSPACES } from "@/app/workspaces";
 import { buildArtifactHref } from "@/features/artifacts";
 import {
   RunInspectorProvider,
@@ -190,6 +195,25 @@ function RunInspectorContent() {
   const authzDecision = useAuthzDecision(),
     { flags } = useFeatureFlags();
   const summary = useRunInspector();
+  const selectedPanelSurface = getRunPanelSurfaceBySelectionSlug(
+    new URLSearchParams(location.search).get("surface"),
+  );
+  const selectedPanelHref = selectedPanelSurface?.resolveHref({ runId });
+  const selectedPanelPath = selectedPanelHref?.split("?", 1)[0] ?? null;
+  const selectedPanelAvailable = selectedPanelSurface
+    ? isSurfaceSelectionAvailable(selectedPanelSurface, {
+        canAccessPermission: (permission) =>
+          authzDecision.kind === "verified" && authzDecision.can(permission),
+        isFeatureEnabled: (featureFlag) => flags[featureFlag],
+        isWorkspaceAllowed: (workspaceKey) =>
+          authzDecision.kind === "verified" &&
+          authzDecision.isWorkspaceAllowed(workspaceKey),
+        isWorkspaceEnabled: (workspaceKey) => {
+          const featureFlag = WORKSPACES[workspaceKey].featureFlag;
+          return featureFlag ? flags[featureFlag] : true;
+        },
+      })
+    : false;
   const preflightReadyToRun = summary.pipeline?.preflight?.ready_to_run;
   const preflightDiagnostics = summary.pipeline?.preflight?.diagnostics;
   const temporalCursor = useMaybeTemporalCursor();
@@ -387,6 +411,119 @@ function RunInspectorContent() {
       replace: true,
     });
   }, [activeTab, navigate, runId, tabs]);
+
+  useEffect(() => {
+    const targetTestId = selectedPanelSurface?.selectionTargetTestId;
+    if (
+      !runId ||
+      !selectedPanelAvailable ||
+      selectedPanelPath !== location.pathname ||
+      !targetTestId ||
+      summary.runBootstrapPending ||
+      summary.runDetailsQuery.isLoading ||
+      summary.runDetailsQuery.isError ||
+      !summary.run?.run_id
+    ) {
+      return;
+    }
+
+    const root = document.querySelector<HTMLElement>(
+      '[data-testid="run-detail-page"]',
+    );
+    if (!root) {
+      return;
+    }
+
+    const findTarget = () => {
+      const target = Array.from(
+        root.querySelectorAll<HTMLElement>("[data-testid]"),
+      ).find((element) => element.dataset.testid === targetTestId);
+      return target ?? null;
+    };
+
+    const initialNavigation = window.performance.getEntriesByType(
+      "navigation",
+    )[0] as PerformanceNavigationTiming | undefined;
+    const initialScrollBehavior: ScrollBehavior | undefined =
+      initialNavigation?.type === "reload" ? "instant" : undefined;
+    let cancelled = false;
+    let frameId: number | null = null;
+    let observer: MutationObserver | null = null;
+
+    const requestFrame = (callback: () => void) =>
+      typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(callback)
+        : window.setTimeout(callback, 0);
+    const cancelFrame = (id: number) => {
+      if (typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(id);
+      } else {
+        window.clearTimeout(id);
+      }
+    };
+    const scrollToTarget = (behavior?: ScrollBehavior) => {
+      const target = findTarget();
+      if (!target) {
+        return false;
+      }
+
+      target.scrollIntoView?.({
+        block: "start",
+        ...(behavior ? { behavior } : {}),
+      });
+      return true;
+    };
+    const scheduleScrollToTarget = (behavior?: ScrollBehavior) => {
+      if (frameId !== null) {
+        cancelFrame(frameId);
+      }
+      frameId = requestFrame(() => {
+        frameId = requestFrame(() => {
+          frameId = null;
+          if (cancelled) {
+            return;
+          }
+          if (scrollToTarget(behavior)) {
+            observer?.disconnect();
+          }
+        });
+      });
+    };
+    const onPageShow = () => scheduleScrollToTarget("instant");
+
+    window.addEventListener("pageshow", onPageShow);
+    if (!findTarget()) {
+      observer = new MutationObserver(() => {
+        if (findTarget()) {
+          observer?.disconnect();
+          scheduleScrollToTarget(initialScrollBehavior);
+        }
+      });
+      observer.observe(root, { childList: true, subtree: true });
+    }
+    scheduleScrollToTarget(initialScrollBehavior);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("pageshow", onPageShow);
+      observer?.disconnect();
+      if (frameId !== null) {
+        cancelFrame(frameId);
+      }
+    };
+  }, [
+    location.key,
+    location.pathname,
+    location.search,
+    runId,
+    selectedPanelAvailable,
+    selectedPanelPath,
+    selectedPanelSurface,
+    summary.run?.run_id,
+    summary.runBootstrapPending,
+    summary.runDetailsQuery.isError,
+    summary.runDetailsQuery.isLoading,
+  ]);
 
   if (!runId) {
     return <Card>{t("pages.runs.requiredRunId")}</Card>;

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { zodResolver } from "@hookform/resolvers/zod";
 import {
@@ -107,6 +108,72 @@ const EMPTY_GOVERNANCE_CONSTRAINT = {
   scope: "",
   severity: "warning",
 };
+
+const NL_PREDICTIVE_INPUTS = [
+  {
+    name: "nlDataSourceProfileSha256",
+    label: "pages.composer.predictiveInputs.snapshotProfile",
+    testId: "composer-nl-snapshot-profile",
+    placeholder: "pages.composer.placeholders.manifestProfile",
+  },
+  {
+    name: "valueDataProfileArtifactId",
+    label: "pages.composer.predictiveInputs.valueProfile",
+    testId: "composer-nl-value-profile-id",
+    placeholder: "pages.composer.predictiveInputs.artifactId",
+  },
+  {
+    name: "valueDataProfileSha256",
+    label: "pages.composer.predictiveInputs.valueProfileProfile",
+    testId: "composer-nl-value-profile-digest",
+    placeholder: "pages.composer.placeholders.manifestProfile",
+  },
+  {
+    name: "valueDataUnitId",
+    label: "pages.composer.predictiveInputs.unit",
+    testId: "composer-nl-value-unit",
+    placeholder: "pages.composer.predictiveInputs.unitPlaceholder",
+  },
+  {
+    name: "modelSpecArtifactId",
+    label: "pages.composer.predictiveInputs.modelSpec",
+    testId: "composer-nl-model-spec-id",
+    placeholder: "pages.composer.predictiveInputs.artifactId",
+  },
+  {
+    name: "modelSpecProfileSha256",
+    label: "pages.composer.predictiveInputs.modelSpecProfile",
+    testId: "composer-nl-model-spec-digest",
+    placeholder: "pages.composer.placeholders.manifestProfile",
+  },
+  {
+    name: "policySpecArtifactId",
+    label: "pages.composer.predictiveInputs.policySpec",
+    testId: "composer-nl-policy-spec-id",
+    placeholder: "pages.composer.predictiveInputs.artifactId",
+  },
+  {
+    name: "policySpecProfileSha256",
+    label: "pages.composer.predictiveInputs.policySpecProfile",
+    testId: "composer-nl-policy-spec-digest",
+    placeholder: "pages.composer.placeholders.manifestProfile",
+  },
+  {
+    name: "calibrationRuleArtifactId",
+    label: "pages.composer.predictiveInputs.calibrationRule",
+    testId: "composer-nl-rule-id",
+    placeholder: "pages.composer.predictiveInputs.artifactId",
+  },
+  {
+    name: "calibrationRuleProfileSha256",
+    label: "pages.composer.predictiveInputs.calibrationRuleProfile",
+    testId: "composer-nl-rule-digest",
+    placeholder: "pages.composer.placeholders.manifestProfile",
+  },
+] as const;
+
+const NL_PREDICTIVE_VALIDATION_FIELDS: (keyof NaturalLanguageLaunchFormInputValues)[] =
+  ["nlDataSourceRef", ...NL_PREDICTIVE_INPUTS.map(({ name }) => name)];
 
 function providerBadge(provider: string) {
   const normalized = provider.toLowerCase();
@@ -399,8 +466,63 @@ function ModelProfileCard({
   );
 }
 
-function FieldError({ message }: { message?: string }) {
-  return message ? <p className="text-danger mt-2 text-xs">{message}</p> : null;
+function FieldError({ id, message }: { id?: string; message?: string }) {
+  return message ? (
+    <p id={id} className="text-danger mt-2 text-xs">
+      {message}
+    </p>
+  ) : null;
+}
+
+function fieldErrorAttributes(id: string, invalid: boolean) {
+  return {
+    "aria-invalid": invalid || undefined,
+    "aria-describedby": invalid ? id : undefined,
+  };
+}
+
+function ComposerValidationSummary<FieldName extends string>({
+  fields,
+  onSelectField,
+}: {
+  fields: readonly (readonly [
+    name: FieldName,
+    label: string,
+    invalid: boolean,
+  ])[];
+  onSelectField: (name: FieldName) => void;
+}) {
+  const { t } = useI18n();
+  const titleId = useId();
+  const invalidFields = fields.filter(([, , invalid]) => invalid);
+
+  if (invalidFields.length === 0) return null;
+
+  return (
+    <section
+      aria-labelledby={titleId}
+      className="rounded-2xl border border-current/20 p-4 text-sm"
+    >
+      <h3 id={titleId} className="font-semibold">
+        {t("pages.composer.invalidFields")}
+      </h3>
+      <ul className="mt-2 grid gap-1 sm:grid-cols-2">
+        {invalidFields.map(([name, label]) => (
+          <li key={name}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="max-w-full text-start whitespace-normal"
+              onClick={() => onSelectField(name)}
+            >
+              {label}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 function ArrayActions({ onAdd, label }: { label: string; onAdd: () => void }) {
@@ -801,6 +923,7 @@ function SummaryCards({
 function ModelSelectionRail({
   addCustomModel,
   formError,
+  inputRef,
   llmModelInput,
   llmProfiles,
   llmProfilesError,
@@ -812,6 +935,7 @@ function ModelSelectionRail({
 }: {
   addCustomModel: () => void;
   formError?: string;
+  inputRef: RefObject<HTMLInputElement | null>;
   llmModelInput: string;
   llmProfiles: ModelProfileInfo[];
   llmProfilesError: unknown;
@@ -842,9 +966,14 @@ function ModelSelectionRail({
       <div className="flex gap-2">
         <Input
           type="text"
+          ref={inputRef}
           value={llmModelInput}
           onChange={(event) => onModelInputChange(event.target.value)}
           aria-label={t("pages.composer.modelComparison")}
+          {...fieldErrorAttributes(
+            "nl-selected-models-error",
+            Boolean(formError),
+          )}
           placeholder={t("pages.composer.modelPlaceholder")}
           className="border-white/10 bg-white/10 text-white placeholder:text-white/40"
         />
@@ -852,7 +981,7 @@ function ModelSelectionRail({
           {t("pages.composer.addModel")}
         </Button>
       </div>
-      {formError ? <p className="text-danger text-xs">{formError}</p> : null}
+      <FieldError id="nl-selected-models-error" message={formError} />
       {llmProfilesLoading ? (
         <PanelSkeleton rows={3} className="border-0 bg-transparent p-0" />
       ) : null}
@@ -1622,8 +1751,10 @@ export function WorkflowComposerSection({
     control: form.control,
     name: "dataSourceType",
   });
-  const dataSourceProfileError =
-    form.formState.errors.dataSourceProfileSha256?.message;
+  const dataSourceSupportsProfile =
+    dataSourceType === "view" || dataSourceType === "bindings";
+  const { errors } = form.formState;
+  const dataSourceProfileError = errors.dataSourceProfileSha256?.message;
   const workflowFieldError = (message: string | undefined) =>
     message === "pages.composer.artifactIdInvalid"
       ? t("pages.composer.artifactIdInvalid")
@@ -1714,6 +1845,36 @@ export function WorkflowComposerSection({
         />
 
         <form className="space-y-5" inert={conflict !== null} onSubmit={submit}>
+          <ComposerValidationSummary
+            fields={[
+              [
+                "dataSourceRef",
+                t("pages.composer.dataSourceBinding"),
+                Boolean(errors.dataSourceRef),
+              ],
+              [
+                "dataSourceProfileSha256",
+                t("pages.composer.dataSource.profileSha256"),
+                dataSourceSupportsProfile && Boolean(dataSourceProfileError),
+              ],
+              [
+                "trinityRef",
+                t("pages.composer.trinityBundleRef"),
+                Boolean(errors.trinityRef),
+              ],
+              [
+                "policySpecRef",
+                t("pages.composer.policySpecRef"),
+                Boolean(errors.policySpecRef),
+              ],
+              [
+                "modelSpecRef",
+                t("pages.composer.modelSpecRef"),
+                Boolean(errors.modelSpecRef),
+              ],
+            ]}
+            onSelectField={form.setFocus}
+          />
           <AtlasFormSection
             eyebrow={t("pages.composer.steps.workflow")}
             glyph="intervention"
@@ -1759,7 +1920,7 @@ export function WorkflowComposerSection({
                           shouldDirty: true,
                           shouldValidate: true,
                         });
-                        if (value !== "view") {
+                        if (dataSourceType !== value) {
                           form.setValue("dataSourceProfileSha256", "", {
                             shouldDirty: true,
                             shouldValidate: true,
@@ -1778,15 +1939,18 @@ export function WorkflowComposerSection({
                 <Input
                   id="workflow-data-source-ref"
                   {...form.register("dataSourceRef")}
+                  {...fieldErrorAttributes(
+                    "workflow-data-source-ref-error",
+                    Boolean(errors.dataSourceRef),
+                  )}
                   placeholder={t("pages.composer.placeholders.sha256")}
                   className="atlas-input--mono mt-1"
                 />
                 <FieldError
-                  message={workflowFieldError(
-                    form.formState.errors.dataSourceRef?.message,
-                  )}
+                  id="workflow-data-source-ref-error"
+                  message={workflowFieldError(errors.dataSourceRef?.message)}
                 />
-                {dataSourceType === "view" ? (
+                {dataSourceSupportsProfile ? (
                   <div className="mt-4">
                     <Label
                       htmlFor="workflow-data-source-profile"
@@ -1797,6 +1961,10 @@ export function WorkflowComposerSection({
                     <Input
                       id="workflow-data-source-profile"
                       {...form.register("dataSourceProfileSha256")}
+                      {...fieldErrorAttributes(
+                        "workflow-data-source-profile-error",
+                        Boolean(dataSourceProfileError),
+                      )}
                       data-testid="composer-data-source-profile"
                       placeholder={t(
                         "pages.composer.placeholders.manifestProfile",
@@ -1807,6 +1975,7 @@ export function WorkflowComposerSection({
                       {t("pages.composer.dataSource.profileSelectorLegacy")}
                     </p>
                     <FieldError
+                      id="workflow-data-source-profile-error"
                       message={
                         dataSourceProfileError
                           ? t(dataSourceProfileError)
@@ -1856,13 +2025,16 @@ export function WorkflowComposerSection({
                 <Input
                   id="workflow-trinity-ref"
                   {...form.register("trinityRef")}
+                  {...fieldErrorAttributes(
+                    "workflow-trinity-ref-error",
+                    Boolean(errors.trinityRef),
+                  )}
                   placeholder={t("pages.composer.placeholders.trinity")}
                   className="atlas-input--mono mt-3"
                 />
                 <FieldError
-                  message={workflowFieldError(
-                    form.formState.errors.trinityRef?.message,
-                  )}
+                  id="workflow-trinity-ref-error"
+                  message={workflowFieldError(errors.trinityRef?.message)}
                 />
               </div>
               <div className="rounded-[22px] border border-[rgba(23,25,29,0.06)] bg-white/58 p-4">
@@ -1875,13 +2047,16 @@ export function WorkflowComposerSection({
                 <Input
                   id="workflow-policy-spec-ref"
                   {...form.register("policySpecRef")}
+                  {...fieldErrorAttributes(
+                    "workflow-policy-spec-ref-error",
+                    Boolean(errors.policySpecRef),
+                  )}
                   placeholder={t("pages.composer.placeholders.policySpec")}
                   className="atlas-input--mono mt-3"
                 />
                 <FieldError
-                  message={workflowFieldError(
-                    form.formState.errors.policySpecRef?.message,
-                  )}
+                  id="workflow-policy-spec-ref-error"
+                  message={workflowFieldError(errors.policySpecRef?.message)}
                 />
               </div>
               <div className="rounded-[22px] border border-[rgba(23,25,29,0.06)] bg-white/58 p-4">
@@ -1894,13 +2069,16 @@ export function WorkflowComposerSection({
                 <Input
                   id="workflow-model-spec-ref"
                   {...form.register("modelSpecRef")}
+                  {...fieldErrorAttributes(
+                    "workflow-model-spec-ref-error",
+                    Boolean(errors.modelSpecRef),
+                  )}
                   placeholder={t("pages.composer.placeholders.modelSpec")}
                   className="atlas-input--mono mt-3"
                 />
                 <FieldError
-                  message={workflowFieldError(
-                    form.formState.errors.modelSpecRef?.message,
-                  )}
+                  id="workflow-model-spec-ref-error"
+                  message={workflowFieldError(errors.modelSpecRef?.message)}
                 />
               </div>
             </div>
@@ -2063,7 +2241,10 @@ export function NaturalLanguageComposerSection({
     ],
   );
   const navigate = useNavigate();
-  const defaults = useMemo(() => buildNaturalLanguageDefaults(t), [t]);
+  // Locale changes update labels, not the persisted form's initial content.
+  // Keeping this owner stable prevents the draft effect from resetting an
+  // in-progress form when the translation function changes identity.
+  const [defaults] = useState(() => buildNaturalLanguageDefaults(t));
   const form = useForm<
     NaturalLanguageLaunchFormInputValues,
     unknown,
@@ -2134,6 +2315,12 @@ export function NaturalLanguageComposerSection({
   const experimentReady =
     budgetScope === "metered_paid_producers_and_bounded_candidate" &&
     !budgetInvalid;
+  const { errors } = form.formState;
+  const predictiveDetails = useRef<HTMLDetailsElement>(null);
+  const modelInput = useRef<HTMLInputElement>(null);
+  const predictiveBundleInvalid =
+    Boolean(errors.nlDataSourceRef) ||
+    NL_PREDICTIVE_INPUTS.some(({ name }) => Boolean(errors[name]));
   const [llmModelInput, setLlmModelInput] = useState("");
   const selectedProfiles = useMemo(
     () =>
@@ -2142,6 +2329,20 @@ export function NaturalLanguageComposerSection({
       ),
     [llmProfiles, selectedLlmModels],
   );
+
+  function focusInvalidField(name: keyof NaturalLanguageLaunchFormInputValues) {
+    if (name === "selectedLlmModels") {
+      modelInput.current?.focus();
+      return;
+    }
+    if (
+      NL_PREDICTIVE_INPUTS.some((field) => field.name === name) &&
+      predictiveDetails.current
+    ) {
+      predictiveDetails.current.open = true;
+    }
+    form.setFocus(name);
+  }
 
   const removeOutput = useCallback(
     (index: number) => {
@@ -2258,6 +2459,46 @@ export function NaturalLanguageComposerSection({
           inert={conflict !== null}
           onSubmit={submit}
         >
+          <ComposerValidationSummary
+            fields={[
+              [
+                "nlRequest",
+                t("pages.composer.nlBrief"),
+                Boolean(errors.nlRequest),
+              ],
+              [
+                "nlDataSourceRef",
+                t("pages.composer.dataSourceBinding"),
+                Boolean(errors.nlDataSourceRef),
+              ],
+              ...NL_PREDICTIVE_INPUTS.map(
+                ({ name, label }) =>
+                  [name, t(label), Boolean(errors[name])] as const,
+              ),
+              [
+                "maxIterations",
+                t("pages.composer.maxIterations"),
+                Boolean(errors.maxIterations),
+              ],
+              [
+                "maxParallelModels",
+                t("pages.composer.maxParallelModels"),
+                multimodelEnabled && Boolean(errors.maxParallelModels),
+              ],
+              ["runBudgetUsd", t("pages.composer.runBudgetUsd"), budgetInvalid],
+              [
+                "boundedCandidateExperiment",
+                t("pages.composer.candidateExperiment.label"),
+                experimentSelected && !experimentReady,
+              ],
+              [
+                "selectedLlmModels",
+                t("pages.composer.modelComparison"),
+                Boolean(errors.selectedLlmModels),
+              ],
+            ]}
+            onSelectField={focusInvalidField}
+          />
           <AtlasFormSection
             eyebrow={t("pages.composer.steps.workflow")}
             glyph="counterfactual"
@@ -2265,7 +2506,7 @@ export function NaturalLanguageComposerSection({
             description={t("pages.composer.stepBodies.workflow")}
             tone="accent"
           >
-            <div className="rounded-[22px] border border-[rgba(23,25,29,0.06)] bg-white/58 p-4">
+            <div className="bg-surface rounded-[22px] border border-[rgba(23,25,29,0.06)] p-4">
               <Label htmlFor="composer-nl-brief" className="eyebrow">
                 {t("pages.composer.nlBrief")}
               </Label>
@@ -2273,6 +2514,10 @@ export function NaturalLanguageComposerSection({
                 id="composer-nl-brief"
                 {...form.register("nlRequest")}
                 data-testid="composer-nl-brief"
+                {...fieldErrorAttributes(
+                  "nl-brief-error",
+                  Boolean(errors.nlRequest),
+                )}
                 rows={5}
                 maxLength={10_000}
                 placeholder={t("pages.composer.nlBriefPlaceholder")}
@@ -2280,7 +2525,8 @@ export function NaturalLanguageComposerSection({
               />
               <div className="text-muted mt-2 flex items-center justify-between gap-3 text-xs">
                 <FieldError
-                  message={form.formState.errors.nlRequest?.message}
+                  id="nl-brief-error"
+                  message={errors.nlRequest?.message}
                 />
                 <span>{(nlRequest ?? "").length}/10000</span>
               </div>
@@ -2342,12 +2588,29 @@ export function NaturalLanguageComposerSection({
                 </Label>
                 <Input
                   id="composer-nl-data-snapshot"
-                  {...form.register("nlDataSourceRef")}
+                  {...form.register("nlDataSourceRef", {
+                    deps: NL_PREDICTIVE_VALIDATION_FIELDS,
+                  })}
                   data-testid="composer-nl-data-snapshot"
+                  {...fieldErrorAttributes(
+                    "nl-predictive-validation-error",
+                    Boolean(errors.nlDataSourceRef),
+                  )}
                   placeholder={t("pages.composer.placeholders.dataSnapshot")}
                   className="atlas-input--mono mt-1"
                 />
-                <details className="border-subtle mt-4 rounded-xl border p-3">
+                {predictiveBundleInvalid ? (
+                  <FieldError
+                    id="nl-predictive-validation-error"
+                    message={t(
+                      "pages.composer.predictiveInputs.bundleIncomplete",
+                    )}
+                  />
+                ) : null}
+                <details
+                  ref={predictiveDetails}
+                  className="border-subtle mt-4 rounded-xl border p-3"
+                >
                   <summary className="cursor-pointer text-sm font-semibold">
                     {t("pages.composer.predictiveInputs.title")}
                   </summary>
@@ -2355,137 +2618,29 @@ export function NaturalLanguageComposerSection({
                     {t("pages.composer.predictiveInputs.description")}
                   </p>
                   <div className="mt-3 grid gap-3 md:grid-cols-2">
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t("pages.composer.predictiveInputs.snapshotProfile")}
-                      </span>
-                      <Input
-                        {...form.register("nlDataSourceProfileSha256")}
-                        data-testid="composer-nl-snapshot-profile"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.placeholders.manifestProfile",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t("pages.composer.predictiveInputs.valueProfile")}
-                      </span>
-                      <Input
-                        {...form.register("valueDataProfileArtifactId")}
-                        data-testid="composer-nl-value-profile-id"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.predictiveInputs.artifactId",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t(
-                          "pages.composer.predictiveInputs.valueProfileProfile",
-                        )}
-                      </span>
-                      <Input
-                        {...form.register("valueDataProfileSha256")}
-                        data-testid="composer-nl-value-profile-digest"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.placeholders.manifestProfile",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>{t("pages.composer.predictiveInputs.unit")}</span>
-                      <Input
-                        {...form.register("valueDataUnitId")}
-                        data-testid="composer-nl-value-unit"
-                        placeholder={t(
-                          "pages.composer.predictiveInputs.unitPlaceholder",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t("pages.composer.predictiveInputs.modelSpec")}
-                      </span>
-                      <Input
-                        {...form.register("modelSpecArtifactId")}
-                        data-testid="composer-nl-model-spec-id"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.predictiveInputs.artifactId",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t("pages.composer.predictiveInputs.modelSpecProfile")}
-                      </span>
-                      <Input
-                        {...form.register("modelSpecProfileSha256")}
-                        data-testid="composer-nl-model-spec-digest"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.placeholders.manifestProfile",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t("pages.composer.predictiveInputs.policySpec")}
-                      </span>
-                      <Input
-                        {...form.register("policySpecArtifactId")}
-                        data-testid="composer-nl-policy-spec-id"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.predictiveInputs.artifactId",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t("pages.composer.predictiveInputs.policySpecProfile")}
-                      </span>
-                      <Input
-                        {...form.register("policySpecProfileSha256")}
-                        data-testid="composer-nl-policy-spec-digest"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.placeholders.manifestProfile",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t("pages.composer.predictiveInputs.calibrationRule")}
-                      </span>
-                      <Input
-                        {...form.register("calibrationRuleArtifactId")}
-                        data-testid="composer-nl-rule-id"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.predictiveInputs.artifactId",
-                        )}
-                      />
-                    </label>
-                    <label className="space-y-1 text-xs">
-                      <span>
-                        {t(
-                          "pages.composer.predictiveInputs.calibrationRuleProfile",
-                        )}
-                      </span>
-                      <Input
-                        {...form.register("calibrationRuleProfileSha256")}
-                        data-testid="composer-nl-rule-digest"
-                        className="atlas-input--mono"
-                        placeholder={t(
-                          "pages.composer.placeholders.manifestProfile",
-                        )}
-                      />
-                    </label>
+                    {NL_PREDICTIVE_INPUTS.map(
+                      ({ name, label, testId, placeholder }) => (
+                        <label key={name} className="space-y-1 text-xs">
+                          <span>{t(label)}</span>
+                          <Input
+                            {...form.register(name, {
+                              deps: NL_PREDICTIVE_VALIDATION_FIELDS,
+                            })}
+                            data-testid={testId}
+                            className={
+                              name === "valueDataUnitId"
+                                ? undefined
+                                : "atlas-input--mono"
+                            }
+                            placeholder={t(placeholder)}
+                            {...fieldErrorAttributes(
+                              "nl-predictive-validation-error",
+                              Boolean(errors[name]),
+                            )}
+                          />
+                        </label>
+                      ),
+                    )}
                   </div>
                 </details>
               </div>
@@ -2513,6 +2668,14 @@ export function NaturalLanguageComposerSection({
                   max={maxIterationsConstraint}
                   {...form.register("maxIterations", { valueAsNumber: true })}
                   className="mt-3"
+                  {...fieldErrorAttributes(
+                    "nl-max-iterations-error",
+                    Boolean(errors.maxIterations),
+                  )}
+                />
+                <FieldError
+                  id="nl-max-iterations-error"
+                  message={errors.maxIterations?.message}
                 />
               </div>
               <div className="rounded-[22px] border border-[rgba(23,25,29,0.06)] bg-white/58 p-4">
@@ -2532,6 +2695,14 @@ export function NaturalLanguageComposerSection({
                     valueAsNumber: true,
                   })}
                   className="mt-3"
+                  {...fieldErrorAttributes(
+                    "nl-max-parallel-models-error",
+                    Boolean(errors.maxParallelModels),
+                  )}
+                />
+                <FieldError
+                  id="nl-max-parallel-models-error"
+                  message={errors.maxParallelModels?.message}
                 />
               </div>
               <div className="rounded-[22px] border border-[rgba(23,25,29,0.06)] bg-white/58 p-4">
@@ -2734,7 +2905,8 @@ export function NaturalLanguageComposerSection({
         />
         <ModelSelectionRail
           addCustomModel={addCustomModel}
-          formError={form.formState.errors.selectedLlmModels?.message}
+          formError={errors.selectedLlmModels?.message}
+          inputRef={modelInput}
           llmModelInput={llmModelInput}
           llmProfiles={llmProfiles}
           llmProfilesError={llmProfilesError}

@@ -24,7 +24,7 @@ import {
   createCapabilitySearchRequest,
   useCapabilitySearch,
 } from "@/api/hooks/useCapabilitySearch";
-import { useAuthzDecision } from "@/app/authz/AuthzProvider";
+import { useAuthzDecision, useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import {
   CommandDialog,
   CommandEmpty,
@@ -36,6 +36,11 @@ import {
   CommandShortcut,
 } from "@polisyos/atlas-ui";
 import { useDensity } from "@/app/providers/DensityProvider";
+import {
+  composerRouteHandle,
+  listComposerDrafts,
+  type ComposerDraftListResult,
+} from "@/features/composer";
 import { useFeatureFlags } from "@/app/providers/FeatureFlagProvider";
 import { useTheme } from "@/app/providers/ThemeProvider";
 import {
@@ -105,19 +110,36 @@ function SurfaceCommandItem({
   );
 }
 
-export function CommandPalette() {
-  const [open, setOpen] = useState(false);
+type CommandPaletteProps = Readonly<{
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}>;
+
+export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
+  const [localOpen, setLocalOpen] = useState(false);
+  const isOpen = open ?? localOpen;
+  const setOpen = useCallback(
+    (next: boolean | ((current: boolean) => boolean)) => {
+      const resolved = typeof next === "function" ? next(isOpen) : next;
+      if (open === undefined) {
+        setLocalOpen(resolved);
+      }
+      onOpenChange?.(resolved);
+    },
+    [isOpen, onOpenChange, open],
+  );
   const [capabilityQuery, setCapabilityQuery] = useState("");
   const location = useLocation();
   const navigate = useNavigate();
   const authzDecision = useAuthzDecision();
+  const authz = useMaybeAuthz();
   const { flags } = useFeatureFlags();
   const { t } = useI18n();
   const { resolvedTheme, toggleTheme } = useTheme();
   const { cycleDensity, density } = useDensity();
   const commandPaletteEnabled = flags.enableCommandPalette;
   const capabilitySearchActive =
-    commandPaletteEnabled && open && capabilityQuery.trim().length > 0;
+    commandPaletteEnabled && isOpen && capabilityQuery.trim().length > 0;
   const capabilitySearchRequest = useMemo(
     () =>
       createCapabilitySearchRequest(
@@ -144,6 +166,68 @@ export function CommandPalette() {
   const capabilityCandidates = capabilityResponse?.results ?? [];
   const observedAtLabel = t("epochChrome.observedAt");
 
+  const draftTenantId =
+    authz?.status === "ready" &&
+    authz.decision.kind === "verified" &&
+    authz.decision.isWorkspaceAllowed("scenarioComposer") &&
+    authz.user?.principal_type === "user"
+      ? authz.user.tenant_id
+      : null;
+  const draftUserId = draftTenantId ? (authz?.user?.user_id ?? null) : null;
+  const draftSessionGeneration =
+    draftTenantId && draftUserId ? authz?.sessionGeneration : null;
+  const draftScopeKey =
+    draftTenantId &&
+    draftUserId &&
+    draftSessionGeneration !== null &&
+    draftSessionGeneration !== undefined
+      ? JSON.stringify([draftTenantId, draftUserId, draftSessionGeneration])
+      : null;
+  const canDiscoverDrafts = draftScopeKey !== null;
+  const [draftListState, setDraftListState] = useState<{
+    identity: string;
+    result: ComposerDraftListResult | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (
+      !isOpen ||
+      !canDiscoverDrafts ||
+      !draftScopeKey ||
+      !draftTenantId ||
+      !draftUserId
+    ) {
+      setDraftListState(null);
+      return;
+    }
+
+    let current = true;
+    setDraftListState({ identity: draftScopeKey, result: null });
+    void listComposerDrafts({ tenantId: draftTenantId, userId: draftUserId })
+      .then((result) => {
+        if (current) {
+          setDraftListState({ identity: draftScopeKey, result });
+        }
+      })
+      .catch(() => {
+        if (current) {
+          setDraftListState({
+            identity: draftScopeKey,
+            result: { status: "unavailable" },
+          });
+        }
+      });
+    return () => {
+      current = false;
+    };
+  }, [canDiscoverDrafts, draftScopeKey, draftTenantId, draftUserId, isOpen]);
+  const currentDraftResult =
+    canDiscoverDrafts && draftListState?.identity === draftScopeKey
+      ? draftListState.result
+      : null;
+  const savedDrafts =
+    currentDraftResult?.status === "available" ? currentDraftResult.drafts : [];
+
   useGlobalShortcut(
     "command-palette",
     { key: "k", meta: true },
@@ -153,7 +237,7 @@ export function CommandPalette() {
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -162,7 +246,7 @@ export function CommandPalette() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open]);
+  }, [isOpen]);
 
   const runCommand = useCallback((command: () => void) => {
     setOpen(false);
@@ -210,7 +294,7 @@ export function CommandPalette() {
 
   return (
     <CommandDialog
-      open={open}
+      open={isOpen}
       onOpenChange={setOpen}
       title={t("shared.ui.command.paletteTitle")}
       closeLabel={t("common.close")}
@@ -276,6 +360,67 @@ export function CommandPalette() {
                   }
                 />
               ))}
+            </CommandGroup>
+          </>
+        ) : null}
+
+        {isOpen && canDiscoverDrafts ? (
+          <>
+            <CommandSeparator />
+            <CommandGroup heading={t("commandPalette.savedDrafts")}>
+              {currentDraftResult === null ? (
+                <CommandItem disabled>
+                  <span role="status">{t("common.loading")}</span>
+                </CommandItem>
+              ) : currentDraftResult.status === "unavailable" ? (
+                <CommandItem disabled>
+                  <span role="status">
+                    {t("commandPalette.draftsUnavailable")}
+                  </span>
+                </CommandItem>
+              ) : savedDrafts.length === 0 ? (
+                <CommandItem disabled>
+                  <span>{t("commandPalette.noSavedDrafts")}</span>
+                </CommandItem>
+              ) : (
+                savedDrafts.map((draft) => {
+                  const modeLabel = t(
+                    draft.mode === "nl"
+                      ? "pages.composer.naturalLanguage"
+                      : "pages.composer.workflow",
+                  );
+                  const brief =
+                    draft.mode === "nl" && "nlRequest" in draft.values
+                      ? draft.values.nlRequest.trim()
+                      : draft.values.executionIntent.trim();
+                  const label = [
+                    modeLabel,
+                    brief || t("pages.composer.title"),
+                    draft.fromRunId,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <CommandItem
+                      key={`${draft.key}:${draft.updatedAt}`}
+                      value={`${label} ${draft.key}`}
+                      onSelect={() =>
+                        runCommand(() => {
+                          void navigate(
+                            composerRouteHandle.buildHref({
+                              mode: draft.mode,
+                              fromRun: draft.fromRunId,
+                            }),
+                          );
+                        })
+                      }
+                    >
+                      <FlaskConical />
+                      <span>{label}</span>
+                    </CommandItem>
+                  );
+                })
+              )}
             </CommandGroup>
           </>
         ) : null}

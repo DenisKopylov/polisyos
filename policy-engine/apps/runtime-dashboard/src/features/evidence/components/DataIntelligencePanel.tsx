@@ -4,9 +4,13 @@ import { useDataIndexStats } from "@/api/hooks/useDataIndexStats";
 import { useDataPromotionCandidates } from "@/api/hooks/useDataPromotionCandidates";
 import { useDiscoverDataSources } from "@/api/hooks/useDiscoverDataSources";
 import { usePreviewFetchPlan } from "@/api/hooks/usePreviewFetchPlan";
-import { useResolveDataNeeds } from "@/api/hooks/useResolveDataNeeds";
+import {
+  useResolveDataNeeds,
+  type DataResolveRequest,
+} from "@/api/hooks/useResolveDataNeeds";
 import type { components } from "@/api/types";
 import {
+  useAuthz,
   usePermission,
   useReviewCollaborationEnabled,
 } from "@/app/authz/AuthzProvider";
@@ -60,6 +64,7 @@ type CatalogRunProfile = NonNullable<
 >;
 type FetchPlan = components["schemas"]["FetchPlan"];
 type DataNeed = components["schemas"]["DataNeed"];
+type MetricCandidate = components["schemas"]["MetricCandidate"];
 type PreviewPlacement =
   | { kind: "context"; runId: string | null }
   | { kind: "resolved" };
@@ -182,6 +187,16 @@ export default function DataIntelligencePanel({
   const { t, label } = useI18n();
   const { confirm } = useAlertDialog();
   const { pushToast } = useToast();
+  const authz = useAuthz();
+  const resolverScope =
+    authz.status === "ready" && authz.user
+      ? JSON.stringify([
+          authz.user.tenant_id,
+          authz.user.cell_id,
+          authz.user.user_id,
+          authz.sessionGeneration,
+        ])
+      : null;
   const canReviewEvidence = usePermission("evidence.review");
   const canApprovePromotions = usePermission("evidence.promotions.approve");
   const canRejectPromotions = usePermission("evidence.promotions.reject");
@@ -189,6 +204,7 @@ export default function DataIntelligencePanel({
   const promotionReviewSurfaceRef = useRef<HTMLDivElement | null>(null);
 
   const [metric, setMetric] = useState("");
+  const metricInput = useRef<HTMLInputElement>(null);
   const [geography, setGeography] = useState("");
   const [timeStart, setTimeStart] = useState("");
   const [timeEnd, setTimeEnd] = useState("");
@@ -324,7 +340,41 @@ export default function DataIntelligencePanel({
     timeStart,
   ]);
 
+  const resolveRequest = useMemo<DataResolveRequest | null>(
+    () =>
+      currentNeed && resolverScope
+        ? {
+            data_needs: [currentNeed],
+            mode: modeSelection,
+            allow_explore_fallback: allowExploreFallback,
+            ...(catalogRunProfile
+              ? { catalog_run_profile: catalogRunProfile }
+              : {}),
+          }
+        : null,
+    [
+      currentNeed,
+      resolverScope,
+      modeSelection,
+      allowExploreFallback,
+      catalogRunProfile,
+    ],
+  );
   const resolvedPlans = resolveMutation.data?.fetch_plans ?? [];
+  const metricOptions = new Map<string, MetricCandidate[]>();
+  if (
+    mode === "workspace" &&
+    canReviewEvidence &&
+    resolveRequest !== null &&
+    resolveMutation.variables === resolveRequest &&
+    resolvedPlans.length === 0
+  ) {
+    for (const candidate of resolveMutation.data?.candidates ?? []) {
+      const sources = metricOptions.get(candidate.metric_id);
+      if (sources) sources.push(candidate);
+      else metricOptions.set(candidate.metric_id, [candidate]);
+    }
+  }
   const discoverCandidates = discoverMutation.data?.candidates ?? [];
   const promotionRunContext = mode === "context" ? runContext : null;
   const promotionQueue: RunEvidencePromotion[] = promotionRunContext
@@ -461,15 +511,10 @@ export default function DataIntelligencePanel({
   }
 
   function handleResolve() {
-    if (!currentNeed || !canReviewEvidence) {
+    if (!resolveRequest || !canReviewEvidence) {
       return;
     }
-    resolveMutation.mutate({
-      data_needs: [currentNeed],
-      mode: modeSelection,
-      allow_explore_fallback: allowExploreFallback,
-      ...(catalogRunProfile ? { catalog_run_profile: catalogRunProfile } : {}),
-    });
+    resolveMutation.mutate(resolveRequest);
   }
 
   function handleDiscover() {
@@ -804,6 +849,7 @@ export default function DataIntelligencePanel({
             </Label>
             <Input
               id="evidence-metric-input"
+              ref={metricInput}
               type="text"
               value={metric}
               onChange={(event) => setMetric(event.target.value)}
@@ -1212,6 +1258,52 @@ export default function DataIntelligencePanel({
                   <li key={`${warning}-${index}`}>{warning}</li>
                 ))}
               </ul>
+            ) : null}
+            {metricOptions.size > 0 ? (
+              <div className="space-y-2 text-xs">
+                <p className="font-semibold">
+                  {t("panels.dataIntelligence.resolvedMetricCandidates")}
+                </p>
+                <ul className="space-y-2">
+                  {Array.from(metricOptions, ([metricId, sources]) => (
+                    <li
+                      key={metricId}
+                      className="border-line rounded-lg border p-2"
+                    >
+                      <p className="font-mono break-all">{metricId}</p>
+                      <ul className="text-muted mt-1 space-y-1">
+                        {sources.map((candidate) => (
+                          <li key={candidate.candidate_id}>
+                            {candidate.connector_id} / {candidate.dataset_id}
+                            {" · "}
+                            {t("panels.dataIntelligence.catalogCandidateMeta", {
+                              confidence: formatPercent(candidate.confidence),
+                              lane: candidate.source_lane,
+                            })}
+                          </li>
+                        ))}
+                      </ul>
+                      {metricId !== currentNeed?.metric ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="max-w-full whitespace-normal"
+                          onClick={() => {
+                            setMetric(metricId);
+                            resolveMutation.reset();
+                            metricInput.current?.focus();
+                          }}
+                        >
+                          {t("panels.dataIntelligence.useMetricCandidate", {
+                            metric: metricId,
+                          })}
+                        </Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
             {resolvedPlans.map((plan) => (
               <div

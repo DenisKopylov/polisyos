@@ -1,6 +1,7 @@
 import { useLocation } from "react-router-dom";
+import { CircleHelp, Search } from "lucide-react";
 
-import { useAuthzDecision } from "@/app/authz/AuthzProvider";
+import { useAuthzDecision, useMaybeAuthz } from "@/app/authz/AuthzProvider";
 import {
   createCapabilitySearchRequest,
   useCapabilitySearch,
@@ -39,7 +40,12 @@ function resolveHealthBadge(status: string | undefined, unavailable: string) {
   return <Badge kind="neutral">{unavailable}</Badge>;
 }
 
-export default function Header() {
+type HeaderProps = Readonly<{
+  onOpenHelp?: () => void;
+  onOpenSearch?: () => void;
+}>;
+
+export default function Header({ onOpenHelp, onOpenSearch }: HeaderProps) {
   const location = useLocation();
   const healthQuery = useHealth();
   const capabilitySearchQuery = useCapabilitySearch(
@@ -48,6 +54,7 @@ export default function Header() {
   const runsQuery = useRunsSample();
   const runsLive = useRunsLiveStatus();
   const authzDecision = useAuthzDecision();
+  const authz = useMaybeAuthz();
   const { flags } = useFeatureFlags();
   const { isClerk, mode } = useInterfaceMode();
   const atlasEnabled = flags.enableAtlasV2;
@@ -86,6 +93,12 @@ export default function Header() {
   const liveUpdatedAt = runsLive.lastEventAt
     ? formatTime(runsLive.lastEventAt, locale)
     : null;
+  const verifiedRoles =
+    authz?.status === "ready" &&
+    authz.decision.kind === "verified" &&
+    authz.user?.principal_type === "user"
+      ? [...authz.roles].sort()
+      : null;
 
   return (
     <header className="topbar" data-testid="shell-header">
@@ -112,6 +125,23 @@ export default function Header() {
       </div>
 
       <div className="topbar-actions">
+        {onOpenSearch && flags.enableCommandPalette ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={onOpenSearch}
+          >
+            <Search aria-hidden="true" />
+            <span>{t("shell.header.searchWork")}</span>
+          </Button>
+        ) : null}
+        {onOpenHelp ? (
+          <Button type="button" size="sm" variant="ghost" onClick={onOpenHelp}>
+            <CircleHelp aria-hidden="true" />
+            <span>{t("shell.header.help")}</span>
+          </Button>
+        ) : null}
         {!isClerk && (
           <>
             {healthQuery.isLoading ? (
@@ -171,6 +201,23 @@ export default function Header() {
             </div>
           </>
         )}
+        <Badge
+          kind="neutral"
+          data-testid="header-verified-roles"
+          data-role-state={
+            verifiedRoles === null
+              ? "unverified"
+              : verifiedRoles.length === 0
+                ? "not_reported"
+                : "verified"
+          }
+        >
+          {verifiedRoles === null
+            ? t("shell.header.roleUnverified")
+            : verifiedRoles.length === 0
+              ? t("shell.header.roleNotReported")
+              : `${t("shell.header.verifiedRoles")}: ${verifiedRoles.join(", ")}`}
+        </Badge>
         <Button
           type="button"
           size="sm"

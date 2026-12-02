@@ -68,6 +68,12 @@ describe("GlobalShortcuts component contract", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("renders help when the shell controls it as open", () => {
+    renderWithProviders(<GlobalShortcuts open />);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.getByRole("dialog")).toHaveTextContent("Scenario Composer");
+  });
+
   it("persists sidebar and density actions and applies theme changes", () => {
     renderWithProviders(<GlobalShortcuts />);
     fireEvent.keyDown(window, { key: "b", metaKey: true });

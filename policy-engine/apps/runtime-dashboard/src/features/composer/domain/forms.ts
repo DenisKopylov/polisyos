@@ -68,7 +68,7 @@ function validateWorkflowProfileSelection(
   },
   context: z.RefinementCtx,
 ) {
-  if (values.dataSourceProfileSha256 && values.dataSourceType !== "view") {
+  if (values.dataSourceProfileSha256 && values.dataSourceType === "snapshot") {
     context.addIssue({
       code: "custom",
       message: "pages.composer.dataSource.profileSelectorRequiresView",
@@ -251,14 +251,6 @@ export function buildWorkflowLaunchRequest(
   },
 ): WorkflowRunRequest {
   const validatedValues = workflowLaunchSchema.parse(values);
-  const selectedProfile = validatedValues.dataSourceProfileSha256.trim();
-  const sourceKey =
-    validatedValues.dataSourceType === "snapshot"
-      ? "data_snapshot_ref"
-      : validatedValues.dataSourceType === "bindings"
-        ? "input_bindings_ref"
-        : "data_view_request_ref";
-
   const params: Record<string, unknown> = {
     operator_intent: validatedValues.executionIntent.trim() || null,
     expected_outputs: toExpectedOutputSpecs(validatedValues.expectedOutputs),
@@ -278,19 +270,34 @@ export function buildWorkflowLaunchRequest(
     }
   }
 
-  const dataSource: WorkflowRunRequest["data_source"] =
-    validatedValues.dataSourceType === "view" && selectedProfile
-      ? {
-          data_view_request_ref: {
-            artifact_id: validatedValues.dataSourceRef.trim(),
-            kind: "ir.data_view_request",
-            media_type: "application/json",
-            manifest_profile_sha256: selectedProfile,
-          },
-        }
-      : ({
-          [sourceKey]: validatedValues.dataSourceRef.trim(),
-        } as WorkflowRunRequest["data_source"]);
+  const sourceArtifactId = validatedValues.dataSourceRef;
+  const selectedProfile = validatedValues.dataSourceProfileSha256;
+  const profileRef = {
+    artifact_id: sourceArtifactId,
+    media_type: "application/json",
+    manifest_profile_sha256: selectedProfile,
+  } as const;
+
+  let dataSource: WorkflowRunRequest["data_source"];
+  switch (validatedValues.dataSourceType) {
+    case "snapshot":
+      dataSource = { data_snapshot_ref: sourceArtifactId };
+      break;
+    case "bindings":
+      dataSource = {
+        input_bindings_ref: selectedProfile
+          ? { ...profileRef, kind: "foundry.input_bindings" }
+          : sourceArtifactId,
+      };
+      break;
+    case "view":
+      dataSource = {
+        data_view_request_ref: selectedProfile
+          ? { ...profileRef, kind: "ir.data_view_request" }
+          : sourceArtifactId,
+      };
+      break;
+  }
 
   const body: WorkflowRunRequest = {
     mode: "workflow",

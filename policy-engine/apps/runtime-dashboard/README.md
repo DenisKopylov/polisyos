@@ -247,6 +247,14 @@ artifact read cache keys also include the verified session generation,
 tenant, cell, principal, and access scope. A reader with a different scope
 must load the selected profile in that scope before seeing these views.
 
+When the ordinary read of a selected DecisionPacket refuses authority, the
+inspector can request the exact candidate causal projection. It renders the
+fresh authenticated projection in the card and print-ready reading view. Both
+present the estimate, reported interval, source profiles, methods, cohorts,
+period counts, outcome measurement status, and limitations. The candidate view
+uses its own cache key and withdraws a result when the selected report can no
+longer be reconciled.
+
 The predictive-calibration reader validates each run GET response and rejects
 an incomplete selected Core manifest reference; an explicit write invalidates
 that reader. These views present the Runtime owner's status and limitations

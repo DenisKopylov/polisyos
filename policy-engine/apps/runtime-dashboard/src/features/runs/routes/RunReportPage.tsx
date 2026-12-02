@@ -15,6 +15,9 @@ import {
   type RunPaperSemanticNode,
 } from "@/features/runs/domain/runPaperPresentation";
 import { useI18n } from "@/shared/i18n/LocaleProvider";
+import { formatDate } from "@/shared/i18n/formatters/date";
+import { formatNumber } from "@/shared/i18n/formatters/number";
+import type { ProductLocale } from "@/shared/i18n/locale";
 import { coreRunIdFromDetails } from "@/features/runs/routes/useRunDetailSummary";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import {
@@ -44,7 +47,36 @@ function PaperFact({
   );
 }
 
-function semanticNodeValue(node: RunPaperSemanticNode): string {
+const runPaperTimestampFormat = {
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  month: "short",
+  second: "2-digit",
+  timeZone: "UTC",
+  timeZoneName: "short",
+  year: "numeric",
+} satisfies Intl.DateTimeFormatOptions;
+
+function isRunPaperTimestampPath(path: string): boolean {
+  return (
+    path === "/run/started_at" ||
+    path === "/run/finished_at" ||
+    /^\/caseRecord(?:\/[^/]+)*\/as_of$/u.test(path)
+  );
+}
+
+function formatRunPaperTimestamp(
+  value: string | null | undefined,
+  locale: ProductLocale,
+): string | null | undefined {
+  return value ? formatDate(value, locale, runPaperTimestampFormat) : value;
+}
+
+function semanticNodeValue(
+  node: RunPaperSemanticNode,
+  locale: ProductLocale,
+): string {
   switch (node.kind) {
     case "array":
       return `[array:${String(node.length)}]`;
@@ -53,9 +85,16 @@ function semanticNodeValue(node: RunPaperSemanticNode): string {
     case "null":
       return "null";
     case "boolean":
-    case "number":
-    case "string":
       return String(node.value);
+    case "string":
+      if (isRunPaperTimestampPath(node.path)) {
+        return formatRunPaperTimestamp(node.value, locale) ?? node.value;
+      }
+      return String(node.value);
+    case "number":
+      return node.path === "/run/duration_ms" && Number.isFinite(node.value)
+        ? formatNumber(node.value, { maximumFractionDigits: 0 }, locale)
+        : String(node.value);
   }
 }
 
@@ -318,15 +357,24 @@ function RunPaperDocument({
   epochSemantics: EpochSemantics;
   packet: RunPaperPacket;
 }) {
-  const { t } = useI18n();
+  const { label, locale, t } = useI18n();
   const paper = presentRunPaper(packet);
   const semanticRoster = buildRunPaperSemanticRoster(paper);
+  const displayEpochSemantics = epochSemantics.asOf
+    ? {
+        ...epochSemantics,
+        asOf:
+          formatRunPaperTimestamp(epochSemantics.asOf, locale) ??
+          epochSemantics.asOf,
+      }
+    : epochSemantics;
   return (
     <Card
       className="run-paper-document space-y-6 print:shadow-none"
       data-paper-payload="run-paper"
       data-print-document="true"
       data-run-paper-document="true"
+      data-run-paper-display-locale={locale}
       data-testid="run-paper-document"
     >
       <header
@@ -345,10 +393,19 @@ function RunPaperDocument({
         data-testid="run-paper-time-semantics"
       >
         <TimeSemanticsLabel
-          epochSemantics={epochSemantics}
-          payloadAsOf={epochProjection?.owner_as_of}
-          txAt={epochProjection?.temporal_scope.tx_at}
-          validAt={epochProjection?.temporal_scope.valid_at}
+          epochSemantics={displayEpochSemantics}
+          payloadAsOf={formatRunPaperTimestamp(
+            epochProjection?.owner_as_of,
+            locale,
+          )}
+          txAt={formatRunPaperTimestamp(
+            epochProjection?.temporal_scope.tx_at,
+            locale,
+          )}
+          validAt={formatRunPaperTimestamp(
+            epochProjection?.temporal_scope.valid_at,
+            locale,
+          )}
         />
       </section>
 
@@ -405,7 +462,7 @@ function RunPaperDocument({
           <PaperFact
             field="run.status"
             label={t("pages.runs.report.paper.fields.status")}
-            value={paper.run.status}
+            value={label("runStatuses", paper.run.status)}
           />
           <PaperFact
             field="run.run_terminality"
@@ -433,14 +490,20 @@ function RunPaperDocument({
             <PaperFact
               field="run.started_at"
               label={t("pages.runs.report.paper.fields.startedAt")}
-              value={paper.run.started_at}
+              value={
+                formatRunPaperTimestamp(paper.run.started_at, locale) ??
+                paper.run.started_at
+              }
             />
           ) : null}
           {paper.run.finished_at ? (
             <PaperFact
               field="run.finished_at"
               label={t("pages.runs.report.paper.fields.finishedAt")}
-              value={paper.run.finished_at}
+              value={
+                formatRunPaperTimestamp(paper.run.finished_at, locale) ??
+                paper.run.finished_at
+              }
             />
           ) : null}
           {paper.run.duration_ms !== null &&
@@ -448,7 +511,11 @@ function RunPaperDocument({
             <PaperFact
               field="run.duration_ms"
               label={t("pages.runs.report.paper.fields.durationMs")}
-              value={paper.run.duration_ms}
+              value={formatNumber(
+                paper.run.duration_ms,
+                { maximumFractionDigits: 0 },
+                locale,
+              )}
             />
           ) : null}
         </dl>
@@ -541,7 +608,7 @@ function RunPaperDocument({
               key={node.path || "/"}
             >
               <dt className="break-all">{node.path || "/"}</dt>
-              <dd className="break-all">{semanticNodeValue(node)}</dd>
+              <dd className="break-all">{semanticNodeValue(node, locale)}</dd>
             </div>
           ))}
         </dl>

@@ -1,8 +1,9 @@
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-const { useRunsSampleMock } = vi.hoisted(() => ({
+const { useRunsSampleMock, useMaybeAuthzMock } = vi.hoisted(() => ({
   useRunsSampleMock: vi.fn(),
+  useMaybeAuthzMock: vi.fn(),
 }));
 
 vi.mock("@/features/runs", () => ({
@@ -24,6 +25,7 @@ vi.mock("@/app/authz/AuthzProvider", () => ({
     isWorkspaceAllowed: () => true,
     kind: "verified",
   }),
+  useMaybeAuthz: () => useMaybeAuthzMock(),
 }));
 vi.mock("@/app/providers/FeatureFlagProvider", () => ({
   useFeatureFlags: () => ({ flags: { enableAtlasV2: false } }),
@@ -68,6 +70,16 @@ import {
 } from "@/shared/ui/temporal/TimeSemanticsLabel";
 import Header from "./Header";
 
+beforeEach(() => {
+  useMaybeAuthzMock.mockReturnValue({
+    decision: { kind: "unknown" },
+    roles: new Set<string>(),
+    sessionGeneration: null,
+    status: "loading",
+    user: undefined,
+  });
+});
+
 function renderHeader() {
   return render(
     <MemoryRouter initialEntries={["/runs"]}>
@@ -102,6 +114,70 @@ function expectReviewEpochNonreceipt() {
 }
 
 describe("Header", () => {
+  it("shows only roles from the currently verified user identity", () => {
+    useRunsSampleMock.mockReturnValue({ data: undefined });
+    useMaybeAuthzMock.mockReturnValue({
+      decision: { kind: "verified" },
+      roles: new Set(["policy_analyst", "reviewer"]),
+      sessionGeneration: 17,
+      status: "ready",
+      user: {
+        principal_type: "user",
+        tenant_id: "tenant-a",
+        user_id: "analyst-a",
+      },
+    });
+
+    renderHeader();
+
+    expect(screen.getByTestId("header-verified-roles")).toHaveAttribute(
+      "data-role-state",
+      "verified",
+    );
+    expect(screen.getByTestId("header-verified-roles")).toHaveTextContent(
+      "policy_analyst, reviewer",
+    );
+  });
+
+  it("distinguishes a verified empty role set from an unverified identity", () => {
+    useRunsSampleMock.mockReturnValue({ data: undefined });
+    useMaybeAuthzMock.mockReturnValue({
+      decision: { kind: "verified" },
+      roles: new Set<string>(),
+      sessionGeneration: 17,
+      status: "ready",
+      user: {
+        principal_type: "user",
+        tenant_id: "tenant-a",
+        user_id: "analyst-a",
+      },
+    });
+    const view = renderHeader();
+    expect(screen.getByTestId("header-verified-roles")).toHaveAttribute(
+      "data-role-state",
+      "not_reported",
+    );
+    expect(screen.getByText("shell.header.roleNotReported")).toBeVisible();
+
+    useMaybeAuthzMock.mockReturnValue({
+      decision: { kind: "unknown" },
+      roles: new Set<string>(),
+      sessionGeneration: null,
+      status: "unverified",
+      user: undefined,
+    });
+    view.rerender(
+      <MemoryRouter initialEntries={["/runs"]}>
+        <Header />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId("header-verified-roles")).toHaveAttribute(
+      "data-role-state",
+      "unverified",
+    );
+    expect(screen.getByText("shell.header.roleUnverified")).toBeVisible();
+  });
+
   it("does not present a stable review queue when owner facts are absent", () => {
     useRunsSampleMock.mockReturnValue({ data: undefined });
 

@@ -600,9 +600,15 @@ const E02_CLOSEOUT_LOCALE_KEYS = new Set([
   "shared.a11y.contrastEnforcer.truncation",
   "labels.runStatuses.ok",
   "labels.runStatuses.partial",
+  "common.admissionRecovery.continuation.requestPause",
+  "common.admissionRecovery.continuation.pauseRequested",
+  "common.admissionRecovery.continuation.pausedAfterN5",
+  "common.admissionRecovery.continuation.selectedCheckpoint",
+  "common.admissionRecovery.continuation.resumeSameRun",
+  "common.admissionRecovery.continuation.checkpointUnavailable",
 ]);
 const E02_CLOSEOUT_RU_LEAF_VALUE_SHA256 =
-  "2b7d985e7460f0c5fe20a624a872622846c27becf473d99510bfd03448c3d35f";
+  "6b18f16e87a65d7ab051bf60bd835280366dec8ea1452302fb7a50ce8f136d20";
 // E02 closeout and its follow-up repairs add copy to the two active catalogs.
 const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   ...E02_CLOSEOUT_LOCALE_KEYS,
@@ -1843,7 +1849,7 @@ const RU_E02_EXTENSION_KEY_COUNT = 452;
 const RU_E02_EXTENSION_KEY_SET_SHA256 =
   "2c5306e03a47585d28ae42c1b0ecca601183a9950bb680595fbd0485ec9df3a1";
 const RU_E02_EXTENSION_VALUE_SHA256 =
-  "d770f95ab3a9317fcb2a93dcf7da1ffce1367c589d355d1f3d345e62eb480762";
+  "17f6960b0d6b0646f24349da89b8e253eec392902bb579c172ef22a42c960df0";
 
 function isBaselineRuE02ExtensionPath(path: string): boolean {
   return (

@@ -7,6 +7,7 @@ import {
 import {
   deleteComposerDraftRecord,
   loadComposerDraftRecord,
+  loadComposerDraftRecordsForScope,
   saveComposerDraftRecord,
   updateComposerDraftRecord,
   type ComposerDraftStorageDecision,
@@ -38,6 +39,9 @@ type ComposerDraftBaseline =
   | { status: "missing" };
 export type ComposerDraftLoadResult =
   | ComposerDraftBaseline
+  | { status: "unavailable" };
+export type ComposerDraftListResult =
+  | { status: "available"; drafts: readonly ComposerDraftRecord[] }
   | { status: "unavailable" };
 type ComposerDraftFieldConflict = Readonly<{
   path: readonly (string | number)[];
@@ -71,6 +75,7 @@ export type ComposerDraftValueMerge = Readonly<{
 export type ComposerDraftDatabasePort = Readonly<{
   delete: (key: string) => Promise<void>;
   get: (key: string) => Promise<unknown>;
+  listByPrefix?: (prefix: string) => Promise<readonly unknown[]>;
   put: (record: StoredComposerDraft) => Promise<void>;
   update?: <Result>(
     key: string,
@@ -82,7 +87,8 @@ const COMPOSER_DRAFT_TTL_MS = 24 * 60 * 60 * 1_000;
 const COMPOSER_DRAFT_FAMILY = "composer-draft" as const;
 
 const workflowDraftValuesSchema = workflowLaunchDraftSchema;
-const naturalLanguageDraftValuesSchema = naturalLanguageLaunchSchema
+const naturalLanguageDraftValuesSchema = z
+  .object(naturalLanguageLaunchSchema.shape)
   .safeExtend({
     nlRequest: z.string(),
     selectedLlmModels: z.array(
@@ -482,6 +488,7 @@ export function createComposerDraftRepository(config?: {
   const database: ComposerDraftDatabasePort = config?.database ?? {
     delete: deleteComposerDraftRecord,
     get: loadComposerDraftRecord,
+    listByPrefix: loadComposerDraftRecordsForScope,
     put: saveComposerDraftRecord,
     update: updateComposerDraftRecord,
   };
@@ -596,6 +603,54 @@ export function createComposerDraftRepository(config?: {
   ): Promise<ComposerDraftRecord | null> {
     const result = await loadResult(scope, key);
     return result.status === "found" ? result.draft : null;
+  }
+
+  async function list(
+    scope: AuthorityLocalScope | null | undefined,
+  ): Promise<ComposerDraftListResult> {
+    const prefix = owner.keyPrefix({ scope });
+    const listByPrefix = database.listByPrefix;
+    if (!prefix || !scope || !listByPrefix) {
+      return { status: "unavailable" };
+    }
+
+    try {
+      const records = await listByPrefix(prefix);
+      const drafts: ComposerDraftRecord[] = [];
+      for (const candidate of records) {
+        const stored = storedComposerDraftSchema.safeParse(candidate);
+        if (!stored.success || !stored.data.key.startsWith(prefix)) {
+          continue;
+        }
+
+        let slot: string;
+        try {
+          slot = decodeURIComponent(stored.data.key.slice(prefix.length));
+        } catch {
+          continue;
+        }
+        if (!slot || owner.key({ scope, slot }) !== stored.data.key) {
+          continue;
+        }
+
+        const decoded = decodeStoredDraft(
+          candidate,
+          stored.data.key,
+          scope,
+          slot,
+        );
+        if (decoded.status === "found") {
+          drafts.push(decoded.draft);
+        }
+      }
+      drafts.sort(
+        (left, right) =>
+          right.updatedAt - left.updatedAt || left.key.localeCompare(right.key),
+      );
+      return { status: "available", drafts: Object.freeze(drafts) };
+    } catch {
+      return { status: "unavailable" };
+    }
   }
 
   async function save(
@@ -824,6 +879,7 @@ export function createComposerDraftRepository(config?: {
     delete: remove,
     load,
     loadResult,
+    list,
     mergeAndSave,
     save,
     saveChanges,
@@ -844,6 +900,13 @@ export function loadComposerDraftResult(
   key: string,
 ) {
   return composerDraftRepository.loadResult(scope, key);
+}
+
+/** Lists only valid, unexpired drafts for the supplied verified identity. */
+export function listComposerDrafts(
+  scope: AuthorityLocalScope | null | undefined,
+) {
+  return composerDraftRepository.list(scope);
 }
 
 export function saveComposerDraft(

@@ -5,18 +5,19 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { presentRunPaper } from "@/features/runs/domain/runPaperPresentation";
 import { decodeRunPaperDom } from "@/test/runPaperDomTwin";
+import { formatDate } from "@/shared/i18n/formatters/date";
 import {
   availableRunPaperCaseFixture,
   runPaperPacketFixture,
 } from "@/test/fixtures/runPaper";
 
-const { useAuthzDecisionMock, useRunDetailsMock, useRunPaperMock } = vi.hoisted(
-  () => ({
+const { locale, useAuthzDecisionMock, useRunDetailsMock, useRunPaperMock } =
+  vi.hoisted(() => ({
+    locale: { value: "en" as "en" | "uk" },
     useAuthzDecisionMock: vi.fn(),
     useRunDetailsMock: vi.fn(),
     useRunPaperMock: vi.fn(),
-  }),
-);
+  }));
 
 vi.mock("@/app/authz/AuthzProvider", () => ({
   useAuthzDecision: () => useAuthzDecisionMock(),
@@ -32,12 +33,20 @@ vi.mock("@/api/hooks/useRunDetails", () => ({
 
 vi.mock("@/shared/i18n/LocaleProvider", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/i18n/LocaleProvider")>()),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({
+    label: (_map: string, value: string) => value,
+    locale: locale.value,
+    t: (key: string) => key,
+  }),
 }));
 
 import RunReportPage from "./RunReportPage";
 
-function renderPacket(packet = runPaperPacketFixture()) {
+function renderPacket(
+  packet = runPaperPacketFixture(),
+  displayLocale: "en" | "uk" = "en",
+) {
+  locale.value = displayLocale;
   useAuthzDecisionMock.mockReturnValue({
     can: (permission: string) => permission === "runs.review",
     kind: "verified",
@@ -103,6 +112,198 @@ describe("RunReportPage MACHINE/rendered-DOM parity", () => {
       expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
     },
   );
+
+  it.each(["en", "uk"] as const)(
+    "localizes typed report dates and duration for %s while retaining exact raw facts",
+    (displayLocale) => {
+      const packet = runPaperPacketFixture({
+        case_record: availableRunPaperCaseFixture(),
+      });
+      const { container } = renderPacket(packet, displayLocale);
+      const documentRoot = screen.getByTestId("run-paper-document");
+      const semanticRoster = required(
+        container,
+        "[data-run-paper-semantic-roster]",
+      );
+      expect(documentRoot).toHaveAttribute(
+        "data-run-paper-display-locale",
+        displayLocale,
+      );
+
+      const startedNode = required(
+        semanticRoster,
+        '[data-run-paper-path="/run/started_at"]',
+      );
+      const startedRaw = JSON.parse(
+        startedNode.getAttribute("data-run-paper-raw") ?? "null",
+      ) as { value: string };
+      expect(startedRaw.value).toBe(packet.run.started_at);
+      expect(startedNode.querySelector("dd")?.textContent).toBe(
+        formatDate(packet.run.started_at, displayLocale, {
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          month: "short",
+          second: "2-digit",
+          timeZone: "UTC",
+          timeZoneName: "short",
+          year: "numeric",
+        }),
+      );
+      expect(startedNode.querySelector("dd")?.textContent).not.toBe(
+        packet.run.started_at,
+      );
+
+      const finishedNode = required(
+        semanticRoster,
+        '[data-run-paper-path="/run/finished_at"]',
+      );
+      expect(finishedNode.querySelector("dd")?.textContent).toBe(
+        formatDate(packet.run.finished_at, displayLocale, {
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          month: "short",
+          second: "2-digit",
+          timeZone: "UTC",
+          timeZoneName: "short",
+          year: "numeric",
+        }),
+      );
+
+      const caseAsOfNode = required(
+        semanticRoster,
+        '[data-run-paper-path="/caseRecord/blockers/0/source_bindings/0/as_of"]',
+      );
+      expect(caseAsOfNode.querySelector("dd")?.textContent).toBe(
+        formatDate(
+          availableRunPaperCaseFixture().blockers[0]?.source_bindings[0]?.as_of,
+          displayLocale,
+          {
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+            month: "short",
+            second: "2-digit",
+            timeZone: "UTC",
+            timeZoneName: "short",
+            year: "numeric",
+          },
+        ),
+      );
+
+      const durationNode = required(
+        semanticRoster,
+        '[data-run-paper-path="/run/duration_ms"]',
+      );
+      expect(durationNode.getAttribute("data-run-paper-raw")).toBe(
+        JSON.stringify({
+          kind: "number",
+          path: "/run/duration_ms",
+          value: packet.run.duration_ms,
+        }),
+      );
+      expect(durationNode.querySelector("dd")?.textContent).toBe(
+        new Intl.NumberFormat(displayLocale === "en" ? "en-US" : "uk-UA", {
+          maximumFractionDigits: 0,
+        }).format(packet.run.duration_ms ?? 0),
+      );
+      expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
+    },
+  );
+
+  it("keeps missing and invalid typed presentation values honest", () => {
+    const packet = runPaperPacketFixture();
+    Reflect.set(packet.run, "started_at", "not-a-date");
+    Reflect.set(packet.run, "finished_at", null);
+    Reflect.set(packet.run, "duration_ms", 0);
+    const { container } = renderPacket(packet, "uk");
+    const documentRoot = screen.getByTestId("run-paper-document");
+
+    expect(
+      required(documentRoot, '[data-run-paper-field="run.started_at"]'),
+    ).toHaveTextContent("not-a-date");
+    expect(
+      documentRoot.querySelector('[data-run-paper-field="run.finished_at"]'),
+    ).not.toBeInTheDocument();
+    expect(
+      required(documentRoot, '[data-run-paper-field="run.duration_ms"]'),
+    ).toHaveTextContent("0");
+    expect(
+      required(
+        container,
+        '[data-run-paper-path="/run/finished_at"]',
+      ).getAttribute("data-run-paper-raw"),
+    ).toBe(JSON.stringify({ kind: "null", path: "/run/finished_at" }));
+    expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
+  });
+
+  it("omits null timestamp and duration facts while retaining null raw values", () => {
+    const packet = runPaperPacketFixture();
+    Reflect.set(packet.run, "started_at", null);
+    Reflect.set(packet.run, "finished_at", null);
+    Reflect.set(packet.run, "duration_ms", null);
+    const { container } = renderPacket(packet, "uk");
+    const documentRoot = screen.getByTestId("run-paper-document");
+
+    for (const field of [
+      "run.started_at",
+      "run.finished_at",
+      "run.duration_ms",
+    ]) {
+      expect(
+        documentRoot.querySelector(`[data-run-paper-field="${field}"]`),
+      ).not.toBeInTheDocument();
+      expect(
+        required(
+          container,
+          `[data-run-paper-path="/${field.replace(".", "/")}"]`,
+        ).getAttribute("data-run-paper-raw"),
+      ).toBe(
+        JSON.stringify({
+          kind: "null",
+          path: `/${field.replace(".", "/")}`,
+        }),
+      );
+    }
+    expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
+  });
+
+  it("rejects raw typed-value changes behind a localized rendered value", () => {
+    const packet = runPaperPacketFixture();
+    const { container } = renderPacket(packet, "uk");
+    const startedNode = required(
+      container,
+      '[data-run-paper-path="/run/started_at"]',
+    );
+    expect(decodeRunPaperDom(container)).toEqual(presentRunPaper(packet));
+
+    startedNode.setAttribute(
+      "data-run-paper-raw",
+      JSON.stringify({
+        kind: "string",
+        path: "/run/started_at",
+        value: "2026-08-22T10:00:00Z",
+      }),
+    );
+
+    expect(() => decodeRunPaperDom(container)).toThrow(
+      "Run paper semantic raw fact does not match printed text",
+    );
+  });
+
+  it("rejects an unrecognized human display locale", () => {
+    const packet = runPaperPacketFixture();
+    const { container } = renderPacket(packet, "en");
+    required(container, "[data-run-paper-document]").setAttribute(
+      "data-run-paper-display-locale",
+      "fr",
+    );
+
+    expect(() => decodeRunPaperDom(container)).toThrow(
+      "Run paper display locale is invalid",
+    );
+  });
 
   it.each([
     {

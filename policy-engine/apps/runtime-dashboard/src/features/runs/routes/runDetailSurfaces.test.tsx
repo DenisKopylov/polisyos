@@ -644,6 +644,38 @@ function renderNestedRunDetail(path: string) {
   );
 }
 
+function captureScrollIntoView() {
+  const original = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollIntoView",
+  );
+  const targets: HTMLElement[] = [];
+  const options: Array<ScrollIntoViewOptions | undefined> = [];
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: function (this: HTMLElement, value?: ScrollIntoViewOptions) {
+      targets.push(this);
+      options.push(value);
+    },
+  });
+
+  return {
+    restore() {
+      if (original) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "scrollIntoView",
+          original,
+        );
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    },
+    targets,
+    options,
+  };
+}
+
 describe("run detail surfaces", () => {
   beforeEach(() => {
     const summary = createSummary();
@@ -1184,6 +1216,45 @@ describe("run detail surfaces", () => {
       );
     },
   );
+
+  it("scrolls a permitted registered selection to its mounted owner", async () => {
+    const scroll = captureScrollIntoView();
+    try {
+      useRunInspectorMock.mockReturnValue(createSummary());
+      renderNestedRunDetail("/runs/run-1/overview?surface=reading-onboarding");
+
+      const target = await screen.findByTestId("reading-onboarding-panel");
+      await waitFor(() => expect(scroll.targets).toEqual([target]));
+      window.dispatchEvent(new Event("pageshow"));
+      await waitFor(() => expect(scroll.targets).toEqual([target, target]));
+      expect(scroll.options[1]).toEqual({
+        behavior: "instant",
+        block: "start",
+      });
+    } finally {
+      scroll.restore();
+    }
+  });
+
+  it("does not scroll to a mounted selection denied by an ancestor permission", async () => {
+    const scroll = captureScrollIntoView();
+    try {
+      useRunInspectorMock.mockReturnValue(createSummary());
+      useAuthzDecisionMock.mockReturnValue({
+        can: (permission: string) => permission !== "evidence.review",
+        isWorkspaceAllowed: () => true,
+        kind: "verified",
+      });
+      renderNestedRunDetail("/runs/run-1/overview?surface=coverage-map");
+
+      expect(
+        await screen.findByTestId("coverage-caveat-panel"),
+      ).toBeInTheDocument();
+      expect(scroll.targets).toEqual([]);
+    } finally {
+      scroll.restore();
+    }
+  });
 
   it("denies protected run controls while keeping permission-free run chrome", async () => {
     useAuthzMock.mockReturnValue(null);

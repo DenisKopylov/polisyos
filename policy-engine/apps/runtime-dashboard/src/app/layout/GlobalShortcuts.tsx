@@ -106,13 +106,28 @@ function formatCombo(combo: ShortcutEntry["combo"]) {
 // Global shortcuts provider
 // ---------------------------------------------------------------------------
 
-export function GlobalShortcuts() {
+type GlobalShortcutsProps = Readonly<{
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}>;
+
+export function GlobalShortcuts({ open, onOpenChange }: GlobalShortcutsProps) {
   const navigate = useNavigate();
   const toggleSidebar = usePreferencesStore((s) => s.toggleSidebar);
   const { cycleDensity } = useDensity();
   const { t } = useOptionalI18n();
   const { toggleTheme } = useTheme();
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [localHelpOpen, setLocalHelpOpen] = useState(false);
+  const helpOpen = open ?? localHelpOpen;
+  const setHelpOpen = useCallback(
+    (next: boolean) => {
+      if (open === undefined) {
+        setLocalHelpOpen(next);
+      }
+      onOpenChange?.(next);
+    },
+    [onOpenChange, open],
+  );
 
   const shortcuts: ShortcutEntry[] = [
     // Navigation: Cmd+1 through Cmd+6
@@ -192,7 +207,7 @@ export function GlobalShortcuts() {
       combo: { key: "?" },
       label: "Show keyboard shortcuts",
       group: "General",
-      handler: useCallback(() => setHelpOpen(true), []),
+      handler: useCallback(() => setHelpOpen(true), [setHelpOpen]),
     },
     {
       id: "appearance.toggleTheme",

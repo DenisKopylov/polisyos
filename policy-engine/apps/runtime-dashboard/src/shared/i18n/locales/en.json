@@ -68,6 +68,14 @@
       "ru": "Русский"
     },
     "admissionRecovery": {
+      "continuation": {
+        "checkpointUnavailable": "The job is paused. Runtime could not verify its selected checkpoint, so resume is unavailable.",
+        "requestPause": "Pause after the current candidate calculation",
+        "pauseRequested": "Pause requested. The job is running until its selected N5 checkpoint is confirmed.",
+        "pausedAfterN5": "Paused after the candidate calculation. This run is incomplete.",
+        "selectedCheckpoint": "Selected N5 checkpoint",
+        "resumeSameRun": "Resume this run from the selected checkpoint"
+      },
       "title": "Launch recovery",
       "openRun": "Open recovered run",
       "pending": "The launch is not yet reconciled. The same request key is retained; this is not evidence that provider cost was zero. Retry only the exact same request until a server attempt, job, or terminal result is known.",
@@ -450,7 +458,7 @@
         "profileSha256": "Manifest profile SHA-256 (optional)",
         "profileSelectorLegacy": "Leave blank for the profile-free legacy string form; the reference must still be a valid SHA-256 artifact ID.",
         "profileSelectorInvalid": "Use sha256: followed by 64 lowercase hexadecimal characters.",
-        "profileSelectorRequiresView": "A manifest profile selector requires a data view request."
+        "profileSelectorRequiresView": "A manifest profile selector requires a data view request or input bindings."
       },
       "artifactIdInvalid": "Use sha256: followed by exactly 64 hexadecimal characters.",
       "placeholders": {

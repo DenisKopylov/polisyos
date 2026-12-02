@@ -5,6 +5,23 @@ export async function loadComposerDraftRecord(key: string) {
   return await database.get(COMPOSER_DRAFTS_STORE, key);
 }
 
+/** Read draft records under one already-verified owner prefix. */
+export async function loadComposerDraftRecordsForScope(prefix: string) {
+  if (
+    !prefix.startsWith("polisyos.authority-local-state.v1:composer-draft:") ||
+    !prefix.endsWith(":")
+  ) {
+    throw new TypeError("A complete Composer draft owner prefix is required.");
+  }
+  const database = await openOfflineDb();
+  try {
+    const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+    return await database.getAll(COMPOSER_DRAFTS_STORE, range);
+  } finally {
+    database.close();
+  }
+}
+
 export async function saveComposerDraftRecord(draft: { key: string }) {
   const database = await openOfflineDb();
   await database.put(COMPOSER_DRAFTS_STORE, draft);

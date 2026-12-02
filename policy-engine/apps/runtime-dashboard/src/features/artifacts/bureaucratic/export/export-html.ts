@@ -16,6 +16,11 @@ import ru from "@/shared/i18n/locales/ru.json";
 import uk from "@/shared/i18n/locales/uk.json";
 import { formatIcuMessage } from "@/shared/i18n/messages/icu-messages";
 import {
+  fromApiTemporalScope,
+  normalizeTemporalScope,
+  toApiTemporalParams,
+} from "@/shared/lib/domain/temporal";
+import {
   finiteInterval,
   finitePoint,
 } from "@/shared/ui/quantity/quantity-format";
@@ -101,6 +106,10 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
   const locale = exportLocale(document.language);
   const labels = exportLabels(locale);
   const epoch = bureaucraticEpochSemantics(document);
+  const selectedScope = describeSelectedTemporalScope(
+    document.temporal_scope,
+    labels,
+  );
   const epochText =
     epoch.kind === "nonreceipt"
       ? labels.epochUnestablished
@@ -127,6 +136,7 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
     details: [
       [labels.packetHash, document.packet_hash],
       [labels.rendered, document.render_timestamp],
+      [labels.selectedTemporalScope, selectedScope.visible],
       [labels.epochValidity, epochText],
       [labels.status, labels.documentStatus[document.status]],
     ],
@@ -139,6 +149,8 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
       "template-version": document.template.version,
       "legal-review-status": document.template.legal_review_status,
       "render-timestamp": document.render_timestamp,
+      "selected-temporal-scope": selectedScope.value,
+      "selected-temporal-scope-status": selectedScope.status,
       "epoch-semantics": formatEpochSemanticsSummary(epoch),
       "epoch-semantic-hash": epoch.projectionSemanticHash ?? "not_established",
     },
@@ -148,6 +160,26 @@ export function describeBureaucraticHtml(document: BureaucraticDocumentAST) {
         `${Math.round(share * 100)}%`,
       ],
     ),
+  };
+}
+
+function describeSelectedTemporalScope(
+  apiScope: BureaucraticDocumentAST["temporal_scope"],
+  labels: BureaucraticExportLabels,
+) {
+  const scope = normalizeTemporalScope(fromApiTemporalScope(apiScope));
+  if (!scope) {
+    return {
+      status: "not_selected",
+      value: "null",
+      visible: labels.noTemporalScopeSelected,
+    };
+  }
+  const selected = toApiTemporalParams(scope);
+  return {
+    status: "selected",
+    value: JSON.stringify(selected),
+    visible: JSON.stringify(selected),
   };
 }
 

@@ -1,6 +1,8 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 
 import {
+  compareTemporalScopes,
+  fromApiTemporalScope,
   toApiTemporalParams,
   type TemporalScope,
 } from "@/shared/lib/domain/temporal";
@@ -89,6 +91,16 @@ async function fetchBureaucraticRender(
   ) {
     throw new Error(
       "Bureaucratic render does not match the selected artifact ref",
+    );
+  }
+  if (
+    !compareTemporalScopes(
+      request.temporalScope,
+      fromApiTemporalScope(parsed.document.temporal_scope),
+    )
+  ) {
+    throw new TypeError(
+      "Bureaucratic render does not match the selected temporal scope",
     );
   }
   return parsed;

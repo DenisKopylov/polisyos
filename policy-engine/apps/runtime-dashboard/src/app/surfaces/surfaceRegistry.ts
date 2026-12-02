@@ -58,6 +58,8 @@ export type SurfaceRegistryEntry = SurfaceAvailability & {
   placement: SurfacePlacement;
   resolveHref: (context: SurfaceHrefContext) => string | null;
   routeId?: string;
+  /** Existing owner anchor for a run-panel selection; absent means no live target. */
+  selectionTargetTestId?: string;
   semanticExplanationId: string;
   visualFixtureKind?: "large-graph" | "temporal";
   workspaceKey: WorkspaceKey;
@@ -298,6 +300,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.runChoreography.label",
     parentId: "runs.workflow",
     placement: "panel",
+    selectionTargetTestId: "run-choreography-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/workflow`, { surface: "choreography" })
@@ -309,7 +312,11 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
   },
   {
     aliases: ["telemetry", "transport health", "sse"],
-    command: { enabled: true, group: "workspaceSurfaces" },
+    command: {
+      enabled: true,
+      group: "workspaceSurfaces",
+      requiresContext: "runId",
+    },
     descriptionKey: "surfaceRegistry.panels.ambientTelemetry.description",
     glyph: "transport",
     id: "runs.ambientTelemetry",
@@ -317,12 +324,13 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.ambientTelemetry.label",
     parentId: "workspace.runsDecisions",
     placement: "panel",
+    selectionTargetTestId: "ambient-telemetry-hud",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
             surface: "ambient-telemetry",
           })
-        : searchHref("/runs", { surface: "ambient-telemetry" }),
+        : null,
     routeId: "surface.runs.ambientTelemetry",
     semanticExplanationId: "surface.runs.ambientTelemetry",
     workspaceKey: "runsDecisions",
@@ -338,6 +346,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.causalAtlas.label",
     parentId: "runs.causal",
     placement: "panel",
+    selectionTargetTestId: "causal-atlas-editor",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/causal`, { surface: "causal-atlas" })
@@ -358,6 +367,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.identifiabilitySurface.label",
     parentId: "runs.causal",
     placement: "panel",
+    selectionTargetTestId: "run-detail-uncertainty-visual",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -380,6 +390,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.sensitivityAvailability.label",
     parentId: "runs.overview",
     placement: "panel",
+    selectionTargetTestId: "scientific-depth-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -422,6 +433,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.stressTestAvailability.label",
     parentId: "runs.governance",
     placement: "panel",
+    selectionTargetTestId: "scientific-depth-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -444,6 +456,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     parentId: "runs.governance",
     permissionKey: "runs.review",
     placement: "panel",
+    selectionTargetTestId: "dispute-registry-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/governance`, { surface: "disputes" })
@@ -587,6 +600,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.argumentMap.label",
     parentId: "runs.overview",
     placement: "panel",
+    selectionTargetTestId: "argument-map-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, { surface: "argument-map" })
@@ -606,6 +620,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.comprehensionLayer.label",
     parentId: "runs.overview",
     placement: "panel",
+    selectionTargetTestId: "deterministic-explanations-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -626,6 +641,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.glossaryLens.label",
     parentId: "runs.overview",
     placement: "panel",
+    selectionTargetTestId: "glossary-lens-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, { surface: "glossary-lens" })
@@ -644,6 +660,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.confidenceLadder.label",
     parentId: "runs.overview",
     placement: "panel",
+    selectionTargetTestId: "confidence-ladder-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -664,6 +681,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.modelCard.label",
     parentId: "runs.artifacts",
     placement: "panel",
+    selectionTargetTestId: "citation-model-card-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, { surface: "model-card" })
@@ -700,6 +718,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.coverageMap.label",
     parentId: "runs.evidence",
     placement: "panel",
+    selectionTargetTestId: "coverage-caveat-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, { surface: "coverage-map" })
@@ -719,6 +738,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.thresholdContract.label",
     parentId: "runs.overview",
     placement: "panel",
+    selectionTargetTestId: "threshold-contract-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -739,6 +759,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.globalTrustDial.label",
     parentId: "runs.overview",
     placement: "panel",
+    selectionTargetTestId: "operator-threshold-dial",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -760,6 +781,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     parentId: "runs.overview",
     permissionKey: "runs.review",
     placement: "panel",
+    selectionTargetTestId: "annotation-surface-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -781,6 +803,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     parentId: "runs.artifacts",
     permissionKey: "runs.review",
     placement: "panel",
+    selectionTargetTestId: "evidence-wallet-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -802,6 +825,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     parentId: "runs.overview",
     permissionKey: "runs.review",
     placement: "panel",
+    selectionTargetTestId: "reading-onboarding-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -823,6 +847,7 @@ export const PANEL_SURFACES: readonly SurfaceRegistryEntry[] = [
     labelKey: "surfaceRegistry.panels.bureaucraticForms.label",
     parentId: "runs.artifacts",
     placement: "panel",
+    selectionTargetTestId: "bureaucratic-forms-panel",
     resolveHref: ({ runId }) =>
       runId
         ? searchHref(`/runs/${runId}/overview`, {
@@ -846,6 +871,13 @@ export type CommandPaletteSurfaceEntry = SurfaceRegistryEntry & {
   href: string;
 };
 
+export type SurfaceSelectionAccessContext = {
+  canAccessPermission: (permission: SurfacePermissionKey) => boolean;
+  isFeatureEnabled: (featureFlag: FeatureFlagKey) => boolean;
+  isWorkspaceAllowed: (workspaceKey: WorkspaceKey) => boolean;
+  isWorkspaceEnabled: (workspaceKey: WorkspaceKey) => boolean;
+};
+
 function hasRequiredContext(
   surface: SurfaceRegistryEntry,
   context: SurfaceHrefContext,
@@ -857,6 +889,66 @@ function hasRequiredContext(
 
 export function getSurfaceById(surfaceId: SurfaceId) {
   return SURFACE_REGISTRY.find((surface) => surface.id === surfaceId) ?? null;
+}
+
+export function getRunPanelSurfaceBySelectionSlug(
+  selectionSlug: string | null | undefined,
+) {
+  if (!selectionSlug) {
+    return null;
+  }
+
+  const matchingSurfaces = PANEL_SURFACES.filter((surface) => {
+    if (surface.workspaceKey !== "runsDecisions") {
+      return false;
+    }
+
+    const href = surface.resolveHref({ runId: "__surface_selection__" });
+    const queryStart = href?.indexOf("?") ?? -1;
+    if (queryStart < 0 || !href) {
+      return false;
+    }
+
+    return (
+      new URLSearchParams(href.slice(queryStart + 1)).get("surface") ===
+      selectionSlug
+    );
+  });
+
+  return matchingSurfaces.length === 1 ? matchingSurfaces[0] : null;
+}
+
+export function isSurfaceSelectionAvailable(
+  surface: SurfaceRegistryEntry,
+  context: SurfaceSelectionAccessContext,
+) {
+  const visited = new Set<SurfaceId>();
+  let current: SurfaceRegistryEntry | null = surface;
+
+  while (current) {
+    if (visited.has(current.id) || !current.command.enabled) {
+      return false;
+    }
+    visited.add(current.id);
+
+    if (
+      !context.isWorkspaceEnabled(current.workspaceKey) ||
+      !context.isWorkspaceAllowed(current.workspaceKey) ||
+      (current.featureFlag && !context.isFeatureEnabled(current.featureFlag)) ||
+      (current.permissionKey &&
+        !context.canAccessPermission(current.permissionKey))
+    ) {
+      return false;
+    }
+
+    if (!current.parentId) {
+      return true;
+    }
+
+    current = getSurfaceById(current.parentId);
+  }
+
+  return false;
 }
 
 export function getSurfacesForWorkspace(workspaceKey: WorkspaceKey) {

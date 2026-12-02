@@ -27,6 +27,9 @@ from polisyos.foundry.compile.actuation import (
     resolve_program_graph_policy_binding_groups,
     validate_policy_actuation_payload,
 )
+from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
+    validate_lowered_mechanism_payload_profile,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,13 +133,10 @@ def _load_binding_groups(
         _require_selected_ref(ref, "foundry.lowered_mechanism_payload")
         _require_edge(graph_manifest, f"params:{group.apply_node_id}", ref)
         manifest = store.get_manifest(ref)
-        if manifest.artifact_schema != SchemaInfo(
-            name="polisyos.foundry.LoweredMechanismPayload", version="0.2.0"
-        ):
-            raise ValueError("program_graph_actuation_parameter_profile_unsupported")
         _require_edge(manifest, "ir", graph.ir_ref)
         payload = load_core_json_artifact(store, _core_ref(ref))
         validate_policy_actuation_payload(row, payload)
+        validate_lowered_mechanism_payload_profile(payload, manifest.artifact_schema)
     return groups
 
 

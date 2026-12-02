@@ -51,6 +51,9 @@ from polisyos.core.contracts import (
 )
 from polisyos.core.registry import RegistryBundleContent, load_registry_bundle_content
 from polisyos.foundry.contracts.specs import get_mechanism_spec, validate_mechanism_params
+from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
+    validate_lowered_mechanism_payload_profile,
+)
 from polisyos.ir.governance import ScheduleSpec, SelectorPredicate, schedule_range
 from polisyos.ir.kernel import (
     GenericUnit,
@@ -1179,15 +1182,12 @@ def _load_mechanism_payload(store: CoreJSONArtifactStore, node: ProgramNode) -> 
     if ref is None or ref.manifest_profile_sha256 is None:
         raise ValueError("model_input_mechanism_payload_ref_unselected")
     manifest = store.get_manifest(ref)
-    if (
-        manifest.kind != "foundry.lowered_mechanism_payload"
-        or manifest.artifact_schema
-        != SchemaInfo(name="polisyos.foundry.LoweredMechanismPayload", version="0.2.0")
-    ):
+    if manifest.kind != "foundry.lowered_mechanism_payload":
         raise ValueError("model_input_mechanism_payload_profile_mismatch")
     payload = load_core_json_artifact(store, ref)
     if not isinstance(payload, dict) or payload.get("mechanism_id") != node.mechanism_type:
         raise ValueError("model_input_mechanism_payload_unresolved")
+    validate_lowered_mechanism_payload_profile(payload, manifest.artifact_schema)
     return payload
 
 

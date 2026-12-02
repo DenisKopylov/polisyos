@@ -18,6 +18,9 @@ from polisyos.core.contracts import (
     ProgramGraph,
     ProgramNode,
 )
+from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
+    read_mechanism_executable_binding,
+)
 
 __all__ = (
     "PolicyActuationBindingGroup",
@@ -205,7 +208,10 @@ def validate_policy_actuation_payload(row: LoweredMechanism, payload: object) ->
     """
     if type(row) is not LoweredMechanism or type(payload) is not dict:
         raise ValueError("foundry_policy_actuation_payload_invalid")
-    if set(payload) != _LOWERED_PAYLOAD_KEYS:
+    expected_keys = _LOWERED_PAYLOAD_KEYS
+    if read_mechanism_executable_binding(payload) is not None:
+        expected_keys |= {"executable_binding"}
+    if set(payload) != expected_keys:
         raise ValueError("foundry_policy_actuation_payload_profile_mismatch")
     if type(payload["params"]) is not dict:
         raise ValueError("foundry_policy_actuation_payload_params_invalid")

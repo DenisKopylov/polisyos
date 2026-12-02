@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
+from enum import StrEnum
 from typing import Any
 
 import equinox as eqx
@@ -25,6 +26,7 @@ from polisyos.foundry.contracts.state import GlobalState
 from polisyos.foundry.execute._internal.numeric import is_jax_tracer
 from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
     create_mechanism_from_spec,
+    read_mechanism_executable_binding,
 )
 from polisyos.foundry.methods.components.merge_engine import JAXMergeEngine
 from polisyos.ir.governance.schedule import ScheduleSpec, schedule_range
@@ -46,6 +48,10 @@ from polisyos.ir.kernel import (
 from polisyos.ir.model_layer.types import SelectorOperator
 
 PendingPatchRecord = tuple[str, dict[str, Any]]
+
+
+class _DefaultFidelity(StrEnum):
+    RELAXED = "relaxed"
 
 
 @dataclass
@@ -113,7 +119,7 @@ def compile_program(
     selector_field_registry: SelectorFieldRegistry | None = None,
     base_state: GlobalState | None = None,
     parameter_loader: Callable[[Any], dict[str, Any]] | None = None,
-    force_fidelity: str | None = "relaxed",
+    force_fidelity: str | None = _DefaultFidelity.RELAXED,
     default_temperature: float | None = 1.0,
     force_override: bool = True,
 ) -> StaticBundle:
@@ -137,7 +143,8 @@ def compile_program(
             mechanism construction.
         parameter_loader: Optional callback returning `{"schedule": ..., "params": ...}`
             payloads for each node or `params_ref`.
-        force_fidelity: Optional forced mechanism fidelity mode.
+        force_fidelity: Explicit calibration fidelity override. The omitted
+            default retains the historical relaxed behavior for unpinned payloads.
         default_temperature: Default relaxed-mode temperature when the
             mechanism spec supports it.
         force_override: Whether forced fidelity/temperature should override
@@ -213,9 +220,15 @@ def compile_program(
         params = dict(payload.get("params", {}))
         priority = payload.get("priority")
         mech_spec = mechanism_registry.mechanisms.get(mechanism_type)
-        fidelity_value = "hard" if force_fidelity == "discrete" else force_fidelity
-        if force_fidelity and mech_spec and "fidelity" in mech_spec.params:
-            if force_override or "fidelity" not in params:
+        executable = read_mechanism_executable_binding(payload)
+        forced_mode = force_fidelity
+        if executable is not None and forced_mode is _DefaultFidelity.RELAXED:
+            forced_mode = None
+        fidelity_value = "hard" if forced_mode == "discrete" else forced_mode
+        override_applied = False
+        if forced_mode and mech_spec and "fidelity" in mech_spec.params:
+            override_applied = force_override or "fidelity" not in params
+            if override_applied:
                 params["fidelity"] = fidelity_value
             effective_fidelity = params.get("fidelity")
             if effective_fidelity == "discrete":
@@ -225,7 +238,7 @@ def compile_program(
             # В "discrete" режиме (=> hard) температура не должна влиять на исполнение.
             # Но если пользователь явно задал hard+temperature и override выключен,
             # мы сохраняем температуру (см. тест compile_respects_no_override).
-            if force_override and force_fidelity == "discrete":
+            if force_override and forced_mode == "discrete":
                 params.pop("temperature", None)
             if (
                 effective_fidelity == "relaxed"
@@ -240,6 +253,12 @@ def compile_program(
             n_agents=n_agents,
             n_firms=n_firms,
             mechanism_spec=mech_spec,
+            selected_fidelity=(
+                (fidelity_value if override_applied else payload.get("selected_fidelity"))
+                if executable is not None
+                else None
+            ),
+            executable_binding=executable,
         )
         selector_payload = selector
         if selector_payload is None and mask_id in mask_map:

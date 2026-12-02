@@ -150,7 +150,11 @@ from polisyos.foundry.methods.backends.circuit_breaker import BackendCircuitOpen
 from polisyos.foundry.methods.backends.dispatch import BackendNotAvailableError
 from polisyos.foundry.methods.base import SideEffectProfile, SlotType
 from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
+    RuntimeMechanismSelectionError,
+    UnsupportedRuntimeFidelityError,
     create_mechanism_from_spec,
+    read_mechanism_executable_binding,
+    validate_lowered_mechanism_payload_profile,
 )
 from polisyos.foundry.methods.components.io import validate_value_for_slot
 from polisyos.foundry.methods.exceptions import (
@@ -4767,15 +4771,25 @@ def execute_program_graph(
                 card.failure_kind.value,
                 card.error_message,
             )
-            if isinstance(exc, MethodPatchArithmeticPrecisionError) or _should_abort(
-                card, strictness
+            refusal_code = (
+                exc.code
+                if isinstance(
+                    exc, (RuntimeMechanismSelectionError, UnsupportedRuntimeFidelityError)
+                )
+                else None
+            )
+            if (
+                refusal_code is not None
+                or isinstance(exc, MethodPatchArithmeticPrecisionError)
+                or _should_abort(card, strictness)
             ):
                 occurrence_status = "failed"
+                refusal_notes = () if closed_world_inputs is None else closed_world_inputs.notes
+                if refusal_code is not None:
+                    refusal_notes = (*refusal_notes, refusal_code)
                 abort_error = MethodExecutionAbortError(
                     card,
-                    semantic_input_notes=(
-                        () if closed_world_inputs is None else closed_world_inputs.notes
-                    ),
+                    semantic_input_notes=refusal_notes,
                 )
                 abort_cause = exc
             else:
@@ -5375,6 +5389,7 @@ def _construct_program_graph_mechanism(
         n_firms=n_firms,
         mechanism_spec=mechanism_registry.mechanisms.get(mechanism_type),
         selected_fidelity=payload.get("selected_fidelity"),
+        executable_binding=read_mechanism_executable_binding(payload),
     )
     if (
         tax_rate_value is not None
@@ -6156,6 +6171,9 @@ def _load_node_payload(
             op_kind=getattr(node.op, "op_kind", None) if getattr(node, "op", None) else None,
             code="invalid_node_payload",
         )
+    if getattr(node.params_ref, "kind", None) == "foundry.lowered_mechanism_payload":
+        manifest = store.get_manifest(node.params_ref)
+        validate_lowered_mechanism_payload_profile(payload, manifest.artifact_schema)
     if not parameter_overrides:
         return payload
     node_overrides = parameter_overrides.get(str(node.node_id))

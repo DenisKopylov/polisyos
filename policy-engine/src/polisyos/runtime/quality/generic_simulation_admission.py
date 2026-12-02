@@ -857,9 +857,7 @@ class NativeModelInputUseWorldSourceRowV1(_StrictModel):
             (self.source_passport_ref, "epoch.acquisition_passport_snapshot"),
         )
         if any(
-            type(ref) is not ArtifactRef
-            or ref.kind != kind
-            or ref.manifest_profile_sha256 is None
+            type(ref) is not ArtifactRef or ref.kind != kind or ref.manifest_profile_sha256 is None
             for ref, kind in refs
         ):
             raise ValueError("native_model_input_use_world_source_ref_invalid")
@@ -877,9 +875,7 @@ class NativeModelInputUseWorldCheckpointV1(_StrictModel):
 
     ARTIFACT_KIND: ClassVar[str] = "runtime_quality.acquisition_candidate_world_checkpoint"
     ARTIFACT_MEDIA_TYPE: ClassVar[str] = "application/json"
-    ARTIFACT_SCHEMA_NAME: ClassVar[str] = (
-        "polisyos.runtime.NativeModelInputUseWorldCheckpoint"
-    )
+    ARTIFACT_SCHEMA_NAME: ClassVar[str] = "polisyos.runtime.NativeModelInputUseWorldCheckpoint"
     ARTIFACT_SCHEMA_VERSION: ClassVar[str] = "1.0"
     schema_version: Literal["polisyos.runtime.NativeModelInputUseWorldCheckpoint@1.0"] = (
         "polisyos.runtime.NativeModelInputUseWorldCheckpoint@1.0"
@@ -941,9 +937,7 @@ class NativeModelInputUseWorldCheckpointV1(_StrictModel):
             for ref, kind in refs
         ):
             raise ValueError("native_model_input_use_world_selected_ref_invalid")
-        if len(
-            {self.source_job_id, self.historical_native_action_job_id, self.action_job_id}
-        ) != 3:
+        if len({self.source_job_id, self.historical_native_action_job_id, self.action_job_id}) != 3:
             raise ValueError("native_model_input_use_world_action_scope_invalid")
         source_nodes = tuple(row.source_node_id for row in self.source_rows)
         occurrence_refs = tuple(
@@ -1799,9 +1793,7 @@ class GenericCycleSimulationAdmissionOwner:
             resolve_native_model_input_use_source_selection,
         )
 
-        return resolve_native_model_input_use_source_selection(
-            self, worker=worker, problem=problem
-        )
+        return resolve_native_model_input_use_source_selection(self, worker=worker, problem=problem)
 
     def resolve_native_model_input_use_world_selection(
         self, checkpoint_ref: ArtifactRef
@@ -1811,9 +1803,7 @@ class GenericCycleSimulationAdmissionOwner:
             replay_native_model_input_use_world_selection,
         )
 
-        return replay_native_model_input_use_world_selection(
-            self, checkpoint_ref=checkpoint_ref
-        )
+        return replay_native_model_input_use_world_selection(self, checkpoint_ref=checkpoint_ref)
 
     def resolve_native_world_handoff(
         self,
@@ -5457,10 +5447,7 @@ class GenericCycleSimulationAdmissionOwner:
             or mechanism.priority != intervention.priority
             or mechanism.inputs != node.inputs
             or mechanism.outputs != node.outputs
-            or mechanism.selected_fidelity
-            != resolve_runtime_fidelity(
-                node.mechanism_type, selection.trinity.model_spec.fidelity_level
-            ).value
+            or mechanism.selected_fidelity != node.op.params.get("selected_fidelity")
         ):
             raise CycleSubstrateContextOwnerError(
                 "generic_cycle_program_graph_n4_lowering_mismatch"
@@ -5471,12 +5458,6 @@ class GenericCycleSimulationAdmissionOwner:
             ref=params_ref,
         )
         params_manifest = self._store.get_manifest(params_ref)
-        if params_manifest.artifact_schema != artifacts.SchemaInfo(
-            name="polisyos.foundry.LoweredMechanismPayload", version="0.2.0"
-        ):
-            raise CycleSubstrateContextOwnerError(
-                "generic_cycle_program_graph_n4_lowering_mismatch"
-            )
         _require_program_graph_input(params_manifest, role="ir", ref=selection.trinity_ref)
         lowered = load_core_json_artifact(self._store, params_ref)
         if (
@@ -5487,8 +5468,22 @@ class GenericCycleSimulationAdmissionOwner:
             or lowered.get("selector") != selector
             or lowered.get("schedule") != schedule
             or lowered.get("priority") != intervention.priority
-            or lowered.get("selected_fidelity") != mechanism.selected_fidelity
         ):
+            raise CycleSubstrateContextOwnerError(
+                "generic_cycle_program_graph_n4_lowering_mismatch"
+            )
+        try:
+            fidelity = resolve_runtime_fidelity(
+                node.mechanism_type,
+                selection.trinity.model_spec.fidelity_level,
+                lowered_payload=lowered,
+                lowered_payload_schema=params_manifest.artifact_schema,
+            )
+        except (ValueError, TypeError) as exc:
+            raise CycleSubstrateContextOwnerError(
+                "generic_cycle_program_graph_n4_lowering_mismatch"
+            ) from exc
+        if fidelity.value != mechanism.selected_fidelity:
             raise CycleSubstrateContextOwnerError(
                 "generic_cycle_program_graph_n4_lowering_mismatch"
             )

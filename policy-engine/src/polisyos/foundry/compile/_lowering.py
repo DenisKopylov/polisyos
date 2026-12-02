@@ -20,8 +20,9 @@ from polisyos.core.contracts.foundry import (
     LoweredMechanism,
 )
 from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
-    has_runtime_mechanism_support,
-    resolve_runtime_fidelity,
+    LOWERED_MECHANISM_PAYLOAD_SCHEMA,
+    MissingRuntimeMechanismSupportError,
+    select_mechanism_executable_binding,
 )
 from polisyos.ir.governance.policy_spec import InterventionSpec, MechanismBinding, ParameterSpec
 from polisyos.ir.governance.policy_spec import PolicySpec as PolicySpecModel
@@ -204,13 +205,16 @@ def lower_trinity(
                 "mechanism_binding_kind_mismatch:"
                 f"{intervention.intervention_id}:{intervention.kind}!={mechanism_id}"
             )
-        if not has_runtime_mechanism_support(mechanism_id):
-            raise ValueError(f"missing_runtime_mechanism_support:{mechanism_id}")
+        try:
+            executable_binding, runtime_fidelity = select_mechanism_executable_binding(
+                mechanism_id, bundle.model_spec.fidelity_level
+            )
+        except MissingRuntimeMechanismSupportError as exc:
+            raise ValueError(f"missing_runtime_mechanism_support:{mechanism_id}") from exc
 
         linked = linked_by_intervention.get(intervention.intervention_id)
         reads_slots = list(getattr(linked, "reads_slots", []))
         writes_slots = list(getattr(linked, "writes_slots", []))
-        runtime_fidelity = resolve_runtime_fidelity(mechanism_id, bundle.model_spec.fidelity_level)
         effective_schedule = _model_dump(
             bundle.policy_spec.global_schedule or intervention.schedule
         )
@@ -230,6 +234,7 @@ def lower_trinity(
             "schedule": effective_schedule,
             "selector": _model_dump(intervention.target),
             "selected_fidelity": runtime_fidelity.value,
+            "executable_binding": executable_binding.model_dump(mode="json"),
             "legacy_kind_alias_used": synthetic,
             "notes": ["synthetic_mechanism_binding_from_kind"]
             if synthetic
@@ -240,7 +245,7 @@ def lower_trinity(
             PutOptions(
                 kind="foundry.lowered_mechanism_payload",
                 media_type="application/json",
-                schema=SchemaInfo(name="polisyos.foundry.LoweredMechanismPayload", version="0.2.0"),
+                schema=LOWERED_MECHANISM_PAYLOAD_SCHEMA,
                 inputs=[input_ref_from_artifact_ref(policy_ref, role="ir")],
             ),
             return_selected_profile=return_selected_profile,

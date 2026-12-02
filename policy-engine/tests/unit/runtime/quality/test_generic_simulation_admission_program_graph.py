@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,9 @@ from polisyos.core.contracts.foundry import (
 )
 from polisyos.core.registry import build_default_registry_bundle
 from polisyos.foundry.compile.api import compile as compile_foundry
+from polisyos.foundry.contracts.fidelity import FidelityLevel
+from polisyos.foundry.methods.catalog.mechanism.runtime import TaxSubsidyMechanismMethod
+from polisyos.foundry.methods.selection.registry import registry_scope
 from polisyos.ir.analytics.interventions import QueryTarget, identification_plan_for_intervention
 from polisyos.ir.governance.policy_spec import InterventionSpec
 from polisyos.ir.trinity import (
@@ -43,7 +46,6 @@ from polisyos.runtime.quality.design_problem import (
     NLProvenance,
     OutcomeOfInterest,
 )
-from polisyos.runtime.quality.generation_cycle import JointSimulationPort
 from polisyos.runtime.quality.generic_simulation_admission import (
     GenericCycleN5ProgramGraphRequestProfileV4,
     GenericCycleSimulationAdmissionOwner,
@@ -329,6 +331,8 @@ def test_selected_compilation_survives_typed_request_replay(
     assert replay.request.engine_plan[0].program_compilation_ref == n5.compile_report_ref
     assert replay.request_content_hash == binding.request_content_hash
 
+    from polisyos.runtime.quality.generation_cycle import JointSimulationPort
+
     controller = JointSimulationHorizonController()
     port = JointSimulationPort(controller=controller, artifact_store=FileSystemCAS(case.store.root))
     bound_request, consumptions, failures = port._request_with_bound_program_state(request)
@@ -341,6 +345,33 @@ def test_selected_compilation_survives_typed_request_replay(
     for trajectory in result.trajectories:
         # The compiled 20% subsidy transfers part of the actual two opening incomes.
         assert trajectory.points[-1].outcomes[_OUTCOME] == pytest.approx(-0.20 * (1200 + 1800))
+
+
+def test_selected_graph_reopens_saved_fidelity_after_registry_growth(
+    compiled_selection: _CompiledSelection,
+) -> None:
+    """The fresh Runtime admission follows the compiled executable after growth."""
+
+    class NewTaxSubsidyVersion(TaxSubsidyMechanismMethod):
+        signature = replace(TaxSubsidyMechanismMethod.signature, version="2.0.0")
+        supported_runtime_fidelities = (FidelityLevel.HARD_DISCRETE,)
+        hybrid_default_runtime_fidelity = FidelityLevel.HARD_DISCRETE
+
+    case = compiled_selection
+    with registry_scope() as registry:
+        registry.register(NewTaxSubsidyVersion)
+        owner = GenericCycleSimulationAdmissionOwner(
+            profiles=(case.profile,), store=FileSystemCAS(case.store.root)
+        )
+        (plan,) = owner.build_engine_plans(
+            profile=case.profile,
+            world_record=case.world,
+            outcome=_OUTCOME,
+            variable_map=_VARIABLES,
+            atoms=(case.atom,),
+        )
+    assert plan.program_graph_ref == case.report.program_graph_ref
+    assert plan.exec_plan_ref == case.report.exec_plan_ref
 
 
 def test_selected_program_graph_linkage_returns_exact_reopened_registry(
@@ -624,8 +655,16 @@ def _select_graph_in_world(
     )
 
 
-def test_an_unbound_effective_parameter_cannot_enter_a_selected_graph(
-    compiled_selection: _CompiledSelection,
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    [
+        ("parameter", "n4_parameter_mismatch"),
+        ("binding_removal", "n4_lowering_mismatch"),
+        ("fidelity", "n4_lowering_mismatch"),
+    ],
+)
+def test_changed_lowering_cannot_enter_a_selected_graph(
+    compiled_selection: _CompiledSelection, mutation: str, error: str
 ) -> None:
     case = compiled_selection
     store = case.store
@@ -640,13 +679,16 @@ def test_an_unbound_effective_parameter_cannot_enter_a_selected_graph(
     assert apply.params_ref is not None
     payload = artifacts.load_core_json_artifact(store, apply.params_ref)
     assert payload["params"] == {"rate": "0.20"}
-    # This option exists in the mechanism runtime and was never part of this N4 atom.
-    changed_params_ref = _put_changed_compiler_body(
-        store,
-        apply.params_ref,
-        {**payload, "params": {**payload["params"], "debug_mode": True}},
-        {},
-    )
+    if mutation == "parameter":
+        # This option exists in the mechanism runtime and was never part of this N4 atom.
+        payload["params"]["debug_mode"] = True
+    elif mutation == "binding_removal":
+        del payload["executable_binding"]
+    elif mutation == "fidelity":
+        # Keep all saved projections consistent while changing the source model's mode.
+        assert payload["selected_fidelity"] == "fluid"
+        payload["selected_fidelity"] = "hard"
+    changed_params_ref = _put_changed_compiler_body(store, apply.params_ref, payload, {})
 
     # Keep the selected chain internally coherent so the owner reaches the N4 join.
     lowered_ir = LoweredIR.model_validate(artifacts.load_core_json_artifact(store, lowered_ir_ref))
@@ -654,18 +696,27 @@ def test_an_unbound_effective_parameter_cannot_enter_a_selected_graph(
     changed_lowered_ir = lowered_ir.model_copy(
         update={
             "mechanisms": [
-                mechanism.model_copy(update={"effective_params_ref": changed_params_ref})
+                mechanism.model_copy(
+                    update={
+                        "effective_params_ref": changed_params_ref,
+                        "selected_fidelity": payload["selected_fidelity"],
+                    }
+                )
             ]
         }
     )
     changed_lowered_ref = _put_changed_compiler_body(
         store, lowered_ir_ref, changed_lowered_ir.model_dump(mode="json"), {}
     )
+    assert apply.op is not None
+    changed_op = apply.op.model_copy(
+        update={"params": {**apply.op.params, "selected_fidelity": payload["selected_fidelity"]}}
+    )
     changed_graph = graph.model_copy(
         update={
             "lowered_ir_ref": LoweredIRRef.model_validate(changed_lowered_ref.model_dump()),
             "nodes": [
-                node.model_copy(update={"params_ref": changed_params_ref})
+                node.model_copy(update={"params_ref": changed_params_ref, "op": changed_op})
                 if node == apply
                 else node
                 for node in graph.nodes
@@ -719,8 +770,10 @@ def test_an_unbound_effective_parameter_cannot_enter_a_selected_graph(
         )
     )
     atom = _n4_atom(case.trinity, world, case.trinity.policy_spec.interventions[0])
-    owner = GenericCycleSimulationAdmissionOwner(profiles=(profile,), store=store)
-    with pytest.raises(ValueError, match="generic_cycle_program_graph_n4_parameter_mismatch"):
+    owner = GenericCycleSimulationAdmissionOwner(
+        profiles=(profile,), store=FileSystemCAS(store.root)
+    )
+    with pytest.raises(ValueError, match=f"generic_cycle_program_graph_{error}"):
         owner.build_engine_plans(
             profile=profile,
             world_record=world,

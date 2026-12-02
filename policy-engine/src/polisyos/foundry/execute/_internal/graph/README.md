@@ -34,6 +34,14 @@ Native compiler/CAS/state-consumer tests and independent word-order/selected-vie
 controls establish bounded synthetic determinism. They do not establish family
 state activation, general randomness quality or economic validity on real data.
 
+## Selected mechanism executables
+
+The graph resolves a pinned mechanism payload through its saved method version,
+ABI, kernel class source digest, and fidelity before that mechanism emits
+patches. A legacy payload can resolve by runtime type when the registry offers
+a single implementation. An ambiguous type, missing version or source drift
+returns a refusal. See the [compile and execute contract](../../../../../../docs/reference/foundry/compile-execute.md#selected-mechanism-executables).
+
 ## Typed constraint thresholds
 
 The `check_constraints` node reads the selected lowered constraints from CAS.

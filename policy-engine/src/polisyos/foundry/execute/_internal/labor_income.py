@@ -19,6 +19,7 @@ from polisyos.core.registry import load_registry_bundle_content
 from polisyos.foundry.compile.randomization import TreasuryPlan, build_treasury_plan
 from polisyos.foundry.execute._internal.graph import (
     _execution_treasury,
+    _load_node_payload,
     _treasury_node_key,
     prepare_program_graph_mechanism_calls,
 )
@@ -27,7 +28,10 @@ from polisyos.foundry.execute._internal.patching import apply_patch_map
 from polisyos.foundry.execute._internal.snapshots import load_state_snapshot
 from polisyos.foundry.execute.api import _selected_ref_from_edge, admit_execution_source
 from polisyos.foundry.execute.mechanisms.labor import LaborMarketMechanism
-from polisyos.foundry.methods.catalog.mechanism.runtime_registry import get_mechanism_descriptor
+from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
+    get_mechanism_descriptor,
+    read_mechanism_executable_binding,
+)
 from polisyos.ir.governance import SelectorExpr
 from polisyos.ir.kernel import SlotScope
 
@@ -154,9 +158,16 @@ def replay_selected_labor_income(
     upper = float(np.asarray(baseline.firms.wage_offer * baseline.agents.skill_level)[0])
     if not math.isfinite(upper) or upper <= 0.0 or point not in (0.0, upper):
         raise ValueError("native outcome interval has unsupported realized support")
+    executable = read_mechanism_executable_binding(
+        _load_node_payload(store, node=node, parameter_overrides=None)
+    )
     return SelectedLaborIncomeReplay(
         baseline_ref=basis.base_state_snapshot_ref,
         point=point,
         upper=upper,
-        mechanism_method_fqn=get_mechanism_descriptor("labor_market").method_fqn,
+        mechanism_method_fqn=(
+            executable.method_fqn
+            if executable is not None
+            else get_mechanism_descriptor("labor_market").method_fqn
+        ),
     )

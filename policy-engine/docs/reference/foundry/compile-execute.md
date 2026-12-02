@@ -65,6 +65,23 @@ of these projections turns a Foundry run into an observed effect. See [Causal
 Engine](../../explanation/causal-engine.md) for the separate design-composition
 simulator and effect-grounding boundary.
 
+## Selected mechanism executables
+
+Trinity lowering binds each runtime mechanism to an exact registered method
+version, its ABI, the imported kernel class, and the selected fidelity. A new
+compile selects the latest semantic version within one method lineage. When two
+lineages claim the same mechanism type, compilation reports the ambiguity.
+
+An existing pinned plan resolves its saved version. A missing version,
+changed imported class source, or unsupported fidelity refuses execution before
+that mechanism emits patches. The source hash covers the resolved Python class.
+A transitive dependency claim requires a verified environment profile.
+Legacy payloads without a binding can still execute when their mechanism type
+has one registered implementation. An ambiguous legacy type returns a refusal.
+Runtime candidate admission reconciles the same binding against the model's
+declared fidelity before it builds the simulation plan. Calibration uses the
+saved fidelity unless an explicit calibration mode is applied.
+
 ## Typed constraint thresholds
 
 `compile()` retains the full `MoneyValue`, `RateValue`, `CountValue`, or

@@ -12,6 +12,10 @@ from polisyos.core.contracts.foundry import (
 )
 from polisyos.foundry.calibration.pure_executor import compile_program
 from polisyos.foundry.contracts.state import GlobalState
+from polisyos.foundry.methods.catalog.mechanism.runtime_registry import (
+    RuntimeMechanismSelectionError,
+    select_mechanism_executable_binding,
+)
 from polisyos.ir.kernel.mechanisms import (
     MechanismTypeRegistry,
     MechanismTypeSpec,
@@ -191,3 +195,45 @@ def test_compile_forces_discrete_fidelity():
     mech = bundle.nodes[0].mechanism
     assert mech.fidelity == "hard"
     assert not hasattr(mech, "temperature") or float(mech.temperature) != 0.5
+
+
+@pytest.mark.parametrize(
+    ("stored_fidelity", "override", "expected"),
+    [
+        (None, {}, "fluid"),
+        ("relaxed", {}, None),
+        ("relaxed", {"force_fidelity": None}, None),
+        ("relaxed", {"force_fidelity": "relaxed", "force_override": False}, None),
+        ("fluid", {"force_fidelity": "relaxed", "force_override": True}, "relaxed"),
+    ],
+)
+def test_compiled_pure_mechanism_separates_saved_fidelity_and_calibration_override(
+    stored_fidelity, override, expected
+):
+    """Only a calibration mode that is actually applied can alter a sealed mode."""
+    graph, plan = _build_graph(
+        [ProgramNode(node_id="queue", node_kind="mechanism", mechanism_type="queue")]
+    )
+    binding, selected_fidelity = select_mechanism_executable_binding("queue", None)
+    params = {"service_rate": 1.0, "arrival_rate": 1.0}
+    if stored_fidelity is not None:
+        params["fidelity"] = stored_fidelity
+    payload = {
+        **_loader(params),
+        "mechanism_id": "queue",
+        "selected_fidelity": selected_fidelity.value,
+        "executable_binding": binding.model_dump(mode="json"),
+    }
+    kwargs = {
+        "mechanism_registry": _mechanism_registry_with_fidelity(),
+        "slot_registry": DEFAULT_SLOT_REGISTRY,
+        "merge_registry": DEFAULT_MERGE_RULE_REGISTRY,
+        "base_state": GlobalState.empty(n_agents=1, n_firms=0),
+        "parameter_loader": lambda _: payload,
+        **override,
+    }
+    if expected is None:
+        with pytest.raises(RuntimeMechanismSelectionError, match="binding_fidelity_conflict"):
+            compile_program(graph, plan, **kwargs)
+    else:
+        assert compile_program(graph, plan, **kwargs).nodes[0].mechanism.fidelity == expected

@@ -82,7 +82,7 @@ def test_completed_hte_outboxes_reconcile_after_terminal_fence_release(
 
         validity_delivery_contexts: list[tuple[str, str, int] | None] = []
         search_delivery_contexts: list[tuple[str, str, int] | None] = []
-        published_validity_events: list[tuple[str | None, str | None]] = []
+        published_validity_events: list[tuple[str | None, str | None, bool]] = []
         store = service._control_store
         original_validity_delivery = service._deliver_completed_hte_source_validity_outbox
         original_search_delivery = service._deliver_search_hte_completion_outbox
@@ -101,9 +101,15 @@ def test_completed_hte_outboxes_reconcile_after_terminal_fence_release(
             *,
             request_id: str | None = None,
             event_id: str | None = None,
+            completed_hte_delivery: bool = False,
         ) -> Any:
-            published_validity_events.append((event_id, request.dedupe_key))
-            return original_publish(request, request_id=request_id, event_id=event_id)
+            published_validity_events.append((event_id, request.dedupe_key, completed_hte_delivery))
+            return original_publish(
+                request,
+                request_id=request_id,
+                event_id=event_id,
+                completed_hte_delivery=completed_hte_delivery,
+            )
 
         monkeypatch.setattr(
             service,
@@ -226,7 +232,7 @@ def test_completed_hte_outboxes_reconcile_after_terminal_fence_release(
         assert validity_delivery_contexts == [None]
         assert search_delivery_contexts == []
         assert len(published_validity_events) == 1
-        assert published_validity_events[0][1] == validity_delivery.payload["dedupe_key"]
+        assert published_validity_events[0][1:] == (validity_delivery.payload["dedupe_key"], True)
 
         published_validity = store.get_outbox_event(validity_delivery.event_id)
         assert published_validity is not None and published_validity.state == "published"

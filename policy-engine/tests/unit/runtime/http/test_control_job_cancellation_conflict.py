@@ -25,7 +25,6 @@ def test_current_and_stale_cancellation_use_real_store_and_typed_conflict(
     from polisyos.runtime.http.services.control_plane_store import (
         ControlJobLeaseLostError,
     )
-    from tests._helpers.control_worker import stop_embedded_control_worker
     from tests._helpers.runtime_http import deployment_security_config_mapping
     from tests.unit.runtime.http.test_control_plane_store import (
         _job_creation_event,
@@ -37,7 +36,14 @@ def test_current_and_stale_cancellation_use_real_store_and_typed_conflict(
         _fixture_bearer,
     )
 
-    seed_config = runtime_api_env["app"].state.runtime_container.config
+    seed_container = runtime_api_env["app"].state.runtime_container
+    seed_service = seed_container.control_service
+    assert seed_service is not None
+    # The secure sibling shares the seed fixture's control database. Quiesce
+    # both template-owned writers before asserting complete raw DB equality.
+    seed_worker = seed_service._worker
+    assert seed_worker is None or seed_worker.stop(), "seed fixture worker did not drain"
+    seed_config = seed_container.config
     client, cell, provider = _build_secure_client(
         runtime_api_env,
         opa_client=_AllowOPA(),
@@ -99,7 +105,8 @@ def test_current_and_stale_cancellation_use_real_store_and_typed_conflict(
     with client:
         service = client.app.state.runtime_container.control_service
         assert service is not None
-        stop_embedded_control_worker(service)
+        secure_worker = service._worker
+        assert secure_worker is None or secure_worker.stop(), "secure sibling worker did not drain"
         store = service._control_store
         scope = _job_execution_scope()
         scope.update({"tenant_id": tenant, "cell_id": cell.cell_id})

@@ -17,6 +17,8 @@ import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from types import UnionType
 from typing import (
@@ -919,6 +921,49 @@ class ClaimDependencyFieldRegistry(_StrictFrozenModel):
         return tuple(sorted(_derive_dependency_paths(ClaimRecord)))
 
 
+_DEPENDENCY_REGISTRY_NAME = "layer3_gy_claim_dependency_field_registry.json"
+# Pin the policy-design-case-layer3-gy-substrate-source-registries custody binding.
+_DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH: Digest = (
+    "sha256:1bdc2e1005b5ee2fc78cda31353b78dfe5447704445bb3238eb072cca1300deb"
+)
+
+
+def _packaged_dependency_registry_path() -> Traversable:
+    return files("polisyos.scientist.evidence.claims").joinpath(
+        "_resources", _DEPENDENCY_REGISTRY_NAME
+    )
+
+
+def _load_dependency_registry(
+    source: Traversable, *, expected_content_hash: Digest | None
+) -> tuple[bytes, ClaimDependencyFieldRegistry]:
+    try:
+        raw = source.read_bytes()
+    except FileNotFoundError as error:
+        raise ValueError("claim_dependency_registry_missing") from error
+    if expected_content_hash is not None and _raw_content_hash(raw) != expected_content_hash:
+        raise ValueError("claim_dependency_registry_content_mismatch")
+    registry = ClaimDependencyFieldRegistry.model_validate_json(raw)
+    if registry.declared_paths != registry.derive_model_paths():
+        raise ValueError("claim_dependency_registry_schema_mismatch")
+    return raw, registry
+
+
+def _default_dependency_registry_path() -> Traversable:
+    """Resolve and verify the governed resource in the current package topology."""
+    claim_dir = Path(__file__).resolve().parent
+    product_root = claim_dir.parents[4]
+    source_anchor = product_root / "src" / "polisyos" / "scientist" / "evidence" / "claims"
+    if claim_dir == source_anchor and (product_root / "pyproject.toml").is_file():
+        source = product_root / "architecture" / "policy_design_case" / _DEPENDENCY_REGISTRY_NAME
+    else:
+        source = _packaged_dependency_registry_path()
+    _load_dependency_registry(
+        source, expected_content_hash=_DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH
+    )
+    return source
+
+
 class ClaimDependencyDenominatorReceipt(_StrictFrozenModel):
     """Content-bound mapping from an epoch batch denominator to Claim ids."""
 
@@ -1183,15 +1228,20 @@ class ClaimDependencyDenominatorResolver:
     """Reconcile the tracked dependency registry to exact Claim bytes."""
 
     store: ArtifactStore
-    registry_path: Path
+    registry_path: Traversable
+    expected_registry_content_hash: Digest | None = None
 
     def persist_registry(self) -> tuple[ArtifactRef, Digest]:
         """Persist the exact tracked registry after schema reconciliation."""
 
-        registry_raw = self.registry_path.read_bytes()
-        registry = ClaimDependencyFieldRegistry.model_validate_json(registry_raw)
-        if registry.declared_paths != registry.derive_model_paths():
-            raise ValueError("claim_dependency_registry_schema_mismatch")
+        registry_raw, registry = _load_dependency_registry(
+            self.registry_path, expected_content_hash=self.expected_registry_content_hash
+        )
+        return self._persist_registry(registry_raw, registry)
+
+    def _persist_registry(
+        self, registry_raw: bytes, registry: ClaimDependencyFieldRegistry
+    ) -> tuple[ArtifactRef, Digest]:
         registry_ref = self.store.put_bytes(
             registry_raw,
             ArtifactWriteOptions(
@@ -1231,9 +1281,10 @@ class ClaimDependencyDenominatorResolver:
         from polisyos.scientist.evidence.claims.models import ClaimLedger, ClaimRecord
 
         try:
-            registry_raw = self.registry_path.read_bytes()
-            registry = ClaimDependencyFieldRegistry.model_validate_json(registry_raw)
-            registry_ref, registry_content_hash = self.persist_registry()
+            registry_raw, registry = _load_dependency_registry(
+                self.registry_path, expected_content_hash=self.expected_registry_content_hash
+            )
+            registry_ref, registry_content_hash = self._persist_registry(registry_raw, registry)
             if not requested_dependency_keys or requested_dependency_keys != tuple(
                 dict.fromkeys(requested_dependency_keys)
             ):

@@ -5021,6 +5021,96 @@ def test_method_selection_opa_failure_fails_closed_before_owner_lookup(
     )
 
 
+def test_job_status_requires_the_verified_creation_tenant_and_cell(runtime_api_env) -> None:
+    from tests.unit.runtime.http.test_control_plane_store import (
+        _job_creation_event,
+        _job_execution_scope,
+    )
+
+    client, cell, provider = _build_secure_client(
+        runtime_api_env,
+        opa_client=_AllowOPA(),
+        claims_by_token={},
+    )
+    tenants = (runtime_api_env["tenant_a"], runtime_api_env["tenant_b"])
+    tokens = tuple(_fixture_bearer(f"job-status-{index}") for index in range(len(tenants)))
+    claims = tuple(
+        _claims(
+            tenant_id=tenant,
+            cell_id=cell.cell_id,
+            jti=token,
+            roles=frozenset({PolicyOSRole.ADMIN}),
+        )
+        for tenant, token in zip(tenants, tokens, strict=True)
+    )
+    assert (claims[0].iss, claims[0].sub) == (claims[1].iss, claims[1].sub)
+    assert claims[0].tenant_id != claims[1].tenant_id
+    for token, claim in zip(tokens, claims, strict=True):
+        provider.put_claim(token, claim)
+
+    seed = runtime_api_env["app"].state._control_service
+    assert seed._worker is None or seed._worker.stop()
+    with client:
+        service = client.app.state._control_service
+        assert service._worker is None or service._worker.stop()
+        own_jobs = ("job-status-fixture-a", "job-status-fixture-b")
+        for job_id, tenant, cell_id in (
+            (own_jobs[0], tenants[0], cell.cell_id),
+            (own_jobs[1], tenants[1], cell.cell_id),
+            ("job-status-fixture-other-cell", tenants[0], f"{cell.cell_id}-other"),
+            ("job-status-fixture-legacy", tenants[0], None),
+        ):
+            execution_scope = None
+            if cell_id is not None:
+                execution_scope = _job_execution_scope() | {
+                    "tenant_id": tenant,
+                    "cell_id": cell_id,
+                    "actor_subject": claims[0].sub,
+                    "actor_roles": ["admin"],
+                }
+            creation = _job_creation_event(execution_scope=execution_scope)
+            creation.update(
+                job_id=job_id,
+                submitted_by=claims[0].sub,
+                capability_manifest_ref=None,
+                payload_ref=None,
+            )
+            service._control_store.create_job(
+                job_id=job_id,
+                kind="workflow_run",
+                run_id=str(creation["run_id"]),
+                pipeline_id=None,
+                requested_execution_profile=None,
+                effective_execution_profile="dev",
+                policy_flags={"candidate": True},
+                capability_manifest_ref=None,
+                payload_ref=None,
+                submitted_by=claims[0].sub,
+                creation_event_payload=creation,
+            )
+
+        for index, token in enumerate(tokens):
+            headers = {"Authorization": f"Bearer {token}", "X-Tenant-ID": tenants[index]}
+            path = "/api/v1/control/jobs/"
+            own = client.get(path + own_jobs[index], headers=headers)
+            assert own.status_code == 200, own.text
+            assert own.json()["job_id"] == own_jobs[index]
+            assert own.json()["state"] == "pending"
+            denied = (
+                own_jobs[1 - index],
+                "job-status-fixture-other-cell",
+                "job-status-fixture-legacy",
+                "job-status-fixture-missing",
+            )
+            for job_id in denied:
+                refusal = client.get(path + job_id, headers=headers)
+                assert refusal.status_code == 404
+                assert refusal.headers["content-type"].startswith("application/problem+json")
+                problem = refusal.json()
+                assert problem["code"] == "not_found"
+                assert "job_id" not in problem and "progress" not in problem
+
+
 def test_runtime_api_denies_cross_tenant_run_access(runtime_api_env) -> None:
     from polisyos.runtime.http.access_audit import RuntimeDataAccessAuditTrail
 

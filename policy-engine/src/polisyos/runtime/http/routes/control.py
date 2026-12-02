@@ -60,7 +60,7 @@ from polisyos.runtime.http.authorization import (
     require_action_permission,
 )
 from polisyos.runtime.http.cancellation_admission import cancellation_request_scope
-from polisyos.runtime.http.container import resolve_control_service
+from polisyos.runtime.http.container import resolve_control_service, resolve_runtime_security
 from polisyos.runtime.http.dependencies import (
     RuntimeAccessScope as AccessScope,
 )
@@ -71,6 +71,7 @@ from polisyos.runtime.http.dependencies import (
     enforce_run_tenant_access,
     ensure_request_id,
     get_runtime_api_context,
+    require_access_scope,
     set_authz_resource,
 )
 from polisyos.runtime.http.errors import (
@@ -698,14 +699,20 @@ if router is not None:
         job_id: str,
         request: Request,
     ) -> ControlJobResponse:
-        set_authz_resource(
-            request,
-            tenant_id=getattr(request.state, "tenant_id", None),
-            kind="control.job_status",
+        scope = require_access_scope(request)
+        set_authz_resource(request, tenant_id=scope.tenant_id, kind="control.job_status")
+        security = resolve_runtime_security(request)
+        return _get_control_service(request).get_job_status(
+            job_id,
+            request_id=ensure_request_id(request),
+            reader_scope=scope,
+            allow_legacy_fixture_scope=(
+                security is not None
+                and security.allow_fixture_identity
+                and security.opa_client is None
+                and is_fixture_identity_claims(getattr(request.state, "user_claims", None))
+            ),
         )
-        control = _get_control_service(request)
-        request_id = ensure_request_id(request)
-        return control.get_job_status(job_id, request_id=request_id)
 
     @router.post(
         "/jobs/{job_id}/cancel",

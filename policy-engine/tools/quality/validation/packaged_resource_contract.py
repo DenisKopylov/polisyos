@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Derive and verify the package resources required by their runtime owners.
 
-The source inventory exercises the catalog resource profile, dependency-registry
-reader, DoWhy worker assets, and package resources read by the runtime OpenAPI
-example consumer. The isolated installed mode repeats those owner reads from a
+The source inventory exercises the catalog resource profile, Foundry and Claim
+dependency registries, DoWhy worker assets, and runtime OpenAPI example resources. The isolated installed mode repeats those owner reads from a
 built wheel and proves that ``importlib.resources`` resolves the same bytes.
 """
 
@@ -252,6 +251,27 @@ def _owner_rows(
         "wheel": registry_wheel,
     }
 
+    claim_registry_owner = importlib.import_module("polisyos.scientist.evidence.claims.head_index")
+    _module_path(
+        claim_registry_owner, source_anchor=package_anchor, label="Claim dependency registry owner"
+    )
+    try:
+        claim_source = claim_registry_owner._default_dependency_registry_path()
+        claim_target = claim_registry_owner._packaged_dependency_registry_path()
+    except (OSError, ValueError) as error:
+        raise ResourceContractError(
+            "Claim dependency registry owner refused its governed resource"
+        ) from error
+    if not isinstance(claim_source, Path) or not isinstance(claim_target, Path):
+        raise ResourceContractError("Claim dependency registry requires a file-backed package")
+    claim_registry_row = {
+        "name": claim_target.name,
+        "source_path": claim_source,
+        "wheel": _target_from_resource_path(
+            claim_target, package_anchor, label="packaged Claim dependency registry target"
+        ),
+    }
+
     required_worker_assets = getattr(worker, "_WORKER_PROFILE_REQUIRED_ASSETS", None)
     if type(required_worker_assets) is not frozenset or not required_worker_assets:
         raise ResourceContractError("DoWhy runtime owner has no finite worker resource set")
@@ -273,7 +293,7 @@ def _owner_rows(
             }
         )
 
-    groups = [catalog_rows, [registry_row], worker_rows, openapi_rows]
+    groups = [catalog_rows, [registry_row, claim_registry_row], worker_rows, openapi_rows]
     all_rows = [row for group in groups for row in group]
     wheels = [row["wheel"] for row in all_rows]
     if len(wheels) != len(set(wheels)):
@@ -301,11 +321,13 @@ def _owner_rows(
 
     catalog_inventory = [serialize_owner_row(row) for row in catalog_rows]
     registry_inventory = serialize_owner_row(registry_row)
+    claim_registry_inventory = serialize_owner_row(claim_registry_row)
     worker_inventory = [serialize_owner_row(row) for row in worker_rows]
     openapi_inventory = [serialize_owner_row(row) for row in openapi_rows]
     owners = {
         "catalog_defaults": catalog_inventory,
         "digest_registry": registry_inventory,
+        "claim_dependency_registry": claim_registry_inventory,
         "worker_profile_assets": worker_inventory,
         "openapi_example_resources": openapi_inventory,
     }
@@ -315,6 +337,7 @@ def _owner_rows(
         for row in (
             *catalog_inventory,
             registry_inventory,
+            claim_registry_inventory,
             *worker_inventory,
             *openapi_inventory,
         )
@@ -592,6 +615,13 @@ def installed_resource_inventory(
     if not registry.statement.domains:
         raise ResourceContractError("installed dependency registry consumer returned no domains")
     canonical_readers["dependency-authority:digest-registry"] = str(registry_path)
+
+    claim_registry = actual_owners["owners"]["claim_dependency_registry"]
+    if claim_registry["source"] != claim_registry["wheel"]:
+        raise ResourceContractError("Claim dependency registry reader selected a non-packaged path")
+    canonical_readers["claim-dependency:registry"] = str(
+        expected_purelib.joinpath(*PurePosixPath(claim_registry["wheel"]).parts)
+    )
 
     runtime_http_root = Path(runtime_http.__file__).resolve(strict=True).parent
     runtime_http_parts = tuple(runtime_http.__name__.split("."))

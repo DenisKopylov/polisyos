@@ -129,7 +129,22 @@ test("selected draft HTML carries the actual render profile and temporal scope",
       "render export as-of header",
     ),
   ).toBe(new Date(VALID_AT).toISOString());
-  await expect(page.locator(".bureaucratic-document")).toBeVisible();
+  const draft = page.locator(".bureaucratic-document");
+  await expect(draft).toBeVisible();
+  await expect(
+    draft
+      .getByTestId("time-semantics-valid-at")
+      .getByText(isoInstant(renderedScope.valid_at, "document.valid_at"), {
+        exact: true,
+      }),
+  ).toBeVisible();
+  await expect(
+    draft
+      .getByTestId("time-semantics-tx-at")
+      .getByText(isoInstant(renderedScope.tx_at, "document.tx_at"), {
+        exact: true,
+      }),
+  ).toBeVisible();
   await expect(page.getByRole("button", { name: "Print" })).toBeEnabled();
   await expect(
     page.getByRole("button", { name: "DOCX unavailable" }),

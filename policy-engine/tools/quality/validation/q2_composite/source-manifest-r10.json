@@ -95,14 +95,14 @@
         "sha256": "2b650890471d6c2b25a5993c794f05e8ef1a73974327bcff8263ede3e123750e"
       },
       {
-        "bytes": 54806,
+        "bytes": 56391,
         "path": "policy-engine/tests/repo_quality/tools/q2_composite/test_profile_composite.py",
-        "sha256": "3c05d341edbf17c451ca18f1ddbe4f1ea4abc8201445f971dc7749479bb48f03"
+        "sha256": "679699f1a261061f2ff402d64498a069bf8292b4b73562a43c9449df1d524258"
       },
       {
-        "bytes": 57506,
+        "bytes": 65322,
         "path": "policy-engine/tests/repo_quality/tools/q2_composite/test_split_protocol.py",
-        "sha256": "d66a5d3d6215aa5d698f3be8c4ad403a516f68035749484e119ff76ebbb70db0"
+        "sha256": "6f90f7882497c3dcc24681698bad43aad002a11b75e3a28cfd0e221b913fca06"
       },
       {
         "bytes": 42838,
@@ -130,9 +130,9 @@
         "sha256": "c1aa83ff3e07082d16377382084131d4f7f48a51e593d653cdd736241591a5ce"
       },
       {
-        "bytes": 90359,
+        "bytes": 90622,
         "path": "policy-engine/tools/quality/validation/q2_composite/profile_composite.py",
-        "sha256": "9e917403e64b9e3c5fb3da1bb68052df40341dec18617fef2016165bd9413f8c"
+        "sha256": "ca9538627b79b5f0594e899b240db3de7424d994f84521224972c3c8ea95d741"
       },
       {
         "bytes": 75452,
@@ -155,9 +155,9 @@
         "sha256": "575870f362b0b9a325179cc98706ae0d31548917953ebc796fb13fdca46e193c"
       },
       {
-        "bytes": 85030,
+        "bytes": 84947,
         "path": "policy-engine/tools/quality/validation/q2_composite/split_protocol.py",
-        "sha256": "0e94c5c038486d9d2610d60f7025ea1c00b7c211906971b971ddfc93bc8c9c41"
+        "sha256": "18a392b1e014e8e245a904c244274018402575dbcd192a5ec385a4e7ae7641d2"
       },
       {
         "bytes": 33945,
@@ -176,7 +176,7 @@
       }
     ],
     "set_digest_algorithm": "sha256(concat(sorted(utf8(path) + NUL + ascii(sha256(file_bytes)) + LF)))",
-    "sorted_path_sha256_digest": "14c986a3a35cccef9dea665320239363fdb1b54583f9e582b41a89d98c05e501"
+    "sorted_path_sha256_digest": "616cc17474fcfa9769c360d5d9980c27a1315c25795581ede5eccdc329493bb7"
   },
   "upstream": {
     "r6": {

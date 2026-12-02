@@ -1,4 +1,5 @@
 import { useOptionalI18n } from "@/shared/i18n/LocaleProvider";
+import { fromApiTemporalScope } from "@/shared/lib/domain/temporal";
 import { TimeSemanticsLabel } from "@/shared/ui/temporal/TimeSemanticsLabel";
 
 import {
@@ -14,6 +15,7 @@ type BureaucraticHeaderProps = {
 
 export function BureaucraticHeader({ document }: BureaucraticHeaderProps) {
   const { t } = useOptionalI18n();
+  const selectedScope = fromApiTemporalScope(document.temporal_scope);
   return (
     <header className="space-y-4 border-b border-black/30 pb-4 print:break-after-avoid">
       <BureaucraticWatermark watermark={document.watermark} />
@@ -56,6 +58,8 @@ export function BureaucraticHeader({ document }: BureaucraticHeaderProps) {
       </dl>
       <TimeSemanticsLabel
         epochSemantics={bureaucraticEpochSemantics(document)}
+        txAt={selectedScope?.txAt}
+        validAt={selectedScope?.validAt}
       />
     </header>
   );

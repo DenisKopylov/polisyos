@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from importlib.resources.abc import Traversable
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -15,11 +15,14 @@ from polisyos.core import artifacts as core_artifacts
 from polisyos.core import canon
 from polisyos.core import contracts as core_contracts
 from polisyos.scientist.evidence.claims.head_index import (
+    _DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH,
     ClaimDependencyDenominatorResolver,
     ClaimLedgerHeadAdvanceReceipt,
     ClaimLedgerOwnerPort,
     ClaimLifecycleBridgeAuthorityResult,
     ClaimLifecycleBridgeNonReceipt,
+    Digest,
+    _default_dependency_registry_path,
     _resolve_decision_packet_claim_ledger,
     _VerifiedCompletedEpochValidityBatch,
 )
@@ -109,7 +112,8 @@ class EpochClaimLifecycleBridgeService:
     completed_batches: EpochValidityCompletedBatchEvidenceResolver
     claim_owner: ClaimLedgerOwnerPort
     artifacts: ArtifactStore
-    dependency_registry_path: Path
+    dependency_registry_path: Traversable
+    expected_registry_content_hash: Digest | None = None
 
     def bridge_monitor_event(
         self,
@@ -250,6 +254,7 @@ class EpochClaimLifecycleBridgeService:
             denominator_resolver = ClaimDependencyDenominatorResolver(
                 store=self.artifacts,
                 registry_path=self.dependency_registry_path,
+                expected_registry_content_hash=self.expected_registry_content_hash,
             )
             registry_ref, registry_content_hash = denominator_resolver.persist_registry()
             mapping = denominator_resolver.resolve(
@@ -297,17 +302,12 @@ def build_epoch_claim_lifecycle_bridge(
 
     if getattr(claim_owner, "store", None) is not artifacts:
         raise ValueError("claim_ledger_owner_store_mismatch")
-    registry_path = (
-        Path(__file__).resolve().parents[5]
-        / "architecture/policy_design_case/layer3_gy_claim_dependency_field_registry.json"
-    )
-    if not registry_path.is_file():
-        raise ValueError("claim_dependency_registry_missing")
     return EpochClaimLifecycleBridgeService(
         completed_batches=completed_batches,
         claim_owner=claim_owner,
         artifacts=artifacts,
-        dependency_registry_path=registry_path,
+        dependency_registry_path=_default_dependency_registry_path(),
+        expected_registry_content_hash=_DEFAULT_DEPENDENCY_REGISTRY_CONTENT_HASH,
     )
 
 

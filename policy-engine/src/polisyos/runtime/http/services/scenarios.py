@@ -86,7 +86,7 @@ class ScenarioRepository:
             self._hydrate_legacy()
 
     def bind_head_store(self, head_store: ScenarioHeadStore) -> None:
-        """Make one transactional logical-head store authoritative for all revisions."""
+        """Bind durable heads and defer CAS reads to scoped scenario access."""
         if head_store is None:
             raise TypeError("head_store is required")
         with self._lock:
@@ -95,7 +95,6 @@ class ScenarioRepository:
             self._head_store = head_store
             self._by_id.clear()
             self._artifact_by_id.clear()
-            self._hydrate_heads_locked()
 
     def get_head(self, scenario_id: str) -> ScenarioHeadRecord | None:
         """Return the current durable logical head without selecting a CAS candidate."""
@@ -250,13 +249,6 @@ class ScenarioRepository:
                 code="scenario_head_store_unavailable",
             )
         return None
-
-    def _hydrate_heads_locked(self) -> None:
-        head_store = self._head_store_or_raise_locked()
-        if head_store is None:
-            return
-        for head in head_store.list_scenario_heads():
-            self._load_head_locked(head)
 
     def _load_head_locked(self, head: ScenarioHeadRecord) -> ScenarioManifest:
         if self._store is None:

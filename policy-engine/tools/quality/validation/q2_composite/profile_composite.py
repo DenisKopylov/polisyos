@@ -782,14 +782,11 @@ def create_composite_plan(
     if not owner_resources:
         raise ProfileCompositeError("runtime resource owner inventory is empty")
     owners = owner_inventory.get("owners")
-    catalog_defaults = owners.get("catalog_defaults") if type(owners) is dict else None
-    digest_registry = owners.get("digest_registry") if type(owners) is dict else None
-    worker_assets = owners.get("worker_profile_assets") if type(owners) is dict else None
-    owner_rows = [
-        *(catalog_defaults if type(catalog_defaults) is list else []),
-        *(worker_assets if type(worker_assets) is list else []),
-        *([digest_registry] if type(digest_registry) is dict else []),
-    ]
+    if type(owners) is not dict:
+        raise ProfileCompositeError("runtime owner inventory omits its resource owner groups")
+    catalog_defaults = owners.get("catalog_defaults")
+    digest_registry = owners.get("digest_registry")
+    worker_assets = owners.get("worker_profile_assets")
     if (
         type(catalog_defaults) is not list
         or type(digest_registry) is not dict
@@ -798,6 +795,18 @@ def create_composite_plan(
         or not worker_assets
     ):
         raise ProfileCompositeError("runtime owner inventory omits a required resource owner group")
+
+    # The three groups above feed specialized probes. Coverage reconciles the
+    # complete owner inventory, including resources read by other consumers.
+    owner_rows = []
+    for group in owners.values():
+        if type(group) is dict:
+            owner_rows.append(group)
+        elif type(group) is list and group:
+            owner_rows.extend(group)
+        else:
+            raise ProfileCompositeError("runtime resource owner group is empty or malformed")
+
     if any(
         type(row) is not dict
         or any(type(row.get(key)) is not str or not row[key] for key in ("name", "source", "wheel"))

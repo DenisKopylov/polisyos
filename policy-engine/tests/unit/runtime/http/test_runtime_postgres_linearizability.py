@@ -9,16 +9,21 @@ import time
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from polisyos.core.artifacts.manifest import SchemaInfo
+from polisyos.core.artifacts.ownership import ArtifactOwnershipError
 from polisyos.core.artifacts.store import FileSystemCAS
 from polisyos.core.artifacts.write_contract import ArtifactWriteOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.runtime import ScenarioManifest
+from polisyos.core.security import tenant_scope
+from polisyos.core.security.cell import CellSpec, CellTier
+from polisyos.runtime.http.errors import RuntimeHTTPError
 from polisyos.runtime.http.services.control_plane_store import ControlPlaneStore
 from tests.unit.runtime.http import test_control_plane_store_evaluation_frontier as frontier_helpers
 
@@ -101,6 +106,7 @@ def _authenticated_client(
     opa_client: Any,
     bearer: str,
     jti: str,
+    cell_spec: CellSpec | None = None,
 ):
     from tests.unit.runtime.http.test_runtime_api_authz import _build_secure_client, _claims
 
@@ -109,6 +115,7 @@ def _authenticated_client(
         opa_client=opa_client,
         claims_by_token={},
         raise_server_exceptions=False,
+        cell_spec=cell_spec,
     )
     provider.put_claim(
         bearer,
@@ -303,17 +310,20 @@ def test_postgres_scenario_cas_two_apps_allows_one_mutation_and_one_conflict(
     second_opa = _BarrierOPA(barrier)
     suffix = uuid.uuid4().hex
     bearer = _fixture_bearer(f"postgres-scenario-race-{suffix}")
+    cell_spec = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
     first_client = _authenticated_client(
         runtime_api_env,
         opa_client=first_opa,
         bearer=bearer,
         jti=f"jwt-postgres-scenario-race-first-{suffix}",
+        cell_spec=cell_spec,
     )
     second_client = _authenticated_client(
         runtime_api_env,
         opa_client=second_opa,
         bearer=bearer,
         jti=f"jwt-postgres-scenario-race-second-{suffix}",
+        cell_spec=cell_spec,
     )
     quantity = _scenario_quantity(runtime_api_env)
     scenario_id = f"scn_ds20b_pg_race_{suffix}"
@@ -428,11 +438,13 @@ def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
     suffix = uuid.uuid4().hex
     scenario_id = f"scn_ds20b_pg_unheaded_{suffix}"
     bearer = _fixture_bearer(f"postgres-unheaded-{suffix}")
+    cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
     first_client = _authenticated_client(
         runtime_api_env,
         opa_client=_AllowOPA(),
         bearer=bearer,
         jti=f"jwt-postgres-unheaded-first-{suffix}",
+        cell_spec=cell,
     )
     body = _scenario_create_body(
         scenario_id=scenario_id,
@@ -471,14 +483,25 @@ def test_postgres_fresh_app_ignores_unheaded_scenario_candidate_artifact(
         opa_client=_AllowOPA(),
         bearer=bearer,
         jti=f"jwt-postgres-unheaded-second-{suffix}",
+        cell_spec=cell,
     )
     with second_client:
         second_store = _scenario_head_store(second_client)
         assert second_store.backend == "postgres"
-        fetched = second_client.get(
-            f"/api/v1/scenarios/{scenario_id}",
-            headers=headers,
-        )
+        assert second_store.get_scenario_head(scenario_id) == head
+        scenario_service = second_client.app.state.runtime_container.runtime_api_context.scenarios
+        wrong_cell = CellSpec(tier=CellTier.SHARED, region="us-gov-west-1")
+        for denied_scope in (
+            nullcontext(),
+            tenant_scope(None, tenant_id=runtime_api_env["tenant_b"], cell_id=cell.cell_id),
+            tenant_scope(None, tenant_id=runtime_api_env["tenant_a"], cell_id=wrong_cell.cell_id),
+        ):
+            with denied_scope, pytest.raises(RuntimeHTTPError) as denial:
+                scenario_service.get_persisted_manifest_for_head(head)
+            assert denial.value.code == "scenario_head_artifact_unavailable"
+            assert isinstance(denial.value.__cause__, ArtifactOwnershipError)
+
+        fetched = second_client.get(f"/api/v1/scenarios/{scenario_id}", headers=headers)
 
     assert fetched.status_code == 200, fetched.text
     assert fetched.json()["scenario"]["policy_question"] == "Authoritative PostgreSQL winner"

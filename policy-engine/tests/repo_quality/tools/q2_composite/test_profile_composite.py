@@ -245,6 +245,8 @@ def _write_fixture_product(tmp_path: Path) -> tuple[Path, dict[str, Any], dict[s
         "data/owned/catalog-default.json": b'{"name":"default"}\n',
         "data/owned/digest-registry.toml": b"[registry]\ncurrent = true\n",
         "data/owned/worker-profile.bin": b"worker-profile-bytes\n",
+        "data/owned/additional-reader.json": b'{"owner":"example"}\n',
+        "data/owned/another-reader.json": b'{"owner":"registry"}\n',
     }
     for relative, payload in files.items():
         path = product / relative
@@ -270,6 +272,14 @@ def _write_fixture_product(tmp_path: Path) -> tuple[Path, dict[str, Any], dict[s
             (
                 "data/owned/worker-profile.bin",
                 "polisyos/foundry/methods/catalog/causal/_dowhy_profile/worker.bin",
+            ),
+            (
+                "data/owned/additional-reader.json",
+                "polisyos/runtime/http/_resources/additional-reader.json",
+            ),
+            (
+                "data/owned/another-reader.json",
+                "polisyos/scientist/evidence/claims/_resources/another-reader.json",
             ),
         )
     ]
@@ -507,6 +517,8 @@ def _owner_inventory(assets: list[dict[str, Any]]) -> dict[str, Any]:
         {"name": "catalog-default", "source": assets[0]["source"], "wheel": assets[0]["wheel"]},
         {"name": "digest-registry", "source": assets[1]["source"], "wheel": assets[1]["wheel"]},
         {"name": "worker-profile", "source": assets[2]["source"], "wheel": assets[2]["wheel"]},
+        {"name": "additional-reader", "source": assets[3]["source"], "wheel": assets[3]["wheel"]},
+        {"name": "another-reader", "source": assets[4]["source"], "wheel": assets[4]["wheel"]},
     ]
     return {
         "schema": "polisyos.packaged-resource-contract.v1",
@@ -515,6 +527,8 @@ def _owner_inventory(assets: list[dict[str, Any]]) -> dict[str, Any]:
             "catalog_defaults": [named[0]],
             "digest_registry": named[1],
             "worker_profile_assets": [named[2]],
+            "additional_owner_group": [named[3]],
+            "another_owner_group": named[4],
         },
     }
 
@@ -1151,23 +1165,42 @@ def test_composite_primary_callbacks_precede_supplemental_with_bound_fixtures(
                 "sha256": artifact_sha,
             }
         )
-    plan = composite.create_composite_plan(
-        source=source,
-        input_pins=pins,
-        expected_artifact_chain=chain,
-        artifacts=artifact_rows,
-        product_root=product_root,
-        primary_manifest_path=manifest_path,
-        supplemental_manifest_path=supplemental_path,
-        source_audit_receipt_path=audit_path,
-        source_inventory_path=inventory_path,
-        owner_inventory_path=owner_path,
-        build_profile_path=build_profile,
-        consumer_runner_path=consumer_runner,
-        dependency_profile_path=dependency_profile,
-        expected_primary_count=len(primary_ids),
-        expected_supplemental_count=len(supplemental_ids),
-    )
+    plan_inputs: dict[str, Any] = {
+        "source": source,
+        "input_pins": pins,
+        "expected_artifact_chain": chain,
+        "artifacts": artifact_rows,
+        "product_root": product_root,
+        "primary_manifest_path": manifest_path,
+        "supplemental_manifest_path": supplemental_path,
+        "source_audit_receipt_path": audit_path,
+        "source_inventory_path": inventory_path,
+        "owner_inventory_path": owner_path,
+        "build_profile_path": build_profile,
+        "consumer_runner_path": consumer_runner,
+        "dependency_profile_path": dependency_profile,
+        "expected_primary_count": len(primary_ids),
+        "expected_supplemental_count": len(supplemental_ids),
+    }
+    plan = composite.create_composite_plan(**plan_inputs)
+    assert {row["wheel"] for row in plan["owner_resources"]} == {
+        row["wheel"] for row in asset_manifest
+    }
+    incomplete = _owner_inventory(asset_manifest)
+    del incomplete["owners"]["additional_owner_group"]
+    incomplete_path = write_json(inputs / "incomplete-owner-groups.json", incomplete)
+    rebound_pins = {
+        **pins,
+        "resource_owner_inventory_sha256": digest(incomplete_path.read_bytes()),
+    }
+    with pytest.raises(composite.ProfileCompositeError, match="do not cover the complete"):
+        composite.create_composite_plan(
+            **{
+                **plan_inputs,
+                "input_pins": rebound_pins,
+                "owner_inventory_path": incomplete_path,
+            }
+        )
     assert plan["placement"]["worker_node_ids"] == [LA029_ID]
     assert [row["role"] for row in plan["source_inputs"]["worker_test_input_files"]] == [
         "selected_test",

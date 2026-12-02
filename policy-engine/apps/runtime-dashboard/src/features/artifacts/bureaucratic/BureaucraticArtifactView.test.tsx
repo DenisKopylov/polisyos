@@ -7,9 +7,12 @@ import { buildArtifactHref } from "../domain/searchParams";
 
 import type { BureaucraticDocumentAST } from "./ast/bureaucratic-document-ast";
 
-const { useBureaucraticRenderMock } = vi.hoisted(() => ({
-  useBureaucraticRenderMock: vi.fn(),
-}));
+const { useBureaucraticRenderMock, useMaybeTemporalCursorMock } = vi.hoisted(
+  () => ({
+    useBureaucraticRenderMock: vi.fn(),
+    useMaybeTemporalCursorMock: vi.fn(),
+  }),
+);
 
 const { exportCapturedResponseBytesMock, printBureaucraticHtmlMock } =
   vi.hoisted(() => ({
@@ -23,12 +26,7 @@ vi.mock("@/api/hooks/useBureaucraticRender", () => ({
 }));
 
 vi.mock("@/shared/ui/temporal/TemporalRuntimeBridge", () => ({
-  useMaybeTemporalCursor: () => ({
-    effectiveScope: {
-      validAt: "2026-02-11T12:00:00Z",
-      txAt: "2026-02-11T12:05:00Z",
-    },
-  }),
+  useMaybeTemporalCursor: useMaybeTemporalCursorMock,
 }));
 
 vi.mock("@/shared/ui/quantity", () => ({
@@ -49,6 +47,12 @@ import { BureaucraticArtifactView } from "./BureaucraticArtifactView";
 
 describe("BureaucraticArtifactView", () => {
   beforeEach(() => {
+    useMaybeTemporalCursorMock.mockReset().mockReturnValue({
+      effectiveScope: {
+        validAt: "2026-02-11T12:00:00Z",
+        txAt: "2026-02-11T12:05:00Z",
+      },
+    });
     useBureaucraticRenderMock.mockReset();
     exportCapturedResponseBytesMock.mockReset();
     printBureaucraticHtmlMock.mockReset();
@@ -74,6 +78,14 @@ describe("BureaucraticArtifactView", () => {
     ).toBeInTheDocument();
     expect(screen.getByTestId("quantity")).toHaveTextContent("100");
     expect(screen.getByText(/AST valid/)).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("time-semantics-valid-at")).getByText(
+        "unknown",
+      ),
+    ).toBeVisible();
+    expect(
+      within(screen.getByTestId("time-semantics-tx-at")).getByText("unknown"),
+    ).toBeVisible();
     expect(useBureaucraticRenderMock).toHaveBeenCalledWith("sha256:abc", {
       genre: "postanova_kmu",
       jurisdiction: "ua",
@@ -85,7 +97,7 @@ describe("BureaucraticArtifactView", () => {
     });
   });
 
-  it("keeps selected decision quantity when response scope has no source Epoch", () => {
+  it("renders selected decision quantity and scope without a source Epoch", () => {
     const { temporal_semantics: _sourceEpoch, ...document } =
       fixtureDocument("postanova_kmu");
     const selectedResponse = bureaucraticRenderSchema.parse({
@@ -135,11 +147,50 @@ describe("BureaucraticArtifactView", () => {
       selectedDocument.getByTestId("time-semantics-epoch"),
     ).toHaveTextContent(/not established/iu);
     expect(
-      selectedDocument.getByTestId("time-semantics-valid-at"),
-    ).toHaveTextContent("unknown");
+      within(selectedDocument.getByTestId("time-semantics-valid-at")).getByText(
+        "2026-02-11T12:00:00.000Z",
+      ),
+    ).toBeVisible();
     expect(
-      selectedDocument.getByTestId("time-semantics-tx-at"),
-    ).toHaveTextContent("unknown");
+      within(selectedDocument.getByTestId("time-semantics-tx-at")).getByText(
+        "2026-02-11T12:05:00.000Z",
+      ),
+    ).toBeVisible();
+  });
+
+  it("keeps malformed valid time unknown while rendering a selected transaction time", () => {
+    const txAt = "2026-02-11T12:05:00Z";
+    useMaybeTemporalCursorMock.mockReturnValue({ effectiveScope: { txAt } });
+    const response = bureaucraticRenderSchema.parse({
+      meta: {
+        generated_at: txAt,
+        request_id: "request-bureaucratic-partial-scope",
+      },
+      document: {
+        ...fixtureDocument("postanova_kmu"),
+        temporal_scope: { valid_at: "not-a-date", tx_at: txAt },
+      },
+    });
+    useBureaucraticRenderMock.mockReturnValue({ data: response });
+
+    render(<BureaucraticArtifactView artifactId="sha256:abc" />);
+
+    const draft = within(
+      screen.getByRole("article", {
+        name: "Постанова КМУ: Test document",
+      }),
+    );
+    expect(draft.getByText("sha256:abc")).toBeVisible();
+    expect(draft.getByTestId("quantity")).toHaveTextContent("100");
+    expect(
+      within(draft.getByTestId("time-semantics-valid-at")).getByText("unknown"),
+    ).toBeVisible();
+    expect(
+      within(draft.getByTestId("time-semantics-tx-at")).getByText(
+        "2026-02-11T12:05:00.000Z",
+      ),
+    ).toBeVisible();
+    expect(draft.queryByText("not-a-date")).toBeNull();
   });
 
   it("renders selected Zakonoproekt quantities without source Epoch", async () => {
@@ -253,11 +304,15 @@ describe("BureaucraticArtifactView", () => {
       /not established/iu,
     );
     expect(
-      selectedView.getByTestId("time-semantics-valid-at"),
-    ).toHaveTextContent("unknown");
-    expect(selectedView.getByTestId("time-semantics-tx-at")).toHaveTextContent(
-      "unknown",
-    );
+      within(selectedView.getByTestId("time-semantics-valid-at")).getByText(
+        "2026-02-11T12:00:00.000Z",
+      ),
+    ).toBeVisible();
+    expect(
+      within(selectedView.getByTestId("time-semantics-tx-at")).getByText(
+        "2026-02-11T12:05:00.000Z",
+      ),
+    ).toBeVisible();
     expect(selectedDocument.temporal_scope).toEqual(temporalScope);
     const selectedPolicyCostBlock = selectedDocument.blocks.find(
       (block): block is Record<string, unknown> =>

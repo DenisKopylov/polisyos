@@ -15009,11 +15009,26 @@ class ControlPlaneService(
         *,
         request_id: str | None = None,
         include_stress_scenarios: bool = False,
+        reader_scope: AccessScope | None = None,
+        allow_legacy_fixture_scope: bool = False,
     ) -> ControlJobResponse:
-        """Return durable job state or raise `KeyError` so the route renders a 404 problem."""
+        """Return durable status, checking creation ownership for a scoped reader."""
         record = self._control_store.get_job(job_id)
-        if record is None:
+        if record is None or record.job_id != job_id:
             raise KeyError(job_id)
+        if reader_scope is not None:
+            try:
+                owner, _ = self._control_store._reconcile_control_job_creation_envelope(record)
+            except ControlJobExecutionAdmissionError:
+                raise KeyError(job_id) from None
+            if owner.status == "established":
+                if (owner.tenant_id, owner.cell_id) != (
+                    reader_scope.tenant_id,
+                    reader_scope.cell_id,
+                ):
+                    raise KeyError(job_id)
+            elif not allow_legacy_fixture_scope:
+                raise KeyError(job_id)
         if record.state == "cancelled":
             record = self._control_store.get_cancelled_job_verified_record(job_id)
         candidate_continuation = self._current_candidate_continuation(record)

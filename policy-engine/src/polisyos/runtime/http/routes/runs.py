@@ -10191,7 +10191,9 @@ if router is not None:
             if control is not None:
                 try:
                     job = control.get_job_status(
-                        run.details.control_job_id, include_stress_scenarios=True
+                        run.details.control_job_id,
+                        include_stress_scenarios=True,
+                        reader_scope=scope,
                     )
                     if (
                         job.job_id == run.details.control_job_id

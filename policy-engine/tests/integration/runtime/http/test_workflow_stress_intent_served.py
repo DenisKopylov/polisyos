@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -37,6 +38,7 @@ from polisyos.runtime.http.deployment_security import (
     build_deployment_security,
 )
 from polisyos.runtime.http.services.adapters.core_run import load_terminal_core_run_source
+from polisyos.runtime.quality.substrate_registry import CatalogServingSourceSelection
 from polisyos.scientist.methods.doe import (
     AdversarialPlan,
     AdversarialStrategy,
@@ -65,8 +67,10 @@ from tests._helpers.program_graph_tax_subsidy_input import (
     INCOME_VALUES,
     prepare_program_graph_tax_subsidy_input_case,
 )
+from tests.unit.runtime.quality.test_catalog_source_identity import _selected_fixture
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
 _BALANCE = 10_000
@@ -74,6 +78,7 @@ _THRESHOLD = 9_950.0
 _RATES = ("0.125", "0.25")
 _OPERATOR = "acquisition-operator"
 _PROJECTION = "workflow_stress_refutation"
+_OTHER_TENANT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 
 def _launch_request(store: FileSystemCAS, tmp_path: Path) -> WorkflowRunRequest:
@@ -165,6 +170,43 @@ def _control_counts(db_path: Path) -> tuple[int, int, int]:
     return jobs[0], events[0], outbox[0]
 
 
+@contextmanager
+def _rebind_fixture_job_creation_tenant(
+    db_path: Path, *, job_id: str, tenant_id: str
+) -> Iterator[None]:
+    """Hold terminal data fixed while changing the job's paired fixture admission."""
+    statements = (
+        (
+            "SELECT payload_json FROM control_job_events WHERE job_id = ? AND event_type = ?",
+            "UPDATE control_job_events SET payload_json = ? WHERE job_id = ? AND event_type = ?",
+            "job_created",
+        ),
+        (
+            "SELECT payload_json FROM control_outbox_events WHERE job_id = ? AND topic = ?",
+            "UPDATE control_outbox_events SET payload_json = ? WHERE job_id = ? AND topic = ?",
+            "control.job.created",
+        ),
+    )
+    with closing(sqlite3.connect(db_path)) as connection:
+        originals = []
+        with connection:
+            for read, write, event_type in statements:
+                [(raw,)] = connection.execute(read, (job_id, event_type)).fetchall()
+                payload = json.loads(raw)
+                assert payload["execution_scope"]["tenant_id"] == TENANT
+                payload["execution_scope"]["tenant_id"] = tenant_id
+                originals.append((write, raw, event_type))
+                assert connection.execute(
+                    write, (json.dumps(payload, sort_keys=True), job_id, event_type)
+                ).rowcount == 1
+        try:
+            yield
+        finally:
+            with connection:
+                for write, raw, event_type in originals:
+                    assert connection.execute(write, (raw, job_id, event_type)).rowcount == 1
+
+
 def _source_balances(
     store: FileSystemCAS,
     report_ref: ArtifactRef,
@@ -248,6 +290,13 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
     monkeypatch.setenv("POLISYOS_CONTROL_STATE_STORE_BACKEND", "sqlite")
     cas_root = tmp_path / "cas"
     runs_root = cas_root / "runs"
+    code_root, owner_root, selected = _selected_fixture(tmp_path / "source-catalog")
+    catalog_source = CatalogServingSourceSelection(
+        snapshot_root=selected.snapshot_root,
+        source_owner_root=owner_root,
+        database_relative_path=selected.database_relative_path,
+        catalog_run_profile="prod_full",
+    )
     trust = _ExternalTrust(tmp_path)
     try:
 
@@ -255,6 +304,8 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
             return create_runtime_api_app(
                 cas_root=cas_root,
                 core_runs_root=runs_root,
+                repo_root=code_root,
+                catalog_source_selection=catalog_source,
                 deployment_security=build_deployment_security(
                     DeploymentSecurityConfig.from_mapping(trust.raw)
                 ),
@@ -330,6 +381,7 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
                 stop_embedded_control_worker(reader_service)
                 response = reader.get(f"/api/v1/control/jobs/{job_id}", headers=headers())
                 assert response.status_code == 200, response.text
+                assert response.json()["state"] == "completed"
                 authority = reader.get(f"/api/v1/runs/{run_id}/authority-values", headers=headers())
                 assert authority.status_code == 200, authority.text
                 return response.json()["progress"][_PROJECTION], authority.json()
@@ -421,11 +473,47 @@ def test_authorized_stress_selection_executes_and_replays_through_fresh_api(
                 withheld.rename(view)
         assert fresh_projections() == (projection, authority)
 
+        with (
+            _rebind_fixture_job_creation_tenant(db_path, job_id=job_id, tenant_id=_OTHER_TENANT),
+            TestClient(new_app()) as reader,
+            monkeypatch.context() as patch,
+        ):
+            service = reader.app.state._control_service
+            stop_embedded_control_worker(service)
+            scope = service._control_store.historical_completed_job_execution_scope(
+                job_id=job_id, expected_run_id=run_id
+            )
+            assert (scope.tenant_id, scope.cell_id) == (_OTHER_TENANT, CELL)
+            index = reader.app.state.runtime_container.runtime_api_context.run_index
+            indexed = index.get_run(run_id)
+            assert indexed.details.tenant_id == TENANT
+            assert indexed.details.control_job_id == job_id
+            assert sum(
+                artifact_ref_identity_key(ref) == artifact_ref_identity_key(report_ref)
+                for ref in indexed.details.root_artifacts
+            ) == 1
+
+            def unexpected_foreign_projection(*_args: object, **_kwargs: object) -> None:
+                pytest.fail("The scoped reader reached the foreign terminal job projection")
+
+            patch.setattr(
+                service, "_current_workflow_stress_job_record", unexpected_foreign_projection
+            )
+            rejected = reader.get(f"/api/v1/control/jobs/{job_id}", headers=headers())
+            assert rejected.status_code == 404
+            assert rejected.json()["code"] == "not_found"
+            sibling = reader.get(f"/api/v1/runs/{run_id}/authority-values", headers=headers())
+            assert sibling.status_code == 200
+            assert sibling.json() == {
+                key: value for key, value in authority.items() if key != "stress_scenarios"
+            }
+
+        assert fresh_projections() == (projection, authority)
         with TestClient(new_app()) as foreign_reader:
             stop_embedded_control_worker(foreign_reader.app.state._control_service)
             denied = foreign_reader.get(
                 f"/api/v1/runs/{run_id}/authority-values",
-                headers={**headers(), "X-Tenant-ID": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"},
+                headers={**headers(), "X-Tenant-ID": _OTHER_TENANT},
             )
             assert denied.status_code in {401, 403}, denied.text
             assert "stress_scenarios" not in denied.json()

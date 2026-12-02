@@ -2,42 +2,58 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
 from tools.quality.validation import repository_structure_phase0 as structure
 
-PRODUCT = Path(__file__).resolve().parents[3]
 
+def _fixture_loose_file_case(tmp_path: Path) -> tuple[list[dict], dict]:
+    product = tmp_path / "policy-engine"
+    for package in ("fixture_owner", "fixture_sibling"):
+        package_root = product / "src" / "polisyos" / package
+        package_root.mkdir(parents=True)
+        for index in range(structure.DEFAULT_MAX_ROOT_PY_FILES + 1):
+            (package_root / f"module_{index}.py").touch()
+    (product / "pyproject.toml").write_text(
+        '[project]\nname = "structure-fixture"\n', encoding="utf-8"
+    )
 
-def _common_residual_case() -> tuple[dict, dict]:
-    tracked = structure._tracked_entries(structure._git_root(PRODUCT))
-    inventory = structure.collect_inventory(PRODUCT, tracked_paths=tracked)
-    exception = next(
-        entry
-        for entry in structure._load_structure_exceptions(PRODUCT, tracked)
-        if entry["id"] == "loose-root-common-shared-utilities"
+    registry = product / structure.DEFAULT_EXCEPTION_REGISTRY
+    registry.parent.mkdir(parents=True)
+    sunset = (date.today() + timedelta(days=1)).isoformat()
+    registry.write_text(
+        f"""[[exception]]
+id = "fixture-loose-root-files"
+gate = "loose_files_gate"
+owner = "team-architecture"
+sunset = "{sunset}"
+reason = "Exercise a bounded exception against a local fixture package."
+
+[exception.match]
+package = "fixture_owner"
+message = "Top-level package has too many root .py files."
+""",
+        encoding="utf-8",
     )
-    finding = next(
-        item
-        for item in structure.gate_loose_files(PRODUCT, inventory, tracked)
-        if structure._finding_matches_exception(item, exception)
-    )
-    return finding, copy.deepcopy(exception)
+    (exception,) = structure._load_structure_exceptions(product)
+    findings = structure.gate_loose_files(product, structure.collect_inventory(product))
+    assert [finding["package"] for finding in findings] == ["fixture_owner", "fixture_sibling"]
+    return findings, exception
 
 
 def test_expired_exception_preserves_real_finding_and_refusal(tmp_path: Path) -> None:
-    finding, exception = _common_residual_case()
-    exception["sunset"] = "2026-01-02"
-    result = structure._apply_structure_exceptions([finding], [exception])
+    findings, exception = _fixture_loose_file_case(tmp_path)
+    exception["sunset"] = (date.today() - timedelta(days=1)).isoformat()
+    result = structure._apply_structure_exceptions(findings, [exception])
     receipt = tmp_path / "expired-exception.json"
     receipt.write_text(json.dumps(result), encoding="utf-8")
     reopened = json.loads(receipt.read_text(encoding="utf-8"))
-    assert finding in reopened, "expired exception suppressed the real Common finding"
+    assert all(finding in reopened for finding in findings)
     assert any(
         item.get("id") == exception["id"]
         and item["message"] == "Structure remediation exception is expired."
@@ -46,19 +62,19 @@ def test_expired_exception_preserves_real_finding_and_refusal(tmp_path: Path) ->
 
 
 def test_absent_and_wrong_scope_exceptions_do_not_suppress_real_finding(tmp_path: Path) -> None:
-    finding, exception = _common_residual_case()
-    exception["sunset"] = "2099-01-01"
-    assert structure._apply_structure_exceptions([finding], [exception]) == []
-    exception["match"]["package"] = "scholar"
+    findings, exception = _fixture_loose_file_case(tmp_path)
+    _, sibling = findings
+    assert structure._apply_structure_exceptions(findings, [exception]) == [sibling]
+    exception["match"]["package"] = "fixture_other"
     results = {
-        "absent": structure._apply_structure_exceptions([finding], []),
-        "wrong_scope": structure._apply_structure_exceptions([finding], [exception]),
+        "absent": structure._apply_structure_exceptions(findings, []),
+        "wrong_scope": structure._apply_structure_exceptions(findings, [exception]),
     }
     receipt = tmp_path / "scope-refusals.json"
     receipt.write_text(json.dumps(results), encoding="utf-8")
     reopened = json.loads(receipt.read_text(encoding="utf-8"))
-    assert reopened["absent"] == [finding]
-    assert finding in reopened["wrong_scope"]
+    assert reopened["absent"] == findings
+    assert all(finding in reopened["wrong_scope"] for finding in findings)
     assert any(
         item.get("id") == exception["id"]
         and item["message"] == "Structure remediation exception matches no current gate finding."

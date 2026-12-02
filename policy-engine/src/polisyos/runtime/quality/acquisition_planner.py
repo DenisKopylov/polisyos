@@ -64,7 +64,7 @@ from polisyos.runtime.quality.substrate_registry import (
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactStore
-    from polisyos.core.contracts.control import FetchPlan
+    from polisyos.core.contracts.control import DataNeed, FetchPlan
     from polisyos.core.derivations import TransformFamilyRegistry
     from polisyos.data_forge.read_api import academic
     from polisyos.data_forge.read_api.catalog import (
@@ -2530,7 +2530,7 @@ class RealAcquisitionOwnerGateway:
         response: object,
         service: object,
         graph: object,
-        data_needs: Sequence[object],
+        data_needs: Sequence[DataNeed],
         requirement_projection: Mapping[str, Any],
     ) -> AcquisitionOwnerArtifact:
         """Consume the exact selected snapshot after rejoining current N7 owners.
@@ -2546,7 +2546,7 @@ class RealAcquisitionOwnerGateway:
             DataSnapshotRef,
             MeasurementRootDataSnapshotLineage,
         )
-        from polisyos.core.contracts.control import FetchPlan
+        from polisyos.core.contracts.control import DataNeed, FetchPlan
         from polisyos.data_forge.read_api import catalog as catalog_read_api
         from polisyos.fabric.connectors import resolve_connection_config
         from polisyos.fabric.retrieval import (
@@ -2595,7 +2595,7 @@ class RealAcquisitionOwnerGateway:
                 len(data_needs) != 1
                 or not getattr(response, "fetch_plans", None)
                 or tuple(response.fetch_plans) != (plan,)
-                or getattr(data_needs[0], "metric", None) != plan.metric_id
+                or type(data_needs[0]) is not DataNeed
                 or not isinstance(plan.connector_id, str)
                 or not plan.connector_id
                 or not isinstance(plan.profile_id, str)
@@ -2789,11 +2789,13 @@ class RealAcquisitionOwnerGateway:
                     "model_port_period_basis_binding_not_established",
                 )
             else:
+                # The current Catalog plan and stored receipt agree on the canonical metric.
+                observed_need = data_needs[0].model_copy(update={"metric": plan.metric_id})
                 observation_match_limitations = _validate_fabric_measurement_observation_rows(
                     stored_result.data,
                     contract=contract,
                     requirement=active_requirement,
-                    need=data_needs[0],
+                    need=observed_need,
                     request_dataset_id=plan.dataset_id,
                 )
 

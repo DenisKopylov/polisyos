@@ -3152,7 +3152,10 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         DistributionRecord,
     )
     from polisyos.data_forge.read_api import catalog as catalog_read_api
-    from polisyos.data_requirement import DataRequirementCompiler
+    from polisyos.data_requirement import (
+        DataRequirementCompiler,
+        verify_candidate_scope_occurrence_profile,
+    )
     from polisyos.fabric import project_data_requirement_to_catalog_needs
     from polisyos.fabric.connectors.base import ConnectionConfig
     from polisyos.fabric.connectors.contracts import (
@@ -3264,29 +3267,45 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
             selected_scenario_id: str,
             selected_request: str,
             selected_population: str,
+            selected_metric: str = metric,
+            selected_geography: str = "UA",
+            occurrence_id: str | None = None,
+            occurrence_unit: str = "usd",
         ) -> tuple[DataRequirementSpec, DataNeed]:
             scenario_profile = {
                 "profile_id": f"scope:{selected_scenario_id}:v1",
-                "jurisdiction": "UA",
+                "jurisdiction": selected_geography,
                 "population": selected_population,
                 "entity_scope": "country",
                 "time_window": {"start": "2023", "end": "2023"},
                 "time_role": "observation_time",
                 "granularity": "annual",
-                "required_constructs": [metric],
+                "required_constructs": [selected_metric],
                 "candidate_construct_proposals": [],
             }
+            if occurrence_id is not None:
+                scenario_profile["profile_id"] = (
+                    f"candidate_acquisition_intent_{selected_scenario_id}_{occurrence_id}"
+                )
+                scenario_profile["candidate_occurrence"] = {
+                    "schema_version": "policyos.data_requirement.candidate_scope_occurrence.v1",
+                    "need_id": occurrence_id,
+                    "measurement_unit": occurrence_unit,
+                    "period_basis": "calendar_year",
+                }
             report = DataRequirementCompiler().compile_for_scenario(
                 {
                     "scenario_id": selected_scenario_id,
                     "text": selected_request,
                     "domain": "fiscal",
-                    "expected_evidence_contract": {"admissible_data_source_families": [metric]},
+                    "expected_evidence_contract": {
+                        "admissible_data_source_families": [selected_metric]
+                    },
                     "scenario_profile": scenario_profile,
                 }
             )
             selected_requirements = tuple(
-                spec for spec in report.specs if spec.required_data_families == (metric,)
+                spec for spec in report.specs if spec.required_data_families == (selected_metric,)
             )
             assert len(selected_requirements) == 1
             projected_needs, _projection = project_data_requirement_to_catalog_needs(
@@ -3414,7 +3433,7 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         update_frequency="annual",
         last_updated=f"{year}-12-31",
         coverage=DatasetCoverage(
-            countries=["USA" if country_code == "US" else "UA"],
+            countries=["USA"] if country_code == "US" else ["UA", "DE"],
             time_start=f"{year}-01-01",
             time_end=f"{year}-12-31",
             granularity="annual",
@@ -3787,6 +3806,110 @@ def test_real_owner_gateway_reads_selected_filetabular_measurement_without_refet
         assert owner_response["source_binding"]["producer_run_id"] == (
             producer_binding.admission.job.run_id
         )
+
+        if scenario == "fiscal_prior_observation":
+            from polisyos.fabric.catalog.contract import (
+                DataContract,
+                DataContractCollection,
+                DataType,
+                Granularity,
+            )
+
+            alias = "prior budget balance indicator"
+            ambiguous_alias = "shared government balance indicator"
+            declarations = DataContractCollection(
+                contracts=[
+                    DataContract(
+                        metric_id=declared_metric,
+                        display_name=display_name,
+                        description="Declared aliases for a scoped fiscal observation.",
+                        dtype=DataType.FLOAT,
+                        unit="usd",
+                        granularity=Granularity.YEARLY,
+                        source_system="files",
+                        source_column="value",
+                        aliases=aliases,
+                    )
+                    for declared_metric, display_name, aliases in (
+                        (metric, "Fiscal balance", [alias, ambiguous_alias]),
+                        ("economic.public_debt", "Public debt", [ambiguous_alias]),
+                    )
+                ],
+            )
+            curated_dir = tmp_path / "production_data"
+            curated_dir.mkdir(exist_ok=True)
+            (curated_dir / "data_contracts.json").write_text(
+                declarations.model_dump_json(), encoding="utf-8"
+            )
+            cases = (
+                ("canonical_balance", metric, "UA", "usd", None),
+                ("aliased_balance", alias, "UA", "usd", None),
+                ("other_unit", alias, "UA", "eur", "measurement_requirement_unit_mismatch"),
+                ("other_country", alias, "DE", "usd", "measurement_requirement_scope_mismatch"),
+                ("unknown_country", alias, "CA", "usd", "measurement_requirement_scope_unresolved"),
+                (
+                    "ambiguous_balance",
+                    ambiguous_alias,
+                    "UA",
+                    "usd",
+                    "n7_selected_measurement_root_requires_one_current_plan",
+                ),
+            )
+            occurrence_digests = set()
+            for need_id, requested_metric, country, unit, expected_refusal in cases:
+                compiled, projected = compile_candidate_scope(
+                    selected_scenario_id=scenario_id,
+                    selected_request=(
+                        f"Read {requested_metric} for the general government in {country} in "
+                        f"2023, observing calendar year at country level, in {unit}."
+                    ),
+                    selected_population=population,
+                    selected_metric=requested_metric,
+                    selected_geography=country,
+                    occurrence_id=need_id,
+                    occurrence_unit=unit,
+                )
+                assert projected.metric == requested_metric
+                occurrence = verify_candidate_scope_occurrence_profile(
+                    compiled.metadata["scope_profile"]
+                )
+                assert occurrence is not None and occurrence.need_id == need_id
+                occurrence_digests.add(occurrence.scope_content_sha256)
+                requested_spec = compiled.model_dump(mode="json")
+                requested_actions = plan_requirement_gap_acquisition(
+                    run_id=f"run-n7-{need_id}",
+                    requirement_gaps=requirement_gaps_from_compiled_specs(
+                        data_requirement_specs=(requested_spec,)
+                    ),
+                    generated_at=report.generated_at,
+                )
+                (action,) = requested_actions.acquisition_records
+                with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+                    if expected_refusal is not None:
+                        with pytest.raises(AcquisitionPlannerBindingError) as refused:
+                            fresh_gateway().acquire(
+                                record=action, compiled_requirement_spec=requested_spec
+                            )
+                        assert refused.value.source_refusal_code == expected_refusal
+                    else:
+                        selected = fresh_gateway().acquire(
+                            record=action, compiled_requirement_spec=requested_spec
+                        )
+                        assert selected is not None
+                        response = selected.payload["owner_response"]
+                        projection = response["requirement_projection"]
+                        assert response["current_plan"] == owner_response["current_plan"]
+                        assert response["fetch_receipt_ref"] == owner_response["fetch_receipt_ref"]
+                        assert response["stored_payload_sha256"] == str(
+                            snapshot.data_ref.artifact_id
+                        )
+                        assert response["candidate_only"] is True
+                        assert response["data_needs"][0]["metric"] == requested_metric
+                        assert (
+                            projection["source_scope"]["candidate_occurrence"]["need_id"] == need_id
+                        )
+                assert len(fetch_calls) == source_read_fetch_count
+            assert len(occurrence_digests) == len(cases)
 
         root_manifest = producer_store.get_manifest_by_profile(
             snapshot.source_lineage.measurement_root_ref.artifact_id,

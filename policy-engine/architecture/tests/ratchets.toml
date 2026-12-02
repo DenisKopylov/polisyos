@@ -299,6 +299,15 @@ property_reason = "Top-level calibration is a compatibility surface; package-spe
 name = "common"
 source_path = "src/polisyos/common"
 unit_path = "tests/unit/common"
+rehomed_source_module_identities = [
+  "polisyos.common._producer_request",
+  "polisyos.common._selected_artifact_intake",
+  "polisyos.common.exception_metadata",
+  "polisyos.common.job_execution_interrupt",
+  "polisyos.common.markdown",
+  "polisyos.common.numeric_reductions",
+  "polisyos.common.text",
+]
 package_mode = "explicit_exception"
 ratchet_mode = "fail_closed_no_regression"
 critical = false

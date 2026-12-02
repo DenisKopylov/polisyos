@@ -40,6 +40,115 @@ def _load_reporter() -> ModuleType:
     return module
 
 
+def test_rehomed_source_modules_keep_module_identity_and_mirror_normalization(
+    tmp_path: Path,
+) -> None:
+    reporter = _load_reporter()
+    source_root = tmp_path / "src" / "polisyos" / "demo"
+    unit_root = tmp_path / "tests" / "unit" / "demo"
+    (source_root / "ordinary.py").parent.mkdir(parents=True)
+    (source_root / "ordinary.py").write_text("value = 1\n", encoding="utf-8")
+    (source_root / "reexported" / "__init__.py").parent.mkdir(parents=True)
+    (source_root / "reexported" / "__init__.py").write_text(
+        "from polisyos.shared import value\n", encoding="utf-8"
+    )
+    (source_root / "unselected" / "__init__.py").parent.mkdir(parents=True)
+    (source_root / "unselected" / "__init__.py").write_text("value = 2\n", encoding="utf-8")
+
+    modules = reporter._iter_source_modules(
+        source_root,
+        package_name="demo",
+        rehomed_source_module_identities=("polisyos.demo.reexported",),
+    )
+    by_identity = {module.identity: module for module in modules}
+
+    assert set(by_identity) == {"polisyos.demo.ordinary", "polisyos.demo.reexported"}
+    reexported = by_identity["polisyos.demo.reexported"]
+    assert reexported.source_path == source_root / "reexported" / "__init__.py"
+    assert reexported.relative_module_path == Path("reexported")
+    assert reporter._strict_mirror_candidates(unit_root, reexported.relative_module_path) == (
+        unit_root / "test_reexported.py",
+        unit_root / "reexported_test.py",
+    )
+
+
+def test_rehomed_source_module_declarations_fail_closed_on_bad_paths(tmp_path: Path) -> None:
+    reporter = _load_reporter()
+    source_root = tmp_path / "src" / "polisyos" / "demo"
+    source_root.mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="Missing package initializer"):
+        reporter._iter_source_modules(
+            source_root,
+            package_name="demo",
+            rehomed_source_module_identities=("polisyos.demo.missing",),
+        )
+
+    (source_root / "still_module.py").write_text("value = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="still resolves to a module file"):
+        reporter._iter_source_modules(
+            source_root,
+            package_name="demo",
+            rehomed_source_module_identities=("polisyos.demo.still_module",),
+        )
+
+    with pytest.raises(ValueError, match="Duplicate rehomed source module identity"):
+        reporter._iter_source_modules(
+            source_root,
+            package_name="demo",
+            rehomed_source_module_identities=(
+                "polisyos.demo.duplicate",
+                "polisyos.demo.duplicate",
+            ),
+        )
+
+    (source_root / "ambiguous.py").write_text("value = 1\n", encoding="utf-8")
+    (source_root / "ambiguous" / "__init__.py").parent.mkdir(parents=True)
+    (source_root / "ambiguous" / "__init__.py").write_text("value = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Ambiguous source module identity"):
+        reporter._iter_source_modules(
+            source_root,
+            package_name="demo",
+            rehomed_source_module_identities=("polisyos.demo.ambiguous",),
+        )
+
+
+def test_common_rehomed_modules_preserve_the_measured_active_ratchet_scope() -> None:
+    reporter = _load_reporter()
+    ratchets = _load_toml(RATCHETS)
+    common = next(package for package in ratchets["package_ratchet"] if package["name"] == "common")
+    expected_identities = {
+        "polisyos.common._producer_request",
+        "polisyos.common._selected_artifact_intake",
+        "polisyos.common.exception_metadata",
+        "polisyos.common.job_execution_interrupt",
+        "polisyos.common.markdown",
+        "polisyos.common.numeric_reductions",
+        "polisyos.common.text",
+    }
+    source_root = REPO_ROOT / common["source_path"]
+    modules = reporter._iter_source_modules(
+        source_root,
+        package_name="common",
+        rehomed_source_module_identities=tuple(common["rehomed_source_module_identities"]),
+    )
+    actual_rehomed = {
+        module.identity for module in modules if module.source_path.name == "__init__.py"
+    }
+
+    common_baseline = reporter._baseline_packages(ratchets).get("common")
+    report = reporter._build_package_report(common, baseline=common_baseline)
+
+    assert set(common["rehomed_source_module_identities"]) == expected_identities
+    assert actual_rehomed == expected_identities
+    assert report.source_module_identity_scope == "python_files_plus_declared_rehomes"
+    assert report.rehomed_source_module_identity_count == 7
+    assert report.source_module_count == 18
+    assert report.strict_mirrored_source_count == 14
+    assert report.loose_name_mirrored_source_count == 14
+    assert report.ratchet_floor == 0.7778
+
+
 def _pytest_configs_under_benchmarks(benchmark_root: Path) -> list[Path]:
     """Find active pytest configuration files below a benchmark root."""
     configs: list[Path] = []

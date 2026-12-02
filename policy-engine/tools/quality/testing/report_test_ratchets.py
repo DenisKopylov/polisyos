@@ -17,6 +17,7 @@ from typing import Any
 from polisyos.common.serialization import decode_json_object
 from tools.lib.fs import atomic_write_text
 from tools.lib.imports import repo_root_from
+from tools.quality.testing.logical_module_census import SourceModule, iter_source_modules
 
 REPO_ROOT = repo_root_from(__file__)
 DEFAULT_CONTRACT = REPO_ROOT / "architecture" / "tests" / "ratchets.toml"
@@ -27,7 +28,9 @@ TEST_ROOT = REPO_ROOT / "tests"
 class PackageRatchetReport:
     package: str
     package_mode: str
+    source_module_identity_scope: str
     source_module_count: int
+    rehomed_source_module_identity_count: int
     source_module_count_baseline: int | None
     strict_mirrored_source_count: int
     loose_name_mirrored_source_count: int
@@ -65,13 +68,22 @@ def _repo_path(value: str) -> Path:
     return path if path.is_absolute() else REPO_ROOT / path
 
 
-def _iter_source_modules(source_root: Path) -> list[Path]:
-    if not source_root.exists():
-        return []
-    return sorted(
-        path
-        for path in source_root.rglob("*.py")
-        if path.name != "__init__.py" and "__pycache__" not in path.parts
+def _iter_source_modules(
+    source_root: Path,
+    *,
+    package_name: str,
+    rehomed_source_module_identities: tuple[str, ...] = (),
+) -> list[SourceModule]:
+    """Enumerate source modules and declared package-initializer rehomes."""
+    if source_root.name != package_name:
+        raise ValueError(
+            f"Source root name {source_root.name!r} does not match package {package_name!r}"
+        )
+    module_prefix = f"{source_root.parent.name}.{package_name}"
+    return iter_source_modules(
+        source_root,
+        module_prefix=module_prefix,
+        rehomed_source_module_identities=rehomed_source_module_identities,
     )
 
 
@@ -89,10 +101,26 @@ def _iter_test_files(root: Path) -> list[Path]:
     )
 
 
-def _strict_mirror_candidates(unit_root: Path, relative_source: Path) -> tuple[Path, Path]:
-    test_parent = unit_root / relative_source.parent
-    stem = relative_source.stem
+def _strict_mirror_candidates(unit_root: Path, relative_module_path: Path) -> tuple[Path, Path]:
+    test_parent = unit_root / relative_module_path.parent
+    stem = relative_module_path.name
     return (test_parent / f"test_{stem}.py", test_parent / f"{stem}_test.py")
+
+
+def _rehomed_source_module_identities(package: dict[str, Any]) -> tuple[str, ...]:
+    value = package.get("rehomed_source_module_identities", [])
+    if type(value) is not list:
+        raise ValueError(
+            "Invalid rehomed_source_module_identities: expected a list of fully qualified names"
+        )
+    if any(type(identity) is not str or not identity.strip() for identity in value):
+        raise ValueError(
+            "Invalid rehomed_source_module_identities: entries must be non-empty strings"
+        )
+    identities = tuple(value)
+    if len(set(identities)) != len(identities):
+        raise ValueError("Duplicate rehomed source module identity declaration")
+    return identities
 
 
 def _loose_test_names(unit_root: Path) -> set[str]:
@@ -685,18 +713,23 @@ def _build_package_report(
     unit_root = _repo_path(str(package["unit_path"]))
     property_path = str(package.get("property_path") or f"tests/property/{package_name}")
     property_root = _repo_path(property_path)
-    source_modules = _iter_source_modules(source_root)
+    rehomed_identities = _rehomed_source_module_identities(package)
+    source_modules = _iter_source_modules(
+        source_root,
+        package_name=package_name,
+        rehomed_source_module_identities=rehomed_identities,
+    )
     loose_names = _loose_test_names(unit_root)
     baseline, baseline_basis = _resolve_package_baseline(package, baseline)
 
     strict_count = 0
     loose_count = 0
     for source_module in source_modules:
-        relative_source = source_module.relative_to(source_root)
-        strict_candidates = _strict_mirror_candidates(unit_root, relative_source)
+        relative_module_path = source_module.relative_module_path
+        strict_candidates = _strict_mirror_candidates(unit_root, relative_module_path)
         if any(candidate.exists() for candidate in strict_candidates):
             strict_count += 1
-        if relative_source.stem in loose_names:
+        if relative_module_path.name in loose_names:
             loose_count += 1
 
     source_count = len(source_modules)
@@ -751,7 +784,11 @@ def _build_package_report(
     return PackageRatchetReport(
         package=package_name,
         package_mode=str(package["package_mode"]),
+        source_module_identity_scope=(
+            "python_files_plus_declared_rehomes" if rehomed_identities else "python_files"
+        ),
         source_module_count=source_count,
+        rehomed_source_module_identity_count=len(rehomed_identities),
         source_module_count_baseline=(
             int(baseline["source_module_count"])
             if baseline.get("source_module_count") is not None
@@ -944,15 +981,17 @@ def _render_markdown(payload: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "| package | baseline basis | mode | modules | strict mirror | loose mirror | floor | "
-            "property files | target | status |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
+            "| package | source identity scope | baseline basis | mode | modules | strict mirror | "
+            "loose mirror | floor | property files | target | status |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|",
         ]
     )
     for package in payload["packages"]:
         lines.append(
             "| "
             f"`{package['package']}` | "
+            f"`{package['source_module_identity_scope']}` "
+            f"({package['rehomed_source_module_identity_count']} declared) | "
             f"`{_baseline_basis_text(package['baseline_basis'])}` | "
             f"`{package['package_mode']}` | "
             f"{package['source_module_count']} | "

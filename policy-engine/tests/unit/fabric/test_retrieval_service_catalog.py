@@ -1520,16 +1520,30 @@ def test_fastlane_retains_unselected_candidates_without_planning_their_fetch(
     fastlane = FastLaneResolver(curated_dir=tmp_path)
     retrieval = RetrievalService(curated_dir=tmp_path, cas_root=tmp_path / "cas", fastlane=fastlane)
 
-    for query, expected_metric_ids in (
-        ("survey employment", {adult, youth}),
-        ("participation context", {adult}),
+    adult_bindings = {(adult, "adult-primary"), (adult, "adult-fallback")}
+    for query, expected_bindings in (
+        ("survey employment", adult_bindings | {(youth, "youth-primary")}),
+        ("participation context", adult_bindings),
     ):
+        expected_metric_ids = {metric_id for metric_id, _dataset_id in expected_bindings}
         need = DataNeed(metric=query)
         preview = fastlane.search_catalog(metric_query=query)
         assert {item.metric_id for item in preview} == expected_metric_ids
-        limited = fastlane.resolve([need], max_candidates_per_need=1)
-        assert not limited.fetch_plans and len(limited.candidates) == 1
-        assert limited.candidates[0].metric_id in expected_metric_ids
+        for candidate_limit in (1, 5):
+            limited = fastlane.resolve([need], max_candidates_per_need=candidate_limit)
+            assert not limited.fetch_plans
+            assert len(limited.occurrences) == 1
+            occurrence = limited.occurrences[0]
+            assert occurrence.clarification_required
+            assert occurrence.selected_metric_id is None
+            assert occurrence.plan is None
+            bindings = {(item.metric_id, item.dataset_id) for item in occurrence.candidates}
+            assert len(bindings) == len(occurrence.candidates)
+            assert len(bindings) == min(candidate_limit, len(expected_bindings))
+            assert bindings <= expected_bindings
+            assert occurrence.warning == (
+                f"FastLane metric '{query}' needs clarification before execution"
+            )
         served = retrieval.resolve(
             DataResolveRequest(data_needs=[need], mode="fastlane", allow_explore_fallback=False)
         )

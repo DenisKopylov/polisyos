@@ -128,6 +128,16 @@ window follows the supplied `time_treatment`; this descriptive contrast is not
 a proof that every staggered cohort has untreated potential-outcome parallel
 trends. The existing Standard warning diagnostic is included in the projection.
 
+The current `pretrend_group_mean_linear_hc1_normal_v2` profile accumulates the
+group gap exactly at binary64 input precision. It tests whether one constant gap
+fits the per-period bounds formed from conservative symmetric half-ULP
+intervals. Those bounds describe numerical resolution. When they admit a
+constant gap, the report records no detected pretrend. Otherwise the linear
+HC1 fit uses changes in the group gap. Reported slopes and standard errors use
+the original outcome unit per period. Regression checks cover row order, unit
+scaling and common outcome levels or trends that preserve representable group
+differences. Raw input bindings retain the exact submitted arrays.
+
 This binding is separate from the staggered fixed scalar `target_contract`.
 Changing only `time_treatment` can change a testable diagnostic to `not_testable`
 while leaving cohort timing, eligible periods, theta_sel and its inference
@@ -140,10 +150,11 @@ diagnostic alone is not an independent check.
 
 Insufficient preperiods and missing groups retain `not_testable`, no statistic
 or p-value, and `passed=False`. Standard DiD with no preperiod remains
-`INPUT_INVALID` before diagnostic computation. Historical reports and output
-aliases remain readable; current-input validation requires recomputation or
-refusal when their diagnostic contract is missing or stale. All diagnostic
-dispositions explicitly retain `identification_authority=False`.
+`INPUT_INVALID` before diagnostic computation. Historical v1 reports and output
+aliases remain readable under their stored profile. Current-input validation
+requires a fresh result when the recorded diagnostic contract is missing or
+stale. All diagnostic dispositions explicitly retain
+`identification_authority=False`.
 
 Native NumPy and independent Statsmodels HC1 checks verify this finite
 descriptive profile. Python 3.14 optional DoWhy/EconML marker exclusions are not

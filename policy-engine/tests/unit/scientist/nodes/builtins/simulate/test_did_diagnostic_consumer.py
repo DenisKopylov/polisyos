@@ -167,8 +167,9 @@ def test_fresh_cas_reader_refuses_diagnostic_substitution_with_target_markers_re
     elif mutation == "basis":
         report["method_params"]["diagnostic_contract"]["input_sha256"] = "0" * 64
     elif mutation == "marker_only":
+        profile = report["method_params"]["diagnostic_contract"]["profile"]
         report["method_params"]["diagnostic_contract"] = {
-            "profile": "pretrend_group_mean_linear_hc1_normal_v1",
+            "profile": profile,
             "identification_authority": False,
         }
     else:

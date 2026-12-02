@@ -7,6 +7,8 @@ import json
 import math
 from collections.abc import Mapping
 from decimal import ROUND_CEILING, Decimal
+from fractions import Fraction
+from sys import float_info
 from typing import Any, ClassVar
 
 import numpy as np
@@ -54,6 +56,8 @@ _DID_ASSUMPTIONS = {
     "no_anticipation": "No treatment effect before treatment start (unless explicitly modeled).",
     "stable_composition": "Group composition is stable over analysis horizon.",
 }
+_BINARY64_DENOMINATOR = math.ulp(0.0).as_integer_ratio()[1]
+_BINARY64_DENOMINATOR_SHIFT = _BINARY64_DENOMINATOR.bit_length() - 1
 
 
 def _did_output_slots() -> frozenset[SlotSpec]:
@@ -304,6 +308,20 @@ def _unit_cluster_ids(data: PanelObservationalData, params: Mapping[str, Any]) -
     return cluster_ids
 
 
+def _represented_sum_and_ulps(values: np.ndarray) -> tuple[int, int]:
+    """Accumulate a binary64 sum and the sum of its input spacings exactly."""
+
+    total = ulps = 0
+    for value in values:
+        numerator, denominator = float(value).as_integer_ratio()
+        # A binary64 denominator is a power of two. Express every value in the
+        # same units as the least subnormal, including zero and signed values.
+        units = numerator << (_BINARY64_DENOMINATOR_SHIFT - (denominator.bit_length() - 1))
+        total += units
+        ulps += 1 << max(0, abs(units).bit_length() - float_info.mant_dig)
+    return total, ulps
+
+
 def _parallel_trend_diagnostic(
     outcome: np.ndarray,
     treatment: np.ndarray,
@@ -333,21 +351,57 @@ def _parallel_trend_diagnostic(
             },
         )
 
-    diff = outcome[treated_mask, :t0].mean(axis=0) - outcome[control_mask, :t0].mean(axis=0)
-    x_mat = np.column_stack([np.ones(t0), np.arange(t0, dtype=float)])
-    beta, se = _ols_hc1(x_mat, diff)
-    slope, slope_se = float(beta[1]), float(se[1])
-    if slope_se <= np.finfo(float).eps * max(1.0, float(np.max(np.abs(diff)))):
-        # A deterministic nonzero differential trend is a violation, not z=0.
-        p_value = (
-            1.0
-            if abs(slope) <= np.finfo(float).eps * max(1.0, float(np.max(np.abs(diff))))
-            else 0.0
-        )
-        z_score = None
+    n_treated = int(treated_mask.sum())
+    n_control = int(control_mask.sum())
+    gaps: list[int] = []
+    lower: list[int] = []
+    upper: list[int] = []
+    for period in outcome[:, :t0].T:
+        treated_sum, treated_ulps = _represented_sum_and_ulps(period[treated_mask])
+        control_sum, control_ulps = _represented_sum_and_ulps(period[control_mask])
+        gap = treated_sum * n_control - control_sum * n_treated
+        spacing = treated_ulps * n_control + control_ulps * n_treated
+        gaps.append(gap)
+        # The gap has common denominator n_treated * n_control in subnormal
+        # units. Double its numerator to keep each half-ULP bound exact.
+        lower.append(2 * gap - spacing)
+        upper.append(2 * gap + spacing)
+
+    if max(lower) <= min(upper):
+        # One constant group gap fits the recorded rounding bins at every date.
+        slope, slope_se = 0.0, 0.0
+        p_value, z_score = 1.0, None
     else:
-        z_score = slope / slope_se
-        p_value = _normal_two_sided_pvalue(z_score)
+        changes = [gap - gaps[0] for gap in gaps]
+        gap_scale = max(abs(change) for change in changes)
+        diff = np.array([change / gap_scale for change in changes])
+        x_mat = np.column_stack([np.ones(t0), np.linspace(-1.0, 1.0, t0)])
+        beta, se = _ols_hc1(x_mat, diff)
+        slope, slope_se = float(beta[1]), float(se[1])
+        resolution = 8 * np.finfo(float).eps
+        if slope_se <= resolution:
+            p_value = 1.0 if abs(slope) <= resolution else 0.0
+            z_score = None
+        else:
+            z_score = slope / slope_se
+            p_value = _normal_two_sided_pvalue(z_score)
+        outcome_per_period = Fraction(
+            2 * gap_scale, n_treated * n_control * (t0 - 1) * _BINARY64_DENOMINATOR
+        )
+        try:
+            slope = float(Fraction(slope) * outcome_per_period)
+            slope_se = float(Fraction(slope_se) * outcome_per_period)
+        except OverflowError:
+            return DiagnosticTest(
+                test_name="pre_trend_parallelism",
+                passed=False,
+                details={
+                    **limitation,
+                    "status": "not_testable",
+                    "reason": "pretrend_outside_representable_range",
+                },
+            )
+
     status = "evidence_of_violation" if p_value <= 0.05 else "no_detected_pretrend"
     return DiagnosticTest(
         test_name="pre_trend_parallelism",
@@ -555,7 +609,7 @@ def _did_diagnostic_contract(
         return hashlib.sha256(encoded).hexdigest()
 
     contract = {
-        "profile": "pretrend_group_mean_linear_hc1_normal_v1",
+        "profile": "pretrend_group_mean_linear_hc1_normal_v2",
         "method_mode": "standard" if standard else "staggered",
         "input_fields": ["outcome", "treatment", "time_treatment"],
         "input_sha256": digest(basis),

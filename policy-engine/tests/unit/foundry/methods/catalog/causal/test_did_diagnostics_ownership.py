@@ -80,6 +80,115 @@ def test_differential_pretrend_is_evidence_of_violation():
     assert report.diagnostics[0].passed is False
 
 
+@pytest.mark.parametrize("profile_index", [0, 1])
+def test_flat_pretrend_is_stable_under_row_reordering_and_unit_conversion(profile_index):
+    n_units = 12 + 2 * profile_index
+    n_periods = 10 + profile_index
+    start = n_periods // 2
+    units = np.arange(n_units)
+    treatment = units % 2
+    periods = np.arange(n_periods)
+    effect = 1.0 + profile_index / 3 + 2 * (units >= n_units // 2)
+    # The Night N06 fixture has the same exact pretrend slope in both groups.
+    outcome = (
+        9.0
+        + periods[None, :] * 2.0
+        + units[:, None] * 0.4
+        + treatment[:, None] * effect[:, None] * (periods[None, :] >= start)
+    )
+    permuted = np.random.default_rng(770 + 911 * profile_index).permutation(units)
+    panels = ((units, outcome), (permuted, outcome), (units, outcome / 1_000))
+    for order, values in panels:
+        data = PanelObservationalData(
+            outcome=values[order],
+            treatment=treatment[order],
+            unit_ids=units[order],
+            time_treatment=start,
+        )
+        report = StandardDifferenceInDifferences.pure_step(data, {"cov_type": "cluster"})["report"]
+        assert report.status is EstimationStatus.SUCCESS
+        assert [diagnostic.test_name for diagnostic in report.diagnostics] == [
+            "pre_trend_parallelism"
+        ]
+        diagnostic = report.diagnostics[0]
+        assert diagnostic.details["status"] == "no_detected_pretrend"
+        assert diagnostic.details["identification_authority"] is False
+        assert diagnostic.p_value == 1.0
+
+
+@pytest.mark.parametrize("scale", [1.0, 1.0e-14])
+def test_resolvable_pretrend_uses_scale_consistent_hc1_reference(scale):
+    data = _standard(pre=5)
+    group_difference = np.array([0.2, 0.5, 0.7, 1.1, 1.25]) * scale
+    outcome = data.outcome * scale
+    outcome[data.treatment == 1, : data.time_treatment] += group_difference
+    reference = OLS(
+        group_difference,
+        np.column_stack([np.ones(data.time_treatment), np.arange(data.time_treatment)]),
+    ).fit(cov_type="HC1", use_t=False)
+    report = StandardDifferenceInDifferences.pure_step(
+        data.model_copy(update={"outcome": outcome}), {}
+    )["report"]
+    diagnostic = report.diagnostics[0]
+    assert diagnostic.statistic / scale == pytest.approx(reference.params[1] / scale)
+    assert diagnostic.details["slope_se"] / scale == pytest.approx(reference.bse[1] / scale)
+    assert diagnostic.p_value == pytest.approx(reference.pvalues[1], rel=1e-6, abs=0.0)
+    assert diagnostic.details["status"] == "evidence_of_violation"
+    assert diagnostic.details["identification_authority"] is False
+
+
+def test_representable_pretrend_survives_a_common_outcome_level_shift():
+    data = _standard(pre=5)
+    common_level = 1.0e15
+    one_ulp = float(np.nextafter(common_level, np.inf) - common_level)
+    treated = data.treatment == 1
+    pretrend = np.arange(data.time_treatment) * one_ulp
+    outcomes = np.zeros_like(data.outcome)
+    outcomes[treated, data.time_treatment :] = 1024.0
+    outcomes[treated, : data.time_treatment] = pretrend
+    for level in (0.0, common_level):
+        report = StandardDifferenceInDifferences.pure_step(
+            data.model_copy(update={"outcome": outcomes + level}), {}
+        )["report"]
+        assert report.status is EstimationStatus.SUCCESS
+        diagnostic = report.diagnostics[0]
+        assert diagnostic.statistic == pytest.approx(one_ulp)
+        assert diagnostic.p_value == 0.0
+        assert diagnostic.details["status"] == "evidence_of_violation"
+
+    outcomes[treated, : data.time_treatment] = pretrend / 16.0
+    shifted = outcomes + common_level
+    assert (shifted[:, : data.time_treatment] == common_level).all()
+    report = StandardDifferenceInDifferences.pure_step(
+        data.model_copy(update={"outcome": shifted}), {}
+    )["report"]
+    diagnostic = report.diagnostics[0]
+    assert diagnostic.statistic == 0.0
+    assert diagnostic.details["status"] == "no_detected_pretrend"
+    assert diagnostic.details["identification_authority"] is False
+
+
+@pytest.mark.parametrize("common_rate", [100.0, -100.0, 0.0])
+def test_resolvable_group_gap_survives_common_time_trend_and_subnormal_inputs(common_rate):
+    data = _standard(pre=5)
+    periods = np.arange(data.n_periods)
+    common = common_rate * periods
+    terminal_preperiod = abs(common[data.time_treatment - 1])
+    slope = np.nextafter(terminal_preperiod, np.inf) - terminal_preperiod
+    data.outcome[:] = common
+    data.outcome[data.treatment == 1, : data.time_treatment] += (
+        slope * periods[: data.time_treatment]
+    )
+    data.outcome[data.treatment == 1, data.time_treatment :] += 3.0
+    report = StandardDifferenceInDifferences.pure_step(data, {})["report"]
+    diagnostic = report.diagnostics[0]
+    assert report.status is EstimationStatus.SUCCESS
+    assert diagnostic.statistic / slope == pytest.approx(1.0)
+    assert diagnostic.p_value == 0.0
+    assert diagnostic.details["status"] == "evidence_of_violation"
+    assert diagnostic.details["identification_authority"] is False
+
+
 @pytest.mark.parametrize("profile", ["HC1", "cluster"])
 def test_independent_statsmodels_covariance_on_group_labelled_design(profile):
     data = _standard(pre=3)

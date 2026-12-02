@@ -288,6 +288,13 @@ pretrend profile. These fields are separate from the staggered scalar target:
 changing only `time_treatment` can change diagnostics while leaving the fixed
 cohort target and its estimate unchanged.
 
+The v2 profile computes exact binary64 group gaps and checks whether conservative
+observation rounding bounds admit a constant gap at every preperiod. A
+resolvable gap trajectory uses the linear HC1 profile. Slopes and standard
+errors remain in the source outcome unit per period. A fresh comparison uses the
+current profile and raw input binding. Historical v1 reports remain available
+under their stored profile.
+
 The internal `_diagnostic_contract` class method recomputes this projection for
 the Scientist consumer. A consumer must compare both metadata and the actual
 typed `report.diagnostics` against current-input recomputation. Hash presence or

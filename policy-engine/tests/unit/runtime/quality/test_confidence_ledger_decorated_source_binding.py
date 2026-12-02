@@ -5123,6 +5123,156 @@ def test_registry_keys_projection_binds_actual_component_default_domain():
     )
 
 
+@pytest.mark.integration
+def test_retained_component_registry_keys_bind_live_default_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Project the held component default tuple and compare its real consumer."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    facade = importlib.import_module("polisyos.core.components")
+    discovery = importlib.import_module("polisyos.core.components.discovery")
+    export = "DEFAULT_ENTRY_POINT_GROUPS"
+    mapping = discovery.ENTRY_POINT_KIND_BY_GROUP
+    held = discovery.DEFAULT_ENTRY_POINT_GROUPS
+    assert held is facade.DEFAULT_ENTRY_POINT_GROUPS
+    assert len(held) == 11 and held == tuple(sorted(mapping))
+
+    called: list[str] = []
+
+    def enumerate_group(*, group: str) -> list[object]:
+        called.append(group)
+        return []
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(discovery, "list_entry_points", enumerate_group)
+        report = facade.discover_components(include_dev_scan=False)
+    assert tuple(called) == held and report.sources_processed == len(held)
+    assert report.manifest is not None and report.manifest.entry_point_groups == held
+    assert report.components == [] and report.errors == []
+
+    root = ledger._loaded_policy_engine_root()
+    modules = (facade, discovery)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    [edge] = [
+        event
+        for event in observed.events[(facade.__name__, discovery.__name__)]
+        if event.caller_code is capture.completed(facade.__name__).code
+        and export in event.requested_exports
+    ]
+    capture.assert_import_binding(edge, provider_export=export, importer_attribute=export)
+    assert capture.completed_binding(discovery.__name__, export) is held
+    relative = Path(closure[1][1])
+    tree = analysis.source_tree(root / relative)
+    [(_, declaration, _)] = ledger._module_scope_direct_binding_sites(tree, export)
+    assert isinstance(declaration, ast.AnnAssign) and declaration.value is not None
+
+    def route(
+        recorded: ledger._N5LockedOptionalImports | None = observed,
+    ) -> tuple[str, str, str | None] | None:
+        return ledger._source_module_import_route(
+            root,
+            facade.__name__,
+            export,
+            directory_entries={},
+            source_index=ledger._AuthorityImportClosureSourceIndex(
+                {}, {}, n5_recorded_optional_imports=recorded
+            ),
+        )
+
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        expected = ("symbol", discovery.__name__, export)
+        assert route() == expected
+        manifest, _ = ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )
+        assert any(
+            row["provider"] == discovery.__name__ and row["attribute"] == export
+            for row in json.loads(manifest)["bindings"]
+        )
+        refusal = (
+            r"side-effecting direct source assignment is unresolved: .*\.DEFAULT_ENTRY_POINT_GROUPS"
+        )
+        with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+            route(None)
+        with monkeypatch.context() as mutation:
+            mutation.delitem(mapping, held[0])
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+        with monkeypatch.context() as mutation:
+            mutation.setattr(
+                discovery, "ENTRY_POINT_KIND_BY_GROUP", types.MappingProxyType(mapping)
+            )
+            with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                route()
+
+        projection = ledger._source_registry_keys_projection(
+            declaration.value,
+            repo_root=root,
+            tree=tree,
+            module=discovery,
+            module_name=discovery.__name__,
+            recorded_imports=observed,
+        )
+        with monkeypatch.context() as mutation:
+            mutation.setattr(discovery, "ENTRY_POINT_KIND_BY_GROUP", dict(mapping))
+            assert not ledger._source_registry_keys_value_matches(
+                held, projection, discovery, export_name=export, recorded_imports=observed
+            )
+
+        tuple_refusal = (
+            r"selected source registry key tuple differs: .*\.DEFAULT_ENTRY_POINT_GROUPS"
+        )
+        equal_replacement = (*held,)
+        assert equal_replacement == held and equal_replacement is not held
+        for changed in (held[1:], equal_replacement):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(discovery, export, changed)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=tuple_refusal):
+                    route()
+
+        def forbidden_operand(_value: object) -> None:
+            pytest.fail("the retained registry verifier executed a replaced lexical operand")
+
+        for name in ("tuple", "sorted"):
+            with monkeypatch.context() as mutation:
+                mutation.setattr(discovery, name, forbidden_operand, raising=False)
+                with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
+                    route()
+        changed_tree = ast.parse(
+            "tuple = replacement\nDEFAULTS = tuple(sorted(REGISTRY.keys()))\ndel tuple\n"
+        )
+        changed = changed_tree.body[1]
+        assert isinstance(changed, ast.Assign)
+        for retained in (False, True):
+            assert ledger._source_registry_keys_constructor_matches(
+                "tuple",
+                "tuple",
+                changed.value,
+                tree=changed_tree,
+                module=discovery,
+                module_name=discovery.__name__,
+                retained=retained,
+            ) is (not retained)
+
+        assert route() == expected
+        assert capture.diagnostic().phase == "collecting"
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
+
+
 @pytest.mark.parametrize(
     "source",
     [

@@ -14875,9 +14875,14 @@ def _source_facade_runtime_projection(
                             tree=provider_tree,
                             module=provider_module,
                             module_name=provider_name,
+                            recorded_imports=source_index.n5_recorded_optional_imports,
                         )
                         if not _source_registry_keys_value_matches(
-                            provider_value, registry_key_projection, provider_module
+                            provider_value,
+                            registry_key_projection,
+                            provider_module,
+                            export_name=attribute,
+                            recorded_imports=source_index.n5_recorded_optional_imports,
                         ):
                             raise ConfidenceLedgerError(
                                 "canonical_loaded_runtime_mismatch",
@@ -18821,15 +18826,46 @@ def _source_registry_key_domain(mapping: object) -> object:
 
     if type(mapping) is not dict or len(mapping) >= 10000:
         return _SOURCE_DERIVATION_FAILED
+    tuple_type = type(())
     try:
-        keys = tuple(mapping)
+        keys = tuple_type(mapping)
     except RuntimeError:
         return _SOURCE_DERIVATION_FAILED
     if any(type(key) is not str for key in keys) or (
         _source_immutable_member_projection(keys) is _SOURCE_DERIVATION_FAILED
     ):
         return _SOURCE_DERIVATION_FAILED
-    return tuple(sorted(keys))
+    ordered = [*keys]
+    ordered.sort()
+    return tuple_type(ordered)
+
+
+def _source_registry_keys_constructor_matches(
+    name: str,
+    native_name: str,
+    node: ast.expr,
+    *,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    retained: bool,
+) -> bool:
+    """Match the native operand and, for retained source, its lexical owner."""
+    if retained:
+        match _module_scope_direct_binding_sites(tree, name):
+            case () if name == native_name:
+                pass
+            case (("import_from", ast.ImportFrom(module="builtins", level=0) as site, alias),) if (
+                alias is not None
+                and alias.name == native_name
+                and site in tree.body
+                and (site.lineno, site.col_offset) < (node.lineno, node.col_offset)
+            ):
+                pass
+            case _:
+                return False
+    constructor = _source_import_binding(name, tree=tree, module=module, module_name=module_name)
+    return _source_native_builtin_alias_member_matches(_builtins, native_name, constructor, None)
 
 
 def _source_registry_keys_projection(
@@ -18839,6 +18875,7 @@ def _source_registry_keys_projection(
     tree: ast.Module,
     module: types.ModuleType,
     module_name: str,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> object:
     """Reconcile source-owned keys and their sorted tuple, without evaluating map values."""
 
@@ -18846,18 +18883,17 @@ def _source_registry_keys_projection(
     if shape is None or type(module) is not types.ModuleType:
         return _SOURCE_DERIVATION_FAILED
     tuple_name, sorted_name, mapping_name = shape
-    tuple_constructor = _source_import_binding(
-        tuple_name, tree=tree, module=module, module_name=module_name
-    )
-    sorted_constructor = _source_import_binding(
-        sorted_name, tree=tree, module=module, module_name=module_name
-    )
-    if not (
-        tuple_constructor is tuple
-        and sorted_constructor is _builtins.sorted
-        and type(sorted_constructor) is types.BuiltinFunctionType
-        and sorted_constructor.__name__ == "sorted"
-        and sorted_constructor.__module__ == "builtins"
+    if not all(
+        _source_registry_keys_constructor_matches(
+            name,
+            native_name,
+            node,
+            tree=tree,
+            module=module,
+            module_name=module_name,
+            retained=recorded_imports is not None,
+        )
+        for name, native_name in ((tuple_name, "tuple"), (sorted_name, "sorted"))
     ):
         return _SOURCE_DERIVATION_FAILED
     sites = _module_scope_direct_binding_sites(tree, mapping_name)
@@ -18886,15 +18922,28 @@ def _source_registry_keys_projection(
         analysis = _IntegrityAnalysisContext()
         token = _ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
     try:
-        origin_fields = _source_loaded_module_origin_fields(module, expected_name=module_name)
         relative = _repository_module_source(repo_root, module_name)
-        if origin_fields is None or relative is None:
+        if relative is None:
             return _SOURCE_DERIVATION_FAILED
-        source_path = analysis.bind_source_path(repo_root / relative)
-        if any(
-            analysis.bind_source_path(Path(candidate)) != source_path for candidate in origin_fields
-        ):
-            return _SOURCE_DERIVATION_FAILED
+        if recorded_imports is not None:
+            if not _source_optional_repository_origin_matches(
+                repo_root,
+                module,
+                module_name,
+                relative,
+                analysis,
+                recorded_imports=recorded_imports,
+                require_current_host=True,
+            ):
+                return _SOURCE_DERIVATION_FAILED
+        else:
+            source_path = analysis.bind_source_path(repo_root / relative)
+            origin_fields = _source_loaded_module_origin_fields(module, expected_name=module_name)
+            if origin_fields is None or any(
+                analysis.bind_source_path(Path(candidate)) != source_path
+                for candidate in origin_fields
+            ):
+                return _SOURCE_DERIVATION_FAILED
         analysis.source_bytes(repo_root / relative)
         expected_keys = []
         for key_node in dictionary.keys:
@@ -18915,17 +18964,23 @@ def _source_registry_keys_projection(
                     module_name=module_name,
                     work_remaining=work_remaining,
                     canonical_imports_only=True,
+                    recorded_imports=recorded_imports,
                 )
             else:
                 return _SOURCE_DERIVATION_FAILED
             if type(key) is not str:
                 return _SOURCE_DERIVATION_FAILED
             expected_keys.append(key)
-        if _source_immutable_member_projection(tuple(expected_keys)) is _SOURCE_DERIVATION_FAILED:
+        tuple_type = type(())
+        if (
+            _source_immutable_member_projection(tuple_type(expected_keys))
+            is _SOURCE_DERIVATION_FAILED
+        ):
             return _SOURCE_DERIVATION_FAILED
         if len(set(expected_keys)) != len(expected_keys):
             return _SOURCE_DERIVATION_FAILED
-        expected = tuple_constructor(sorted_constructor(expected_keys))
+        expected_keys.sort()
+        expected = tuple_type(expected_keys)
         mapping = _passive_capture_lookup(vars(module), mapping_name)
         observed = _source_registry_key_domain(mapping)
         if observed is _SOURCE_DERIVATION_FAILED or not _exact_literal_equal(observed, expected):
@@ -18940,17 +18995,36 @@ def _source_registry_keys_projection(
 
 
 def _source_registry_keys_value_matches(
-    actual: object, expected: object, module: types.ModuleType
+    actual: object,
+    expected: object,
+    module: types.ModuleType,
+    *,
+    export_name: str | None = None,
+    recorded_imports: _N5LockedOptionalImports | None = None,
 ) -> bool:
     """Bind the tuple and fresh held key domain; never claim the registry's values."""
 
-    return bool(
+    if not (
         type(expected) is _SourceRegistryKeysProjection
         and type(module) is types.ModuleType
         and _passive_capture_lookup(vars(module), expected.mapping_name) is expected.mapping
         and _exact_literal_equal(actual, expected.keys)
         and _exact_literal_equal(_source_registry_key_domain(expected.mapping), expected.keys)
         and _passive_capture_lookup(vars(module), expected.mapping_name) is expected.mapping
+    ):
+        return False
+    if recorded_imports is None:
+        return True
+    if export_name is None:
+        return False
+    capture = recorded_imports.capture
+    module_name = _passive_capture_lookup(vars(module), "__name__")
+    if type(module_name) is not str:
+        return False
+    completed = capture.completed(module_name)
+    return (
+        _passive_capture_lookup(completed.watched_exports, export_name) is actual
+        and capture.completed_binding(module_name, export_name) is actual
     )
 
 
@@ -26501,20 +26575,30 @@ def _source_module_direct_binding_route(
                 is not _SOURCE_DERIVATION_FAILED
             ):
                 return "symbol", module_name, export_name
-            if (
-                simple_target
-                and value is not None
-                and type(module) is types.ModuleType
-                and _source_registry_keys_projection(
+            if simple_target and value is not None and type(module) is types.ModuleType:
+                registry_keys = _source_registry_keys_projection(
                     value,
                     repo_root=repo_root,
                     tree=tree,
                     module=module,
                     module_name=module_name,
+                    recorded_imports=source_index.n5_recorded_optional_imports,
                 )
-                is not _SOURCE_DERIVATION_FAILED
-            ):
-                return "symbol", module_name, export_name
+                if registry_keys is not _SOURCE_DERIVATION_FAILED:
+                    recorded = source_index.n5_recorded_optional_imports
+                    if recorded is not None and not _source_registry_keys_value_matches(
+                        _passive_capture_lookup(vars(module), export_name),
+                        registry_keys,
+                        module,
+                        export_name=export_name,
+                        recorded_imports=recorded,
+                    ):
+                        raise ConfidenceLedgerError(
+                            "canonical_loaded_runtime_mismatch",
+                            "selected source registry key tuple differs: "
+                            f"{module_name}.{export_name}",
+                        ) from exc
+                    return "symbol", module_name, export_name
             if simple_target and value is not None and type(module) is types.ModuleType:
                 expected_type = _source_type_expression_projection(
                     value,

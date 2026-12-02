@@ -53,23 +53,109 @@ _DATASET_ID = "rows"
 _URL = "https://b88-replay.invalid/rows"
 
 
+@pytest.fixture(scope="module")
+def _b88_catalog_selection(tmp_path_factory: pytest.TempPathFactory, pytestconfig: pytest.Config):
+    """Keep one published fixture owner alive for the served-replay cases."""
+    from polisyos.runtime.quality.substrate_registry import (
+        CatalogServingSourceSelection,
+        default_substrate_catalog_paths,
+    )
+    from tests._helpers.catalog_source_admission import _write_substrate_catalog_fixture
+    from tests._helpers.published_catalog_fixture import _build_complete_published_fixture
+
+    owner_patch = pytest.MonkeyPatch()
+    published_fixture: Any | None = None
+    try:
+        owner_root = tmp_path_factory.mktemp("b88-catalog-owner")
+        _write_substrate_catalog_fixture(owner_root)
+        owner_paths = default_substrate_catalog_paths(
+            Path(pytestconfig.rootpath).resolve(strict=True),
+            source_owner_root=owner_root,
+        )
+        # Keep the synthetic dynamic L5 registry clear of duplicate epoch regimes.
+        owner_paths.schema_regime_registry_path.write_text('{"regimes": {}}\n', encoding="utf-8")
+        published_fixture = _build_complete_published_fixture(owner_root / "published", owner_patch)
+        selection = CatalogServingSourceSelection(
+            snapshot_root=published_fixture.snapshot_root,
+            source_owner_root=owner_root,
+            catalog_run_profile="prod_full",
+        )
+
+        # Only the published owner is shared; the function fixtures below create
+        # each case's Runtime app, SQL state, and CAS after cache isolation is active.
+        yield selection
+    finally:
+        try:
+            if published_fixture is not None:
+                try:
+                    published_fixture.producer_graph.close()
+                finally:
+                    published_fixture.close()
+        finally:
+            owner_patch.undo()
+
+
+def _build_b88_runtime_env(
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+    catalog_selection: object,
+) -> dict[str, object]:
+    from tests._helpers import runtime_http
+
+    if runtime_http.TestClient is None:  # pragma: no cover
+        pytest.skip("fastapi is not installed")
+    env = runtime_http.build_runtime_api_env_with_fixture_catalog(
+        tmp_path,
+        include_test_client=True,
+        app_kwargs={
+            "repo_root": Path(pytestconfig.rootpath).resolve(strict=True),
+            "catalog_source_selection": catalog_selection,
+        },
+        monkeypatch=monkeypatch,
+    )
+    if "_runtime_http_catalog_fixture" in env:
+        runtime_http.close_runtime_api_env(env)
+        raise AssertionError("b88_case_rebuilt_published_catalog")
+    selected = env["app"].state.runtime_container.config.catalog_source_selection
+    if selected is not catalog_selection:
+        runtime_http.close_runtime_api_env(env)
+        raise AssertionError("b88_case_changed_catalog_selection")
+    return env
+
+
+@pytest.fixture
+def runtime_api_env(
+    tmp_path: Path,
+    pytestconfig: pytest.Config,
+    monkeypatch: pytest.MonkeyPatch,
+    _b88_catalog_selection: object,
+):
+    """Open an isolated app against the module-owned immutable Catalog."""
+    from tests._helpers.runtime_http import close_runtime_api_env
+
+    env = _build_b88_runtime_env(tmp_path, pytestconfig, monkeypatch, _b88_catalog_selection)
+    try:
+        yield env
+    finally:
+        close_runtime_api_env(env)
+
+
 @pytest.fixture
 def ingestion_runtime_env(
     tmp_path: Path,
     pytestconfig: pytest.Config,
     monkeypatch: pytest.MonkeyPatch,
+    _b88_catalog_selection: object,
 ):
     """Use the served-ingestion API with an explicitly owned Catalog source."""
-    from tests._helpers.runtime_http import (
-        build_runtime_api_env_with_fixture_catalog,
-        close_runtime_api_env,
-    )
+    from tests._helpers.runtime_http import close_runtime_api_env
 
-    env = build_runtime_api_env_with_fixture_catalog(
+    env = _build_b88_runtime_env(
         tmp_path / "direct-ingestion",
-        include_test_client=True,
-        app_kwargs={"repo_root": Path(pytestconfig.rootpath).resolve(strict=True)},
-        monkeypatch=monkeypatch,
+        pytestconfig,
+        monkeypatch,
+        _b88_catalog_selection,
     )
     try:
         yield env

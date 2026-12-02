@@ -195,6 +195,38 @@ def test_native_history_schema_requires_every_exact_full_selected_json_ref(mode:
         }
 
 
+@pytest.mark.parametrize("mode", ["validation", "serialization"])
+def test_blocked_native_history_schema_requires_exact_selected_json_refs(mode: str) -> None:
+    schema = RunNativeGenericBlockedAcquisitionHistoryEntryV1.model_json_schema(mode=mode)
+    blocked_wire = _blocked_wire_row()
+    blocked_fields = tuple(field for field in _REF_KINDS if field in blocked_wire)
+    assert blocked_fields == (
+        "route_receipt_ref",
+        "reentry_receipt_ref",
+        "source_compiled_ref",
+        "pending_action_phase_ref",
+    )
+
+    for field in blocked_fields:
+        ref_schema = schema["properties"][field]
+        assert field in schema["required"]
+        assert "anyOf" not in ref_schema
+        assert ref_schema["required"] == [
+            "artifact_id",
+            "kind",
+            "media_type",
+            "manifest_profile_sha256",
+        ]
+        assert ref_schema["properties"] == {
+            "kind": {"const": _REF_KINDS[field]},
+            "media_type": {"const": "application/json"},
+            "manifest_profile_sha256": {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$",
+            },
+        }
+
+
 def test_native_history_round_trips_through_candidate_and_generic_projection_unions() -> None:
     row = _row()
     restored_row = RunNativeGenericAcquisitionHistoryEntryV1.model_validate_json(

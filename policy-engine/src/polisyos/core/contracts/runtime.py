@@ -5005,6 +5005,26 @@ def _native_generic_history_ref_json_schema(field_name: str) -> dict[str, Any]:
     }
 
 
+_NATIVE_GENERIC_BLOCKED_HISTORY_REF_FIELDS = (
+    "route_receipt_ref",
+    "reentry_receipt_ref",
+    "source_compiled_ref",
+    "pending_action_phase_ref",
+)
+
+_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS: dict[str, dict[str, Any]] = {}
+for _native_history_ref_field_name in _NATIVE_GENERIC_HISTORY_REF_KINDS:
+    _NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[_native_history_ref_field_name] = (
+        _native_generic_history_ref_json_schema(_native_history_ref_field_name)
+    )
+_NATIVE_GENERIC_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS: dict[str, dict[str, Any]] = {}
+for _native_history_ref_field_name in _NATIVE_GENERIC_BLOCKED_HISTORY_REF_FIELDS:
+    _NATIVE_GENERIC_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS[_native_history_ref_field_name] = (
+        _native_generic_history_ref_json_schema(_native_history_ref_field_name)
+    )
+del _native_history_ref_field_name
+
+
 class RunNativeGenericAcquisitionHistoryEntryV1(BaseModel):
     """Selected Native Generic re-entry history, limited to historical observation."""
 
@@ -5020,80 +5040,106 @@ class RunNativeGenericAcquisitionHistoryEntryV1(BaseModel):
     action_generation: int = Field(ge=1, strict=True)
     route_receipt_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("route_receipt_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["route_receipt_ref"]
+        ),
     ]
     reentry_receipt_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("reentry_receipt_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["reentry_receipt_ref"]
+        ),
     ]
     source_compiled_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("source_compiled_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["source_compiled_ref"]
+        ),
     ]
     pending_action_phase_ref: Annotated[
         ArtifactRef,
         Field(
-            json_schema_extra=_native_generic_history_ref_json_schema("pending_action_phase_ref")
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
+                "pending_action_phase_ref"
+            ]
         ),
     ]
     native_world_checkpoint_ref: Annotated[
         ArtifactRef,
         Field(
-            json_schema_extra=_native_generic_history_ref_json_schema("native_world_checkpoint_ref")
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
+                "native_world_checkpoint_ref"
+            ]
         ),
     ]
     native_input_collection_ref: Annotated[
         ArtifactRef,
         Field(
-            json_schema_extra=_native_generic_history_ref_json_schema("native_input_collection_ref")
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
+                "native_input_collection_ref"
+            ]
         ),
     ]
     original_generic_input_ref: Annotated[
         ArtifactRef,
         Field(
-            json_schema_extra=_native_generic_history_ref_json_schema("original_generic_input_ref")
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
+                "original_generic_input_ref"
+            ]
         ),
     ]
     original_profile_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("original_profile_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
+                "original_profile_ref"
+            ]
+        ),
     ]
     context_job_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("context_job_ref")),
+        Field(json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["context_job_ref"]),
     ]
     n4_source_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("n4_source_ref")),
+        Field(json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["n4_source_ref"]),
     ]
     n5_input_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("n5_input_ref")),
+        Field(json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["n5_input_ref"]),
     ]
     n5_execution_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("n5_execution_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["n5_execution_ref"]
+        ),
     ]
     n5_result_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("n5_result_ref")),
+        Field(json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS["n5_result_ref"]),
     ]
     prepared_checkpoint_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("prepared_checkpoint_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
+                "prepared_checkpoint_ref"
+            ]
+        ),
     ]
     n5_completed_checkpoint_ref: Annotated[
         ArtifactRef,
         Field(
-            json_schema_extra=_native_generic_history_ref_json_schema("n5_completed_checkpoint_ref")
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
+                "n5_completed_checkpoint_ref"
+            ]
         ),
     ]
     cycle_completed_checkpoint_ref: Annotated[
         ArtifactRef,
         Field(
-            json_schema_extra=_native_generic_history_ref_json_schema(
+            json_schema_extra=_NATIVE_GENERIC_HISTORY_ENTRY_REF_SCHEMA_EXTRAS[
                 "cycle_completed_checkpoint_ref"
-            )
+            ]
         ),
     ]
     source_cycle_index: int = Field(ge=0, strict=True)
@@ -5183,20 +5229,32 @@ class RunNativeGenericBlockedAcquisitionHistoryEntryV1(BaseModel):
     action_generation: int = Field(ge=1)
     route_receipt_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("route_receipt_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS["route_receipt_ref"]
+        ),
     ]
     reentry_receipt_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("reentry_receipt_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS[
+                "reentry_receipt_ref"
+            ]
+        ),
     ]
     source_compiled_ref: Annotated[
         ArtifactRef,
-        Field(json_schema_extra=_native_generic_history_ref_json_schema("source_compiled_ref")),
+        Field(
+            json_schema_extra=_NATIVE_GENERIC_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS[
+                "source_compiled_ref"
+            ]
+        ),
     ]
     pending_action_phase_ref: Annotated[
         ArtifactRef,
         Field(
-            json_schema_extra=_native_generic_history_ref_json_schema("pending_action_phase_ref")
+            json_schema_extra=_NATIVE_GENERIC_BLOCKED_HISTORY_REF_SCHEMA_EXTRAS[
+                "pending_action_phase_ref"
+            ]
         ),
     ]
     source_cycle_index: int = Field(ge=0)
@@ -5213,12 +5271,7 @@ class RunNativeGenericBlockedAcquisitionHistoryEntryV1(BaseModel):
 
     @model_validator(mode="after")
     def _bind_blocked_history(self) -> RunNativeGenericBlockedAcquisitionHistoryEntryV1:
-        for field_name in (
-            "route_receipt_ref",
-            "reentry_receipt_ref",
-            "source_compiled_ref",
-            "pending_action_phase_ref",
-        ):
+        for field_name in _NATIVE_GENERIC_BLOCKED_HISTORY_REF_FIELDS:
             ref = getattr(self, field_name)
             if (
                 ref.kind != _NATIVE_GENERIC_HISTORY_REF_KINDS[field_name]

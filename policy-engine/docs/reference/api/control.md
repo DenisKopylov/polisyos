@@ -26,6 +26,10 @@ policy-design chain, or publication authority.
 - Lex triggers return a similar accepted response with `pipeline_id` and `job_id`.
 - Durable job state is read through `GET /api/v1/control/jobs/{job_id}`.
 - When the resolved worker backend is `embedded`, `ControlWorker` leases jobs from the durable control store and renews heartbeats while processing them.
+- The independent SQLite renewal peer reports ready after its first renewal
+  commits. A renewal must match the current worker, execution attempt and
+  unexpired lease. When readiness fails, inspect the durable job and lease
+  before retrying work.
 - `TaskRunner` is the lightweight in-process thread-pool executor intended for local/dev use. It is not the durable production path.
 
 ## Write-Path Controls
@@ -59,6 +63,12 @@ All `POST /api/v1/control/*` mutations pass through
   started-to-admitted transition with `not_applicable` producer evidence and does
   not claim a settlement event. Reuse a key only for the same intent.
   `X-Idempotency-Key` does not substitute for this required header.
+- If provider preflight returns a rejected launch with a `job_id`, the linked
+  job starts in `failed` at phase `provider_preflight`. Its initial progress
+  includes the typed failure and the preflight report reference. The authorized
+  job reader can recover these fields after restart. The failed state does not
+  establish whether the provider was called. Use the linked attempt's producer
+  observation for that decision.
 - After an ambiguous reply, reuse the same key only with the same request and query
   `GET /api/v1/control/admission-attempts/by-idempotency-key` under the same
   authenticated principal. A no-store `404` remains unresolved; it does not

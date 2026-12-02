@@ -99,6 +99,14 @@ Start a single incident timeline immediately:
    timed-out mutation, use the operation's idempotency identity and inspect the
    durable job, receipt, and event before sending another request. See the
    [CAS or OPA outage runbook](cas-opa-outage.md) for dependency triage.
+7. For a rejected natural-language launch with a job ID, read its persisted
+   progress and its linked admission attempt. The preflight failure and report
+   reference identify the failed phase. The attempt's typed producer observation
+   determines whether the provider call is established, absent or unresolved.
+8. For `runtime_shape.ir_fragment.invalid`, retain the selected component ID and
+   version and the compliance issue. Compare the value produced by that exact
+   registration with the current registry-fragment contract before considering
+   the component for use again.
 
 ## Rollback / Mitigation
 

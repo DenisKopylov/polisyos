@@ -250,6 +250,13 @@ tenant, operation, outcome, and touched resources.
 
 ## Source-execution bootstrap boundary
 
+Component compliance validates the object produced by an `IR_FRAGMENT` against
+the typed IR registry-fragment contract during the runtime shape check. An invalid
+value produces `runtime_shape.ir_fragment.invalid` for that component ID. A
+successful check establishes the fragment's shape. Source selection, binding to
+the active component registration and authorization of downstream use retain
+their own checks.
+
 `tools/authority` selects the committed `tools/authority_bootstrap.py` launcher.
 The host records selected source execution and hands the captured runner to the
 existing confidence-ledger owner. A recorded module, a matching source hash, or

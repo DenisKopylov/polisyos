@@ -89,6 +89,20 @@ profile. The caller needs access to both artifacts. A missing, unrelated or
 foreign parent cannot select the basin, even when another analysis uses the
 same logical analysis ID or reports the same estimates.
 
+## Detached continuation branches
+
+`GET /api/v1/analysis/{analysis_id}/branch/{branch_id}` selects the persisted
+continuation branch by its CAS `branch_id` and enforces access to that branch
+and its manifest profile. The legacy URL requires an `analysis_id` segment
+and accepts it as caller context even if it does not identify a saved analysis.
+The response retains the optional logical `analysis_id` stored on the branch.
+
+The read audit names the branch as its resource and records the context
+under `requested_analysis_id` with `analysis_relationship_status` set to
+`not_established`. The branch read establishes access to the selected branch
+artifact. A verified parent association would require a producer-owned
+relationship.
+
 ## Feedback attractor analysis
 
 `POST /api/v1/analysis/attractors` and `POST /api/v1/analysis/lyapunov` accept

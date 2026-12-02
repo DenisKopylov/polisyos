@@ -259,6 +259,7 @@ if router is not None:
         request: Request,
         ctx: RuntimeApiContext = _RUNTIME_CONTEXT_DEPENDENCY,
     ) -> ContinuationBranch:
+        # The legacy analysis path segment is request context for this detached branch.
         parsed_id = _parse_artifact_id(branch_id)
         tenant_id = enforce_artifact_tenant_access(request, ctx=ctx, artifact_id=parsed_id)
         set_authz_resource(
@@ -269,8 +270,10 @@ if router is not None:
         )
         try:
             branch, _ref = ctx.analysis.load_continuation_branch(parsed_id)
-        except FileNotFoundError as exc:
-            raise not_found(str(exc), code="continuation_branch_not_found") from exc
+        except (FileNotFoundError, ArtifactOwnershipError) as exc:
+            raise not_found(
+                "Continuation branch is unavailable", code="continuation_branch_not_found"
+            ) from exc
         except CanonicalProfileRefusalError:
             raise
         except ValueError as exc:
@@ -279,7 +282,11 @@ if router is not None:
             request,
             resource_id=str(parsed_id),
             tenant_id=tenant_id,
-            metadata={"analysis_id": analysis_id, "kind": "continuation_branch"},
+            metadata={
+                "kind": "continuation_branch",
+                "requested_analysis_id": analysis_id,
+                "analysis_relationship_status": "not_established",
+            },
         )
         return branch
 

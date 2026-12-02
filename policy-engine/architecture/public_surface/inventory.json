@@ -4936,14 +4936,15 @@
         {
           "module": "polisyos.core.run.custody",
           "facade_mode_observed": "eager_exports",
-          "export_count": 9,
-          "known_export_count": 9,
+          "export_count": 10,
+          "known_export_count": 10,
           "exports": [
             "RunCustodyOwner",
             "RunInvocationAttempt",
             "RunOwnerMismatchError",
             "TerminalRunRead",
             "read_active_run_refs",
+            "read_run_artifact_tenant_context",
             "read_runtime_invocation_attempts",
             "read_terminal_run",
             "require_active_run_owner",
@@ -4973,8 +4974,8 @@
                 "path": "src/polisyos/core/run/custody.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 3744,
-                "sha256": "55cf9167a07b676a5d35ebd490105b8c606af2990e97c4b61432eff1dcfe35ef"
+                "bytes": 4436,
+                "sha256": "1f9f362124fe2d60d23ac03591582d5d49e7c00097dbcd08409f673bbfc5682f"
               },
               {
                 "path": "src/polisyos/core/run/custody",
@@ -15147,8 +15148,8 @@
                 "path": "src/polisyos/scientist/__init__.py",
                 "operation": "read_bytes",
                 "status": "read",
-                "bytes": 14189,
-                "sha256": "96b34eb312a7fd20545e7de51580eae47d3a457ed31c2a0cd99984208f01636a"
+                "bytes": 15213,
+                "sha256": "39a67db2d5c5857b79e7e3e9156f4ec7305504e842801445dabe608b0e2b7878"
               },
               {
                 "path": "src/polisyos/scientist",

@@ -22,10 +22,8 @@ if TYPE_CHECKING:
     from polisyos.runtime.quality.generic_simulation_admission import (
         GenericCycleSimulationContextHandoffV1,
     )
+    from polisyos.scientist import AuthorizedNLAdvisoryMemoryRequest
     from polisyos.scientist.orchestration.engine import BudgetLedgerProducerRunBinding
-    from polisyos.scientist.orchestration.memory.authority import (
-        AuthorizedNLAdvisoryMemoryRequest,
-    )
 
     from ..control_plane_store import (
         ControlJobExecutionAdmission,

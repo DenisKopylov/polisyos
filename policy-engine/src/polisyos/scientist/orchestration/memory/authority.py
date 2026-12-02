@@ -29,7 +29,11 @@ from polisyos.core.contracts import (
     assert_memory_influence_not_claim_evidence,
     build_memory_influence_record,
 )
-from polisyos.scientist.methods.search.lessons import LessonRegistry, _AdvisoryLessonRead
+from polisyos.scientist.methods.search.lessons import (
+    LessonQuery,
+    LessonRegistry,
+    _AdvisoryLessonRead,
+)
 from polisyos.scientist.methods.search.transfer_context import (
     TransferContext,
     TransferTenantScopeStatus,
@@ -51,13 +55,17 @@ from polisyos.scientist.orchestration.memory.contamination import (
     lesson_payload_for_contamination,
 )
 from polisyos.scientist.orchestration.memory.contracts import ReflexiveMemoryEvent
-from polisyos.scientist.orchestration.memory.retrieval import BalancedMemoryRetrievedRecord
+from polisyos.scientist.orchestration.memory.retrieval import (
+    BalancedMemoryRetrievedRecord,
+    retrieve_balanced_memories_from_registry,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
+    from pathlib import Path
 
-    from polisyos.core import run as core_run
     from polisyos.core.artifacts import ArtifactStore, ArtifactTenantContextInfo
+    from polisyos.core.run.custody import RunCustodyOwner
     from polisyos.scientist.methods.search.lessons import LessonCard
     from polisyos.scientist.orchestration.engine.checkpoint import CheckpointPublicationBudget
 
@@ -226,7 +234,7 @@ class MemoryAuthorityContaminationCheck(BaseModel):
 
 
 def _verify_memory_advisory_source(
-    run_context: core_run.RunContext,
+    run_context: RunCustodyOwner,
     *,
     run_id: str,
     workflow_id: str | None,
@@ -240,11 +248,13 @@ def _verify_memory_advisory_source(
     normal retrieval owner. This function validates that selection; it never
     promotes arbitrary refs from a request or artifact payload.
     """
+    from polisyos.core.run.custody import read_active_run_refs, read_run_artifact_tenant_context
+
     if type(admission) is not MemoryUseAdmission:
         raise ValueError("memory_authority_admission_not_runtime_typed")
-    owner = run_context.artifact_tenant_context()
-    control_job_id = run_context.run_manifest.control_job_id
     store = run_context.store
+    owner = read_run_artifact_tenant_context(run_context, store)
+    control_job_id = run_context.run_manifest.control_job_id
     if (
         owner is None
         or run_context.run_manifest.run_id != run_id
@@ -270,13 +280,8 @@ def _verify_memory_advisory_source(
     if control_job_id is not None:
         if authorized_nl_request is None or authorized_nl_request.control_job_id != control_job_id:
             raise ValueError("memory_authority_authorized_request_binding_mismatch")
-        active_trace = run_context._read_active_runtime_owner_trace()
-        if not any(
-            record.phase == "core"
-            and record.event == "RUN_INPUT_ADDED"
-            and request_ref in record.refs.inputs
-            for record in active_trace
-        ):
+        inputs, _ = read_active_run_refs(run_context, store, run_id=run_id)
+        if request_ref not in inputs:
             raise ValueError("memory_authority_request_not_active_run_input")
     request_run_id = (
         authorized_nl_request.job_run_id if authorized_nl_request is not None else run_id
@@ -444,7 +449,7 @@ def _verify_memory_advisory_source(
 
 
 def verify_memory_advisory_source(
-    run_context: core_run.RunContext,
+    run_context: RunCustodyOwner,
     *,
     run_id: str,
     workflow_id: str | None,
@@ -462,8 +467,109 @@ def verify_memory_advisory_source(
     )
 
 
+def select_nl_advisory_memory(
+    run_context: RunCustodyOwner,
+    *,
+    request: AuthorizedNLAdvisoryMemoryRequest,
+    registry: LessonRegistry,
+    registry_root: Path,
+    domain: str,
+    decay_policy: BalancedMemoryDecayPolicy,
+    require_current: Callable[[], None],
+    application_at: datetime,
+) -> tuple[MemoryUseAdmission, VerifiedMemoryAdvisorySource] | None:
+    """Select one current advisory from the authorized job's exact registry.
+
+    Args:
+        run_context: The selected active Core run owner.
+        request: The Runtime-owned authorization for this job request.
+        registry: The selected, purpose-bound lesson registry.
+        registry_root: The exact local root from the selected registry profile.
+        domain: The domain of the current compiled problem.
+        decay_policy: The selected registry profile's decay policy.
+        require_current: The Runtime check for the current job and profile.
+        application_at: The evaluation time for this selection.
+
+    Returns:
+        The active admission and verified source when a lesson applies.
+    """
+    run_id = run_context.run_manifest.run_id
+    request_ref = request.authorized_request_ref
+    applicability = MemoryApplicabilityContext(
+        run_id=run_id,
+        tenant_hash=anonymize_tenant_id(request.tenant_id),
+        domain=domain,
+        task_family="policy",
+        now=application_at,
+    )
+    unselected = MemoryUseAdmission(
+        run_id=run_id,
+        tenant_id=request.tenant_id,
+        cell_id=request.cell_id,
+        actor_subject=request.actor_subject,
+        authorized_nl_request=request,
+        authorized_request_ref=request_ref,
+        applicability_context=applicability,
+        no_memory_reason="no_applicable_advisory_memory",
+    )
+    verify_memory_advisory_source(
+        run_context,
+        run_id=run_id,
+        workflow_id=None,
+        admission=unselected,
+        application_at=application_at,
+    )
+    read = registry._attach_advisory_read(
+        run=run_context,
+        request_ref=request_ref,
+        root=registry_root,
+        domain=domain,
+        require_current=require_current,
+    )
+    retrieval = retrieve_balanced_memories_from_registry(
+        registry,
+        LessonQuery(
+            task_family=applicability.task_family,
+            domain=domain,
+            tenant_hash=applicability.tenant_hash,
+            tags=[request.purpose],
+            as_of=application_at,
+        ),
+        context=applicability,
+        decay_policy=decay_policy,
+        limit=1,
+        advisory_read=read,
+    )
+    if not retrieval.retrieved_memories:
+        return None
+    (selected,) = retrieval.retrieved_memories
+    (event,) = (row for row in retrieval.events if row.action == "retrieved")
+    admission = MemoryUseAdmission(
+        run_id=run_id,
+        tenant_id=request.tenant_id,
+        cell_id=request.cell_id,
+        actor_subject=request.actor_subject,
+        authorized_nl_request=request,
+        authorized_request_ref=request_ref,
+        applicability_context=applicability,
+        retrieval_registry=registry,
+        selected_memory=selected,
+        retrieval_event=event,
+        advisory_read=read,
+        advisory_decay_policy=decay_policy,
+    )
+    source = verify_memory_advisory_source(
+        run_context,
+        run_id=run_id,
+        workflow_id=None,
+        admission=admission,
+        application_at=application_at,
+    )
+    return (admission, source) if source is not None else None
+
+
 def _verify_retained_memory_advisory_source(
-    run_context: core_run.RunContext,
+    run_context: RunCustodyOwner,
     *,
     run_id: str,
     workflow_id: str | None,
@@ -482,7 +588,7 @@ def _verify_retained_memory_advisory_source(
 
 
 def prepare_verified_memory_advisory(
-    run_context: core_run.RunContext,
+    run_context: RunCustodyOwner,
     *,
     run_id: str,
     workflow_id: str | None,
@@ -492,6 +598,8 @@ def prepare_verified_memory_advisory(
     n4_prepared_input_sha256: str | None = None,
 ) -> PreparedMemoryAdvisory | None:
     """Verify and persist one advisory-only memory influence record for a run."""
+    from polisyos.core.run.custody import read_run_artifact_tenant_context
+
     source = verify_memory_advisory_source(
         run_context,
         run_id=run_id,
@@ -562,7 +670,9 @@ def prepare_verified_memory_advisory(
             kind=MEMORY_INFLUENCE_RECORD_KIND,
             media_type="application/json",
             schema=_memory_influence_artifact_schema(),
-            tenant_context=run_context.artifact_tenant_context(),
+            tenant_context=read_run_artifact_tenant_context(
+                run_context, run_context.store, run_id=run_id
+            ),
             inputs=[
                 input_ref_from_artifact_ref(
                     source.request_ref,

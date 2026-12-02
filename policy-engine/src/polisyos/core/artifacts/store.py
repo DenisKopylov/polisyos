@@ -1158,6 +1158,20 @@ class FileSystemCAS:
             and type(self._manifests) is _ManifestLifecycle
         )
 
+    def has_scoped_read_owner(self, *, tenant_id: str, cell_id: str | None) -> bool:
+        """Verify stock enforcement for the exact effective artifact read scope.
+
+        Args:
+            tenant_id: Tenant selected independently by the caller.
+            cell_id: Exact cell selected by the caller.
+
+        Returns:
+            Whether this store enforces the selected tenant and cell.
+        """
+        return _stock_filesystem_enforcement_refusal(self) is None and (
+            _filesystem_read_owner_refusal(self, tenant_id=tenant_id, cell_id=cell_id) is None
+        )
+
     @classmethod
     def open_existing_read_only(cls, root: Path) -> ReadOnlyFileSystemCAS:
         """Open an existing CAS through only content-validating read methods.

@@ -22,9 +22,7 @@ if TYPE_CHECKING:
     from polisyos.core.artifacts import ArtifactRef
     from polisyos.runtime.quality import DesignProblem
     from polisyos.runtime.quality.cycle_substrate import CycleSubstrateContext
-    from polisyos.scientist.orchestration.memory.authority import (
-        AuthorizedNLAdvisoryMemoryRequest,
-    )
+    from polisyos.scientist import AuthorizedNLAdvisoryMemoryRequest
 
     from ..control_plane_store import (
         ControlJobExecutionAdmission,
@@ -192,9 +190,7 @@ class ControlNLJobAdmissionMixin:
             raise ValueError("nl_advisory_memory_request_not_established")
 
         from polisyos.core.artifacts import ArtifactRef
-        from polisyos.scientist.orchestration.memory.authority import (
-            AuthorizedNLAdvisoryMemoryRequest,
-        )
+        from polisyos.scientist import AuthorizedNLAdvisoryMemoryRequest
 
         if (
             execution_scope.status != "established"
@@ -212,9 +208,7 @@ class ControlNLJobAdmissionMixin:
 
         request_snapshot = payload.get("nl_request_snapshot")
         snapshot_request = (
-            request_snapshot.get("request")
-            if isinstance(request_snapshot, Mapping)
-            else None
+            request_snapshot.get("request") if isinstance(request_snapshot, Mapping) else None
         )
         if (
             not isinstance(snapshot_request, Mapping)
@@ -247,10 +241,8 @@ class ControlNLJobAdmissionMixin:
             or created.get("payload_ref") != job.payload_ref
             or created.get("submitted_by") != job.submitted_by
             or created.get("execution_scope") != self._execution_scope_payload(execution_scope)
-            or created.get("execution_intent_binding")
-            != payload.get("execution_intent_binding")
-            or created.get("intent_digest")
-            != execution_intent_binding.get("intent_digest")
+            or created.get("execution_intent_binding") != payload.get("execution_intent_binding")
+            or created.get("intent_digest") != execution_intent_binding.get("intent_digest")
         ):
             raise ValueError("nl_advisory_memory_request_creation_event_mismatch")
         try:
@@ -261,8 +253,7 @@ class ControlNLJobAdmissionMixin:
             raise ValueError("nl_advisory_memory_request_selected_ref_not_established") from error
         if (
             str(authorized_request_ref.artifact_id) != job.payload_ref
-            or authorized_request_ref.kind
-            != "runtime.control_job_payload.natural_language_run"
+            or authorized_request_ref.kind != "runtime.control_job_payload.natural_language_run"
             or authorized_request_ref.media_type != "application/json"
             or authorized_request_ref.manifest_profile_sha256 is None
             or not self._artifact_store.verify(authorized_request_ref).ok

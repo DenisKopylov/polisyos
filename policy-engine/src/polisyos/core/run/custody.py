@@ -15,7 +15,7 @@ from .context import (
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
-    from polisyos.core.artifacts import ArtifactRef, ArtifactStore
+    from polisyos.core.artifacts import ArtifactRef, ArtifactStore, ArtifactTenantContextInfo
 
     from .manifest import RunManifest
 
@@ -92,6 +92,22 @@ def read_active_run_refs(
     return run._owner_refs_from_records(run._read_active_runtime_owner_trace())
 
 
+def read_run_artifact_tenant_context(
+    owner: RunCustodyOwner, store: ArtifactStore, *, run_id: str | None = None
+) -> ArtifactTenantContextInfo | None:
+    """Read tenant custody from the selected run owner's persisted snapshot.
+
+    Args:
+        owner: The caller's selected Core run owner.
+        store: The exact artifact store selected by the caller.
+        run_id: The expected run identity when separately selected by the caller.
+
+    Returns:
+        The verified tenant context, or None for an unscoped legacy run.
+    """
+    return _require_run_owner(owner, store, run_id=run_id).artifact_tenant_context()
+
+
 def workflow_execution_scope(
     owner: RunCustodyOwner, store: ArtifactStore
 ) -> AbstractContextManager[None]:
@@ -113,6 +129,7 @@ __all__ = [
     "RunOwnerMismatchError",
     "TerminalRunRead",
     "read_active_run_refs",
+    "read_run_artifact_tenant_context",
     "read_runtime_invocation_attempts",
     "read_terminal_run",
     "require_active_run_owner",

@@ -56,7 +56,7 @@ from polisyos.scientist.methods.search.transfer_context import (
 )
 
 if TYPE_CHECKING:
-    from polisyos.core.run import RunContext
+    from polisyos.core.run.custody import RunCustodyOwner
 
 _LESSON_CARD_KIND = "scientist.search.lesson_card"
 _LESSON_INDEX_KIND = "scientist.search.lesson_index"
@@ -731,7 +731,7 @@ class _AdvisoryLessonRead:
 
 @dataclass(frozen=True, slots=True)
 class _AdvisoryLessonReadBinding:
-    run: RunContext
+    run: RunCustodyOwner
     root: Path
     scope: TransferContext
     require_current: Callable[[], None]
@@ -1290,30 +1290,25 @@ class LessonRegistry:
     def _attach_advisory_read(
         self,
         *,
-        run: RunContext,
+        run: RunCustodyOwner,
         request_ref: ArtifactRef,
         root: Path,
         domain: str,
         require_current: Callable[[], None],
     ) -> _AdvisoryLessonRead:
         """Attach a local read to the Runtime-owned request in an active Core run."""
-        from polisyos.core.run import RunContext
+        from polisyos.core.run.custody import read_active_run_refs, read_run_artifact_tenant_context
 
         require_current()
         if (
-            type(run) is not RunContext
-            or not run.run_manifest.control_job_id
-            or request_ref.kind != "runtime.control_job_payload.natural_language_run"
+            request_ref.kind != "runtime.control_job_payload.natural_language_run"
             or request_ref.manifest_profile_sha256 is None
-            or not any(
-                record.phase == "core"
-                and record.event == "RUN_INPUT_ADDED"
-                and request_ref in record.refs.inputs
-                for record in run._read_active_runtime_owner_trace()
-            )
         ):
             raise ValueError("advisory_lesson_active_request_not_established")
-        owner = run.artifact_tenant_context()
+        inputs, _ = read_active_run_refs(run, self._store)
+        if not run.run_manifest.control_job_id or request_ref not in inputs:
+            raise ValueError("advisory_lesson_active_request_not_established")
+        owner = read_run_artifact_tenant_context(run, self._store)
         if owner is None:
             raise ValueError("advisory_lesson_active_owner_not_established")
         scope = TransferContext(
@@ -1331,16 +1326,18 @@ class LessonRegistry:
         return read
 
     def _require_advisory_read_owner(self, binding: _AdvisoryLessonReadBinding) -> None:
-        owner = binding.run.artifact_tenant_context()
+        from polisyos.core.run.custody import read_run_artifact_tenant_context
+
+        owner = read_run_artifact_tenant_context(
+            binding.run, self._store, run_id=binding.scope.run_id
+        )
         read_owner_scope = getattr(self._store, "ownership_scope_evidence", None)
         if (
             owner is None
             or not owner.cell_id
             or anonymize_tenant_id(owner.tenant_id) != binding.scope.tenant_hash
-            or binding.run.run_manifest.run_id != binding.scope.run_id
             or self._root != binding.root
             or binding.root.resolve(strict=True) != binding.root
-            or self._store is not binding.run.store
             or not callable(read_owner_scope)
             or read_owner_scope() != owner.model_dump(mode="json", exclude_none=True)
         ):

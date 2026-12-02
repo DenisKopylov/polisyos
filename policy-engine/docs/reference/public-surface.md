@@ -392,7 +392,7 @@ timestamps
 | `polisyos.core.security` | `src/polisyos/core/security/__init__.py` | `lazy_facade` | 113 |
 | `polisyos.core.trace` | `src/polisyos/core/trace/__init__.py` | `eager_exports` | 6 |
 | `polisyos.core.registry` | `src/polisyos/core/registry/__init__.py` | `lazy_facade` | 12 |
-| `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 9 |
+| `polisyos.core.run.custody` | `src/polisyos/core/run/custody.py` | `eager_exports` | 10 |
 | `polisyos.core.run.worker_lifecycle` | `src/polisyos/core/run/worker_lifecycle.py` | `eager_exports` | 4 |
 
 #### `polisyos.core`
@@ -2335,7 +2335,7 @@ load_registry_bundle_payload
 - Facade: `eager_exports`
 - Summary: Access selected run evidence through the existing Core owner.
 
-<details><summary>Entrypoint exports (9)</summary>
+<details><summary>Entrypoint exports (10)</summary>
 
 ```text
 RunCustodyOwner
@@ -2343,6 +2343,7 @@ RunInvocationAttempt
 RunOwnerMismatchError
 TerminalRunRead
 read_active_run_refs
+read_run_artifact_tenant_context
 read_runtime_invocation_attempts
 read_terminal_run
 require_active_run_owner

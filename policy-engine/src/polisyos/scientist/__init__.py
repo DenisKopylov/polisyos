@@ -25,7 +25,10 @@ if TYPE_CHECKING:
         match_blueprint_hte_profile,
         prepare_blueprint_hte_context,
     )
-    from polisyos.scientist.methods.search.transfer_context import anonymize_tenant_id
+    from polisyos.scientist.methods.search.transfer_context import (
+        TransferScopeRefusedError,
+        anonymize_tenant_id,
+    )
     from polisyos.scientist.nodes.builtins import (
         DistributionalIncomeUnit,
         DistributionalMeasurementBasis,
@@ -47,6 +50,12 @@ if TYPE_CHECKING:
         MemoryVisibility,
         assert_reusable_memory_clean,
         balanced_memory_to_lesson_card,
+    )
+    from polisyos.scientist.orchestration.memory.authority import (
+        AuthorizedNLAdvisoryMemoryRequest,
+        prepare_verified_memory_advisory,
+        select_nl_advisory_memory,
+        verify_memory_advisory_source,
     )
     from polisyos.scientist.orchestration.workflows.selection import resolve_workflow_id
 
@@ -309,6 +318,10 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "LessonRegistry": ("polisyos.scientist.methods.search", "LessonRegistry"),
     "load_lesson_card": ("polisyos.scientist.methods.search", "load_lesson_card"),
     "TransferContext": ("polisyos.scientist.methods.search", "TransferContext"),
+    "TransferScopeRefusedError": (
+        "polisyos.scientist.methods.search.transfer_context",
+        "TransferScopeRefusedError",
+    ),
     "TransferTenantScopeStatus": (
         "polisyos.scientist.methods.search",
         "TransferTenantScopeStatus",
@@ -345,6 +358,22 @@ _LAZY_IMPORTS: dict[str, tuple[str, str]] = {
     "balanced_memory_to_lesson_card": (
         "polisyos.scientist.orchestration.memory",
         "balanced_memory_to_lesson_card",
+    ),
+    "AuthorizedNLAdvisoryMemoryRequest": (
+        "polisyos.scientist.orchestration.memory.authority",
+        "AuthorizedNLAdvisoryMemoryRequest",
+    ),
+    "select_nl_advisory_memory": (
+        "polisyos.scientist.orchestration.memory.authority",
+        "select_nl_advisory_memory",
+    ),
+    "prepare_verified_memory_advisory": (
+        "polisyos.scientist.orchestration.memory.authority",
+        "prepare_verified_memory_advisory",
+    ),
+    "verify_memory_advisory_source": (
+        "polisyos.scientist.orchestration.memory.authority",
+        "verify_memory_advisory_source",
     ),
 }
 

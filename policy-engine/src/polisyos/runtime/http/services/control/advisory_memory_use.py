@@ -7,12 +7,7 @@ import json
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from polisyos.core.artifacts import ArtifactRef, load_core_json_artifact
-from polisyos.core.artifacts.store import (
-    FileSystemCAS,
-    _filesystem_read_owner_refusal,
-    _stock_filesystem_enforcement_refusal,
-)
+from polisyos.core.artifacts import ArtifactRef, FileSystemCAS, load_core_json_artifact
 from polisyos.core.security import TenantContext
 from polisyos.runtime.http.resilience import (
     _require_runtime_filesystem_guard,
@@ -20,19 +15,11 @@ from polisyos.runtime.http.resilience import (
 )
 from polisyos.runtime.http.services.control_plane_store import ControlJobLeaseLostError
 from polisyos.runtime.quality.design_generation import _N4FirstDraftAdvisory
-from polisyos.scientist.methods.search.lessons import LessonQuery
-from polisyos.scientist.methods.search.transfer_context import (
+from polisyos.scientist import (
     TransferScopeRefusedError,
-    anonymize_tenant_id,
-)
-from polisyos.scientist.orchestration.memory.applicability import MemoryApplicabilityContext
-from polisyos.scientist.orchestration.memory.authority import (
-    MemoryUseAdmission,
     prepare_verified_memory_advisory,
+    select_nl_advisory_memory,
     verify_memory_advisory_source,
-)
-from polisyos.scientist.orchestration.memory.retrieval import (
-    retrieve_balanced_memories_from_registry,
 )
 
 if TYPE_CHECKING:
@@ -95,12 +82,8 @@ def _n4_advisory_preparer(
             if type(run.store) is FileSystemCAS
             else _require_runtime_filesystem_guard(run.store).backend
         )
-        if (
-            _stock_filesystem_enforcement_refusal(backend) is not None
-            or _filesystem_read_owner_refusal(
-                backend, tenant_id=request.tenant_id, cell_id=request.cell_id
-            )
-            is not None
+        if not FileSystemCAS.has_scoped_read_owner(
+            backend, tenant_id=request.tenant_id, cell_id=request.cell_id
         ):
             raise ValueError("advisory_memory_cas_owner_not_established")
 
@@ -125,23 +108,6 @@ def _n4_advisory_preparer(
             return None
 
         now = datetime.now(UTC)
-        applicability = MemoryApplicabilityContext(
-            run_id=run_id,
-            tenant_hash=anonymize_tenant_id(request.tenant_id),
-            domain=domain,
-            task_family="policy",
-            now=now,
-        )
-        selection = MemoryUseAdmission(
-            run_id=run_id,
-            tenant_id=request.tenant_id,
-            cell_id=request.cell_id,
-            actor_subject=request.actor_subject,
-            authorized_nl_request=request,
-            authorized_request_ref=request_ref,
-            applicability_context=applicability,
-            no_memory_reason="no_applicable_advisory_memory",
-        )
 
         def require_selected_profile() -> None:
             require_current()
@@ -150,60 +116,22 @@ def _n4_advisory_preparer(
             require_cas_owner()
 
         try:
-            # This verifies the exact active input before a registry handle can
-            # open, even when the applicability search will find nothing.
-            verify_memory_advisory_source(
-                run, run_id=run_id, workflow_id=None, admission=selection, application_at=now
-            )
-            registry = profile.lesson_registry
-            read = registry._attach_advisory_read(
-                run=run,
-                request_ref=request_ref,
-                root=profile.lesson_registry_root,
+            selection = select_nl_advisory_memory(
+                run,
+                request=request,
+                registry=profile.lesson_registry,
+                registry_root=profile.lesson_registry_root,
                 domain=domain,
+                decay_policy=profile.decay_policy,
                 require_current=require_selected_profile,
-            )
-            decay_policy = profile.decay_policy
-            retrieval = retrieve_balanced_memories_from_registry(
-                registry,
-                LessonQuery(
-                    task_family=applicability.task_family,
-                    domain=domain,
-                    tenant_hash=applicability.tenant_hash,
-                    tags=[request.purpose],
-                    as_of=now,
-                ),
-                context=applicability,
-                decay_policy=decay_policy,
-                limit=1,
-                advisory_read=read,
-            )
-            if not retrieval.retrieved_memories:
-                return None
-            (selected,) = retrieval.retrieved_memories
-            (event,) = (row for row in retrieval.events if row.action == "retrieved")
-            admission = MemoryUseAdmission(
-                run_id=run_id,
-                tenant_id=request.tenant_id,
-                cell_id=request.cell_id,
-                actor_subject=request.actor_subject,
-                authorized_nl_request=request,
-                authorized_request_ref=request_ref,
-                applicability_context=applicability,
-                retrieval_registry=registry,
-                selected_memory=selected,
-                retrieval_event=event,
-                advisory_read=read,
-                advisory_decay_policy=decay_policy,
-            )
-            source = verify_memory_advisory_source(
-                run, run_id=run_id, workflow_id=None, admission=admission, application_at=now
+                application_at=now,
             )
         except (KeyError, OSError, TransferScopeRefusedError, ValueError):
             require_current()
             return None
-        if source is None:
+        if selection is None:
             return None
+        admission, source = selection
         guidance = source.memory.guidance or source.memory.summary
 
         def commit_use(handle: PreparedLLMInput) -> bool:

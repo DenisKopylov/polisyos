@@ -525,6 +525,36 @@ jobs:
             --output-format json \
             --require-passing
 
+      - name: Verify Phase 0 CLI operator outcomes
+        env:
+          POLISYOS_UX27_EVIDENCE_DIR: _build/.tmp/test-reports/scientist-phase0-operator
+        run: |
+          mkdir -p "${POLISYOS_UX27_EVIDENCE_DIR}"
+          export POLISYOS_UX27_INTERRUPT_DIR="${RUNNER_TEMP}/scientist-phase0-interrupt"
+
+          partial_pytest_exit=0
+          uv run pytest -q \
+            tests/unit/scientist/methods/backtesting/test_masking.py::test_masking_raises_when_target_metric_is_missing \
+            tests/unit/scientist/methods/backtesting/test_masking.py::test_masking_raises_when_intervention_step_exceeds_metric_horizon \
+            --junitxml="${POLISYOS_UX27_EVIDENCE_DIR}/partial-input.xml" || partial_pytest_exit=$?
+
+          interrupt_pytest_exit=0
+          uv run pytest -q \
+            tests/repo_quality/tools/test_unified_cli.py::test_registered_cli_sigint_preserves_operator_receipt \
+            --basetemp="${POLISYOS_UX27_INTERRUPT_DIR}" || interrupt_pytest_exit=$?
+
+          verify_exit=0
+          POLISYOS_UX27_PARTIAL_PYTEST_EXIT="${partial_pytest_exit}" \
+          POLISYOS_UX27_INTERRUPT_PYTEST_EXIT="${interrupt_pytest_exit}" \
+            uv run pytest -q \
+            tests/repo_quality/tools/test_scientist_phase0_gate.py::test_hosted_phase0_operator_evidence || verify_exit=$?
+
+          if [[ "${verify_exit}" -ne 0 ]]; then
+            echo "Phase 0 CLI evidence verification failed. Inspect the retained child outputs before retrying." >> "${GITHUB_STEP_SUMMARY}"
+            exit "${verify_exit}"
+          fi
+          cat "${POLISYOS_UX27_EVIDENCE_DIR}/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Upload Phase 0 evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -533,6 +563,7 @@ jobs:
           path: |
             policy-engine/_build/.tmp/test-reports/scientist-phase0.xml
             policy-engine/_build/.tmp/test-reports/scientist-phase0-gate.json
+            policy-engine/_build/.tmp/test-reports/scientist-phase0-operator
           if-no-files-found: warn
           retention-days: 30
 

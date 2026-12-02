@@ -919,34 +919,41 @@ function ComposerActionRow({
 function DraftNotice({
   activeDraft,
   onDiscard,
+  saveFailed,
 }: {
   activeDraft: ComposerDraftRecord | null;
   onDiscard: () => void;
+  saveFailed: boolean;
 }) {
   const { locale, t } = useI18n();
 
-  if (!activeDraft) {
-    return null;
-  }
-
   return (
-    <div className="rounded-[24px] border border-[rgba(181,139,43,0.26)] bg-[linear-gradient(180deg,rgba(181,139,43,0.12),rgba(255,255,255,0.76))] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.55)]">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-semibold">
-            {t("pages.composer.restoredDraftTitle")}
-          </p>
-          <p className="text-muted mt-1 text-sm">
-            {t("pages.composer.restoredDraftBody", {
-              updatedAt: formatDate(activeDraft.updatedAt, locale),
-            })}
-          </p>
+    <>
+      {saveFailed && (
+        <p role="status" className="text-sm font-semibold">
+          {t("pages.composer.draftSaveFailed")}
+        </p>
+      )}
+      {activeDraft && (
+        <div className="rounded-[24px] border border-[rgba(181,139,43,0.26)] bg-[linear-gradient(180deg,rgba(181,139,43,0.12),rgba(255,255,255,0.76))] p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.55)]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold">
+                {t("pages.composer.restoredDraftTitle")}
+              </p>
+              <p className="text-muted mt-1 text-sm">
+                {t("pages.composer.restoredDraftBody", {
+                  updatedAt: formatDate(activeDraft.updatedAt, locale),
+                })}
+              </p>
+            </div>
+            <Button type="button" onClick={onDiscard} variant="ghost">
+              {t("pages.composer.discardDraft")}
+            </Button>
+          </div>
         </div>
-        <Button type="button" onClick={onDiscard} variant="ghost">
-          {t("pages.composer.discardDraft")}
-        </Button>
-      </div>
-    </div>
+      )}
+    </>
   );
 }
 
@@ -978,7 +985,12 @@ function useComposerDraftPersistence<
   const persistenceDisabledRef = useRef(false);
   const loadUnavailableRef = useRef(false);
   const scopeGenerationRef = useRef(0);
+  const editRevisionRef = useRef(0);
+  const savedEditRevisionRef = useRef<number | null>(null);
   const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<
+    "pending" | "saved" | "failed" | null
+  >(null);
   const { dirtyFields, isDirty } = useFormState({ control: form.control });
   // React Hook Form tracks per-field preservation only while this is subscribed.
   void dirtyFields;
@@ -998,6 +1010,7 @@ function useComposerDraftPersistence<
     if (!scope) {
       clearDraft(draftKey);
       setRestoredDraft(null);
+      setSaveStatus(null);
       return;
     }
     const draft: ComposerDraftRecord = {
@@ -1005,12 +1018,20 @@ function useComposerDraftPersistence<
       key: draftKey,
       mode,
       updatedAt: Date.now(),
-      values: latestValuesRef.current,
+      values: structuredClone(latestValuesRef.current),
     };
     const generation = scopeGenerationRef.current;
+    const editRevision = editRevisionRef.current;
     void saveComposerDraft(scope, draft).then((saved) => {
-      if (saved && generation === scopeGenerationRef.current) {
+      if (generation !== scopeGenerationRef.current) {
+        return;
+      }
+      if (saved) {
+        savedEditRevisionRef.current = editRevision;
         upsertDraft(draft);
+      }
+      if (editRevision === editRevisionRef.current) {
+        setSaveStatus(saved ? "saved" : "failed");
       }
     });
   }, [clearDraft, draftKey, fromRunId, mode, scope, upsertDraft]);
@@ -1021,6 +1042,8 @@ function useComposerDraftPersistence<
     }
     persistenceDisabledRef.current = false;
     pendingSaveRef.current = true;
+    editRevisionRef.current += 1;
+    setSaveStatus("pending");
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
     }
@@ -1042,7 +1065,9 @@ function useComposerDraftPersistence<
         !persistenceDisabledRef.current &&
         !loadUnavailableRef.current &&
         (pendingSaveRef.current ||
-          (hydratedRef.current && dirtyRef.current) ||
+          (hydratedRef.current &&
+            dirtyRef.current &&
+            savedEditRevisionRef.current !== editRevisionRef.current) ||
           (!hydratedRef.current && hasDirtyValues));
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -1078,8 +1103,11 @@ function useComposerDraftPersistence<
     loadUnavailableRef.current = false;
     latestValuesRef.current = defaults;
     dirtyRef.current = false;
+    editRevisionRef.current = 0;
+    savedEditRevisionRef.current = null;
     clearDraft(draftKey);
     setRestoredDraft(null);
+    setSaveStatus(null);
     form.reset(defaults);
     setHydratedScopeKey(scopeKey);
 
@@ -1165,6 +1193,8 @@ function useComposerDraftPersistence<
     persistenceDisabledRef.current = true;
     loadUnavailableRef.current = false;
     dirtyRef.current = false;
+    editRevisionRef.current = 0;
+    savedEditRevisionRef.current = null;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1174,6 +1204,7 @@ function useComposerDraftPersistence<
       void deleteComposerDraft(scope, draftKey);
     }
     setRestoredDraft(null);
+    setSaveStatus(null);
   }, [clearDraft, draftKey, scope, scopeKey]);
 
   const resetForm = useCallback(() => {
@@ -1189,8 +1220,12 @@ function useComposerDraftPersistence<
         ? (drafts[draftKey] ?? restoredDraft ?? null)
         : null,
     discardDraft,
-    isDirty,
+    hasUnsavedEdits:
+      saveStatus === "pending" ||
+      saveStatus === "failed" ||
+      (saveStatus === null && isDirty),
     resetForm,
+    saveFailed: saveStatus === "failed",
   };
 }
 
@@ -1229,7 +1264,7 @@ export function WorkflowComposerSection({
     () => buildComposerDraftKey("workflow", fromRunId),
     [fromRunId],
   );
-  const { activeDraft, discardDraft, isDirty, resetForm } =
+  const { activeDraft, discardDraft, hasUnsavedEdits, resetForm, saveFailed } =
     useComposerDraftPersistence({
       defaults,
       draftKey: workflowDraftKey,
@@ -1317,10 +1352,14 @@ export function WorkflowComposerSection({
           subtitle={t("pages.composer.subtitle")}
           actions={
             <>
-              <Badge kind={isDirty ? "warn" : "ok"}>
-                {isDirty
+              <Badge kind={hasUnsavedEdits ? "warn" : "ok"}>
+                {hasUnsavedEdits
                   ? t("pages.composer.unsavedChanges")
-                  : t("pages.composer.savedState")}
+                  : t(
+                      activeDraft
+                        ? "pages.composer.draftSaved"
+                        : "pages.composer.savedState",
+                    )}
               </Badge>
               <Button type="button" onClick={resetForm} variant="ghost">
                 {t("pages.composer.reset")}
@@ -1329,7 +1368,11 @@ export function WorkflowComposerSection({
           }
         />
 
-        <DraftNotice activeDraft={activeDraft} onDiscard={discardDraft} />
+        <DraftNotice
+          activeDraft={activeDraft}
+          onDiscard={discardDraft}
+          saveFailed={saveFailed}
+        />
 
         <form className="space-y-5" onSubmit={submit}>
           <AtlasFormSection
@@ -1702,7 +1745,7 @@ export function NaturalLanguageComposerSection({
     () => buildComposerDraftKey("nl", fromRunId),
     [fromRunId],
   );
-  const { activeDraft, discardDraft, isDirty, resetForm } =
+  const { activeDraft, discardDraft, hasUnsavedEdits, resetForm, saveFailed } =
     useComposerDraftPersistence({
       defaults,
       draftKey: nlDraftKey,
@@ -1823,10 +1866,14 @@ export function NaturalLanguageComposerSection({
           subtitle={t("pages.composer.subtitle")}
           actions={
             <>
-              <Badge kind={isDirty ? "warn" : "ok"}>
-                {isDirty
+              <Badge kind={hasUnsavedEdits ? "warn" : "ok"}>
+                {hasUnsavedEdits
                   ? t("pages.composer.unsavedChanges")
-                  : t("pages.composer.savedState")}
+                  : t(
+                      activeDraft
+                        ? "pages.composer.draftSaved"
+                        : "pages.composer.savedState",
+                    )}
               </Badge>
               <Button type="button" onClick={resetForm} variant="ghost">
                 {t("pages.composer.reset")}
@@ -1835,7 +1882,11 @@ export function NaturalLanguageComposerSection({
           }
         />
 
-        <DraftNotice activeDraft={activeDraft} onDiscard={discardDraft} />
+        <DraftNotice
+          activeDraft={activeDraft}
+          onDiscard={discardDraft}
+          saveFailed={saveFailed}
+        />
         <ControlPreAdmissionRecoveryNotice
           data={launchNlMutation.recovery.data ?? null}
           error={launchNlMutation.recovery.error}

@@ -413,6 +413,8 @@
       "reset": "Reset form",
       "unsavedChanges": "Unsaved changes",
       "savedState": "Defaults in sync",
+      "draftSaved": "Draft saved on this device",
+      "draftSaveFailed": "Draft save failed. Your latest edits remain in this tab. Editing again retries autosave.",
       "restoredDraftTitle": "Restored offline draft",
       "restoredDraftBody": "Recovered local draft saved at {updatedAt}.",
       "discardDraft": "Discard draft",

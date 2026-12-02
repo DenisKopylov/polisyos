@@ -569,6 +569,8 @@ const ADDITIVE_ACTIVE_LOCALE_KEYS = new Set([
   "panels.agentPipeline.observedStepDuration",
   "panels.agentPipeline.providerLatency",
   "pages.composer.artifactIdInvalid",
+  "pages.composer.draftSaved",
+  "pages.composer.draftSaveFailed",
   "phase32.freshness.runCandidatesAndPlans",
   "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_denominator_state",
   "pages.cycleBoard.confidenceLedger.readerDetails.fields.appointment_sufficiency_state",

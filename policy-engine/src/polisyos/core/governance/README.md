@@ -22,11 +22,17 @@ preflight and runtime governance checks.
 
 - `ProfileLevel`
 - `ValidationProfile`
+- `PassContext`, `LegalPass`, and `SafetyPass`
 - pass modules under `passes/`
 - legal backends under `legal/backends/`
+
+The `passes` facade looks up `LegalPass` and `SafetyPass` through a finite map
+of their defining modules. Each lookup returns the canonical implementation
+class. Retained source verification can therefore check the exact owner of
+each lookup.
 
 ## Current State
 
 - Last updated: 2026-04-03
 - `ValidationProfile.mvp()` and `ValidationProfile.strict()` both include the `strategic_response` pass.
-- The governance package still exposes only the profile types at package level; pass implementations remain module-local.
+- The governance package re-exports the shared passes. Their implementations live in the pass modules.

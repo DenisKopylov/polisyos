@@ -13,7 +13,7 @@ import sys
 import types
 import typing
 from contextlib import nullcontext
-from dataclasses import FrozenInstanceError, fields
+from dataclasses import FrozenInstanceError, fields, replace
 from datetime import UTC, datetime
 from functools import wraps
 from itertools import pairwise
@@ -3223,6 +3223,178 @@ def test_retained_linear_migration_dataclass_inline_parameters(
         with pytest.raises(ledger.ConfidenceLedgerError, match=refusal):
             route(observed)
     assert observed.capture.failure_reason == "retained_export_changed"
+
+
+@pytest.mark.integration
+def test_retained_governance_pass_facade_binds_both_lazy_owners(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read both loaded package routes and run their real pass implementations."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    host.handoff_if_ready()
+    from polisyos.core import governance
+    from polisyos.core.governance import passes as facade
+    from polisyos.core.governance.passes import legal_pass, safety_pass
+    from polisyos.core.governance.profiles import ValidationProfile
+    from polisyos.ir.governance.policy_spec import InterventionSpec, PolicySpec
+    from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
+    from polisyos.ir.loading.norm_pack import NormPack, NormRef, NormRule, RuleType
+    from polisyos.ir.model_layer.model_spec import ModelSpec
+    from polisyos.ir.model_layer.types import SelectorOperator
+    from polisyos.ir.trinity import TrinityBundle
+
+    root = ledger._loaded_policy_engine_root()
+    assert Path(__file__).resolve().is_relative_to(root / "tests")
+    modules = (facade, legal_pass, safety_pass)
+    closure = tuple(
+        (module.__name__, Path(module.__file__).relative_to(root).as_posix()) for module in modules
+    )
+    analysis = ledger._IntegrityAnalysisContext()
+    observed = ledger._n5_locked_optional_imports(root, analysis)
+    assert observed is not None
+    capture = observed.capture
+    for module, (name, relative) in zip(modules, closure, strict=True):
+        assert observed.retains_repository_source(module, name, Path(relative))
+    getter_code = facade.__getattr__.__code__
+    initializer = capture.completed(facade.__name__).code
+    assert capture._code_belongs_to(initializer, getter_code)
+    routes = (("LegalPass", legal_pass), ("SafetyPass", safety_pass))
+    before = len(capture.import_events())
+    selected = {name: getattr(facade, name) for name, _ in routes}
+    events = capture.import_events()[before:]
+    for name, owner in routes:
+        assert not any(
+            row.caller_code is initializer
+            for row in observed.events.get((facade.__name__, owner.__name__), ())
+        )
+        assert name not in vars(facade)
+        assert selected[name] is getattr(governance, name) is vars(owner)[name]
+        assert capture.completed_binding(owner.__name__, name) is selected[name]
+        [event] = [
+            row for row in events if row.caller_code is getter_code and row.provider is owner
+        ]
+        capture._check_import_event_anchor(event)
+        assert event.importer is facade and event.returned is owner
+        assert event.route == "import_module" and event.requested_exports == ()
+
+    def unexpected_import(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("an absent governance export attempted an import")
+
+    with monkeypatch.context() as mutation:
+        mutation.setattr(facade, "_import_module", unexpected_import)
+        with pytest.raises(AttributeError, match="has no attribute 'unknown_pass'"):
+            facade.__getattr__("unknown_pass")
+
+    norms = NormPack(
+        pack_id="selected-pack",
+        jurisdiction="EU",
+        effective_date="2024-01-01",
+        norms=[
+            NormRule(
+                norm_id="selected-norm",
+                provision_refs=[NormRef(provision_id="p1", source_document="example")],
+                rule_type=RuleType.OBLIGATION,
+                description="Selected pass scope",
+                backend_refs=["ast"],
+            )
+        ],
+    )
+    ir = TrinityBundle(
+        problem_frame=ProblemFrame(problem_id="problem_1", domain=ProblemDomain.FISCAL),
+        policy_spec=PolicySpec(
+            policy_id="policy_1",
+            interventions=[
+                InterventionSpec(
+                    intervention_id="tax_subsidy_1",
+                    kind="tax_subsidy",
+                    target={
+                        "kind": "predicate",
+                        "field": "id",
+                        "operator": SelectorOperator.EQUALS,
+                        "value": "all",
+                    },
+                    schedule={"start_step": 0, "duration_steps": 1},
+                    params={"rate": "0.1"},
+                )
+            ],
+        ),
+        model_spec=ModelSpec(model_id="model_1", data_snapshot_ref="sha256:" + "0" * 64),
+    )
+    context = facade.PassContext(
+        ir=ir,
+        state={"norm_pack": norms},
+        registry_bundle={"mechanisms": {"other": {}}},
+        profile=ValidationProfile.strict(),
+        run_id="selected-governance",
+    )
+    legal = selected["LegalPass"]()
+    [legal_issue] = legal.validate(context)
+    assert (legal_issue.pass_id, legal_issue.code, legal_issue.severity) == (
+        "legal",
+        "NORM_NOT_IMPLEMENTED",
+        facade.IssueSeverity.INFO,
+    )
+    assert legal.validate(replace(context, profile=ValidationProfile.fast())) == []
+    safety = selected["SafetyPass"]()
+    [safety_issue] = safety.validate(context)
+    assert (safety_issue.pass_id, safety_issue.code, safety_issue.severity) == (
+        "safety",
+        "UNKNOWN_MECHANISM",
+        facade.IssueSeverity.BLOCKER,
+    )
+    assert (
+        safety.validate(replace(context, registry_bundle={"mechanisms": {"tax_subsidy": {}}})) == []
+    )
+
+    def project() -> str:
+        return ledger._source_facade_runtime_projection(
+            root, closure, n5_recorded_optional_imports=observed
+        )[0]
+
+    expected_error = f"loaded facade map differs from source: {facade.__name__}._LAZY_IMPORTS"
+    exports = vars(facade)["_LAZY_IMPORTS"]
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        first = project()
+        [row] = [item for item in json.loads(first)["facades"] if item["module"] == facade.__name__]
+        assert [
+            (entry["export"], entry["provider"], entry["symbol"], entry["source_owner_status"])
+            for entry in row["map_owners"]
+        ] == [(name, owner.__name__, name, "recomputed") for name, owner in routes]
+        for name, owner in routes:
+            binding = ledger._source_module_import_route_candidate(
+                root,
+                facade.__name__,
+                name,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {}, {}, n5_recorded_optional_imports=observed
+                ),
+            )
+            assert binding.route == ("symbol", owner.__name__, name)
+            assert binding.binding_basis == "literal_getattr"
+            with monkeypatch.context() as mutation:
+                mutation.delitem(exports, name)
+                with pytest.raises(AttributeError) as missing:
+                    getattr(facade, name)
+                assert missing.value.args == (
+                    f"module {facade.__name__!r} has no attribute {name!r}",
+                )
+                with pytest.raises(ledger.ConfidenceLedgerError) as rejected:
+                    project()
+                assert rejected.value.detail == expected_error
+                mutation.setitem(exports, name, governance.__name__)
+                assert getattr(facade, name) is selected[name]
+                with pytest.raises(ledger.ConfidenceLedgerError) as rejected:
+                    project()
+                assert rejected.value.detail == expected_error
+        assert project() == first
+        assert capture.diagnostic().phase == "collecting"
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)
 
 
 @pytest.mark.integration

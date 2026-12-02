@@ -9,6 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Literal
 
 from tools.lib.fs import atomic_write_text
 from tools.lib.output import ToolMessage, ToolResult, format_tool_result
@@ -113,11 +114,18 @@ def _phase0_result(payload: dict[str, object]) -> ToolResult:
     notes = payload.get("notes")
     missing = list(notes) if isinstance(notes, list) else []
     status = "ok" if payload.get("passes_all") else "failed"
-    summary = (
-        "Scientist Phase 0 acceptance barrier has complete repo-tracked evidence"
-        if status == "ok"
-        else "Scientist Phase 0 acceptance barrier is missing required evidence"
-    )
+    required = sum(len(cases) for cases in REQUIRED_PHASE0_CASES.values())
+    coverage = f"{required - len(missing)}/{required} required cases reported passing"
+    if status == "ok":
+        summary = (
+            f"Scientist Phase 0 acceptance barrier has complete repo-tracked evidence ({coverage})."
+        )
+    else:
+        summary = (
+            "Scientist Phase 0 acceptance barrier is missing required evidence "
+            f"({coverage}). Run the listed cases, then rerun this gate with the existing "
+            "and new reports. Use --junit-xml once per report."
+        )
     messages = tuple(
         ToolMessage(
             level="error",
@@ -134,6 +142,21 @@ def _phase0_result(payload: dict[str, object]) -> ToolResult:
         messages=messages,
         data=payload,
     )
+
+
+def _render_result(result: ToolResult, output_format: Literal["text", "json", "junit"]) -> str:
+    if output_format == "json":
+        return json.dumps(
+            {**result.data, "operator_summary": result.summary},
+            indent=2,
+            sort_keys=True,
+        )
+    rendered = format_tool_result(result, output_format=output_format)
+    if output_format == "text":
+        return rendered
+    suite = ET.fromstring(rendered)
+    ET.SubElement(suite, "system-out").text = result.summary
+    return ET.tostring(suite, encoding="unicode") + "\n"
 
 
 def _emit(content: str, *, output: Path | None) -> None:
@@ -172,33 +195,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         result = ToolResult.failed(
             "ci.check-scientist-phase0-gate",
-            str(exc),
+            f"{exc}. Regenerate the indicated JUnit report and rerun this gate.",
             exit_code=2,
+            assessment_id=ASSESSMENT_ID,
+            error=str(exc),
         )
-        if args.output_format == "json":
-            _emit(
-                json.dumps(
-                    {"assessment_id": ASSESSMENT_ID, "error": str(exc)},
-                    indent=2,
-                    sort_keys=True,
-                ),
-                output=args.output,
-            )
-        else:
-            _emit(format_tool_result(result, output_format=args.output_format), output=args.output)
-        return 2
-
-    if args.output_format == "json":
-        _emit(json.dumps(payload, indent=2, sort_keys=True), output=args.output)
+        exit_code = result.exit_code
     else:
-        _emit(
-            format_tool_result(_phase0_result(payload), output_format=args.output_format),
-            output=args.output,
-        )
+        result = _phase0_result(payload)
+        exit_code = result.exit_code if args.require_passing else 0
 
-    if args.require_passing and not bool(payload.get("passes_all")):
-        return 1
-    return 0
+    _emit(_render_result(result, args.output_format), output=args.output)
+    if args.output is not None:
+        print(result.summary, file=sys.stderr)
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -789,10 +789,12 @@ Publish a durable decision-validity event.
   - `affected_statuses`
   - `message`
 
-For a completed HTE source, the internal delivery owner records the ordered
-set of affected packets before updating them. It publishes the notification
-and acknowledges the source delivery after it can verify durable application
-for every packet. A retry uses that same set and its original outcomes.
+For a completed HTE source, Runtime restores the tenant and cell from the
+completed job's persisted creation event and its matching outbox row. The
+source delivery stays pending if that scope cannot be established. Scientist
+records the ordered set of affected packets before updating them and verifies
+each durable outcome. Runtime then enqueues the notification and acknowledges
+the source delivery. A retry uses the same set and its original outcomes.
 
 ```bash
 curl -X POST "http://localhost:8000/api/v1/control/decision-validity/events" \

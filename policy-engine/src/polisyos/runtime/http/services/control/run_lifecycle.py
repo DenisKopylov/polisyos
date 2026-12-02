@@ -16872,6 +16872,7 @@ class ControlPlaneService(
         from pydantic import TypeAdapter
 
         from polisyos.core.contracts.runtime import _validate_strict_json_wire_payload
+        from polisyos.core.security import tenant_scope
 
         def leave_pending(reason_code: str) -> bool:
             try:
@@ -16911,14 +16912,26 @@ class ControlPlaneService(
         ):
             return leave_pending("completed_hte_validity_outbox_payload_owner_mismatch")
         try:
-            self.publish_decision_validity_event(
-                expected,
-                event_id=self._completed_hte_source_validity_event_id(
-                    dedupe_key=expected.dedupe_key or ""
-                ),
-                completed_hte_delivery=True,
+            scope = self._control_store.historical_completed_job_execution_scope(
+                job_id=delivery.job_id,
+                expected_run_id=delivery.run_id,
             )
+            if scope.status != "established" or not scope.tenant_id:
+                return leave_pending("completed_hte_validity_execution_scope_not_established")
+            with (
+                clear_tenant_context(),
+                tenant_scope(None, tenant_id=scope.tenant_id, cell_id=scope.cell_id),
+            ):
+                self.publish_decision_validity_event(
+                    expected,
+                    event_id=self._completed_hte_source_validity_event_id(
+                        dedupe_key=expected.dedupe_key or ""
+                    ),
+                    completed_hte_delivery=True,
+                )
             self._control_store.mark_outbox_published(event_id=delivery.event_id)
+        except ControlJobExecutionAdmissionError:
+            return leave_pending("completed_hte_validity_execution_scope_not_established")
         except Exception:
             logger.exception(
                 "Completed HTE DecisionValidity delivery failed for %s",

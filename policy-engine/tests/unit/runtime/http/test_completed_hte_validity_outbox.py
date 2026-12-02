@@ -99,45 +99,56 @@ def test_completed_hte_validity_intent_dedupes_only_identical_binding(tmp_path) 
         )
 
 
-def _completed_hte_validity_request():
-    """Build one immutable HTE-source invalidation request for the wire boundary."""
-    from datetime import UTC, datetime
-
+def _completed_hte_validity_request(store: ControlPlaneStore, *, scoped: bool = True):
+    """Build the wire request around a completed SQLite job and its creation scope."""
     from polisyos.core.contracts.control import DecisionValidityEventRequest
     from polisyos.core.contracts.decision_validity import (
         DecisionTriggerType,
         DecisionValidityStatus,
     )
+    from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
+    from tests.unit.runtime.http.test_control_plane_store import (
+        _complete_execution_admission_job,
+        _job_execution_scope,
+    )
+
+    job = _complete_execution_admission_job(
+        store, execution_scope=_job_execution_scope() if scoped else None
+    )
+    terminal = store.get_job_terminal_source_event_record(job.job_id)
+    assert job.run_id and terminal is not None and terminal.event_type == "job_completed"
+    source_identity = {
+        "source_run_id": job.run_id,
+        "source_job_id": job.job_id,
+        "source_attempt": terminal.payload["attempt"],
+        "completed_event_id": terminal.event_id,
+        "completed_event_payload_sha256": terminal.payload_sha256,
+    }
 
     return DecisionValidityEventRequest(
         trigger_type=DecisionTriggerType.METRIC_INVALIDATION,
         status=DecisionValidityStatus.STALE,
         reason="completed_hte_source_owner_selection_updated",
-        dependency_keys=["hte_completed_source_run:run-17"],
-        source_ref=f"control-job-event:job-17:17:sha256:{'a' * 64}",
-        dedupe_key="completed-hte-validity:job-17:run-17:attempt-1",
-        occurred_at=datetime(2026, 10, 23, 12, 34, 56, tzinfo=UTC),
-        payload={
-            "source_run_id": "run-17",
-            "source_job_id": "job-17",
-            "source_attempt": 1,
-            "completed_event_id": 17,
-            "completed_event_payload_sha256": f"sha256:{'a' * 64}",
-        },
+        dependency_keys=[f"hte_completed_source_run:{job.run_id}"],
+        source_ref=f"control-job-event:{job.job_id}:{terminal.event_id}:{terminal.payload_sha256}",
+        dedupe_key=ControlPlaneService._completed_hte_source_invalidation_dedupe_key(
+            **source_identity
+        ),
+        occurred_at=terminal.created_at,
+        payload=source_identity,
     )
 
 
 def _persisted_completed_hte_delivery(
-    tmp_path, request, *, payload=None, run_id=None, event_key=None
+    store: ControlPlaneStore, request, *, payload=None, run_id=None, event_key=None
 ):
-    """Persist and reopen one HTE validity outbox row through SQLite."""
-    store = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
-    job_id = "job-17"
-    source_run_id = run_id or "run-17"
+    """Persist and reread one HTE validity outbox row through SQLite."""
+    job_id = request.payload["source_job_id"]
+    source_run_id = run_id or request.payload["source_run_id"]
     selected_payload = payload if payload is not None else request.model_dump(mode="json")
     row = store.enqueue_outbox_event(
         topic=_COMPLETED_HTE_VALIDITY_OUTBOX_TOPIC,
-        event_key=event_key or f"{job_id}:job_completed:17",
+        event_key=event_key or f"{job_id}:job_completed:{request.payload['completed_event_id']}",
         job_id=job_id,
         run_id=source_run_id,
         payload=selected_payload,
@@ -148,25 +159,41 @@ def _persisted_completed_hte_delivery(
         job_id=job_id,
     )
     assert delivery is not None
-    return store, delivery
+    return delivery
 
 
 def _deliver_with_owner_request(store, request, delivery):
     """Invoke the production outbox consumer with only its owned collaborators."""
     from types import SimpleNamespace
 
+    from polisyos.core.security.tenant_context import (
+        get_current_access_scope_or_none,
+        get_current_cell_id,
+        get_current_tenant_id_or_none,
+    )
     from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
 
     published = []
+
+    def observe_publish(event, *, event_id, completed_hte_delivery):
+        published.append(
+            (
+                event,
+                event_id,
+                completed_hte_delivery,
+                get_current_tenant_id_or_none(),
+                get_current_cell_id(),
+                get_current_access_scope_or_none(),
+            )
+        )
+
     service = SimpleNamespace(
         _control_store=store,
         _completed_hte_source_validity_request=lambda *, job_id: request,
         _completed_hte_source_validity_event_id=(
             ControlPlaneService._completed_hte_source_validity_event_id
         ),
-        publish_decision_validity_event=lambda event, *, event_id, completed_hte_delivery: (
-            published.append((event, event_id, completed_hte_delivery))
-        ),
+        publish_decision_validity_event=observe_publish,
     )
     delivered = ControlPlaneService._deliver_completed_hte_source_validity_outbox(
         service,
@@ -178,16 +205,36 @@ def _deliver_with_owner_request(store, request, delivery):
 def test_completed_hte_validity_reader_publishes_persisted_json_wire_request(
     tmp_path,
 ) -> None:
-    """The durable JSON request is strictly decoded before the existing consumer publishes."""
+    """The wire request uses the completed job's scope and restores the caller's scope."""
+    from polisyos.core.security import AccessScope, tenant_scope
+    from polisyos.core.security.tenant_context import (
+        get_current_access_scope_or_none,
+        get_current_cell_id,
+        get_current_tenant_id_or_none,
+        reset_current_access_scope,
+        set_current_access_scope,
+    )
     from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
 
-    request = _completed_hte_validity_request()
-    store, delivery = _persisted_completed_hte_delivery(tmp_path, request)
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
+    request = _completed_hte_validity_request(store)
+    delivery = _persisted_completed_hte_delivery(store, request)
     assert delivery.payload["trigger_type"] == "metric_invalidation"
     assert delivery.payload["status"] == "stale"
     assert isinstance(delivery.payload["occurred_at"], str)
 
-    delivered, published = _deliver_with_owner_request(store, request, delivery)
+    caller = AccessScope.for_service(
+        tenant_id="tenant-caller", cell_id="cell-caller", spiffe_id="spiffe://test/caller"
+    )
+    with tenant_scope(None, tenant_id=caller.tenant_id, cell_id=caller.cell_id):
+        token = set_current_access_scope(caller)
+        try:
+            delivered, published = _deliver_with_owner_request(store, request, delivery)
+            assert get_current_access_scope_or_none() is caller
+            assert get_current_tenant_id_or_none() == caller.tenant_id
+            assert get_current_cell_id() == caller.cell_id
+        finally:
+            reset_current_access_scope(token)
 
     assert delivered, store.get_outbox_event(delivery.event_id)
     assert published == [
@@ -197,6 +244,9 @@ def test_completed_hte_validity_reader_publishes_persisted_json_wire_request(
                 dedupe_key=request.dedupe_key or ""
             ),
             True,
+            "tenant-b",
+            "cell-b",
+            None,
         )
     ]
     persisted = store.get_outbox_event(delivery.event_id)
@@ -217,6 +267,10 @@ def test_completed_hte_validity_reader_publishes_persisted_json_wire_request(
         ),
         ("owner-run-mismatch", "completed_hte_validity_source_not_established"),
         ("event-key-mismatch", "completed_hte_validity_outbox_payload_owner_mismatch"),
+        (
+            "scope-missing",
+            "completed_hte_validity_execution_scope_not_established",
+        ),
     ],
 )
 def test_completed_hte_validity_reader_keeps_bad_or_unowned_rows_pending(
@@ -224,11 +278,12 @@ def test_completed_hte_validity_reader_keeps_bad_or_unowned_rows_pending(
     variant,
     expected_error,
 ) -> None:
-    """Malformed-present and mismatched owner rows cannot reach the publisher."""
-    request = _completed_hte_validity_request()
+    """Malformed, mismatched, and unscoped rows cannot reach the publisher."""
+    store = ControlPlaneStore(backend="sqlite", sqlite_path=tmp_path / "control.sqlite3")
+    request = _completed_hte_validity_request(store, scoped=variant != "scope-missing")
     payload = request.model_dump(mode="json")
-    run_id = "run-17"
-    event_key = "job-17:job_completed:17"
+    run_id = request.payload["source_run_id"]
+    event_key = None
     if variant == "extra-field":
         payload["unexpected"] = "field"
     elif variant == "invalid-enum":
@@ -244,9 +299,12 @@ def test_completed_hte_validity_reader_keeps_bad_or_unowned_rows_pending(
     elif variant == "owner-run-mismatch":
         run_id = "run-other"
     elif variant == "event-key-mismatch":
-        event_key = "job-17:job_completed:18"
-    store, delivery = _persisted_completed_hte_delivery(
-        tmp_path,
+        event_key = (
+            f"{request.payload['source_job_id']}:job_completed:"
+            f"{request.payload['completed_event_id'] + 1}"
+        )
+    delivery = _persisted_completed_hte_delivery(
+        store,
         request,
         payload=payload,
         run_id=run_id,

@@ -1,21 +1,46 @@
-"""Prove terminal HTE validity delivery waits for the execution fence to release."""
+"""Exercise durable HTE validity delivery from a real terminal source."""
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
+import json
+import logging
+import os
+import subprocess
+import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+if TYPE_CHECKING:
+    from polisyos.core.contracts.decision_validity import DecisionDependencyEvent
+    from polisyos.runtime.http.services.control.run_lifecycle import ControlPlaneService
+    from polisyos.runtime.http.services.control_plane_store import ControlOutboxRecord
+
 pytestmark = pytest.mark.integration
+
+_STOPPED_AFTER_FIRST_TARGET = 86
+_STOPPED_BEFORE_ACK = 87
+_NOTIFICATION_TOPIC = "control.decision_validity.event_published"
 
 
 def test_completed_hte_outboxes_reconcile_after_terminal_fence_release(
-    tmp_path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Real completion defers outbox delivery until the execution fence releases."""
+    _exercise_hte_terminal_fence(tmp_path, monkeypatch)
+
+
+def _exercise_hte_terminal_fence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    interrupt_after_first: bool = False,
+) -> None:
     pytest.importorskip("econml", reason="portable HTE owner path requires EconML")
 
     from _helpers import runtime_http as runtime_http_helpers
@@ -228,6 +253,17 @@ def test_completed_hte_outboxes_reconcile_after_terminal_fence_release(
         ):
             pytest.fail("a terminal attempt must not regain its execution fence")
 
+        if interrupt_after_first:
+            _interrupt_after_first_target(
+                service,
+                monkeypatch,
+                tmp_path,
+                delivery=validity_delivery,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+            )
+            pytest.fail("delivery returned before reaching the second target")
+
         assert service.reconcile_pending_completed_hte_source_validity_events() == 1
         assert validity_delivery_contexts == [None]
         assert search_delivery_contexts == []
@@ -248,3 +284,369 @@ def test_completed_hte_outboxes_reconcile_after_terminal_fence_release(
         if secure_client is not None:
             secure_client.close()
         close_runtime_api_env(env)
+
+
+def _publish_hte_dependent_packets(
+    service: ControlPlaneService,
+    *,
+    tenant_id: str,
+    cell_id: str,
+    delivery: ControlOutboxRecord,
+) -> list[str]:
+    """Produce and register two distinct DecisionPacket lineages through the real node."""
+    from polisyos.core.artifacts import ensure_ir_artifact_store
+    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts.store import PutOptions
+    from polisyos.core.registry import build_default_registry_bundle
+    from polisyos.core.run.context import RunContext
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.ir.governance.policy_spec import PolicySpec
+    from polisyos.ir.governance.problem_frame import ProblemDomain, ProblemFrame
+    from polisyos.ir.model_layer.model_spec import ModelSpec
+    from polisyos.ir.trinity import TrinityBundle
+    from polisyos.ir.trinity.loaders import persist_trinity_bundle_artifact
+    from polisyos.scientist.nodes.builtins.decide.decision_packet.builder import (
+        BuildDecisionPacketNode,
+    )
+    from polisyos.scientist.nodes.builtins.state_keys import (
+        INPUT_DATA_SNAPSHOT_REF,
+        INPUT_REGISTRY_BUNDLE_REF,
+        INPUT_TRINITY_BUNDLE_REF,
+    )
+    from polisyos.scientist.orchestration.engine.context import ExecutionContext
+    from polisyos.scientist.orchestration.engine.state import ExperimentState
+
+    artifact_store = service._artifact_store
+    validity = service._decision_validity_service
+    source = delivery.payload["payload"]
+    packet_refs = []
+    lineages = set()
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        registry_ref = build_default_registry_bundle(
+            artifact_store, return_selected_profile=True
+        ).bundle_ref
+        state_ref = artifact_store.put_json(
+            {"state": {}}, PutOptions(kind="foundry.state_snapshot", media_type="application/json")
+        )
+        snapshot_ref = artifact_store.put_json(
+            {"data_ref": state_ref.model_dump(mode="json")},
+            PutOptions(kind="fabric.data_snapshot", media_type="application/json"),
+        )
+        for run_id in ("hte_delivery_first_lineage", "hte_delivery_second_lineage"):
+            trinity = TrinityBundle(
+                problem_frame=ProblemFrame(problem_id=run_id, domain=ProblemDomain.FISCAL),
+                policy_spec=PolicySpec(policy_id=run_id),
+                model_spec=ModelSpec(
+                    model_id=run_id,
+                    data_snapshot_ref=str(snapshot_ref.artifact_id),
+                    registry_bundle_ref=str(registry_ref.artifact_id),
+                ),
+            )
+            selected_trinity = persist_trinity_bundle_artifact(
+                ensure_ir_artifact_store(artifact_store), trinity
+            )
+            trinity_ref = ArtifactRef.model_validate(
+                selected_trinity.model_dump(mode="json"), strict=True
+            )
+            run = RunContext.start(
+                store=artifact_store,
+                registry_bundle=registry_ref,
+                run_id=run_id,
+                run_dir=service._core_runs_root / run_id,
+                tenant_id=tenant_id,
+                cell_id=cell_id,
+            )
+            execution = ExecutionContext(
+                store=artifact_store,
+                run=run,
+                logger=logging.getLogger(__name__),
+                completed_method_hte_selection_owner=service,
+            )
+            experiment = ExperimentState(
+                run_id=run_id,
+                inputs={
+                    INPUT_TRINITY_BUNDLE_REF: trinity_ref,
+                    INPUT_REGISTRY_BUNDLE_REF: registry_ref,
+                    INPUT_DATA_SNAPSHOT_REF: snapshot_ref,
+                },
+                params={"random_seed": 41, "completed_hte_source_run_id": delivery.run_id},
+            )
+            outcome = BuildDecisionPacketNode().execute(execution, experiment)
+            assert outcome.status == "ok", outcome.error
+            packet = outcome.artifacts[0]
+            run.add_output(packet)
+            run.finalize(status="completed")
+            packet_ref = str(packet.artifact_id)
+            packet_state = validity._state.load_packet(packet_ref)
+            assert packet_state is not None
+            assert packet_state.decision_lineage_key not in lineages
+            assert not packet_state.hte_transition_evaluations
+            lineages.add(packet_state.decision_lineage_key)
+
+            basis = validity._load_packet_payload(packet_ref)["decision_validity_envelope"][
+                "data_basis"
+            ]["summary"]
+            assert basis["completed_hte_source_status"] == "selected"
+            assert basis["completed_hte_source_run_id"] == delivery.run_id
+            assert basis["completed_hte_source_job_id"] == delivery.job_id
+            assert basis["completed_hte_source_attempt"] == source["source_attempt"]
+            assert basis["completed_hte_completion_event_id"] == source["completed_event_id"]
+            assert (
+                basis["completed_hte_completion_event_payload_sha256"]
+                == source["completed_event_payload_sha256"]
+            )
+            packet_refs.append(packet_ref)
+    return sorted(packet_refs)
+
+
+def _packet_state_digest(service: ControlPlaneService, packet_ref: str) -> str:
+    state = service._decision_validity_service._state
+    return hashlib.sha256(state._packet_path(packet_ref).read_bytes()).hexdigest()
+
+
+def _interrupt_after_first_target(
+    service: ControlPlaneService,
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    *,
+    delivery: ControlOutboxRecord,
+    tenant_id: str,
+    cell_id: str,
+) -> None:
+    from polisyos.core.security.tenant_context import clear_tenant_context
+
+    targets = _publish_hte_dependent_packets(
+        service, tenant_id=tenant_id, cell_id=cell_id, delivery=delivery
+    )
+    (root / "expected-delivery.json").write_text(
+        json.dumps(
+            {
+                "origin_id": delivery.event_id,
+                "tenant_id": tenant_id,
+                "cell_id": cell_id,
+                "targets": targets,
+                "second_initial_state": _packet_state_digest(service, targets[1]),
+            }
+        ),
+        encoding="utf-8",
+    )
+    validity = service._decision_validity_service
+    apply_packet = validity._apply_event_to_packet
+    entered_targets: list[str] = []
+
+    def stop_at_second_target(
+        *, packet_ref: str, event: DecisionDependencyEvent, bind_hte_evaluation: bool = False
+    ) -> Any:
+        entered_targets.append(packet_ref)
+        if entered_targets == targets:
+            os._exit(_STOPPED_AFTER_FIRST_TARGET)
+        assert entered_targets == targets[:1]
+        return apply_packet(
+            packet_ref=packet_ref, event=event, bind_hte_evaluation=bind_hte_evaluation
+        )
+
+    monkeypatch.setattr(validity, "_apply_event_to_packet", stop_at_second_target)
+    with clear_tenant_context():
+        assert service.reconcile_pending_completed_hte_source_validity_events() == 0
+    pending = service._control_store.get_outbox_event(delivery.event_id)
+    pytest.fail(f"first interruption was not reached: targets={entered_targets}, origin={pending}")
+
+
+def _completed_target_receipt(
+    service: ControlPlaneService,
+    packet_ref: str,
+    event: DecisionDependencyEvent,
+    *,
+    tenant_id: str,
+    cell_id: str,
+) -> dict[str, str]:
+    from polisyos.core.security.tenant_context import tenant_scope
+
+    validity = service._decision_validity_service
+    state = validity._state.load_packet(packet_ref)
+    assert state is not None
+    assert [row.event_id for row in state.lifecycle_events if row.event_id == event.event_id] == [
+        event.event_id
+    ]
+    assert len([row for row in state.lifecycle_jobs if row.trigger_event_id == event.event_id]) == 1
+    selected = state.hte_transition_evaluations[event.event_id]
+    assert selected.manifest_profile_sha256 is not None
+    with tenant_scope(None, tenant_id=tenant_id, cell_id=cell_id):
+        evaluation = validity._read_completed_hte_target(packet_ref=packet_ref, event=event)
+        assert evaluation is not None and evaluation.status.value == "stale"
+        evaluation_bytes = service._artifact_store.get_bytes(selected)
+    return {
+        "state": _packet_state_digest(service, packet_ref),
+        "evaluation": str(selected.artifact_id),
+        "profile": selected.manifest_profile_sha256,
+        "evaluation_sha256": hashlib.sha256(evaluation_bytes).hexdigest(),
+    }
+
+
+def _read_notifications(service: ControlPlaneService, dedupe_key: str) -> list[ControlOutboxRecord]:
+    rows = service._control_store.list_outbox_events(state=None, limit=100)
+    assert len(rows) < 100
+    return [row for row in rows if row.topic == _NOTIFICATION_TOPIC and row.event_key == dedupe_key]
+
+
+def _resume_interrupted_hte_delivery(
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    stop_before_ack: bool,
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from polisyos.core.security.tenant_context import get_current_tenant_id_or_none
+    from polisyos.runtime.http.app import create_runtime_api_app
+    from polisyos.runtime.http.container import resolve_control_service
+
+    case = json.loads((root / "expected-delivery.json").read_text(encoding="utf-8"))
+    cas_root = root / ".polisyos"
+    app = create_runtime_api_app(
+        cas_root=cas_root, core_runs_root=cas_root / "runs", allow_fixture_identity=True
+    )
+    before_ack_path = root / "completed-before-ack.json"
+    with TestClient(app):
+        service = resolve_control_service(app)
+        assert service is not None and service._worker is None
+        assert get_current_tenant_id_or_none() is None
+        store = service._control_store
+        origin = store.get_outbox_event(case["origin_id"])
+        assert origin is not None and origin.state == "pending" and origin.attempt == 0
+        assert origin.job_id is not None
+        terminal = store.get_job_terminal_source_event_record(origin.job_id)
+        assert terminal is not None and terminal.event_type == "job_completed"
+        source = origin.payload["payload"]
+        assert source["completed_event_id"] == terminal.event_id
+        assert source["completed_event_payload_sha256"] == terminal.payload_sha256
+        assert source["source_attempt"] == terminal.payload["attempt"]
+
+        validity = service._decision_validity_service
+        dedupe_key = origin.payload["dedupe_key"]
+        application = validity._state.load_completed_hte_application(dedupe_key)
+        assert application is not None and application.packet_refs == tuple(case["targets"])
+        event = application.event
+        assert event.event_id == service._completed_hte_source_validity_event_id(
+            dedupe_key=dedupe_key
+        )
+        assert event.payload == source
+        assert event.source_ref == origin.payload["source_ref"]
+        first, second = application.packet_refs
+
+        def receipt(packet_ref: str) -> dict[str, str]:
+            return _completed_target_receipt(
+                service,
+                packet_ref,
+                event,
+                tenant_id=case["tenant_id"],
+                cell_id=case["cell_id"],
+            )
+
+        def complete_outcome() -> dict[str, Any]:
+            notifications = _read_notifications(service, dedupe_key)
+            assert len(notifications) == 1
+            notification = notifications[0]
+            assert notification.payload["event_id"] == event.event_id
+            assert notification.payload["affected_packets"] == case["targets"]
+            assert notification.payload["affected_statuses"] == {"stale": 2}
+            return {
+                "notification_id": notification.event_id,
+                "notification_payload": notification.payload,
+                "receipts": [receipt(first), receipt(second)],
+            }
+
+        original_apply = validity._apply_event_to_packet
+        reapplied: list[str] = []
+
+        def observe_target_apply(
+            *, packet_ref: str, event: DecisionDependencyEvent, bind_hte_evaluation: bool = False
+        ) -> Any:
+            reapplied.append(packet_ref)
+            return original_apply(
+                packet_ref=packet_ref, event=event, bind_hte_evaluation=bind_hte_evaluation
+            )
+
+        monkeypatch.setattr(validity, "_apply_event_to_packet", observe_target_apply)
+        if stop_before_ack:
+            first_receipt = receipt(first)
+            assert _packet_state_digest(service, second) == case["second_initial_state"]
+            assert _read_notifications(service, dedupe_key) == []
+
+            def stop_at_ack(*, event_id: str) -> None:
+                assert event_id == origin.event_id
+                assert reapplied == [second]
+                assert store.get_outbox_event(origin.event_id) == origin
+                snapshot = complete_outcome()
+                assert snapshot["receipts"][0] == first_receipt
+                before_ack_path.write_text(json.dumps(snapshot), encoding="utf-8")
+                os._exit(_STOPPED_BEFORE_ACK)
+
+            monkeypatch.setattr(store, "mark_outbox_published", stop_at_ack)
+            assert service.reconcile_pending_completed_hte_source_validity_events() == 0
+            pytest.fail("delivery returned before the origin acknowledgement")
+
+        expected = json.loads(before_ack_path.read_text(encoding="utf-8"))
+        assert complete_outcome() == expected
+        assert service.reconcile_pending_completed_hte_source_validity_events() == 1
+        published = store.get_outbox_event(origin.event_id)
+        assert published is not None and published.state == "published"
+        assert published.event_key == origin.event_key and published.payload == origin.payload
+        assert published.attempt == 1 and published.error_message is None
+        assert service.reconcile_pending_completed_hte_source_validity_events() == 0
+        assert store.get_outbox_event(origin.event_id) == published
+        assert store.get_job_terminal_source_event_record(origin.job_id) == terminal
+        assert reapplied == []
+        assert complete_outcome() == expected
+
+
+def test_completed_hte_recovers_each_target_and_ack_across_process_exit(tmp_path: Path) -> None:
+    """Restart after each completed target, including after the aggregate and before ack."""
+    if importlib.util.find_spec("econml") is None:
+        pytest.skip("portable HTE owner path requires EconML")
+    product = Path(__file__).resolve().parents[4]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(
+        str(path) for path in (product / "src", product, product / "tests")
+    )
+    env["POLISYOS_EXECUTION_PROFILE"] = "dev"
+    env["POLISYOS_CONTROL_STATE_STORE_BACKEND"] = "sqlite"
+    env["POLISYOS_CONTROL_SQLITE_PATH"] = str(tmp_path / ".polisyos" / "control_plane.sqlite3")
+    stages = (
+        ("after-first-target", "embedded", _STOPPED_AFTER_FIRST_TARGET),
+        ("before-ack", "external", _STOPPED_BEFORE_ACK),
+        ("replay-ack", "external", 0),
+    )
+    for stage, worker_backend, expected_exit in stages:
+        env["POLISYOS_CONTROL_WORKER_BACKEND"] = worker_backend
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "tests.unit.runtime.http.test_completed_hte_validity_terminal_fence",
+                stage,
+                str(tmp_path),
+            ],
+            cwd=product,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert completed.returncode == expected_exit, (
+            f"{stage} exited {completed.returncode}\n{completed.stdout}\n{completed.stderr}"
+        )
+
+
+if __name__ == "__main__":
+    stage_name, output_root = sys.argv[1:]
+    with pytest.MonkeyPatch.context() as patch:
+        if stage_name == "after-first-target":
+            _exercise_hte_terminal_fence(Path(output_root), patch, interrupt_after_first=True)
+        else:
+            assert stage_name in {"before-ack", "replay-ack"}
+            _resume_interrupted_hte_delivery(
+                Path(output_root), patch, stop_before_ack=stage_name == "before-ack"
+            )

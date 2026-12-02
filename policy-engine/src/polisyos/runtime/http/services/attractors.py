@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING
 
-from pydantic import BaseModel
-
-from polisyos.core.artifacts import read_core_json_artifact, read_core_manifest_profile
+from polisyos.core.artifacts import ArtifactOwnershipError, read_core_manifest_profile
 from polisyos.core.contracts.foundry import (
     AttractorAnalysisRequest,
     AttractorAnalysisResult,
@@ -16,14 +14,12 @@ from polisyos.core.contracts.foundry import (
     BasinMapRef,
     ContinuationBranch,
     ContinuationBranchRef,
-    FeedbackJacobianDiagnostics,
-    FeedbackSolveResult,
 )
 from polisyos.foundry.analysis.attractors import (
     _typed_analysis_ref_for_manifest,
     build_attractor_analysis_result,
     build_attractor_ensemble_analysis_result,
-    build_feedback_attractor_analysis_result,
+    build_selected_feedback_attractor_analysis_result,
     load_attractor_analysis_result,
     load_basin_map,
     load_continuation_branch,
@@ -34,11 +30,8 @@ from polisyos.foundry.analysis.attractors import (
 
 if TYPE_CHECKING:
     from polisyos.core.artifacts.ids import ArtifactID
-    from polisyos.core.artifacts.manifest import ArtifactRef
+    from polisyos.core.artifacts.manifest import InputRef
     from polisyos.core.artifacts.protocol import ArtifactStore
-
-
-_ModelT = TypeVar("_ModelT", bound=BaseModel)
 
 
 class AttractorAnalysisService:
@@ -54,24 +47,27 @@ class AttractorAnalysisService:
         """Run lightweight attractor analysis and optionally persist the result."""
 
         basin_ref: BasinMapRef | None = None
+        inputs: tuple[InputRef, ...] = ()
         if request.feedback_result_ref is not None:
-            feedback = self._load_model(request.feedback_result_ref, FeedbackSolveResult)
-            jacobian = (
-                None
-                if request.feedback_jacobian_diagnostics_ref is None
-                else self._load_model(
-                    request.feedback_jacobian_diagnostics_ref,
-                    FeedbackJacobianDiagnostics,
+            try:
+                result, inputs = build_selected_feedback_attractor_analysis_result(
+                    self._store,
+                    feedback_result_ref=request.feedback_result_ref,
+                    requested_jacobian_ref=request.feedback_jacobian_diagnostics_ref,
+                    model_ref=request.model_ref,
+                    simulation_result_ref=request.simulation_result_ref,
+                    exec_plan_ref=request.exec_plan_ref,
                 )
-            )
-            result = build_feedback_attractor_analysis_result(
-                feedback,
-                feedback_result_ref=request.feedback_result_ref,
-                jacobian_diagnostics=jacobian,
-                model_ref=request.model_ref,
-                simulation_result_ref=request.simulation_result_ref,
-                exec_plan_ref=request.exec_plan_ref,
-            )
+            except (ArtifactOwnershipError, FileNotFoundError) as exc:
+                raise ValueError("feedback_attractor_source_unavailable") from exc
+            if any(
+                variable_ids and variable_ids != result.state_projection.variables
+                for variable_ids in (
+                    request.variable_ids,
+                    request.state_projection.variables if request.state_projection else [],
+                )
+            ):
+                raise ValueError("feedback_attractor_requested_variable_order_mismatch")
         elif request.trajectories:
             result, basin_map = build_attractor_ensemble_analysis_result(
                 request.trajectories,
@@ -118,7 +114,7 @@ class AttractorAnalysisService:
             )
 
         result_ref = (
-            persist_attractor_analysis_result(self._store, result)
+            persist_attractor_analysis_result(self._store, result, extra_inputs=inputs)
             if request.persist_artifact
             else None
         )
@@ -189,10 +185,6 @@ class AttractorAnalysisService:
             raise ValueError("artifact is not a foundry.continuation_branch")
         ref = _typed_analysis_ref_for_manifest(manifest, ContinuationBranchRef)
         return load_continuation_branch(self._store, ref), ref
-
-    def _load_model(self, ref: ArtifactRef, model: type[_ModelT]) -> _ModelT:
-        payload = read_core_json_artifact(self._store, ref).value
-        return model.model_validate(payload)
 
     @staticmethod
     def _variable_ids(request: AttractorAnalysisRequest) -> list[str]:

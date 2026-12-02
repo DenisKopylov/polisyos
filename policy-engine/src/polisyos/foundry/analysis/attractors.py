@@ -12,7 +12,9 @@ from pydantic import BaseModel
 
 from polisyos.core.artifacts import (
     artifact_ref_for_manifest,
+    artifact_ref_identity_key,
     ensure_ir_artifact_store,
+    input_ref_from_artifact_ref,
     read_core_manifest_profile,
     validate_core_model_json_artifact,
 )
@@ -44,12 +46,19 @@ from polisyos.core.contracts.foundry import (
     ContinuationBranch,
     ContinuationBranchRef,
     ExecPlanRef,
+    FeedbackConfig,
+    FeedbackConfigRef,
     FeedbackJacobianDiagnostics,
+    FeedbackJacobianDiagnosticsRef,
     FeedbackResultRef,
     FeedbackSolveResult,
+    FeedbackTrace,
+    FeedbackTraceRef,
     SimulationResult,
     SimulationResultRef,
 )
+from polisyos.foundry.feedback import prepare_feedback_config
+from polisyos.foundry.feedback.jacobian import finite_difference_jacobian, summarize_jacobian
 from polisyos.foundry.methods.catalog.simulation.dynamics import (
     build_abm_result_from_simulation,
 )
@@ -58,6 +67,7 @@ from polisyos.ir import InputRef as IRInputRef
 from polisyos.ir.analytics.phase4_dynamics import persist_abm_result
 
 if TYPE_CHECKING:
+    from polisyos.core.artifacts.protocol import ArtifactStore
     from polisyos.core.artifacts.store import FileSystemCAS
     from polisyos.ir.registry.refs import ABMResultRef
 
@@ -571,6 +581,213 @@ def build_feedback_attractor_analysis_result(
         ),
         notes=["lifted_from_feedback_fixed_point"],
     )
+
+
+def build_selected_feedback_attractor_analysis_result(
+    store: ArtifactStore,
+    *,
+    feedback_result_ref: FeedbackResultRef,
+    requested_jacobian_ref: FeedbackJacobianDiagnosticsRef | None = None,
+    model_ref: ArtifactRef | None = None,
+    simulation_result_ref: SimulationResultRef | None = None,
+    exec_plan_ref: ExecPlanRef | None = None,
+) -> tuple[AttractorAnalysisResult, tuple[InputRef, ...]]:
+    """Build an attractor candidate from one solve and its owned diagnostic.
+
+    Returns:
+        The analysis candidate and the exact sidecar inputs used to produce it.
+
+    Raises:
+        ValueError: If an explicit diagnostic or its source lineage disagrees.
+    """
+    manifest, _ = read_core_manifest_profile(store, feedback_result_ref)
+    _require_feedback_artifact(manifest, FeedbackResultRef, "FeedbackSolveResult", "1.0")
+    selected_ref = FeedbackResultRef.model_validate(
+        artifact_ref_for_manifest(manifest).model_dump(mode="python")
+    )
+    solve = validate_core_model_json_artifact(FeedbackSolveResult, store, selected_ref)
+    owned = solve.jacobian_diagnostics_ref
+    has_selected_diagnostic = owned is not None and owned.manifest_profile_sha256 is not None
+    if requested_jacobian_ref is not None and (
+        owned is None
+        or not has_selected_diagnostic
+        or artifact_ref_identity_key(requested_jacobian_ref) != artifact_ref_identity_key(owned)
+    ):
+        raise ValueError("feedback_attractor_jacobian_not_owned")
+
+    diagnostics, inputs = (
+        _load_owned_feedback_jacobian(store, manifest, solve, owned)
+        if has_selected_diagnostic and owned is not None
+        else (None, ())
+    )
+    result = build_feedback_attractor_analysis_result(
+        solve,
+        feedback_result_ref=selected_ref,
+        jacobian_diagnostics=diagnostics,
+        model_ref=model_ref,
+        simulation_result_ref=simulation_result_ref,
+        exec_plan_ref=exec_plan_ref,
+    )
+    if owned is not None:
+        if diagnostics is None:
+            result.uncertainty_summary.unresolved_items.append(
+                "feedback_jacobian_lineage_not_established"
+            )
+        else:
+            result.provenance.derived_from.append(f"{owned.kind}:{owned.artifact_id}")
+            result.provenance.notes.append("feedback_jacobian_at_final_map_candidate")
+    return result, inputs
+
+
+def _load_owned_feedback_jacobian(
+    store: ArtifactStore,
+    solve_manifest: ArtifactManifest,
+    solve: FeedbackSolveResult,
+    owned: FeedbackJacobianDiagnosticsRef,
+) -> tuple[FeedbackJacobianDiagnostics, tuple[InputRef, ...]]:
+    trace_ref = solve.trace_ref
+    if trace_ref is None or not solve.converged or solve.status != "converged":
+        raise ValueError("feedback_attractor_completed_solve_required")
+    trace_edge = _feedback_edge(solve_manifest, "artifact.feedback_trace_ref", trace_ref)
+    jacobian_edge = _feedback_edge(
+        solve_manifest, "artifact.feedback_jacobian_diagnostics_ref", owned
+    )
+    trace_manifest, _ = read_core_manifest_profile(store, trace_ref)
+    _require_feedback_artifact(trace_manifest, FeedbackTraceRef, "FeedbackTrace", "1.1")
+    trace = validate_core_model_json_artifact(FeedbackTrace, store, trace_ref)
+    prefix_ref = trace.solver_prefix_trace_ref
+    if prefix_ref is None:
+        raise ValueError("feedback_attractor_solver_prefix_required")
+    prefix_edge = _feedback_edge(trace_manifest, "artifact.solver_prefix_trace_ref", prefix_ref)
+    prefix_manifest, _ = read_core_manifest_profile(store, prefix_ref)
+    _require_feedback_artifact(prefix_manifest, FeedbackTraceRef, "FeedbackTrace", "1.1")
+    prefix = validate_core_model_json_artifact(FeedbackTrace, store, prefix_ref)
+    jacobian_manifest, _ = read_core_manifest_profile(store, owned)
+    _require_feedback_artifact(
+        jacobian_manifest, FeedbackJacobianDiagnosticsRef, "FeedbackJacobianDiagnostics", "1.0"
+    )
+    _feedback_edge(jacobian_manifest, "artifact.feedback_trace_ref", prefix_ref)
+
+    config_edge = _feedback_edge(solve_manifest, "input.feedback_config_ref")
+    plan_edge = _feedback_edge(solve_manifest, "exec_plan")
+    base_edge = _feedback_edge(trace_manifest, "input.feedback_base_state")
+    if (
+        any(
+            _feedback_edge(manifest, config_edge.role) != config_edge
+            for manifest in (trace_manifest, prefix_manifest, jacobian_manifest)
+        )
+        or any(
+            _feedback_edge(manifest, plan_edge.role) != plan_edge
+            for manifest in (trace_manifest, prefix_manifest)
+        )
+        or _feedback_edge(prefix_manifest, base_edge.role) != base_edge
+    ):
+        raise ValueError("feedback_attractor_solver_context_mismatch")
+    config = validate_core_model_json_artifact(
+        FeedbackConfig,
+        store,
+        FeedbackConfigRef(
+            artifact_id=config_edge.artifact_id,
+            manifest_profile_sha256=config_edge.manifest_profile_sha256,
+        ),
+    )
+    diagnostics = validate_core_model_json_artifact(FeedbackJacobianDiagnostics, store, owned)
+    _verify_feedback_jacobian_at_final_candidate(
+        solve, trace, prefix, config, base_edge, diagnostics
+    )
+    return diagnostics, (jacobian_edge, trace_edge, prefix_edge, config_edge, base_edge)
+
+
+def _verify_feedback_jacobian_at_final_candidate(
+    solve: FeedbackSolveResult,
+    trace: FeedbackTrace,
+    prefix: FeedbackTrace,
+    config: FeedbackConfig,
+    base_edge: InputRef,
+    diagnostics: FeedbackJacobianDiagnostics,
+) -> None:
+    complete_calls = trace.map_evaluations or ()
+    prefix_calls = prefix.map_evaluations or ()
+    if (
+        trace.evaluation_scope != "complete"
+        or prefix.evaluation_scope != "solver_prefix"
+        or trace.records != prefix.records
+        or complete_calls[: len(prefix_calls)] != prefix_calls
+        or not complete_calls
+        or complete_calls[-1].phase != "final_materialization"
+    ):
+        raise ValueError("feedback_attractor_trace_prefix_mismatch")
+
+    prepared = prepare_feedback_config(config, initial_state=solve.initial_state)
+    dimension = len(prepared.variable_ids)
+    final = complete_calls[-1]
+    if (
+        config.mode != "fixed_point"
+        or not config.solver.compute_jacobian_diagnostics
+        or tuple(solve.initial_state.variable_ids) != prepared.variable_ids
+        or tuple(solve.final_state.variable_ids) != prepared.variable_ids
+        or len(set(prepared.variable_ids)) != dimension
+        or diagnostics.dimension != dimension
+        or len(final.candidate_values) != dimension
+        or final.mapped_values != tuple(solve.final_state.values)
+    ):
+        raise ValueError("feedback_attractor_state_order_mismatch")
+
+    # The existing solver appends one baseline and one forward probe per
+    # coordinate to its prefix at the chosen candidate before materializing it.
+    probes = prefix_calls[-(dimension + 1) :]
+    if len(probes) != dimension + 1 or any(
+        call.base_state_ref is None
+        or input_ref_from_artifact_ref(call.base_state_ref, role=base_edge.role) != base_edge
+        for call in (*probes, final)
+    ):
+        raise ValueError("feedback_attractor_probe_source_mismatch")
+    remaining = iter(probes)
+
+    def recorded_map(point: np.ndarray) -> np.ndarray:
+        call = next(remaining)
+        if call.candidate_values != tuple(point) or call.mapped_values is None:
+            raise ValueError("feedback_attractor_probe_candidate_mismatch")
+        return np.asarray(call.mapped_values, dtype=float)
+
+    matrix = finite_difference_jacobian(
+        recorded_map, np.asarray(final.candidate_values, dtype=float), prepared=prepared
+    )
+    if not np.array_equal(matrix, np.asarray(diagnostics.jacobian, dtype=float)):
+        raise ValueError("feedback_attractor_jacobian_matrix_mismatch")
+    spectral_radius = summarize_jacobian(matrix).spectral_radius
+    claimed_radius = diagnostics.spectral_radius
+    if claimed_radius != spectral_radius and (
+        claimed_radius is None
+        or spectral_radius is None
+        or not np.isclose(claimed_radius, spectral_radius, rtol=1e-12, atol=1e-14)
+    ):
+        raise ValueError("feedback_attractor_jacobian_radius_mismatch")
+
+
+def _feedback_edge(
+    manifest: ArtifactManifest, role: str, expected: ArtifactRef | None = None
+) -> InputRef:
+    edges = [item for item in manifest.inputs if item.role == role]
+    if len(edges) != 1 or edges[0].manifest_profile_sha256 is None:
+        raise ValueError(f"feedback_attractor_selected_edge_required:{role}")
+    edge = edges[0]
+    if expected is not None and edge != input_ref_from_artifact_ref(expected, role=role):
+        raise ValueError(f"feedback_attractor_selected_edge_mismatch:{role}")
+    return edge
+
+
+def _require_feedback_artifact(
+    manifest: ArtifactManifest, ref_type: type[ArtifactRef], name: str, version: str
+) -> None:
+    schema = manifest.artifact_schema
+    if (
+        manifest.kind != ref_type.model_fields["kind"].default
+        or manifest.media_type != ref_type.model_fields["media_type"].default
+        or schema is None
+        or (schema.name, schema.version) != (f"polisyos.core.{name}", version)
+    ):
+        raise ValueError(f"feedback_attractor_artifact_schema_mismatch:{name}")
 
 
 _AnalysisRefT = TypeVar("_AnalysisRefT", bound=ArtifactRef)

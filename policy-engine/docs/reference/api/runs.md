@@ -4,7 +4,7 @@ Related explanation: [Architecture](../../explanation/architecture.md).
 
 Freshness: 2026-11-18
 Owner: `@runtime-owners`
-Source of truth: `src/polisyos/runtime/http/routes/runs.py`, `src/polisyos/runtime/http/routes/human_decisions.py`, `src/polisyos/runtime/http/resource_binding.py`, `src/polisyos/runtime/http/dependencies.py`, `src/polisyos/runtime/http/services/human_decision_contracts.py`, and `schemas/runtime_api_v1.openapi.json`
+Source of truth: `src/polisyos/runtime/http/routes/runs.py`, `src/polisyos/runtime/http/routes/human_decisions.py`, `src/polisyos/runtime/http/resource_binding.py`, `src/polisyos/runtime/http/dependencies.py`, `src/polisyos/runtime/http/services/human_decision_contracts.py`, `src/polisyos/runtime/http/routes/analysis.py`, `src/polisyos/runtime/http/services/attractors.py`, `src/polisyos/foundry/analysis/attractors.py`, and `schemas/runtime_api_v1.openapi.json`
 Source pin: External candidate freeze manifest `policy-engine/docs/research/e02-cloud-test-plan/implementation-handoffs/LOCAL/raw/i4-v4-v7-author-r8-20261020/freeze-r8a/source-freeze.json`; the post-commit receipt will bind the adopted frozen source hash.
 Validation:
 
@@ -88,6 +88,26 @@ persisted parent analysis and uses its recorded basin reference and manifest
 profile. The caller needs access to both artifacts. A missing, unrelated or
 foreign parent cannot select the basin, even when another analysis uses the
 same logical analysis ID or reports the same estimates.
+
+## Feedback attractor analysis
+
+`POST /api/v1/analysis/attractors` and `POST /api/v1/analysis/lyapunov` accept
+a persisted `feedback_result_ref`. When the solve records an exact Jacobian
+profile, Runtime resolves its complete trace, solver prefix, and configuration
+under the caller's artifact scope. Foundry replays the recorded probes at the
+final solver candidate in the configured variable order and checks the
+diagnostic that supplies local stability.
+
+The optional `feedback_jacobian_diagnostics_ref` must identify the same
+artifact and manifest profile as the solve's diagnostic. A mismatched or
+unavailable selected diagnostic returns `400 attractor_analysis_invalid`.
+If the solve records no profile-bound diagnostic and the request omits that
+field, local stability is `unknown`.
+
+The persisted analysis manifest records the selected solve, diagnostic,
+traces, configuration, and base-state references used for stability.
+`GET /api/v1/analysis/{analysis_id}` reopens that analysis result. The
+stability result describes the selected model candidate and probe point.
 
 ## Human-decision gate and evidence reads
 

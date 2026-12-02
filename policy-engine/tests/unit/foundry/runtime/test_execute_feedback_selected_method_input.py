@@ -18,13 +18,14 @@ import pytest
 
 from polisyos.core.artifacts import input_ref_from_artifact_ref, validate_core_model_json_artifact
 from polisyos.core.artifacts.manifest import SchemaInfo
-from polisyos.core.artifacts.store import PutOptions
+from polisyos.core.artifacts.store import FileSystemCAS, PutOptions
 from polisyos.core.canon import CanonSpec
 from polisyos.core.contracts.foundry import (
     FeedbackConfig,
     FeedbackConfigRef,
     FeedbackConvergenceCertificate,
     FeedbackIterationRecord,
+    FeedbackJacobianDiagnostics,
     FeedbackResultRef,
     FeedbackSolverConfig,
     FeedbackSolveResult,
@@ -130,7 +131,7 @@ def _selected_value_sha256(value: np.ndarray) -> str:
     return digest.hexdigest()
 
 
-def _feedback_config_ref(store, *, max_iter: int = 60):
+def _feedback_config_ref(store, *, max_iter: int = 60, jacobian: bool = False):
     config = FeedbackConfig(
         variables=[
             {
@@ -139,10 +140,12 @@ def _feedback_config_ref(store, *, max_iter: int = 60):
                 "source_ref": "government_balance",
                 "target_kind": "state_path",
                 "target_ref": "government_balance",
-                "initial_value": 0.0,
+                "initial_value": 1.96875 if jacobian else 0.0,
                 "lower_bound": -100.0,
                 "upper_bound": 100.0,
                 "scale": 1.0,
+                # These monetary fixture patch values must stay exact at the probe.
+                "finite_difference_step": 2.0**-12 if jacobian else None,
             }
         ],
         solver=FeedbackSolverConfig(
@@ -155,7 +158,7 @@ def _feedback_config_ref(store, *, max_iter: int = 60):
             newton_start=max_iter + 1,
             max_restarts=0,
             stagnation_patience=max_iter + 1,
-            compute_jacobian_diagnostics=False,
+            compute_jacobian_diagnostics=jacobian,
             store_alternative_fixed_points=False,
         ),
         notes=["synthetic_candidate_only:no_empirical_or_cash_claim"],
@@ -406,6 +409,206 @@ def test_feedback_solver_consumes_selected_period_flow_and_fresh_reader(
     finally:
         registry.register(PeriodFlowToStock, override=True)
         case.close()
+
+
+def test_selected_feedback_jacobian_is_lifted_by_fresh_runtime(tmp_path: Path) -> None:
+    """Read the genuine producer's diagnostic with exact lineage and refusal controls."""
+    pytest.importorskip("fastapi")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from polisyos.core.artifacts import ArtifactRef
+    from polisyos.core.security.tenant_context import tenant_scope
+    from polisyos.runtime.http.dependencies import (
+        build_runtime_api_context,
+        get_runtime_api_context,
+    )
+    from polisyos.runtime.http.dev_identity_middleware import DevelopmentFixtureIdentityMiddleware
+    from polisyos.runtime.http.errors import install_exception_handlers
+    from polisyos.runtime.http.routes.analysis import router
+    from polisyos.runtime.http.security import build_fixture_identity_claims
+
+    claims = build_fixture_identity_claims()
+    registry = MethodRegistry.get_instance()
+    store = FileSystemCAS(tmp_path / "cas").for_tenant(claims.tenant_id, claims.cell_id)
+    with tenant_scope(None, tenant_id=claims.tenant_id, cell_id=claims.cell_id):
+        case, metadata = prepare_selected_method_input_case(
+            tmp_path, method_class=_RetainedPeriodFlowMap, store=store
+        )
+        try:
+            materialized = materialize_selected_method_input_case(
+                case, metadata, ratio_value=Decimal("0.000000000005")
+            )
+            executed = _execute(case, materialized, _feedback_config_ref(case.store, jacobian=True))
+            assert executed.ok
+            solve_ref = next(
+                item.ref for item in executed.derived_refs if item.role == "feedback_result"
+            )
+            solve = validate_core_model_json_artifact(FeedbackSolveResult, case.store, solve_ref)
+            jacobian_ref = solve.jacobian_diagnostics_ref
+            trace_ref = solve.trace_ref
+            assert jacobian_ref is not None and jacobian_ref.manifest_profile_sha256 is not None
+            assert trace_ref is not None
+            jacobian = validate_core_model_json_artifact(
+                FeedbackJacobianDiagnostics, case.store, jacobian_ref
+            )
+            trace = validate_core_model_json_artifact(FeedbackTrace, case.store, trace_ref)
+            assert trace.solver_prefix_trace_ref is not None
+            assert trace.map_evaluations is not None
+            assert trace.map_evaluations[-1].candidate_values != tuple(solve.final_state.values)
+
+            def put_again(ref, payload, inputs):
+                manifest = case.store.get_manifest(ref)
+                return case.store.put_json(
+                    payload,
+                    PutOptions(
+                        kind=manifest.kind,
+                        media_type=manifest.media_type,
+                        schema=manifest.artifact_schema,
+                        inputs=inputs,
+                    ),
+                    canon_spec=CanonSpec(forbid_floats=False),
+                    return_selected_profile=True,
+                )
+
+            sibling = put_again(jacobian_ref, jacobian, [])
+            assert sibling.artifact_id == jacobian_ref.artifact_id
+            assert sibling.manifest_profile_sha256 != jacobian_ref.manifest_profile_sha256
+
+            solve_inputs = list(case.store.get_manifest(solve_ref).inputs)
+            bad_order = solve.model_copy(
+                update={
+                    "final_state": solve.final_state.model_copy(update={"variable_ids": ["other"]})
+                }
+            )
+            bad_order_ref = put_again(solve_ref, bad_order, solve_inputs)
+            wrong_trace = FeedbackTraceRef.model_validate(
+                put_again(trace_ref, trace, []).model_dump(mode="python")
+            )
+            assert wrong_trace.artifact_id == trace_ref.artifact_id
+            wrong_trace_inputs = [
+                input_ref_from_artifact_ref(wrong_trace, role=edge.role)
+                if edge.role == "artifact.feedback_trace_ref"
+                else edge
+                for edge in solve_inputs
+            ]
+            wrong_trace_solve_ref = put_again(
+                solve_ref, solve.model_copy(update={"trace_ref": wrong_trace}), wrong_trace_inputs
+            )
+
+            absent_ref = put_again(
+                solve_ref,
+                solve.model_copy(update={"jacobian_diagnostics_ref": None}),
+                [
+                    edge
+                    for edge in solve_inputs
+                    if edge.role != "artifact.feedback_jacobian_diagnostics_ref"
+                ],
+            )
+
+            def fresh_reader():
+                context = build_runtime_api_context(
+                    cas_root=case.store_root,
+                    core_runs_root=tmp_path / "runs",
+                    allow_unscoped_artifacts=True,
+                )
+                app = FastAPI()
+                app.dependency_overrides[get_runtime_api_context] = lambda: context
+                app.add_middleware(DevelopmentFixtureIdentityMiddleware)
+                install_exception_handlers(app)
+                app.include_router(router)
+                return TestClient(app)
+
+            endpoint = "/api/v1/analysis/attractors"
+            with fresh_reader() as client:
+                body = {"feedback_result_ref": solve_ref.model_dump(mode="json")}
+                lifted = client.post(endpoint, json=body)
+                assert lifted.status_code == 200, lifted.text
+                payload = lifted.json()
+                explicit = client.post(
+                    endpoint,
+                    json={
+                        **body,
+                        "feedback_jacobian_diagnostics_ref": jacobian_ref.model_dump(mode="json"),
+                    },
+                )
+                assert explicit.status_code == 200, explicit.text
+                assert explicit.json() == payload
+                assert payload["analysis_result"]["state_projection"]["variables"] == [
+                    "accumulated_stock"
+                ]
+                stability = payload["analysis_result"]["attractors"][0]["stability"]
+                assert stability["spectral_radius"] == pytest.approx(0.5, abs=1e-9)
+                assert stability["local_class"] == "asymptotically_stable"
+
+                absent_body = {"feedback_result_ref": absent_ref.model_dump(mode="json")}
+                unknown = client.post(endpoint, json=absent_body)
+                assert unknown.status_code == 200, unknown.text
+                assert (
+                    unknown.json()["analysis_result"]["attractors"][0]["stability"]["local_class"]
+                    == "unknown"
+                )
+                for rejected_body, detail in (
+                    (
+                        {
+                            **body,
+                            "feedback_jacobian_diagnostics_ref": sibling.model_dump(mode="json"),
+                        },
+                        "feedback_attractor_jacobian_not_owned",
+                    ),
+                    (
+                        {
+                            **absent_body,
+                            "feedback_jacobian_diagnostics_ref": jacobian_ref.model_dump(
+                                mode="json"
+                            ),
+                        },
+                        "feedback_attractor_jacobian_not_owned",
+                    ),
+                    (
+                        {"feedback_result_ref": bad_order_ref.model_dump(mode="json")},
+                        "feedback_attractor_state_order_mismatch",
+                    ),
+                    (
+                        {"feedback_result_ref": wrong_trace_solve_ref.model_dump(mode="json")},
+                        "artifact.solver_prefix_trace_ref",
+                    ),
+                ):
+                    refused = client.post(endpoint, json=rejected_body)
+                    assert refused.status_code == 400, refused.text
+                    assert refused.json()["code"] == "attractor_analysis_invalid"
+                    assert detail in refused.json()["detail"]
+
+                path = case.store._manifest_path_for_ref(
+                    jacobian_ref.artifact_id, jacobian_ref.manifest_profile_sha256
+                )
+                held = path.with_suffix(".held")
+                path.rename(held)
+                try:
+                    removed = client.post(endpoint, json=body)
+                    assert removed.status_code == 400, removed.text
+                    assert removed.json()["detail"] == "feedback_attractor_source_unavailable"
+                finally:
+                    held.rename(path)
+
+            analysis_ref = ArtifactRef.model_validate(payload["analysis_result_ref"])
+            selected_edges = {
+                edge.role: edge for edge in case.store.get_manifest(analysis_ref).inputs
+            }
+            for role, ref in (
+                ("feedback_result_ref", solve_ref),
+                ("artifact.feedback_trace_ref", trace_ref),
+                ("artifact.solver_prefix_trace_ref", trace.solver_prefix_trace_ref),
+                ("artifact.feedback_jacobian_diagnostics_ref", jacobian_ref),
+            ):
+                assert selected_edges[role] == input_ref_from_artifact_ref(ref, role=role)
+            with fresh_reader() as client:
+                restored = client.get(f"/api/v1/analysis/{analysis_ref.artifact_id}")
+                assert restored.status_code == 200, restored.text
+                assert restored.json() == payload["analysis_result"]
+        finally:
+            registry.register(PeriodFlowToStock, override=True)
+            case.close()
 
 
 def _assert_feedback_fixture_solution(fresh, *, config, expected_stock):

@@ -175,6 +175,21 @@ uses its explicit validity coordinate and preserves the independently selected
 transaction coordinate. The first request after navigation uses the new URL
 scope, including an absent transaction coordinate when the URL omits it.
 
+### Observed run timing
+
+Workflow, Nodes, and Node Debug use the selected `observed_duration_ms`
+measurement. Preserve a measured zero and display unavailable timing for
+an explicit null. Older responses may omit the field. The legacy integer
+has a zero fallback and cannot establish an observed zero on its own.
+The critical path is unavailable when the selected timings or dependencies
+are incomplete.
+
+The Agents panel presents step time, provider latency, and the observed
+activity span separately. Retrieval budget status is unavailable when
+measurement coverage is incomplete and the measured subtotal stays within
+the threshold. See the [Runs API](../../docs/reference/api/runs.md) for
+field-level semantics.
+
 ### Fabric decision quantities and profile lineage
 
 The run overview sends its committed temporal selector with the

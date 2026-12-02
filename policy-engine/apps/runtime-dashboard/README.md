@@ -235,14 +235,22 @@ without presenting the old run as current.
 
 The report route checks `runs.review`, resolves a current-run alias through
 the Runtime API, and fetches the run-paper packet with a policy that does not
-retain authority data after a failed refresh. The artifact inspector requests
-the selected manifest profile for manifest and content reads, checks that the
-resolved views agree, and withdraws a cached preview after a current 401,
-403, 404, or relevant integrity/admission 409. The predictive-calibration
-reader validates each run GET response and rejects an incomplete selected Core
-manifest reference; an explicit write invalidates that reader. These views
-present the Runtime owner's status and limitations rather than promoting UI
-cache entries into evidence.
+retain authority data after a failed refresh. The artifact inspector passes
+the selected manifest profile to its reads and checks the full reference of
+the returned views. It shows the requested profile and the admitted profile
+separately. An unresolved selected manifest is shown as unavailable once its
+read finishes. A response naming a different view is refused even when both
+profiles address the same bytes. A current 401, 403, 404, integrity/admission
+409, or a mismatched content response withdraws the cached preview. The
+lineage tab reports missing dependencies under the selected profile. The
+artifact read cache keys also include the verified session generation,
+tenant, cell, principal, and access scope. A reader with a different scope
+must load the selected profile in that scope before seeing these views.
+
+The predictive-calibration reader validates each run GET response and rejects
+an incomplete selected Core manifest reference; an explicit write invalidates
+that reader. These views present the Runtime owner's status and limitations
+rather than promoting UI cache entries into evidence.
 
 Run Detail shares one authority-values response between the scientific-depth
 and authority panels. A current `auth/me` response must verify the browser

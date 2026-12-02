@@ -7,12 +7,18 @@ import {
 import {
   artifactRefForRequest,
   artifactRefMatchesResolvedView,
+  ArtifactViewMismatchError,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError, isRuntimeApiRequestError } from "../http";
 import { queryKeys } from "../queryKeys";
 import { artifactContentSchema } from "../validators";
+import {
+  readInArtifactScope,
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "./useArtifactReadScope";
 
 async function fetchArtifactContent(
   expectedRef: EvidenceArtifactRef,
@@ -47,21 +53,20 @@ async function fetchArtifactContent(
 
   const parsed = artifactContentSchema.parse(data);
   if (!artifactRefMatchesResolvedView(expectedRef, parsed.artifact)) {
-    throw new Error(
-      "Resolved artifact content does not match the selected ref",
-    );
+    throw new ArtifactViewMismatchError("content");
   }
   return parsed;
 }
 
 function isTerminalArtifactReadError(error: unknown) {
   return (
-    isRuntimeApiRequestError(error) &&
-    ([401, 403, 404].includes(error.status) ||
-      (error.status === 409 &&
-        (error.code === "authority_surface_admission_blocked" ||
-          error.code === "artifact_integrity_failed" ||
-          error.code.startsWith("canon_profile_"))))
+    error instanceof ArtifactViewMismatchError ||
+    (isRuntimeApiRequestError(error) &&
+      ([401, 403, 404].includes(error.status) ||
+        (error.status === 409 &&
+          (error.code === "authority_surface_admission_blocked" ||
+            error.code === "artifact_integrity_failed" ||
+            error.code.startsWith("canon_profile_")))))
   );
 }
 
@@ -71,20 +76,24 @@ type UseArtifactContentOptions = {
   manifestProfileSha256?: string | null;
 };
 
-export function artifactContentQueryOptions(
-  artifact: string | EvidenceArtifactRef,
-  maxBytes: number | null = null,
-  manifestProfileSha256?: string | null,
+function artifactContentQueryOptions(
+  expectedRef: EvidenceArtifactRef | undefined,
+  maxBytes: number | null,
+  scope: ReturnType<typeof useArtifactReadScope>,
 ) {
-  const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   if (!expectedRef) {
     throw new Error("Artifact content query requires an artifact reference");
   }
   return queryOptions({
-    queryKey: queryKeys.artifactContent(expectedRef, maxBytes),
+    queryKey: scopedArtifactReadKey(
+      queryKeys.artifactContent(expectedRef, maxBytes),
+      scope,
+    ),
     queryFn: async ({ client, queryKey, signal }) => {
       try {
-        return await fetchArtifactContent(expectedRef, maxBytes, signal);
+        return await readInArtifactScope(scope, () =>
+          fetchArtifactContent(expectedRef, maxBytes, signal),
+        );
       } catch (error) {
         if (!signal.aborted && isTerminalArtifactReadError(error)) {
           const entry = client.getQueryCache().find({ queryKey, exact: true });
@@ -113,9 +122,10 @@ export function useArtifactContent(
 ) {
   const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   const queryRef = expectedRef ?? { artifact_id: "unknown" };
+  const scope = useArtifactReadScope();
   return useQuery({
-    ...artifactContentQueryOptions(queryRef, maxBytes),
-    enabled: Boolean(expectedRef) && enabled,
+    ...artifactContentQueryOptions(queryRef, maxBytes, scope),
+    enabled: scope !== null && Boolean(expectedRef) && enabled,
   });
 }
 
@@ -126,7 +136,9 @@ export function useSuspenseArtifactContent(
     manifestProfileSha256,
   }: Omit<UseArtifactContentOptions, "enabled"> = {},
 ) {
+  const scope = useArtifactReadScope();
+  const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   return useSuspenseQuery(
-    artifactContentQueryOptions(artifact, maxBytes, manifestProfileSha256),
+    artifactContentQueryOptions(expectedRef, maxBytes, scope),
   );
 }

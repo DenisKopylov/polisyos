@@ -91,6 +91,14 @@ export function parseEvidenceArtifactRefKey(
   };
 }
 
+/** The response named a different artifact view from the selected reference. */
+export class ArtifactViewMismatchError extends Error {
+  constructor(view: "manifest" | "content") {
+    super("Resolved artifact " + view + " does not match the selected ref");
+    this.name = "ArtifactViewMismatchError";
+  }
+}
+
 /** Return whether a resolved API view agrees with every supplied ref field. */
 export function artifactRefMatchesResolvedView(
   expected: EvidenceArtifactRef,

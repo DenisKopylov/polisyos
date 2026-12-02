@@ -1,9 +1,11 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 
 import { queryKeys } from "@/api/queryKeys";
 import type { components } from "@/api/types";
+import { WorkspaceBoundary } from "@/app/routes/WorkspaceBoundary";
 import ArtifactsTab from "@/features/runs/routes/tabs/ArtifactsTab";
 import { evidenceArtifactRefKey } from "@/shared/lib/domain/evidence";
 import { createAppRenderHarness } from "@/test/render";
@@ -38,8 +40,7 @@ const otherRef = {
   manifest_profile_sha256: `sha256:${"c".repeat(64)}`,
 };
 const maxBytes = 256 * 1024;
-const selectedQueryKey = queryKeys.artifactContent(selectedRef, maxBytes);
-const otherQueryKey = queryKeys.artifactContent(otherRef, maxBytes);
+const selectedQueryPrefix = queryKeys.artifactContent(selectedRef, maxBytes);
 
 const selectedData = {
   meta: {
@@ -79,6 +80,14 @@ function contentError(status: number, code: string) {
   };
 }
 
+function selectedContentKey(queryClient: QueryClient) {
+  const [entry] = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: selectedQueryPrefix });
+  if (!entry) throw new Error("Expected a cached selected content read");
+  return entry.queryKey;
+}
+
 function renderArtifactTab() {
   const { queryClient, baseWrapper: Providers } = createAppRenderHarness();
   const router = createMemoryRouter(
@@ -87,7 +96,9 @@ function renderArtifactTab() {
         path: "/runs/:runId/artifacts",
         element: (
           <Providers>
-            <ArtifactsTab />
+            <WorkspaceBoundary workspaceKey="runsDecisions">
+              <ArtifactsTab />
+            </WorkspaceBoundary>
           </Providers>
         ),
       },
@@ -121,6 +132,11 @@ describe("artifact content read authority", () => {
       expect(
         await screen.findByRole("link", { name: "Open artifact" }),
       ).toBeVisible();
+      const selectedQueryKey = selectedContentKey(queryClient);
+      const otherQueryKey = [
+        ...queryKeys.artifactContent(otherRef, maxBytes),
+        selectedQueryKey.at(-1),
+      ];
       const otherData = {
         ...selectedData,
         artifact: { ...selectedData.artifact, ...otherRef },
@@ -193,6 +209,7 @@ describe("artifact content read authority", () => {
       expect(
         await screen.findByRole("link", { name: "Open artifact" }),
       ).toBeVisible();
+      const selectedQueryKey = selectedContentKey(queryClient);
       contentGet.mockResolvedValueOnce(contentError(status, code));
       await act(async () => {
         await queryClient.refetchQueries({
@@ -218,6 +235,7 @@ describe("artifact content read authority", () => {
       await screen.findByRole("link", { name: "Open artifact" }),
     ).toBeVisible();
 
+    const selectedQueryKey = selectedContentKey(queryClient);
     const oldSignals: AbortSignal[] = [];
     let completeOldRead: (
       result: ReturnType<typeof contentError>,

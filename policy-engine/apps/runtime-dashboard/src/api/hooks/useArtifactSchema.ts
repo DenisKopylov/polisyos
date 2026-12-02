@@ -10,6 +10,12 @@ import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
 import { artifactSchemaSchema } from "../validators";
 
+import {
+  readInArtifactScope,
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "./useArtifactReadScope";
+
 async function fetchArtifactSchema(expectedRef: EvidenceArtifactRef) {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/artifacts/{artifact_id}/schema",
@@ -48,9 +54,11 @@ export function useArtifactSchema(
 ) {
   const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   const queryRef = expectedRef ?? { artifact_id: "unknown" };
+  const scope = useArtifactReadScope();
   return useQuery({
-    queryKey: queryKeys.artifactSchema(queryRef),
-    queryFn: () => fetchArtifactSchema(expectedRef ?? { artifact_id: "" }),
-    enabled: Boolean(expectedRef) && enabled,
+    queryKey: scopedArtifactReadKey(queryKeys.artifactSchema(queryRef), scope),
+    queryFn: () =>
+      readInArtifactScope(scope, () => fetchArtifactSchema(queryRef)),
+    enabled: scope !== null && Boolean(expectedRef) && enabled,
   });
 }

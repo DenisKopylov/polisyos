@@ -10,6 +10,12 @@ import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
 import { artifactLineageSchema } from "../validators";
 
+import {
+  readInArtifactScope,
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "./useArtifactReadScope";
+
 async function fetchArtifactLineage(expectedRef: EvidenceArtifactRef) {
   const { data, error, response } = await runtimeApiClient.GET(
     "/api/v1/artifacts/{artifact_id}/lineage",
@@ -63,9 +69,11 @@ export function useArtifactLineage(
 ) {
   const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   const queryRef = expectedRef ?? { artifact_id: "unknown" };
+  const scope = useArtifactReadScope();
   return useQuery({
-    queryKey: queryKeys.artifactLineage(queryRef),
-    queryFn: () => fetchArtifactLineage(expectedRef ?? { artifact_id: "" }),
-    enabled: Boolean(expectedRef) && enabled,
+    queryKey: scopedArtifactReadKey(queryKeys.artifactLineage(queryRef), scope),
+    queryFn: () =>
+      readInArtifactScope(scope, () => fetchArtifactLineage(queryRef)),
+    enabled: scope !== null && Boolean(expectedRef) && enabled,
   });
 }

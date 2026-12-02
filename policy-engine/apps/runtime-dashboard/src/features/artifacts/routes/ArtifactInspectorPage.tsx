@@ -5,6 +5,10 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useArtifactContent } from "@/api/hooks/useArtifactContent";
 import { useArtifactLineage } from "@/api/hooks/useArtifactLineage";
 import { useArtifactManifest } from "@/api/hooks/useArtifactManifest";
+import {
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "@/api/hooks/useArtifactReadScope";
 import { useArtifactSchema } from "@/api/hooks/useArtifactSchema";
 import { queryKeys } from "@/api/queryKeys";
 import { artifactInspectorIntakeSchema } from "@/api/validators";
@@ -27,6 +31,7 @@ import { BureaucraticArtifactView } from "@/features/artifacts/bureaucratic/Bure
 import { useI18n } from "@/shared/i18n/LocaleProvider";
 import {
   artifactRefMatchesResolvedView,
+  ArtifactViewMismatchError,
   evidenceArtifactRefKey,
   sameResolvedArtifactView,
 } from "@/shared/lib/domain/evidence";
@@ -97,24 +102,10 @@ export default function ArtifactInspector() {
     selectedArtifactProfile,
   ]);
   const authzUser = authz.user;
+  const readScope = useArtifactReadScope();
   const histogramScopeKey =
-    selectedHistogramRef &&
-    authz.status === "ready" &&
-    authz.sessionGeneration !== null &&
-    authzUser?.tenant_id &&
-    authzUser.cell_id &&
-    authzUser.user_id
-      ? JSON.stringify({
-          artifactRef: selectedRefKey,
-          sessionGeneration: authz.sessionGeneration,
-          tenantId: authzUser.tenant_id,
-          cellId: authzUser.cell_id,
-          userId: authzUser.user_id,
-          principalType: authzUser.principal_type,
-          mfaVerified: authzUser.mfa_verified,
-          roles: [...authzUser.roles].sort(),
-          permissions: [...authzUser.permissions].sort(),
-        })
+    selectedHistogramRef && readScope?.cellId
+      ? JSON.stringify({ artifactRef: selectedRefKey, readScope })
       : null;
   const latestHistogramScope = useRef<{
     key: string | null;
@@ -162,17 +153,21 @@ export default function ArtifactInspector() {
     if (
       activeTab !== "content" ||
       !selectedHistogramRef ||
-      !histogramScopeKey
+      !histogramScopeKey ||
+      !readScope
     ) {
       return;
     }
 
     let active = true;
-    const queryKey = queryKeys.artifactContent(
-      selectedHistogramRef,
-      previewLimit,
+    const queryKey = scopedArtifactReadKey(
+      queryKeys.artifactContent(selectedHistogramRef, previewLimit),
+      readScope,
     );
-    const manifestQueryKey = queryKeys.artifactManifest(selectedHistogramRef);
+    const manifestQueryKey = scopedArtifactReadKey(
+      queryKeys.artifactManifest(selectedHistogramRef),
+      readScope,
+    );
     void Promise.all([
       queryClient.cancelQueries({ queryKey, exact: true }),
       queryClient.cancelQueries({ queryKey: manifestQueryKey, exact: true }),
@@ -234,6 +229,7 @@ export default function ArtifactInspector() {
     manifestQuery.refetch,
     previewLimit,
     queryClient,
+    readScope,
     selectedHistogramRef,
   ]);
 
@@ -408,8 +404,14 @@ export default function ArtifactInspector() {
           data-testid="artifact-resolved-profile"
         >
           {t("pages.artifacts.resolvedManifestProfile")}:{" "}
-          {manifestResponse?.manifest_profile_sha256 ??
-            t("pages.artifacts.profileUnqualified")}
+          {manifest
+            ? (manifest.manifest_profile_sha256 ??
+              t("pages.artifacts.profileUnqualified"))
+            : t(
+                manifestQuery.isLoading
+                  ? "common.loading"
+                  : "common.unavailable",
+              )}
         </p>
 
         {invalidReferenceSelection ? (
@@ -418,7 +420,8 @@ export default function ArtifactInspector() {
           </p>
         ) : null}
 
-        {manifestResponse && !manifestReferenceMatches ? (
+        {manifestQuery.error instanceof ArtifactViewMismatchError ||
+        (manifestResponse && !manifestReferenceMatches) ? (
           <p role="alert" data-testid="artifact-profile-mismatch-manifest">
             {t("pages.artifacts.profileMismatch")}
           </p>
@@ -523,10 +526,11 @@ export default function ArtifactInspector() {
               />
             ) : null}
 
-            {manifestResponse &&
-            contentResponse &&
-            !contentQuery.isError &&
-            !contentReferenceMatches ? (
+            {contentQuery.error instanceof ArtifactViewMismatchError ||
+            (manifestResponse &&
+              contentResponse &&
+              !contentQuery.isError &&
+              !contentReferenceMatches) ? (
               <p role="alert" data-testid="artifact-profile-mismatch-content">
                 {t("pages.artifacts.profileMismatch")}
               </p>

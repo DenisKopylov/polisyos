@@ -3,12 +3,19 @@ import { useQuery } from "@tanstack/react-query";
 import {
   artifactRefForRequest,
   artifactRefMatchesResolvedView,
+  ArtifactViewMismatchError,
   type EvidenceArtifactRef,
 } from "@/shared/lib/domain/evidence";
 import { runtimeApiClient } from "../client";
 import { createRuntimeApiError } from "../http";
 import { queryKeys } from "../queryKeys";
 import { artifactManifestSchema } from "../validators";
+
+import {
+  readInArtifactScope,
+  scopedArtifactReadKey,
+  useArtifactReadScope,
+} from "./useArtifactReadScope";
 
 async function fetchArtifactManifest(expectedRef: EvidenceArtifactRef) {
   const { data, error, response } = await runtimeApiClient.GET(
@@ -36,9 +43,7 @@ async function fetchArtifactManifest(expectedRef: EvidenceArtifactRef) {
 
   const parsed = artifactManifestSchema.parse(data);
   if (!artifactRefMatchesResolvedView(expectedRef, parsed.artifact)) {
-    throw new Error(
-      "Resolved artifact manifest does not match the selected ref",
-    );
+    throw new ArtifactViewMismatchError("manifest");
   }
   return parsed;
 }
@@ -49,9 +54,14 @@ export function useArtifactManifest(
 ) {
   const expectedRef = artifactRefForRequest(artifact, manifestProfileSha256);
   const queryRef = expectedRef ?? { artifact_id: "unknown" };
+  const scope = useArtifactReadScope();
   return useQuery({
-    queryKey: queryKeys.artifactManifest(queryRef),
-    queryFn: () => fetchArtifactManifest(expectedRef ?? { artifact_id: "" }),
-    enabled: Boolean(expectedRef),
+    queryKey: scopedArtifactReadKey(
+      queryKeys.artifactManifest(queryRef),
+      scope,
+    ),
+    queryFn: () =>
+      readInArtifactScope(scope, () => fetchArtifactManifest(queryRef)),
+    enabled: scope !== null && Boolean(expectedRef),
   });
 }

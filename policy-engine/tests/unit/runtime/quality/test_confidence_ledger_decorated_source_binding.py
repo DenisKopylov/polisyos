@@ -8,6 +8,7 @@ import functools
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import types
@@ -9366,3 +9367,176 @@ def test_optional_class_nested_cls_write_does_not_authorize_extra_state(tmp_path
     monkeypatch.setattr(provider.Selected, "extra", None, raising=False)
     with pytest.raises(ledger.ConfidenceLedgerError, match="unsupported direct source binding"):
         _route(root, facade, "Selected")
+
+
+def test_stock_prompt_sanitizer_factory_preserves_rules_and_private_maps(monkeypatch):
+    """Exercise the configured Scientist consumer without making a provider request."""
+    from polisyos.core import llm
+    from polisyos.core.llm import sanitization
+    from polisyos.scientist.orchestration.llm import factory
+
+    monkeypatch.delenv("POLISYOS_LLM_SIMULATION_MODE", raising=False)
+    client = factory.create_traced_gateway_client(
+        model_name="profile-fixture",
+        config=factory.GatewayLLMConfig(
+            base_url="http://127.0.0.1:1/v1",
+            api_key="fixture",
+            cache_maxsize=0,
+        ),
+    )
+    assert client is not None
+    sanitizer = client._prompt_sanitizer
+    assert type(sanitizer) is llm.PromptSanitizer is sanitization.PromptSanitizer
+    original = "Contact policy.fixture@example.org"
+    redacted = client._build_prompt_text(original)
+    assert "policy.fixture@example.org" not in redacted and "[POLISYOS_SECRET_" in redacted
+    assert client._build_prompt_text(original) == redacted
+    assert sanitizer.restore_text(redacted) == original
+
+    other = sanitization.PromptSanitizer()
+    all_fields = fields(other)
+    assert other.rules is sanitizer.rules is all_fields[1].default is sanitization._DEFAULT_RULES
+    for field_value in all_fields[2:]:
+        assert field_value.default_factory is dict
+        mapping = getattr(other, field_value.name)
+        assert type(mapping) is dict and not mapping
+        assert mapping is not getattr(sanitizer, field_value.name)
+    rule = sanitization.SanitizationRule("catalog_reference", re.compile(r"(\d{4})"))
+    custom = sanitization.PromptSanitizer("TEST", (rule,))
+    assert custom.finding_kinds_in_text("reference 1234") == ["catalog_reference"]
+    assert custom.restore_text(custom.sanitize_text("reference 1234")) == "reference 1234"
+
+
+@pytest.mark.integration
+def test_retained_prompt_sanitizer_uses_held_stock_regex_rules(monkeypatch):
+    """Validate the selected source and refuse same-value or wrong-owner replacements."""
+    host = sys.modules.get("_polisyos_early_host")
+    if host is None:
+        pytest.skip("requires the selected early authority launcher")
+    from polisyos import core
+    from polisyos.core import llm
+    from polisyos.core.llm import sanitization
+    from polisyos.scientist.orchestration.llm import factory
+
+    host.handoff_if_ready()
+    root = ledger._loaded_policy_engine_root()
+    analysis = ledger._IntegrityAnalysisContext()
+    token = ledger._ACTIVE_INTEGRITY_ANALYSIS.set(analysis)
+    try:
+        observed = ledger._n5_locked_optional_imports(root, analysis)
+        assert observed is not None
+        capture = observed.capture
+        selected = sanitization.PromptSanitizer
+        export = "PromptSanitizer"
+        assert core.PromptSanitizer is llm.PromptSanitizer is factory.PromptSanitizer is selected
+        assert capture.completed_binding(sanitization.__name__, export) is selected
+        retained_rules = capture.completed_binding(sanitization.__name__, "_DEFAULT_RULES")
+        assert retained_rules is sanitization._DEFAULT_RULES is selected().rules
+        assert len(retained_rules) == 6
+        for consumer in (llm, factory):
+            [event] = [
+                edge
+                for edge in observed.events[(consumer.__name__, sanitization.__name__)]
+                if edge.caller_code is capture.completed(consumer.__name__).code
+                and export in edge.requested_exports
+            ]
+            capture.assert_import_binding(event, importer_attribute=export, provider_export=export)
+            closure = tuple(
+                (module.__name__, Path(module.__file__).relative_to(root).as_posix())
+                for module in (consumer, sanitization)
+            )
+            references = []
+            ledger._source_facade_runtime_projection(
+                root,
+                closure,
+                runtime_binding_references=references,
+                n5_recorded_optional_imports=observed,
+            )
+            assert any(
+                row[1] == export and row[4] is sanitization and row[6] is selected
+                for row in references
+            ), consumer.__name__
+
+        def route() -> tuple[str, str, str | None] | None:
+            return ledger._source_module_import_route(
+                root,
+                sanitization.__name__,
+                export,
+                directory_entries={},
+                source_index=ledger._AuthorityImportClosureSourceIndex(
+                    {},
+                    {},
+                    n5_recorded_optional_imports=observed,
+                ),
+            )
+
+        def refuse() -> None:
+            with pytest.raises(ledger.ConfidenceLedgerError) as refusal:
+                route()
+            assert refusal.value.detail == (
+                f"decorated direct source binding is unresolved: {sanitization.__name__}.{export}"
+            )
+
+        assert route() == ("symbol", sanitization.__name__, export)
+        for provider in (re, sys.modules["dataclasses"]):
+            edge_key = (sanitization.__name__, provider.__name__)
+            [edge] = observed.events[edge_key]
+            assert edge.provider is provider
+            assert edge.caller_code is capture.completed(sanitization.__name__).code
+            with monkeypatch.context() as mutation:
+                mutation.delitem(observed.events, edge_key)
+                refuse()
+
+        class UnexpectedAnnotation:
+            def __ne__(self, _other):
+                pytest.fail("source verification compared a non-native field annotation")
+
+        def unexpected_class_builder(*_args, **_kwargs):
+            pytest.fail(
+                "source verification invoked the selected module's replacement class builder"
+            )
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(fields(selected)[1], "type", UnexpectedAnnotation())
+            refuse()
+        with monkeypatch.context() as mutation:
+            mutation.setitem(
+                vars(sanitization),
+                "__builtins__",
+                {**vars(builtins), "__build_class__": unexpected_class_builder},
+            )
+            refuse()
+
+        replacement = tuple(rule for rule in retained_rules)
+        assert replacement == retained_rules and replacement is not retained_rules
+        initial = selected.__init__
+        assert initial.__defaults__[-1] is retained_rules
+        with monkeypatch.context() as mutation:
+            mutation.setattr(initial, "__defaults__", (*initial.__defaults__[:-1], replacement))
+            refuse()
+            mutation.setattr(selected, "rules", replacement)
+            mutation.setattr(fields(selected)[1], "default", replacement)
+            mutation.setattr(sanitization, "_DEFAULT_RULES", replacement)
+            assert selected().rules is replacement
+            refuse()
+
+        stock_row = retained_rules[0]
+        stock_pattern = stock_row.pattern
+        object.__setattr__(stock_row, "pattern", re.compile(r"(sample)"))
+        try:
+            refuse()
+        finally:
+            object.__setattr__(stock_row, "pattern", stock_pattern)
+
+        def non_native_compile(*_args, **_kwargs):
+            pytest.fail("source verification invoked the rebound live compiler")
+
+        with monkeypatch.context() as mutation:
+            mutation.setattr(re, "compile", non_native_compile)
+            refuse()
+
+        assert route() == ("symbol", sanitization.__name__, export)
+        assert selected().rules is retained_rules and capture.diagnostic().phase == "collecting"
+        analysis.assert_sources_unchanged()
+    finally:
+        ledger._ACTIVE_INTEGRITY_ANALYSIS.reset(token)

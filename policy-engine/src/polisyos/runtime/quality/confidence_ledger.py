@@ -17318,6 +17318,19 @@ def _python_dataclass_transform_source_projection() -> dict[str, object]:
     if not isinstance(provider_code, types.CodeType):
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
 
+    isolated_regex = None
+    live_regex = _passive_capture_lookup(provider_namespace, "re")
+    if analysis is not None and sys.version_info[:3] == (3, 14, 3):
+        if type(live_regex) is not types.ModuleType or live_regex is not sys.modules.get("re"):
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+        try:
+            regex_owner = _StdlibAliasSourceOwner("re", live_regex, analysis, package=True)
+            regex_owner.function("compile")
+            isolated_regex = types.ModuleType("re")
+            vars(isolated_regex)["compile"] = _source_isolated_regex_compiler(regex_owner)
+        except (AttributeError, ImportError, OSError, TypeError, ValueError) as exc:
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch") from exc
+
     live_dataclasses_binding = sys.modules.get("dataclasses")
     isolated_provider = types.ModuleType("dataclasses")
     isolated_namespace = vars(isolated_provider)
@@ -17347,6 +17360,8 @@ def _python_dataclass_transform_source_projection() -> dict[str, object]:
     ) -> object:
         if level == 0 and name == "sys":
             return isolated_sys
+        if level == 0 and name == "re" and isolated_regex is not None:
+            return isolated_regex
         return real_import(name, globals, locals, fromlist, level)
 
     isolated_builtins = dict(vars(_builtins))
@@ -17363,6 +17378,11 @@ def _python_dataclass_transform_source_projection() -> dict[str, object]:
         or isolated_namespace.get("types") is not types
     ):
         raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+
+    if isolated_regex is not None:
+        if isolated_namespace.get("re") is not isolated_regex:
+            raise ConfidenceLedgerError("canonical_loaded_runtime_mismatch")
+        isolated_namespace["re"] = live_regex
 
     source_code_hashes = _loader_code_hashes_by_qualname(provider_code)
     source_function_names = {
@@ -19095,7 +19115,11 @@ def _source_plain_dataclass_params_match(
 
 
 def _source_plain_literal_dataclass_fields_match(
-    fields: object, *, allowed_factories: tuple[object, ...] = ()
+    fields: object,
+    *,
+    allowed_factories: tuple[object, ...] = (),
+    held_defaults: dict[str, object] | None = None,
+    private_dict_factories: bool = False,
 ) -> bool:
     """Require native field metadata and passive defaults before borrowing the proof."""
     if type(fields) is not dict or not 0 < len(fields) <= 40:
@@ -19138,17 +19162,24 @@ def _source_plain_literal_dataclass_fields_match(
         if type(key) is not str or type(field) is not field_type:
             return False
         state = dict(zip(names, (slot.__get__(field, field_type) for slot in slots), strict=True))
+        private_dict = (
+            private_dict_factories
+            and state["init"] is False
+            and state["default_factory"] is type({})
+            and state["default"] is missing
+        )
         if not (
             type(state["name"]) is str
             and state["name"] == key
             and type(state["type"]) is str
             and (
                 state["default_factory"] is missing
+                or private_dict
                 or any(state["default_factory"] is candidate for candidate in allowed_factories)
             )
             and state["metadata"] is empty
             and state["repr"] is True
-            and state["init"] is True
+            and (state["init"] is True or private_dict)
             and state["compare"] is True
             and state["kw_only"] is False
             and state["hash"] is None
@@ -19156,7 +19187,10 @@ def _source_plain_literal_dataclass_fields_match(
             and state["_field_type"] is _dataclasses._FIELD
         ):
             return False
-        if (
+        if held_defaults is not None and key in held_defaults:
+            if state["default"] is not held_defaults[key]:
+                return False
+        elif (
             state["default"] is not missing
             and _source_immutable_member_projection(state["default"], budget=budget)
             is _SOURCE_DERIVATION_FAILED
@@ -20278,6 +20312,405 @@ def _source_dataclass_value(
     return _SOURCE_DERIVATION_FAILED
 
 
+def _source_regex_rule_literals(
+    rows: list[ast.expr],
+) -> tuple[tuple[str, str], tuple[str, str], list[tuple[str, str, int]]] | None:
+    """Recognize one ordered tuple of keyword-only, statically bounded regex rules."""
+    if not 1 <= len(rows) <= 32:
+        return None
+    shape: tuple[str, str, str, str] | None = None
+    literals = []
+    for row in rows:
+        match row:
+            case ast.Call(
+                func=ast.Name(id=constructor),
+                args=[],
+                keywords=[
+                    ast.keyword(arg=str(label_slot), value=ast.Constant(value=str(label))),
+                    ast.keyword(
+                        arg=str(pattern_slot),
+                        value=ast.Call(
+                            func=ast.Attribute(value=ast.Name(id=provider), attr="compile"),
+                            args=[ast.Constant(value=str(pattern)), *flags],
+                            keywords=[],
+                        ),
+                    ),
+                ],
+            ) if 0 < len(label) <= 128 and 0 < len(pattern) <= 256:
+                pass
+            case _:
+                return None
+        member_shape = constructor, provider, label_slot, pattern_slot
+        if shape is not None and shape != member_shape:
+            return None
+        shape = member_shape
+        match flags:
+            case []:
+                flag = 0
+            case [ast.Attribute(value=ast.Name(id=local), attr="IGNORECASE")] if local == provider:
+                flag = 2  # CPython SRE_FLAG_IGNORECASE
+            case _:
+                return None
+        literals.append((label, pattern, flag))
+    return (shape[:2], shape[2:], literals) if shape is not None else None
+
+
+def _source_isolated_regex_compiler(owner: _StdlibAliasSourceOwner) -> types.FunctionType:
+    """Read the installed parser and compiler into private namespaces with no live re cache."""
+    native = _passive_capture_lookup(sys.modules, "_sre")
+    spec = _source_native_module_spec_namespace(native)
+    if not (
+        type(native) is types.ModuleType
+        and _passive_capture_lookup(spec, "loader") is BuiltinImporter
+        and _exact_literal_equal(_passive_capture_lookup(spec, "name"), "_sre")
+        and _exact_literal_equal(_passive_capture_lookup(spec, "origin"), "built-in")
+    ):
+        raise ValueError("stdlib_regex_native_module_not_established")
+    native_view = types.ModuleType("_sre")
+    for name, value in (
+        ("CODESIZE", 4),
+        ("MAGIC", 20230612),
+        ("MAXREPEAT", 4294967295),
+        ("MAXGROUPS", 1073741823),
+    ):
+        if not _exact_literal_equal(_passive_capture_lookup(vars(native), name), value):
+            raise ValueError("stdlib_regex_native_abi_not_established")
+        vars(native_view)[name] = value
+    for name in ("compile", "ascii_iscased", "ascii_tolower", "unicode_iscased", "unicode_tolower"):
+        member = _passive_capture_lookup(vars(native), name)
+        if not (
+            type(member) is types.BuiltinFunctionType
+            and member.__self__ is native
+            and _exact_literal_equal(member.__name__, name)
+            and _exact_literal_equal(member.__qualname__, name)
+        ):
+            raise ValueError("stdlib_regex_native_member_not_established")
+        vars(native_view)[name] = member
+
+    members = {"": types.ModuleType("re")}
+
+    def isolated_import(
+        name: str,
+        globals: dict[str, object] | None = None,
+        locals: dict[str, object] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> types.ModuleType:
+        if level == 0 and name == "_sre":
+            return native_view
+        if level == 1 and name in members:
+            return members[name]
+        raise ImportError("stdlib_regex_import_outside_projection")
+
+    builtin_view: dict[str, object] = {"__import__": isolated_import}
+    for name in (
+        "Exception",
+        "AssertionError",
+        "IndexError",
+        "KeyError",
+        "OverflowError",
+        "TypeError",
+        "ValueError",
+        "bool",
+        "bytearray",
+        "bytes",
+        "dict",
+        "enumerate",
+        "frozenset",
+        "int",
+        "list",
+        "map",
+        "memoryview",
+        "property",
+        "range",
+        "set",
+        "slice",
+        "str",
+        "super",
+        "tuple",
+        "zip",
+    ):
+        member = _passive_capture_lookup(vars(_builtins), name)
+        if not _native_builtin_type(name, member):
+            raise ValueError("stdlib_regex_builtin_type_not_established")
+        builtin_view[name] = member
+    for name in (
+        "__build_class__",
+        "any",
+        "chr",
+        "globals",
+        "isinstance",
+        "len",
+        "max",
+        "min",
+        "ord",
+    ):
+        member = _passive_capture_lookup(vars(_builtins), name)
+        if not (
+            type(member) is types.BuiltinFunctionType
+            and member.__self__ is _builtins
+            and _exact_literal_equal(member.__name__, name)
+        ):
+            raise ValueError("stdlib_regex_builtin_member_not_established")
+        builtin_view[name] = member
+    for name in ("_constants", "_parser", "_casefix", "_compiler"):
+        path = owner.path.parent / f"{name}.py"
+        if owner.analysis.bind_source_path(path) != path:
+            raise ValueError("stdlib_regex_compiler_path_not_established")
+        module = types.ModuleType(f"re.{name}")
+        namespace = vars(module)
+        namespace.update({"__package__": "re", "__builtins__": builtin_view})
+        code = compile(owner.analysis.source_bytes(path), str(path), "exec", dont_inherit=True)
+        exec(code, namespace)  # noqa: S102
+        members[name] = module
+        vars(members[""])[name] = module
+    compiler = _passive_capture_lookup(vars(members["_compiler"]), "compile")
+    if type(compiler) is not types.FunctionType:
+        raise ValueError("stdlib_regex_compiler_not_established")
+    return compiler
+
+
+def _source_regex_pattern_matches(
+    actual: object, expected: object, owner: _StdlibAliasSourceOwner
+) -> bool:
+    """Compare native pattern state including executable opcodes without matching input."""
+    native_type = type(expected)
+    if (
+        actual is expected
+        or type(actual) is not native_type
+        or owner.value("Pattern") is not native_type
+    ):
+        return False
+    namespace = type.__getattribute__(native_type, "__dict__")
+    equal = _passive_capture_lookup(namespace, "__eq__")
+    groupindex = _passive_capture_lookup(namespace, "groupindex")
+    pattern = _stdlib_alias_slot(native_type, "pattern")
+    groups = _stdlib_alias_slot(native_type, "groups")
+    if not (
+        type(equal) is types.WrapperDescriptorType
+        and equal.__objclass__ is native_type
+        and type(groupindex) is types.GetSetDescriptorType
+        and groupindex.__objclass__ is native_type
+        and _passive_capture_lookup(namespace, "_fail_after") is _NO_EXECUTION_BINDING
+        and pattern is not _SOURCE_DERIVATION_FAILED
+        and groups is not _SOURCE_DERIVATION_FAILED
+    ):
+        return False
+    # CPython returns a plain empty dict only for the native unnamed-group
+    # layout. The native comparator verifies flags, literal and all opcodes.
+    for candidate in (actual, expected):
+        index = groupindex.__get__(candidate, native_type)
+        if (
+            type(index) is not dict
+            or index
+            or type(pattern.__get__(candidate, native_type)) is not str
+        ):
+            return False
+    return (
+        _exact_literal_equal(
+            groups.__get__(actual, native_type), groups.__get__(expected, native_type)
+        )
+        and equal(actual, expected) is True
+    )
+
+
+def _source_retained_regex_rule_default(
+    reference: ast.Name,
+    *,
+    repo_root: Path,
+    tree: ast.Module,
+    module: types.ModuleType,
+    module_name: str,
+    relative: Path,
+    recorded: _N5LockedOptionalImports,
+) -> object:
+    """Reconcile a dataclass's held tuple of native compiled regex rules."""
+    match _module_scope_direct_binding_sites(tree, reference.id):
+        case (
+            ("assignment", ast.AnnAssign(value=ast.Tuple(elts=rows), simple=1) as assignment, _),
+        ) if assignment in tree.body and assignment.lineno < reference.lineno:
+            pass
+        case _:
+            return _SOURCE_DERIVATION_FAILED
+    parsed = _source_regex_rule_literals(rows)
+    if parsed is None or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 14, 3):
+        return _SOURCE_DERIVATION_FAILED
+    (constructor, regex_local), field_names, literals = parsed
+    match _module_scope_direct_binding_sites(tree, regex_local):
+        case (("import", ast.Import() as import_node, ast.alias(name="re") as alias),) if (
+            import_node in tree.body and import_node.lineno < assignment.lineno
+        ):
+            pass
+        case _:
+            return _SOURCE_DERIVATION_FAILED
+    match _module_scope_direct_binding_sites(tree, constructor):
+        case (("local", ast.ClassDef() as declaration, _),) if (
+            declaration in tree.body
+            and import_node.lineno < declaration.lineno < assignment.lineno
+            and not (declaration.bases or declaration.keywords or declaration.type_params)
+        ):
+            pass
+        case _:
+            return _SOURCE_DERIVATION_FAILED
+    options = _source_dataclass_transform_options(tree, declaration)
+    if options is None or options[1:] != ({"frozen": True, "slots": True}, None):
+        return _SOURCE_DERIVATION_FAILED
+    members = tuple(
+        item
+        for item in declaration.body
+        if not (isinstance(item, ast.Expr) and type(_source_literal(item.value)) is str)
+    )
+    match members:
+        case (
+            ast.AnnAssign(
+                target=ast.Name(id=label), annotation=ast.Name(id="str"), value=None, simple=1
+            ),
+            ast.AnnAssign(
+                target=ast.Name(id=pattern),
+                value=None,
+                simple=1,
+                annotation=ast.Subscript(
+                    value=ast.Attribute(value=ast.Name(id=provider), attr="Pattern"),
+                    slice=ast.Name(id="str"),
+                ),
+            ),
+        ) if (label, pattern) == field_names and provider == regex_local:
+            pass
+        case _:
+            return _SOURCE_DERIVATION_FAILED
+
+    analysis = _active_integrity_analysis()
+    if analysis is None or not _source_optional_repository_origin_matches(
+        repo_root,
+        module,
+        module_name,
+        relative,
+        analysis,
+        recorded_imports=recorded,
+        require_current_host=True,
+    ):
+        return _SOURCE_DERIVATION_FAILED
+    try:
+        capture = recorded.capture
+        execution = capture.completed(module_name)
+        builtin_owner = vars(_builtins)
+        class_builder = _passive_capture_lookup(builtin_owner, "__build_class__")
+        if not (
+            _passive_capture_lookup(vars(module), "__builtins__") is builtin_owner
+            and type(class_builder) is types.BuiltinFunctionType
+            and class_builder.__self__ is _builtins
+            and _exact_literal_equal(class_builder.__name__, "__build_class__")
+        ):
+            return _SOURCE_DERIVATION_FAILED
+        values = _passive_capture_lookup(execution.watched_exports, reference.id)
+        rule_type = _passive_capture_lookup(execution.watched_exports, constructor)
+        if not (
+            type(values) is tuple
+            and len(values) == len(literals)
+            and _passive_capture_lookup(vars(module), reference.id) is values
+            and type(rule_type) is type
+            and _passive_capture_lookup(vars(module), constructor) is rule_type
+            and capture.completed_binding(module_name, reference.id) is values
+            and capture.completed_binding(module_name, constructor) is rule_type
+        ):
+            return _SOURCE_DERIVATION_FAILED
+        [event] = [
+            event
+            for event in recorded.events.get((module_name, alias.name), ())
+            if event.caller_code is execution.code
+            and import_node.lineno
+            <= event.caller_line
+            <= (import_node.end_lineno or import_node.lineno)
+            and not event.requested_exports
+        ]
+        if _passive_capture_lookup(
+            execution.watched_exports, regex_local
+        ) is not _passive_capture_lookup(
+            vars(module),
+            regex_local,
+        ):
+            return _SOURCE_DERIVATION_FAILED
+        regex_module = _N5LockedOptionalImports._retained_explicit_module_alias(
+            recorded,
+            module_name,
+            execution,
+            regex_local,
+            event,
+            alias.name,
+        )
+        owner = _StdlibAliasSourceOwner("re", regex_module, analysis, package=True)
+        owner.function("compile")
+        if any(flag for _, _, flag in literals):
+            ignorecase = owner.value("IGNORECASE")
+            if not (
+                type(ignorecase) is owner.value("RegexFlag")
+                and ignorecase is owner.value("I")
+                and _exact_literal_equal(int.__int__(ignorecase), 2)
+            ):
+                return _SOURCE_DERIVATION_FAILED
+        decorator = declaration.decorator_list[0]
+        rule_namespace = type.__getattribute__(rule_type, "__dict__")
+        if not (
+            isinstance(decorator, ast.Call)
+            and _source_plain_dataclass_params_match(
+                _passive_capture_lookup(rule_namespace, "__dataclass_params__"),
+                frozen=True,
+                slots_enabled=True,
+            )
+            and _source_plain_literal_dataclass_fields_match(
+                _passive_capture_lookup(rule_namespace, "__dataclass_fields__"),
+            )
+            and _source_retained_dataclass_call_import_matches(
+                decorator,
+                tree=tree,
+                module_name=module_name,
+                recorded_imports=recorded,
+                export="dataclass",
+            )
+            and _source_python_dataclass_binding_supported(
+                repo_root,
+                module_name,
+                constructor,
+                relative,
+                tree,
+                declaration,
+                recorded_imports=recorded,
+            )
+        ):
+            return _SOURCE_DERIVATION_FAILED
+        label_slot, pattern_slot = (_stdlib_alias_slot(rule_type, name) for name in field_names)
+        if _SOURCE_DERIVATION_FAILED is label_slot or _SOURCE_DERIVATION_FAILED is pattern_slot:
+            return _SOURCE_DERIVATION_FAILED
+        compiler = _source_isolated_regex_compiler(owner)
+        for value, (label, pattern, flag) in zip(values, literals, strict=True):
+            try:
+                expected = compiler(pattern, flag)
+            except Exception:  # The isolated parser owns its native-backend exception types.
+                return _SOURCE_DERIVATION_FAILED
+            if not (
+                type(value) is rule_type
+                and _exact_literal_equal(label_slot.__get__(value, rule_type), label)
+                and _source_regex_pattern_matches(
+                    pattern_slot.__get__(value, rule_type),
+                    expected,
+                    owner,
+                )
+            ):
+                return _SOURCE_DERIVATION_FAILED
+        return values
+    except (
+        AttributeError,
+        ImportError,
+        NameError,
+        OSError,
+        RuntimeError,
+        SyntaxError,
+        TypeError,
+        ValueError,
+    ):
+        return _SOURCE_DERIVATION_FAILED
+
+
 def _source_dataclass_values_equal(actual: object, expected: object, *, depth: int = 0) -> bool:
     """Compare supported source values without invoking arbitrary equality methods."""
 
@@ -21249,6 +21682,7 @@ def _source_python_dataclass_binding_supported_body(
     source_contextmanagers: set[str] = set()
     source_method_descriptors: dict[str, type] = {}
     source_defaults: dict[str, object] = {}
+    held_rule_defaults: dict[str, object] = {}
     earlier_bindings: set[str] = set()
     for index, member in enumerate(statement.body):
         if (
@@ -21294,6 +21728,27 @@ def _source_python_dataclass_binding_supported_body(
                     repo_root=repo_root,
                     recorded_imports=recorded_imports,
                 )
+                if (
+                    value is _SOURCE_DERIVATION_FAILED
+                    and isinstance(expression, ast.Name)
+                    and recorded_imports is not None
+                ):
+                    value = _source_retained_regex_rule_default(
+                        expression,
+                        repo_root=repo_root,
+                        tree=tree,
+                        module=source_module,
+                        module_name=module_name,
+                        relative=relative,
+                        recorded=recorded_imports,
+                    )
+                    if value is not _SOURCE_DERIVATION_FAILED:
+                        if (
+                            _passive_capture_lookup(transformed_namespace, member.target.id)
+                            is not value
+                        ):
+                            return False
+                        held_rule_defaults[member.target.id] = value
                 if value is _SOURCE_DERIVATION_FAILED:
                     return False
                 if (
@@ -21369,6 +21824,22 @@ def _source_python_dataclass_binding_supported_body(
     annotations = transformed_namespace.get("__annotations__")
     if inherited_base is not None and annotations is None:
         annotations = {}
+    if held_rule_defaults and not (
+        _source_native_class_bases_match(transformed, object)
+        and type(annotations) is dict
+        and all(type(name) is str for name in annotations)
+        and _source_plain_dataclass_params_match(
+            _passive_capture_lookup(transformed_namespace, "__dataclass_params__"),
+            frozen=options.get("frozen", False),
+            slots_enabled=slots_enabled,
+        )
+        and _source_plain_literal_dataclass_fields_match(
+            _passive_capture_lookup(transformed_namespace, "__dataclass_fields__"),
+            held_defaults=held_rule_defaults,
+            private_dict_factories=True,
+        )
+    ):
+        return False
     if (
         (not field_names and inherited_base is None)
         or len(field_names) != len(set(field_names))
@@ -21556,6 +22027,11 @@ def _source_python_dataclass_binding_supported_body(
         if not isinstance(replay_code, types.CodeType):
             return False
         replay_namespace = dict(namespace)
+        if recorded_imports is not None:
+            replay_builtins = _passive_capture_lookup(replay_namespace, "__builtins__")
+            if replay_builtins is not vars(_builtins) and replay_builtins is not _builtins:
+                return False
+            replay_namespace["__builtins__"] = vars(_builtins)
         if contextmanager_terminals:
             # Preserve the source decorator locations and replay only the methods.
             # Their real wrappers have already been verified at the loaded slots.
@@ -21595,6 +22071,26 @@ def _source_python_dataclass_binding_supported_body(
         return False
     if not _source_dataclass_fields_match(actual_field_tuple, expected_fields):
         return False
+    if held_rule_defaults:
+        actual_init = _passive_capture_lookup(transformed_namespace, "__init__")
+        replay_init = _passive_capture_lookup(expected_namespace, "__init__")
+        if not (
+            type(actual_init) is types.FunctionType
+            and type(replay_init) is types.FunctionType
+            and type(actual_init.__defaults__) is tuple
+            and type(replay_init.__defaults__) is tuple
+            and len(actual_init.__defaults__) == len(replay_init.__defaults__)
+            and all(
+                any(
+                    actual is expected is default
+                    for actual, expected in zip(
+                        actual_init.__defaults__, replay_init.__defaults__, strict=True
+                    )
+                )
+                for default in held_rule_defaults.values()
+            )
+        ):
+            return False
     if not _source_dataclass_class_namespace_matches(
         transformed_namespace,
         expected_namespace,

@@ -419,10 +419,59 @@ def _source_generic_typevar_candidates(
     return result
 
 
-def _source_named_dataclass_factory_candidates(
+def _source_regex_tuple_default_candidates(
+    tree: ast.Module, direct_import_names: Counter[str]
+) -> dict[str, tuple[int, set[str]]]:
+    """Nominate a direct regex module and the objects of a literal rule tuple."""
+    regex_modules = {
+        alias.asname or alias.name: statement.lineno
+        for statement in tree.body
+        if isinstance(statement, ast.Import)
+        for alias in statement.names
+        if alias.name == "re" and direct_import_names[alias.asname or alias.name] == 1
+    }
+    if not regex_modules:
+        return {}
+    candidates: dict[str, tuple[int, set[str]]] = {}
+    for statement in tree.body:
+        match statement:
+            case ast.AnnAssign(
+                target=ast.Name(id=name),
+                value=ast.Tuple(elts=rows),
+                simple=1,
+            ) if 1 <= len(rows) <= 32:
+                pass
+            case _:
+                continue
+        owners: set[str] = set()
+        for row in rows:
+            match row:
+                case ast.Call(
+                    func=ast.Name(id=constructor),
+                    args=[],
+                    keywords=[
+                        ast.keyword(value=ast.Constant(value=str())),
+                        ast.keyword(
+                            value=ast.Call(
+                                func=ast.Attribute(value=ast.Name(id=provider), attr="compile"),
+                                args=[ast.Constant(value=str()), *_],
+                                keywords=[],
+                            )
+                        ),
+                    ],
+                ) if provider in regex_modules and regex_modules[provider] < statement.lineno:
+                    owners.update((constructor, provider))
+                case _:
+                    break
+        else:
+            candidates[name] = (statement.lineno, owners)
+    return candidates
+
+
+def _source_named_dataclass_default_candidates(
     tree: ast.Module, direct_import_names: Counter[str]
 ) -> set[str]:
-    """Nominate local factory definitions referenced by explicit stdlib fields."""
+    """Nominate local factory definitions and closed tuples referenced by stdlib fields."""
     stdlib_names: dict[str, dict[str, int]] = {"dataclass": {}, "field": {}}
     for statement in tree.body:
         if (
@@ -435,7 +484,10 @@ def _source_named_dataclass_factory_candidates(
                 if alias.name in stdlib_names and direct_import_names[local] == 1:
                     stdlib_names[alias.name][local] = statement.lineno
     decorators, fields = stdlib_names["dataclass"], stdlib_names["field"]
-    if not decorators or not fields:
+    if not decorators:
+        return set()
+    regex_tuples = _source_regex_tuple_default_candidates(tree, direct_import_names)
+    if not fields and not regex_tuples:
         return set()
     definitions = [statement for statement in tree.body if isinstance(statement, ast.FunctionDef)]
     definition_counts = Counter(statement.name for statement in definitions)
@@ -470,6 +522,10 @@ def _source_named_dataclass_factory_candidates(
             if not isinstance(member, ast.AnnAssign):
                 continue
             match member.value:
+                case ast.Name(id=default) if default in regex_tuples:
+                    line, owners = regex_tuples[default]
+                    if line < statement.lineno:
+                        result.update((default, *owners))
                 case ast.Call(func=ast.Name(id=field), args=[], keywords=keywords) if (
                     field in fields and fields[field] < statement.lineno
                 ):
@@ -511,9 +567,9 @@ def _source_export_candidates(
     generic_parameters = _source_generic_typevar_candidates(tree, direct_import_names)
     if generic_parameters:
         exports.setdefault(module_name, set()).update(generic_parameters)
-    named_factories = _source_named_dataclass_factory_candidates(tree, direct_import_names)
-    if named_factories:
-        exports.setdefault(module_name, set()).update(named_factories)
+    named_defaults = _source_named_dataclass_default_candidates(tree, direct_import_names)
+    if named_defaults:
+        exports.setdefault(module_name, set()).update(named_defaults)
     for statement in tree.body:
         if isinstance(statement, ast.Import):
             for alias in statement.names:
